@@ -638,6 +638,11 @@ Shared guards (apply to all commands):
 
 Triggers a fresh review on the PR's current HEAD. Duplicate prevention: `runReview` acquires an inflight marker keyed on PR + HEAD SHA, so rapid repeated `/review` comments coalesce at the review layer.
 
+A `/review` request is stored before the pull request is read from GitHub. A failed read is tried
+again for about two minutes. A request that is still unread then, or whose tries were cut off by a
+restart, is read by the next start, within the age limit of boot recovery (one hour by default).
+Nothing else reads it: without a restart in that time, write `/review` again.
+
 ### `/resolve`
 
 Resolves all unresolved bot-authored review threads (via GraphQL `resolveReviewThread`) and dismisses bot-authored CHANGES_REQUESTED reviews (via REST `pulls.dismissReview`) so they no longer block the merge gate. Useful once the PR author has addressed findings and wants to clear the bot's outstanding state without waiting for a fresh review. Each operation is best-effort — a single failure logs but doesn't abort the rest. The status comment is updated with the resolve/dismiss counts.
