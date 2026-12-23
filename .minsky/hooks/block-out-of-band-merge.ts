@@ -329,6 +329,16 @@ export function extractPrNumberFromGhApiCommand(command: string): number | null 
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * The `owner/repo` a `gh api` merge command names in its path, or null when it names none:
+ * gh's own `{owner}/{repo}` placeholders and shell variables are not names, and the folder's
+ * repository stands for them.
+ */
+export function extractRepoFromGhApiCommand(command: string): string | null {
+  const m = /\brepos\/([\w.-]+)\/([\w.-]+)\/pulls\/\d+\/merge\b/.exec(command);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
 // ---------------------------------------------------------------------------
 // Override + audit
 // ---------------------------------------------------------------------------
@@ -474,10 +484,14 @@ if (import.meta.main) {
   }
   const repoDir = target ? target.repoDir : input.cwd;
 
-  // mt#2617: derive owner/repo from the git remote instead of hardcoding
+  // A `gh api` merge can name a repository other than the one the shell stands in, and that
+  // is the one it merges into (mt#6007).
+  const command = target ? "" : ((input.tool_input.command as string | undefined) ?? "");
+
+  // mt#2617: otherwise derive owner/repo from the git remote instead of hardcoding
   // "edobry/minsky" (consistent with the other three merge gates — no gh
   // call was ever attempted before repo resolution, so this adds no calls).
-  const repo = deriveRepoFromGit(repoDir);
+  const repo = extractRepoFromGhApiCommand(command) ?? deriveRepoFromGit(repoDir);
   if (!repo) {
     // mt#2617 R1 BLOCKING #1: fail-open WITH an audit signal, matching the
     // transport-error fail-open paths below, instead of a silent exit.
@@ -519,7 +533,6 @@ if (import.meta.main) {
     prNumber = resolved.prNumber;
     body = resolved.body;
   } else if (toolName === "Bash" || toolName === "mcp__minsky__session_exec") {
-    const command = (input.tool_input.command as string | undefined) ?? "";
     const extractedPrNumber = extractPrNumberFromGhApiCommand(command);
     // If no PR-merge endpoint in the command, this isn't a merge — allow silently.
     if (extractedPrNumber === null) recordAndExit("allow");
