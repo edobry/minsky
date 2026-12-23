@@ -2310,14 +2310,6 @@
               "takesValue": true
             },
             {
-              "flags": ["--show-effort"],
-              "description": "Include effort estimates if available"
-            },
-            {
-              "flags": ["--show-priority"],
-              "description": "Include priority information if available"
-            },
-            {
               "flags": ["--json"],
               "description": "Output in JSON format"
             },
