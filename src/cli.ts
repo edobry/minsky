@@ -93,6 +93,7 @@ import {
   isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCapacityWaitInvocation,
   isCompileInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
@@ -201,6 +202,11 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     }
     if (isCapacityPlansInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_capacity_plans");
+      return;
+    }
+    // Many chats run this at once, for hours, and it must not open a database connection.
+    if (isCapacityWaitInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_wait");
       return;
     }
 

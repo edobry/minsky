@@ -17,11 +17,17 @@
  *   readings. What does not fit is `over-cap` and is not sent later.
  *
  * Rows hold keys made of times, the message texts and outcomes; no account, chat or token.
+ *
+ * Two more values are kept for readers that have no database: the levels of the newest reading and
+ * when the database was last read. `readNoticesForWait` opens the file read-only for a chat that
+ * waits for capacity (`capacity-wait.ts`); it creates and writes nothing.
  */
 import { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { ensurePrivateDir, ensurePrivateFile } from "./live";
 import type { NoticeDecision, NoticeKind } from "./plan-notices";
+import type { WeekLevels } from "./reset-use";
 
 export const NOTICE_OUTBOX_FILE_NAME = "plan-notices.sqlite";
 /** The child filed what it could, but could not read every source: send, then count a failure. */
@@ -48,6 +54,8 @@ export interface StoredNotice {
   readonly kind: NoticeKind;
   readonly text: string;
   readonly ring: boolean;
+  /** When the reading or tick that made it true was taken. */
+  readonly triggeredAt: number;
   readonly decidedAt: number;
   readonly sentAt: number | null;
   /** Null = waiting to be sent. */
@@ -63,6 +71,12 @@ export interface NoticeOutbox {
   settle(key: string, result: "sent" | "unconfirmed" | "retry"): void;
   /** Every notice decided since then, oldest first. */
   since(at: number): readonly StoredNotice[];
+  /** Keeps the levels of the newest reading for readers without a database. */
+  noteLevels(levels: WeekLevels): void;
+  /** Notes that the database was read at this time. */
+  noteDatabaseRead(at: number): void;
+  /** When the database was last read; null = never, or the value makes no sense. */
+  databaseReadAt(): number | null;
   close(): void;
 }
 
@@ -82,24 +96,52 @@ CREATE TABLE IF NOT EXISTS notice (
 CREATE TABLE IF NOT EXISTS judged_kind (
   kind TEXT PRIMARY KEY,
   since INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS kept (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 ) STRICT`;
+
+const LEVELS = "levels";
+const DATABASE_READ = "database-read";
+
+/** The kept levels, or null when the value is not four finite numbers. */
+function levelsFrom(raw: string | undefined): WeekLevels | null {
+  if (raw === undefined) return null;
+  try {
+    const { at, renewsAt, shared, fable } = JSON.parse(raw) as Record<string, unknown>;
+    const all = [at, renewsAt, shared, fable];
+    if (!all.every((n): n is number => typeof n === "number" && Number.isFinite(n))) return null;
+    return {
+      at: all[0] as number,
+      renewsAt: all[1] as number,
+      shared: all[2] as number,
+      fable: all[3] as number,
+    };
+  } catch {
+    // intentional-swallow: a value that does not parse is an unknown level, which the caller handles.
+    return null;
+  }
+}
 
 interface Row {
   key: string;
   kind: NoticeKind;
   text: string;
   ring: number;
+  triggered_at: number;
   decided_at: number;
   sent_at: number | null;
   outcome: NoticeOutcome | null;
 }
-const COLUMNS = "key, kind, text, ring, decided_at, sent_at, outcome";
+const COLUMNS = "key, kind, text, ring, triggered_at, decided_at, sent_at, outcome";
 
 const toNotice = (row: Row): StoredNotice => ({
   key: row.key,
   kind: row.kind,
   text: row.text,
   ring: row.ring === 1,
+  triggeredAt: row.triggered_at,
   decidedAt: row.decided_at,
   sentAt: row.sent_at,
   outcome: row.outcome,
@@ -109,6 +151,13 @@ const toNotice = (row: Row): StoredNotice => ({
 export function noticeOutbox(db: Database): NoticeOutbox {
   db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   db.exec(SCHEMA);
+
+  const keep = (name: string, value: string) => {
+    db.query(
+      `INSERT INTO kept (name, value) VALUES (?, ?)
+       ON CONFLICT (name) DO UPDATE SET value = excluded.value`
+    ).run(name, value);
+  };
 
   return {
     record({ notices, judged }, now) {
@@ -214,10 +263,61 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         .map(toNotice);
     },
 
+    noteLevels({ at, renewsAt, shared, fable }) {
+      keep(LEVELS, JSON.stringify({ at, renewsAt, shared, fable }));
+    },
+
+    noteDatabaseRead(at) {
+      keep(DATABASE_READ, String(at));
+    },
+
+    databaseReadAt() {
+      const at = Number(kept(db, DATABASE_READ) ?? Number.NaN);
+      return Number.isSafeInteger(at) ? at : null;
+    },
+
     close() {
       db.close(false);
     },
   };
+}
+
+const kept = (db: Database, name: string): string | undefined =>
+  db.query<{ value: string }, [string]>("SELECT value FROM kept WHERE name = ?").get(name)?.value;
+
+/** What a waiting chat reads: the newest levels and the notices that capacity came back. */
+export interface NoticesForWait {
+  readonly levels: WeekLevels | null;
+  readonly notices: readonly StoredNotice[];
+}
+
+/**
+ * Reads the outbox file without creating or changing anything; null when there is no such file. A
+ * file written before the levels were kept has none. Throws when the file cannot be read.
+ */
+export function readNoticesForWait(stateDir: string): NoticesForWait | null {
+  const path = join(stateDir, NOTICE_OUTBOX_FILE_NAME);
+  if (!existsSync(path)) return null;
+  const db = new Database(path, { readonly: true });
+  try {
+    db.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    const has = (table: string) =>
+      db
+        .query<unknown, [string]>("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table) !== null;
+    const notices = has("notice")
+      ? db
+          .query<Row, []>(
+            `SELECT ${COLUMNS} FROM notice WHERE kind IN ('capacity-back', 'renewed')
+             ORDER BY triggered_at, rowid`
+          )
+          .all()
+          .map(toNotice)
+      : [];
+    return { levels: has("kept") ? levelsFrom(kept(db, LEVELS)) : null, notices };
+  } finally {
+    db.close(false);
+  }
 }
 
 /** Opens the outbox in an owner-only state directory, creating it if needed. */

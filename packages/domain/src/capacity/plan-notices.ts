@@ -32,6 +32,7 @@ import {
   WEEK_MINUTES,
   weekFell,
   type CountingGrant,
+  type WeekLevels,
   type WeekReading,
 } from "./reset-use";
 import type { GrantView } from "./promotions";
@@ -520,6 +521,14 @@ export function fallsNeededSince(
       (r.usedPercent ?? 0) >= RESET_AT_PERCENT
   );
   return nearlyFull ? countingSince(grants) : null;
+}
+
+/** Both levels of the newest complete answer up to `now`; null when there is none. */
+export function newestLevels(readings: readonly RecentReading[], now: number): WeekLevels | null {
+  const newest = answersOf(readings, now).answers.at(-1);
+  if (newest === undefined) return null;
+  const { observedAt: at, renewsAt, shared, fable } = newest;
+  return { at, renewsAt, shared, fable };
 }
 
 /** Every notice that is true at `now`, and which kinds could be judged at all. */

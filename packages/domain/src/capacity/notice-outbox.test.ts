@@ -11,6 +11,7 @@ import {
   NOTICE_OUTBOX_FILE_NAME,
   noticeOutbox,
   openNoticeOutbox,
+  readNoticesForWait,
   type NoticeOutbox,
 } from "./notice-outbox";
 import type { NoticeDecision, NoticeKind, PlanNotice } from "./plan-notices";
@@ -257,4 +258,77 @@ test("the file is private and its rows outlive the process", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe("capacity that is back", () => {
+  const BACK_KINDS: readonly NoticeKind[] = [...ALL_KINDS, "capacity-back"];
+  const back = (key: string, triggeredAt = NOW): PlanNotice =>
+    notice(key, { kind: "capacity-back", triggeredAt, trueUntil: NOW + 6 * DAY });
+  const judgedBack = (...notices: PlanNotice[]): NoticeDecision => ({
+    notices,
+    judged: BACK_KINDS,
+    incomplete: false,
+  });
+
+  test("decided on 60 checks a minute apart is one row and one silent message", () => {
+    const outbox = started();
+    outbox.record(judgedBack(), NOW - DAY);
+    const sent = Array.from({ length: 60 }, (_, i) => {
+      outbox.record(judgedBack(back("back/a")), NOW + i * MINUTE);
+      return sendAll(outbox, NOW + i * MINUTE);
+    });
+    expect(sent.flat()).toEqual(["back/a"]);
+    expect(outbox.since(0).map((n) => [n.key, n.ring, n.triggeredAt, n.outcome])).toEqual([
+      ["back/a", false, NOW, "sent"],
+    ]);
+  });
+
+  test("a fall found by the first check that can judge it is the baseline, not a message", () => {
+    const outbox = started();
+    outbox.record(judgedBack(back("back/a", NOW - 20 * MINUTE)), NOW);
+    expect(sendAll(outbox, NOW)).toEqual([]);
+    expect(outcomes(outbox)).toEqual({ "back/a": "baseline" });
+    outbox.record(judgedBack(back("back/a", NOW - 20 * MINUTE), back("back/b")), NOW + HOUR);
+    expect(sendAll(outbox, NOW + HOUR)).toEqual(["back/b"]);
+  });
+});
+
+describe("what is kept for readers without a database", () => {
+  const LEVELS = { at: NOW - MINUTE, renewsAt: NOW + 4 * DAY, shared: 99.6, fable: 16.2 };
+
+  test("the time of the last database read", () => {
+    const outbox = started();
+    expect(outbox.databaseReadAt()).toBeNull();
+    outbox.noteDatabaseRead(NOW);
+    outbox.noteDatabaseRead(NOW + MINUTE);
+    expect(outbox.databaseReadAt()).toBe(NOW + MINUTE);
+  });
+
+  test("a waiting chat reads levels and events from the file without changing it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "notice-outbox-"));
+    try {
+      expect(readNoticesForWait(dir)).toBeNull();
+      const outbox = await openNoticeOutbox(dir);
+      outbox.record(found(), NOW - DAY);
+      expect(readNoticesForWait(dir)).toEqual({ levels: null, notices: [] });
+      outbox.noteLevels(LEVELS);
+      outbox.noteLevels({ ...LEVELS, shared: 0.6 });
+      outbox.record(
+        found(
+          notice("renewed/a", { triggeredAt: NOW - HOUR }),
+          notice("shared-due/a", { kind: "shared-due" })
+        ),
+        NOW
+      );
+      const path = join(dir, NOTICE_OUTBOX_FILE_NAME);
+      const before = statSync(path).mtimeMs;
+      const read = readNoticesForWait(dir);
+      expect(read?.levels).toEqual({ ...LEVELS, shared: 0.6 });
+      expect(read?.notices.map((n) => [n.key, n.triggeredAt])).toEqual([["renewed/a", NOW - HOUR]]);
+      expect(statSync(path).mtimeMs).toBe(before);
+      outbox.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
