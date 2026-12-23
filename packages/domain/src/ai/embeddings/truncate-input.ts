@@ -91,11 +91,14 @@ export function embeddingTokenBudget(model: string): number {
  * Never throws: a tokenizer failure degrades to the conservative char-based cap
  * rather than propagating, because the caller's alternative is sending an input
  * that is certain to 400.
+ *
+ * `logWarn` receives the warning that the fallback cut the text; tests pass their own.
  */
 export async function truncateEmbeddingInput(
   text: string,
   model: string,
-  provider?: string
+  provider?: string,
+  logWarn: (message: string, meta?: Record<string, unknown>) => void = log.warn
 ): Promise<string> {
   const budget = embeddingTokenBudget(model);
 
@@ -120,7 +123,7 @@ export async function truncateEmbeddingInput(
   } catch (err) {
     const maxChars = budget * FALLBACK_CHARS_PER_TOKEN;
     if (text.length <= maxChars) return text;
-    log.warn("Tokenizer unavailable; truncating embedding input by character heuristic", {
+    logWarn("Tokenizer unavailable; truncating embedding input by character heuristic", {
       model,
       maxChars,
       originalChars: text.length,

@@ -1,0 +1,240 @@
+/** The note a chat keeps for its compactions. Every message here is made up. */
+import { describe, expect, test } from "bun:test";
+
+import {
+  COMPACT_LINE,
+  checkNote,
+  compactNoteEntry,
+  findCompactNote,
+  messageTime,
+  noteSection,
+  typedMessages,
+  withTypedMessages,
+} from "./compact-note";
+
+const STATE = "/state";
+const CHAT = "chat-1";
+const ENTRY = "/state/compact-notes/chat-1.md";
+const ELSEWHERE = "/notes/my shed.md";
+const GOAL = "Goal and current priority";
+const PAINT = "Paint the shed green, that is the main thing.";
+const LONG_AGO = "2026-12-01T09:00:00.000Z";
+
+const line = (at: string, text: string, more: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    type: "user",
+    uuid: `${at}${text}`,
+    timestamp: at,
+    origin: { kind: "human" },
+    message: { role: "user", content: text },
+    ...more,
+  });
+const agentLine = JSON.stringify({ type: "assistant", to: "user", message: { content: "Hm." } });
+const TRANSCRIPT = [
+  line(LONG_AGO, PAINT),
+  agentLine,
+  line("2026-12-01T09:05:00.000Z", "Sell it.", { origin: { kind: "peer" }, isMeta: true }),
+  line("2026-12-01T09:10:00.000Z", "<!-- reply 1 -->\n> Delete the 14 old plans?\n\nYes, those 14"),
+  '{"type":"user","mess',
+].join("\n");
+const MESSAGES = typedMessages(CHAT, TRANSCRIPT);
+const [SAID_FIRST, SAID_LAST] = MESSAGES.map((message) => messageTime(message.at));
+
+describe("where the note is", () => {
+  const find = (files: Record<string, string>) =>
+    findCompactNote(CHAT, {
+      stateDir: STATE,
+      read: (path) => {
+        if (files[path] === undefined) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+        return files[path];
+      },
+    });
+
+  test("a chat without a file has no note", () => {
+    expect(find({})).toEqual({ kind: "none", path: ENTRY });
+  });
+
+  test("the file named after the chat is the note", () => {
+    expect(find({ [ENTRY]: "# Shed\n" })).toEqual({ kind: "note", path: ENTRY, text: "# Shed\n" });
+  });
+
+  test("a file that holds only a path points to the note the chat keeps elsewhere", () => {
+    const files = { [ENTRY]: `${ELSEWHERE}\n`, [ELSEWHERE]: "# Shed\n" };
+
+    expect(find(files)).toEqual({ kind: "note", path: ELSEWHERE, text: "# Shed\n" });
+  });
+
+  test("a note that cannot be read is named, not passed over", () => {
+    expect(find({ [ENTRY]: "/notes/gone.md" })).toEqual({
+      kind: "unreadable",
+      path: "/notes/gone.md",
+      reason: "gone",
+    });
+  });
+
+  test("an id that is no plain name is refused", () => {
+    expect(() => compactNoteEntry("../other", STATE)).toThrow("no chat id");
+  });
+});
+
+describe("what the person typed", () => {
+  test("holds the person's messages only, also while the last line is still being written", () => {
+    expect(MESSAGES.map((message) => message.own ?? message.text)).toEqual([
+      PAINT,
+      "Yes, those 14",
+    ]);
+  });
+
+  test("a new note opens with the goal, and holds each message with its time", () => {
+    const { text, added } = withTypedMessages(null, CHAT, MESSAGES);
+
+    expect(text.match(/^## .*/m)?.[0]).toBe("## Goal and current priority");
+    expect(text).toContain(`- ${SAID_FIRST} | typed | ${PAINT}\n`);
+    expect(added).toHaveLength(2);
+  });
+
+  test("an existing note keeps every word the agent wrote and gets only what is new", () => {
+    const first = withTypedMessages(null, CHAT, MESSAGES.slice(0, 1)).text;
+    const edited = first.replace("## Learned\n", "## Learned\n\n- Two coats are needed.\n");
+
+    const { text, added } = withTypedMessages(edited, CHAT, MESSAGES);
+
+    expect(added.map((message) => message.at)).toEqual(["2026-12-01T09:10:00.000Z"]);
+    expect(text).toContain("- Two coats are needed.");
+    expect(text.split(PAINT)).toHaveLength(2);
+    expect(withTypedMessages(text, CHAT, MESSAGES)).toEqual({ text, added: [] });
+  });
+
+  test("a note of the chat's own gets the missing sections, the goal at the top", () => {
+    const own = "# Shed\n\nStarted in May.\n\n## Limits\n\n- No red.\n";
+
+    const { text } = withTypedMessages(own, CHAT, MESSAGES);
+
+    expect(text.indexOf("## Goal")).toBeLessThan(text.indexOf("## Limits"));
+    expect(text.match(/^## Limits/gm)).toHaveLength(1);
+    expect(noteSection(text, "Limits")).toBe("- No red.");
+    expect(noteSection(text, "Timers")).toBe("");
+  });
+
+  test("two chats that keep one note never delete each other's messages", () => {
+    const others = typedMessages("chat-2", line("2026-12-01T08:00:00.000Z", "Water at night."));
+    const first = withTypedMessages(null, "chat-2", others).text;
+
+    const both = withTypedMessages(first, CHAT, MESSAGES);
+    const again = withTypedMessages(both.text, "chat-2", others);
+
+    expect(both.added).toHaveLength(2);
+    expect(both.text).toContain("Water at night.");
+    expect(both.text.match(/^## Typed by/gm)).toHaveLength(1);
+    expect(again).toEqual({ text: both.text, added: [] });
+  });
+
+  test("a heading inside a message does not become a section of the note", () => {
+    const message = typedMessages(CHAT, line(LONG_AGO, "Plan:\n## Limits\nNo red."));
+
+    const { text } = withTypedMessages(null, CHAT, message);
+
+    expect(text).toContain("Plan:\n  ## Limits\n  No red.\n");
+    expect(noteSection(text, "Limits")).toBe("");
+  });
+
+  test("an oversized message says what is missing and how to read it", () => {
+    const log = typedMessages(CHAT, line(LONG_AGO, "x".repeat(5000)));
+
+    const { text } = withTypedMessages(null, CHAT, log);
+
+    expect(text).toContain(`[1000 more characters: --since "${messageTime(LONG_AGO)}"]`);
+  });
+});
+
+describe("the check before the command is handed over", () => {
+  const filled = (changes: Record<string, string> = {}) => {
+    const bodies: Record<string, string> = {
+      [GOAL]: `"${PAINT}"\nFirst the door.`,
+      "Role and owners": "This chat paints.",
+      Limits: "- No red paint.",
+      Directions: `- ${SAID_FIRST}: My reading: no other colour.\n- via Garden: "Water at night."`,
+      Approvals: `- ${SAID_LAST}: "yes those 14", to: "Delete the 14 old plans?"`,
+      "Open requests": `- ${SAID_FIRST}: the door is not painted yet, worker a1 has it`,
+      "Promised to other chats": "- Garden: the ladder back by noon",
+      "Waiting for the person": "None.",
+      Running: "- Worker a1: sands the door",
+      Timers: "- 18:00: close the shed",
+      Learned: "None.",
+      Next: "1. Paint the door.",
+      ...changes,
+    };
+    return Object.entries(bodies).reduce(
+      (text, [title, body]) => text.replace(`## ${title}\n`, () => `## ${title}\n\n${body}\n`),
+      withTypedMessages(null, CHAT, MESSAGES).text
+    );
+  };
+  const problems = (changes: Record<string, string>) =>
+    checkNote(filled(changes), MESSAGES).problems.join("\n");
+
+  test("a complete note passes and is counted", () => {
+    expect(checkNote(filled(), MESSAGES)).toEqual({
+      problems: [],
+      goal: PAINT,
+      counts: {
+        directions: 2,
+        relayed: 1,
+        approvals: 1,
+        requests: 1,
+        promises: 1,
+        waiting: 0,
+        running: 1,
+        timers: 1,
+      },
+    });
+  });
+
+  test("a section left empty is named", () => {
+    expect(problems({ Timers: "", Limits: "" })).toContain("Limits, Timers");
+  });
+
+  test("the goal has to be in the person's words", () => {
+    expect(problems({ [GOAL]: "Paint things." })).toContain("Goal");
+    expect(problems({ [GOAL]: '"Sell it."' })).toContain("Sell it.");
+  });
+
+  test("an approval the person never gave at that time is refused", () => {
+    const at = (time: string | undefined, quote: string) =>
+      problems({ Approvals: `- ${time}: "${quote}"` });
+
+    expect(at(SAID_LAST, "Yes, sell it")).toContain("Yes, sell it");
+    expect(at(SAID_FIRST, "Yes, those 14")).toContain(`typed at ${SAID_LAST}`);
+    // The agent's own question, which the person only replied to.
+    expect(at(SAID_LAST, "Delete the 14 old plans?")).toContain("Delete the 14");
+  });
+
+  test("an approval from elsewhere passes when it names the place", () => {
+    expect(problems({ Approvals: '- via ask#12: "Yes, sell it"' })).toBe("");
+  });
+
+  test("the word via elsewhere in the text does not switch a check off", () => {
+    const sell = `- ${SAID_LAST}: "Yes, sell it", to: "send the offer via email: now"`;
+
+    expect(problems({ Approvals: sell })).toContain("Yes, sell it");
+    expect(problems({ [GOAL]: '"Sell it."\nFirst the offer, via Garden: "now".' })).toContain(
+      "Goal"
+    );
+    expect(problems({ Directions: "- Send it via CI: always" })).toContain("via CI");
+    expect(problems({ [GOAL]: 'via Garden: "Sell it."' })).toBe("");
+  });
+
+  test("an open request needs the time of a message, or the chat it came through", () => {
+    expect(problems({ "Open requests": "- Paint the gate." })).toContain("Paint the gate");
+    expect(problems({ "Open requests": "- via Garden: paint the gate" })).toBe("");
+  });
+
+  test("a direction needs the time of a message, or the chat it came through", () => {
+    expect(problems({ Directions: "- The person likes green." })).toContain("likes green");
+  });
+});
+
+test("the line to paste is one short line", () => {
+  expect(COMPACT_LINE).toStartWith("/compact ");
+  expect(COMPACT_LINE).not.toContain("\n");
+  expect(COMPACT_LINE.length).toBeLessThanOrEqual(200);
+});
