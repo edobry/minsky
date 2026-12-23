@@ -40,7 +40,7 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
-import { connectorCaller } from "./connector-caller";
+import { connectorCaller, listedSchema, type ConnectorListing } from "./connector-caller";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
@@ -395,7 +395,7 @@ type ToolHandler = (
   callSignal?: AbortSignal
 ) => Promise<unknown>;
 
-export interface ToolDefinition {
+export interface ToolDefinition extends ConnectorListing {
   name: string;
   description: string;
   inputSchema?: object;
@@ -1535,7 +1535,7 @@ export class MinskyMCPServer {
         tools.push({
           name: emitDesktop ? toClaudeDesktopName(tool.name) : tool.name,
           description: tool.description,
-          inputSchema: (tool.inputSchema as EmittedInputSchema | undefined) ?? { type: "object" },
+          inputSchema: (listedSchema(tool, clientInfo) ?? { type: "object" }) as EmittedInputSchema,
         });
       }
       return { tools };

@@ -377,6 +377,9 @@ async function composePrTitle(
   });
 }
 
+const DRIVE_TO_APPROVAL =
+  "Next: drive this PR to approval. A subagent reports it and stops instead.";
+
 /**
  * Core execute logic for session.pr.create. Exported for tests that want to
  * exercise the command body with a mocked composition root.
@@ -463,7 +466,8 @@ export async function executeSessionPrCreate(
     );
 
     const { prBranch: _prBranch, ...rest } = result as Record<string, unknown>;
-    return { success: true, ...rest };
+    // The reviewer skips drafts, so a draft has nothing to be driven to.
+    return { success: true, ...rest, ...(params.draft ? {} : { next: DRIVE_TO_APPROVAL }) };
   } catch (error) {
     throw handlePrError(error, params);
   }
