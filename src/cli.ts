@@ -318,6 +318,10 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     const { createOpsCommand } = await import("./commands/ops/index");
     cli.addCommand(createOpsCommand(container));
   }
+  if (needsAll || requestedCommand === "behaviors") {
+    const { createBehaviorsCommand } = await import("./commands/behaviors/index");
+    cli.addCommand(createBehaviorsCommand());
+  }
 
   // Set error handler
   cli.configureOutput({
