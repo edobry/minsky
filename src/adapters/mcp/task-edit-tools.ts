@@ -306,7 +306,11 @@ export function registerTaskEditTools(
   commandMapper: CommandMapper,
   container?: import("@minsky/domain/composition/types").AppContainerInterface,
   /** `now` is the clock of the draft rule and of the dates in the entries; tests set it. */
-  options?: { now?: () => Date }
+  options?: {
+    now?: () => Date;
+    /** Stands in for the apply model in a test (mt#6139). */
+    applyEdit?: (original: string, edit: string, instructions?: string) => Promise<string>;
+  }
 ): void {
   // Marker-based spec patching — lazy handler (mt#1792)
   commandMapper.addCommand({
@@ -447,7 +451,7 @@ export function registerTaskEditTools(
                 reason: deterministic.reason,
               });
               // Apply the edit pattern using fast-apply providers, passing optional instruction
-              finalContent = await applyEditPattern(
+              finalContent = await (options?.applyEdit ?? applyEditPattern)(
                 originalContent,
                 typedArgs.content,
                 typedArgs.instructions

@@ -9,3 +9,10 @@ repository:
   github:
     owner: "edobry"
     repo: "minsky"
+
+# Checked right before each merge: the pull request together with the newest base branch.
+# docs/merge-check.md says what a refusal means and how a person switches this off.
+merge:
+  combinationCheck:
+    command: "bun scripts/check-merge-combination.ts"
+    timeoutSeconds: 360

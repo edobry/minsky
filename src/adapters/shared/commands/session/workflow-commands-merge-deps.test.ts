@@ -16,6 +16,7 @@
 import { describe, it, expect } from "bun:test";
 import { buildSessionMergeDeps } from "./workflow-commands";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
+import { MergeTurn } from "@minsky/domain/session/merge-turn/merge-turn";
 
 describe("buildSessionMergeDeps (mt#1025)", () => {
   it("threads taskService, gitService, and sessionDB from DI deps", () => {
@@ -86,5 +87,21 @@ describe("buildSessionMergeDeps (mt#1025)", () => {
     );
 
     expect(mergeDeps.askRepository).toBeUndefined();
+  });
+
+  it("hands on the caller's cancellation and progress, and a merge turn", () => {
+    const { signal: callSignal } = new AbortController();
+    const onProgress = () => {};
+
+    const mergeDeps = buildSessionMergeDeps(
+      { sessionProvider: {}, taskService: {}, gitService: {} } as any,
+      undefined,
+      undefined,
+      { callSignal, onProgress }
+    );
+
+    expect(mergeDeps.signal).toBe(callSignal);
+    expect(mergeDeps.onProgress).toBe(onProgress);
+    expect(mergeDeps.mergeTurn).toBeInstanceOf(MergeTurn);
   });
 });

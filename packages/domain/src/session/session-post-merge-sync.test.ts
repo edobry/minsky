@@ -24,6 +24,7 @@ import { SessionStatus } from "./types";
 import type { SessionRecord } from "./types";
 import type { PullRequestInfo } from "./session-db";
 import { TASK_STATUS } from "../tasks/taskConstants";
+import { mergeTurnForTest } from "./merge-turn/testing";
 
 // ---------------------------------------------------------------------------
 // Test fixtures
@@ -605,6 +606,7 @@ describe("mergeSessionPr → applyPostMergeStateSync (regression guard SC#4)", (
         },
         {
           sessionDB,
+          mergeTurn: mergeTurnForTest(),
           taskService,
           createRepositoryBackend: async () => stubBackend,
         }
