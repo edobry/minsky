@@ -57,6 +57,7 @@ import { registerForgeCommands } from "./forge";
 import { registerEventsCommands } from "./events";
 import { registerRefsCommands } from "./refs";
 import { registerPrincipalCommands } from "./principal";
+import { createRealComposeDeps } from "@minsky/domain/principal/compose-message";
 import { createRealPrincipalChannelDeps } from "@minsky/domain/notify/principal-channel";
 import { registerCalibrationCommands } from "./calibration";
 import { registerSecurityCommands } from "./security";
@@ -223,7 +224,9 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
   // composition root, rather than fallen back to inside the domain module
   // (ADR-026, mt#3609) — this call site is what a grep for the production
   // wiring now finds.
-  registerPrincipalCommands(createRealPrincipalChannelDeps());
+  // The same holds for the writer behind `principal.compose`: the run that starts the `claude`
+  // CLI is named here and nowhere else.
+  registerPrincipalCommands(createRealPrincipalChannelDeps(), createRealComposeDeps());
 
   // Register security commands (callable credential-shape check, mt#4022)
   registerSecurityCommands();
