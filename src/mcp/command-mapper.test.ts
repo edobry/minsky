@@ -4,7 +4,7 @@
  * @refactored Uses project utilities and proper TypeScript imports
  */
 import { describe, test, expect, beforeEach } from "bun:test";
-import { CommandMapper } from "./command-mapper";
+import { CommandMapper, withParamDescriptions } from "./command-mapper";
 import { z } from "zod";
 import type { ProjectContext } from "../types/project";
 import type { MinskyMCPServer, ToolDefinition } from "./server";
@@ -593,5 +593,21 @@ describe("CommandMapper boolean sent as text (mt#6139)", () => {
         meta: { event: "mcp.boolean_text_converted", parameter: "flag" },
       },
     ]);
+  });
+});
+
+describe("withParamDescriptions (mt#6191)", () => {
+  const described = (schema: z.ZodType) =>
+    withParamDescriptions(z.toJSONSchema(z.object({ value: schema })), {
+      value: "Said on the parameter.",
+    }).properties as Record<string, { description?: string; anyOf?: unknown[] }>;
+
+  test("a union with one described branch keeps the parameter's text", () => {
+    const { value } = described(
+      z.union([z.string().describe("Comma-separated."), z.array(z.string())])
+    );
+
+    expect(value?.description).toBe("Said on the parameter.");
+    expect(value?.anyOf?.[0]).toMatchObject({ description: "Comma-separated." });
   });
 });

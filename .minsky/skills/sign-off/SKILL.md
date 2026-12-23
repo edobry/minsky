@@ -63,18 +63,23 @@ Never list one question twice (two asks, or a chat's repeat). Write and link as
 
 ## His answers
 
-- **`authorization.approve`, a yes or part of one:** give him the web link to answer there. Record
-  and edit nothing: your record uses the ask up, unapproved. Tell the filing chat only that
-  he was sent the link; it waits for the ask itself.
-- **Else in full (a no to an approval too):** `asks_respond`, in his words.
+- **In full, typed in a chat (approvals too):** `asks_respond` with `chat` (the id of the chat he
+  typed in), `quote` (some of his exact words, in whole words) and, when the ask has options,
+  `option`. Minsky finds the message in that chat's file, reads all of it, and records the answer as
+  his. He gives no second yes on the ask.
+- **It says nothing was recorded:** the ask is still open. An approval needs a message of
+  agreement and nothing else: one word Minsky does not know there, and it is refused, and the
+  reason names the word. A choice needs the option named by its label, its number or a word only
+  it has. If the reason is one of these, ask him once more, in one line.
+  If the words were not found, quote him exactly. Do not record it without `chat` and `quote`
+  instead: that closes the ask under your name and opens nothing.
 - **A partial answer:** not `asks_respond`, which closes it. `asks_edit` the `question` (his
   answer, then what is still open) and `options`; if rejected on form, add
   `acknowledgeFormWarnings: true`.
 
-Otherwise message the filing chat his exact words, time and chat to read there: its wait misses a
-chat's record. After an edit its wait is over: it works on and rereads the ask when he is back or it
-is told. Except for approvals, no chat asks him for a second yes. An answer covers only what its ask
-names.
+The filing chat's wait ends on the recorded answer. After an edit its wait is over: it works on
+and rereads the ask when he is back or it is told. An answer covers only what its ask names, not
+what the question mentions beside it.
 
 ## Questions that come up later
 

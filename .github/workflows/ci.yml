@@ -1097,6 +1097,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run test:evals-vercel-harbor
 
+      # mt#6159: the unit tests of the scoped-rule trial's scorer, which reads
+      # source text only. The trial itself calls a model and runs by hand.
+      - name: Test (evals/instructions/scoped_rule_trial)
+        if: ${{ !cancelled() }}
+        run: bun run test:evals-scoped-rule
+
       # mt#4129: a completeness check nothing invokes reproduces the outcome it
       # exists to prevent — mt#4071 is the demonstration, where the coordinate
       # audit reported `UNAUTHORED: interceptor-catalog-regen` from the moment
