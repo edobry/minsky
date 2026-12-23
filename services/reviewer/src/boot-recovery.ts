@@ -96,6 +96,7 @@ import { createOctokit, getAppIdentity } from "./github-client";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { IntelligentRetryService } from "@minsky/domain/ai/intelligent-retry-service";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -166,6 +167,33 @@ export const HELD_REQUEST_ACTION = "minsky:held_request";
 
 const RECOVERABLE_ACTIONS: readonly string[] = [...REVIEW_TRIGGER_ACTIONS, HELD_REQUEST_ACTION];
 
+/** The first pause before a failed read of a pull request is tried again. Each next one doubles. */
+export const PR_READ_RETRY_BASE_MS = 2_000;
+
+/** Six further tries with pauses of up to a minute cover about two minutes of failing reads. */
+const PR_READ_RETRIES = 6;
+const PR_READ_RETRY_MAX_MS = 60_000;
+
+/** GitHub says the pull request does not exist. Asking again gets the same answer. */
+export function isNotFoundError(err: unknown): boolean {
+  return (err as { status?: unknown } | null)?.status === 404;
+}
+
+/** Read from GitHub, and try again with growing pauses while `keepTrying` says so (mt#6129). */
+export function retryPullRequestRead<T>(
+  read: () => Promise<T>,
+  baseDelayMs: number = PR_READ_RETRY_BASE_MS,
+  keepTrying: () => boolean = () => true
+): Promise<T> {
+  const retries = new IntelligentRetryService({
+    maxRetries: PR_READ_RETRIES,
+    baseDelay: baseDelayMs,
+    maxDelay: PR_READ_RETRY_MAX_MS,
+    jitterMaxMs: baseDelayMs,
+  });
+  return retries.execute(read, (err) => keepTrying() && !isNotFoundError(err));
+}
+
 /** The stored event's `action`, or undefined when the body carries none. */
 export function eventAction(row: WebhookEventRecord): string | undefined {
   const action = (row.body as { action?: unknown } | null)?.action;
@@ -196,6 +224,12 @@ export interface RecoveryTarget {
 }
 
 /**
+ * The head of a request that was stored before its pull request could be read (mt#6129). Boot
+ * recovery reviews whatever head the pull request has then.
+ */
+const HEAD_NOT_READ = "";
+
+/**
  * Extract enough context from a persisted webhook row's body to re-dispatch
  * a review. Returns null when the body doesn't have the required shape
  * (defensive — the body is untrusted JSONB from a prior process; malformed
@@ -208,7 +242,9 @@ export function extractRecoveryTarget(row: WebhookEventRecord): RecoveryTarget |
   const owner = repository?.owner?.login;
   const repo = repository?.name;
   const prNumber = pr?.number;
-  const headSha = pr?.head?.sha;
+  // Only a request that was asked for by name may lack the head.
+  const headSha =
+    pr?.head?.sha ?? (eventAction(row) === HELD_REQUEST_ACTION ? HEAD_NOT_READ : undefined);
   const prAuthorLogin = pr?.user?.login;
 
   if (
@@ -217,8 +253,7 @@ export function extractRecoveryTarget(row: WebhookEventRecord): RecoveryTarget |
     typeof repo !== "string" ||
     !repo ||
     typeof prNumber !== "number" ||
-    typeof headSha !== "string" ||
-    !headSha
+    typeof headSha !== "string"
   ) {
     return null;
   }
@@ -286,6 +321,8 @@ export interface RecoveryChecks {
    * lookup, groups containing readiness events remain pending.
    */
   lookupPullRequest?: PullRequestLookup;
+  /** The first pause between tries to read the head of a stored request. For tests. */
+  readRetryBaseMs?: number;
   /** Called once per skipped event. For tests and diagnostics. */
   onSkip?: (skip: RecoverySkip) => void;
 }
@@ -413,8 +450,10 @@ export function chooseRecovery(
     if (candidates.some(({ row }) => eventAction(row) === READY_FOR_REVIEW)) {
       return { review: null, skips };
     }
-    const review = newestOf(candidates) ?? null;
-    for (const candidate of candidates) {
+    // A request whose head was never read cannot be reviewed without the pull request.
+    const known = candidates.filter((candidate) => candidate.target.headSha !== HEAD_NOT_READ);
+    const review = newestOf(known) ?? null;
+    for (const candidate of known) {
       if (candidate !== review) skips.push([candidate, "head_superseded"]);
     }
     return { review, skips };
@@ -423,19 +462,22 @@ export function chooseRecovery(
     return { review: null, skips: candidates.map((candidate) => [candidate, "pr_closed"]) };
   }
 
-  const atHead = candidates.filter((candidate) => candidate.target.headSha === snapshot.headSha);
+  const atHead = candidates.filter(
+    ({ target }) => target.headSha === snapshot.headSha || target.headSha === HEAD_NOT_READ
+  );
   const chosen = newestOf(atHead) ?? null;
   for (const candidate of candidates) {
     if (candidate !== chosen) skips.push([candidate, "head_superseded"]);
   }
   if (chosen === null) return { review: null, skips };
 
-  const reason = recoverySkipReason(chosen.target, chosen.row.receivedAt, snapshot);
+  const target = { ...chosen.target, headSha: snapshot.headSha };
+  const reason = recoverySkipReason(target, chosen.row.receivedAt, snapshot);
   if (reason !== null) {
     skips.push([chosen, reason]);
     return { review: null, skips };
   }
-  return { review: chosen, skips };
+  return { review: { row: chosen.row, target }, skips };
 }
 
 // ---------------------------------------------------------------------------
@@ -584,10 +626,15 @@ export async function recoverPendingReviews(
     const lookup = checks.lookupPullRequest;
     const first = candidates[0];
     if (!lookup || !first) return null;
-    try {
-      return await withTimeout("boot_recovery.lookup", config.githubTimeoutMs, (signal) =>
+    const read = () =>
+      withTimeout("boot_recovery.lookup", config.githubTimeoutMs, (signal) =>
         lookup(first.target, signal)
       );
+    try {
+      // Without the pull request, a request with no head cannot be reviewed at all.
+      return candidates.some(({ target }) => target.headSha === HEAD_NOT_READ)
+        ? await retryPullRequestRead(read, checks.readRetryBaseMs)
+        : await read();
     } catch (err: unknown) {
       log.warn("boot_recovery.lookup_failed", {
         event: "boot_recovery.lookup_failed",
