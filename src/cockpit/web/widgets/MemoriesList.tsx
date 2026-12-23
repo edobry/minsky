@@ -34,6 +34,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
+import { isRowActivationClick, isRowActivationKey } from "../lib/row-events";
 import { TypeBadge } from "../components/MemoryTypeBadge";
 import type {
   MemoryRecord,
@@ -948,22 +949,12 @@ function MemoriesRowItem({
   return (
     <div
       onClick={(e) => {
-        const target = e.target as Element;
-        // A link's hover card is drawn outside the row, but React still sends
-        // its clicks here (mt#5985).
-        if (!e.currentTarget.contains(target)) return;
-        // A link in the description keeps its click, however it was made:
-        // mouse, tap or Enter.
-        if (target.closest("a")) return;
-        onRowClick(row.id);
+        if (isRowActivationClick(e)) onRowClick(row.id);
       }}
       onKeyDown={(e) => {
-        // A key pressed on a control inside the row belongs to that control.
-        if (e.target !== e.currentTarget) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onRowClick(row.id);
-        }
+        if (!isRowActivationKey(e)) return;
+        e.preventDefault();
+        onRowClick(row.id);
       }}
       role="button"
       tabIndex={0}

@@ -1596,8 +1596,10 @@ async function main(): Promise<void> {
   // reason — none of which is a secret) and record the grant override in the
   // fire log. The other gates below (smoke, required-checks) STILL run — the
   // override forgives the false-positive review finding, not CI failures.
+  // Audit lines go to stderr. Stdout carries one JSON object or nothing: with anything else
+  // there, Claude Code drops the whole output, a later refusal included (mt#3625, mt#6007).
   if (!provenanceResult.deny && provenanceResult.overrideAuditReason) {
-    process.stdout.write(
+    process.stderr.write(
       "[require-review-before-merge] REQUEST_CHANGES overridden via operator-approved grant " +
         `channel — ${provenanceResult.overrideAuditReason}, ${new Date().toISOString()}\n`
     );
@@ -1611,11 +1613,11 @@ async function main(): Promise<void> {
   // mt#2060: Smoke-status enforcement — block on Smoke: fail in any review;
   // require Smoke field in non-bot reviews. Bot reviews legitimately lack
   // a Smoke field because the bot runs in a GitHub App container with no shell.
-  // Reviewer R1 BLOCKING #2 (mt#3084): value not echoed — hook stdout is
+  // Reviewer R1 BLOCKING #2 (mt#3084): value not echoed — hook output is
   // persisted to transcripts and ingested; presence/name only.
   const skipSmokeCheck = process.env[SMOKE_CHECK_OVERRIDE_ENV];
   if (skipSmokeCheck && /^(1|true|yes)$/i.test(skipSmokeCheck)) {
-    process.stdout.write(
+    process.stderr.write(
       `[require-review-before-merge] smoke check skipped via ${SMOKE_CHECK_OVERRIDE_ENV} set ` +
         `(PR #${pr}, HEAD ${headSha?.slice(0, 7) ?? "(unknown)"}, ${new Date().toISOString()}, value not echoed)\n`
     );
@@ -1659,7 +1661,7 @@ async function main(): Promise<void> {
     // regardless of the eventual allow/deny outcome, so the transport
     // degradation is on the record either way.
     if (checkRunsResp.viaFallback) {
-      process.stdout.write(
+      process.stderr.write(
         `[require-review-before-merge] gh check-runs transport failure — used minsky forge check_runs_list fallback ` +
           `(PR #${pr}, HEAD ${headSha.slice(0, 7)}, ${new Date().toISOString()})\n`
       );
@@ -1695,7 +1697,7 @@ async function main(): Promise<void> {
   // override above for the rationale).
   const skipBundleSmoke = process.env[BUNDLE_BOOT_SMOKE_OVERRIDE_ENV];
   if (skipBundleSmoke && /^(1|true|yes)$/i.test(skipBundleSmoke)) {
-    process.stdout.write(
+    process.stderr.write(
       `[require-review-before-merge] bundle-boot smoke skipped via ${BUNDLE_BOOT_SMOKE_OVERRIDE_ENV} set ` +
         `(PR #${pr}, HEAD ${headSha?.slice(0, 7) ?? "(unknown)"}, ${new Date().toISOString()}, value not echoed)\n`
     );
@@ -1724,7 +1726,7 @@ async function main(): Promise<void> {
   // `checkRunsResp`, filtered to a different check name; no extra API call.
   const skipTypecheckInfra = process.env[TYPECHECK_INFRA_OVERRIDE_ENV];
   if (skipTypecheckInfra && /^(1|true|yes)$/i.test(skipTypecheckInfra)) {
-    process.stdout.write(
+    process.stderr.write(
       `[require-review-before-merge] typecheck-infra gate skipped via ${TYPECHECK_INFRA_OVERRIDE_ENV} set ` +
         `(PR #${pr}, HEAD ${headSha?.slice(0, 7) ?? "(unknown)"}, ${new Date().toISOString()}, value not echoed)\n`
     );
@@ -1760,7 +1762,7 @@ async function main(): Promise<void> {
   // override above for the rationale).
   const skipRequiredChecks = process.env[REQUIRED_CHECKS_OVERRIDE_ENV];
   if (skipRequiredChecks && /^(1|true|yes)$/i.test(skipRequiredChecks)) {
-    process.stdout.write(
+    process.stderr.write(
       `[require-review-before-merge] required-checks status check skipped via ${REQUIRED_CHECKS_OVERRIDE_ENV} set ` +
         `(PR #${pr}, HEAD ${headSha?.slice(0, 7) ?? "(unknown)"}, ${new Date().toISOString()}, value not echoed)\n`
     );

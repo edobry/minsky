@@ -527,20 +527,22 @@ async function recordJoined(plan: RecordingPlan): Promise<StopRecordingResult> {
 /**
  * The row a finished worker is written as (mt#6074).
  *
- * Keyed on the launch and on nothing else. Two keys the hook used to send are left out on
- * purpose, because each can name a row of ANOTHER launch:
+ * Keyed on the launch. The workspace (`subagentSessionId`) is left out on purpose: when no row
+ * carries the launch key, the tracker fell back to the newest row of that workspace, and the
+ * workspace is the launching chat's, so that row belongs to another dispatch. Left out, a
+ * missing dispatch row means an INSERT of this launch's own row, and an existing row keeps
+ * the workspace its dispatch gave it.
  *
- *  - `id`, from the current-invocation marker of the folder. The marker names the dispatch
- *    INTO that workspace. A worker launched FROM a chat in that workspace is a different
- *    launch, and the tracker tries `id` before the launch key.
- *  - `subagentSessionId`. When no row carries the launch key, the tracker falls back to the
- *    newest row of that workspace. Left out, a missing dispatch row means an INSERT of this
- *    launch's own row, and an existing row keeps the workspace its dispatch gave it.
+ * `id`, from the folder's current-invocation marker, is still sent. The tracker ranks it
+ * after the launch key and uses it for a worker continued after a recovery (mt#6144).
+ * Not handled yet: when the launch key names no row and the marker names one, the tracker
+ * takes the marker's row, also when that row belongs to another launch.
  *
  * Pure, so a test can see exactly which keys reach the tracker.
  */
 export function buildInvocationInput(params: {
   launch: DispatchStamp;
+  markerInvocationId?: string;
   agentId: string;
   effectiveTaskId: string;
   agentType: string;
@@ -556,6 +558,7 @@ export function buildInvocationInput(params: {
   const { launch, agentId, effectiveTaskId, agentType, classification, metrics, actualModel, now } =
     params;
   return {
+    ...(params.markerInvocationId ? { id: params.markerInvocationId } : {}),
     taskId: effectiveTaskId,
     parentAgentSessionId: launch.parentAgentSessionId,
     parentToolUseId: launch.parentToolUseId,
@@ -701,6 +704,19 @@ async function classifyAndRecord(params: {
   // imported together at step 2 (the sentinel is needed before the connect).
   const tracker = new SubagentDispatchTracker(db);
 
+  // The folder's current-invocation marker, passed as `id`. Only a worker continued after a
+  // recovery needs it: that worker keeps the key of its first, ended row, and the marker names
+  // the open one. The tracker ranks it after the launch key (mt#6144), so a marker that names
+  // the dispatch INTO this workspace does not take the row of a worker launched FROM a chat
+  // in it. Absent or unreadable: `undefined`, and the launch key decides alone.
+  let markerInvocationId: string | undefined;
+  if (subagentSessionId) {
+    const { readCurrentInvocationMarker } = await import(
+      "../../packages/domain/src/session/current-invocation-marker"
+    );
+    markerInvocationId = (await readCurrentInvocationMarker(cwd, subagentSessionId)) ?? undefined;
+  }
+
   // Final cancellation checkpoint (PR #2178 R1 BLOCKING #1): never ISSUE a
   // write after the deadline has fired. A write already in flight is abandoned
   // and rolled back server-side when the connection drops; this ensures we
@@ -710,11 +726,12 @@ async function classifyAndRecord(params: {
     return notRecorded("deadline");
   }
 
-  // The row is found by the launch alone: see `buildInvocationInput` for the two keys that
-  // are no longer sent, and why.
+  // The row is found by the launch: see `buildInvocationInput` for the key that is no
+  // longer sent, and why.
   const rowId = await tracker.recordSubagentInvocation(
     buildInvocationInput({
       launch: join.launch,
+      markerInvocationId,
       agentId,
       effectiveTaskId,
       agentType: UNKNOWN_AGENT_TYPE,

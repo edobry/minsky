@@ -29,10 +29,9 @@
  * NO origin remote makes `git remote get-url origin` fail FAST (no
  * network) while still genuinely spawning `git` under the broken PATH —
  * exactly the code path this bug lived in (`deriveRepoFromGit` ->
- * `execWithPath` -> `Bun.spawnSync(["git", ...])`). Each gate's fail-open
- * "could not derive owner/repo" warning path (or, for
- * require-review-before-merge.ts post-mt#2810, its now-loud warning) is
- * hit deterministically and near-instantly.
+ * `execWithPath` -> `Bun.spawnSync(["git", ...])`). Each gate's "could not
+ * derive owner/repo" path is hit deterministically and near-instantly: three
+ * of them warn and allow, and require-review-before-merge.ts refuses (mt#5999).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -163,11 +162,9 @@ describe("merge-gate entrypoints survive PATH=/nonexistent (mt#2810 regression)"
     it(`${hookFilename} never crashes with a raw ENOENT stack`, () => {
       const result = runGateWithBrokenPath(hookFilename);
 
-      // The core invariant: the hook process itself must never crash. All
-      // four gates are documented fail-open, so a healthy run always exits
-      // 0 here (no PR exists for the bogus task, or repo derivation itself
-      // fails against the origin-less scratch repo — either way, fail-open
-      // + exit 0, never a nonzero crash exit).
+      // The core invariant: the hook process itself must never crash. A
+      // healthy run exits 0 whether it allows or refuses: the refusal is the
+      // JSON on stdout, never a nonzero exit.
       expect(result.exitCode).toBe(0);
 
       // Never a raw, uncaught Bun exception line — this is the exact shape

@@ -58,6 +58,8 @@ describe("replay of recorded launches through the hooks (mt#6074)", () => {
   let store: Map<string, FakeRow>;
   let tracker: SubagentDispatchTracker;
   let unjoined: Set<string>;
+  /** The row the folder's current-invocation marker names, when a test sets one. */
+  let markerRow: string | undefined;
   let stopDeps: StopRecordingDeps;
   let launchDeps: RecordAgentLaunchDeps;
 
@@ -65,6 +67,7 @@ describe("replay of recorded launches through the hooks (mt#6074)", () => {
     store = new Map<string, FakeRow>();
     tracker = new SubagentDispatchTracker(makeFakeDb(store));
     unjoined = new Set<string>();
+    markerRow = undefined;
     const launches = new Map<string, DispatchStamp>();
     stopDeps = {
       resolveJoin: (input, known) =>
@@ -80,6 +83,7 @@ describe("replay of recorded launches through the hooks (mt#6074)", () => {
         const rowId = await tracker.recordSubagentInvocation(
           buildInvocationInput({
             launch: plan.join.launch,
+            markerInvocationId: markerRow,
             agentId: plan.agentId,
             effectiveTaskId: UNKNOWN_TASK_ID,
             agentType: UNKNOWN_AGENT_TYPE,
@@ -192,6 +196,22 @@ describe("replay of recorded launches through the hooks (mt#6074)", () => {
       parentToolUseId: null,
     });
     expect(rowsOfWorker(FOREGROUND_FROM_WORKSPACE)).toHaveLength(1);
+  });
+
+  test("the folder's marker, naming the dispatch into the workspace, does not take the worker", async () => {
+    // The marker of a workspace names the dispatch INTO it. The hook passes it on, and the
+    // tracker asks the launch first, so the worker launched FROM that chat keeps its own row.
+    const otherId = await seedOtherDispatchInto(WORKSPACE);
+    markerRow = otherId;
+
+    await replay(FOREGROUND_FROM_WORKSPACE);
+
+    expect(store.size).toBe(2);
+    expect(store.get(otherId)).toMatchObject({ agentSessionId: null, endedAt: null });
+    expect(rowsOfWorker(FOREGROUND_FROM_WORKSPACE)[0]).toMatchObject({
+      parentToolUseId: FOREGROUND_FROM_WORKSPACE.after.tool_use_id,
+      endedAt: BASE_DATE,
+    });
   });
 
   test("two foreground workers one after the other from the same workspace: two rows", async () => {

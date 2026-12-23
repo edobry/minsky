@@ -57,7 +57,7 @@ describe("resolveStopJoin", () => {
 });
 
 describe("buildInvocationInput", () => {
-  test("keys the row on the launch and on nothing that names another launch's row", () => {
+  test("keys the row on the launch and never on the workspace", () => {
     const input = buildInvocationInput({
       launch: REPORTED,
       agentId: FOREGROUND_WORKER,
@@ -77,8 +77,26 @@ describe("buildInvocationInput", () => {
       toolUseCount: 3,
       totalTokens: null,
     });
-    // The marker's row id and the workspace are the two keys that picked another launch's row.
+    // The workspace is the key that picked another launch's row.
+    expect(input).not.toHaveProperty("subagentSessionId");
     expect(input).not.toHaveProperty("id");
+  });
+
+  test("passes the marker's row on as `id`, which the tracker ranks after the launch", () => {
+    const input = buildInvocationInput({
+      launch: REPORTED,
+      markerInvocationId: "row-the-marker-names",
+      agentId: FOREGROUND_WORKER,
+      effectiveTaskId: "mt#6074",
+      agentType: "unknown",
+      classification: NO_WORKSPACE_CLASSIFICATION,
+      metrics: {},
+      actualModel: null,
+      now: new Date(NOW_MS),
+    });
+
+    expect(input.id).toBe("row-the-marker-names");
+    expect(input.parentToolUseId).toBe(REPORTED.parentToolUseId);
     expect(input).not.toHaveProperty("subagentSessionId");
   });
 });

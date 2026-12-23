@@ -11,9 +11,9 @@ logs to stderr and exits 0. It must never block a subagent stop.
 ## What it writes
 
 `tasks.dispatch` writes a PENDING row at dispatch time (`dispatch-command.ts`, Step 5) carrying
-`task_id`, `agent_type`, `suggested_model`, `started_at`, and the pessimistic placeholder
-`outcome: "crashed-no-output"`. This hook is what turns that placeholder into a real record. It
-owns, exclusively:
+`task_id`, `agent_type`, `suggested_model`, `started_at`, and the placeholder
+`outcome: "pending"`, as every dispatch-time writer does. This hook is what turns that placeholder
+into a real record. It owns, exclusively:
 
 | Column                                                     | Source                                                    |
 | ---------------------------------------------------------- | --------------------------------------------------------- |
@@ -71,7 +71,7 @@ the tracker and therefore never load the module that throws, while no row ever c
 hook-written column. Not handled yet: no CI check loads each hook as its own entry point;
 `scripts/verify-hook-domain-bootstrap.ts` (see Verification) is run by hand.
 
-## The key: the launch, and nothing else
+## The key: the launch
 
 A finished worker is written under one key: `(session_id, tool_use_id)` of the `Agent` call that
 launched it. See "How a launch and its worker are joined" below for where the hook learns it.
@@ -83,6 +83,13 @@ launched it. See "How a launch and its worker are joined" below for where the ho
   of its folder; no prompt or message text), and a warning goes to stderr. `record-agent-launch`
   removes the note when it closes the row. A note that stays for its week is a worker whose row
   nobody closed.
+- **The marker's row** — the current-invocation marker of the folder, when it names a row, is
+  passed along as `id`. The tracker asks the launch key first: `tasks.dispatch` and
+  `tasks.dispatch-recover` write the marker, nothing clears it, and in a workspace it names the
+  dispatch INTO that workspace, not a worker launched from a chat in it. The marker's row is
+  taken in one case, a launch row that has ended while the marker's row is open and has no
+  launch key of its own (a worker continued after a recovery). Not handled yet: a stop whose
+  launch key names no row goes to the marker's row, also when that row has another launch's key.
 - **Unresolved task id** — the hook records anyway, sending `UNKNOWN_TASK_ID`; the tracker's
   UPDATE path drops the sentinel so the real dispatch-time `task_id` survives. Same treatment
   `UNKNOWN_AGENT_TYPE` gets for `agent_type`.
@@ -103,14 +110,13 @@ from `cwd` describes that chat, not the worker's launch:
 - **The workspace**, from the `/sessions/<id>/` segment of `cwd`. It still decides whether the
   workspace is classified (see "Subagents with no workspace"), and it is named in the warning.
 - **The task id**, from the workspace's session record or a `task/mt-N` branch.
-- **The current-invocation marker** of that folder, which names the dispatch INTO the workspace.
 
 Until December 2026 a stop without a known launch was written by these: onto the newest open row
 of the workspace, which belongs to another dispatch and then lost its `ended_at IS NULL` state for
 the watchdog, or as an extra row. A foreground worker launched from a workspace chat took that
 path on every launch, because its launch is reported only after its stop event. With a known
-launch the marker's row and the workspace were still sent ahead of or behind the pair, and could
-select another launch's row when they disagreed with it.
+launch the workspace was still sent behind the pair, and selected another launch's row when no
+row carried the pair.
 
 ## Timeouts
 

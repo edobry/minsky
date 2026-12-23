@@ -48,7 +48,7 @@
  * without the domain layer's services.
  *
  * That is why the mt#4239 additions below RETURN their rejections instead of
- * logging them: a logger would be the first import to erode the invariant, and
+ * logging them: a logger is not among the imports named above, and
  * returning the list keeps the selection logic testable without a logger or a
  * spawned process. The caller owns reporting.
  */
@@ -297,8 +297,8 @@ export interface DrivenSessionMcpResolution {
  * Resolve the whole `--mcp-config` payload for one driven session (mt#4239).
  *
  * Returns the rejections rather than logging them, keeping this module's imports
- * to what the module docblock names, which is what lets the selection logic be tested without a logger
- * or a spawned process.
+ * to what the module docblock names, which is what lets the selection logic be
+ * tested without a logger or a spawned process.
  */
 export function resolveDrivenSessionMcpConfig(
   repoPath: string,

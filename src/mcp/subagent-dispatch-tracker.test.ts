@@ -786,6 +786,16 @@ describe("SubagentDispatchTracker", () => {
       expect(result).toBeNull();
     });
 
+    test("getLatestInvocationForTask does not report a failed read as no rows (mt#6144)", async () => {
+      const failing = new SubagentDispatchTracker({
+        select() {
+          throw new Error("connection lost");
+        },
+      } as unknown as PostgresJsDatabase);
+
+      await expect(failing.getLatestInvocationForTask("mt#2831")).rejects.toThrow("mt#2831");
+    });
+
     test("getLatestInvocationForTask returns the most recently started row", async () => {
       await tracker.recordSubagentInvocation(
         makeInput({ taskId: "mt#2831", startedAt: hoursAgo(2), outcome: OUTCOME_CRASHED })
@@ -1252,6 +1262,67 @@ describe("SubagentDispatchTracker — owner and close (mt#5610)", () => {
     const id = await record({ outcome: "pending", endedAt: hoursAgo(2) });
     expect(await record({ endedAt: hoursAgo(1) })).toBe(id as string);
     expect(store.size).toBe(1);
+  });
+
+  // The marker is written by `tasks.dispatch` and `tasks.dispatch-recover` only
+  // and is never cleared, so a later launch into the workspace stops with a
+  // marker that still names the earlier row.
+  test("a Stop with an old marker closes the row its launch opened (mt#6144)", async () => {
+    const oldId = await record({ outcome: "pending", startedAt: hoursAgo(3) });
+    await record({ endedAt: hoursAgo(2) });
+    const newId = await record({
+      outcome: "pending",
+      parentAgentSessionId: DISPATCHED_BY,
+      parentToolUseId: "toolu_new",
+    });
+
+    const stopped = await record({
+      id: oldId as string,
+      parentAgentSessionId: DISPATCHED_BY,
+      parentToolUseId: "toolu_new",
+      endedAt: hoursAgo(1),
+    });
+
+    expect(stopped).toBe(newId);
+    expect(store.get(newId as string)?.endedAt).toEqual(hoursAgo(1));
+    expect(store.get(oldId as string)?.endedAt).toEqual(hoursAgo(2));
+    expect(store.get(oldId as string)?.parentToolUseId).toBeNull();
+  });
+
+  // A worker continued after a recovery keeps the launch of its first attempt.
+  test("the marker's open row wins over an ended launch row, and keeps its own key (mt#6144)", async () => {
+    const launch = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_first" };
+    const firstId = await record({ outcome: "pending", startedAt: hoursAgo(3), ...launch });
+    await record({ endedAt: hoursAgo(2), ...launch });
+    const resumedId = await record({ outcome: "pending" });
+
+    const stopped = await record({ id: resumedId as string, endedAt: hoursAgo(1), ...launch });
+
+    expect(stopped).toBe(resumedId);
+    expect(store.get(resumedId as string)).toMatchObject({
+      endedAt: hoursAgo(1),
+      parentToolUseId: null,
+    });
+    expect(store.get(firstId as string)?.endedAt).toEqual(hoursAgo(2));
+  });
+
+  // `dispatch-recover` can take a live worker for dead. The new worker then has
+  // the marker's row, and the old one may still stop.
+  test("a late Stop of the old launch leaves the new launch's row open (mt#6144)", async () => {
+    const first = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_first" };
+    const second = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_second" };
+    const firstId = await record({ outcome: "pending", startedAt: hoursAgo(3), ...first });
+    await record({ endedAt: hoursAgo(2), ...first });
+    const resumedId = await record({ outcome: "pending" });
+    await record({ outcome: "pending", ...second });
+
+    const stopped = await record({ id: resumedId as string, endedAt: hoursAgo(1), ...first });
+
+    expect(stopped).toBe(firstId);
+    expect(store.get(resumedId as string)).toMatchObject({
+      endedAt: null,
+      parentToolUseId: "toolu_second",
+    });
   });
 
   test("closeInvocations reports a failed write as null", async () => {

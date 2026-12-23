@@ -6,6 +6,7 @@ import { FakeSessionProvider } from "./session/fake-session-provider";
 import { mergeSessionPr } from "./session/session-merge-operations";
 import { approveSessionPr } from "./session/session-pr-approval-operations";
 import { FakeTaskService } from "./tasks/fake-task-service";
+import { mergeTurnForTest } from "./session/merge-turn/testing";
 
 const session = "test-session";
 const taskId = "265";
@@ -58,6 +59,7 @@ function fixture(prApproved: boolean) {
     deps: {
       gitService,
       sessionDB,
+      mergeTurn: mergeTurnForTest(),
       taskService,
       createRepositoryBackend,
       createRepositoryBackendForSession: createRepositoryBackend,
