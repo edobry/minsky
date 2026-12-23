@@ -298,6 +298,23 @@ describe("notifyPrincipal", () => {
     expect(sent["text"]).toBe("mt#3228\n\nPR is up");
   });
 
+  test("only a silent message carries the field that turns the sound off", async () => {
+    const bodies: string[] = [];
+    const channel = configured(async (_url, init) => {
+      bodies.push(String(init?.body));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }));
+    });
+    await notifyPrincipal({ message: "hi", deps: channel });
+    await notifyPrincipal({ message: "hi", silent: false, deps: channel });
+    await notifyPrincipal({ message: "hi", silent: true, deps: channel });
+    const plain = { chat_id: "999", text: "hi", disable_web_page_preview: true };
+    expect(bodies).toEqual([
+      JSON.stringify(plain),
+      JSON.stringify(plain),
+      JSON.stringify({ ...plain, disable_notification: true }),
+    ]);
+  });
+
   test("reports not-configured rather than throwing on a bare machine", async () => {
     const result = await notifyPrincipal({ message: "hi", deps: deps() });
     expect(result.delivered).toBe(false);

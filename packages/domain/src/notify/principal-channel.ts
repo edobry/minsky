@@ -505,6 +505,11 @@ export interface NotifyPrincipalOptions {
    */
   taskId?: string;
   /**
+   * Deliver without a sound (mt#6091): the message arrives and waits. Absent or
+   * false sends the same request as before this field existed.
+   */
+  silent?: boolean;
+  /**
    * REQUIRED (ADR-026 tier 2, mt#3609). Production callers pass
    * {@link createRealPrincipalChannelDeps}; tests pass fakes. There is no
    * default, so a caller that forgets cannot silently send over the real
@@ -563,6 +568,7 @@ export async function notifyPrincipal(
     text,
     ...(opts.replyToMessageId === undefined ? {} : { replyToMessageId: opts.replyToMessageId }),
     ...(topic === null ? {} : { messageThreadId: topic.messageThreadId }),
+    ...(opts.silent === true ? { disableNotification: true } : {}),
     fetchFn: deps.fetchFn,
     ...(markTopicDead
       ? { onThreadNotFound: (threadId: number) => markTopicDead(chatId, threadId) }

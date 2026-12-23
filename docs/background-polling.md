@@ -464,6 +464,19 @@ simulated minutes of renewals and the local Cockpit response endpoint.
   Chats that have been idle for more than 24 hours, because the list of running chats drops them.
 - **Production status:** **available (Claude desktop app).**
 
+### 2.16 `capacity-notices` — the Ops loop that messages the principal about the Claude plan
+
+- **Class:** A (push), but pushed to the **principal's phone**, NOT agent context.
+- **Shape:** local Ops runs it every five minutes on a Mac enrolled for Conductor sampling
+  (`src/commands/ops/conductor.ts`). A child process decides from stored readings and files each
+  event once in a local file; Ops sends what is waiting with `notifyPrincipal`. No model and no
+  provider request.
+- **What it tells:** a renewed week, stopped readings, a reset that is due, a shared week at 95%.
+- **Limits:** one message per event, at most three in 24 hours.
+- **Not covered:** Ops not running, or the Mac off or asleep. No chat is told.
+- **Details:** [conductor-notices.md](conductor-notices.md).
+- **Production status:** **wired.**
+
 ---
 
 ## 3. Decision matrix

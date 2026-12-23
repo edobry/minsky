@@ -24,6 +24,9 @@ import type { CredentialProvider, CredentialCheckResult } from "../types";
 
 export const TELEGRAM_PULUMI_SECRET_KEY = "secrets:minsky-reviewer-telegram-bot-token";
 
+/** Same bound as the chat-id read of the principal channel. A normal read takes about 1.5 s. */
+const READ_TIMEOUT_MS = 5_000;
+
 /**
  * Resolve the infra/ directory (Pulumi project home) from the server's cwd.
  * `existsFn` is injectable for hermetic tests (no real fs).
@@ -218,12 +221,21 @@ async function storeInPulumi(token: string): Promise<{ location: string }> {
 async function readFromPulumi(): Promise<string | null> {
   const infraDir = resolveInfraDir();
   if (!infraDir) return null;
-  // NOTE (mt#2729): shares the same un-timeout-bounded-subprocess gap as
-  // storeInPulumi above — out of scope for this task, follow-up note only.
+  // Bounded (mt#6091): Ops reads this in its own process, and on a network that swallows requests
+  // `pulumi` runs for minutes, which would stop every Ops loop. SIGKILL because a stuck `pulumi`
+  // can outlast a polite signal.
   const proc = Bun.spawnSync(
     ["pulumi", "-C", infraDir, "config", "get", TELEGRAM_PULUMI_SECRET_KEY],
-    { stdout: "pipe", stderr: "pipe", env: pulumiEnv() }
+    {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: pulumiEnv(),
+      timeout: READ_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    }
   );
+  // Cut off is not unset: a failed read must stay a failure, so that the caller asks again.
+  if (proc.exitedDueToTimeout) throw new Error("pulumi config get did not finish in time");
   if (proc.exitCode !== 0) return null;
   const token = proc.stdout.toString().trim();
   return token || null;
