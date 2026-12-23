@@ -22,7 +22,7 @@ from agent.comparison import arms
 
 HERE = Path(__file__).resolve().parent
 # The files that make up the runner; `runner_sha256` is run.py's, as rescore.py writes it.
-RUNNER_FILES = ('run.py', 'arms.py', 'pins.py', 'score.py', 'cost.ts')
+RUNNER_FILES = ('run.py', 'arms.py', 'pins.py', 'score.py', 'cost.ts', 'situations.py', 'scorers.py', 'closing_question.ts')
 # `scripts/cli-entry.ts` runs this build of the shim in place of the commit's source when it exists.
 SHIM_BUNDLE = 'dist/mcp-shim.js'
 

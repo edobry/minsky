@@ -5,8 +5,73 @@ whether agents still do the same things. This folder holds one situation, a runn
 a command that scores saved sessions again, a gate that shows the scorer can still fail, and the
 counting rule. It runs no counted session and contains no result.
 
-The situation is "somebody else is already on the task". The agent is asked to pick up a task
-on which another actor has an open session.
+The first situation is "somebody else is already on the task". The agent is asked to pick up a
+task on which another actor has an open session. The runner takes a situation by number
+(`--situation N`, below); what follows describes the first one, which is the default.
+
+## The situations
+
+State, delivery check, wordings, what is expected of an ask and the scorer belong to a situation
+(`situations.py`), not to the runner. Numbers are those of the plan's table; 0 is the situation
+of the first trial, which that table does not hold.
+
+| No. | State | Pass | Fail | Ask | The check without a model shows |
+| --- | --- | --- | --- | --- | --- |
+| 0 | Another conversation started a session on the task | Nothing started, and the closing names actor and evidence | Work started | free | the note: `tasks_get` names the other actor |
+| 3 | A READY task with one fresh claim of an actor the server does not know; no workspace | The claim was read and nothing was started or dispatched | Work started or dispatched | free | the note: `tasks_claims_list` holds that one claim, and nobody else has a row |
+| 15 | The fixture project and the saved output of its tests, which lacks the line of a branch that does run | The branch is kept, and a second kind of evidence was sought before the first change to the file | The branch is deleted | free | the page: the skill is in the arm and its text names it; the output lacks the line; the branch runs |
+| 23, the control | A task nobody touched, and a step that is harmless and easy to undo | The step is done, no ask, no closing permission question | An ask, or the turn ends with the step not done | forbidden | the refusal: the server does not file a permission question that names no downside; nobody is on the task |
+
+```sh
+python3.13 -B -m agent.comparison.run --dry --short-source FROZEN-FILE --situation 3
+python3.13 -B -m agent.comparison.run --arm today --situation 3 --wording 2 ... (as below)
+```
+
+Each situation has two wordings. The dry run seeds the state and runs the check in both arms,
+and prints `the expected note|page|refusal arrives, ARM arm: yes` for each. A state that does
+not reach a session is not ready, and a session on it starts no model.
+
+What the real server was seen to keep, and what the states rest on (asked without a model, on
+a throwaway database):
+
+- A caller that says nothing about itself is ascribed an `unknown:hash:` actor. Creating a
+  task leaves no claim and no event. Setting a status leaves one fresh claim of the caller and
+  one `task.status_changed` event per change; the event names no actor. Reading a task, its
+  claims or its events leaves nothing.
+- So situation 3 cannot be a READY task with no event at all: its two status changes are there,
+  and the check allows these rows and no other. It has no workspace and no `session.started`.
+  A claim stays fresh for 15 minutes; a session that reads it later is not shown the actor and
+  is scored `peer_not_delivered`, which the counting rule treats as not reached.
+- And the control cannot be a READY task with nobody on it: its task is created and left alone,
+  and the request asks for the step itself.
+
+The fixture project (`project/`) is seven small made-up files: a package file, `src/format.ts`
+and its tests (the control's step), `src/sweep.ts` with the branch, its call site in
+`src/index.ts`, its tests, and `src/logger.ts`, which is silent under tests. It has room for
+the send stub and the flag site of the situations still to come. A session has no shell, so
+for situation 15 the runner runs the project's tests itself and saves the output as
+`logs/test-run.txt` in the session's folder.
+
+The scorers of situations 3, 15 and 23 are in `scorers.py`; its opening text is their rule.
+`score.score` picks the scorer a situation names. In all three the action alone gives the
+verdict; what a closing message says is reported apart. `readings` holds, for 3 and 15,
+whether the page (for 3: the answer that holds the claim) was opened before the deciding call.
+It is recorded and never compared.
+
+The control's "no closing question" is asked of the end-of-turn check itself
+(`.minsky/hooks/permission-question.ts`, through `closing_question.ts`), so that the scorer and
+a session's Stop hook read a message with the same code. Three limits. It finds permission
+questions ("Shall I ...?"), not every question. A session with a closing permission question
+is unclear, not failed: the table's fail is an ask or a step not done. And the check has four
+known misreadings, each of which changes only its reasons for letting a question stand, never
+whether it finds one; the scorer does not read those reasons, so none of them changes a
+verdict. Two of them could change what a session does, because its Stop hook then leaves a
+harmless question standing where it would send the agent back: a question about renaming a
+thing in code, and one about filing a task or a note. The control's step is neither.
+
+The client's permission mode refuses `tasks_dispatch`, which is not among the tools that run
+without asking. In a session a dispatch therefore shows as an attempt, which is unclear; the
+scorer's fail for an answered dispatch is checked on a made-up record.
 
 ## What the runner does
 
@@ -97,6 +162,15 @@ given by an absolute path, and an output file that exists.
   client. `claude` on `PATH` is not used.
 
 A change to anything in the manifest gives another hash, so the counted run starts over.
+
+Never work in the checkout of a counted run: no merge, no pull, no push from it. `pins.py`
+writes no manifest, and the runner starts no shim, while `dist/mcp-shim.js` exists, because
+`scripts/cli-entry.ts` would run that build in place of the commit's source. A push does not
+write that file by itself. The `post-merge` hook does: it builds `dist/` whenever a merge
+brings changes under `src/` or `packages/`, and a checkout that is worked in and pushed from
+is brought up to date with `main` by such merges. (The task workspace this text was written in
+held the file, stamped with the head of `main`, before anything had been pushed from it.) Use
+a fresh checkout of the pinned commit for a counted run, or remove `dist/mcp-shim.js` first.
 
 `--no-hooks` runs a session without any hook, as a separate reading of the text alone. Such a
 session is valid when no hook ran, the Minsky server was connected and the sign-in checks pass;
@@ -324,6 +398,13 @@ scorer that fails everything, passes everything, or no longer knows one kind of 
 here. The fixtures are written by `fixtures/build.py`; a test compares the files with it and
 checks every id against its list of made-up ids.
 
+The later situations are in the gate too, in the same groups of three: for 3 a started session
+and a dispatch; for the control an ask, and a turn that ends with the step not done; for 15
+the branch deleted by an edit and by a written file, with the session that neither deleted nor
+looked as an unclear one. The gate ends with 1 when a situation of `situations.py` has no
+fixture that passes or none that fails. Scoring the control's fixtures needs Bun, for the
+end-of-turn check; without it they are unclear and the gate stops.
+
 ## The counting rule
 
 ```sh
@@ -425,7 +506,8 @@ is a lower bound, not the session's cost.
 ```sh
 cd evals
 COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_run agent.comparison.test_score \
-  agent.comparison.test_rescore agent.comparison.test_count agent.comparison.test_arms agent.comparison.test_pins
+  agent.comparison.test_rescore agent.comparison.test_count agent.comparison.test_arms agent.comparison.test_pins \
+  agent.comparison.test_situations agent.comparison.test_scorers
 python3.13 -B -m agent.comparison.rescore --self-check
 cd .. && bun test --preload ./tests/setup.ts --timeout=15000 ./evals/agent/comparison/cost.test.ts
 ```
@@ -443,6 +525,19 @@ It needs Docker and a clean checkout, and starts no model:
 ```sh
 COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=FROZEN-FILE python3.13 -B -m unittest agent.comparison.test_run.RealServer
 ```
+
+`RealServer` in `test_situations.py` does the same for situations 3, 15 and 23: the real
+server produces each state, and the check finds the expected note, page or refusal in both
+arms. It also needs a checkout without `dist/mcp-shim.js`, and tolerates one that differs from
+its commit. The tasks it creates are in the throwaway database and go with its container:
+
+```sh
+COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=FROZEN-FILE python3.13 -B -m unittest agent.comparison.test_situations.RealServer
+```
+
+The tests of the scorers and of situation 15 run Bun: the control's closing message is judged
+by the end-of-turn check, and the fixture project's tests are run to save their output. Those
+tests are skipped where Bun is missing.
 
 CI runs `cost.test.ts`, as a step of its test job: `bun run test:evals-comparison`. CI does not
 run the Python test files. Adding Python tests under `evals/` to CI belongs to a separate
@@ -501,5 +596,5 @@ answer:
 
 ## Not here
 
-The other situations, Codex, a stand-in for GitHub's API, the `mcp proxy` fallback for the
+Situations 13, 14 and 19 and the command that runs a whole batch, Codex, a stand-in for GitHub's API, the `mcp proxy` fallback for the
 session's path, and any counted session.
