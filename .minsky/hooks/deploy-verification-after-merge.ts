@@ -185,8 +185,9 @@ export interface LocalTargetHint {
  *   the operator was asked to restart daemons that were about to restart
  *   themselves. So this branch says, in as many words, not to ask, and ends with
  *   what a restart that never comes means and how to force one.
- * - A service only a person restarts. That process is the operator's, and the
- *   reader asks first.
+ * - A service a merge does not reach by itself. The service is the operator's,
+ *   so the reader does not restart or deploy it without asking; each service's
+ *   own line says how the change gets in, and who brings it in.
  */
 function renderLocalTargetLines(
   affectedServices: readonly string[],
@@ -228,12 +229,12 @@ function renderLocalTargetLines(
   if (manual.length > 0) {
     lines.push(
       "",
-      `**Local target(s): ${names(manual)}.** These run as a process on the`,
-      "operator's machine (`platform: local` in `deploy.config.ts`); NOTHING deploys them on",
-      "merge. The wait above answers at once: SUCCESS only if the running process started",
-      "after the merge and its commit contains the merge commit, otherwise a restart-required",
-      "error. Until then the change is merged, not live. The process is the operator's —",
-      "ask before restarting it:",
+      `**Local target(s): ${names(manual)}.** These run on the operator's`,
+      "machine (`platform: local` in `deploy.config.ts`) and NOTHING deploys them on merge:",
+      "the new version does not arrive by itself. The wait above answers at once: SUCCESS only",
+      "if the running instance started after the merge and its commit contains the merge commit,",
+      "otherwise an error. Until then the change is merged, not live. Each line below says how",
+      "it gets in. The service is the operator's: do not restart or deploy it without asking.",
       ...manual.map((s) => `  - \`${s}\`: ${localHints[s]?.restart}`)
     );
   }

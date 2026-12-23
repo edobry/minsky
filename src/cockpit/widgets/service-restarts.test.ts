@@ -1,6 +1,6 @@
 /**
  * The restart block both service status cards share: the restart-loop rule,
- * the payload projection, and the three deploy configs' tray daemon names.
+ * the payload projection, and the deploy configs' tray daemon names.
  */
 import { describe, expect, test } from "bun:test";
 import { join } from "path";
@@ -12,6 +12,7 @@ import {
   toRestartPayload,
   type ServiceRestartData,
 } from "./service-restarts";
+import { describeDeclaredTarget } from "./declared-target";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..");
 const CRASH_AT = "2026-12-19T22:30:54.123Z";
@@ -147,7 +148,6 @@ describe("the tray daemon each local service declares", () => {
   const EXPECTED: Record<string, string> = {
     cockpit: "cockpit",
     "minsky-mcp": "mcp",
-    reviewer: "reviewer",
   };
 
   for (const [service, daemon] of Object.entries(EXPECTED)) {
@@ -157,4 +157,12 @@ describe("the tray daemon each local service declares", () => {
       expect(config.local?.trayDaemon).toBe(daemon);
     });
   }
+
+  test("the reviewer names none: it runs in the cluster, which the tray does not supervise", async () => {
+    const { config } = await resolveDeploymentConfig("reviewer", REPO_ROOT);
+
+    // Read by the adapter and the cards as "unknown", with no restart bound.
+    expect(config.local?.trayDaemon).toBeUndefined();
+    expect(describeDeclaredTarget(config).restartExpectedWithinSeconds).toBeNull();
+  });
 });

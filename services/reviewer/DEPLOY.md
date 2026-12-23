@@ -1,12 +1,9 @@
 # Deploying minsky-reviewer to Railway
 
-> **Paused.** Since 2026-12-15 the live reviewer runs locally on the operator's Mac (see
-> [Local development](README.md#local-development) in the README) and
-> `.github/workflows/deploy-reviewer.yml` is disabled. Deploying a reviewer change currently means
-> updating the checkout and restarting the reviewer from the cockpit tray app's menu (**Reviewer
-> daemon → Restart**), which supervises it. Do not start a second copy with
-> `bun scripts/local-start.ts` while the tray supervises it; see
-> [Running it under the tray app](README.md#running-it-under-the-tray-app) in the README. Check what
+> **Paused.** The live reviewer runs on the operator's Mac, in the local Minikube cluster (since
+> 2026-12-22), and `.github/workflows/deploy-reviewer.yml` is disabled. A merged reviewer change does
+> not arrive by itself: the Local production chat brings the new image in with
+> `deploy/minikube/deploy.ts --service reviewer` ([how](../../deploy/minikube/DEPLOY.md)). Check what
 > is running with `deployment_wait-for-latest service=reviewer notBefore=<merge time>
 expectCommitSha=<merge sha>`, or by reading `commit` and `startedAt` from the reviewer's `/health`.
 > Everything below describes the Railway path, kept so the service can move back by setting `PLATFORM`

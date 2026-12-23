@@ -342,7 +342,9 @@ describe("platform-aware reminder (mt#5327 review)", () => {
   const RESTART =
     "update the checkout that holds `services/reviewer`, then restart with `bun scripts/local-start.ts`";
   const HINT: LocalTargetHint = { restart: RESTART };
-  const ASK_FIRST = "ask before restarting it:";
+  const ASK_FIRST = "do not restart or deploy it without asking.";
+  /** The heading of the wording for services that restart on their own. */
+  const SELF_HEADING = "restart themselves";
   const SELF_RESTARTING: LocalTargetHint = {
     restart: RESTART,
     selfRestart: {
@@ -366,7 +368,7 @@ describe("platform-aware reminder (mt#5327 review)", () => {
     expect(r).toContain("NOTHING deploys them on");
     expect(r).toContain(RESTART);
     expect(r).toContain(ASK_FIRST);
-    expect(r).not.toContain("restart themselves");
+    expect(r).not.toContain(SELF_HEADING);
   });
 
   test("a self-restarting local service is told to update the checkout and re-check, not to ask", () => {
@@ -400,7 +402,7 @@ describe("platform-aware reminder (mt#5327 review)", () => {
     expect(r).toContain("Local target(s) that restart themselves: `minsky-mcp`.");
     expect(r).toContain("**Local target(s): `reviewer`.**");
     expect(r).toContain(`  - \`reviewer\`: ${RESTART}`);
-    expect(r.indexOf("restart themselves")).toBeLessThan(r.indexOf(ASK_FIRST));
+    expect(r.indexOf(SELF_HEADING)).toBeLessThan(r.indexOf(ASK_FIRST));
   });
 
   test("a Railway service gets no local wording", () => {
@@ -489,19 +491,37 @@ describe("platform-aware reminder (mt#5327 review)", () => {
 
 test("loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)", async () => {
   const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
-  expect(hints["reviewer"]?.restart).toContain("Reviewer daemon → Restart");
+  expect(hints["reviewer"]?.restart).toContain("deploy.ts --service reviewer");
   // minsky-mcp is the local daemon too (mt#5336), restarted with its own command.
   expect(hints["minsky-mcp"]?.restart).toContain("minsky mcp restart --execute");
 });
 
-test("both of this repository's local services declare that they restart themselves", async () => {
+test("minsky-mcp and minsky-ops declare that they restart themselves", async () => {
   const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
-  for (const service of ["reviewer", "minsky-mcp"]) {
+  for (const service of ["minsky-mcp", "minsky-ops"]) {
     const self = hints[service]?.selfRestart;
     expect(self?.how.length).toBeGreaterThan(0);
     expect(self?.expectWithinSeconds).toBe(120);
     expect(self?.overdueMinutes).toBe(10);
   }
-  expect(hints["reviewer"]?.selfRestart?.forceCommand).toContain("Reviewer daemon → Restart");
+  // The Mac's Ops restarts itself; the one in the cluster comes in like the Reviewer.
+  expect(hints["minsky-ops"]?.selfRestart?.how).toContain("deploy.ts --service ops");
   expect(hints["minsky-mcp"]?.selfRestart?.forceCommand).toBe("minsky mcp restart --execute");
+});
+
+test("the post-merge hint for a Reviewer file says how a new version gets in (mt#6137)", async () => {
+  const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
+  const reminder = buildDeployVerificationReminder(
+    ["services/reviewer/src/server.ts"],
+    ["reviewer"],
+    hints
+  );
+  expect(reminder).toContain("does not arrive by itself");
+  expect(reminder).toContain("deploy.ts --service reviewer");
+  expect(reminder).toContain("Local production");
+  expect(reminder).toContain("mt#6013");
+  expect(reminder).not.toContain("restarts itself");
+  expect(reminder).not.toContain("that restart");
+  expect(reminder).not.toContain("ask before restarting");
+  expect(reminder).not.toMatch(/tray|Reviewer daemon/i);
 });

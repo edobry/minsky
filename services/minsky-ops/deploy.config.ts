@@ -15,6 +15,12 @@
  * machine runs the loops: stopping the ops daemon from the tray stops them,
  * and a tray installed before the Ops entry existed runs none.
  *
+ * Since 2026-12-22 one loop, the package lifecycle, runs in the Minikube
+ * cluster instead. This declaration is about the Mac's ops daemon only: the Ops
+ * in the cluster gets a new version like the Reviewer, through
+ * `deploy/minikube/deploy.ts --service ops`, run by the Local production chat
+ * (until mt#6013), and `deployment_wait-for-latest` does not see it.
+ *
  * Locally the adoption sweeper and the package-lifecycle sweep are on by
  * default, as they were on Railway, and so is the daily check of table writes.
  * No `_EXECUTE` flag is set anywhere, so they log their plan and write nothing.
@@ -177,7 +183,9 @@ export default defineDeployment({
     selfRestart: {
       how:
         "the ops daemon checks the checkout once a minute and, when the new commits touch code " +
-        "it loads, exits as soon as no loop is mid-run; the tray respawns it",
+        "it loads, exits as soon as no loop is mid-run; the tray respawns it. This is the Mac's Ops " +
+        "only: the Ops in the cluster does not restart, a new version of it comes in through " +
+        "deploy/minikube/deploy.ts --service ops, run by the Local production chat",
       // One check interval, plus the wait for a running loop and the respawn.
       expectWithinSeconds: 120,
     },

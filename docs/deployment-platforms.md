@@ -348,11 +348,11 @@ v1 polls the `SERVICE_DEPLOYMENTS_QUERY` directly.
 
 ## Local adapter
 
-`platform: "local"` declares a service that runs as a process on an operator's
-machine, rather than deployed to a hosting platform. Two services use it: the
-reviewer, published through a tunnel, and `minsky-mcp`, which is the shared
-local daemon on `http://127.0.0.1:48765` (loopback only, so its `publicUrl` is
-that origin). The reviewer's declaration:
+`platform: "local"` declares a service that runs on an operator's machine,
+rather than deployed to a hosting platform. The reviewer (in a local Minikube
+cluster, published through a tunnel), `minsky-mcp` (the shared local daemon on
+`http://127.0.0.1:48765`, loopback only, so its `publicUrl` is that origin),
+`minsky-ops` and the cockpit use it. The reviewer's declaration:
 
 ```ts
 // services/reviewer/deploy.config.ts (abridged)
@@ -360,18 +360,14 @@ export default defineDeployment({
   platform: "local",
   healthUrl: "https://<node>.ts.net/health",
   local: {
-    // The tray app supervises the reviewer, so its restart is the tray's
-    // menu action rather than the script the tray runs.
-    startCommand: "the tray menu's Reviewer daemon → Restart",
-    workingDirectory: "services/reviewer",
-    port: 3000,
+    // Printed by the check and by the hint after a merge: the command that
+    // brings a new version in, and who runs it.
+    startCommand: "deploy/minikube/deploy.ts --service reviewer (...)",
+    workingDirectory: "deploy/minikube",
+    port: 51284,
     publicUrl: "https://<node>.ts.net",
-    // The reviewer restarts itself once the checkout holds new code, so
-    // tools say "update the checkout and check again", not "restart it".
-    selfRestart: { how: "...", expectWithinSeconds: 120 },
-    // The name the tray app supervises it under, so its restart history can
-    // be read from the tray's log.
-    trayDaemon: "reviewer",
+    // No `selfRestart` and no `trayDaemon`: a merge does not reach the
+    // cluster by itself, and the tray app does not supervise it.
   },
   // Optional and unread while platform is "local": kept so moving back to
   // Railway is a change of `platform` alone.
@@ -379,12 +375,16 @@ export default defineDeployment({
 });
 ```
 
-The cockpit tray app supervises the reviewer as its Reviewer daemon entry, so
-its `startCommand` names the tray's Restart rather than starting a second
-process, which would collide with the tray's respawn on the port. The tray's
-restart waits for in-flight reviews before stopping the process. Details are in
-the reviewer README's
-[Running it under the tray app](../services/reviewer/README.md#running-it-under-the-tray-app).
+**A merged reviewer change does not arrive by itself.** GitHub builds an image
+after the merge, and only `deploy/minikube/deploy.ts --service reviewer` brings
+it into the cluster ([how](../deploy/minikube/DEPLOY.md)). The Local production
+chat runs it. So `deployment_wait-for-latest` answers at once that the deploy is
+pending, with the running and the wanted commit, and succeeds once the running
+image contains the merge. The Ops in the same cluster gets a new version the
+same way (`--service ops`); the `minsky-ops` declaration is about the Mac's ops
+daemon, so this check does not see the cluster's one. The reviewer's native
+setup under the tray app is kept as a way back
+([how to go back](../deploy/minikube/MOVE.md)).
 
 The adapter's `getRestartCount` reads the tray app's log
 (`~/.local/state/minsky/logs/tray.log`) for the daemon `local.trayDaemon`
@@ -395,7 +395,7 @@ the log cannot be read. The cockpit's service cards are its consumer.
 
 There is no platform to ask what was deployed, so the service reports it on its
 health endpoint: `commit` (the commit the running code was built from) and
-`startedAt`, which both services emit; the reviewer also emits `host`. A field
+`startedAt`; the reviewer also emits `host`. A field
 the service cannot establish is omitted, never guessed. The adapter maps those
 onto a `DeploymentRecord`, with `createdAt` set to the process start.
 
@@ -440,12 +440,11 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
   What the error asks for depends on whether the service declares
   `local.selfRestart`:
 
-  - The MCP daemon and the reviewer declare it, because each restarts itself once
-    its checkout holds new code. The MCP daemon exits on a tool call after its
-    checkout's HEAD moved and a file it loads changed. The reviewer checks
-    its checkout once a minute and, when the new commits touch a file it
-    loads, exits as soon as no review is in flight. The tray app respawns
-    either one. For these the error says to update the checkout if it is behind
+  - The MCP daemon and the ops daemon declare it, because each restarts itself
+    once its checkout holds new code. The MCP daemon exits on a tool call after
+    its checkout's HEAD moved and a file it loads changed. The ops daemon checks
+    its checkout once a minute. The tray app respawns either one. For these the
+    error says to update the checkout if it is behind
     and to run the check again after the declared delay, and says not to ask
     the operator for a restart.
   - Which files a service loads is worked out from its imports (see
@@ -455,7 +454,8 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
     error says what a service that has still not restarted after five times
     its declared delay means, and names the command that forces a restart.
   - A local service that does not declare it is replaced only when someone
-    restarts it, so the error names the restart command and directory.
+    restarts or redeploys it, so the error names its `startCommand` and
+    directory. The reviewer is one.
 
 - `expectCommitSha` is judged by containment: a process started after later
   merges still runs the expected commit, so a running commit that contains it
@@ -475,8 +475,8 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
 - The health URL is declared per platform in the service's config, so moving
   between `local` and `railway` switches the probed URL with the platform.
 - `deployment_logs` is not supported; the output goes wherever the process
-  writes it (for the reviewer under the tray app,
-  `~/.local/state/minsky/logs/reviewer-stderr.log`).
+  writes it (for the reviewer, the cluster's log:
+  `kubectl logs deployment/reviewer`).
 
 The scheduled post-deploy health monitor keeps probing a local service's
 health URL when that URL is reachable from elsewhere (the reviewer's tunnel
@@ -535,6 +535,11 @@ loop and while a tick is unsettled. The cockpit's ops daemon card reads both.
 `healthUrl` is that daemon's own `/health`. Stopping the daemon from the tray
 stops the loops until it is started again, and a machine whose installed tray
 predates the Ops entry runs none. The cockpit daemon has no part in them.
+
+On the machine with the local cluster, the package lifecycle runs in the
+cluster's Ops instead. That one does not restart itself: a new version comes in
+through `deploy/minikube/deploy.ts --service ops`, run by the Local production
+chat.
 
 **A due loop is started by one process only.** The daemon keeps the loops'
 record in `~/.local/state/minsky/ops-loops.json`. Reading that record, deciding
@@ -683,7 +688,8 @@ automatically once the service's `deploy.config.ts` declares `platform: "vercel"
 
 The MCP daemon, the reviewer and the ops daemon restart for a merge only when it changes a file
 they load. `packages/domain/src/deployment/restart-rule.ts` is that one rule. The services decide
-with it, their status cards use it, and so does the check after a merge.
+with it, their status cards use it, and so does the check after a merge. For the reviewer in the
+cluster the rule only says which merges concern it: it does not restart itself there.
 
 - **Code** counts when the service imports it, directly or not, statically or dynamically. The
   imports are followed in the checkout each time its HEAD has moved (`loaded-files.ts`). A service

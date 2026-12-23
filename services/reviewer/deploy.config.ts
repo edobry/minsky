@@ -1,27 +1,26 @@
 /**
  * Deployment-target declaration for the PR reviewer (`minsky-reviewer[bot]`).
  *
- * # Current target: local (since 2026-12-15, mt#5248 / mt#5327)
+ * # Current target: local, in the Minikube cluster (since 2026-12-22, mt#5984)
  *
- * The live reviewer runs on the principal's Mac, supervised by the cockpit tray
- * app as its "Reviewer daemon" entry (mt#5352; a launchd job before that). The
- * tray runs `scripts/local-start.ts` from this directory and respawns it whenever
- * the process exits. The reviewer is
- * published through Tailscale Funnel, and the GitHub App's webhook points at that
- * Funnel host. A merged reviewer change is live only once that process restarts
- * from a checkout containing it; `deployment_wait-for-latest` reports exactly that
- * for a `local` target.
+ * The live reviewer runs on the principal's Mac, in the local Minikube cluster,
+ * and answers on 127.0.0.1:51284. It is published through Tailscale Funnel, and
+ * the GitHub App's webhook points at that Funnel host.
  *
- * The reviewer restarts itself (`src/staleness-exit.ts`): once the checkout's
- * HEAD has moved and the commits in between touch a file the reviewer loads
- * (the post-merge check names this service for the same files), it waits until no
- * review is in flight and exits, and the tray respawns it. So after a merge the
- * usual step is to update the local checkout, which `selfRestart` below declares.
+ * A merge does not reach it by itself. GitHub builds an image after the merge,
+ * and only `deploy/minikube/deploy.ts --service reviewer` brings an image into
+ * the cluster (`deploy/minikube/DEPLOY.md`). The Local production chat runs it,
+ * until mt#6013 decides what does so by itself. So there is no `selfRestart`
+ * here: `deployment_wait-for-latest` answers at once that the deploy is
+ * pending, and succeeds once the running image contains the merge.
  *
- * `startCommand` is the manual fallback, and it is the tray's Restart, not
- * `local-start.ts`: that restart waits for in-flight reviews before stopping the
- * process. Starting a second copy by hand while the tray supervises it collides
- * on port 3000. See the README's "Running it under the tray app" section.
+ * `startCommand` is what the hint after a merge and that error print, so it
+ * names the command and who runs it. There is no `trayDaemon`: the tray app's
+ * restart records are not about the cluster.
+ *
+ * The native reviewer under the tray app is the way back until 2027-01-05
+ * (`deploy/minikube/MOVE.md`). Going back to it also means restoring its
+ * declaration here (port 3000, `trayDaemon`, `selfRestart`).
  *
  * The Railway block below is kept, unread, and the health URL is chosen by
  * platform, so moving back is a change of `PLATFORM` alone (plus re-enabling
@@ -64,17 +63,13 @@ export default defineDeployment({
   platform: PLATFORM,
   healthUrl: HEALTH_URLS[PLATFORM],
   local: {
-    startCommand: "the tray menu's Reviewer daemon → Restart",
-    workingDirectory: "services/reviewer",
-    port: 3000,
+    startCommand:
+      "deploy/minikube/deploy.ts --service reviewer (the deploy is pending until the Local " +
+      "production chat has run it, so tell that chat; until mt#6013; options in " +
+      "deploy/minikube/DEPLOY.md)",
+    workingDirectory: "deploy/minikube",
+    port: 51284,
     publicUrl: LOCAL_PUBLIC_URL,
-    trayDaemon: "reviewer",
-    selfRestart: {
-      how:
-        "it checks the checkout once a minute and, when the new commits touch a file it " +
-        "loads, exits as soon as no review is in flight; the tray respawns it",
-      expectWithinSeconds: 120,
-    },
   },
   railway: {
     projectId: "41e5ee9c-49e6-44ff-9bfe-7f03d0e94d4b",

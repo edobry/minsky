@@ -439,7 +439,9 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
         return (
           `The local instance started at ${record.createdAt}` +
           `${record.commitHash ? ` on commit ${record.commitHash}` : ""}, before ` +
-          `${options.notBefore}, so it is not running this change.`
+          `${options.notBefore}, so it is not running this change` +
+          // The check after a merge passes both bounds, and this one answers first.
+          `${options.expectCommitSha ? ` (wanted: ${options.expectCommitSha})` : ""}.`
         );
       }
     }
