@@ -62,7 +62,8 @@
 //
 // Also matches the native `Read` tool, for the protected folder, the key files
 // and the explicit list of names (mt#6054), and the native `Grep` tool when it
-// prints content from one of them (mt#6270).
+// prints content from one of them (mt#6270). Minsky's own two file readers and
+// two searchers are judged the same way: see §Minsky's own file readers below.
 //
 // mt#6270 also added `pgrep -l` with `-f`, and the environment dump (`env` and
 // `printenv`): see §Environment dumps below.
@@ -1326,6 +1327,8 @@ export function findProcessListingReads(command: string): SecretReadHit[] {
       if (!program) continue;
       const payload = shellPayloadOf(program, tokens);
       if (payload === null && !isArgvBearingProcessListing(program, tokens)) continue;
+      // `pgrep -fl name >/dev/null` asks whether a process runs; its rows are thrown away.
+      if (stdoutIsDiscarded(stageWords(stage))) continue;
 
       const reducedDownstream = stages.slice(index + 1).some((later) => {
         const laterTokens = tokenize(later);
@@ -1661,7 +1664,7 @@ const PASSWORD_ABBREVIATION = /^(PWD|PASS)$/;
 
 /** Variable names that hold a connection string, which embeds a password. */
 const CONNECTION_STRING_NAME =
-  /DATABASE_UR[LI]|(POSTGRES|PG|DB|REDIS|MONGO|MONGODB|SUPABASE|AMQP)_(URL|URI)$|CONNECTION_?STRING/;
+  /DATABASE_UR[LI]|(POSTGRES|PG|DB|REDIS|MONGO|MONGODB|AMQP)_(URL|URI)$|CONNECTION_?STRING/;
 
 /** Flags of a later stage that reads a secret from its input and prints none of it. */
 const SECRET_FROM_INPUT_FLAGS: ReadonlySet<string> = new Set(["--password-stdin", "--with-token"]);
@@ -1735,6 +1738,15 @@ const TERMINAL_TARGETS: ReadonlySet<string> = new Set(["/dev/stdout", "/dev/stde
 function stdoutGoesToFile(tokens: string[]): boolean {
   return tokens.some(
     (t, i) => /^(1|&)?>{1,2}\|?$/.test(t) && !TERMINAL_TARGETS.has(tokens[i + 1] ?? "")
+  );
+}
+
+/** Does this stage throw its stdout away? Only `/dev/null` counts; a file is judged as before. */
+function stdoutIsDiscarded(tokens: string[]): boolean {
+  // The LAST redirect of stdout decides: `>/dev/null 1>&2` prints after all.
+  const last = tokens.findLastIndex((t) => /^(1|&)?>/.test(t));
+  return (
+    last !== -1 && /^(1|&)?>{1,2}\|?$/.test(tokens[last] ?? "") && tokens[last + 1] === "/dev/null"
   );
 }
 
@@ -1908,13 +1920,101 @@ export function findGrepToolReads(toolInput: Record<string, unknown>, cwd = ""):
   return hit ? [{ segment: hit, reader: GREP_TOOL, path: hit, kind: "file-read" }] : [];
 }
 
+// ── Minsky's own file readers and searchers ─────────────────────────────────
+//
+// `session.read_file`, `session.grep_search`, `repo.read_file` and `repo.search`
+// return file content the way `Read` and `Grep` do. Each is judged by the fields
+// its own parameter definition has (`packages/domain/src/schemas/file-schemas.ts`,
+// `src/adapters/shared/commands/repo.ts`); no other field is read, and none is
+// ever read as a command: a `query` of `env` is a search for that word.
+
+const SESSION_READ_TOOL = "session_read_file";
+const SESSION_SEARCH_TOOL = "session_grep_search";
+const REPO_READ_TOOL = "repo_read_file";
+const REPO_SEARCH_TOOL = "repo_search";
+
+/** The name the hooks know a Minsky tool by, whatever its server is called (`readInput`). */
+const MINSKY_TOOL_PREFIX = "mcp__minsky__";
+
+/**
+ * Where a workspace stands, as far as a path needs it. The tool looks the
+ * directory up in its records; the conventional place is enough here, because
+ * it only decides what a `..` in a relative path leaves.
+ */
+const workspaceRootOf = (sessionId: unknown): string =>
+  `~/.local/state/minsky/sessions/${typeof sessionId === "string" ? sessionId : ""}`;
+
+const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/**
+ * A file read: `Read`'s rule set on the path as given, and the folder and key
+ * files also on the path as the tool resolves it (an absolute path as it is, any
+ * other from `root`).
+ */
+function fileReadHits(reader: string, path: string, root: string): SecretReadHit[] {
+  if (path === "") return [];
+  const refused = isRefusedForRead(path) || isProtectedKeyPath(resolveFrom(root, path));
+  return refused ? [{ segment: path, reader, path, kind: "file-read" }] : [];
+}
+
+/** A git pathspec that EXCLUDES what it names: `:!path`, `:^path`, `:(exclude)path`. */
+const EXCLUDING_PATHSPEC = /^:(!|\^|\(exclude\))/;
+
+/** One entry per tool: the hits for that tool's input. `cwd` is the caller's directory. */
+const MINSKY_READERS: Readonly<
+  Record<string, (toolInput: Record<string, unknown>, cwd: string) => SecretReadHit[]>
+> = {
+  // `path` is relative to the workspace root, or absolute inside it.
+  [SESSION_READ_TOOL]: (toolInput) =>
+    fileReadHits(SESSION_READ_TOOL, textOf(toolInput.path), workspaceRootOf(toolInput.sessionId)),
+
+  // `path` is relative to the server's working directory; the caller's stands in for it.
+  [REPO_READ_TOOL]: (toolInput, cwd) => fileReadHits(REPO_READ_TOOL, textOf(toolInput.path), cwd),
+
+  // Searches the whole workspace. Lines are returned unless `files_only` is set;
+  // `include_pattern` is the one field that can name a file, and a pattern that
+  // starts with `!` excludes. `exclude_pattern` names what is left out.
+  [SESSION_SEARCH_TOOL]: (toolInput) => {
+    const include = textOf(toolInput.include_pattern);
+    if (toolInput.files_only === true || include === "" || include.startsWith("!")) return [];
+    const named = expandBraces(include).find(isRefusedForRead);
+    return named === undefined
+      ? []
+      : [{ segment: named, reader: SESSION_SEARCH_TOOL, path: named, kind: "file-read" }];
+  },
+
+  // `git grep -n`: always returns the matching lines. `path` is a pathspec.
+  [REPO_SEARCH_TOOL]: (toolInput, cwd) => {
+    const path = textOf(toolInput.path);
+    if (EXCLUDING_PATHSPEC.test(path)) return [];
+    const searchRoot = resolveFrom(cwd, path || ".");
+    const named =
+      path !== "" && isRefusedForRead(path)
+        ? path
+        : isProtectedKeyPath(searchRoot)
+          ? searchRoot
+          : null;
+    return named === null
+      ? []
+      : [{ segment: named, reader: REPO_SEARCH_TOOL, path: named, kind: "file-read" }];
+  },
+};
+
+/** Readers whose refusal names the file-read forms; searchers whose refusal names the passing search. */
+const MINSKY_FILE_READERS: ReadonlySet<string> = new Set([SESSION_READ_TOOL, REPO_READ_TOOL]);
+const MINSKY_SEARCHERS: ReadonlySet<string> = new Set([SESSION_SEARCH_TOOL, REPO_SEARCH_TOOL]);
+
 /**
  * The hits for one tool call. The native `Read` tool names a file and runs no
- * command (mt#6054), and so does `Grep`; every other matched tool carries
- * command text.
+ * command (mt#6054), and so do `Grep` and Minsky's four readers; every other
+ * matched tool carries command text.
  */
 export function findForCall(input: ToolHookInput): SecretReadHit[] {
   const toolInput = input.tool_input ?? {};
+  const minskyReader = input.tool_name.startsWith(MINSKY_TOOL_PREFIX)
+    ? MINSKY_READERS[input.tool_name.slice(MINSKY_TOOL_PREFIX.length)]
+    : undefined;
+  if (minskyReader) return minskyReader(toolInput, input.cwd ?? "");
   if (input.tool_name === GREP_TOOL) return findGrepToolReads(toolInput, input.cwd ?? "");
   if (input.tool_name === "Read") {
     const path = toolInput.file_path;
@@ -1974,6 +2074,23 @@ export function buildDenialReason(hits: SecretReadHit[]): string {
       lines.push(
         'With the Grep tool, output_mode "count" or "files_with_matches" prints no line',
         "and passes; only a content search of such a file is refused.",
+        ""
+      );
+    }
+    if (fileHits.some((h) => MINSKY_FILE_READERS.has(h.reader))) {
+      lines.push(
+        "Minsky's file readers return the file's lines, so this file is refused as for Read.",
+        "To check it without printing a value, run one of the forms above in a shell",
+        "(Bash or session_exec). Examples, templates and public keys (.example, .sample,",
+        ".template, .pub) stay readable.",
+        ""
+      );
+    }
+    if (fileHits.some((h) => MINSKY_SEARCHERS.has(h.reader))) {
+      lines.push(
+        "session_grep_search passes with files_only: true (names, no lines), and with an",
+        "include_pattern that does not name such a file. repo_search always prints the",
+        "matching lines: point its path elsewhere, or count in a shell with grep -c.",
         ""
       );
     }

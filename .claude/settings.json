@@ -249,7 +249,7 @@
         ]
       },
       {
-        "matcher": "^(?:Read|Grep)$",
+        "matcher": "^(?:Read|Grep|mcp__.+__session_read_file|mcp__.+__session_grep_search|mcp__.+__repo_read_file|mcp__.+__repo_search)$",
         "hooks": [
           {
             "type": "command",

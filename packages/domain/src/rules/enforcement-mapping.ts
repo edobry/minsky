@@ -588,12 +588,12 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse[Bash|mcp__minsky__session_exec|Read]: block-secret-file-read (a guard of dispatch-pretooluse.ts)",
+        name: "PreToolUse[Bash|mcp__minsky__session_exec|Read|Grep|mcp__minsky__session_read_file|mcp__minsky__session_grep_search|mcp__minsky__repo_read_file|mcp__minsky__repo_search]: block-secret-file-read (a guard of dispatch-pretooluse.ts)",
         description:
-          "Denies a shell command that prints a file from its lists of secret-bearing files, runs scripts/drizzle-config-loader.ts directly, lists processes with their arguments, or lists Railway variables; and a Read of the protected config folder, the key files or a listed file name. MINSKY_ALLOW_SECRET_FILE_READ=1 lets all of it through",
+          "Denies a shell command that prints a file from its lists of secret-bearing files, runs scripts/drizzle-config-loader.ts directly, lists processes with their arguments, lists Railway variables, or dumps the environment; and a Read of the protected config folder, the key files or a listed file name, a content Grep of those files, and a read or content search of them through Minsky's file tools. MINSKY_ALLOW_SECRET_FILE_READ=1 lets all of it through",
         enforces: "refuses a command that would print a known secret file or secret listing",
         notCovered:
-          "only fixed file names, one script, process listings and Railway variables are matched; other output that holds a secret is not checked",
+          "only fixed file names, one script, process listings, Railway variables and env/printenv dumps are matched; other output that holds a secret is not checked",
         configPath: ".claude/hooks/dispatch-pretooluse.ts",
         dispatcherGuard: "block-secret-file-read",
         portability: "harness-trapped",

@@ -4,7 +4,9 @@ Denies a command that would print a secret into the transcript.
 
 - **Event / matcher:** `PreToolUse` on shell commands (`Bash`, `mcp__minsky__session_exec`), on the
   native `Read` tool (protected folder, key files and the explicit list of names, examples and
-  public keys excepted) and on the native `Grep` tool (a content search of those same files).
+  public keys excepted), on the native `Grep` tool (a content search of those same files), and on
+  Minsky's own two file readers and two searchers (`session_read_file`, `repo_read_file`,
+  `session_grep_search`, `repo_search`), under any MCP server name.
 - **Posture:** denies. Fails open on any error.
 - **Override:** `MINSKY_ALLOW_SECRET_FILE_READ=1`, which covers all five checks.
 - **Source:** `.minsky/hooks/block-secret-file-read.ts`. Its header records the incidents.
@@ -68,7 +70,32 @@ with no `path` from inside the protected folder. The search `pattern` is never r
 templates and public keys pass as they do for `Read`. A glob that starts with `!` excludes what it
 names and is not judged; a brace list (`{.env,.env.local}`) is judged by each alternative.
 
-Does NOT cover: a program that opens the file itself; `echo "$(cat ...)"`; a path that reaches the reader through the input of `xargs`; `sh -c` inside `find -exec`; a path held in a variable (`for f in ...; do cat "$f"`) other than `$HOME` or `$XDG_CONFIG_HOME`; a search from a parent of the folder, through the shell or the `Grep` tool; a `Grep` glob with a wildcard in the name (`.env*`); `case` arms; Minsky's own file readers and searchers (`session_read_file`, `session_grep_search`, `repo_read_file`, `repo_search`), which the guard is not called for.
+### Minsky's own file readers and searchers
+
+Four Minsky tools return file content the way `Read` and `Grep` do, and are judged by the same
+rule set as those two: the protected folder, the key files and the explicit list of names. The
+name-resemblance pattern is left out, so a document whose name resembles a credential store (this
+page, a `credentials/` source folder) opens. Examples, templates and public keys pass. Each tool is
+judged by its own input fields and by nothing else; no field is read as a command, so a search for
+the word `env` is a search.
+
+- `session_read_file` (`sessionId`, `path`): refused when `path` names such a file. A relative
+  path is taken from the workspace root, an absolute one as it is.
+- `repo_read_file` (`path`): the same, with the path taken from the caller's directory.
+- `session_grep_search` (`query`, `include_pattern`, `exclude_pattern`, `files_only`): refused
+  when it returns lines (`files_only` not set) and `include_pattern` names such a file, also as one
+  alternative of a brace list. A pattern that starts with `!`, and `exclude_pattern`, leave files
+  out and are not judged. A search with no `include_pattern`, or of an ordinary folder, passes.
+- `repo_search` (`pattern`, `path`): it always returns the matching lines, so it is refused when
+  `path` names such a file. No `path`, an ordinary folder, and a pathspec that excludes (`:!path`,
+  `:(exclude)path`) pass.
+
+Does NOT cover: a program that opens the file itself; `echo "$(cat ...)"`; a path that reaches the
+reader through the input of `xargs`; `sh -c` inside `find -exec`; a path held in a variable
+(`for f in ...; do cat "$f"`) other than `$HOME` or `$XDG_CONFIG_HOME`; a search from a parent of
+the file with nothing naming it, through the shell, the `Grep` tool or Minsky's searchers; a glob
+with a wildcard in the name (`.env*`) in `Grep` or `session_grep_search`; `case` arms; any other
+Minsky tool that returns file content.
 
 ## Check 2: secret-emitting scripts
 
@@ -85,7 +112,13 @@ bundled or apart), also inside a `bash -c` payload. argv is world-readable, so a
 process passed as an argument lands in the output even though the command names no secret and no
 path. Keyed on the COLUMN, and
 PIPELINE-scoped: a listing whose pipeline ends in a counting sink (`| grep -c`, `| grep -q`,
-`| wc -l`) renders no row and is permitted. A sink written inside a `#` comment is not one.
+`| wc -l`) renders no row and is permitted. A sink written inside a `#` comment is not one. A
+listing whose own output is thrown away (`pgrep -fl name >/dev/null`, also with `2>&1`) passes; one
+sent to a file is refused, and so is one that only throws its errors away (`2>/dev/null`).
+
+Refused though nothing is printed: a line of here-document text that begins with such a listing
+(`ps aux` as the first words of a line written into a file). The guard reads the text of a
+here-document as commands, because a here-document fed to a shell is commands.
 
 On macOS `pgrep -l` prints the process name, and with `-f` the full argument list; `-a` there only
 includes ancestors. `pgrep -f` alone (ids) and `pgrep -l` alone (ids and names) pass.
@@ -106,8 +139,9 @@ value. That denies, also at the head of a pipeline (`env | grep X`, `env | sort`
 `printenv NAME` when the name is a credential's: a part between underscores that is or ends in
 `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `APIKEY` or `CREDENTIAL`, or is `KEY`, `PAT`, `DSN`,
 `BEARER` or `AUTHORIZATION`; a part `PWD` or `PASS` beside another part (`MYSQL_PWD`, not `PWD`);
-or a connection-string name (`DATABASE_URL` anywhere in the name, `REDIS_URL`). The plural
-`TOKENS` is a count (`MAX_OUTPUT_TOKENS`) and passes.
+or a connection-string name (`DATABASE_URL` anywhere in the name, `REDIS_URL`, `SUPABASE_DB_URL`).
+The plural `TOKENS` is a count (`MAX_OUTPUT_TOKENS`) and passes, and so does `SUPABASE_URL`, the
+project's public address.
 
 Allowed, because nothing of the environment is printed: `env` as a wrapper
 (`env NAME=value program`, `env -u NAME program`, `env -S 'program args'`, `/usr/bin/env bun ...`),
@@ -131,12 +165,21 @@ written into output (`echo "$NAME"`); another program printing its own environme
 (`docker exec ... env`, `ssh host env`); a later read of a file the dump was sent to; `printenv` of
 a credential under a name the list does not know (`DIRECT_URL`).
 
-Refused though nothing secret is printed: a names-only filter after the dump (`env | cut -d= -f1`),
-on purpose, because a line of a multi-line value that holds no `=` is printed whole (the names-only
-form that passes is the `awk` line above); a group before a sink (`{ env; echo; } | wc -l`); a
-`case` arm `env)` alone on its line; `printenv` of a public value under a listed name
-(`SUPABASE_URL`); a named secret piped to a program that prints nothing but is not a login
-(`printenv NAME | pbcopy`).
+Refused though nothing secret is printed. Each of these passed before check 5 existed and is
+accepted as it is; the override covers every one:
+
+- A names-only filter after the dump (`env | cut -d= -f1`). On purpose: a line of a multi-line
+  value that holds no `=` is printed whole. The names-only form that passes is the `awk` line above.
+- A group before a sink or a redirect (`{ env; echo; } | wc -l`, `(env; ls) > file`). The guard
+  splits a command at `;` before it looks for the sink, and telling a group from two commands
+  needs a shell parser it does not have. Without the group, the same pipeline passes.
+- A `case` arm `env)` alone on its line. A closing parenthesis also ends a subshell
+  (`(cd dir; env)`), which does print; the guard cannot tell the two apart and refuses both. With
+  the arm's body on the same line it passes.
+- A named secret piped to a program that prints nothing but is not a login
+  (`printenv NAME | pbcopy`). The guard knows no list of programs that swallow their input.
+- `printenv` of a variable that only has a credential's word in its name and holds none. The
+  name is all the guard can see.
 
 ## Why it denies rather than shipping calibration-first
 
