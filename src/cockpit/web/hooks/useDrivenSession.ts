@@ -199,6 +199,9 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
     authMode: string | null;
     askedModel: string | null;
   }>({ harnessKind: null, authMode: null, askedModel: null });
+  // Read again each time the channel opens (mt#6058): opening it is what
+  // resumes a chat after a restart, and until then the record has no argv.
+  const [opened, setOpened] = useState(0);
 
   useEffect(() => {
     if (!localId) {
@@ -225,7 +228,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
     return () => {
       cancelled = true;
     };
-  }, [localId]);
+  }, [localId, opened]);
 
   const [connectionState, setConnectionState] =
     useState<DrivenSessionConnectionState>("connecting");
@@ -297,6 +300,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
 
     const handleOpen = () => {
       neverLiveAttemptsRef.current = 0;
+      setOpened((n) => n + 1);
       setConnectionState("open");
       // Anything the operator sent while this socket was connecting goes out
       // now, in the order they sent it.
