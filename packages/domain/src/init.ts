@@ -398,7 +398,8 @@ export async function initializeProject(
     // (`work-completion.mdc §Invocation path`).
     warn(
       `minsky init: could not scaffold rules from the shipped corpus. The rest of ` +
-        `initialization completed; re-run \`minsky init\` to retry. Cause: ` +
+        `initialization completed; run \`minsky init --overwrite\` to retry (a plain ` +
+        `\`minsky init\` stops early once the project has a config). Cause: ` +
         `${error instanceof Error ? error.message : String(error)}`
     );
   }
@@ -428,7 +429,8 @@ export async function initializeProject(
     warn(
       `minsky init: could not install the shipped skills. The rules that were installed name ` +
         `them, so an agent will be sent to commands it does not have until this is fixed; ` +
-        `re-run \`minsky init\` to retry. Cause: ` +
+        `run \`minsky init --overwrite\` to retry (a plain \`minsky init\` stops early once ` +
+        `the project has a config). Cause: ` +
         `${error instanceof Error ? error.message : String(error)}`
     );
   }
@@ -608,13 +610,6 @@ export async function initializeProject(
     }
   }
 
-  // `generic` is the one format that loses a directory to SC3, so it is said
-  // out loud rather than left to be discovered. There is no compile target that
-  // writes `.ai/rules`, so a generic project's rules now live only in
-  // `${RULE_SOURCE_DIR}` — which `RuleService` reads first, and which is where
-  // `minsky compile` would read them from if a target for that format ever
-  // ships. Silence here would be the mt#4735 shape: a directory the operator
-  // expects, quietly not written.
   // Skill sources alone are not readable by a harness: compile them to where
   // this project's harness looks. Claude Code reads `.claude/skills`, Codex reads
   // `.agents/skills`. Kept out of the rule accounting above, whose
@@ -648,6 +643,13 @@ export async function initializeProject(
     );
   }
 
+  // `generic` is the one format that loses a directory to SC3, so it is said
+  // out loud rather than left to be discovered. There is no compile target that
+  // writes `.ai/rules`, so a generic project's rules now live only in
+  // `${RULE_SOURCE_DIR}` — which `RuleService` reads first, and which is where
+  // `minsky compile` would read them from if a target for that format ever
+  // ships. Silence here would be the mt#4735 shape: a directory the operator
+  // expects, quietly not written.
   if (ruleFormat === "generic") {
     warn(
       `minsky init: --rule-format "generic" no longer writes rule sources to ` +

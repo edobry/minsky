@@ -154,13 +154,20 @@ Changing the set later:
 - **Leaving a skill out.** List it under `skills.disabled` in
   `.minsky/config.yaml` and run `minsky init --overwrite`. The source and its
   compiled copies are removed. A skill named by a rule that cannot be turned off
-  stays, and `init` says so.
+  stays, and `init` says so. An edited file is never deleted: if any file of the
+  skill has your edits, all its files stay, the skill stays active, and every
+  `minsky init --overwrite` names the edited files until you delete them. The
+  run after that removes the rest and the compiled copies.
 - **A new Minsky version.** `minsky init --overwrite` replaces a file that
   still has the recorded hash and leaves an edited one alone, naming it. A plain
-  `minsky init` on a project that is already set up changes nothing.
+  `minsky init` on a project that is already set up stops early and changes
+  nothing, so the command to repeat is always `minsky init --overwrite`.
 - **Editing a skill.** Edit the file under `.minsky/skills/` and run `minsky
-compile --target claude-skills` (or `codex-skills`). From then on it is the
-  project's own and `init` no longer touches it.
+compile --target claude-skills` (or `codex-skills`). Once `SKILL.md` differs
+  from what Minsky installed, the skill is the project's own and `init` writes
+  nothing in its folder: no update, and no reference file put back that you
+  deleted. The same holds for a skill of that name the project had before. An
+  edit to a reference file alone keeps that file and still updates the others.
 
 Not handled yet:
 

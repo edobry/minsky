@@ -57,6 +57,7 @@ export const SHIPPED_SKILLS: readonly ShippedSkill[] = [
 export const NAMED_BUT_NOT_SKILLS: Readonly<Record<string, string>> = {
   "review-pr":
     "key-workflows names it only to say that no manual review command is needed; no such skill exists",
+  api: "constants-management writes `/api` as an example of a URL prefix worth a constant; it is a path, not a command",
 };
 
 export function shippedSkillNames(): string[] {

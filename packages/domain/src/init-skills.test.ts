@@ -106,4 +106,36 @@ describe("init installs the shipped skills", () => {
     expect(result.notices.join("\n")).toContain("codex-skills");
     expect(warnings.join("\n")).toContain("disk full");
   });
+
+  test("a failed skill install names the command that retries it", async () => {
+    const warnings: string[] = [];
+    const fs = createMockFs();
+    const writeThrough = fs.writeFile.bind(fs);
+    fs.writeFile = async (file, ...rest) => {
+      if (String(file).includes("/.minsky/skills/")) throw new Error("disk full");
+      return writeThrough(file, ...rest);
+    };
+    await initializeProject(
+      {
+        repoPath: REPO,
+        client: "claude-code",
+        backend: "minsky",
+        ruleFormat: "minsky",
+        mcp: { enabled: false },
+        overwrite: false,
+      },
+      fs,
+      {
+        compileForHarness: async () => ({ definitionsIncluded: [], definitionsSkipped: [] }),
+        info: () => {},
+        warn: (m) => warnings.push(m),
+      }
+    );
+
+    const warning = warnings.find((w) => w.includes("could not install the shipped skills"));
+    expect(warning).toContain("disk full");
+    // A plain `minsky init` returns early once the config exists, so the plain
+    // command would retry nothing.
+    expect(warning).toContain("`minsky init --overwrite`");
+  });
 });

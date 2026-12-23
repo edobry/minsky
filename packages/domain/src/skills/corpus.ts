@@ -31,7 +31,11 @@ import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import path from "path";
 import { fileURLToPath } from "url";
 
-import { REFERENCE_FILE_BANNER } from "../compile/targets/claude-skills";
+import {
+  REFERENCE_FILE_BANNER,
+  SKILL_MD_SOURCE,
+  SKILL_REFERENCES_DIR,
+} from "../compile/targets/claude-skills";
 import type { FsLike } from "../interfaces/fs-like";
 import { createRealFs } from "../interfaces/real-fs";
 import { COMPILE_GENERATED_BANNER } from "../rules/compile/banner-constants";
@@ -42,8 +46,13 @@ export type SkillCorpusFsDeps = Pick<FsLike, "readdir" | "readFile" | "exists">;
 /** Environment override for the corpus location. */
 export const SKILL_CORPUS_DIR_ENV = "MINSKY_SKILL_CORPUS_DIR";
 
-export const SKILL_MAIN_FILE = "SKILL.md";
-export const SKILL_REFERENCES_DIR = "references";
+/**
+ * The file and folder names of a skill are the compile step's: a shipped skill
+ * is a source that step reads, so there is one definition, in
+ * `../compile/targets/claude-skills`.
+ */
+export const SKILL_MAIN_FILE = SKILL_MD_SOURCE;
+export { SKILL_REFERENCES_DIR };
 
 /** A skill that must be present for a folder to count as the corpus. */
 const CORPUS_SENTINEL = path.join("plan-task", SKILL_MAIN_FILE);

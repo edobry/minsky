@@ -42,6 +42,44 @@ describe("findSkillReferences", () => {
       findSkillReferences("`GET /health`, the page `/agents/<id>`, and the next skill in the chain")
     ).toEqual([]);
   });
+
+  test("finds every name of a chain inside one pair of backticks", () => {
+    expect(findSkillReferences("walk `/alpha-one → /beta-two -> /gamma-three` in order")).toEqual([
+      "alpha-one",
+      "beta-two",
+      "gamma-three",
+    ]);
+  });
+
+  test("finds every name of a chain in a fenced block", () => {
+    const text = [
+      "The loop is:",
+      "",
+      "```",
+      "/create-task → /plan-task → /implement-task → /prepare-pr → merge",
+      "```",
+    ].join("\n");
+    expect(findSkillReferences(text)).toEqual([
+      "create-task",
+      "implement-task",
+      "plan-task",
+      "prepare-pr",
+    ]);
+  });
+
+  test("ignores paths in code, quoted or behind other text, in a fenced block too", () => {
+    const text = [
+      "```ts",
+      "app.get('/api/users', handler);",
+      "const API_PREFIX = '/api';",
+      "app.get(`${API_PREFIX}/users`, handler);",
+      "cd /tmp && ls /usr/local/bin",
+      "/usr/bin/env bun",
+      "```",
+      "Then `curl -s http://host/health` and `GET /health`.",
+    ].join("\n");
+    expect(findSkillReferences(text)).toEqual([]);
+  });
 });
 
 describe("shipped skills and the shipped rules", () => {
@@ -56,6 +94,21 @@ describe("shipped skills and the shipped rules", () => {
     const rules = [{ id: "some-rule", text: "Before merging, run `/no-such-skill`." }];
     expect(findUnshippedSkillReferences(rules)).toEqual([
       { rule: "some-rule", skill: "no-such-skill" },
+    ]);
+  });
+
+  test("a name added to the fenced lifecycle chain of key-workflows is reported", async () => {
+    const corpus = await loadRuleCorpus();
+    const keyWorkflows = corpus.find((r) => r.id === "key-workflows");
+    const chain = "/create-task → /plan-task → /implement-task → /prepare-pr → merge";
+    expect(keyWorkflows?.raw).toContain(chain);
+
+    const withNewStep = (keyWorkflows?.raw ?? "").replace(
+      chain,
+      "/create-task → /plan-task → /new-step → /implement-task → /prepare-pr → merge"
+    );
+    expect(findUnshippedSkillReferences([{ id: "key-workflows", text: withNewStep }])).toEqual([
+      { rule: "key-workflows", skill: "new-step" },
     ]);
   });
 

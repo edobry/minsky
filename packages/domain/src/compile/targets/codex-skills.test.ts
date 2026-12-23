@@ -6,6 +6,7 @@ import { createMinskyCompileService } from "../compile-service";
 import type { MinskyCompileFsDeps } from "../types";
 import { makeClaudeSkillsTarget, makeSkillsTarget } from "./claude-skills";
 import { CODEX_SKILLS_HARNESS } from "./codex-skills";
+import { SKILLS_HARNESSES, compiledSkillDirs } from "./skills-harnesses";
 
 const WORKSPACE = "/ws";
 const SOURCE = "---\nname: plan-work\ndescription: Plans work.\n---\n\nBody text.\n";
@@ -70,5 +71,20 @@ describe("codex-skills target", () => {
 
   it("is registered, so it can be asked for by name", () => {
     expect(createMinskyCompileService().getAvailableTargets()).toContain("codex-skills");
+  });
+});
+
+describe("the list of skills harnesses", () => {
+  it("holds every harness a registered skills target was made for", () => {
+    const service = createMinskyCompileService();
+    const skillsTargets = service
+      .getAvailableTargets()
+      .filter((id) => id.endsWith("-skills"))
+      .sort();
+    expect(SKILLS_HARNESSES.map((h) => h.id).sort()).toEqual(skillsTargets);
+  });
+
+  it("gives the output folders of those harnesses, and no others", () => {
+    expect(compiledSkillDirs()).toEqual([".claude/skills", ".agents/skills"]);
   });
 });

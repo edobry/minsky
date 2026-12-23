@@ -15,17 +15,33 @@
  * content still matches its recorded hash was not edited and may be replaced or
  * removed; any other file is the user's and is left alone.
  *
+ * ## Whose skill a folder is
+ *
+ * `SKILL.md` decides. When it is neither what Minsky installed nor what Minsky
+ * ships now, the skill is the user's, and nothing in its folder is written:
+ * not a missing reference file either, which the user may have left out on
+ * purpose.
+ *
  * ## What a run may change
  *
  * Same rule as `scaffoldRulesFromCorpus`: without `overwrite` an existing file
  * is never rewritten, so a plain second `init` changes nothing. Leaving a skill
  * out (`skills.disabled`) is an explicit statement in the project's config and
  * is acted on in every run.
+ *
+ * ## Leaving out a skill that was edited
+ *
+ * An edited file is never deleted. So a disabled skill with an edit in any of
+ * its files keeps ALL its files, stays compiled and stays active, and `init`
+ * says so on every run: the record in the manifest is kept for exactly that.
+ * Once the user has deleted the edited file, the next run removes the rest,
+ * the compiled copies and the record.
  */
 
 import path from "path";
 
-import { REFERENCE_FILE_BANNER } from "../compile/targets/claude-skills";
+import { REFERENCE_FILE_BANNER, SKILL_TS_SOURCE } from "../compile/targets/claude-skills";
+import { compiledSkillDirs } from "../compile/targets/skills-harnesses";
 import { parseYamlText } from "../configuration/parse-config-text";
 import type { FsLike } from "../interfaces/fs-like";
 import { COMPILE_GENERATED_BANNER } from "../rules/compile/banner-constants";
@@ -46,11 +62,6 @@ export const SKILL_SOURCE_DIR = ".minsky/skills";
 /** What Minsky installed, by skill and file, as content hashes. */
 export const SHIPPED_SKILLS_MANIFEST = ".minsky/shipped-skills.json";
 
-/** Every folder a compile step writes skills to. */
-export const COMPILED_SKILL_DIRS = [".claude/skills", ".agents/skills"] as const;
-
-const PROJECT_TS_SOURCE = "skill.ts";
-
 export type SkillScaffoldFsDeps = Pick<
   FsLike,
   "readFile" | "writeFile" | "exists" | "unlink" | "mkdir" | "readdir" | "rm"
@@ -62,7 +73,7 @@ export type SkillScaffoldOutcome =
   | { name: string; action: "kept-existing" }
   | { name: string; action: "diverged"; reason: string }
   | { name: string; action: "removed" }
-  | { name: string; action: "kept-edited" };
+  | { name: string; action: "kept-edited"; files: string[] };
 
 export interface SkillScaffoldResult {
   readonly outcomes: SkillScaffoldOutcome[];
@@ -70,7 +81,7 @@ export interface SkillScaffoldResult {
   readonly diverged: string[];
   /** Disabled skills whose untouched files were deleted in this run. */
   readonly removed: string[];
-  /** Disabled skills with edited files, which stay. */
+  /** Disabled skills with an edited file. All their files stay and they stay active. */
   readonly keptEdited: string[];
   /** Installed skills the project may leave out. */
   readonly declinable: string[];
@@ -157,8 +168,8 @@ async function removeCompiledCopies(
   name: string,
   fs: SkillScaffoldFsDeps
 ): Promise<void> {
-  for (const compiledDir of COMPILED_SKILL_DIRS) {
-    const dir = path.join(repoPath, compiledDir, name);
+  for (const compiledDir of compiledSkillDirs()) {
+    const dir = path.join(repoPath, ...compiledDir.split("/"), name);
     const main = path.join(dir, SKILL_MAIN_FILE);
     if (!(await fs.exists(main))) continue;
     if (!(await fs.readFile(main, "utf-8")).includes(COMPILE_GENERATED_BANNER)) continue;
@@ -215,20 +226,38 @@ export async function scaffoldSkillsFromCorpus(
     const skillDir = path.join(sourceRoot, skill.name);
     const recorded = manifest[skill.name];
 
+    const mainPath = path.join(skillDir, SKILL_MAIN_FILE);
+
     if (!selection.active.has(skill.name)) {
-      if (!recorded) continue; // never installed by Minsky: nothing of ours to remove
-      let edited = false;
+      if (!recorded) {
+        // Never installed by Minsky, so no source here is ours to remove. A
+        // compiled copy under Minsky's banner with no source behind it is
+        // output nothing will regenerate; with a source it is the compiled form
+        // of the project's own skill and stays.
+        const hasSource =
+          (await fs.exists(mainPath)) || (await fs.exists(path.join(skillDir, SKILL_TS_SOURCE)));
+        if (!hasSource) await removeCompiledCopies(repoPath, skill.name, fs);
+        continue;
+      }
+
+      // Look at every file before deleting any: one edited file keeps them all.
+      const untouched: string[] = [];
+      const edited: string[] = [];
       for (const [file, hash] of Object.entries(recorded)) {
         const target = path.join(skillDir, ...file.split("/"));
         if (!(await fs.exists(target))) continue;
-        if (hashRuleVersion(await fs.readFile(target, "utf-8")) === hash) await fs.unlink(target);
-        else edited = true;
+        if (hashRuleVersion(await fs.readFile(target, "utf-8")) === hash) untouched.push(target);
+        else edited.push(file);
       }
-      delete manifest[skill.name];
-      if (edited) {
-        outcomes.push({ name: skill.name, action: "kept-edited" });
+      if (edited.length > 0) {
+        // The record stays, so the next run looks again and can finish the
+        // removal once the edited file is gone.
+        outcomes.push({ name: skill.name, action: "kept-edited", files: edited.sort() });
         continue;
       }
+
+      for (const target of untouched) await fs.unlink(target);
+      delete manifest[skill.name];
       await removeDirIfEmpty(path.join(skillDir, SKILL_REFERENCES_DIR), fs);
       await removeDirIfEmpty(skillDir, fs);
       await removeCompiledCopies(repoPath, skill.name, fs);
@@ -236,16 +265,39 @@ export async function scaffoldSkillsFromCorpus(
       continue;
     }
 
-    if (await fs.exists(path.join(skillDir, PROJECT_TS_SOURCE))) {
+    if (await fs.exists(path.join(skillDir, SKILL_TS_SOURCE))) {
       outcomes.push({
         name: skill.name,
         action: "diverged",
-        reason: `the project has its own ${SKILL_SOURCE_DIR}/${skill.name}/${PROJECT_TS_SOURCE}`,
+        reason: `the project has its own ${SKILL_SOURCE_DIR}/${skill.name}/${SKILL_TS_SOURCE}`,
       });
       continue;
     }
 
-    const existedBefore = await fs.exists(path.join(skillDir, SKILL_MAIN_FILE));
+    // Whose skill is this folder? `SKILL.md` decides, before anything is
+    // written: a missing reference file is not put into a skill that is the
+    // user's.
+    if (await fs.exists(mainPath)) {
+      const existingHash = hashRuleVersion(await fs.readFile(mainPath, "utf-8"));
+      const shippedMain = skill.files.find((f) => f.path === SKILL_MAIN_FILE);
+      const isMinskys =
+        existingHash === recorded?.[SKILL_MAIN_FILE] ||
+        (shippedMain !== undefined && existingHash === hashRuleVersion(shippedMain.content));
+      if (!isMinskys) {
+        outcomes.push({
+          name: skill.name,
+          action: "diverged",
+          reason: recorded
+            ? `${SKILL_MAIN_FILE} does not match what Minsky installed, so it has local edits ` +
+              `and nothing in the skill's folder was changed`
+            : `the project has its own ${SKILL_SOURCE_DIR}/${skill.name}/${SKILL_MAIN_FILE}, and ` +
+              `nothing in the skill's folder was changed`,
+        });
+        continue;
+      }
+    }
+
+    const existedBefore = await fs.exists(mainPath);
     const entry: Record<string, string> = { ...(recorded ?? {}) };
     let wrote = false;
     let refreshed = false;
@@ -383,11 +435,15 @@ export function describeSkillScaffoldResult(result: SkillScaffoldResult): {
       warnings.push(`minsky init: kept your skill "${outcome.name}" — ${outcome.reason}.`);
     }
   }
-  if (result.keptEdited.length > 0) {
+  for (const outcome of result.outcomes) {
+    if (outcome.action !== "kept-edited") continue;
+    const files = outcome.files.map((f) => `${SKILL_SOURCE_DIR}/${outcome.name}/${f}`);
     warnings.push(
-      `minsky init: ${result.keptEdited.join(", ")} ${result.keptEdited.length === 1 ? "is" : "are"} ` +
-        `listed under skills.disabled, but you have edited the files, so they were left in ` +
-        `${SKILL_SOURCE_DIR}. Delete them to remove the skill.`
+      `minsky init: "${outcome.name}" is listed under skills.disabled, but ${files.join(", ")} ` +
+        `${files.length === 1 ? "has" : "have"} your edits. Nothing of the skill was deleted, ` +
+        `and it is still active. To remove it, delete ` +
+        `${files.length === 1 ? "that file" : "those files"} and run \`minsky init --overwrite\` ` +
+        `again.`
     );
   }
   if (result.refusedDisables.length > 0) {

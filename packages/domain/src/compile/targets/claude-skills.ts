@@ -56,8 +56,8 @@ export type ReportLogFn = (message: string) => void;
 const defaultReportLog: ReportLogFn = (message: string) => log.cli(message);
 
 /** Source file names for a skill under `.minsky/skills/<name>/`. */
-const SKILL_TS_SOURCE = "skill.ts";
-const SKILL_MD_SOURCE = "SKILL.md";
+export const SKILL_TS_SOURCE = "skill.ts";
+export const SKILL_MD_SOURCE = "SKILL.md";
 
 /**
  * Source directory where skills are authored.
@@ -107,7 +107,7 @@ function skillOutputPath(
   skillName: string,
   harness: SkillsTargetHarness
 ): string {
-  return join(skillOutputDir(workspacePath, harness), skillName, "SKILL.md");
+  return join(skillOutputDir(workspacePath, harness), skillName, SKILL_MD_SOURCE);
 }
 
 /**
@@ -156,7 +156,7 @@ export function buildSkillMd(skill: SkillDefinition): string {
  * the reader to open when needed (mt#5923). They are copied as they are, under a
  * banner, and are not part of `SKILL.md`.
  */
-const SKILL_REFERENCES_DIR = "references";
+export const SKILL_REFERENCES_DIR = "references";
 
 interface ReferenceFile {
   sourcePath: string;

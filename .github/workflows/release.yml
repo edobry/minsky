@@ -168,7 +168,7 @@ jobs:
             Use `minsky-<platform>` as before for trusted project code, including
             `rule.ts` and `deploy.config.ts`. Use `runtime-minsky-<platform>` for
             init, migrations and production Cockpit. This executable embeds its
-            rules, hooks, migrations and Cockpit frontend.
+            rules, skills, hooks, migrations and Cockpit frontend.
             The runtime launcher rejects project TypeScript
             and Cockpit dev mode. Provisioned hooks require Bun on PATH.
             See [runtime prerequisites](https://github.com/edobry/minsky/blob/${{ github.sha }}/docs/cli-native-distribution.md#runtime-prerequisites).
