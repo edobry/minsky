@@ -268,19 +268,10 @@ describe("mergePullRequest on edobry/minsky main", () => {
     expect(fixture.attempts).toEqual([]);
   });
 
-  test("a validated silence waiver preserves the head precondition", async () => {
+  test("a silent reviewer is not waived by the author's own comment", async () => {
     const fixture = mergeFixture({
-      precondition: { ...precondition, exception: { kind: "acceptStaleReviewerSilence" } },
+      precondition,
       reviews: [{ state: "COMMENTED", user: OPEN_MERGEABLE_PR.user }],
-    });
-    await fixture.merge();
-    expect(fixture.attempts).toEqual([HEAD]);
-  });
-
-  test("a reviewer response revokes a silence waiver", async () => {
-    const fixture = mergeFixture({
-      precondition: { ...precondition, exception: { kind: "acceptStaleReviewerSilence" } },
-      reviews: [REJECTION],
     });
     await expect(fixture.merge()).rejects.toThrow("minsky-reviewer");
     expect(fixture.attempts).toEqual([]);

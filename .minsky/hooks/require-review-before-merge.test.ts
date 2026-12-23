@@ -1448,7 +1448,7 @@ describe("validateReviewContent (mt#2055)", () => {
 
   it("allows a review with valid provenance at HEAD", () => {
     const reviews = [makeReview(`## Review\n${makeProvenanceComment(VALID_PROVENANCE)}`, HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(false);
   });
 
@@ -1456,7 +1456,7 @@ describe("validateReviewContent (mt#2055)", () => {
     const reviews = [
       makeReview(`## Review\n${makeProvenanceComment(VALID_PROVENANCE)}`, "old1234567890"),
     ];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).toContain("stale");
     expect(result.reason).toContain("old1234");
@@ -1469,7 +1469,7 @@ describe("validateReviewContent (mt#2055)", () => {
       findings: { blocking: 1, nonBlocking: 0 },
     };
     const reviews = [makeReview(`## Review\n${makeProvenanceComment(noSpec)}`, HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).toContain(SPEC_VERIFICATION_REASON);
   });
@@ -1481,14 +1481,14 @@ describe("validateReviewContent (mt#2055)", () => {
       findings: { blocking: 0, nonBlocking: 0 },
     };
     const reviews = [makeReview(`## Review\n${makeProvenanceComment(noSpec)}`, HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(false);
   });
 
   it("denies a structured review missing documentation impact", () => {
     const noDoc = { ...VALID_PROVENANCE, docImpact: null };
     const reviews = [makeReview(`## Review\n${makeProvenanceComment(noDoc)}`, HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).toContain(DOC_IMPACT_REASON);
   });
@@ -1500,20 +1500,20 @@ describe("validateReviewContent (mt#2055)", () => {
         HEAD
       ),
     ];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(false);
   });
 
   it("denies legacy review missing spec verification text", () => {
     const reviews = [makeReview("## Documentation impact\n- no-update-needed", HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).toContain(SPEC_VERIFICATION_REASON);
   });
 
   it("denies legacy review missing documentation impact text", () => {
     const reviews = [makeReview("## Spec verification\n| SC1 | Met |", HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).toContain(DOC_IMPACT_REASON);
   });
@@ -1525,7 +1525,7 @@ describe("validateReviewContent (mt#2055)", () => {
         "old1234567890"
       ),
     ];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).toContain("stale");
   });
@@ -1543,7 +1543,7 @@ describe("validateReviewContent (mt#2055)", () => {
         "2026-05-23T12:00:00Z"
       ),
     ];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(false);
   });
 
@@ -1554,14 +1554,14 @@ describe("validateReviewContent (mt#2055)", () => {
       findings: { blocking: 1, nonBlocking: 0 },
     };
     const reviews = [makeReview(`## Review\n${makeProvenanceComment(noSpec)}`, HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).not.toContain("/review-pr");
   });
 
   it("legacy denial reasons do not reference /review-pr", () => {
     const reviews = [makeReview("## No matching sections", HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).not.toContain("/review-pr");
   });
@@ -1572,7 +1572,7 @@ describe("validateReviewContent (mt#2055)", () => {
       conclusion: { event: "REQUEST_CHANGES", summary: "Fix the bug" },
     };
     const reviews = [makeReview(`## Review\n${makeProvenanceComment(reqChanges)}`, HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).toContain("requested changes");
   });
@@ -1583,7 +1583,7 @@ describe("validateReviewContent (mt#2055)", () => {
       conclusion: { event: "COMMENT", summary: "Observations" },
     };
     const reviews = [makeReview(`## Review\n${makeProvenanceComment(comment)}`, HEAD)];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(false);
   });
 
@@ -1596,7 +1596,7 @@ describe("validateReviewContent (mt#2055)", () => {
         "some-human"
       ),
     ];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(true);
     expect(result.reason).toContain(SPEC_VERIFICATION_REASON);
   });
@@ -1610,7 +1610,7 @@ describe("validateReviewContent (mt#2055)", () => {
         EXPECTED_REVIEWER_LOGIN
       ),
     ];
-    const result = validateReviewContent(reviews, "42", HEAD);
+    const result = validateReviewContent(reviews, "42", HEAD, undefined, "app/minsky-ai");
     expect(result.deny).toBe(false);
   });
 });
