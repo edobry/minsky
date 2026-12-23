@@ -1,0 +1,10 @@
+# After a rebase or an amended commit. Git passes "rebase" or "amend", and the rewritten commits
+# on standard input.
+#
+# Regenerates the files Minsky compiles from .minsky/ (rules, skills, agents, hooks) when the
+# checkout now differs from where it stood in something the compile reads, or when that cannot be
+# read. This is the hook a `git pull --rebase` runs; a pull that merges runs post-merge.
+#
+# A compile that fails prints the command to run by hand; it fails this hook only in CI, and the
+# rewritten history stays as git left it. Details: src/hooks/compile-after-move.ts.
+bun run src/hooks/compile-after-move.ts post-rewrite "$@"
