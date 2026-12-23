@@ -160,10 +160,3 @@ bun install --frozen-lockfile --ignore-scripts
 bun backup-rehearsal.ts
 bun backup-rehearsal.ts --execute
 ```
-
-## The earlier watchdog
-
-`supervise.py` and the chart's `--admission supervised` closed the database when its backup
-failed. That is no longer wanted, and neither is part of this setup. The ordinary `prepare`
-target contains no watchdog and no commit that waits for a backup. The code and its runbook
-sections remain only until they are removed.
