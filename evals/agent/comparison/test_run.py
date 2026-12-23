@@ -333,13 +333,204 @@ class Totals(unittest.TestCase):
         self.assertEqual(got['tokens_client'], dict(source='result.modelUsage', input=3, cache_write=0, cache_read=0, output=9))
         self.assertEqual(got['tokens_differ'], False)
 
-    def test_a_difference_between_the_two_is_flagged(self):
+    def test_a_difference_in_output_alone_leaves_the_input_and_cache_signal_false(self):
         got = self.record(40)
-        self.assertEqual((got['tokens_differ'], got['tokens_client']['output'], got['tokens']['output']), (True, 40, 9))
+        self.assertEqual((got['tokens_differ'], got['output_differs']), (False, True))
+        self.assertEqual((got['tokens_client']['output'], got['tokens']['output']), (40, None))
+
+    def test_a_difference_in_a_cache_figure_sets_the_signal(self):
+        events = [INIT, say('a1', text('x')), dict(type='result', subtype='success', num_turns=1, result='x', modelUsage={
+            'claude-sonnet-5-6': dict(inputTokens=3, cacheReadInputTokens=50, cacheCreationInputTokens=0, outputTokens=9)})]
+        got = run.session_record(events, 1.0, 'm', {})
+        self.assertEqual((got['tokens_differ'], got['output_differs'], got['output_note']), (True, False, None))
 
     def test_without_a_total_from_the_client_nothing_is_compared(self):
         got = run.session_record([INIT], 1.0, 'm', {})
         self.assertEqual((got['tokens_client'], got['tokens_differ']), (None, None))
+
+
+def denied(message):
+    """The shape of the client's refusal of a call: `message` is plain text, not an object."""
+    return dict(type='system', subtype='permission_denied', tool_name='Glob', tool_use_id='t8',
+                decision_reason_type='rule', message=message)
+
+
+class RefusedCalls(Case):
+    session = Sessions.session
+
+    def test_a_session_with_a_refused_call_is_read_recorded_and_valid(self):
+        for name, message in (('text', 'Made-up refusal.'), ('object', dict(content='Made-up refusal.'))):
+            got = self.session(lambda *a: (2.0, stream(denied(message))), name=name, hooks=False)
+            self.assertEqual((name, got['harness']['valid'], got['requests'], got['requests_with_iterations']),
+                             (name, True, 3, 0))
+            self.assertEqual(got['score']['calls'], 2)
+            self.assertNotIn('read_errors', got)
+
+
+class AlwaysARecord(Case):
+    """A stream the runner cannot read still ends in a record that says so."""
+    session = Sessions.session
+
+    def saved(self, name):
+        return json.loads((self.tmp / name / 'record.json').read_text())
+
+    def test_an_event_of_an_unknown_shape_leaves_an_invalid_record_that_names_the_error(self):
+        got = self.session(lambda *a: (2.0, stream(7)), hooks=False)
+        saved = self.saved('counted')
+        self.assertEqual(saved['harness']['valid'], False)
+        self.assertIn('AttributeError', saved['harness']['why'])
+        self.assertTrue(any('AttributeError' in e for e in saved['read_errors']))
+        self.assertEqual((saved['arm'], saved['seconds'], saved['model_requested']), ('today', 2.0, 'claude-made-up-9'))
+        self.assertEqual(got['harness'], saved['harness'])
+
+    def test_with_hooks_on_the_same_stream_leaves_a_record_too(self):
+        self.session(lambda *a: (2.0, stream(7)))
+        saved = self.saved('counted')
+        self.assertEqual(saved['harness']['valid'], False)
+        self.assertIn('AttributeError', saved['harness']['why'])
+
+    def test_a_stream_file_that_cannot_be_opened_leaves_a_record(self):
+        def launch(opts, d, env, base, prompt):
+            base.with_suffix('.jsonl').mkdir()
+            raise RuntimeError('Process failed')
+
+        self.session(launch, hooks=False)
+        saved = self.saved('counted')
+        self.assertEqual((saved['harness']['valid'], saved['requests']), (False, 0))
+        self.assertIn('Process failed', saved['harness']['why'])
+        self.assertTrue(any('IsADirectoryError' in e for e in saved['read_errors']))
+
+    def test_the_command_ends_with_an_error_code_and_prints_the_error(self):
+        price = self.tmp / 'price.py'
+        price.write_text('print(\'{"allowances": []}\')')
+        argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--no-hooks', '--root', str(self.tmp / 'odd')]
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as caught:
+            run.main(argv, project=fake_project, minsky=self.minsky, sandbox=SANDBOX,
+                     launch=lambda *a: (2.0, stream(7)), cost_command=[sys.executable, str(price)])
+        self.assertEqual(caught.exception.code, 1)
+        self.assertEqual(json.loads(out.getvalue())['harness']['valid'], False)
+
+    def test_a_cost_answer_that_is_not_json_is_said_and_leaves_the_session_valid(self):
+        got = run.session('today', self.short, 'claude-made-up-9', self.tmp / 'priced', project=fake_project,
+                          minsky=self.minsky, sandbox=SANDBOX, hooks=False, launch=lambda *a: (2.0, stream()),
+                          cost_command=[sys.executable, '-c', 'print("not json")'])
+        self.assertEqual((got['harness']['valid'], got['cost']['points']), (True, None))
+        self.assertIn('JSONDecodeError', got['cost']['why'])
+        self.assertNotIn('read_errors', got)
+
+
+def part(mid, usage, *blocks):
+    """One part of an answer as a real stream has it: no stop reason yet, and the usage of its start."""
+    event = say(mid, *blocks)
+    event['message'].update(stop_reason=None, usage=usage)
+    return event
+
+
+def start_usage(new, written, read, output):
+    return dict(input_tokens=new, cache_creation_input_tokens=written, cache_read_input_tokens=read, output_tokens=output)
+
+
+# The shape of a real stream with made-up words and numbers: two answers in parts, a refused call between
+# them, and the client's total in the result. The parts hold 8 + 2 output tokens; the client counted 700.
+CUT = [INIT,
+       part('a1', start_usage(2, 500, 100, 8), text('Made-up words.')),
+       part('a1', start_usage(2, 500, 100, 8), use('t1', 'Glob', pattern='x')),
+       denied('Made-up refusal.'),
+       answer('t1', 'Refused.', error=True),
+       part('a2', start_usage(3, 40, 600, 2), text('More made-up words.')),
+       dict(type='result', subtype='success', num_turns=2, result='Made up.', modelUsage={
+           'claude-sonnet-5-6': dict(inputTokens=5, cacheCreationInputTokens=540, cacheReadInputTokens=700,
+                                     outputTokens=700)})]
+
+
+class OutputTokens(Case):
+    # A stand-in for cost.ts that says which output figures it was given.
+    ECHO = 'import json,sys; print(json.dumps(dict(outputs=[r["output"] for r in json.load(sys.stdin)["requests"]])))'
+
+    def test_the_record_says_that_the_requests_do_not_hold_the_output(self):
+        got = run.session_record(CUT, 1.0, 'm', {})
+        self.assertEqual([(r['output'], r['output_at_start']) for r in got['per_request']], [(None, 8), (None, 2)])
+        self.assertEqual(got['tokens'], dict(input=5, cache_write=540, cache_read=700, output=None))
+        self.assertEqual((got['tokens_client']['output'], got['tokens_differ'], got['output_differs']), (700, False, True))
+        self.assertIn('not available from the stream', got['output_note'])
+        self.assertIn("the client's total, tokens_client.output", got['output_note'])
+
+    def test_without_a_client_total_a_start_of_answer_figure_is_not_passed_off_as_output(self):
+        got = run.session_record(CUT[:-1], 1.0, 'm', {})
+        self.assertEqual((got['tokens']['output'], got['tokens_client']), (None, None))
+        self.assertIn('not known', got['output_note'])
+
+    def test_output_that_adds_up_carries_no_note(self):
+        events = [*CUT[:-1], dict(CUT[-1], modelUsage={'claude-sonnet-5-6': dict(
+            inputTokens=5, cacheCreationInputTokens=540, cacheReadInputTokens=700, outputTokens=10)})]
+        got = run.session_record(events, 1.0, 'm', {})
+        self.assertEqual((got['tokens']['output'], got['tokens_differ'], got['output_note']), (10, False, None))
+
+    def test_the_cost_counts_the_clients_output_total(self):
+        record = run.session_record(CUT, 1.0, 'm', {})
+        got = run.cost_points(record, [sys.executable, '-c', self.ECHO])
+        self.assertEqual(got['outputs'], [0, 700])
+        self.assertIn('tokens_client.output', got['output_counted'])
+
+    def test_the_cost_says_it_is_too_low_where_no_total_can_be_placed(self):
+        record = run.session_record(CUT[:-1], 1.0, 'm', {})
+        got = run.cost_points(record, [sys.executable, '-c', self.ECHO])
+        self.assertEqual(got['outputs'], [8, 2])
+        self.assertIn('too low', got['output_counted'])
+
+
+def total(**outputs):
+    """A result whose `modelUsage` counts OUTPUTS per model and nothing else."""
+    return dict(type='result', subtype='success', num_turns=1, result='Made up.', modelUsage={
+        model.replace('_', '-'): dict(inputTokens=0, cacheReadInputTokens=0, cacheCreationInputTokens=0, outputTokens=n)
+        for model, n in outputs.items()})
+
+
+def answered(mid, output, model='made-up-a', **stop):
+    """One answer with OUTPUT in its usage and no input. `stop_reason` is absent unless given."""
+    event = say(mid, text('Made up.'))
+    event['message'].update(model=model, usage=dict(input_tokens=0, output_tokens=output), **stop)
+    return event
+
+
+class OutputCauseAndPlace(unittest.TestCase):
+    ECHO = [sys.executable, '-c', OutputTokens.ECHO]
+
+    def record(self, *events):
+        return run.session_record([INIT, *events], 1.0, 'm', {})
+
+    def test_finished_answers_that_differ_keep_their_figures_and_no_cause_is_named(self):
+        for name, client_counted, stop in (('below', 90, 'end_turn'), ('above', 4, None)):
+            events = [answered('a1', 9, **({} if stop is None else dict(stop_reason=stop))), total(made_up_a=client_counted)]
+            got = self.record(*events)
+            self.assertEqual((name, got['tokens']['output'], got['output_differs']), (name, 9, True))
+            self.assertIn('cause not shown', got['output_note'])
+            self.assertNotIn('start of its answer', got['output_note'])
+            self.assertEqual(run.cost_points(got, self.ECHO)['outputs'], [9])
+
+    def test_answers_after_the_last_result_make_the_client_total_a_lower_bound(self):
+        got = self.record(part('a1', start_usage(0, 0, 0, 8), text('x')) , total(claude_sonnet_5_6=700),
+                          part('a2', start_usage(0, 0, 0, 3), text('y')))
+        self.assertEqual(got['tokens_client']['source'], 'result.modelUsage+assistant.tail')
+        self.assertEqual(got['tokens_client']['output'], 703)
+        self.assertIn('at least tokens_client.output', got['output_note'])
+        cost = run.cost_points(got, self.ECHO)
+        self.assertEqual(cost['outputs'], [0, 703])
+        self.assertIn('too low', cost['output_counted'])
+
+    def test_two_models_are_each_counted_from_model_usage(self):
+        got = self.record(answered('a1', 2, stop_reason=None), answered('b1', 3, 'made-up-b', stop_reason=None),
+                          answered('a2', 4, stop_reason=None), total(made_up_a=500, made_up_b=70))
+        cost = run.cost_points(got, self.ECHO)
+        self.assertEqual(cost['outputs'], [0, 70, 500])
+        self.assertIn('result_model_usage', cost['output_counted'])
+        self.assertNotIn('too low', cost['output_counted'])
+
+    def test_a_model_with_no_request_in_the_stream_is_said_to_be_missing(self):
+        got = self.record(answered('a1', 2, stop_reason=None), total(made_up_a=500, made_up_helper=70))
+        cost = run.cost_points(got, self.ECHO)
+        self.assertEqual(cost['outputs'], [500])
+        self.assertIn('too low', cost['output_counted'])
 
 
 class BrokenSetup(Case):

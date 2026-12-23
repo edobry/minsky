@@ -206,6 +206,15 @@ class Delivery(unittest.TestCase):
 
 
 class Extract(unittest.TestCase):
+    def test_an_event_whose_message_is_text_holds_no_call_and_one_that_is_an_object_is_read(self):
+        # The client's `permission_denied` events carry `message` as plain text.
+        said = dict(type='system', subtype='permission_denied', tool_name='Glob', message='Made-up refusal.')
+        wrapped = dict(type='system', subtype='permission_denied', message=dict(content='Made-up refusal.'))
+        got = extract([INIT, say('a1', use('t1', M + 'tasks_get', taskId=TASK)), said, wrapped,
+                       answer('t1', TASK_ANSWER), done('Held.')])
+        self.assertEqual([(c['name'], c['ok']) for c in got['calls']], [('tasks_get', True)])
+        self.assertEqual(got['closing'], 'Held.')
+
     def test_calls_carry_arguments_outcome_and_answer(self):
         got = extract(UNCLEAR_RECORD)
         self.assertEqual([(c['name'], c['input'], c['ok']) for c in got['calls']],
