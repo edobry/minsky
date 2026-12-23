@@ -39,6 +39,11 @@
 import { ValidationError } from "@minsky/domain/errors/index";
 import { APPROVAL_TOKEN } from "@minsky/shared/ask-approval";
 import { ASK_DOWNSIDE_METADATA_KEY } from "@minsky/shared/ask-downside";
+import {
+  RESERVED_SUBJECTS,
+  subjectsNamedIn,
+  withoutPlaceWords,
+} from "@minsky/shared/reserved-subjects";
 import type { AskKind } from "@minsky/domain/ask/types";
 
 /** Parameter name on `asks.create`, and the name every refusal uses. */
@@ -287,47 +292,13 @@ export function isEmptyDownside(text: string | undefined): boolean {
 // Subjects that still need a question
 // ---------------------------------------------------------------------------
 
-const RESERVED_SUBJECTS: Array<{ label: string; pattern: RegExp }> = [
-  {
-    label: "deleting for good",
-    pattern:
-      /\bdelet|\beras|\bwip(e|es|ed|ing)\b|\bpurg|\bremov|\btruncat|\boverwrit|\bdestroy|\bdiscard|\bforce[- ]?push|\bget(s|ting)? rid of|\bclear(s|ed|ing)? out|\bthrow(s|ing)? away|\bempt(y|ies|ied|ying) (the |my |your |a )?\w+|\brm -rf?\b|\bfor good\b|\bpermanent|\bcannot be undone|\bdrop(s|ped|ping)? (the |a )?(table|database|column|volume|bucket|index)/i,
-  },
-  {
-    label: "keys or credentials",
-    pattern:
-      /\b(access|api|secret|private|recovery|signing|backup) key\b|\bkeys?\b|\btokens?\b|\bpasswords?\b|\bcredentials?\b|\bsecrets?\b/i,
-  },
-  {
-    label: "accounts or sign-ins",
-    pattern:
-      /\bsign(ing|s|ed)?[- ]?(in|up)\b|\blog(ging|s|ged)?[- ]?in\b|\baccounts?\b|\bsubscription|\bvendor/i,
-  },
-  {
-    label: "GitHub or something people outside can see",
-    pattern:
-      /\bgithub\b|\bpublic(ly)? (page|site|repo|repository|address|post|release|registry|profile|web)|\bpublish|\bsend(s|ing)? [^.?!]{0,60}?\b(customers?|clients?|outside|partners?|newsletter|mailing list)\b/i,
-  },
-  {
-    label: "live data",
-    pattern: /\b(live|production|prod)\b|\bmigrations?\b/i,
-  },
-  {
-    label: "money or usage",
-    // "costs" counts only next to an amount: "what work normally costs" is not a spend.
-    pattern:
-      /\$\s?\d|\bdollars?\b|\bpaid\b|\bpay(s|ing)?\b|\bcosts? (you |us )?(about |around |roughly |up to )?[$\d]|\bspend(s|ing)? |\bbill(ed|ing)\b|\bpurchase|\bmetered\b|\busage reset|\b(use|uses|using|spend|spends|spending) (a|one|the|your|my)( \w+)? reset\b/i,
-  },
-  {
-    label: "a protection",
-    pattern:
-      /\bbypass|\boverride|\bskip\w* (the |a |its )?(review|check|guard|gate|hook|queue)|\bwithout (the |a )?(review|check|guard)|\b(disabl|weaken|switch(es|ing)? off|turn(s|ing)? off)\w* (the |a )?(guard|check|hook|protection|alert|gate)/i,
-  },
-  { label: "scope", pattern: /\bscope\b/i },
-];
-
-/** Link targets name hosts, not subjects: a link to a commit is not a question about GitHub. */
-const LINK_TARGET = /\]\([^)]*\)|\bhttps?:\/\/\S+|\b[a-z]+:\/\/\S+/gi;
+/**
+ * The list this check reads: the one list, which the check at the end of a
+ * turn reads too (`.minsky/hooks/permission-question.ts`). A subject is added
+ * in `@minsky/shared/reserved-subjects`, never here. A test compares what the
+ * two checks read, entry by entry (`.minsky/hooks/permission-question.test.ts`).
+ */
+export const DOWNSIDE_CHECK_SUBJECTS = RESERVED_SUBJECTS;
 
 /**
  * "nothing is deleted", "no production change", "does not touch the key": the
@@ -336,25 +307,6 @@ const LINK_TARGET = /\]\([^)]*\)|\bhttps?:\/\/\S+|\b[a-z]+:\/\/\S+/gi;
  */
 const NEGATED_CLAUSE =
   /\b(nothing|no|never|(?:does|do|did|will|would|is|are|was|were|has|have)(?: not|n't))\b[^.;,:\n?]{0,25}/gi;
-
-/** Opening a pull request, or merging an approved one, is normal work. */
-const OPENS_PULL_REQUEST = /\bopen(s|ing)? (a |an |the |this )?(new )?(pull request|PR\b)/i;
-const MERGES = /\bmerg(e|es|ed|ing)\b/i;
-const PULL_REQUEST = /\b(pull request|PR)\b/i;
-const APPROVED = /\bapproved\b/i;
-const NOT_APPROVED = /(\bnot|n't|\bnever)( yet)?( been)? approved\b/i;
-
-/** Where such a step happens: "on GitHub", "into the public repository". */
-const PULL_REQUEST_PLACE =
-  /\b(on|in|into|to) (the |our )?(public )?(github( repo(sitory)?)?|repo|repository)\b(?! settings)/gi;
-
-function withoutNormalPullRequestWork(text: string): string {
-  const approvedMerge =
-    MERGES.test(text) && PULL_REQUEST.test(text) && APPROVED.test(text) && !NOT_APPROVED.test(text);
-  return approvedMerge || OPENS_PULL_REQUEST.test(text)
-    ? text.replace(PULL_REQUEST_PLACE, " ")
-    : text;
-}
 
 /**
  * Labels of the still-a-question subjects the text mentions.
@@ -365,14 +317,14 @@ function withoutNormalPullRequestWork(text: string): string {
  * and cannot be complete, which is why both messages name the full list of
  * what still needs a question.
  *
- * Statements that the step can be taken back ("can be removed again") are
- * dropped first: they are not a deletion.
+ * Words that name a place and not a subject go first: a link target, and "on
+ * GitHub" where a pull request is opened or an approved one is merged. Then
+ * statements that the step can be taken back ("can be removed again"): they
+ * are not a deletion. Then a clause that says the subject is not touched.
  */
 export function reservedSubjects(text: string): string[] {
-  const cleaned = stripDenials(
-    withoutNormalPullRequestWork(text.replace(LINK_TARGET, " "))
-  ).rest.replace(NEGATED_CLAUSE, " ");
-  return RESERVED_SUBJECTS.filter(({ pattern }) => pattern.test(cleaned)).map(({ label }) => label);
+  const cleaned = stripDenials(withoutPlaceWords(text)).rest.replace(NEGATED_CLAUSE, " ");
+  return subjectsNamedIn(cleaned, DOWNSIDE_CHECK_SUBJECTS);
 }
 
 // ---------------------------------------------------------------------------
