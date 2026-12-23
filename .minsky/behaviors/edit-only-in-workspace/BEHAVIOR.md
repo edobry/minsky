@@ -15,7 +15,7 @@ metadata:
         run: "Claude Code PreToolUse hook on the Edit, Write and NotebookEdit tools; .claude/settings.json registers its generated copy under .claude/hooks/."
     tests:
       - .minsky/hooks/require-session-for-main-workspace-edits.test.ts
-    coverage: "partial: the hook refuses an Edit, Write or NotebookEdit call, and a Codex patch, that names a file by an absolute path inside the main checkout, unless that file holds git conflict markers; it refuses such an edit also when a person asked for it, which the sentence allows, and it has no override; it does not see an edit made by a shell command, a file named by a relative path, an edit outside both the main checkout and the workspaces folder, or whether the workspace that is edited belongs to the task at hand."
+    coverage: "partial: the hook refuses an Edit or Write call that names a file by an absolute path inside the main checkout, and a Codex patch that names one by an absolute path or by a path relative to the call's working folder, unless that file holds git conflict markers; it refuses such an edit also when a person asked for it, which the sentence allows, and it has no override; it does not see a NotebookEdit call, for which it is registered but which names its file in `notebook_path` while the hook reads only `file_path`, an edit made by a shell command, an Edit or Write call that names its file by a relative path, a relative path in a Codex patch whose call carries no working folder, an edit outside both the main checkout and the workspaces folder, or whether the workspace that is edited belongs to the task at hand."
 ---
 
 # Edit only in the workspace

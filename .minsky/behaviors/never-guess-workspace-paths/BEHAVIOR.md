@@ -15,7 +15,7 @@ metadata:
         run: "A guard of the PreToolUse guard dispatcher, under the name check-guessed-session-path, for the Bash and session_exec tools. Its own script is not a settings command: .claude/settings.json registers the dispatcher, and the dispatcher's table names the guard."
     tests:
       - .minsky/hooks/check-guessed-session-path.test.ts
-    coverage: "partial: for a shell command the guard refuses the call when a text in its input names an absolute path through state/minsky/sessions/<id> whose folder is not on disk, and lets it through when its override variable is set; it does not see a guessed workspace id handed to a tool as a parameter, a guessed pull request number or any other guessed identifier, a relative path, a path inside parentheses or backticks or joined to other shell syntax that it cannot split, a workspaces folder kept elsewhere than under state/minsky/sessions, or a guessed path that happens to exist, such as the workspace of another task."
+    coverage: "partial: for a shell command the guard refuses the call when a text in its input names an absolute path through state/minsky/sessions/<id> whose folder is not on disk, and lets it through when its override variable is set; it does not see a guessed workspace id handed to a tool as a parameter, a guessed pull request number or any other guessed identifier, a path that starts with `~`, `$HOME` or another variable, a relative path, a path with a parenthesis or a backtick written directly against its start or joined to other shell syntax that it cannot split, a workspaces folder kept elsewhere than under state/minsky/sessions, or a guessed path that happens to exist, such as the workspace of another task."
 ---
 
 # Never guess workspace paths

@@ -16,7 +16,7 @@ metadata:
     tests:
       - src/hooks/doc-task-id-detector.test.ts
       - src/hooks/doc-task-id-detector-merge.test.ts
-    coverage: "partial: the pre-commit step blocks a commit whose staged changes add a line that holds the project's task prefix followed by digits to a file named README.md or DEPLOY.md, or to a Markdown file under the top-level docs folder, and in a merge only a line that neither parent has; it is skipped when its override is set; it does not see a task ID that was already in the file, an ID written in another form, a file under docs that is not Markdown, a docs folder below the top level, or a commit made with git's hooks switched off."
+    coverage: "partial: the pre-commit step blocks a commit whose staged changes add a line that holds the project's task prefix followed by digits to a file named README.md or DEPLOY.md, or to a Markdown file under the top-level docs folder, and in a merge only a line that neither parent has; it is skipped when its override is set; it does not see a task ID that was already in the file, an ID written in another form, a file under docs that is not Markdown, a docs folder below the top level, any file, a README.md included, whose path holds a folder named node_modules, dist, build, .astro, .next or generated, or a commit made with git's hooks switched off."
 ---
 
 # No task IDs in docs
