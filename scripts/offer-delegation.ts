@@ -125,14 +125,16 @@ function surplusInput(flags: Map<string, string>): unknown {
 async function runSurplusCommand(
   command: string,
   flags: Map<string, string>,
-  surplus: SurplusDeps
+  surplus: SurplusDeps,
+  /** Already read and checked by the caller, so the file is not read a second time. */
+  read?: unknown
 ): Promise<FlowResult | null> {
   const supervisor = flags.get("supervisor") ?? "";
   if (command === "release") {
     return runRelease({ supervisor, claimId: flags.get("claim-id") ?? "" }, surplus);
   }
   if (!["surplus-preview", "surplus", "claim"].includes(command)) return null;
-  const input = surplusInput(flags);
+  const input = read === undefined ? surplusInput(flags) : read;
   if (input === null || input === undefined) return { exitCode: 2, output: BAD_SURPLUS };
   try {
     if (command === "surplus-preview") return runSurplusPreview({ supervisor, input }, surplus);
@@ -181,7 +183,7 @@ async function runOfferCommand(
     return { exitCode: 2, output: "offer-failed" };
   }
   if (extra === undefined || offered.exitCode !== 0) return offered;
-  const advice = await runSurplusCommand("surplus", flags, surplus);
+  const advice = await runSurplusCommand("surplus", flags, surplus, extra);
   if (advice === null) return offered;
   return {
     exitCode: advice.exitCode,
