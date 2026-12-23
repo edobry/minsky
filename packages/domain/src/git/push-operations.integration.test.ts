@@ -8,7 +8,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "child_process";
 import { readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
-import { CLOCK_SHIFT_ENV_VAR, parseShiftMs } from "../../../../tests/clock-shift";
+import { clockShiftSource } from "../../../../tests/clock-shift";
 import {
   pushFromParamsWithConfirmation,
   type PushWithConfirmationConfig,
@@ -32,13 +32,8 @@ import {
 
 const FAR_LIMIT_MS = 60_000;
 
-// A child does not load the test preload, and it judges times that this process judges too, so a
-// shifted run writes its shift into the source each child runs first. Empty in a normal run.
-const SHIFT_CLOCK =
-  parseShiftMs(process.env) === null
-    ? ""
-    : `const { installClockShift } = await import("${import.meta.dir}/../../../../tests/clock-shift");
-installClockShift(${JSON.stringify({ [CLOCK_SHIFT_ENV_VAR]: process.env[CLOCK_SHIFT_ENV_VAR] })});`;
+// A child does not load the test preload, and it judges times that this process judges too.
+const SHIFT_CLOCK = clockShiftSource();
 
 afterEach(removePushFixtures);
 
@@ -180,6 +175,8 @@ describe("a second push of the same branch", () => {
     expect((await second).pushed).toBe(true);
   }, 40_000);
 
+  // Limit of a clock-shifted run: the marker's file lock takes its age from the file's own time,
+  // which the shift does not move, so a contender can break a lock that another one holds.
   test("of several that start at the same instant, exactly one runs", async () => {
     const fixture = await makePushFixture();
     const startAtMs = Date.now() + 2_500;

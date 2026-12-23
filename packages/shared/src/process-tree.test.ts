@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "child_process";
-import { CLOCK_SHIFT_ENV_VAR, parseShiftMs } from "../../../tests/clock-shift";
+import { clockShiftSource } from "../../../tests/clock-shift";
 import { executeCommand } from "./exec";
 import {
   CommandStoppedError,
@@ -17,13 +17,8 @@ import {
   type StopCommandDeps,
 } from "./process-tree";
 
-// A child does not load the test preload, and it judges times that this process judges too, so a
-// shifted run writes its shift into the source each child runs first. Empty in a normal run.
-const SHIFT_CLOCK =
-  parseShiftMs(process.env) === null
-    ? ""
-    : `const { installClockShift } = await import("${import.meta.dir}/../../../tests/clock-shift");
-installClockShift(${JSON.stringify({ [CLOCK_SHIFT_ENV_VAR]: process.env[CLOCK_SHIFT_ENV_VAR] })});`;
+// A child does not load the test preload, and it judges times that this process judges too.
+const SHIFT_CLOCK = clockShiftSource();
 
 const NOW = 1_000_000_000_000;
 const COMMAND: StartedCommand = { pid: 100, startedAtMs: NOW, ownGroup: true };
