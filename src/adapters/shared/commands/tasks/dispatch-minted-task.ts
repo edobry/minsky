@@ -42,7 +42,7 @@ export async function walkTaskToReady(
   return { status, walked };
 }
 
-/** Closes the created task and returns the error that tells the caller about it. */
+/** Closes the created task and returns the failure, its message now saying so. */
 async function closeMintedTask(
   taskId: string,
   minted: MintedTask,
@@ -73,10 +73,12 @@ async function closeMintedTask(
     ? ` Session ${minted.sessionId} had already been started for it and holds no work; ` +
       `delete it with session_delete.`
     : "";
-  return new Error(
-    `No worker was started: ${reason}. ${taskId} was created by this call and ${fate}.${session}`,
-    { cause }
-  );
+  const message = `No worker was started: ${reason}. ${taskId} was created by this call and ${fate}.${session}`;
+  if (!(cause instanceof Error)) return new Error(message);
+  // The same object goes back, so its class, code and causes survive. A new error holding it
+  // as `cause` would print the reason twice, since the server appends the cause chain.
+  cause.message = message;
+  return cause;
 }
 
 export function closingMintedTask<P, C, R>(

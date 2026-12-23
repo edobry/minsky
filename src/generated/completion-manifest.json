@@ -2354,7 +2354,7 @@
           "options": [
             {
               "flags": ["--title"],
-              "description": "Title for a new subtask. Required unless `taskId` is provided (existing-task mode).",
+              "description": "Title for a new subtask. Required unless `taskId` is provided (existing-task mode). The new task is walked to READY and dispatched; if anything fails after it is created, it is closed and the error names it.",
               "takesValue": true
             },
             {

@@ -21,9 +21,15 @@
  * and would otherwise never see the internal status-set/session-start calls this command makes
  * in-process. See that hook's `resolveTargetTaskId` for the DISPATCH_TOOL branch.
  *
- * Crash-safety (mt#2695): a dispatch that fails mid-pipeline — after the status walk +
+ * Title mode (mt#6105): the call creates its own task, so it walks it to READY like an
+ * existing one, and if anything after the creation throws it CLOSES that task and names it in
+ * the error (`dispatch-minted-task.ts`). It does not leave it for a resume: the caller never
+ * had its id. A session already started is named too and left in place.
+ *
+ * Crash-safety (mt#2695): a `taskId` dispatch that fails mid-pipeline — after the status walk +
  * session_start but before prompt generation completes — is made re-dispatchable by RESUME,
- * not rollback. A repeat `tasks_dispatch taskId:...` call detects the stranded state (task
+ * not rollback. (A title-mode call whose process dies runs no cleanup; a `taskId` call for the
+ * task it left takes this path.) A repeat `tasks_dispatch taskId:...` call detects the stranded state (task
  * IN-PROGRESS + a session with `SessionStatus.CREATED`, i.e. no commits yet) and completes the
  * remaining step (prompt generation) against the existing session instead of refusing or
  * rolling back the status/session. Resume was chosen deliberately over rollback: it is
@@ -70,7 +76,9 @@ const tasksDispatchParams = {
   title: {
     schema: z.string().optional(),
     description:
-      "Title for a new subtask. Required unless `taskId` is provided (existing-task mode).",
+      "Title for a new subtask. Required unless `taskId` is provided (existing-task mode). " +
+      "The new task is walked to READY and dispatched; if anything fails after it is created, " +
+      "it is closed and the error names it.",
     required: false,
   },
   taskId: {

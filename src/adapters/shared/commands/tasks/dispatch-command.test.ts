@@ -784,6 +784,42 @@ describe("tasks_dispatch title mode (mt#6105)", () => {
     expect(specWrites).toEqual(["do the thing\n\n## No worker was started\n\nclone failed\n"]);
   });
 
+  test("names the session too when the failure comes after it started", async () => {
+    const { taskService, sessionProvider, dispatch } = makeFixtures();
+    const lookupFailed = async () => {
+      throw new ValidationError("no session directory");
+    };
+    Object.assign(sessionProvider, {
+      getSession: lookupFailed,
+      getSessionWorkdir: lookupFailed,
+    });
+
+    const failure = await dispatch().then(
+      () => null,
+      (error: Error) => error
+    );
+
+    const [task] = await taskService.listTasks();
+    expect(task?.status).toBe(TASK_STATUS.CLOSED);
+    expect(failure).toBeInstanceOf(ValidationError);
+    expect(failure?.message).toContain(`Session session-for-${task?.id} had already been started`);
+  });
+
+  test("says so when the created task cannot be closed", async () => {
+    const { taskService, dispatch } = makeFixtures("clone failed");
+    const setStatus = taskService.setTaskStatus.bind(taskService);
+    Object.assign(taskService, {
+      setTaskStatus: async (taskId: string, status: string) => {
+        if (status === TASK_STATUS.CLOSED) throw new Error("database is down");
+        return setStatus(taskId, status);
+      },
+    });
+
+    await expect(dispatch()).rejects.toThrow(/could not be closed \(database is down\)/);
+
+    expect((await taskService.listTasks())[0]?.status).toBe(TASK_STATUS.READY);
+  });
+
   test("refuses a prose scope before any task exists", async () => {
     const { taskService, dispatch } = makeFixtures();
 
