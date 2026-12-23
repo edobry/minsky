@@ -192,7 +192,7 @@ async function removeCompiledCopies(
 export interface ScaffoldSkillsOptions {
   /** The skills to install. Defaults to the shipped corpus. */
   corpus?: readonly CorpusSkill[];
-  /** Tier and pack per skill. Defaults to {@link SHIPPED_SKILLS}. */
+  /** Tier per skill. Defaults to {@link SHIPPED_SKILLS}. */
   shipped?: readonly ShippedSkill[];
   /** `skills.disabled` from the project config. */
   disabled?: readonly string[];

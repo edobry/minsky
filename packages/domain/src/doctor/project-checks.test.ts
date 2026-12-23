@@ -96,6 +96,9 @@ describe("runProjectDoctorChecks — a correctly onboarded project", () => {
       "pass",
       "pass",
       "pass",
+      // Updating test expectation: nine rows, was eight. The ninth is the
+      // `packs` check, which passes for a project without the key.
+      "pass",
     ]);
     const names = diags.map((d) => d.check);
     expect(names).toEqual([
@@ -107,6 +110,9 @@ describe("runProjectDoctorChecks — a correctly onboarded project", () => {
       PROJECT_CHECKS.hooks,
       PROJECT_CHECKS.ruleChecks,
       PROJECT_CHECKS.token,
+      // Updating test expectation: the doctor now also shows the `packs`
+      // setting, as its last project check (was: the list ended at token).
+      PROJECT_CHECKS.packs,
     ]);
     expect(byCheck(diags)[PROJECT_CHECKS.compiled]?.message).toContain(
       "harness-gated: cursor-rules-ts"

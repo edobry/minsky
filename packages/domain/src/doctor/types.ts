@@ -29,6 +29,8 @@ export interface ProjectDoctorConfig {
     serviceAccount?: { installationId?: number };
     reviewer?: { serviceAccount?: { installationId?: number } };
   };
+  /** The project's `packs` list as written; checked by `packs-check.ts`, applied by nothing. */
+  packs?: unknown;
 }
 
 export interface ProjectDoctorInput {
@@ -75,4 +77,5 @@ export const PROJECT_CHECKS = {
   hooks: "Observability Hooks",
   ruleChecks: "Rule Checks",
   token: "Token Repository Access",
+  packs: "Packs",
 } as const;
