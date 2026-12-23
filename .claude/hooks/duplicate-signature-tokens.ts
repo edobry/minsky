@@ -178,7 +178,12 @@ export function extractSignatureTokens(title: string, spec: string): SignatureTo
 }
 
 /** How a duplicate-check record reconciled one named candidate. */
-export type Reconciliation = "subsume" | "supersede" | "confirm-orthogonal" | "unlabeled";
+export type Reconciliation =
+  | "subsume"
+  | "coordinate"
+  | "supersede"
+  | "confirm-orthogonal"
+  | "unlabeled";
 
 /**
  * Parse the `Duplicate check:` record into the candidates it names and how each
@@ -215,6 +220,9 @@ export function parseDuplicateCheckRecord(spec: string): Map<string, Reconciliat
     if (/\bsubsum/.test(window)) verdict = "subsume";
     else if (/\bsupersed/.test(window)) verdict = "supersede";
     else if (/\bconfirm[- ]orthogonal|\borthogonal\b/.test(window)) verdict = "confirm-orthogonal";
+    // Checked last, and only as a verb: a reason that merely mentions
+    // "coordination" must not turn another verdict into a concession.
+    else if (/\bcoordinat(?:e|ed|es|ing)\b/.test(window)) verdict = "coordinate";
     // First verdict for an id wins — a later bare mention must not downgrade an
     // explicit earlier reconciliation.
     if (!out.has(id) || out.get(id) === "unlabeled") out.set(id, verdict);
@@ -225,12 +233,12 @@ export function parseDuplicateCheckRecord(spec: string): Map<string, Reconciliat
 /**
  * Does this reconciliation already concede the overlap?
  *
- * `subsume` and `supersede` do — the author has said the two tasks are the same
- * work and named which one wins, so a token match confirms rather than
- * contradicts them. `confirm-orthogonal` and `unlabeled` do not: those assert
+ * `subsume`, `coordinate` and `supersede` do — the author has said the two tasks
+ * share an outcome (`coordinate`: with independent work) or that one is stale,
+ * so a token match confirms rather than contradicts them. `confirm-orthogonal` and `unlabeled` do not: those assert
  * (or leave implied) that the scopes do not overlap, which a token match in the
  * candidate's own spec is evidence against.
  */
 export function concedesOverlap(r: Reconciliation | undefined): boolean {
-  return r === "subsume" || r === "supersede";
+  return r === "subsume" || r === "coordinate" || r === "supersede";
 }

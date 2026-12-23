@@ -193,12 +193,13 @@ describe("parseDuplicateCheckRecord", () => {
   test("recognizes each reconciliation verb", () => {
     const spec =
       "Duplicate check: mt#1000 subsumes this; mt#2000 is superseded; " +
-      "mt#3000 confirm-orthogonal; mt#4000 mentioned with no verb.";
+      "mt#3000 confirm-orthogonal; mt#4000 mentioned with no verb; mt#5000 coordinate.";
     const record = parseDuplicateCheckRecord(spec);
     expect(record.get("mt#1000")).toBe("subsume");
     expect(record.get("mt#2000")).toBe("supersede");
     expect(record.get("mt#3000")).toBe(CONFIRM_ORTHOGONAL);
     expect(record.get("mt#4000")).toBe("unlabeled");
+    expect(record.get("mt#5000")).toBe("coordinate");
   });
 
   test("tolerates bullet and bold decoration, matching the presence guard", () => {
@@ -212,8 +213,9 @@ describe("parseDuplicateCheckRecord", () => {
 });
 
 describe("concedesOverlap", () => {
-  test("subsume and supersede concede; confirm-orthogonal and unlabeled do not", () => {
+  test("subsume, coordinate and supersede concede; the others do not", () => {
     expect(concedesOverlap("subsume")).toBe(true);
+    expect(concedesOverlap("coordinate")).toBe(true);
     expect(concedesOverlap("supersede")).toBe(true);
     expect(concedesOverlap(CONFIRM_ORTHOGONAL)).toBe(false);
     expect(concedesOverlap("unlabeled")).toBe(false);

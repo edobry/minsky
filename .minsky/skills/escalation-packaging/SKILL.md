@@ -14,9 +14,11 @@ If the answer gates all remaining work, check the tool schemas before filing.
 Require `waiterId` on create, wait and list, and `claim` on wait. If a field is
 missing, reconnect Minsky and check again. If still unavailable, pause the gated
 action and report the missing support. If already filed or uncertain, retain the
-original id and receipt. Never refile. Retain a fresh `waiterId` and wait the way
-that rule gives for your client: a Claude chat ends its turn and is woken, Codex
-keeps its turn. Claim the decision once before acting. Leave notifications and
+original id and receipt. Never refile.
+
+Generate a fresh receipt, keep it and pass it to `asks_create` as `waiterId`. Then
+wait the way that rule gives for your client: a Claude chat ends its turn and is
+woken, Codex keeps its turn. Claim the decision once before acting. Leave notifications and
 Asks with independent work asynchronous. Retain the receipt to wait for the same
 Ask if it later blocks. An existing Ask without your receipt cannot authorize
 action.
