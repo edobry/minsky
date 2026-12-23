@@ -381,6 +381,13 @@ class RpcClose(unittest.TestCase):
         self.assertEqual(rpc.p.returncode, 0)
         self.assert_released(rpc)
 
+    def test_unsent_input_to_a_dead_child(self):
+        rpc = self.start('pass')
+        rpc.p.wait(30)
+        rpc.p.stdin.write('unsent')  # buffered: closing flushes it into a pipe nobody reads
+        self.assertIs(self.close(rpc), True)
+        self.assert_released(rpc)
+
     def test_child_that_ignores_eof_is_killed(self):
         rpc = self.start('import time\nprint("{}", flush=True)\ntime.sleep(120)')
         self.assertEqual(json.loads(rpc.q.get(timeout=30)), {})

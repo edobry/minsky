@@ -186,7 +186,10 @@ class Rpc:
         return {'error': {'message': 'timeout'}, '_s': round(time.monotonic() - t, 3)}
 
     def close(self, grace_s: float = 10):
-        self.p.stdin.close()
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass  # intentional-swallow: the child is gone with input unsent; the pipe is closed all the same
         try:
             self.p.wait(grace_s)
             return True

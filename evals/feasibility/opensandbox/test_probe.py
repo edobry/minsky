@@ -359,8 +359,16 @@ class McpClientClose(unittest.TestCase):
               '    print(json.dumps({"id": json.loads(line)["id"], "result": {}}), flush=True)')
 
     def start(self):
-        return providers.McpClient([sys.executable, '-c', self.SERVER], cwd=Path.cwd(),
-                                   env={'PATH': os.environ['PATH']}, timeout_s=30)
+        client = providers.McpClient([sys.executable, '-c', self.SERVER], cwd=Path.cwd(),
+                                     env={'PATH': os.environ['PATH']}, timeout_s=30)
+        self.addCleanup(self.reap, client.p)
+        return client
+
+    @staticmethod
+    def reap(p):
+        p.kill()  # does nothing once the child is reaped
+        p.wait(10)
+        for pipe in (p.stdin, p.stdout):pipe.close()
 
     def test_child_that_exits_on_eof(self):
         client = self.start()
