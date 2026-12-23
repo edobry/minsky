@@ -154,32 +154,39 @@ Limits:
 ### Noticing a used reset
 
 While a reset counts, the answer also looks at the stored weekly readings since that reset was last
-confirmed. Within one week a used percent only grows. When Fable falls by five points or more and the
-renewal time is the same, a reset was probably used. The text then says so first:
+confirmed. Within one week a used percent only grows. When Fable falls by five points or more before the
+week renews, a reset was probably used. The text then says so first:
 
-> A Fable reset looks used: Fable went from 96% to 0.4% and the shared week from 70% to 22.1% without a
-> renewal, seen 2026-11-04 13:00 EST. Expected about 48 shared points back, observed 47.9. The record
-> still says 1: record the use (docs/conductor-promotions.md), or confirm it again if no reset was used.
+> A Fable reset looks used: Fable went from 96% to 0.4% and the shared week from 70% to 22.1% before the
+> weekly renewal, seen 2026-11-04 13:00 EST. Expected about 48 shared points back, observed 47.9. The
+> record still says 1: record the use (docs/conductor-promotions.md), or confirm it again if no reset was
+> used.
 
 - **The record is not changed.** A Fable or whole-week reset still counts until as many uses were seen as
   the record has resets; a record without a count has one. After that it backs nothing and is not named
   for use until it is [recorded or confirmed again](conductor-promotions.md#after-a-reset-was-used).
-- **A fall with a new renewal time** is the weekly renewal and is not reported.
+- **The clock tells the weekly renewal.** Once the renewal time of the earlier reading has passed, a fall is
+  the renewal and is not reported, even if the later reading still shows the old time. Before that, a fall
+  is a use even if the renewal time changed, because a reset may move it. A reading taken less than a
+  minute before the renewal counts as after it.
 - **Expected** is what the reset gives back by the offer's terms, from the reading before the fall.
   **Observed** is how far the shared week really fell. Work done between the two readings makes it smaller.
 - **Which reset it was** is read from the shared week: near zero means a whole-week reset, near what a Fable
   reset would leave means a Fable reset. A whole-week reset is also noticed when Fable had hardly been
-  used and the shared week alone fell. A fall that fits both is counted against the reset that expires
-  first.
-- `uses` gives each one with the grant's `id`, the time it was seen (`seenAt`), both weeks before and after,
-  `expectedPointsBack` and `observedPointsBack`.
+  used and the shared week alone fell. A fall that fits both, which is common when Fable did nearly all the
+  work, is counted against the reset that expires first.
+- **A use counts only against a reset of its own kind.** If none of that kind was recorded, the text says
+  that a reset looks used that does not match a recorded one. Every recorded reset still counts.
+- `uses` gives each one with the grant's `id` (null when it matches none), its `kind`, the time it was seen
+  (`seenAt`), both weeks before and after, `expectedPointsBack` and `observedPointsBack`.
 
 What is missed or mistaken:
 
 - a use with no stored reading between it and the weekly renewal, or between it and new work that brought
   Fable back to within five points of the old level;
-- a use after which the provider also moved the renewal time: it looks like a renewal;
 - a use between the last reading and a confirmation, which is taken as already recorded;
+- a use that fits both kinds, when a record was [entered again and
+  confirmed](conductor-promotions.md#after-a-reset-was-used) after it, even for the other reset;
 - one wrong low reading, or a reset the provider gave to everyone, looks like a use. Confirm the record
   again to clear it.
 
@@ -220,7 +227,7 @@ console.log(resetStrategy({ now: later, grants, ...seen, hard: true }).text);'
 A Fable reset is recorded (1, use by 2026-12-31 23:59 EST, last confirmed 2026-11-04). Give hard work to Fable instead of Opus: a reset gives back the shared points Fable uses, 15 so far. Routine work stays on Sonnet.
 Fable is at 96%. Time to use the Fable reset: it sets Fable to 0 and gives back about 48 shared points. Only the account owner can use it, in Claude under Settings, Usage; it cannot be undone. The week renews 2026-11-07 12:00 EST; the reset is lost if unused after 2026-12-31 23:59 EST. Afterwards record the use (docs/conductor-promotions.md) and take a new reading.
 The shared week is at 96%. A Fable reset gives back about 18 shared points now. Only the account owner can use it, in Claude under Settings, Usage; it cannot be undone. The week renews 2026-11-07 12:00 EST; the reset is lost if unused after 2026-12-31 23:59 EST. Afterwards record the use (docs/conductor-promotions.md) and take a new reading.
-A Fable reset looks used: Fable went from 96% to 0.4% and the shared week from 70% to 22.1% without a renewal, seen 2026-11-04 13:00 EST. Expected about 48 shared points back, observed 47.9. The record still says 1: record the use (docs/conductor-promotions.md), or confirm it again if no reset was used. Until then hard work is ranked as usual.
+A Fable reset looks used: Fable went from 96% to 0.4% and the shared week from 70% to 22.1% before the weekly renewal, seen 2026-11-04 13:00 EST. Expected about 48 shared points back, observed 47.9. The record still says 1: record the use (docs/conductor-promotions.md), or confirm it again if no reset was used. Until then hard work is ranked as usual.
 ```
 
 ## Claude work already running

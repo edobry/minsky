@@ -377,6 +377,7 @@ describe("a used reset seen in stored readings", () => {
     expect(s.uses).toEqual([
       {
         id: FABLE_ID,
+        kind: "fable",
         seenAt: NOW - 2 * HOUR,
         fablePercent: { before: 96, after: 0.4 },
         sharedPercent: { before: 70, after: 22.1 },
@@ -387,18 +388,48 @@ describe("a used reset seen in stored readings", () => {
     expect(s).toMatchObject({ state: PREFER, backs: ["fable"], reset: { count: 3 } });
     expect(s.text).toStartWith(
       "A Fable reset looks used: Fable went from 96% to 0.4% and the shared week from 70% to " +
-        "22.1% without a renewal, seen 2026-12-23 07:00 PST. Expected about 48 shared points " +
-        "back, observed 47.9. The record still says 3: record the use " +
+        "22.1% before the weekly renewal, seen 2026-12-23 07:00 PST. Expected about 48 shared " +
+        "points back, observed 47.9. The record still says 3: record the use " +
         "(docs/conductor-promotions.md), or confirm it again if no reset was used. A Fable " +
         "reset is recorded (3, use by"
     );
   });
 
-  test("the same fall with a new renewal time is the weekly renewal: nothing", () => {
-    const history = [...stored(3, 70, 96, -2.5 * HOUR), ...stored(2, 22.1, 0.4)];
-    const s = after(history);
-    expect(s.uses).toEqual([]);
-    expect(s.text).toBe(after(null).text);
+  describe("the clock tells the weekly renewal", () => {
+    const [SECONDS_30, MINUTES_2] = [30_000 / HOUR, 120_000 / HOUR];
+
+    test("a new renewal time does not hide a use while the earlier one is still ahead", () => {
+      const usage = { shared: 22.1, fable: 0.4, renewsIn: 7 * DAY - 2 * HOUR };
+      const history = [...stored(3, 70, 96), ...stored(2, 22.1, 0.4, usage.renewsIn)];
+      expect(after(history, {}, usage).uses).toMatchObject([
+        { id: FABLE_ID, expectedPointsBack: 48, observedPointsBack: 47.9 },
+      ]);
+    });
+
+    test("nor does one that moved for Fable's week alone", () => {
+      const moved = stored(2, 22.1, 0.4).map((r) =>
+        r.scope === "all" ? r : { ...r, resetAt: NOW + 7 * DAY }
+      );
+      expect(after([...stored(3, 70, 96), ...moved]).uses).toMatchObject([{ id: FABLE_ID }]);
+    });
+
+    test.each([
+      ["with the new renewal time", RENEWS_IN],
+      ["still with the old renewal time", -2.5 * HOUR],
+    ])("a lower reading after the renewal, %s, is not a use", (_name, renewsIn) => {
+      const s = after([...stored(3, 70, 96, -2.5 * HOUR), ...stored(2, 22.1, 0.4, renewsIn)]);
+      expect(s.uses).toEqual([]);
+      expect(s.text).toBe(after(null).text);
+    });
+
+    test.each([
+      ["30 seconds before it: taken for the renewal", SECONDS_30, 0],
+      ["two minutes before it: a use", MINUTES_2, 1],
+    ])("%s", (_name, hoursBefore, count) => {
+      const renewsIn = (hoursBefore - 2) * HOUR;
+      const history = [...stored(3, 70, 96, renewsIn), ...stored(2, 22.1, 0.4, renewsIn)];
+      expect(after(history).uses).toHaveLength(count);
+    });
   });
 
   test("the current reading can be the one that shows the fall", () => {
@@ -465,7 +496,7 @@ describe("a used reset seen in stored readings", () => {
     ["a fall of the shared week alone", [...stored(3, 70, 40), ...stored(2, 60, 40)]],
     ["only one of the two weeks", FALL.filter((r) => r.scope === "model:fable")],
     ["a reading from the future", stored(-1, 0, 0)],
-    ["weeks that do not renew together", FALL.map((r, i) => (i % 2 ? r : { ...r, resetAt: NOW }))],
+    ["readings without a renewal time", FALL.map((r) => ({ ...r, resetAt: null }))],
   ])("nothing is reported for %s", (_name, history) => {
     const last = history.at(-1)?.usedPercent ?? 0;
     expect(after(history, {}, { shared: 75, fable: Math.max(last, 40) }).uses).toEqual([]);
@@ -517,21 +548,67 @@ describe("a used reset seen in stored readings", () => {
         { action: "withdraw", id: WHOLE_WEEK_ID }
       );
       expect(usedIds(CLEARED, withdrawn)).toEqual([]);
-      // With no whole-week reset ever recorded, the fall is still reported.
-      expect(usedIds(CLEARED, FABLE_GRANT)).toEqual([FABLE_ID]);
     });
 
-    test("a fall that fits both goes to the first to expire, unless one was confirmed since", () => {
+    describe("a reset of a kind that was not recorded is charged to nothing", () => {
+      test("a Fable reset, with only a whole-week one recorded: that one is still named", () => {
+        const s = after(
+          [...stored(3, 80, 40), ...stored(2, 60, 0)],
+          { grants: WHOLE_WEEK_GRANT },
+          { shared: 60, fable: 0 }
+        );
+        expect(s.uses).toMatchObject([
+          { id: null, kind: "fable", expectedPointsBack: 20, observedPointsBack: 20 },
+        ]);
+        expect(s).toMatchObject({ state: "whole-week-reset-only", reset: { id: WHOLE_WEEK_ID } });
+        expect(s.text).toStartWith(
+          "A reset looks used that does not match a recorded one: Fable went from 40% to 0% and " +
+            "the shared week from 80% to 60% before the weekly renewal, seen 2026-12-23 10:00 " +
+            "EST. Expected about 20 shared points back, observed 20. Record it if it was one of " +
+            "the recorded resets (docs/conductor-promotions.md), or confirm them again if not. " +
+            "A whole-week reset is recorded (1, use by"
+        );
+      });
+
+      test("a whole-week reset, with only a Fable one recorded: Fable is still backed", () => {
+        const s = after(CLEARED, { grants: fableGrant(1) }, { shared: 0.5, fable: 0 });
+        expect(s.uses).toMatchObject([
+          { id: null, kind: "whole-week", expectedPointsBack: 80, observedPointsBack: 79.5 },
+        ]);
+        expect(s).toMatchObject({ state: PREFER, backs: ["fable"], reset: { id: FABLE_ID } });
+      });
+
+      test("an expired reset of that kind does not hide it, a confirmation since does", () => {
+        const expired = [
+          recordOf(WHOLE_WEEK_ID, { endsAt: "2026-12-22T02:59:00-05:00" }),
+          confirmOf(WHOLE_WEEK_ID),
+        ];
+        const fable = (at: number) =>
+          grantsAfter(...expired, recordOf(FABLE_ID), confirmOf(FABLE_ID, at));
+        expect(usedIds(CLEARED, fable(CONFIRMED))).toEqual([null]);
+        expect(usedIds(CLEARED, fable(NOW - HOUR))).toEqual([]);
+      });
+    });
+
+    describe("a fall that fits both kinds", () => {
       // Fable accounts for all but two of the 50 shared points.
       const either = [...stored(3, 50, 96), ...stored(2, 0.5, 0)];
-      expect(usedIds(either, BOTH)).toEqual([WHOLE_WEEK_ID]);
-      const since = grantsAfter(
-        recordOf(WHOLE_WEEK_ID),
-        confirmOf(WHOLE_WEEK_ID),
-        recordOf(FABLE_ID),
-        confirmOf(FABLE_ID, NOW - HOUR)
-      );
-      expect(usedIds(either, since)).toEqual([]);
+      const whole = [recordOf(WHOLE_WEEK_ID), confirmOf(WHOLE_WEEK_ID)];
+      const fable = [recordOf(FABLE_ID), confirmOf(FABLE_ID)];
+
+      test("is charged to the first to expire", () => {
+        expect(usedIds(either, BOTH)).toEqual([WHOLE_WEEK_ID]);
+      });
+
+      test("stays charged when another reset is recorded for the first time after it", () => {
+        const later = [recordOf(WHOLE_WEEK_ID), confirmOf(WHOLE_WEEK_ID, NOW - HOUR)];
+        expect(usedIds(either, grantsAfter(...fable, ...later))).toEqual([FABLE_ID]);
+      });
+
+      test("is taken as recorded once a record was entered anew and confirmed after it", () => {
+        const used = [recordOf(FABLE_ID, { terms: { count: 2 } }), confirmOf(FABLE_ID, NOW - HOUR)];
+        expect(usedIds(either, grantsAfter(...whole, ...fable, ...used))).toEqual([]);
+      });
     });
   });
 });

@@ -156,6 +156,16 @@ minsky observability capacity promotion withdraw --account-binding "$B" --id fab
 Only falls after the last confirmation are counted, so confirming also clears the notice. If no reset was
 used, confirm the unchanged record again.
 
+Record a use before you change the record of another reset. When Fable did nearly all the work, or its
+share of the shared week is unknown, the readings do not show whether a Fable or a whole-week reset was
+used. Such a use is taken as recorded once any reset is recorded again and confirmed after it, so changing
+the other record drops the notice, and the used reset counts again. A reset recorded for the first time does
+not do this, and confirming one of the two again only moves the notice to the other.
+
+When the notice says that the used reset does not match a recorded one, no reset of that kind was recorded.
+If it was one of the recorded resets after all, record its use as above; otherwise confirm the records
+again.
+
 Take a new reading before you confirm. The notice then shows the shared points that came back beside the
 number that was expected. That a Fable reset gives back shared points is the offer's stated term and has
 not been measured yet.

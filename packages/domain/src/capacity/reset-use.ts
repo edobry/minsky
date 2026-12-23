@@ -1,15 +1,19 @@
 /**
  * Notices a used reset in stored weekly readings (mt#6106).
  *
- * Within one week a used percent only grows. When it falls and the renewal time is unchanged, a
- * reset was probably used. This compares each reading with the next one and reports such falls,
- * with the shared points that should have come back beside those that did. Pure, and only a report:
- * it changes no recorded count and no balance.
+ * Within one week a used percent only grows. When it falls before the week renews, a reset was
+ * probably used. This compares each reading with the next one and reports such falls, with the
+ * shared points that should have come back beside those that did. Pure, and only a report: it
+ * changes no recorded count and no balance.
  *
- * - **A fall with a new renewal time is the weekly renewal** and is reported as nothing.
+ * - **The clock tells a renewal, not the renewal time shown.** A fall is the weekly renewal once the
+ *   earlier reading's renewal time has passed, even if the later reading still shows the old one. A
+ *   new renewal time before that proves nothing: a reset may move it.
+ * - **A fall is charged only to a grant of its own kind.** With none recorded it is still reported,
+ *   charged to nothing, so no unused reset stops counting.
  * - **Only readings since a grant's confirmation count against it**, both sides of the fall
  *   included: a confirmation states what was left at that time. Confirming again starts over.
- * - **The two weeks are read together.** A reading without both, or without their renewal time, is
+ * - **Both weeks are needed.** A reading without one of them, or without its renewal time, is
  *   skipped, so the fall shows up at the next complete one.
  */
 import type { GrantView } from "./promotions";
@@ -36,8 +40,9 @@ export interface WeekReading {
 }
 
 export interface ResetUse {
-  /** The recorded grant it is counted against. */
-  readonly id: string;
+  /** The recorded grant it is counted against; null when no reset of its kind was recorded. */
+  readonly id: string | null;
+  readonly kind: ResetKind;
   /** When the lower reading was taken; the use itself lies between it and the reading before. */
   readonly seenAt: number;
   readonly fablePercent: { readonly before: number; readonly after: number };
@@ -78,50 +83,55 @@ export function unusedGrants(
   return grants.filter((g) => uses.filter((u) => u.id === g.id).length < countOf(g));
 }
 
-interface Weeks {
-  readonly at: number;
+interface Side {
+  readonly used: number;
   readonly renewsAt: number;
-  readonly shared: number;
-  readonly fable: number;
 }
 
-/** The readings that hold both weeks of one renewal, oldest first. */
+interface Weeks {
+  readonly at: number;
+  readonly shared: Side;
+  readonly fable: Side;
+}
+
+/** The readings that hold both weeks, oldest first. */
 function completeReadings(readings: readonly WeekReading[], now: number): Weeks[] {
-  type Side = { readonly used: number; readonly resetAt: number };
   const byInstant = new Map<number, { shared?: Side; fable?: Side }>();
   for (const { scope, durationMinutes, usedPercent, resetAt, observedAt } of readings) {
     if (durationMinutes !== WEEK_MINUTES || usedPercent === null || resetAt === null) continue;
     if (observedAt === null || observedAt > now) continue;
-    const side = { used: usedPercent, resetAt };
+    const side = { used: usedPercent, renewsAt: resetAt };
     const both = byInstant.get(observedAt) ?? {};
     if (scope === SHARED_SCOPE) byInstant.set(observedAt, { ...both, shared: side });
     if (scope === FABLE_SCOPE) byInstant.set(observedAt, { ...both, fable: side });
   }
   const out: Weeks[] = [];
   for (const [at, { shared, fable }] of byInstant) {
-    if (shared === undefined || fable === undefined) continue;
-    if (Math.abs(shared.resetAt - fable.resetAt) > SAME_RENEWAL_MS) continue;
-    out.push({ at, renewsAt: shared.resetAt, shared: shared.used, fable: fable.used });
+    if (shared !== undefined && fable !== undefined) out.push({ at, shared, fable });
   }
   return out.sort((a, b) => a.at - b.at);
 }
 
 /** Whether a reset of either kind explains the step from one reading to the next. */
 function fell(a: Weeks, b: Weeks): boolean {
-  if (Math.abs(a.renewsAt - b.renewsAt) > SAME_RENEWAL_MS) return false;
-  if (a.fable - b.fable >= LEAST_FALL) return true;
+  const renewsAt = Math.min(a.shared.renewsAt, a.fable.renewsAt);
+  if (b.at >= renewsAt - SAME_RENEWAL_MS) return false;
+  if (a.fable.used - b.fable.used >= LEAST_FALL) return true;
   // Either reset clears Fable. When it had hardly been used, only the shared week shows a fall.
-  return b.fable < LEAST_FALL && a.shared - b.shared >= LEAST_FALL;
+  return b.fable.used < LEAST_FALL && a.shared.used - b.shared.used >= LEAST_FALL;
 }
+
+const backFrom = ({ shared, fable }: Weeks, kind: ResetKind, share: number | null) =>
+  expectedBack(kind, { shared: shared.used, fable: fable.used }, share);
 
 /** Which reset a fall looks like, by where the shared week ended; null when it fits both. */
 function lookOf(a: Weeks, b: Weeks, share: number | null): ResetKind | null {
-  if (a.fable < LEAST_FALL) return "whole-week";
-  const back = expectedBack("fable", a, share);
+  if (a.fable.used < LEAST_FALL) return "whole-week";
+  const back = backFrom(a, "fable", share);
   if (back === null) return null;
-  const leftByFableReset = a.shared - back;
+  const leftByFableReset = a.shared.used - back;
   if (leftByFableReset < LEAST_FALL) return null;
-  return b.shared < leftByFableReset / 2 ? "whole-week" : "fable";
+  return b.shared.used < leftByFableReset / 2 ? "whole-week" : "fable";
 }
 
 export interface ResetUsesInput {
@@ -144,25 +154,31 @@ export function resetUsesSeen(input: ResetUsesInput): ResetUse[] {
   steps.forEach((b, i) => {
     const a = steps[i - 1];
     if (a === undefined || !fell(a, b)) return;
-    const open = counting.filter((g) => g.confirmedShownAt <= a.at);
     const look = lookOf(a, b, share);
-    // A fall that fits both kinds is taken as recorded once any grant was confirmed after it.
-    if (look === null && open.length < counting.length) return;
-    // It counts against another kind only when no reset of its own kind was ever recorded.
-    const fits = (g: GrantView) =>
-      look === null || kindOf(g) === look || !recorded.some((r) => kindOf(r) === look);
-    const candidates = open.filter(fits);
+    const confirmedSince = counting.filter((g) => g.confirmedShownAt > a.at);
+    // Recording a use makes a new version. One confirmed after a fall that fits both kinds is
+    // taken to be about that fall; a first version or a mere confirmation is not.
+    if (look === null && confirmedSince.some((g) => g.version > 1)) return;
+    const candidates = counting.filter(
+      (g) => g.confirmedShownAt <= a.at && (look === null || kindOf(g) === look)
+    );
     const grant = unusedGrants(candidates, uses)[0] ?? candidates[0];
-    const kind = grant === undefined ? null : kindOf(grant);
-    if (grant === undefined || kind === null) return;
-    const expected = expectedBack(kind, a, share);
+    const kind = look ?? (grant === undefined ? null : kindOf(grant));
+    if (kind === null) return;
+    if (grant === undefined) {
+      // A reset of this kind that was recorded, but is not open, was withdrawn or confirmed since.
+      const known = recorded.some((r) => kindOf(r) === kind && a.at < r.expiresAt);
+      if (known || confirmedSince.length > 0) return;
+    }
+    const expected = backFrom(a, kind, share);
     uses.push({
-      id: grant.id,
+      id: grant?.id ?? null,
+      kind,
       seenAt: b.at,
-      fablePercent: { before: a.fable, after: b.fable },
-      sharedPercent: { before: a.shared, after: b.shared },
+      fablePercent: { before: a.fable.used, after: b.fable.used },
+      sharedPercent: { before: a.shared.used, after: b.shared.used },
       expectedPointsBack: expected === null ? null : show(expected),
-      observedPointsBack: show(a.shared - b.shared),
+      observedPointsBack: show(a.shared.used - b.shared.used),
     });
   });
   return uses;

@@ -343,23 +343,49 @@ function renewalText(grant: CountingGrant, weeks: Weeks, now: number): string {
   );
 }
 
-/** What the falls counted against one grant showed, and what to do about its record. */
-function usedText(grant: CountingGrant, uses: readonly ResetUse[]): string[] {
-  const own = uses.filter((u) => u.id === grant.id);
-  const last = own.at(-1);
+/** What the newest of these falls showed, and what to do about the record. */
+function usedText(
+  uses: readonly ResetUse[],
+  head: { readonly one: string; readonly many: string },
+  timezone: string,
+  todo: string
+): string[] {
+  const last = uses.at(-1);
   if (last === undefined) return [];
-  const name = nameOf(grant);
   const { fablePercent, sharedPercent, expectedPointsBack: expected } = last;
   return [
-    `${own.length === 1 ? `A ${name} looks used` : `${own.length} ${name}s look used, the last one`}` +
-      `: Fable went from ${show(fablePercent.before)}% to ${show(fablePercent.after)}% and the ` +
-      `shared week from ${show(sharedPercent.before)}% to ${show(sharedPercent.after)}% without a ` +
-      `renewal, seen ${localTime(last.seenAt, grant.timezone)}.`,
+    `${uses.length === 1 ? head.one : `${uses.length} ${head.many}, the last one`}: Fable went ` +
+      `from ${show(fablePercent.before)}% to ${show(fablePercent.after)}% and the shared week ` +
+      `from ${show(sharedPercent.before)}% to ${show(sharedPercent.after)}% before the weekly ` +
+      `renewal, seen ${localTime(last.seenAt, timezone)}.`,
     `Expected ${expected === null ? "an unknown number of" : `about ${expected}`} shared ` +
       `points back, observed ${last.observedPointsBack}.`,
-    `${grant.count === null ? "The record is unchanged" : `The record still says ${grant.count}`}: ` +
-      `record the use (${RECORD_DOC}), or confirm it again if no reset was used.`,
+    todo,
   ];
+}
+
+/** The falls charged to a recorded grant, one text per grant, then those that match none. */
+function usedTexts(counting: readonly CountingGrant[], uses: readonly ResetUse[]): string[] {
+  const charged = counting.flatMap((g) => {
+    const name = nameOf(g);
+    return usedText(
+      uses.filter((u) => u.id === g.id),
+      { one: `A ${name} looks used`, many: `${name}s look used` },
+      g.timezone,
+      `${g.count === null ? "The record is unchanged" : `The record still says ${g.count}`}: ` +
+        `record the use (${RECORD_DOC}), or confirm it again if no reset was used.`
+    );
+  });
+  const unmatched = usedText(
+    uses.filter((u) => u.id === null),
+    {
+      one: "A reset looks used that does not match a recorded one",
+      many: "resets look used that do not match a recorded one",
+    },
+    counting[0]?.timezone ?? "UTC",
+    `Record it if it was one of the recorded resets (${RECORD_DOC}), or confirm them again if not.`
+  );
+  return [...charged, ...unmatched];
 }
 
 const NO_ADVICE = {
@@ -395,7 +421,7 @@ export function resetStrategy(input: ResetStrategyInput): ResetStrategy | null {
           readings: [...history, ...input.readings],
           share: input.readings.find((r) => r.scope === FABLE_SCOPE)?.share ?? null,
         });
-  const used = counting.flatMap((g) => usedText(g, uses ?? []));
+  const used = usedTexts(counting, uses ?? []);
   const grants = unusedGrants(counting, uses ?? []);
   const [grant] = grants;
   if (grant === undefined) {
