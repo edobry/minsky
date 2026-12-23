@@ -237,7 +237,7 @@ export interface ReviewPrecondition {
   prNumber: number;
   headSha: string;
   /** Present only after the corresponding operator override passed its own validation. */
-  exception?: { kind: "forceBypass"; reviewIds: string[] } | { kind: "acceptStaleReviewerSilence" };
+  exception?: { kind: "forceBypass"; reviewIds: string[] };
 }
 
 export interface MergePROptions {

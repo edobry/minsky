@@ -105,7 +105,7 @@ If the named condition, once checked against its definition, does not actually h
 
 **ZERO reviews is not a bypass case — it is where the ladder ENDS (mt#4266).** If the reviewer never posted anything, every bypass above is unavailable, and that is by design rather than by omission:
 
-- `acceptStaleReviewerSilence` is an operator-override waiver for a reviewer that never posted, and needs a COMMENT review by the PR author. It is not a step of this ladder. Never write that COMMENT review yourself to use it; the waiver needs the user's yes. (For an outdated review: a new commit or `reviewer_retrigger`.)
+- Nobody waives a silent reviewer. Leave the pull request open and report it in the chat. (For an outdated review: a new commit or `reviewer_retrigger`.)
 - There is no REQUEST_CHANGES to override, and `gh api PUT .../merge` is refused for agents.
 
 **Do not read this as a gap to route around.** Per the position paper *"The reviewer is a control loop, not an approver"*: the bypass closes a **deadlock** — the loop ran, produced findings, and cannot reach APPROVE. It is explicitly *"a mistake to read the bypass as a workaround for the bot's flakiness"*, and a reviewer that errored before posting is exactly that flakiness. At R = 0 there is no Chinese-wall check at all, and you authored the PR.

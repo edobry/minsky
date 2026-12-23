@@ -131,6 +131,8 @@ export interface PrMeta {
   body: string;
   headSha: string;
   baseBranch: string;
+  /** The login that opened the PR, as gh prints it (`app/<name>` for a GitHub App). */
+  author?: string;
 }
 
 export type { ExecResult };
@@ -398,9 +400,9 @@ export function makeProdPrDeps(cwd?: string): PrDeps {
 // Consolidated PR meta resolution (new — mt#2617)
 // ---------------------------------------------------------------------------
 
-const PR_META_JSON_FIELDS = "number,title,body,headRefOid,baseRefName";
+const PR_META_JSON_FIELDS = "number,title,body,headRefOid,baseRefName,author";
 const PR_META_JQ_OBJECT =
-  '{number: .number, title: .title, body: (.body // ""), headSha: .headRefOid, baseBranch: .baseRefName}';
+  '{number: .number, title: .title, body: (.body // ""), headSha: .headRefOid, baseBranch: .baseRefName, author: .author.login}';
 
 function parsePrMeta(raw: string): PrMeta | null {
   const trimmed = raw.trim();
@@ -554,12 +556,12 @@ export function resolvePrRefByBranch(
   branch: string,
   opts: FetchOpts = {}
 ):
-  | { status: "found"; pr: string; headSha: string; baseBranch: string }
+  | { status: "found"; pr: string; headSha: string; baseBranch: string; author?: string }
   | Exclude<PrLookup, { status: "found" }> {
   const lookup = lookupPrByBranch(repo, branch, opts);
   if (lookup.status !== "found") return lookup;
-  const { number, headSha, baseBranch } = lookup.meta;
-  return { status: "found", pr: String(number), headSha, baseBranch };
+  const { number, headSha, baseBranch, author } = lookup.meta;
+  return { status: "found", pr: String(number), headSha, baseBranch, author };
 }
 
 // ---------------------------------------------------------------------------

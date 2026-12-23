@@ -350,8 +350,8 @@ describe("isApproved predicate composition (mt#1830 AT1-AT6)", () => {
  * or the API degraded) was treated identically to `mergeable === false` (a
  * real conflict) via the falsy `!pr.mergeable` check, both producing
  * `nonApprovalBlockerDescription: "merge conflicts"` and
- * `hasNonApprovalMergeBlockers: true` -- which blocked the forceBypass /
- * acceptStaleReviewerSilence waiver paths (session-merge-conflict-
+ * `hasNonApprovalMergeBlockers: true` -- which blocked the forceBypass
+ * path (session-merge-conflict-
  * detection.ts) even though nothing was actually wrong with the PR.
  */
 describe("computeNonApprovalMergeBlockers (mt#2890)", () => {

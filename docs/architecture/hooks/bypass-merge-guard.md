@@ -22,8 +22,7 @@ mcp__minsky__session_pr_merge(task: "mt#<id>", forceBypass: true,
 `forceBypass` requires a non-empty `bypassReason`, requires ≥1 prior review round, refuses
 when a required status check is failing (where status-check data is available) and when any
 non-approval merge blocker is active (draft / conflict / closed), and requires a present
-(non-DISMISSED) `CHANGES_REQUESTED` review (the reviewer-ABSENT/webhook-miss case is
-`acceptStaleReviewerSilence` instead). It auto-dismisses the blocking review using
+(non-DISMISSED) `CHANGES_REQUESTED` review (a reviewer that never answered is not waived). It auto-dismisses the blocking review using
 `bypassReason` as evidence, writes the canonical audit signature
 (`Bot self-approval bypass per feedback_self_authored_pr_merge_constraints`) plus the reason
 into the merge-commit body, always uses `merge_method=merge`, and runs in-band so Minsky's

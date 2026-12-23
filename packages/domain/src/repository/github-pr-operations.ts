@@ -26,7 +26,6 @@ import type { PRInfo, MergeInfo, ReviewPrecondition } from "./index";
 import {
   hasCurrentReviewerApproval,
   MINSKY_REVIEWER_LOGIN,
-  MINSKY_REVIEWER_USER_ID,
   requiresReviewerApproval,
 } from "./review-verdict";
 import {
@@ -776,12 +775,11 @@ export async function pollForMergeableStatus<T extends { mergeable: boolean | nu
 
 /**
  * Read the whole review history immediately before each PUT. Even an audited
- * exception is limited to the silence or the specific rejections it covered.
+ * exception is limited to the specific rejections it covered.
  */
 async function verifyMergeReview(
   client: Octokit,
   target: { owner: string; repo: string; pull_number: number; sha?: string },
-  author: string | undefined,
   exception: ReviewPrecondition["exception"],
   bypassAuditMessage?: string
 ): Promise<void> {
@@ -794,18 +792,7 @@ async function verifyMergeReview(
     per_page: 100,
   });
 
-  if (exception?.kind === "acceptStaleReviewerSilence") {
-    const silence = reviews.every(
-      (review) =>
-        review.state !== "CHANGES_REQUESTED" &&
-        review.user?.login.toLowerCase() !== MINSKY_REVIEWER_LOGIN &&
-        review.user?.id !== MINSKY_REVIEWER_USER_ID
-    );
-    const authorComment = reviews.some(
-      (review) => review.state === "COMMENTED" && author && review.user?.login === author
-    );
-    if (silence && authorComment) return;
-  } else if (exception?.kind === "forceBypass" && bypassAuditMessage?.trim()) {
+  if (exception?.kind === "forceBypass" && bypassAuditMessage?.trim()) {
     const covered = new Set(exception.reviewIds);
     const observed = new Set<string>();
     for (const review of reviews) {
@@ -944,11 +931,10 @@ export async function mergePullRequest(
     const verify = async (client: Octokit) => {
       // A decision can change during the target read without a new commit.
       // Read reviews last for protected targets. Other targets stop at metadata.
-      const current = await readSameTarget(client);
+      await readSameTarget(client);
       await verifyMergeReview(
         client,
         mergeParams,
-        current.user?.login,
         reviewPrecondition?.exception,
         bypassAuditMessage
       );

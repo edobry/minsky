@@ -144,7 +144,7 @@ After pushing a follow-up commit that addresses BLOCKING findings, `minsky-revie
 **Unblock options** (in preference order):
 
 - **Empty commit to wake the webhook**: push an empty commit (`session_commit` with `noFiles: true` and `noStage: true`) and wait again. Often resolves the miss.
-- **If still silent:** leave the PR unmerged and report it with the verdict of step 5. Never record "reviewer silent" for a reviewer that ran and was rejected. `gh api PUT .../merge` is refused for agents.
+- **If still silent:** leave the PR open and report it in the chat with the verdict of step 5; nobody waives it. Never record "reviewer silent" for a reviewer that ran and was rejected. `gh api PUT .../merge` is refused for agents.
 - **Track the instance** in the agent memory store (`mcp__minsky__memory_create`) so the calibration work has data points.
 
 ### 7b. Read posted review prose before retriggering (mt#2829)
@@ -227,9 +227,9 @@ mcp__minsky__session_pr_merge(task: "mt#<id>", forceBypass: true,
   bypassReason: "<evidence: which review is a verified false-positive and why>")
 ```
 
-`forceBypass` requires a non-empty `bypassReason` and a present `CHANGES_REQUESTED` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, writes the canonical audit signature into the merge-commit body, and always uses `merge_method=merge`. Conditions 2 and 3 leave no verdict to override: leave the PR unmerged and report it. `gh api PUT .../merge` is refused for agents. `acceptStaleReviewerSilence` covers a reviewer that never posted (it needs a COMMENT review by the PR author). Never write that COMMENT review yourself to use it; the waiver needs the user's yes. For an outdated review use a new commit or a retrigger.
+`forceBypass` requires a non-empty `bypassReason` and a present `CHANGES_REQUESTED` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, writes the canonical audit signature into the merge-commit body, and always uses `merge_method=merge`. Conditions 2 and 3 leave no verdict to override: leave the PR unmerged and report it. `gh api PUT .../merge` is refused for agents. Nobody waives a silent reviewer. For an outdated review use a new commit or a retrigger.
 
-**Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The `R ≥ 1` precondition fails outright, so none of the four conditions can be reached either. `forceBypass` needs a present `CHANGES_REQUESTED`, `gh api PUT .../merge` is refused for agents, and `acceptStaleReviewerSilence` is an operator-override waiver, not a step of this ladder. Condition 3 reads like it covers reviewer absence and does NOT — it covers a bot that reviewed and then went quiet. If the reviewer never posted, stop here and follow `/implement-task` §9's zero-review branch: confirm via a direct `get_reviews`, retrigger once (plus the bot's own `/review` retry if its status comment names one), diagnose the service, record on mt#1697, and leave the PR unmerged. That is the terminal state, not a failure to find the right flag.
+**Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The `R ≥ 1` precondition fails outright, so none of the four conditions can be reached either. `forceBypass` needs a present `CHANGES_REQUESTED`, and `gh api PUT .../merge` is refused for agents. Condition 3 reads like it covers reviewer absence and does NOT — it covers a bot that reviewed and then went quiet. If the reviewer never posted, stop here and follow `/implement-task` §9's zero-review branch: confirm via a direct `get_reviews`, retrigger once (plus the bot's own `/review` retry if its status comment names one), diagnose the service, record on mt#1697, and leave the PR unmerged. That is the terminal state, not a failure to find the right flag.
 
 **Before any override** (see mem#287, mem#288): R ≥ 1 substantive review rounds have completed, and **the fired condition is verified against its precise definition** in the numbered step above — a name-level match to "self-reversal," "CoT-leakage," or "silence" is not sufficient; the mt#2477 originating incident (PR #1688 add-then-revert churn) was reviewing genuinely different commit states across rounds, which fails the same-artifact-state check and is NOT self-reversal.
 
@@ -269,7 +269,7 @@ The `minsky-reviewer[bot]` fires automatically on every push to a PR branch. The
 
 3. **Bot doesn't post** within 5 minutes after push.
 4. **Agent runs §7a diagnosis**: confirms push reached GitHub, checks CI fired, reads the status comment and the delivery record, waits 5 min, tries empty commit to wake webhook.
-5. **If still silent**: leave it unmerged and report it.
+5. **If still silent**: leave the PR open and report it in the chat; nobody waives it.
 
 ## Key principles
 
