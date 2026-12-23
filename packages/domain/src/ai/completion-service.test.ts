@@ -34,7 +34,12 @@
  */
 
 import { describe, it, expect, mock } from "bun:test";
-import { simulateReadableStream, streamText, type LanguageModelV1StreamPart } from "ai";
+import {
+  TypeValidationError,
+  simulateReadableStream,
+  streamText,
+  type LanguageModelV1StreamPart,
+} from "ai";
 import { MockLanguageModelV1 } from "ai/test";
 import { z } from "zod";
 import { DefaultAICompletionService, type AICompletionServiceDeps } from "./completion-service";
@@ -596,5 +601,62 @@ describe("DefaultAICompletionService — request-field forwarding contract (mt#4
     ].map((args) => (args as Record<string, unknown>).maxTokens);
 
     expect(forwarded).toEqual([77, 77, 77]);
+  });
+});
+
+// Values the SDK can reject with that are not `Error` instances (mt#5780).
+describe("transforming a value that is not an Error", () => {
+  const marker = "synthetic-provider-text";
+
+  for (const [label, value] of [
+    ["a plain object with no recognised fields", { note: marker, detail: marker, hint: marker }],
+    ["a string", marker],
+    ["undefined", undefined],
+  ] as const) {
+    it(`names no provider text for ${label}`, () => {
+      const wrapped = transformError(value, "morph", "m") as AICompletionError;
+
+      expect(wrapped.message).toBe(
+        "AI completion failed: the provider returned an error with no recognised type or code"
+      );
+      expect(wrapped.code).toBe("COMPLETION_ERROR");
+      // Kept for callers, as for any other rejection.
+      expect(wrapped.details?.originalError === value).toBe(true);
+    });
+  }
+
+  it("keeps the status, the known type and the existing log fields", () => {
+    const wrapped = transformError(
+      { type: "server_error", statusCode: 503, message: marker },
+      "morph",
+      "m"
+    );
+
+    expect(wrapped.message).toBe("AI completion failed: provider error (server_error, HTTP 503)");
+    expect(getAIErrorLogContext(wrapped, "morph")).toMatchObject({ statusCode: 503 });
+  });
+
+  it("keeps the mapping a string already had, without the string", () => {
+    const wrapped = transformError(`rate limit ${marker}`, "morph", "m") as AICompletionError;
+
+    expect(wrapped.code).toBe("RATE_LIMIT_ERROR");
+    expect(wrapped.message.split(marker).length - 1).toBe(0);
+  });
+
+  it("does not let the text quoted from an unreadable event choose the mapping", () => {
+    const unreadable = new TypeValidationError({
+      value: { detail: "API key rate limit" },
+      cause: new Error("schema mismatch"),
+    });
+
+    const wrapped = transformError(unreadable, "morph", "m") as AICompletionError;
+
+    expect(wrapped.code).toBe("COMPLETION_ERROR");
+  });
+
+  it("reads a numeric code in the HTTP error range as the status", () => {
+    expect(transformError({ code: 429, message: marker }, "morph", "m").message).toBe(
+      "AI completion failed: provider error (HTTP 429)"
+    );
   });
 });
