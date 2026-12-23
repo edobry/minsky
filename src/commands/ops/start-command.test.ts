@@ -308,6 +308,7 @@ describe("OPS_LOOP_DEFINITIONS", () => {
       ["remainder-expiry", "REMAINDER_EXPIRY_EXECUTE"],
       ["package-lifecycle", "PACKAGE_LIFECYCLE_EXECUTE"],
       ["table-writes", "TABLE_WRITES_EXECUTE"],
+      ["transcript-check", "TRANSCRIPT_CHECK_EXECUTE"],
     ]);
     expect(OPS_LOOP_DEFINITIONS.filter((loop) => loop.hasDryRun === false)).toEqual([
       expect.objectContaining({ name: "toil-miner" }),

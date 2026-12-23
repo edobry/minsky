@@ -148,6 +148,8 @@ function application(app: "reviewer" | "ops", target?: Database) {
         TABLE_WRITES_EXECUTE: "true",
         // The image has no git remote, so a task filed here would belong to no project.
         MINSKY_PROJECT: "edobry/minsky",
+        // The chat files are on the Mac, not in the cluster.
+        TRANSCRIPT_CHECK_ENABLED: "false",
         PACKAGE_LIFECYCLE_ENABLED: "true",
         PACKAGE_LIFECYCLE_EXECUTE: "false",
         PACKAGE_LIFECYCLE_INTERVAL_MS: String(cadenceMs),
