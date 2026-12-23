@@ -277,7 +277,9 @@ export class PreCommitHook {
      * repo with no `node_modules` would otherwise short-circuit every subprocess-shape test
      * on that step into "checker missing" and assert nothing about the shape under test.
      */
-    private resolveChecker: typeof resolveTsgoBinary = resolveTsgoBinary
+    private resolveChecker: typeof resolveTsgoBinary = resolveTsgoBinary,
+    /** Test seam: every step of `run()` goes through this, by name, so a test can pick outcomes. */
+    private runStep: typeof runInstrumentedStep = runInstrumentedStep
   ) {}
 
   /**
@@ -292,7 +294,7 @@ export class PreCommitHook {
     fn: () => Promise<HookResult>,
     overrideEnvVar?: string
   ): Promise<HookResult> {
-    return runInstrumentedStep(guardName, fn, overrideEnvVar);
+    return this.runStep(guardName, fn, overrideEnvVar);
   }
 
   /**
