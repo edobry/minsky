@@ -38,7 +38,7 @@ import { MinskyError, getErrorMessage, getLoggableErrorSummary } from "../../err
 import { log } from "@minsky/shared/logger";
 import { Octokit } from "@octokit/rest";
 import type { RestEndpointMethodTypes } from "@octokit/rest";
-import { createOctokit } from "../../repository/github-pr-operations";
+import { createOctokit, fetchPullRequestDiffText } from "../../repository/github-pr-operations";
 import { FallbackTokenProvider, createTokenProvider, type TokenProvider } from "../../auth";
 import { getConfiguration, isConfigurationInitialized } from "../../configuration/index";
 
@@ -117,11 +117,11 @@ export class GitHubChangesetAdapter implements ChangesetAdapter {
       if (!this.resolveSessionProvider) {
         // mt#1430: reached only by a session-dependent (mutation) operation when
         // the adapter was constructed without a sessionProvider. Read operations
-        // (list/search/get) never get here.
+        // (list/search/get/getDetails) never get here.
         throw new MinskyError(
           "GitHubChangesetAdapter: this operation requires a sessionProvider, but none " +
-            "was provided. Read operations (list/search/get) do not need one; mutation " +
-            "operations (create/update/merge/approve/getDetails) do — construct the adapter " +
+            "was provided. Read operations (list/search/get/getDetails) do not need one; " +
+            "mutation operations (create/update/merge/approve) do — construct the adapter " +
             "with deps.sessionProvider to use them."
         );
       }
@@ -264,7 +264,7 @@ export class GitHubChangesetAdapter implements ChangesetAdapter {
       octokitOverride?: Octokit;
       /**
        * Test-only DI seam for the repository backend used by mutation operations
-       * (create/update/merge/approve/getDetails). Bypasses `isAvailable()`'s real
+       * (create/update/merge/approve). Bypasses `isAvailable()`'s real
        * GitHub-backend construction so those flows can be exercised against a fake.
        */
       repositoryBackendOverride?: RepositoryBackend;
@@ -284,7 +284,7 @@ export class GitHubChangesetAdapter implements ChangesetAdapter {
     this.owner = githubInfo?.owner;
     this.repo = githubInfo?.repo;
 
-    // sessionProvider is OPTIONAL (mt#1430). Read operations (list/search/get) use
+    // sessionProvider is OPTIONAL (mt#1430). Read operations (list/search/get/getDetails) use
     // Octokit directly and never need it; only the mutation methods
     // (create/update/merge/approve, via repositoryBackend) do. We resolve it lazily
     // and throw only when a mutation actually needs it — so the read tools work for
@@ -619,30 +619,34 @@ export class GitHubChangesetAdapter implements ChangesetAdapter {
   }
 
   /**
-   * Get detailed changeset information including diffs
+   * Get detailed changeset information including diffs.
+   *
+   * A read, so it needs no sessionProvider or repository backend (mt#5678). The
+   * statistics are the PR's own totals, which cover every file of a large PR.
    */
   async getDetails(id: string): Promise<ChangesetDetails> {
     const changeset = await this.get(id);
-    if (!changeset) {
+    if (!changeset || !this.owner || !this.repo) {
       throw new MinskyError(`Changeset not found: ${id}`);
     }
 
-    const backend = await this.ensureRepositoryBackend();
-
-    // Get diff information from repository backend
-    const diffInfo = await backend.pr.getDiff({
-      prIdentifier: parseInt(id),
-    });
+    const fullDiff = await fetchPullRequestDiffText(
+      await this.getOctokit(),
+      this.owner,
+      this.repo,
+      parseInt(changeset.id, 10)
+    );
+    const totals = changeset.metadata.github;
 
     return {
       ...changeset,
       files: [], // TODO: Parse diff into file change objects
       diffStats: {
-        filesChanged: diffInfo.stats?.filesChanged || 0,
-        additions: diffInfo.stats?.insertions || 0,
-        deletions: diffInfo.stats?.deletions || 0,
+        filesChanged: totals?.changedFiles ?? 0,
+        additions: totals?.additions ?? 0,
+        deletions: totals?.deletions ?? 0,
       },
-      fullDiff: diffInfo.diff,
+      fullDiff,
     };
   }
 
