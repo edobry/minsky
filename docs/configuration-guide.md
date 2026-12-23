@@ -120,7 +120,13 @@ compile:
     - claude-rules
 ```
 
-- The list is read from the committed `.minsky/config.yaml` only.
+- The list is read from the committed `.minsky/config.yaml` only. In any other configuration source
+  (`.minsky/config.local.yaml`, the user configuration file, an environment variable, or another
+  file name for the project configuration) the key is accepted and has no effect.
+- A `.minsky/config.yaml` that cannot be read or parsed stops the compile.
+- A list with `claude-rules` and without `claude.md` puts the always-apply rules in
+  `.claude/rules/`. It is refused while a `CLAUDE.md` that Minsky generated is still there, because
+  nothing would keep that file up to date.
 - It replaces the checks for existing outputs and for the recorded harness. A `CLAUDE.md` or
   `AGENTS.md` that Minsky did not generate is still left alone.
 - The targets run in a fixed order, whatever order the list has.

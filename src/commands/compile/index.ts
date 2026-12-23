@@ -48,9 +48,8 @@ export function createCompileCommand(): Command {
     .option(
       "--target <target>",
       'Compile target to run (e.g. "claude-skills"). When omitted (bare invocation), ' +
-        "compiles every target whose .minsky/ source dir exists (mt#2803) — a partial " +
-        'regen is never silently reported as success. Falls back to "claude-skills" ' +
-        "when no source dir exists yet (fresh repo)."
+        "compiles the targets listed in compile.targets in .minsky/config.yaml, or, without " +
+        'that key, every applicable target; "claude-skills" when no source dir exists yet.'
     )
     .option("--output <path>", "Override the default output directory for the target.")
     .option("--dry-run", "Print compiled content without writing files.", false)

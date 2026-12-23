@@ -85,6 +85,54 @@ describe("a project with only rule sources", () => {
     expect(readdirSync(join(root, ".claude/rules"))).toEqual(["scoped.md"]);
   });
 
+  test("claude-rules without claude.md carries the always-apply rules itself", async () => {
+    write(CONFIG, declare(["claude-rules"]));
+
+    await runMinskyCompile({ workspacePath: root });
+
+    expect(readdirSync(join(root, ".claude/rules")).sort()).toEqual(["always.md", "scoped.md"]);
+    expect(existsSync(join(root, "CLAUDE.md"))).toBe(false);
+  });
+
+  test("refuses claude-rules without claude.md beside a generated CLAUDE.md", async () => {
+    write(CONFIG, declare(["claude.md"]));
+    await runMinskyCompile({ workspacePath: root });
+    write(CONFIG, declare(["claude-rules"]));
+
+    await expect(runMinskyCompile({ workspacePath: root })).rejects.toThrow(
+      "claude-rules but not claude.md"
+    );
+    expect(existsSync(join(root, ".claude/rules"))).toBe(false);
+  });
+
+  test("a leftover CLAUDE.md does not change what claude-rules writes", async () => {
+    write(CONFIG, declare(["claude.md"]));
+    await runMinskyCompile({ workspacePath: root });
+    write(CONFIG, declare(["claude-rules"]));
+
+    await runMinskyCompile({ workspacePath: root, target: "claude-rules" });
+
+    expect(readdirSync(join(root, ".claude/rules")).sort()).toEqual(["always.md", "scoped.md"]);
+  });
+
+  test("refuses a config file that cannot be parsed, and names it", async () => {
+    write(CONFIG, "compile:\n  targets: [claude.md\n");
+
+    await expect(runMinskyCompile({ workspacePath: root })).rejects.toThrow(
+      ".minsky/config.yaml could not be parsed"
+    );
+    expect(existsSync(join(root, ".claude"))).toBe(false);
+  });
+
+  test("refuses a config file that cannot be read, and names it", async () => {
+    // A folder where the file belongs: the read fails, and not because nothing is there.
+    mkdirSync(join(root, CONFIG));
+
+    await expect(runMinskyCompile({ workspacePath: root })).rejects.toThrow(
+      ".minsky/config.yaml could not be read"
+    );
+  });
+
   test("leaves a hand-written CLAUDE.md alone even when claude.md is declared", async () => {
     write(CONFIG, declare(["claude.md"]));
     write("CLAUDE.md", "# Mine\n");

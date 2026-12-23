@@ -10,6 +10,7 @@
 import realFs from "fs/promises";
 import path from "path";
 import { parse as parseYaml } from "yaml";
+import { getErrorMessage } from "../errors/index";
 import type { MinskyCompileFsDeps } from "./types";
 import type { MonolithicOwnership } from "./monolithic-ownership";
 
@@ -32,26 +33,42 @@ const TARGET_SOURCES = {
 
 export const COMPILE_TARGET_ORDER = Object.keys(TARGET_SOURCES);
 
+/** The file's YAML, or `undefined` when there is no file. */
+async function readProjectConfig(
+  workspacePath: string,
+  fsDeps: Pick<MinskyCompileFsDeps, "readFile">
+): Promise<unknown> {
+  let raw: string;
+  try {
+    const configPath = path.join(workspacePath, ".minsky", "config.yaml");
+    raw = String(await fsDeps.readFile(configPath, "utf-8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`.minsky/config.yaml could not be read: ${getErrorMessage(error)}`, {
+      cause: error,
+    });
+  }
+  try {
+    return parseYaml(raw);
+  } catch (error) {
+    throw new Error(`.minsky/config.yaml could not be parsed: ${getErrorMessage(error)}`, {
+      cause: error,
+    });
+  }
+}
+
 /**
  * The declared list, or `undefined` when the project declares none.
  *
- * Read from the committed `config.yaml` only, so that every checkout gets the same set. A missing
- * or unreadable file means no list; a list that is there and malformed is refused.
+ * Read from the committed `config.yaml` only, so that every checkout gets the same set. A file that
+ * cannot be read or parsed is refused, as is a malformed list: the compile may run on a folder whose
+ * configuration nothing else loads, and going on without the list would write fewer files.
  */
 export async function readDeclaredCompileTargets(
   workspacePath: string,
   fsDeps: Pick<MinskyCompileFsDeps, "readFile"> = realFs as MinskyCompileFsDeps
 ): Promise<string[] | undefined> {
-  let parsed: unknown;
-  try {
-    const configPath = path.join(workspacePath, ".minsky", "config.yaml");
-    parsed = parseYaml(String(await fsDeps.readFile(configPath, "utf-8")));
-  } catch {
-    // intentional-swallow: no config file is common, and an unparseable one is reported by the
-    // configuration loader. Both leave the selection as it is without the key.
-    return undefined;
-  }
-
+  const parsed = await readProjectConfig(workspacePath, fsDeps);
   const targets = (parsed as { compile?: { targets?: unknown } } | null)?.compile?.targets;
   if (targets === undefined) return undefined;
   if (
@@ -94,6 +111,20 @@ export function selectDeclaredTargets(
     throw new Error(
       `compile.targets in .minsky/config.yaml names targets with nothing to compile from: ` +
         `${detail.join(", ")}.`
+    );
+  }
+
+  // Without `claude.md`, `claude-rules` carries the always-apply rules itself, and a generated
+  // CLAUDE.md left beside it would stay out of date with nothing checking it.
+  if (
+    declared.includes("claude-rules") &&
+    !declared.includes("claude.md") &&
+    ownership?.claudeMd === "generated"
+  ) {
+    throw new Error(
+      `compile.targets in .minsky/config.yaml names claude-rules but not claude.md, and ` +
+        `CLAUDE.md is a file Minsky generated, so nothing would keep it up to date. Add ` +
+        `claude.md to the list, or remove CLAUDE.md.`
     );
   }
 
