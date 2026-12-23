@@ -1509,13 +1509,18 @@ Operational corollaries already in force below are instances of this one princip
 
 ## Stakes filter
 
-**Trigger on the cost of being wrong, not on the shape of the decision.** The list above names
-decision SHAPES, and shape-triggering makes over-asking invitable — each of those has craft-level
-instances that are yours to settle. The test: **if the wrong answer costs a 30-second edit, decide
-it, take a reasonable default, and say what you picked.** If it costs real rework, sets precedent,
-or turns on a stance the principal holds, escalate. Over-asking on a craft-level call violates this
-principle exactly as much as usurping a principal-level one — the same failure from opposite sides.
-The closed principal-level set a halt must cite is `principal-context.mdc §Decisions Eugene reserves`.
+**Ask only when you can name a real downside.** Easy to undo, does no damage, and you would
+recommend it: do it without asking, and report in one line what you did and how to undo it. A
+choice whose wrong answer costs a 30-second edit is the same case: decide it, take a reasonable
+default, and say what you picked.
+
+**Still a question:** deleting for good; damage to live data; spending money or a usage reset;
+keys, sign-ins, accounts and vendor commitments; a change of scope; weakening a protection; GitHub
+settings and anything else people outside can see; taste or naming that is the principal's. These
+are what "shared / production state changes" means in `principal-context.mdc §Decisions Eugene
+reserves`, the closed set a halt must cite. `asks_create` refuses a permission question that names
+no downside. Asking where nothing can go wrong fails this principle as much as deciding what is the
+principal's.
 
 ### Subjective quality is not yours to certify
 
@@ -1759,10 +1764,7 @@ execution`, principal-level decisions stay with Eugene:
 - **Framework choices** when stakes are principal-level
 - Preferences that set a **durable default** — the default model, a standing tool or format
   choice, anything a later turn inherits. A ONE-OFF preference call is the agent's: make it and
-  say what you picked. (ask#7587, 2026-08-10 — filed because this list and `humility.mdc`
-  §"Preference-bound decisions … are not yours to make alone" contradicted each other, and a
-  detector fired on an agent that halted correctly. The durability, not the taste, is what makes
-  it reserved.)
+  say what you picked. The durability, not the taste, is what makes it reserved.
 
 ### What Eugene knows — pitch vocabulary at its edge
 
