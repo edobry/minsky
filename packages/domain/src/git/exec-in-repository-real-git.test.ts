@@ -4,7 +4,7 @@
  * real repositories.
  */
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSessionsDir } from "@minsky/shared/paths";
@@ -70,8 +70,23 @@ describe("execInRepository (mt#6040)", () => {
   });
 
   it("reports a check that runs out of time as not deletable", async () => {
-    const check = await checkWorkspaceForUnsavedChanges(repo, new GitService(), 1);
-    expect(check.deletable).toBe(false);
+    // A git that is always too slow. With the real one a short limit is a race,
+    // and a fast machine is done first (mt#6203). Only one second: the limit
+    // stops the shell, but the call returns when git itself has ended.
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nexec sleep 1\n", { mode: 0o755 });
+    const savedPath = process.env.PATH ?? "";
+    process.env.PATH = `${bin}:${savedPath}`;
+    try {
+      const check = await checkWorkspaceForUnsavedChanges(repo, new GitService(), 50);
+      expect(check).toEqual({
+        deletable: false,
+        reason: expect.stringMatching(/^uncommitted-changes-check-failed: /),
+      });
+    } finally {
+      process.env.PATH = savedPath;
+    }
   });
 });
 

@@ -558,7 +558,10 @@ describe("gracefulShutdown", () => {
         releaseReviews = res;
       });
 
+      let started = 0;
+      const bothStarted = Promise.withResolvers<void>();
       const blockingRunReview: RunReviewFn = async () => {
+        if (++started === 2) bothStarted.resolve();
         await reviewsBlocked;
         return STUB_REVIEW_RESULT;
       };
@@ -575,8 +578,8 @@ describe("gracefulShutdown", () => {
         sendWebhook(blockBase, buildPRPayload({ prNumber: 2 })),
       ]);
 
-      // Give event loop a tick so both promises are registered in inflight.
-      await new Promise<void>((r) => setTimeout(r, 20));
+      // Both reviews are running once runReview has been entered twice.
+      await bothStarted.promise;
 
       // Start shutdown, then release reviews so drain completes.
       const shutdownPromise = blockShutdown();
@@ -594,8 +597,7 @@ describe("gracefulShutdown", () => {
       const completeIdx = logs.findIndex((l) => l.includes(EVENT_DRAIN_COMPLETE));
       expect(startIdx).toBeLessThan(completeIdx);
 
-      // inflightCount in drain_start must be a number.
-      expect(typeof (drainStart as Record<string, unknown>)["inflightCount"]).toBe("number");
+      expect((drainStart as Record<string, unknown>)["inflightCount"]).toBe(2);
     } finally {
       // Always restore stdout, even if an assertion above threw — otherwise
       // the patched write leaks into sibling tests and causes flake.

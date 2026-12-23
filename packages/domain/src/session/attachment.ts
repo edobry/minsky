@@ -80,11 +80,9 @@ export async function clearSessionAttachments(
  * Check whether a local pid is still alive. Never throws.
  *
  * Shells out to `kill -0 <pid>` via `Bun.spawnSync` (project convention —
- * `node:child_process` is restricted; see `bun_over_node.mdc`; this also
- * sidesteps this repo's legacy ambient `process` shim, `src/types/node.d.ts`,
- * which omits `process.kill`). `kill -0` sends no signal but performs the
- * existence check: exit code 0 means the pid exists and is signalable by us;
- * non-zero means it is dead OR owned by another user. For self-registered
+ * `node:child_process` is restricted; see `bun_over_node.mdc`). `kill -0`
+ * sends no signal but performs the existence check: exit code 0 means the pid
+ * exists and is signalable by us; non-zero means it is dead OR owned by another user. For self-registered
  * session attachments (always our own process), that distinction collapses —
  * non-zero is treated as dead.
  */

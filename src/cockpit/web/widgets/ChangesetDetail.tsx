@@ -30,7 +30,7 @@ import { Prose } from "../components/Prose";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { relativeTime } from "../lib/format";
 import { changesetDisplayTitle } from "../lib/changeset-title";
-import { deriveNeedsYou, type NeedsYouState } from "../lib/changeset-status";
+import { deriveNeedsYou, reviewHeadline, type NeedsYouState } from "../lib/changeset-status";
 import type {
   SessionPrRef,
   SessionDetailMeta,
@@ -505,7 +505,7 @@ export function ChangesetDetail({ changeset }: { changeset: ChangesetDetailPaylo
               <div className="flex items-center gap-2">
                 <GitMerge aria-hidden className="h-4 w-4 text-muted-foreground" />
                 <span className="text-sm text-foreground">
-                  {pr.approved ? "Approved — ready to merge" : "Awaiting reviewer approval"}
+                  {reviewHeadline({ state: pr.state, approved: pr.approved, checks })}
                 </span>
                 {detail?.reviewCount != null && detail.reviewCount > 0 && (
                   <span className="text-xs text-muted-foreground">

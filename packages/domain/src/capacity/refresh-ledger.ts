@@ -23,6 +23,14 @@ export const REFRESH_HALT_CODES = [
   "unsafe-directory",
 ] as const;
 
+/**
+ * Usage commands in a row that were killed at the deadline with no output at all, before the
+ * checker stops itself. One such timeout shows only that the client did not answer in time, which
+ * happens while the Mac is busy; it counts as a failed check with the normal backoff. The third in
+ * a row stops the checker like every other unattested result does at once.
+ */
+export const SILENT_TIMEOUT_HALT = 3;
+
 export const refreshLedgerSchema = z.strictObject({
   enabled: z.boolean(),
   pin: z.tuple([z.string().startsWith("/"), z.string(), z.literal(REFRESH_VERSION)]),
@@ -32,6 +40,8 @@ export const refreshLedgerSchema = z.strictObject({
   clientPid: z.int().positive().optional(),
   observedAt: stamp,
   failures: z.int().min(0).max(10),
+  /** Silent timeouts in a row; left out while there are none. */
+  timeouts: z.int().min(1).max(SILENT_TIMEOUT_HALT).optional(),
   halted: z.enum(REFRESH_HALT_CODES).nullable(),
   outcome: z.enum(["enabled", "refreshed", "unchanged"]),
   gate: z.enum(["wait", "backoff", "cap", "heartbeat", "activity", "none"]),

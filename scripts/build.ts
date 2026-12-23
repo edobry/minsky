@@ -41,6 +41,11 @@ export function buildAll(): void {
       join(out, "storage/migrations/pg"),
       { recursive: true }
     );
+    // Postgres' parser, for the migration rule. The bundle cannot find this file by itself.
+    cpSync(
+      join(ROOT, "node_modules/libpg-query/wasm/libpg-query.wasm"),
+      join(out, "storage/libpg-query.wasm")
+    );
     cpSync(join(ROOT, "packages/domain/src/rules/corpus"), join(out, "rules/corpus"), {
       recursive: true,
     });
