@@ -22,6 +22,13 @@ import {
   type StashRestoreOutcome,
 } from "./session-stash-restore";
 import {
+  compileWithoutThrowing,
+  describeCompileOutcome,
+  laterCompileOutcome,
+  type CheckoutCompileOutcome,
+  type CompileCheckout,
+} from "../compile/run-checkout-compile";
+import {
   installDependencies as defaultInstallDependencies,
   installNestedDependencies as defaultInstallNestedDependencies,
   detectPackageManager as defaultDetectPackageManager,
@@ -38,6 +45,10 @@ export interface UpdateSessionDependencies {
   getWorkingDirectory?: () => string;
   /** Replaceable in tests: the dry run's conflict check, which otherwise runs git. */
   predictConflicts?: typeof ConflictDetectionService.predictConflicts;
+  /** Replaceable in tests: the compile of the updated workspace. Defaults to the real one. */
+  compileCheckout?: CompileCheckout;
+  /** Replaceable in tests: the dependency refresh after the merge. Defaults to the real one. */
+  refreshDependencies?: typeof refreshDependenciesIfLockfileChanged;
 }
 
 /**
@@ -417,6 +428,10 @@ export async function updateSessionImpl(
     // is refused by git or corrupts the working tree.
     let mergeInProgress = false;
 
+    // What generating the files compiled from `.minsky/` did after the merge (mt#6301). Set only
+    // when this update merged, and carried on the result by `finalize`.
+    let compile: CheckoutCompileOutcome | undefined;
+
     // Restore the stash (if we made one) and fold the outcome into the result.
     // Centralizing this guarantees no return path leaves work silently parked:
     // a failed pop is REPORTED via stashRestore + a CLI warning, not swallowed.
@@ -459,7 +474,7 @@ export async function updateSessionImpl(
           );
         }
       }
-      return { session: sessionRecord as Session, stashRestore };
+      return { session: sessionRecord as Session, stashRestore, ...(compile ? { compile } : {}) };
     };
 
     try {
@@ -695,6 +710,15 @@ export async function updateSessionImpl(
             }
           }
 
+          // mt#6301: the merge moved the working tree although it did not finish, and no git
+          // hook runs after a merge with conflicts, so the generated files are compiled here,
+          // before the error. The conflict stays the error: a compile that failed is added to
+          // its message and never replaces it.
+          const conflictCompile = await compileWithoutThrowing(workdir, deps.compileCheckout);
+          if (conflictCompile.status === "failed") {
+            conflictMessage += `\n\n${conflictCompile.warning ?? ""}`;
+          }
+
           throw new MinskyError(conflictMessage);
         }
 
@@ -718,14 +742,30 @@ export async function updateSessionImpl(
       // dependency tree (see refreshDependenciesIfLockfileChanged's doc
       // comment for the full finding + why this auto-runs rather than only
       // warning). Best-effort: never fails session_update itself.
+      //
+      // mt#6301: the files compiled from `.minsky/` are generated before that refresh, so that
+      // they are right even when the install is slow or stopped, and once more after an install
+      // that ran, for a compile that needed the new dependencies. Both come before the stash is
+      // restored: the compile then reads the merged commit, and where the committed outputs
+      // match their sources it changes nothing the restore could collide with. A git hook may
+      // have compiled already on a clean merge; the outcome reported is this explicit one.
+      compile = await compileWithoutThrowing(workdir, deps.compileCheckout);
       try {
-        await refreshDependenciesIfLockfileChanged(workdir, deps.gitService, preUpdateSha);
+        const refresh = deps.refreshDependencies ?? refreshDependenciesIfLockfileChanged;
+        const refreshed = await refresh(workdir, deps.gitService, preUpdateSha);
+        if (refreshed.installed) {
+          compile = laterCompileOutcome(
+            compile,
+            await compileWithoutThrowing(workdir, deps.compileCheckout)
+          );
+        }
       } catch (refreshError) {
         log.debug("Dependency-refresh check failed unexpectedly", {
           error: getLoggableErrorSummary(refreshError),
           workdir,
         });
       }
+      describeCompileOutcome(compile).forEach((line) => log.cli(line));
 
       // Push changes if needed
       if (!noPush) {
@@ -753,7 +793,9 @@ export async function updateSessionImpl(
           const { pushState, pushDetail, pushError } = pushOutcome;
           throw new MinskyError(
             `Failed to push changes to remote during session update (pushState: ${pushState}). ` +
-              `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}`
+              `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}` +
+              // This error replaces the result that would have carried a failed compile.
+              `${compile.status === "failed" ? `\n\n${compile.warning ?? ""}` : ""}`
           );
         }
         log.debug("Changes pushed to remote", {

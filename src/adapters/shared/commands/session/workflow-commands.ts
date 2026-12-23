@@ -412,6 +412,9 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               // exactly how four recurrences produced a commit whose message
               // described work still sitting in a stash.
               stashRestore: result.stashRestore,
+              // mt#6301: what generating the files compiled from `.minsky/` did after a commit
+              // that finished a merge. A failed compile is a warning here, not a failed commit.
+              compile: result.compile,
               // mt#3210: set when an App-token push was denied (403) and
               // pushSessionCommitWithFallback retried via keychain — preserved
               // for the caller even when the retry succeeded, so a

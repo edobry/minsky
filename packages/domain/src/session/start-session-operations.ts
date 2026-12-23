@@ -30,6 +30,12 @@ import type { ScopeResolverDb } from "../project/scope-resolver";
 import { sessionStartBlockedReason } from "./session-startability";
 import type { SessionLaunchIntent } from "./session-startability";
 import type { SessionActorResult } from "./session-actor";
+import {
+  compileWithoutThrowing,
+  describeCompileOutcome,
+  type CheckoutCompileOutcome,
+  type CompileCheckout,
+} from "../compile/run-checkout-compile";
 
 /**
  * Domain-level extension of the zod-derived start params (mt#2986): launch
@@ -77,8 +83,15 @@ export type SessionDependencyOutcome =
   | { status: "skipped"; reason: "skipInstall" | "no-manifest" }
   | { status: "failed"; error: string };
 
-/** A started session plus the install outcome the start produced. */
-export type SessionStartResult = Session & { dependencies: SessionDependencyOutcome };
+/**
+ * A started session plus what the start did to its workspace: the install outcome, and the outcome
+ * of generating the files compiled from `.minsky/` (mt#6301). A failed compile is a warning in
+ * `compile`, never a failed start.
+ */
+export type SessionStartResult = Session & {
+  dependencies: SessionDependencyOutcome;
+  compile: CheckoutCompileOutcome;
+};
 
 export interface StartSessionDependencies {
   sessionDB: SessionProviderInterface;
@@ -132,6 +145,8 @@ export interface StartSessionDependencies {
    * package manager, which is otherwise the only way to reach that branch.
    */
   installDependencies?: typeof defaultInstallDependencies;
+  /** Replaceable in tests: the compile of the new workspace. Defaults to the real one. */
+  compileCheckout?: CompileCheckout;
 }
 
 /**
@@ -1103,6 +1118,14 @@ Error: ${getErrorMessage(nestedError)}`
     }
   }
 
+  // Generate the files compiled from `.minsky/` (mt#6301), after the install because the compile
+  // is the workspace's own code and needs its dependencies. The install's `prepare` script may
+  // have compiled already, but it exits 0 on a failure and its output is captured, so this call is
+  // the one whose outcome the caller gets. With `skipInstall` it still runs: without dependencies
+  // it fails, and the warning that the files may be out of date is then true.
+  const compile = await compileWithoutThrowing(sessionDir, deps.compileCheckout);
+  if (!quiet) describeCompileOutcome(compile).forEach((line) => log.cli(line));
+
   // Transition task status to IN-PROGRESS. Valid precursors are kind-aware:
   // - implementation kind: READY (planning gate complete) or IN-PROGRESS (idempotent)
   // - umbrella kind: PLANNING (direct transition; no READY state) or IN-PROGRESS (idempotent)
@@ -1164,6 +1187,7 @@ Error: ${getErrorMessage(nestedError)}`
     repoName: normalizedRepoName,
     taskId,
     dependencies,
+    compile,
   };
 }
 

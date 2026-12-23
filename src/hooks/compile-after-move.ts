@@ -26,10 +26,23 @@
 
 import { spawnSync } from "child_process";
 import { readFileSync } from "fs";
-// Built-ins and one module without imports: this file runs from a git hook before the install.
+// Built-ins and two modules that import nothing but built-ins, both by relative path: this file
+// runs from a git hook before the install, when no package can be resolved.
 import { isCompileCheckInput } from "./compile-check-inputs";
+import {
+  MANUAL_COMPILE_COMMAND,
+  compileOutputs as compileOutputsWithLimit,
+  runProcess,
+  type CompileResult,
+  type RunProcess,
+} from "../../packages/domain/src/compile/run-checkout-compile";
 
-export const MANUAL_COMPILE_COMMAND = "bun run src/cli.ts compile";
+export { MANUAL_COMPILE_COMMAND };
+export type {
+  CompileResult,
+  ProcessResult,
+  RunProcess,
+} from "../../packages/domain/src/compile/run-checkout-compile";
 
 /**
  * The limit of a compile that a git hook starts. The pull of main that runs after a merge stops
@@ -61,65 +74,21 @@ const INSTALL_LIMIT_MS = 15 * 60_000;
 
 const GIT_LIMIT_MS = 10_000;
 const LOCKFILE = "bun.lock";
-const OUTPUT_TAIL_LINES = 20;
 
 export type Trigger = "prepare" | "post-merge" | "post-checkout" | "post-rewrite";
 
-export interface CompileResult {
-  ok: boolean;
-  /** Why it failed, for the message. Empty on success. */
-  detail: string;
-}
-
-export interface ProcessResult {
-  status: number | null;
-  signal: string | null;
-  error?: Error;
-  stdout: string;
-  stderr: string;
-}
-
-export type RunProcess = (
-  command: string,
-  args: string[],
-  options: { cwd: string; timeout: number }
-) => ProcessResult;
-
-const runProcess: RunProcess = (command, args, options) => {
-  const result = spawnSync(command, args, { ...options, encoding: "utf-8" });
-  return {
-    status: result.status,
-    signal: result.signal,
-    error: result.error,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-  };
-};
-
-function lastLines(text: string): string {
-  return text.trim().split("\n").slice(-OUTPUT_TAIL_LINES).join("\n");
-}
-
 /**
- * The single compile call of every trigger: `bun run src/cli.ts compile` in `root`, as a separate
- * process, stopped after `limitMs`.
+ * The compile call of every trigger, with the limit of a git hook unless another is given. The
+ * call itself is shared with the session operations and lives in
+ * `packages/domain/src/compile/run-checkout-compile.ts`: `bun run src/cli.ts compile` in `root`,
+ * as a separate process, stopped after `limitMs`.
  */
 export function compileOutputs(
   root: string,
   run: RunProcess = runProcess,
   limitMs: number = COMPILE_LIMIT_MS
 ): CompileResult {
-  const [command = "", ...args] = MANUAL_COMPILE_COMMAND.split(" ");
-  const result = run(command, args, { cwd: root, timeout: limitMs });
-  if (result.status === 0) return { ok: true, detail: "" };
-
-  const output = lastLines(`${result.stdout}\n${result.stderr}`);
-  if (result.error && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
-    return { ok: false, detail: `stopped after ${limitMs / 1000} seconds\n${output}` };
-  }
-  if (result.error) return { ok: false, detail: `could not start: ${result.error.message}` };
-  const how = result.status === null ? `signal ${result.signal}` : `exit code ${result.status}`;
-  return { ok: false, detail: `${how}\n${output}`.trim() };
+  return compileOutputsWithLimit(root, limitMs, run);
 }
 
 /**

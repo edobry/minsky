@@ -1,0 +1,294 @@
+/**
+ * The compile call that the git hooks and the session operations share (mt#6301).
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- two groups start a real process in a real folder, because what they show is that the caller is not blocked while it runs and that it is stopped at the limit; each test has its own mkdtemp folder. */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import {
+  DEFAULT_COMMIT_PHASE_TIMEOUT_MS,
+  DEFAULT_PUSH_PHASE_TIMEOUT_MS,
+} from "../session/session-commands";
+import {
+  MANUAL_COMPILE_COMMAND,
+  MINSKY_PACKAGE_NAME,
+  NOT_A_MINSKY_CHECKOUT,
+  SESSION_COMPILE_LIMIT_MS,
+  compileCheckout,
+  compileOutputs,
+  compileWithoutThrowing,
+  describeCompileOutcome,
+  isMinskySourceCheckout,
+  laterCompileOutcome,
+  startCompileOutputs,
+  type CheckoutFiles,
+  type ProcessResult,
+  type StartProcess,
+} from "./run-checkout-compile";
+
+const REPO = join(import.meta.dir, "..", "..", "..", "..");
+const ROOT = "/made-up/checkout";
+const CONFIG_PATH = ".minsky/config.yaml";
+const CONFIG = "compile:\n  targets:\n    - claude.md\n";
+const COMPILE_ERROR = "made-up compile error";
+const ENDED: ProcessResult = { status: 0, signal: null, stdout: "", stderr: "" };
+
+/** In-memory files of a made-up checkout, by path below `ROOT`. */
+function files(contents: Record<string, string>): CheckoutFiles {
+  const at = (path: string) => contents[path.slice(ROOT.length + 1)];
+  return {
+    exists: (path) => at(path) !== undefined,
+    read: (path) => {
+      const text = at(path);
+      if (text === undefined) throw new Error(`no such file: ${path}`);
+      return text;
+    },
+  };
+}
+
+const MINSKY_CHECKOUT = {
+  "src/cli.ts": "",
+  "package.json": JSON.stringify({ name: MINSKY_PACKAGE_NAME }),
+  [CONFIG_PATH]: CONFIG,
+};
+
+/** A stand-in for the process runner: answers git and the compile from a script, and notes calls. */
+function scripted(compile: ProcessResult, statuses: string[] = []) {
+  const calls: string[] = [];
+  const start: StartProcess = async (command, args, options) => {
+    calls.push(`${command} ${args.join(" ")} @${options.cwd} ${options.timeout}`);
+    if (command === "git") return { ...ENDED, stdout: statuses.shift() ?? "" };
+    return compile;
+  };
+  return { calls, start };
+}
+
+describe("the two forms of the compile call", () => {
+  test("both run the checkout's own command line in the checkout, with the given limit", async () => {
+    const seen: unknown[] = [];
+    compileOutputs(ROOT, 7_000, (command, args, options) => {
+      seen.push([command, args, options]);
+      return ENDED;
+    });
+    await startCompileOutputs(ROOT, 7_000, async (command, args, options) => {
+      seen.push([command, args, options]);
+      return ENDED;
+    });
+    const expected = ["bun", ["run", "src/cli.ts", "compile"], { cwd: ROOT, timeout: 7_000 }];
+    expect(seen).toEqual([expected, expected]);
+    expect(MANUAL_COMPILE_COMMAND).toBe("bun run src/cli.ts compile");
+  });
+
+  test.each<[string, ProcessResult, string]>([
+    [
+      "an exit code",
+      { ...ENDED, status: 3, stderr: COMPILE_ERROR },
+      `exit code 3\n${COMPILE_ERROR}`,
+    ],
+    ["a signal", { ...ENDED, status: null, signal: "SIGTERM" }, "signal SIGTERM"],
+    [
+      "a limit that passed",
+      {
+        ...ENDED,
+        status: null,
+        signal: "SIGTERM",
+        stdout: "half done",
+        error: Object.assign(new Error("spawnSync bun ETIMEDOUT"), { code: "ETIMEDOUT" }),
+      },
+      "stopped after 7 seconds\nhalf done",
+    ],
+    [
+      "a process that could not start",
+      { ...ENDED, status: null, error: new Error("spawn bun ENOENT") },
+      "could not start: spawn bun ENOENT",
+    ],
+  ])("both report %s the same way", async (_name, ended, detail) => {
+    const waited = compileOutputs(ROOT, 7_000, () => ended);
+    const started = await startCompileOutputs(ROOT, 7_000, async () => ended);
+    expect(waited).toEqual({ ok: false, detail });
+    expect(started).toEqual(waited);
+  });
+});
+
+describe("the form that does not block", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "mt6301-call-"));
+    mkdirSync(join(root, "src"));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const cli = (text: string) => writeFileSync(join(root, "src", "cli.ts"), text);
+
+  test("returns control before a slow compile ends", async () => {
+    cli(`await new Promise((done) => setTimeout(done, 400));\nconsole.log("compiled");\n`);
+    const order: string[] = [];
+
+    const compile = startCompileOutputs(root, 10_000).then((result) => {
+      order.push("the compile ended");
+      return result;
+    });
+    order.push("the call returned");
+    await new Promise((done) => setTimeout(done, 20));
+    order.push("a timer of the caller fired");
+
+    expect(await compile).toEqual({ ok: true, detail: "" });
+    expect(order).toEqual([
+      "the call returned",
+      "a timer of the caller fired",
+      "the compile ended",
+    ]);
+  });
+
+  test("stops a compile that exceeds the limit and says so", async () => {
+    cli(`console.log("started");\nawait new Promise((done) => setTimeout(done, 60_000));\n`);
+    const before = Date.now();
+
+    const result = await startCompileOutputs(root, 500);
+
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain("stopped after 0.5 seconds");
+    expect(Date.now() - before).toBeLessThan(10_000);
+  });
+
+  test("reports a failing compile with the end of its output", async () => {
+    cli(`console.error("${COMPILE_ERROR}");\nprocess.exit(3);\n`);
+    const result = await startCompileOutputs(root, 10_000);
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain("exit code 3");
+    expect(result.detail).toContain(COMPILE_ERROR);
+  });
+});
+
+describe("which checkout is compiled", () => {
+  test("a checkout of Minsky's own source", () => {
+    expect(isMinskySourceCheckout(ROOT, files(MINSKY_CHECKOUT))).toBe(true);
+  });
+
+  test.each<[string, Record<string, string>]>([
+    ["no src/cli.ts", { ...MINSKY_CHECKOUT, "src/cli.ts": undefined as unknown as string }],
+    [
+      "another package",
+      { ...MINSKY_CHECKOUT, "package.json": JSON.stringify({ name: "made-up" }) },
+    ],
+    ["a package.json that is not JSON", { ...MINSKY_CHECKOUT, "package.json": "{" }],
+    ["no config", { "src/cli.ts": "", "package.json": MINSKY_CHECKOUT["package.json"] }],
+    [
+      "a config without compile.targets",
+      { ...MINSKY_CHECKOUT, [CONFIG_PATH]: "compile:\n  other: 1\n" },
+    ],
+    [
+      "targets under another key",
+      {
+        ...MINSKY_CHECKOUT,
+        [CONFIG_PATH]: "compile:\n  other: 1\nrules:\n  targets:\n    - a\n",
+      },
+    ],
+  ])("not a project with %s", (_name, contents) => {
+    expect(isMinskySourceCheckout(ROOT, files(contents))).toBe(false);
+  });
+
+  test("another project starts no process, is skipped and gets no warning", async () => {
+    const { calls, start } = scripted(ENDED);
+    const outcome = await compileCheckout(ROOT, { start, files: files({ "go.mod": "" }) });
+    expect(calls).toEqual([]);
+    expect(outcome).toEqual({ status: "skipped", reason: NOT_A_MINSKY_CHECKOUT });
+    expect(describeCompileOutcome(outcome)).toEqual([]);
+  });
+});
+
+describe("the compile step of a session operation", () => {
+  const deps = (compile: ProcessResult, statuses: string[] = []) => {
+    const { calls, start } = scripted(compile, statuses);
+    return { calls, deps: { start, files: files(MINSKY_CHECKOUT) } };
+  };
+
+  test("compiles with the session limit and names no file where nothing changed", async () => {
+    const { calls, deps: given } = deps(ENDED, [" M mine.ts\0", " M mine.ts\0"]);
+    const outcome = await compileCheckout(ROOT, given);
+    expect(outcome).toEqual({ status: "compiled", changedFiles: [] });
+    expect(calls[1]).toBe(`${MANUAL_COMPILE_COMMAND} @${ROOT} ${SESSION_COMPILE_LIMIT_MS}`);
+    expect(describeCompileOutcome(outcome)).toEqual([]);
+  });
+
+  test("names the files the compile changed, and not the ones changed before it", async () => {
+    const { deps: given } = deps(ENDED, [
+      " M mine.ts\0",
+      " M mine.ts\0 M CLAUDE.md\0?? .claude/rules/new.md\0",
+    ]);
+    const outcome = await compileCheckout(ROOT, given);
+    expect(outcome).toEqual({
+      status: "compiled",
+      changedFiles: ["CLAUDE.md", ".claude/rules/new.md"],
+    });
+    expect(describeCompileOutcome(outcome).join("\n")).toContain("left uncommitted: CLAUDE.md");
+  });
+
+  test.each<[string, ProcessResult]>([
+    ["fails", { ...ENDED, status: 3, stderr: COMPILE_ERROR }],
+    [
+      "exceeds the limit",
+      { ...ENDED, status: null, error: Object.assign(new Error("late"), { code: "ETIMEDOUT" }) },
+    ],
+  ])("a compile that %s is a warning with the manual command", async (_name, ended) => {
+    const { deps: given } = deps(ended);
+    const outcome = await compileCheckout(ROOT, given);
+    expect(outcome.status).toBe("failed");
+    expect(outcome.warning).toContain("may be out of date");
+    expect(outcome.warning).toContain(MANUAL_COMPILE_COMMAND);
+    expect(describeCompileOutcome(outcome)).toEqual([`Warning: ${outcome.warning}`]);
+  });
+
+  test("a compile step that throws becomes the same warning", async () => {
+    const outcome = await compileWithoutThrowing(ROOT, async () => {
+      throw new Error(COMPILE_ERROR);
+    });
+    expect(outcome.status).toBe("failed");
+    expect(outcome.warning).toContain(MANUAL_COMPILE_COMMAND);
+    expect(outcome.warning).toContain(COMPILE_ERROR);
+  });
+
+  test("of two compiles the later one is reported, with the files of both", () => {
+    const first = { status: "compiled" as const, changedFiles: ["a.md"] };
+    expect(laterCompileOutcome(first, { status: "compiled", changedFiles: ["b.md"] })).toEqual({
+      status: "compiled",
+      changedFiles: ["a.md", "b.md"],
+    });
+    const failed = { status: "failed" as const, warning: "w" };
+    expect(laterCompileOutcome(first, failed)).toEqual(failed);
+    expect(laterCompileOutcome(failed, first)).toEqual(first);
+  });
+});
+
+describe("the limit of a compile in a session operation", () => {
+  const source = (path: string) => String(readFileSync(join(REPO, path)));
+  const declared = (path: string, pattern: RegExp) =>
+    Number(pattern.exec(source(path))?.[1]?.replaceAll("_", ""));
+
+  test("is a fifth of what the tightest caller leaves of the transport's limit on silence", () => {
+    const shim = "src/mcp/shim/client.ts";
+    const longestWait = declared(shim, /export const MAX_TOOL_WAIT_SECONDS = ([\d_]+);/);
+    const margin = declared(shim, /export const REQUEST_TIMEOUT_MARGIN_SECONDS = ([\d_]+);/);
+    const silenceLimitMs = (longestWait + margin) * 1000;
+    expect(silenceLimitMs).toBe(1_920_000);
+    expect(source("packages/domain/src/utils/package-manager.ts")).toContain(
+      "const INSTALL_TIMEOUT_MS = 10 * 60 * 1_000;"
+    );
+    const installMs = 10 * 60 * 1_000;
+
+    const leftByCommit =
+      silenceLimitMs - DEFAULT_COMMIT_PHASE_TIMEOUT_MS - DEFAULT_PUSH_PHASE_TIMEOUT_MS;
+    const leftByUpdate = silenceLimitMs - DEFAULT_PUSH_PHASE_TIMEOUT_MS - installMs;
+    const leftByStart = silenceLimitMs - installMs;
+
+    expect(Math.min(leftByCommit, leftByUpdate, leftByStart)).toBe(leftByCommit);
+    expect(SESSION_COMPILE_LIMIT_MS).toBe(leftByCommit / 5);
+    // session_update compiles at most twice.
+    expect(2 * SESSION_COMPILE_LIMIT_MS).toBeLessThan(leftByUpdate);
+  });
+});

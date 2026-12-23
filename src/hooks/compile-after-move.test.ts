@@ -37,6 +37,8 @@ const SOURCES = [".minsky", "src", ".git"];
 const SCOPED_RULE = ".minsky/rules/scoped.mdc";
 const SCRIPT_FILES = ["compile-after-move.ts", "compile-check-inputs.ts"] as const;
 const SCRIPT = join(REPO, "src", "hooks", SCRIPT_FILES[0]);
+/** The compile call the script shares with the session operations, loaded by relative path. */
+const SHARED_CALL = "packages/domain/src/compile/run-checkout-compile.ts";
 const SERVICE_LOCKFILE = "services/made-up/bun.lock";
 const COMPILE_ERROR = "made-up compile error";
 const POST_MERGE = "post-merge";
@@ -348,13 +350,18 @@ describe("what the script loads and how long it may run", () => {
   const imports = (path: string) =>
     [...source(path).matchAll(/from "([^"]+)"/g)].map((match) => match[1]).sort();
 
-  test("nothing but built-ins and the input list, which imports nothing", () => {
-    expect(imports(`src/hooks/${SCRIPT_FILES[0]}`)).toEqual([
+  // Expectation changed from ["./compile-check-inputs", "child_process", "fs"]: the compile call
+  // moved to the domain package (mt#6301), which the script loads by relative path, and which
+  // itself imports built-ins only.
+  test("nothing but built-ins, the input list and the shared call, which import no package", () => {
+    expect([...new Set(imports(`src/hooks/${SCRIPT_FILES[0]}`))]).toEqual([
+      `../../${SHARED_CALL}`.replace(/\.ts$/, ""),
       "./compile-check-inputs",
       "child_process",
       "fs",
     ]);
     expect(imports(`src/hooks/${SCRIPT_FILES[1]}`)).toEqual([]);
+    expect(imports(SHARED_CALL)).toEqual(["child_process", "fs", "path"]);
   });
 
   test("the compile in prepare has a longer limit, below the limit of an install around it", () => {
@@ -377,7 +384,7 @@ describe("what the script loads and how long it may run", () => {
 
 /**
  * Real git operations in a made-up repository that has the three hook files, the script and its
- * one module, a made-up command line, and no `node_modules`.
+ * two modules, a made-up command line, and no `node_modules`.
  */
 describe("git firing the hooks", () => {
   const LOG = "compile.log";
@@ -418,6 +425,7 @@ describe("git firing the hooks", () => {
     for (const file of SCRIPT_FILES) {
       write(`src/hooks/${file}`, String(readFileSync(join(REPO, "src", "hooks", file))));
     }
+    write(SHARED_CALL, String(readFileSync(join(REPO, SHARED_CALL))));
     for (const name of HOOKS) {
       const text = String(readFileSync(join(REPO, ".husky", name)));
       write(`.hooks/${name}`, `#!/bin/sh\nexport MADE_UP_HOOK=${name}\n${text}`);
