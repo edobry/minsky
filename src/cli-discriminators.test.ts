@@ -23,6 +23,7 @@ import {
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
   isCapacityWaitInvocation,
+  isBehaviorsInvocation,
   isCompileInvocation,
   isHostedMcpServer,
   isMcpStartStdio,
@@ -37,6 +38,13 @@ test("only the top-level compile command starts without persistence (mt#5934)", 
   expect(isCompileInvocation(command("compile"))).toBe(true);
   expect(isCompileInvocation(command("rules", "compile"))).toBe(false);
   expect(isCompileInvocation(command("rules"))).toBe(false);
+});
+
+test("the behaviors subcommands start without persistence: they read files only", () => {
+  expect(isBehaviorsInvocation(command("behaviors", "list"))).toBe(true);
+  expect(isBehaviorsInvocation(command("behaviors", "status"))).toBe(true);
+  expect(isBehaviorsInvocation(command("rules", "list"))).toBe(false);
+  expect(isBehaviorsInvocation(command("tasks", "behaviors", "status"))).toBe(false);
 });
 
 describe("capacity recommendation startup", () => {

@@ -94,6 +94,7 @@ import {
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
   isCapacityWaitInvocation,
+  isBehaviorsInvocation,
   isCompileInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
@@ -217,6 +218,12 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
       return;
     }
 
+    // The behaviors commands read files of the project only, as compile does.
+    if (isBehaviorsInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_behaviors");
+      return;
+    }
+
     // mt#2699: the cockpit is a standalone Express server with no tsyringe
     // container (createCockpitCommand discards the parameter; cockpit data
     // paths bootstrap their own lazy PersistenceService singleton). The eager
@@ -317,6 +324,10 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
   if (needsAll || requestedCommand === "ops") {
     const { createOpsCommand } = await import("./commands/ops/index");
     cli.addCommand(createOpsCommand(container));
+  }
+  if (needsAll || requestedCommand === "behaviors") {
+    const { createBehaviorsCommand } = await import("./commands/behaviors/index");
+    cli.addCommand(createBehaviorsCommand());
   }
 
   // Set error handler

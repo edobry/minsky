@@ -277,6 +277,14 @@ export function isCompileInvocation(cmd: Command): boolean {
 }
 
 /**
+ * `minsky behaviors list` and `status` read files of the project alone:
+ * `createBehaviorsCommand` takes no container.
+ */
+export function isBehaviorsInvocation(cmd: Command): boolean {
+  return cmd.parent?.name() === "behaviors" && cmd.parent.parent?.name() === "minsky";
+}
+
+/**
  * mt#2699: detect any `minsky cockpit <subcommand>` invocation. Used by the
  * preAction hook in `src/cli.ts` to skip eager DI initialization: the
  * cockpit is a standalone Express server with NO tsyringe container —
