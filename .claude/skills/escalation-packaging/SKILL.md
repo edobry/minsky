@@ -36,6 +36,24 @@ Run this before posting an escalation:
 
 The form checks in `asks_create` cover part of this; the content list is yours. Originating incident: mem#258 (mt#1316 shape A/B/C). Full narrative: `docs/rules-rationale/humility.md §Escalation packaging`.
 
+## Several questions in one message
+
+Put them into ONE numbered list. Each number is one question with its own ask, named by its link.
+Write no second numbered list (options, steps) in the same message: options go as lettered or plain
+lines under their question. A made-up example:
+
+```
+I need three decisions:
+
+1. Keep the old export format for one more release? [ask#101](minsky://ask/00000000-0000-0000-0000-000000000101)
+   a. Yes (recommended): nobody has to change anything now.
+   b. No: there is one format to test from today.
+2. May I delete the 40 test accounts on staging? [ask#102](minsky://ask/00000000-0000-0000-0000-000000000102)
+   Recommended: yes. They can be created again with one command.
+3. What should the new page be called? [ask#103](minsky://ask/00000000-0000-0000-0000-000000000103)
+   "Settings" or "Preferences".
+```
+
 ## Form checklist — completeness is not enough
 
 1. **Lead with what you need.** Title and first line say it in the first person: "I need a decision on …", "I need permission to …", "Please …", "I can't go on until …", or a plain question. Never give an order ("Pick …", "Approve …", "Answer …"). Justification comes after, and gets at most one line; deep context goes in `contextRefs`, not the question body.

@@ -71,7 +71,7 @@ mcp__minsky__session_pr_wait-for-review(
 
 Block-and-return on the first review by the reviewer-bot. Then branch on the review state:
 
-- **APPROVE** → call `mcp__minsky__session_pr_merge`. An APPROVED review of the current HEAD with green checks is enough. On success, the at-merge handler sets DONE atomically.
+- **APPROVE** → call `mcp__minsky__session_pr_merge`. An APPROVED review of the current HEAD with green checks is enough, if the PR text has the "Execution evidence" and "Deploy verification" sections it owes (`SKILL.md` §8): without them the merge is refused. On success, the at-merge handler sets DONE atomically.
 - **CHANGES_REQUESTED** → fix per the §7 Convergence Checklist (anti-rationalization: did you change behavior or just add a doc comment?; class-not-instance: scan for sibling sites of the same class and patch them all in one round). Commit, push, then re-invoke `session_pr_wait-for-review` with `since` set to the previous review's timestamp AND `expectedHeadSha` set to the commit you just pushed (see above — without it a backgrounded push costs you a guaranteed-stale round). Iterate until APPROVE.
 - **COMMENT** → not an approval. Settle its points (as for CHANGES_REQUESTED), then `reviewer_retrigger` once. If it is a COMMENT again, leave the PR unmerged and report it.
 
@@ -100,6 +100,7 @@ If the named condition, once checked against its definition, does not actually h
 - `forceBypass` requires a non-empty `bypassReason` and a present `CHANGES_REQUESTED` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, always uses `merge_method=merge`, triggers session cleanup, and writes the audit signature `"Bot self-approval bypass per feedback_self_authored_pr_merge_constraints"` with your reason into the merge-commit body. The `/verify-task` closeout depends on that signature.
 - **R ≥ 1 substantive review rounds** (the bot saw the code at least once) is a hard floor: at R = 0 there is no bypass at all — see the zero-review case below. It is not an oversight to widen.
 - **Before merging,** verify CI fired and passed on the current HEAD. A green commit that never triggered CI is a webhook-miss waiting to land broken.
+- **A red test your change did not touch**, in Minsky's own repository: see `docs/testing-patterns.md`, "Test order is randomized".
 
 **On a granted override, surface the merge to the user with a one-line note naming the condition that fired.** The approved Ask is the authorization; do not ask again after it.
 

@@ -20,6 +20,9 @@ instance — distinct from capability-deferral and from chain-walk-stop.
 delegated the wait instead of arming a poll. See
 `feedback_external_self_resolving_wait_arm_a_watcher_not_delegate_to_operator`.
 
+**Correct shape:** "GitHub is 503ing — I've armed a 30s background poll and will resume the
+merge on recovery, no action needed from you."
+
 ### Choosing the wait
 
 First name the event that actually unblocks the work, then ask who already owns reporting it.
