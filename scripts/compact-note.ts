@@ -35,15 +35,17 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import {
-  COMPACT_LINE,
   checkNote,
+  compactLine,
   compactNoteEntry,
   findCompactNote,
   messageTime,
+  openedBy,
   typedMessages,
   withTypedMessages,
 } from "@minsky/domain/compact-note/compact-note";
 import type { AuditMessage } from "@minsky/domain/request-audit/messages";
+import { parseJsonlLine } from "@minsky/domain/transcripts/transcript-line-fields";
 
 const USAGE = `Usage:
   bun scripts/compact-note.ts [--since "2026-01-31 14:00"] [--note <path>] [--chat <id>]
@@ -63,6 +65,9 @@ export interface CompactNoteIo {
   home: string;
   /** Where the notes are; Minsky's state folder when unset. */
   stateDir?: string;
+  /** The checkout this script belongs to; the line to paste names it. */
+  checkout: string;
+  now(): Date;
 }
 
 /** Something the caller has to correct before the script can run. */
@@ -81,19 +86,30 @@ export function sinceTime(value: string): number {
   );
 }
 
+/** The text of a chat's file. An empty or broken one is an error, never "nothing typed". */
+function readTranscript(path: string, io: CompactNoteIo): string {
+  let text: string;
+  try {
+    text = io.read(path);
+  } catch (err) {
+    throw new InputError(`Cannot read ${path}: ${err instanceof Error ? err.message : err}`);
+  }
+  if (text.split("\n").some((line) => parseJsonlLine(line) !== null)) return text;
+  throw new InputError(`${path} holds no line of a chat.`);
+}
+
 function readTyped(
   chat: string,
   io: CompactNoteIo
-): { messages: AuditMessage[]; transcripts: string[] } {
+): Pick<Saved, "messages" | "transcripts" | "openedBy"> {
   const projects = join(io.env["CLAUDE_CONFIG_DIR"] ?? join(io.home, ".claude"), "projects");
   const files = io
     .list(projects)
     .map((project) => join(projects, project, `${chat}.jsonl`))
     .filter(io.exists);
   if (files.length === 0) throw new InputError(`No transcript of chat ${chat} below ${projects}.`);
-  const messages = typedMessages(chat, files.map(io.read).join("\n"));
-  if (messages.length > 0) return { messages, transcripts: files };
-  throw new InputError(`Found nothing the person typed in ${files.join(", ")}.`);
+  const text = files.map((file) => readTranscript(file, io)).join("\n");
+  return { messages: typedMessages(chat, text), transcripts: files, openedBy: openedBy(text) };
 }
 
 /** The person's words must not end up in a commit. */
@@ -127,26 +143,28 @@ interface Saved {
   messages: AuditMessage[];
   /** The files that hold everything said in the chat, also before a compaction. */
   transcripts: string[];
+  /** The other chat that the first message came from, if one did. */
+  openedBy: string | null;
   /** The messages the note did not hold before. */
   added: AuditMessage[];
   isNew: boolean;
 }
 
 function save(chat: string, io: CompactNoteIo): Saved {
-  const { messages, transcripts } = readTyped(chat, io);
+  const typed = readTyped(chat, io);
   const note = findCompactNote(chat, io);
   if (note.kind === "unreadable") {
     throw new InputError(`Cannot read this chat's note ${note.path}: ${note.reason}`);
   }
   const before = note.kind === "note" ? note.text : null;
-  const { text, added } = withTypedMessages(before, chat, messages);
+  const { text, added } = withTypedMessages(before, chat, typed.messages, io.now());
   if (text !== before) io.writePrivate(note.path, text);
-  return { path: note.path, text, messages, transcripts, added, isNew: before === null };
+  return { ...typed, path: note.path, text, added, isNew: before === null };
 }
 
 function update(chat: string, since: string | undefined, io: CompactNoteIo): number {
   const from = since === undefined ? undefined : sinceTime(since);
-  const { path, messages, transcripts, added, isNew } = save(chat, io);
+  const { path, messages, transcripts, openedBy: opener, added, isNew } = save(chat, io);
   // The agent reads a new note anyway, so its messages are not printed as well.
   let shown = isNew ? [] : added;
   if (from !== undefined) shown = messages.filter((message) => Date.parse(message.at) >= from);
@@ -154,7 +172,10 @@ function update(chat: string, since: string | undefined, io: CompactNoteIo): num
     [
       `Note: ${path}${isNew ? " (new, fill in its sections)" : ""}`,
       `Whole chat, to search and not to read: ${transcripts.join(", ")}`,
-      `${messages.length} messages typed by the person, ${added.length} of them new in the note.`,
+      ...(opener === null ? [] : [`The first message came from another chat: ${opener}`]),
+      messages.length === 0
+        ? `The person typed nothing in ${transcripts.join(", ")}. Take the goal and the directions from the chats they came through, each as via <chat>: "words".`
+        : `${messages.length} messages typed by the person, ${added.length} of them new in the note.`,
       ...(from === undefined ? [] : [`${shown.length} since ${since}:`]),
       ...shown.map((message) => `- ${messageTime(message.at)} | ${message.text}`),
     ].join("\n")
@@ -181,7 +202,7 @@ function check(chat: string, io: CompactNoteIo): number {
       `Note: ${path}`,
       "",
       "```text",
-      COMPACT_LINE,
+      compactLine(io.checkout),
       "```",
     ].join("\n")
   );
@@ -237,6 +258,8 @@ const realIo: CompactNoteIo = {
   print: (text) => console.log(text),
   env: process.env,
   home: homedir(),
+  checkout: dirname(import.meta.dir),
+  now: () => new Date(),
 };
 
 if (import.meta.main) process.exitCode = runCompactNote(process.argv.slice(2), realIo);

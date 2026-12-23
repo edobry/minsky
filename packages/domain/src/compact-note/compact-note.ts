@@ -12,7 +12,13 @@ import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 
 import { readChats, type AuditMessage } from "../request-audit/messages";
-import { parseJsonlLine } from "../transcripts/transcript-line-fields";
+import { readPeerMessageOrigin } from "../transcripts/peer-message-origin";
+import { parseJsonlLine, readField } from "../transcripts/transcript-line-fields";
+import {
+  COMPACT_SUMMARY_ORIGIN,
+  HARNESS_META_ORIGIN,
+  classifyUserLineOrigin,
+} from "../transcripts/user-line-origin";
 
 export type CompactNote =
   /** `path` is where the note would be. */
@@ -63,6 +69,40 @@ export function typedMessages(chatId: string, transcript: string): AuditMessage[
     .filter((line) => line.includes('"user"') || line.includes('"queued_command"'))
     .map(parseJsonlLine);
   return readChats([{ id: chatId, lines }]).messages.filter((message) => message.from === "him");
+}
+
+/** The id of the chat that started this one, from the line Claude Code writes for that. */
+function launchedBy(line: unknown): string | null {
+  const sessions = readField(line, "sessions");
+  if (!Array.isArray(sessions)) return null;
+  const launch = sessions.find(
+    (session) =>
+      readField(session, "via") === "launch" && readField(session, "type") === "claude_code_session"
+  );
+  const id = readField(launch, "id");
+  return typeof id === "string" ? id : null;
+}
+
+/**
+ * The other chat that this one's first message came from: its id, or its name
+ * and address. Null when the message came from the person, a worker or the app.
+ */
+export function openedBy(transcript: string): string | null {
+  for (const text of transcript.split("\n")) {
+    if (!text.includes('"user"') && !text.includes('"derived-from"')) continue;
+    const line = parseJsonlLine(text);
+    const type = readField(line, "type");
+    const launcher = type === "derived-from" ? launchedBy(line) : null;
+    if (launcher) return launcher;
+    if (type !== "user") continue;
+    const writer = classifyUserLineOrigin(line);
+    if (writer === COMPACT_SUMMARY_ORIGIN || writer === HARNESS_META_ORIGIN) continue;
+    const sender = readPeerMessageOrigin(line);
+    // Only a worker of this chat names a task of its own.
+    if (!sender || sender.senderTaskId) return null;
+    return sender.name ? `${sender.name} (${sender.from})` : sender.from;
+  }
+  return null;
 }
 
 /** Local time to the minute, the form the note uses and `--since` reads. */
@@ -149,17 +189,23 @@ function withSections(note: string | null): string {
  * The note with all sections and one block with the messages of this chat. All
  * else in an existing note stays as it is, also the blocks of other chats that
  * kept the same note. `added` is what this chat's block did not hold before.
+ * Without messages the block says so, unless it holds some from an earlier run.
  */
 export function withTypedMessages(
   note: string | null,
   chatId: string,
-  messages: readonly AuditMessage[]
+  messages: readonly AuditMessage[],
+  now: Date = new Date()
 ): { text: string; added: AuditMessage[] } {
   const from = note?.indexOf(typedStart(chatId)) ?? -1;
   const to = note?.indexOf(typedEnd(chatId), from) ?? -1;
   const found = note !== null && from >= 0 && to >= 0;
   const old = found ? note.slice(from, to) : "";
-  const list = `${typedStart(chatId)}\n\n${messages.map(entryFor).join("")}\n`;
+  if (messages.length === 0 && note !== null && old.search(TYPED_TIME) >= 0) {
+    return { text: withSections(note), added: [] };
+  }
+  const none = `None found, last looked ${messageTime(now.toISOString())}.\n`;
+  const list = `${typedStart(chatId)}\n\n${messages.map(entryFor).join("") || none}\n`;
   const added = messages.filter((message) => !old.includes(entryFor(message)));
   if (found) return { text: withSections(note.slice(0, from) + list + note.slice(to)), added };
   const rest = withSections(note).trimEnd();
@@ -220,7 +266,11 @@ function wrote(message: AuditMessage, quote: string): boolean {
 }
 
 function goalProblem(goal: string, section: string, messages: readonly AuditMessage[]): string {
-  if (!goal) return `"${GOAL}" needs the person's own words, in "quotes".`;
+  if (!goal) {
+    const source =
+      messages.length > 0 ? "" : ` None were typed here, so write: via <chat>: "words".`;
+    return `"${GOAL}" needs the person's own words, in "quotes".${source}`;
+  }
   if (quotedFromElsewhere(section) || messages.some((message) => wrote(message, goal))) return "";
   return `Goal: the person did not type "${goal}" here. Quote exactly, or write: via <chat>: "words".`;
 }
@@ -278,9 +328,10 @@ export function checkNote(note: string, messages: readonly AuditMessage[]): Note
 }
 
 /**
- * The line to paste. The same for every chat, and short: it is pasted on a phone,
- * and a long paste may arrive as an ordinary message, so that no command runs.
- * The script finds the note by the chat's id, so the line needs no path.
+ * The line to paste. The same for every chat of a checkout, and short: it is pasted
+ * on a phone, and a long paste may arrive as an ordinary message, so that no command
+ * runs. The script finds the note by the chat's id. Script and skill are named by
+ * path, because a chat that was running before the skill came does not know its name.
  */
-export const COMPACT_LINE =
-  "/compact Drafted by an agent, permits nothing new. Keep the person's exact words, limits, open requests and ids. Afterwards, before anything else, run the skill smart-compact, part After.";
+export const compactLine = (checkout: string): string =>
+  `/compact Drafted by an agent, permits nothing new. Keep the person's exact words, limits, open requests and ids. Afterwards, before anything else, run: bun ${checkout}/scripts/compact-note.ts - read the whole note it names, then follow part "After" in ${checkout}/.claude/skills/smart-compact/SKILL.md`;

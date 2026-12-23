@@ -2,12 +2,13 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  COMPACT_LINE,
   checkNote,
+  compactLine,
   compactNoteEntry,
   findCompactNote,
   messageTime,
   noteSection,
+  openedBy,
   typedMessages,
   withTypedMessages,
 } from "./compact-note";
@@ -17,6 +18,7 @@ const CHAT = "chat-1";
 const ENTRY = "/state/compact-notes/chat-1.md";
 const ELSEWHERE = "/notes/my shed.md";
 const GOAL = "Goal and current priority";
+const TYPED = "Typed by the person";
 const PAINT = "Paint the shed green, that is the main thing.";
 const LONG_AGO = "2026-12-01T09:00:00.000Z";
 
@@ -145,6 +147,54 @@ describe("what the person typed", () => {
 
     expect(text).toContain(`[1000 more characters: --since "${messageTime(LONG_AGO)}"]`);
   });
+
+  test("without any message the note says so with the date, until there is one", () => {
+    const none = withTypedMessages(null, CHAT, [], new Date(LONG_AGO)).text;
+
+    const later = withTypedMessages(none, CHAT, MESSAGES);
+
+    expect(noteSection(none, TYPED)).toBe(`None found, last looked ${messageTime(LONG_AGO)}.`);
+    expect(later.added).toHaveLength(2);
+    expect(later.text).toContain(PAINT);
+    expect(later.text).not.toContain("None found");
+  });
+
+  test("messages already in the note stay when the chat's file no longer holds them", () => {
+    const { text } = withTypedMessages(null, CHAT, MESSAGES);
+
+    expect(withTypedMessages(text, CHAT, [])).toEqual({ text, added: [] });
+  });
+});
+
+describe("which chat opened this one", () => {
+  const launch = (via: string) =>
+    JSON.stringify({
+      type: "derived-from",
+      sessions: [{ type: "claude_code_session", id: "chat-0", via }],
+    });
+  const brief = line(LONG_AGO, "Look after the garden.", { origin: null, promptSource: "sdk" });
+  const from = (origin: Record<string, unknown>) =>
+    line(LONG_AGO, "Look after the garden.", { origin: { kind: "peer", ...origin }, isMeta: true });
+  const summary = line(LONG_AGO, "So far: a garden.", { origin: null, isCompactSummary: true });
+
+  test("a chat another one started names that one's id", () => {
+    expect(openedBy([launch("launch"), brief].join("\n"))).toBe("chat-0");
+  });
+
+  test("a first message from another chat names the sender, also after a summary", () => {
+    const garden = from({ from: "local_1", name: "Garden" });
+
+    expect(openedBy([garden, line(LONG_AGO, PAINT)].join("\n"))).toBe("Garden (local_1)");
+    expect(openedBy([summary, garden].join("\n"))).toBe("Garden (local_1)");
+  });
+
+  test.each([
+    ["the person", TRANSCRIPT],
+    ["a chat that was only cleared", [launch("clear"), brief].join("\n")],
+    ["a worker's report", from({ from: "a1", name: "implementer", senderTaskId: "a1" })],
+  ])("nobody is named for %s", (_, transcript) => {
+    expect(openedBy(transcript)).toBeNull();
+  });
 });
 
 describe("the check before the command is handed over", () => {
@@ -233,8 +283,14 @@ describe("the check before the command is handed over", () => {
   });
 });
 
-test("the line to paste is one short line", () => {
-  expect(COMPACT_LINE).toStartWith("/compact ");
-  expect(COMPACT_LINE).not.toContain("\n");
-  expect(COMPACT_LINE.length).toBeLessThanOrEqual(200);
+test("the line to paste is one short line that names the script and the skill's file", () => {
+  const checkout = "/home/someone/projects/garden";
+
+  const line = compactLine(checkout);
+
+  expect(line).toStartWith("/compact ");
+  expect(line).not.toContain("\n");
+  expect(line.length).toBeLessThan(600);
+  expect(line).toContain(`bun ${checkout}/scripts/compact-note.ts `);
+  expect(line).toContain(`${checkout}/.claude/skills/smart-compact/SKILL.md`);
 });
