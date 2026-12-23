@@ -112,14 +112,14 @@ test("an import of a type alone is none, and a script's first line does not hide
   expect(readImports("b.ts", FILES[B] ?? "")).toEqual(["./a"]);
 });
 
-test("an import() is told from an import at the top, unless the file has both for one path", () => {
+test("import() and require() are told from an import statement, unless a path has both", () => {
   const text =
     'import { a } from "./a";\nexport { b } from "./b";\n' +
     'export const later = () => [import("./c"), import("./a"), require("./d")];\n' +
     'const path = "./e";\nexport const named = () => import(path);';
   expect(readImportKinds("x.ts", text)).toEqual({
     imports: ["./a", "./b", "./c", "./a", "./d", "./e"],
-    lazy: ["./c", "./e"],
+    lazy: ["./c", "./d", "./e"],
   });
 });
 

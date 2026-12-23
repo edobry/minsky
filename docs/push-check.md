@@ -184,7 +184,9 @@ How it behaves:
 - **A busy machine:** up to a load average of the number of cores it uses 6 programs
   (`--processes`), above that 2. Above `--max-load` (default 2.5 times the cores, 40 on a Mac with 16) it starts nothing and holds back every commit that waits. One that was held back for 20
   minutes in all (`--patience-minutes`) gets a record `not-run`. The time while the watcher was not
-  running does not count. All programs run with `nice 10`. Every record has the load at the first
+  running does not count. All programs run with `nice 10`. Its type checks take none of the
+  machine's places for type checks, which commits wait for: it would then measure their queue.
+  What bounds it is its own number of programs. Every record has the load at the first
   sight, at the start and at the end, and how long the commit was held back for the load.
 - **What the branch's code sees:** the variables that the check before a merge allows (`PATH`,
   `TMPDIR`, the language settings, Bun's package cache) and an empty home folder in the state
@@ -203,7 +205,7 @@ A record has the branch and commit, when the commit was seen, started and ended,
 these, how long it was held back, how many programs it was allowed, the verdict, what failed, the
 time of every part, the selected test files or the reasons for running every test. For a failing
 test it has the number of imports between it and the change (`steps`), and whether the test loads
-a changed file whenever it runs (`atLoad`) or reaches it only through an `import()` in a function
+a changed file whenever it runs (`atLoad`) or reaches it only through an `import()`, a `require()`
 or a file name in quotes.
 
 ### The report
@@ -238,10 +240,10 @@ What is left is the tests and the type checks themselves. For the 50 newest comm
 change reached 353 test files in the middle case and 755 in the slowest tenth, and 42 more run
 always. That is the largest part by far.
 
-Two kinds of edges make it that large. Of the 353 test files, 37 in the middle case (147 in the
-slowest tenth) load a changed file whenever they run: over imports at the top of files alone. The
-others reach it through an `import()` inside a function, which loads a file only when that line
-runs, or by a file name in quotes, which the test may read or not. The first kind alone is near
+Two kinds of edges make it that large. Of the 353 test files, 36 in the middle case (147 in the
+slowest tenth) load a changed file whenever they run: over `import ... from` alone. The others
+reach it through an `import()` or a `require()`, which load a file only when their line runs, or
+by a file name in quotes, which the test may read or not. The first kind alone is near
 what an earlier measurement with `bun test --changed` found for the main suite: 18 test files in
 the middle case.
 

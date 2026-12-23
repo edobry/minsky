@@ -93,7 +93,11 @@ describe("pushes that the watcher never saw", () => {
     expect(unseen(records, runs)).toEqual(["zzz", "yyy"]);
   });
 
-  test("not what ran on the base branch, in the merge queue, or outside the trial", () => {
+  test("not what ran on the base branch, in the merge queue, for a fork, or outside the trial", () => {
+    const fork = { head_repository: { full_name: "someone/minsky" } };
+    const own = { head_repository: { full_name: "edobry/minsky" } };
+    expect(unseen(records, [ciRun("fork", "success", 160, { ...during, ...fork })])).toEqual([]);
+    expect(unseen(records, [ciRun("own", "success", 160, { ...during, ...own })])).toEqual(["own"]);
     const runs = [
       ciRun("main1", "success", 160, { ...during, head_branch: "main", event: "push" }),
       ciRun("queue", "success", 160, { ...during, event: "merge_group" }),

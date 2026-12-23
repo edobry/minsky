@@ -8,6 +8,8 @@ import type { CheckRecord } from "./watch";
 export interface CiRun {
   head_sha: string;
   head_branch?: string | null;
+  /** Another repository for the pull request of a fork. */
+  head_repository?: { full_name?: string } | null;
   /** `push`, `pull_request`, `merge_group` ... */
   event?: string;
   status: string;
@@ -82,20 +84,29 @@ export function compare(records: readonly CheckRecord[], runs: readonly CiRun[])
 
 /**
  * Commits that `ci.yml` ran for on a branch during the trial and that have no record at all: they
- * were pushed and replaced while a check was running, so the watcher never saw them.
+ * were pushed and replaced while a check was running, so the watcher never saw them. Not those of
+ * a fork.
  */
 export function unseen(
   records: readonly CheckRecord[],
   runs: readonly CiRun[],
-  baseBranch = "main"
+  baseBranch = "main",
+  repository = "edobry/minsky"
 ): string[] {
   const [began] = records.map(({ seenAt }) => ms(seenAt)).toSorted((a, b) => a - b);
   const [ended] = records.map(({ endedAt }) => ms(endedAt)).toSorted((a, b) => b - a);
   if (began === undefined || ended === undefined) return [];
   const known = new Set(records.map(({ head }) => head));
+  // The watcher never checks a fork, so a fork's push is not one that it missed.
+  const ofFork = (run: CiRun): boolean =>
+    run.head_repository?.full_name !== undefined && run.head_repository.full_name !== repository;
   const during = runs.filter(
-    ({ created_at: at, head_branch: branch, event }) =>
-      ms(at) > began && ms(at) < ended && branch !== baseBranch && event !== "merge_group"
+    (run) =>
+      ms(run.created_at) > began &&
+      ms(run.created_at) < ended &&
+      run.head_branch !== baseBranch &&
+      run.event !== "merge_group" &&
+      !ofFork(run)
   );
   return [...new Set(during.map((run) => run.head_sha))].filter((head) => !known.has(head));
 }
@@ -270,8 +281,8 @@ export function render(
     "",
     `Of the test files that reach a change, ${quantile(atLoadCounts, 0.5) ?? "none"} of ` +
       `${quantile(reachedCounts, 0.5) ?? "none"} in the middle case load a changed file ` +
-      "whenever they run: over imports at the top of files alone. The others reach it through " +
-      "an `import()` in a function or a file name in quotes. Of the failing tests, " +
+      "whenever they run: over `import ... from` alone. The others reach it through an " +
+      "`import()` or a `require()`, or by a file name in quotes. Of the failing tests, " +
       `${failing.filter(({ atLoad }) => atLoad === true).length} were of that kind and ` +
       `${failing.filter(({ atLoad }) => atLoad === false).length} were not.`,
     "",

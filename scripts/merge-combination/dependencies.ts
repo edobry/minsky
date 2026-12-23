@@ -26,8 +26,8 @@ const BARE_NAME = /["'`]([^"'`\s/]+)["'`]/g;
 const WEB_ALIAS = "@/";
 const WEB_ROOT = "src/cockpit/web/";
 
-/** Bun's name for an `import()`. */
-const LAZY = "dynamic-import";
+/** Bun's name for `import ... from` and `export ... from`: what is loaded whenever the file is. */
+const AT_LOAD = "import-statement";
 
 const parsers = {
   ts: new Bun.Transpiler({ loader: "ts" }),
@@ -37,8 +37,9 @@ const parsers = {
 /**
  * What `file` imports, as written in it.
  *
- * @returns `lazy`: those of them that are written as `import()` only, which loads a file when the
- *   line runs and not when the importing file is loaded.
+ * @returns `lazy`: those of them that are written as `import()` or `require()` only, which load a
+ *   file when their line runs. Where that line is, at the top or in a function, the parser does
+ *   not say, so only an `import ... from` counts as loaded whenever the importing file is.
  */
 export function readImportKinds(file: string, text: string): { imports: string[]; lazy: string[] } {
   const named = resolveIdentifierImports(text).flatMap(([, specifier]) => specifier ?? []);
@@ -46,7 +47,7 @@ export function readImportKinds(file: string, text: string): { imports: string[]
     // The parser refuses the first line of a script that names its interpreter.
     const code = text.replace(/^#!.*/, "");
     const found = parsers[/x$/.test(file) ? "tsx" : "ts"].scanImports(code);
-    const atLoad = new Set(found.flatMap(({ kind, path }) => (kind === LAZY ? [] : [path])));
+    const atLoad = new Set(found.flatMap(({ kind, path }) => (kind === AT_LOAD ? [path] : [])));
     const imports = [...found.map(({ path }) => path), ...named];
     return { imports, lazy: [...new Set(imports.filter((path) => !atLoad.has(path)))] };
   } catch {
@@ -65,7 +66,7 @@ export function readImports(file: string, text: string): string[] {
 export interface FileFacts {
   /** What it imports, as written in it. */
   imports: string[];
-  /** Those of `imports` that are written as `import()` only. */
+  /** Those of `imports` that are written as `import()` or `require()` only. */
   lazy: string[];
   /** In a test: the words in quotes that may name a file it reads. Elsewhere: paths in quotes. */
   names: string[];
@@ -115,7 +116,7 @@ export class Dependencies {
   /** For each file, the files that it uses directly. */
   private readonly used: Edges = new Map();
 
-  /** The same, for imports at the top of a file alone: what is loaded whenever the file is. */
+  /** The same, for `import ... from` alone: what is loaded whenever the file is. */
   private readonly usersAtLoad: Edges = new Map();
 
   private add(user: string, used: string, atLoad: boolean): void {
@@ -177,8 +178,9 @@ export class Dependencies {
   }
 
   /**
-   * The part of {@link reachedFrom} that loads `changed` whenever it is loaded itself: over imports
-   * at the top of files alone, without an `import()` and without a file that is named in quotes.
+   * The part of {@link reachedFrom} that loads `changed` whenever it is loaded itself: over
+   * `import ... from` alone, without an `import()` or a `require()`, whose line may be in a
+   * function, and without a file that is named in quotes.
    */
   reachedAtLoad(changed: Iterable<string>): Set<string> {
     return follow(this.usersAtLoad, changed);

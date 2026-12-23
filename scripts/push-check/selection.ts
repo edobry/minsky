@@ -204,8 +204,8 @@ export interface PushSelection {
   stepsTo(test: string): number | undefined;
   /**
    * How many of the tests that reach the change load a changed file whenever they run: over
-   * imports at the top of files alone. The others reach it through an `import()`, which loads a
-   * file only when its line runs, or by a file name in quotes.
+   * `import ... from` alone. The others reach it through an `import()` or a `require()`, which
+   * load a file only when their line runs, or by a file name in quotes.
    */
   atLoad: number;
   /** For a test that reaches the change: whether it is one of those. */
