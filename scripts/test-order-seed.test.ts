@@ -94,13 +94,13 @@ describe("repeatCommand", () => {
   };
 
   it("names the whole run", () => {
-    expect(repeatCommand(recipe, 77, undefined, undefined)).toBe(
+    expect(repeatCommand(recipe, 77, undefined, null)).toBe(
       "TEST_SHARD_COUNT=4 bun scripts/run-tests-main-sharded.ts --ci-shards --part=1/1 --seed=77"
     );
   });
 
   it("names one process of it", () => {
-    expect(repeatCommand(recipe, 77, 2, undefined)).toBe(
+    expect(repeatCommand(recipe, 77, 2, null)).toBe(
       "TEST_SHARD_COUNT=4 bun scripts/run-tests-main-sharded.ts --ci-shards --part=1/1 --seed=77 " +
         "--only-shard=2"
     );
@@ -114,7 +114,7 @@ describe("repeatCommand", () => {
 
   it("replaces a seed and a process number that the run was started with", () => {
     const again = { ...recipe, command: [...recipe.command, "--seed=5", "--only-shard=0"] };
-    expect(repeatCommand(again, 5, 3, undefined)).toBe(
+    expect(repeatCommand(again, 5, 3, null)).toBe(
       "TEST_SHARD_COUNT=4 bun scripts/run-tests-main-sharded.ts --ci-shards --part=1/1 --seed=5 " +
         "--only-shard=3"
     );
@@ -122,7 +122,7 @@ describe("repeatCommand", () => {
 
   it("quotes what a shell would split", () => {
     const named = { command: ["bun", "scripts/run-tests-hooks.ts", "-t", "it's a name"] };
-    expect(repeatCommand({ ...named, exactSplit: true }, 1, undefined, undefined)).toBe(
+    expect(repeatCommand({ ...named, exactSplit: true }, 1, undefined, null)).toBe(
       "bun scripts/run-tests-hooks.ts -t 'it'\\''s a name' --seed=1"
     );
   });

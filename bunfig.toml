@@ -21,10 +21,10 @@ preload = ["./tests/setup.ts"]
 # repeat a red run and tell the order from a random failure:
 # docs/testing-patterns.md, "Test order is randomized".
 randomize = true
-# CONCURRENCY (PR #3081 R1): the suite runs SERIALLY — files in order, tests
-# within a file in order. Nothing here or in scripts/*.ts or package.json passes
-# --concurrent, --parallel, --isolate or --shard, and the repo has zero
-# test.concurrent / describe.concurrent call sites.
+# CONCURRENCY (PR #3081 R1): a process runs its tests SERIALLY — one file after
+# another, one test after another, in the shuffled order. Nothing here or in
+# scripts/*.ts or package.json passes --concurrent, --parallel, --isolate or
+# --shard, and the repo has zero test.concurrent / describe.concurrent call sites.
 #
 # Tests rely on that. A number of them mutate shared process state for the
 # duration of a test body and restore it after — env vars in

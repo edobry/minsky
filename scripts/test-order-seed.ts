@@ -95,7 +95,7 @@ export function repeatCommand(
   recipe: RepeatRecipe,
   seed: number,
   onlyShard?: number,
-  tz: string | undefined = process.env.TZ
+  tz: string | null = process.env.TZ ?? null
 ): string {
   const env = { ...(tz ? { TZ: tz } : {}), ...recipe.env };
   const kept = recipe.command.filter(

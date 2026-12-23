@@ -271,6 +271,18 @@ function describeSelection(related: string[]): string {
   return `${related.length} related test file(s) selected: ${args}`;
 }
 
+/**
+ * Test files that only work with a preload of their own, the one their package script names
+ * (`test:evals-vercel`, `test:evals-vercel-harbor`). Under the general setup the first of them
+ * fails by design: it checks that its stub for the credential stores is loaded. The gate starts
+ * each with its own preload, so a commit that changes one of them can pass.
+ */
+export const OWN_PRELOAD_TESTS: Readonly<Record<string, string>> = {
+  "evals/feasibility/vercel/unit.test.ts": "./evals/feasibility/vercel/keychain-stub.ts",
+  "evals/feasibility/vercel_harbor/unit.test.ts":
+    "./evals/feasibility/vercel_harbor/ci-adapter-stub.mjs",
+};
+
 export async function runFastRelatedTestGate(
   changedFiles: string[],
   repoRoot: string,
@@ -410,13 +422,24 @@ export async function runFastRelatedTestGate(
   }
   const serviceFileSet = new Set(serviceFiles);
   const regularFiles = related.filter(
-    (f) => !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f)
+    (f) => !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f) && !(f in OWN_PRELOAD_TESTS)
   );
 
   if (regularFiles.length > 0) {
     const terminal = await runPartition(
       regularFiles.map(toBunTestPath),
       "related tests FAILED (fail-closed)"
+    );
+    if (terminal) return terminal;
+  }
+
+  for (const f of related) {
+    const ownPreload = OWN_PRELOAD_TESTS[f];
+    if (ownPreload === undefined) continue;
+    const terminal = await runPartition(
+      [toBunTestPath(f)],
+      `related test ${f} FAILED (fail-closed, its own preload)`,
+      ownPreload
     );
     if (terminal) return terminal;
   }

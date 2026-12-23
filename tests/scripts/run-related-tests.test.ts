@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
 import {
+  OWN_PRELOAD_TESTS,
   runFastRelatedTestGate,
   toBunTestPath,
   type BunTestRunResult,
@@ -219,6 +220,28 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
       }),
     });
     expect(calls).toEqual([["./src/mcp/client.test.ts"]]);
+  });
+
+  test("a test with a preload of its own runs with that preload, apart from the others", async () => {
+    const evalsTest = "evals/feasibility/vercel/unit.test.ts";
+    const fs = createMockFilesystem({
+      [`${repoRoot}/${evalsTest}`]: 'test("sandbox", () => {});\n',
+      [`${repoRoot}/src/foo.ts`]: "export const foo = 1;\n",
+      [`${repoRoot}/src/foo.test.ts`]: 'import { foo } from "./foo";\ntest("foo", () => foo);\n',
+    }) as unknown as FsLike;
+    const calls: Array<{ files: string[]; preload?: string }> = [];
+    const result = await runFastRelatedTestGate([evalsTest, "src/foo.ts"], repoRoot, {
+      fs,
+      runBunTest: adapt((files, preload) => {
+        calls.push({ files, preload });
+        return { exitCode: 0, combined: [" 1 pass", " 0 fail", ranLine(1, 1)].join("\n") };
+      }),
+    });
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual([
+      { files: ["./src/foo.test.ts"], preload: undefined },
+      { files: [`./${evalsTest}`], preload: OWN_PRELOAD_TESTS[evalsTest] },
+    ]);
   });
 
   test("a related test under src/cockpit/web/ runs with the dom-setup preload (mt#2967)", async () => {
