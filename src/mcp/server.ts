@@ -5,8 +5,7 @@ import { clientCancelSignal } from "./call-signal";
 import { CLOSED_DURING_CALL_MESSAGE, OpenCalls } from "./open-calls";
 import type { ServerNotification } from "@modelcontextprotocol/server";
 import { log } from "@minsky/shared/logger";
-import type { ProjectContext } from "../types/project";
-import { createProjectContextFromCwd } from "../types/project";
+import { createProjectContextFromCwd, type ProjectContext } from "../types/project";
 import {
   getErrorMessage,
   getErrorMessageWithCause,
@@ -40,7 +39,12 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
-import { connectorCaller, listedSchema, type ConnectorListing } from "./connector-caller";
+import {
+  connectorCaller,
+  listedSchema,
+  SCOPED_RULE_TOOL_NAMES,
+  type ConnectorListing,
+} from "./connector-caller";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
@@ -365,6 +369,7 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   TASKS_DISPATCH_TOOL_NAME,
   CONFIG_DOCTOR_TOOL_NAME,
   SESSION_GENERATE_PROMPT_TOOL_NAME,
+  ...SCOPED_RULE_TOOL_NAMES, // mt#6159: file tools remember what each chat was shown
 ]);
 
 const DI_FREE_TOOL_NAMES: ReadonlySet<string> = new Set([

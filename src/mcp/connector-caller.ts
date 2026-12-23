@@ -11,6 +11,13 @@ import {
   type ConnectorCallTool,
 } from "@minsky/shared/connector-call-record";
 
+/**
+ * The workspace file tools also receive the caller, to remember which path-scoped
+ * rules a chat was shown (mt#6159). Passed on from here because `server.ts` is at
+ * its line limit and already imports this module.
+ */
+export { SCOPED_RULE_TOOL_NAMES } from "@minsky/domain/session/scoped-rule-delivery";
+
 export const CONNECTOR_CLIENT_NAME = "Anthropic/ClaudeAI";
 
 /**

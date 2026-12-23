@@ -19,6 +19,8 @@
  * anything; it only returns a prompt for the CALLER to redispatch.
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { resolve } from "node:path";
+import { createFileShownStore } from "@minsky/domain/session/scoped-rule-delivery";
 import {
   createTasksDispatchRecoverCommand,
   promptTypeForRecovery,
@@ -793,6 +795,26 @@ describe("tasks.dispatch-recover", () => {
     // classification-specific guidance.
     expect(prompt).toContain("fresh start");
     expect(prompt).toContain("mt#2831");
+  });
+
+  test("a recovered worker starts in the workspace: the rule delivery is told (mt#6159)", async () => {
+    const record = makeSessionRecord({ sessionId: "sess-worker-start" });
+    const tracker = new FakeTracker();
+    tracker.seed({
+      taskId: "mt#2831",
+      subagentSessionId: record.sessionId,
+      startedAt: new Date(NOW.getTime() - DISPATCH_RECOVERY_STALE_MS - 1000),
+    });
+    const sessionProvider = new FakeSessionProvider({ initialSessions: [record] });
+    const key = `worker-start|${resolve(await sessionProvider.getRepoPath(record))}`;
+    const before = Date.now();
+
+    const result = (await makeCommand({ tracker, sessionProvider }).execute({
+      taskId: "mt#2831",
+    } as never)) as Record<string, unknown>;
+
+    expect(result.status).toBe("recover");
+    expect(createFileShownStore().get(key)["start"]?.at ?? 0).toBeGreaterThanOrEqual(before);
   });
 
   test("closes out the ORIGINAL row with the classification + endedAt before inserting the resumed attempt (mt#2831 R1)", async () => {
