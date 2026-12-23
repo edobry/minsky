@@ -78,7 +78,7 @@ function questions(input: unknown): string {
 const messageOf = (line: unknown): unknown => readField(line, "message");
 
 /** A message's text. A picture shows as `[image]`, so a message that is only a picture is not lost. */
-function contentText(content: unknown): string {
+export function contentText(content: unknown): string {
   if (!Array.isArray(content)) return asText(content);
   const parts = content.map((block) => {
     const type = readField(block, "type");
@@ -96,7 +96,7 @@ function contentText(content: unknown): string {
  * What an assistant line says to him. A note between two tool calls is not
  * meant for him, except for a question card: that call waits for his answer.
  */
-function saidToHim(line: unknown): string {
+export function saidToHim(line: unknown): string {
   const message = messageOf(line);
   const content = readField(message, "content");
   if (readField(message, "stop_reason") !== "tool_use" || !Array.isArray(content)) {
@@ -123,7 +123,7 @@ const holdsQuestion = (text: string): boolean =>
  * writes copies of the requests it sends (`api-request-blob`), and those have a
  * `user` role too.
  */
-function promptLine(line: unknown): unknown {
+export function promptLine(line: unknown): unknown {
   if (readField(line, "type") === "user") return line;
   const attachment = readField(line, "attachment");
   if (readField(attachment, "type") !== "queued_command") return null;
@@ -158,7 +158,7 @@ const bodyOf = (tag: string, text: string): string | undefined =>
   new RegExp(tagBlockSource(tag, true), "i").exec(text)?.[1]?.trim();
 
 /** His own words in a prompt, or "" when the app wrote all of it. */
-function hisWords(raw: string): string {
+export function hisWords(raw: string): string {
   if (TYPED_COMMAND.test(raw)) {
     const shell = bodyOf("bash-input", raw);
     if (shell !== undefined) return `! ${shell}`;
