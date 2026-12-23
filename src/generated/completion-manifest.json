@@ -6024,7 +6024,7 @@
                 },
                 {
                   "flags": ["--severity"],
-                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox. Leave it out while the user is answering in this chat, and tell them there that it is an incident.",
+                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox. Leave it out while they are answering in this chat, and tell them there that it is an incident.",
                   "takesValue": true,
                   "values": ["incident"]
                 },

@@ -34,8 +34,14 @@ describe("where to go instead (mt#6160)", () => {
   });
 
   test.each(["tasks.get", "tasks.edit"])("%s names the two bulk tools", (name) => {
-    expect(description(name)).toContain("`tasks_bulk-edit`");
     expect(description(name)).toContain("`refs_status`");
+    expect(description(name)).toContain("change kind or tags on many tasks");
+    expect(description(name)).toContain("`tasks_bulk-edit`");
+  });
+
+  test("the reading tool leads with the reading tool", () => {
+    const text = description("tasks.get");
+    expect(text.indexOf("`refs_status`")).toBeLessThan(text.indexOf("`tasks_bulk-edit`"));
   });
 
   test.each([
@@ -61,10 +67,16 @@ describe("asks_create parameters, as the tool list carries them (mt#6160)", () =
     (schema.properties as Record<string, { description?: string }>)[name]?.description ?? "";
 
   test.each([
-    ["severity", "while the user is answering"],
+    ["severity", "while they are answering"],
     ["question", "what each option does"],
   ])("%s carries its sentence", (name, part) => {
     expect(text(name)).toContain(part);
-    expect(text(name).length).toBeLessThanOrEqual(200);
+    for (const sentence of text(name).split(/(?<=\.) /))
+      expect(sentence.length).toBeLessThanOrEqual(200);
+  });
+
+  test("severity says first when to set it", () => {
+    expect(text("severity")).toStartWith("Set it for a production incident");
+    expect(text("severity")).toContain("Leave it out while");
   });
 });

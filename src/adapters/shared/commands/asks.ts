@@ -652,8 +652,10 @@ const contextRefSchema = z.object({
 const QUESTION_CHECKLIST =
   "Lead with what to decide, say what each option does, recommend one and say whose idea it is, " +
   "link what it rests on, no internal jargon, about 120 words.";
+const SEVERITY_WHEN =
+  "Set it for a production incident (or other severity trigger) that only the user can end.";
 const SEVERITY_NOT_WHILE_ANSWERING =
-  "Leave it out while the user is answering in this chat, and tell them there that it is an incident.";
+  "Leave it out while they are answering in this chat, and tell them there that it is an incident.";
 
 export const asksCreateParams = {
   waiterId: {
@@ -756,7 +758,7 @@ export const asksCreateParams = {
     schema: z
       .enum(["incident"] as const)
       .optional()
-      .describe(SEVERITY_NOT_WHILE_ANSWERING),
+      .describe(`${SEVERITY_WHEN} ${SEVERITY_NOT_WHILE_ANSWERING}`),
     description:
       `Set to 'incident' when a severity trigger fired AND remediation is operator-only ` +
       `(production incident, outage, security finding, blocked-past-threshold). On an ` +

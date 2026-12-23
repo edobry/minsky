@@ -19,7 +19,7 @@ import {
   type AskWaitForResponseResult,
 } from "@minsky/domain/ask/wait-for-response";
 import { BLOCKING_WAIT_KEY } from "@minsky/domain/ask/edit";
-import { ValidationError } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary, ValidationError } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import type { CommandExecutionContext, InferParams } from "../command-registry";
 
@@ -113,24 +113,71 @@ export function validateAsksWait(params: AsksWaitParams, ctx: CommandExecutionCo
   }
 }
 
-const CLAIMED = "You have claimed this decision: this chat may act on it once.";
+const APPROVED = "You have claimed this approval: this chat may act on it once.";
+const NOT_A_YES =
+  "Claimed, but not a plain yes: do not act as if approved, and read the response for a refusal or a condition.";
+const CLAIMED_ANSWER =
+  "You have claimed this answer: do what it says, once; it approves nothing beyond its own words.";
 const NOT_CLAIMED =
   "Not claimed yet: do not act until a call with claim: true returns the decision. A timeout is no yes.";
 const NO_ANSWER = "There is no answer to act on: do not act. A timeout is no yes.";
+const NOT_THE_OPERATOR =
+  "The operator did not answer this, so it is no yes from them and there is nothing to claim; file a new Ask if you need their decision.";
+const EDITED =
+  "This receipt cannot take an answer to the changed Ask: do not act, and file a new Ask if you still need the decision.";
+
+type WaitResult = AskWaitForResponseResult | BlockingWait | EndedWait;
 
 /**
  * Whether this chat may act on what the wait returned (mt#6160), or nothing where that
- * is not known: an unarmed wait, or an answer of an Ask filed without a receipt.
+ * is not known: an operator's answer that this receipt no longer stands for, or one on
+ * an Ask filed without a receipt.
  */
-function mayActOn(result: AskWaitForResponseResult | BlockingWait | EndedWait): string | undefined {
-  if ("status" in result) {
-    if (result.status === "answered") return CLAIMED;
-    if (result.status === "ready") return NOT_CLAIMED;
-    const none = ["pending", "expired", "cancelled"].includes(result.status);
-    return none ? NO_ANSWER : undefined;
+async function mayActOn(
+  result: WaitResult,
+  id: string,
+  repo: BlockingWaitDependencies["repo"]
+): Promise<string | undefined> {
+  if (!("status" in result)) {
+    if (!result.resolved) return NO_ANSWER;
+    if (result.response.responder !== "operator") return NOT_THE_OPERATOR;
+    return typeof result.ask.metadata[BLOCKING_WAIT_KEY] === "string" ? NOT_CLAIMED : undefined;
   }
-  if (!result.resolved) return NO_ANSWER;
-  return typeof result.ask.metadata[BLOCKING_WAIT_KEY] === "string" ? NOT_CLAIMED : undefined;
+  switch (result.status) {
+    case "answered": {
+      if (result.approved) return APPROVED;
+      const ask = await readAsk(id, repo);
+      return ask?.kind === "authorization.approve" ? NOT_A_YES : CLAIMED_ANSWER;
+    }
+    case "ready":
+      return NOT_CLAIMED;
+    case "closed":
+      return NOT_THE_OPERATOR;
+    case "edited":
+      return EDITED;
+    case "unarmed": {
+      // `unarmed` covers several ends, so the record says which this is.
+      const ask = await readAsk(id, repo);
+      if (!ask) return undefined;
+      if (!ask.response) return NO_ANSWER;
+      return ask.response.responder === "operator" ? undefined : NOT_THE_OPERATOR;
+    }
+    default:
+      return NO_ANSWER;
+  }
+}
+
+/** A failed read must not cost the caller the result it already has. */
+async function readAsk(id: string, repo: BlockingWaitDependencies["repo"]) {
+  try {
+    return await repo.getById(id);
+  } catch (error) {
+    log.warn("Could not read the Ask to word the answer of its wait", {
+      id,
+      error: getLoggableErrorSummary(error),
+    });
+    return null;
+  }
 }
 
 export async function runAsksWait(
@@ -139,7 +186,7 @@ export async function runAsksWait(
   deps: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep">
 ) {
   const result = await waitForAsk(params, ctx, deps);
-  const mayAct = mayActOn(result);
+  const mayAct = await mayActOn(result, params.id, deps.repo);
   return mayAct ? { ...result, mayAct } : result;
 }
 

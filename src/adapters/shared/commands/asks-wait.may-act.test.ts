@@ -20,21 +20,34 @@ const QUESTION = {
   ],
 };
 
-async function fileAsk(receipt: boolean) {
+const APPROVAL = {
+  kind: "authorization.approve" as const,
+  title: "Delete the old rows?",
+  question: "Approve deleting the old rows.",
+  options: [
+    { label: "Approve", value: "approve" },
+    { label: "Deny", value: "deny" },
+  ],
+};
+
+async function fileAsk(receipt: boolean, question: typeof QUESTION | typeof APPROVAL = QUESTION) {
   const repo = new FakeAskRepository();
   const { id } = await repo.create({
-    ...QUESTION,
+    ...question,
     classifierVersion: "v1",
     requestor: OWNER,
     filedByAgentId: OWNER,
     routingTarget: "operator",
-    ...(receipt ? { blockingWaitDigest: blockingWaitDigest(RECEIPT, QUESTION) } : {}),
+    ...(receipt ? { blockingWaitDigest: blockingWaitDigest(RECEIPT, question) } : {}),
   });
   for (const state of ["classified", "routed", "suspended"] as const) {
     await repo.transition(id, state);
   }
-  const answer = async () => {
-    const input = { response: { responder: "operator", payload: { chosen: "alert" } } };
+  const answer = async (
+    payload: Record<string, unknown> = { chosen: "alert" },
+    responder: "operator" | typeof OWNER = "operator"
+  ) => {
+    const input = { response: { responder, payload } };
     await repo.respondAndClose(id, input, input);
   };
   return { repo, id, answer };
@@ -64,15 +77,83 @@ function expectSentence(sentence: string | undefined, part: string) {
   expect(sentence?.length).toBeLessThanOrEqual(200);
 }
 
+async function waitInBackground(ask: { repo: FakeAskRepository; id: string }) {
+  const result = await runAsksWait(
+    { id: ask.id, waiterId: RECEIPT, untilAnswered: true },
+    { interface: "cli" } as CommandExecutionContext,
+    { repo: ask.repo, now: () => 0, sleep: async () => {} }
+  );
+  return (result as { mayAct?: string }).mayAct;
+}
+
 describe("may this chat act (mt#6160)", () => {
-  test("a claimed answer of its own: yes, once, and never a word against it", async () => {
+  test("a background wait that ends on an agent's answer: nothing to claim", async () => {
+    const ask = await fileAsk(true);
+    await ask.answer({ chosen: "alert" }, OWNER);
+
+    expectSentence(await waitInBackground(ask), "nothing to claim");
+  });
+
+  test("a background wait that ends on an edited question: do not act", async () => {
+    const ask = await fileAsk(true);
+    const found = await ask.repo.getById(ask.id);
+    if (found) found.question = "Another question.";
+    ask.repo.getById = async () => found;
+
+    expectSentence(await waitInBackground(ask), "do not act");
+  });
+
+  test("a claimed, plain approval: yes, once, and never a word against it", async () => {
+    const ask = await fileAsk(true, APPROVAL);
+    await ask.answer({ chosen: "approve" });
+
+    const sentence = await wait(ask, { waiterId: RECEIPT, claim: true });
+
+    expectSentence(sentence, "may act on it once");
+    expect(sentence).not.toContain("do not");
+  });
+
+  test.each([
+    ["a refusal", { chosen: "deny" }],
+    ["a condition", { chosen: "approve", note: "only the oldest ten" }],
+  ])("a claimed approval question with %s is no plain yes", async (_name, payload) => {
+    const ask = await fileAsk(true, APPROVAL);
+    await ask.answer(payload);
+
+    const sentence = await wait(ask, { waiterId: RECEIPT, claim: true });
+
+    expectSentence(sentence, "not a plain yes");
+    expect(sentence).not.toContain("may act");
+  });
+
+  test("a claimed choice approves nothing beyond its words", async () => {
     const ask = await fileAsk(true);
     await ask.answer();
 
     const sentence = await wait(ask, { waiterId: RECEIPT, claim: true });
 
-    expectSentence(sentence, "may act on it once");
-    expect(sentence).not.toContain("do not act");
+    expectSentence(sentence, "approves nothing beyond its own words");
+    expect(sentence).not.toContain("may act");
+  });
+
+  test.each([
+    ["a bare wait", {}],
+    ["a wait with the receipt", { waiterId: RECEIPT }],
+    ["a claim", { waiterId: RECEIPT, claim: true }],
+  ])("an agent's answer, on %s: nothing to claim", async (_name, params) => {
+    const ask = await fileAsk(true);
+    await ask.answer({ chosen: "alert" }, OWNER);
+
+    const sentence = await wait(ask, params);
+
+    expectSentence(sentence, "nothing to claim");
+    expect(sentence).not.toContain("claim: true");
+  });
+
+  test("an early claim on an open question: a timeout is no yes", async () => {
+    const ask = await fileAsk(true);
+
+    expectSentence(await wait(ask, { waiterId: RECEIPT, claim: true }), "timeout is no yes");
   });
 
   test("an answer that waits for its claim: not yet", async () => {
