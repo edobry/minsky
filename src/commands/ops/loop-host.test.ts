@@ -141,6 +141,7 @@ describe("resolveLoopSettings", () => {
       "ADOPTION_SWEEPER",
       LIFECYCLE_PREFIX,
       "TABLE_WRITES",
+      "TRANSCRIPT_CHECK",
     ]);
     expect(resolveLoopSettings(lifecycle, {})).toEqual({
       enabled: true,
