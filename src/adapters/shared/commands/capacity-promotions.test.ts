@@ -330,6 +330,30 @@ describe("a boost Claude Code announces (mt#5799)", () => {
     expect((await t.read()).notice).toMatchObject({ kind: "dated", extension: true });
   });
 
+  test("no to an extension keeps the confirmed boost and is not asked again", async () => {
+    const later = DATED.dated.map((entry) => ({ ...entry, to: Date.UTC(2027, 0, 11) }));
+    const t = announcing({ ...DATED, dated: later });
+    // Saved from the earlier notice, so under the id the notice gives it.
+    const id = "claude-boost-2026-12-21";
+    for (const params of [
+      { action: "record", record: { ...boost, id } },
+      { action: "confirm", id, confirmedAt: SEEN, availability: "shown" },
+    ]) {
+      await t.run(CAPACITY_PROMOTION_COMMAND_ID, { accountBinding: A, ...params, execute: true });
+    }
+    const { notice } = await t.read();
+    expect(notice).toMatchObject({ kind: "dated", extension: true });
+    for (const command of notice.ifNo.map(paste)) {
+      await t.run(CAPACITY_PROMOTION_COMMAND_ID, { ...command, execute: true });
+    }
+    const after = await t.read();
+    expect(after.noticeOmitted).toBe("nothing-new");
+    expect(after.promotions.boosts.find((b: any) => b.id === id)).toMatchObject({
+      status: "start-unverified",
+      availability: "shown",
+    });
+  });
+
   test("wording alone is quoted, with no record and no commands", async () => {
     const { notice } = await announcing({ ...DATED, dated: [] }).read();
     expect(Object.keys(notice).sort()).toEqual(["kind", "next", "text"]);

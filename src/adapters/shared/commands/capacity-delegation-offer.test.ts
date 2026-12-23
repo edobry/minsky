@@ -5,6 +5,11 @@
  */
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+// eslint-disable-next-line custom/no-real-fs-in-tests -- see "the surplus file is read once"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// eslint-disable-next-line custom/no-real-fs-in-tests -- see "the surplus file is read once"
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
 import type { CapacitySnapshot } from "@minsky/domain/capacity/collector";
 import { answerOf, type CachedReading } from "@minsky/domain/capacity/snapshot-cache";
@@ -589,7 +594,7 @@ function surplusHarness(options: { telemetry?: "on" | "off" } = {}) {
   };
   const base = harness();
   const run = (...argv: string[]) => main(argv, base.flow, deps);
-  return { run, store, clock, surplusDb, offers: base.offers };
+  return { run, store, clock, surplusDb, offers: base.offers, surplus: deps, flow: base.flow };
 }
 
 const RENEWS = NOW + 30 * MIN;
@@ -805,5 +810,34 @@ describe("pre-renewal surplus advice, review regressions", () => {
     expect(gone.output).toContain("withdrawn: the earlier suggestion no longer holds (no-job)");
     const again = await h.run("surplus", "--supervisor", SUP_A, "--surplus", surplusJson(null));
     expect(again.output).toMatch(/unchanged \([0-9a-f]{16}\)$/);
+  });
+});
+
+describe("the surplus file is read once", () => {
+  test("a file replaced while the offer runs cannot fail a recorded offer", async () => {
+    /* eslint-disable custom/no-real-fs-in-tests -- the subject is the script's read of a real file */
+    const dir = mkdtempSync(join(tmpdir(), "offer-surplus-"));
+    const file = join(dir, "surplus.json");
+    writeFileSync(file, surplusJson());
+    const h = surplusHarness();
+    const flow: FlowDeps = {
+      ...h.flow,
+      recommend: async (request) => {
+        writeFileSync(file, "{");
+        return h.flow.recommend(request);
+      },
+    };
+    try {
+      const result = await main(
+        ["offer", "--supervisor", SUP_A, "--surplus-file", file],
+        flow,
+        h.surplus
+      );
+      expect(result.exitCode).toBe(0);
+      expect(result.output).toContain("surplus suggest");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    /* eslint-enable custom/no-real-fs-in-tests */
   });
 });

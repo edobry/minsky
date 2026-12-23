@@ -463,3 +463,12 @@ describe("the capacity reading beside the notice", () => {
     expect(scanClaudeConfig(twice)).toEqual(expected);
   });
 });
+
+describe("a boost that has not started", () => {
+  test("is quoted but not asked about until it starts", () => {
+    const before = Date.parse(START) - HOUR;
+    const source = { cachedAt: before - HOUR };
+    expect(detect(source, NO_HISTORY, before)).toEqual({ kind: "wording", text: DECEMBER });
+    expect(dated(detect(source, NO_HISTORY, Date.parse(START))).record.id).toBe(BOOST_ID);
+  });
+});

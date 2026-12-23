@@ -112,14 +112,21 @@ open. Declare waits with `bun scripts/decision-telemetry.ts wait begin|end|aband
 - Only a local caller is served. A remote or HTTP-serving caller gets no balance, no decision id
   and no write; the offer says to run `bun scripts/offer-delegation.ts offer` on the machine with
   the signed-in clients.
+- The `surplus`, `claim`, `release` and `surplus-preview` commands read no provider or client
+  file. They assess only the input passed to them, against this machine's claim history.
 - Delivery and acknowledgment are recorded only when decision telemetry is opted in. With it off
   the offer still prints, is marked untracked, has no `--decision-id`, and nothing is written.
-- Events hold the opaque decision id, a supervisor label (`[A-Za-z0-9_.:-]{1,32}`), a 16-hex notice
+- Offer events hold the opaque decision id, a supervisor label (`[A-Za-z0-9_.:-]{1,32}`), a 16-hex notice
   key, an enum choice and enum facts. No prompt, command line, path, free text or account
   identifier is stored. The file is `delegation-offers.sqlite` in the private capacity state
   directory, separate from the telemetry and worker-interval files, and bounded (past 20,000
   events an append is refused, never pruned). The store validates every event against closed values
   (enums, bounded labels, buckets, digests) and refuses anything else; unreadable rows are counted.
+- Surplus advice and claims are a second table in the same file, under the same opt-in and with its
+  own limit of 20,000 events. They hold the supervisor label, 16-hex digests of the job id and of
+  the advice, the advice status, times and expiries, and for a claim its claim id and, per pool,
+  the pool label given in the input (`[A-Za-z0-9_.:-]{1,32}`) and the percent reserved. The job id,
+  plan, demand figures and the rest of the input are not stored.
 - Storage failures print a fixed `delivery not recorded: <reason>` line and never change the offer.
 
 ## Evidence limits
@@ -211,7 +218,8 @@ by this step. Pass it as `--surplus '<json>'` or `--surplus-file <path>`:
 ### Rule
 
 Surplus per pool = `100 - usedPercent - reserved - ordinaryHigh - interactiveHigh -
-unreflectedCommitments - uncertainty`, where `reserved` is other supervisors' live claims. The job
+unreflectedCommitments - uncertainty`, where `reserved` is other supervisors' unreleased claims
+that are live, or that expired after the pool's reading was captured. The job
 fits a pool when surplus is at least its incremental high. Answers:
 
 | Status        | When                                                                                   |
@@ -222,6 +230,8 @@ fits a pool when surplus is at least its incremental high. Answers:
 
 Abstention reasons: `no-job`, `not-authorized`, `not-discretionary`, `pinned`, `user-priority`,
 `already-committed`, `no-stronger-benefit`, `benefit-unknown`, `same-model`, `no-applicable-pool`,
+`unlisted-pool` (`incremental` names a draw on a pool that is not in `pools` for the suggested
+model),
 `evidence-unverified`, `evidence-stale`, `post-renewal`, `incremental-unknown`,
 `insufficient-surplus`, `surplus-claimed`, `job-claimed-elsewhere` (another supervisor holds a live
 claim on this job), `claim-history-unreadable` (some claim rows could not be read, so other
@@ -237,7 +247,8 @@ validity, the renewal and any promotion end. The recheck is halfway to it.
 Delivery suppresses advice only when every actionable figure (remaining, reserved, surplus,
 conditional bound, incremental need, plan, renewal, promotion end, reasons) is unchanged and the
 hard expiry is no earlier than the one already told. A fresher reading of the same facts is
-suppressed; a shorter validity or any changed bound is delivered. Advice with no job withdraws any
+suppressed until the told expiry passes, and a suggestion withdrawn for lack of a job is delivered
+again when the job returns; a shorter validity or any changed bound is delivered. Advice with no job withdraws any
 suggestion the supervisor still holds. With `offer --surplus`, the whole surplus input is
 validated before the offer records anything.
 
@@ -271,7 +282,9 @@ supervisor's assessment then sees that share as `reservedBySuggestions`, reporte
 `committedUnreflected` (actual remaining committed work), and abstains with `surplus-claimed` if
 the rest no longer fits; its claim is refused as `not-claimable`. A job already claimed by anyone
 is refused as `job-already-claimed`. A claim expires at the advice's hard expiry and is never
-extended: after it, recheck with fresh evidence and claim again. Only its claimer can release it.
+extended: after it, recheck with fresh evidence and claim again. An expired claim that was not
+released still counts against a reading captured before it expired, since that reading cannot show
+what the work spent. Only its claimer can release it, and only before it expires.
 With telemetry off no claim is made, since exclusivity could not be recorded. If any stored row
 cannot be read, claims are refused (`claim-history-unreadable`) and advice abstains, because the
 unreadable row may be a live reservation.
@@ -300,6 +313,8 @@ bun test --preload ./tests/setup.ts src/adapters/shared/commands/capacity-delega
 
 The first file replays synthetic traces with injected time: fixed pins, identical notices
 suppressed, changed constraints before retry, two supervisors, a failed launch apart from an
-acknowledgment, absent and inconsistent records, and the manual comparison. The second drives the
-real `capacity.recommend` path, the real flow, stores and wrapper with every edge injected, so
-nothing reads a client file, a provider, a clock or the user's state directory.
+acknowledgment, absent and inconsistent records, and the manual comparison. The second covers the
+surplus rule, claims and delivery, also with injected time. The third drives the real
+`capacity.recommend` path, the real flows, stores, script and wrapper with every edge injected.
+Nothing reads a client file, a provider or the user's state directory; the one file a test reads
+is a surplus input it writes to a temporary folder.
