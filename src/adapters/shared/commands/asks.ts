@@ -79,7 +79,14 @@ import {
 import { routeResultToOutcomeWrite } from "@minsky/domain/ask/advancement";
 import { repairAskGraph } from "@minsky/domain/ask/repair";
 import { asksRepairParams, buildRepairDeps } from "./asks-repair";
-import { ASKS_WAIT_DESCRIPTION, asksWaitParams, runAsksWait, validateAsksWait } from "./asks-wait";
+import { PACKAGING_REMINDER, packagingReminderFor } from "./asks-packaging-reminder";
+import {
+  ASKS_WAIT_DESCRIPTION,
+  asksWaitParams,
+  mayActOnRead,
+  runAsksWait,
+  validateAsksWait,
+} from "./asks-wait";
 import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import {
   backgroundWaitCommand,
@@ -1998,14 +2005,7 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
 /** What `asks.edit` returns: the edited ask, and the advisory form warnings on it. */
 export type AsksEditResult = { ask: Ask; formWarnings: string[]; packagingReminder: string };
 
-/**
- * Returned with every filed or edited ask (mt#5923). It stands where a standing
- * order to run `/escalation-packaging` before each question used to: said at the
- * moment it applies, and it never blocks.
- */
-export const PACKAGING_REMINDER =
-  "Can this ask be decided from its own text: what is asked, each option and what it costs?\n" +
-  "If not, fix it with asks_edit. For a hard case, use /escalation-packaging.";
+export { PACKAGING_REMINDER };
 
 // ---------------------------------------------------------------------------
 // Registration
@@ -2117,8 +2117,8 @@ export function registerAsksCommands(
         "instead.",
       requiresSetup: true,
       parameters: asksGetParams,
-      execute: async (params): Promise<Ask> => {
-        const repo = await requireAskRepository(container, "asks.get");
+      execute: async (params): Promise<Ask & { mayAct?: string }> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.get"));
 
         const rawId = params.id as string;
         // mt#2696: resolve a short-prefix citation before it ever reaches a
@@ -2127,7 +2127,9 @@ export function registerAsksCommands(
 
         const ask = await getAskByResolvedId(repo, rawId, resolvedId);
         // mt#5462: web `link` targeting the UUID, when `mcp.entityLinks` is configured.
-        return withEntityLink(ask, "ask", ask.id, await loadEntityLinkBases());
+        const linked = withEntityLink(ask, "ask", ask.id, await loadEntityLinkBases());
+        const mayAct = mayActOnRead(ask);
+        return mayAct ? { ...linked, mayAct } : linked;
       },
     })
   );
@@ -2492,7 +2494,7 @@ export function registerAsksCommands(
         return {
           ...result,
           formWarnings,
-          packagingReminder: PACKAGING_REMINDER,
+          packagingReminder: packagingReminderFor(result),
           ...(waiterId ? { waiterId } : {}),
           ...(waitCommand ? { waitCommand } : {}),
           ...(wait ? { wait } : {}),
@@ -2643,7 +2645,7 @@ export function registerAsksCommands(
             severity: edited.ask.severity,
             title: edited.ask.title,
           }),
-          packagingReminder: PACKAGING_REMINDER,
+          packagingReminder: packagingReminderFor(edited.ask),
         };
       },
     })
