@@ -273,6 +273,37 @@ describe("rules selection: a first read that fails (mt#6005)", () => {
     });
   }
 
+  for (const block of [
+    "rules:\n  - git-safety\n",
+    "rules: all\n",
+    "rules: false\n",
+    "rules:\n  disabled: key-workflows\n",
+    "rules:\n  enabled:\n    name: git-safety\n",
+    "rules:\n  presets:\n    - 7\n",
+  ]) {
+    it(`refuses the rules block ${JSON.stringify(block)}`, async () => {
+      const dir = await makeWorkspace();
+      await writeFile(join(dir, ".minsky", "config.yaml"), block, "utf8");
+
+      const refusal = await disableRule(dir, REAL_RULE_ID).then(
+        () => "",
+        (error: unknown) => String(error)
+      );
+
+      expect(refusal).toContain("was not changed");
+      expect(await readConfigYaml(dir)).toBe(block);
+    });
+  }
+
+  it("fills a rules block whose lists are left empty", async () => {
+    const dir = await makeWorkspace();
+    await writeFile(join(dir, ".minsky", "config.yaml"), "rules:\n  disabled:\n", "utf8");
+
+    await disableRule(dir, REAL_RULE_ID);
+
+    expect((await readRulesSelectionConfig(dir)).disabled).toEqual([REAL_RULE_ID]);
+  });
+
   it("refuses a config path that cannot be read, and names it", async () => {
     const dir = await mkdtemp(join(tmpdir(), "mt6005-config-ops-"));
     scratchDirs.push(dir);

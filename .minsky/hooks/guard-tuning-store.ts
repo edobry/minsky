@@ -209,14 +209,20 @@ function usableEntries(parsed: Record<string, unknown>): GuardTuningStore {
 function readStoreToChange(storePath: string, fsDeps: GuardTuningStoreFsDeps): GuardTuningStore {
   let code: string | undefined;
   try {
-    const parsed: unknown = JSON.parse(fsDeps.readFileSync(storePath, "utf-8"));
+    const text = fsDeps.readFileSync(storePath, "utf-8");
+    // An empty file has nothing to lose, as after a write that was cut off.
+    if (text.trim() === "") return {};
+    const parsed: unknown = JSON.parse(text);
     if (isStoreObject(parsed)) return usableEntries(parsed);
   } catch (error) {
     ({ code } = error as NodeJS.ErrnoException);
     if (code === "ENOENT") return {};
   }
   // No parser message: it can quote the file.
-  throw new Error(`${storePath} was not changed: ${code ?? "it does not hold a JSON object"}`);
+  const problem = code ?? "it does not hold a JSON object";
+  throw new Error(
+    `${storePath} was not changed: ${problem}. Fix or delete the file and try again.`
+  );
 }
 
 /** Read one tuned value, or undefined when none is in force. */

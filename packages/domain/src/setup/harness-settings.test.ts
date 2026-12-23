@@ -240,6 +240,23 @@ describe("applyClaudeCodeSettings", () => {
     });
   }
 
+  test("reports a settings.json that cannot be read, and writes nothing", async () => {
+    mockFs.files.set(SETTINGS_PATH, "{}");
+    mockFs.directories.add(CLAUDE_DIR);
+    mockFs.readFile = async () => {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    };
+
+    const result = await applyClaudeCodeSettings(
+      { homeDir: TEST_HOME, checkExists: claudeInstalled },
+      mockFs
+    );
+
+    expect(result.status).toBe("unreadable");
+    expect(result.problem).toContain("EACCES");
+    expect(mockFs.files.get(SETTINGS_PATH)).toBe("{}");
+  });
+
   test("fills an empty settings.json", async () => {
     mockFs.files.set(SETTINGS_PATH, "\n");
     mockFs.directories.add(CLAUDE_DIR);

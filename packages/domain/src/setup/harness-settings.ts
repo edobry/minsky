@@ -114,7 +114,8 @@ function computeChanges(
  * - If there are differences: merges and writes (unless dryRun)
  * - If all values already match: reports "already-configured"
  * - If Claude Code not detected: reports "not-detected"
- * - If the file holds text that is no JSON object: reports "unreadable" and writes nothing
+ * - If the file cannot be read, or holds text that is no JSON object: reports "unreadable"
+ *   and writes nothing
  * - Non-destructive: all existing keys not in the recommended set are preserved
  */
 export async function applyClaudeCodeSettings(
@@ -138,7 +139,18 @@ export async function applyClaudeCodeSettings(
   let current: Record<string, unknown> = {};
   const settingsExists = await fileSystem.exists(settingsPath);
   if (settingsExists) {
-    const content = await fileSystem.readFile(settingsPath, "utf-8");
+    let content: string;
+    try {
+      content = await fileSystem.readFile(settingsPath, "utf-8");
+    } catch (error) {
+      return {
+        harness: "claude-code",
+        status: "unreadable",
+        changes: [],
+        settingsPath,
+        problem: getLoggableErrorSummary(error),
+      };
+    }
     // An empty file has nothing to lose. Anything else that is no settings
     // object would be replaced by the recommended keys alone (mt#6005).
     if (content.trim() !== "") {

@@ -406,8 +406,10 @@ export class SubagentDispatchTracker {
       // `tasks.dispatch-recover` write and nothing clears, so it can name an
       // earlier row and leave this launch's row open. The exception is a worker
       // continued after a recovery: it keeps the key of its first, ended row,
-      // while the marker names the open one. A marker row with a launch key of
-      // its own belongs to another worker and is never taken that way.
+      // while the marker names the open one. The exception does not take a marker
+      // row that has a launch key of its own, which belongs to another worker.
+      // Not covered: when this write's key names no row, the marker's row is
+      // taken whatever key it has.
       const continuedPastLaunchRow =
         byParentKey != null &&
         byParentKey.endedAt != null &&

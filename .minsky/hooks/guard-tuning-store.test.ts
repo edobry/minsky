@@ -532,4 +532,12 @@ describe("a store that is there and cannot be read is not replaced (mt#6005)", (
       expect(JSON.parse(files[STORE_PATH] as string).other).toEqual(other);
     });
   }
+
+  for (const [name, mutate] of Object.entries(mutations)) {
+    test(`${name} takes an empty file for a missing one`, () => {
+      const { deps } = makeFs({ [STORE_PATH]: "\n" });
+
+      expect(() => mutate(deps)).not.toThrow();
+    });
+  }
 });

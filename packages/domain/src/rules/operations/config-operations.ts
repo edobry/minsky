@@ -19,6 +19,15 @@ import type { RulesSelectionConfig, RulesConfigResult, RulesPresetsResult } from
 
 // ─── Rules Selection Config ──────────────────────────────────────────────────
 
+function isMapping(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** An absent or empty (`null`) entry holds nothing that a write could lose. */
+function isListOfTexts(value: unknown): boolean {
+  return value == null || (Array.isArray(value) && value.every((v) => typeof v === "string"));
+}
+
 function notChanged(problem: string): ValidationError {
   return new ValidationError(
     `The rules selection was not changed: ${problem}. Fix the file and try again.`
@@ -79,19 +88,28 @@ export async function writeRulesSelectionConfig(
     // `parseYamlText` errors carry a code and a position, never the file's text.
     throw notChanged(`could not parse ${configPath}: ${getLoggableErrorSummary(error)}`);
   }
-  // Settings put on a list are lost in writing, and a plain value takes none.
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  // Settings put on a list are lost in writing, and a plain value takes none. A
+  // selection entry that is no list of texts reads as empty, so writing drops it.
+  if (!isMapping(parsed)) {
     throw notChanged(`${configPath} does not hold a mapping of settings`);
   }
-  const raw = parsed as Record<string, unknown>;
+  const raw = parsed;
+  const rules = raw.rules ?? {};
+  if (!isMapping(rules)) {
+    throw notChanged(`\`rules\` in ${configPath} does not hold a mapping of settings`);
+  }
+  const malformed = ["presets", "enabled", "disabled"].find((key) => !isListOfTexts(rules[key]));
+  if (malformed) {
+    throw notChanged(`\`rules.${malformed}\` in ${configPath} is not a list of texts`);
+  }
 
-  if (!raw.rules) raw.rules = {};
-  (raw.rules as Record<string, unknown>).presets = config.presets;
-  (raw.rules as Record<string, unknown>).enabled = config.enabled;
-  (raw.rules as Record<string, unknown>).disabled = config.disabled;
+  raw.rules = rules;
+  rules.presets = config.presets;
+  rules.enabled = config.enabled;
+  rules.disabled = config.disabled;
   // `rung` is written back only when set, so a project that never declared one
   // does not acquire a `rung: null` line from an unrelated `rules disable`.
-  if (config.rung !== undefined) (raw.rules as Record<string, unknown>).rung = config.rung;
+  if (config.rung !== undefined) rules.rung = config.rung;
 
   // Ensure directory exists
   try {
