@@ -74,10 +74,9 @@ on:
   # see the `github.event_name != 'schedule'` guards below.
   #
   # Why: the Docker suite was reachable only by a deliberate workflow_dispatch
-  # with an explicit input, AND is continue-on-error, so a failure in it had no
-  # audience at all. It went 119 days with a red test nobody could see (mt#4347).
-  # A nightly run does not make it a merge blocker — it just means a failure
-  # lands somewhere with a timestamp.
+  # with an explicit input, and went 119 days with a red test nobody could see
+  # (mt#4347). A nightly run does not make it a merge blocker — it means a
+  # failure lands somewhere with a timestamp.
   #
   # 07:17 UTC = 03:17 EDT, off-hours for the operator; offset from the hour
   # because scheduled runs bunch up and get delayed at :00.
@@ -326,13 +325,12 @@ jobs:
     # sat red for 119 days. Nightly gives it one without making it a blocker.
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_docker_suite == true)
     runs-on: ubuntu-latest
-    # Cold image pull + documented Bun/testcontainers quirks (see the test
-    # file's header) make this the most flake-prone suite; never a hard block.
-    #
-    # Keep continue-on-error even now that it runs nightly: the deliberate
-    # decision is that a flaky container suite must not gate merges. What
-    # changed is that the run happens at all — visibility, not enforcement.
-    continue-on-error: true
+    # No `continue-on-error`: a failure here fails the run, and main-watch.yml
+    # files an issue for a failed run on `main`. It was set so that a flaky
+    # container suite could not gate merges. This job never runs on a pull
+    # request and no required check names it, so it gates nothing either way,
+    # and the flag only hid failures: nightly runs stayed green while two
+    # tests in this job failed, at least from 2026-12-10 to 2026-12-21.
     steps:
       - uses: actions/checkout@v4
 

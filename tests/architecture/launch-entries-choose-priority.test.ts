@@ -3,8 +3,8 @@
  *
  * Without the key macOS slows down the program and everything it starts. That is invisible on a
  * quiet Mac and cost Minsky's own services a factor of ten and more on a busy one (mt#5946). This
- * reads every tracked file and fails on an entry without the key, so a new writer cannot be
- * forgotten: it does not have to be listed anywhere to be found.
+ * reads every tracked file and fails on an entry without the key. A writer does not have to be
+ * listed anywhere to be found, but it has to use one of the notations below.
  *
  * `Interactive` is for anything somebody waits for. `Background` is for work that may take 45 times
  * as long. `Standard` means the same as leaving the key out, and `Adaptive` gave the same
@@ -22,10 +22,10 @@ const REPO = join(import.meta.dir, "..", "..");
 
 /** How an entry is started in each notation. Every match is one entry. */
 const ENTRY =
-  /<key>Label<\/key>|-insert\s+Label\b|\bAdd\s+:Label\b|(?<![\w.])["']?ProgramArguments["']?\s*:/g;
+  /<key>Label<\/key>|-insert(?:\s+|["']\s*,\s*["'])Label\b|\bAdd\s+:Label\b|(?<![\w.])["']?ProgramArguments["']?\s*:|(?:\[["']ProgramArguments["']\]|\.ProgramArguments\b)\s*=(?!=)/g;
 /** The same notations with an accepted value. */
 const CHOICE =
-  /<key>ProcessType<\/key>\s*<string>(?:Interactive|Background)<\/string>|-insert\s+ProcessType\s+-string\s+["']?(?:Interactive|Background)\b|\bAdd\s+:ProcessType\s+string\s+(?:Interactive|Background)\b|(?<![\w.])["']?ProcessType["']?\s*:\s*(?:["'](?:Interactive|Background)["']|job\.processType)/g;
+  /<key>ProcessType<\/key>\s*<string>(?:Interactive|Background)<\/string>|-insert(?:\s+|["']\s*,\s*["'])ProcessType(?:\s+|["']\s*,\s*["'])-string(?:\s+["']?|["']\s*,\s*["'])(?:Interactive|Background)\b|\bAdd\s+:ProcessType\s+string\s+(?:Interactive|Background)\b|(?<![\w.])["']?ProcessType["']?\s*:\s*(?:["'](?:Interactive|Background)["']|job\.processType)|(?:\[["']ProcessType["']\]|\.ProcessType\b)\s*=\s*["'](?:Interactive|Background)["']/g;
 /** Starts a job without an entry, and has no way to choose a type. */
 const SUBMIT = /\blaunchctl["',\s]+submit["',\s]+-/;
 /** Tauri's autostart plugin writes the menu bar app's entry and offers no such setting. */
@@ -155,6 +155,9 @@ describe("findUndecidedEntries", () => {
     ["plutil", "a.sh", 'plutil -insert Label -string "$label" "$plist"'],
     ["PlistBuddy", "a.sh", "PlistBuddy -c 'Add :Label string x' x.plist"],
     ["a Python dictionary", "a.py", '{"Label": "x", "ProgramArguments": ["x"]}'],
+    ["plutil as an argument array", "a.ts", '["plutil", "-insert", "Label", "-string", label]'],
+    ["a key assigned by name", "a.py", 'job["ProgramArguments"] = ["x"]'],
+    ["a key assigned as a property", "a.js", 'job.ProgramArguments = ["x"];'],
     ["launchctl submit", "docs/a.md", "launchctl submit -l local.minsky.x -- /bin/x"],
     ["the autostart plugin on its own", "a.rs", "MacosLauncher::LaunchAgent,"],
   ])("reports %s", (_name, path, text) => {
@@ -166,6 +169,17 @@ describe("findUndecidedEntries", () => {
     ["Background, chosen on purpose", "a.plist", xml("Background")],
     ["a file without an entry", "a.ts", 'const label = "ProgramArguments"; launchctl("list");'],
     ["a sentence about launchctl submit", "a.rs", "// its `launchctl submit` job"],
+    [
+      "an argument array that chooses",
+      "a.ts",
+      '["-insert", "Label", "x"], ["-insert", "ProcessType", "-string", "Interactive"]',
+    ],
+    [
+      "an assigned choice",
+      "a.py",
+      'job["ProgramArguments"] = a\njob["ProcessType"] = "Background"',
+    ],
+    ["a comparison of the key", "a.js", "if (job.ProgramArguments === undefined) return;"],
   ])("accepts %s", (_name, path, text) => {
     expect(findUndecidedEntries(path, text)).toEqual([]);
   });
