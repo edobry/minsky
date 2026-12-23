@@ -85,7 +85,6 @@ export const OWN_FOLDERS: Record<string, string[]> = {
     "scripts/",
     "vite.config.ts",
     "tailwind.config.ts",
-    "drizzle.config.ts",
     "drizzle.pg.config.ts",
   ],
   "tsconfig.hooks.json": [".minsky/hooks/", ".minsky/skills/", ".minsky/agents/"],
