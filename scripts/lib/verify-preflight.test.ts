@@ -634,6 +634,7 @@ describe("probeReachability (real fetch binding)", () => {
     // delay: 50ms against a 5ms budget is a 10x margin that costs the suite
     // 50ms, rather than a budget large enough to make the test slow.
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await Bun.sleep(50);
@@ -665,7 +666,7 @@ describe("probeReachability (real fetch binding)", () => {
     // about the environment the suite happens to run in (PR #3013 R1: container
     // and CI shims can answer, or route, a privileged port differently); a port
     // the OS just handed us and we just released is a claim about this process.
-    const doomed = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+    const doomed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
     const closedPort = doomed.port;
     doomed.stop(true);
 
@@ -724,7 +725,7 @@ describe("probeReachability (real fetch binding)", () => {
   });
 
   it("classifies a live, fast target as reached", async () => {
-    const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
     try {
       const outcome = await probeReachability(
         `http://127.0.0.1:${server.port}/`,
@@ -756,7 +757,7 @@ describe("probeReachability (real fetch binding)", () => {
  */
 describe("Bun's error surface — canary for the isDefinitelyAbsent allowlist (mt#4624)", () => {
   it("emits ConnectionRefused when nothing is listening", async () => {
-    const doomed = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+    const doomed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
     const closedPort = doomed.port;
     doomed.stop(true);
 
