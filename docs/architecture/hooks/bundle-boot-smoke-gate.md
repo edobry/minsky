@@ -63,7 +63,7 @@ in the environment before invoking the merge tool:
 MINSKY_SKIP_BUNDLE_SMOKE=1 minsky session pr merge ...
 ```
 
-The override is **logged to session stdout** (PR number, short HEAD sha, ISO
+The override is **logged to stderr** (PR number, short HEAD sha, ISO
 timestamp). Use only when the operator has manually verified local boot
 (`bun run build && bun dist/minsky.js mcp start --http --host=127.0.0.1
 --port=<n>` then `curl http://127.0.0.1:<n>/health`) AND the workflow
