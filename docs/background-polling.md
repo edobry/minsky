@@ -206,6 +206,12 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   `pull_request_read get_reviews` round-trip. Backends that don't implement
   `ReviewOperations.getPullRequestCreatedAt` fall back to call-start
   for the `since` threshold.
+- **Setup, rate limit and progress:** `timeoutSeconds` covers the whole call, and a progress
+  message is sent before the lookups that precede the first poll. If the time runs out there,
+  the result names the unanswered lookup in `setupStalledAt`, with `pollCount: 0` and, without an
+  explicit `since`, `sinceUsed: "unresolved"`; no review was read, so this is not the reviewer's
+  silence. If GitHub's rate limit stopped the final re-read, `githubRateLimit` carries its
+  headline. A rate limit during an earlier poll ends the wait with that error.
 - **Which review it returns:** when several reviews pass the filters, the tool
   returns the reviewer's **standing verdict** — their latest decision-bearing review
   (APPROVED / CHANGES_REQUESTED / DISMISSED) — not the first in listing order. Since
@@ -322,7 +328,7 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   state (`cancelled` / `expired` — returns immediately without blocking to timeout), or
   the timeout elapses (returns the still-pending state). Polls `AskRepository.getById`
   server-side; clamps mirror `session_pr_wait-for-review` (timeout default 600s / [1, 1800];
-  interval default 15s / [5, 60]). The agent-side analogue of `session_pr_wait-for-review`
+  interval [5, 60]), but the interval default here is 15s, where the review wait's is 30s. The agent-side analogue of `session_pr_wait-for-review`
   for the Ask system — supersedes the `/loop` + `asks_list` poll workaround
   for the "Ask responded" case.
 - **Gating semantics:** caller-managed — the tool does the wait only; it does NOT mutate
@@ -681,8 +687,7 @@ Use `mcp__minsky__session_pr_wait-for-review`. This is the canonical answer cite
 mcp__minsky__session_pr_wait-for-review({
   task: "mt#NNNN",
   reviewer: "minsky-reviewer[bot]",
-  timeoutSeconds: 1200,
-  intervalSeconds: 15
+  timeoutSeconds: 1200
 })
 ```
 
