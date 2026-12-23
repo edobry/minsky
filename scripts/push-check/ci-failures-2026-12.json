@@ -1,0 +1,231 @@
+[
+  {
+    "commit": "6aa6e75b711dbe0526be4f583edfb4854c07b572",
+    "file": ".minsky/hooks/deploy-verification-after-merge.test.ts",
+    "test": "loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50163395166"
+  },
+  {
+    "commit": "9ebcab8301d9998f25d7127ca0c522a7a2fd3261",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51145520188"
+  },
+  {
+    "commit": "5dcc1351c10a3004dcc37c9fddfed770cb0e6ffd",
+    "file": "src/mcp/ask-background-wait.test.ts",
+    "test": "a chat that stops while it waits for an answer > is told after a restart of the server, and only it takes the answer, once",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51166911056"
+  },
+  {
+    "commit": "5dcc1351c10a3004dcc37c9fddfed770cb0e6ffd",
+    "file": "src/mcp/ask-background-wait.test.ts",
+    "test": "the wait without a time limit > is not offered over MCP and refused there, because it would hold the turn",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51166911056"
+  },
+  {
+    "commit": "5bb55546bd1ed2159a35fb8f78bad2d87f681a01",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168773301"
+  },
+  {
+    "commit": "5bb55546bd1ed2159a35fb8f78bad2d87f681a01",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168773301"
+  },
+  {
+    "commit": "7e4057d2f24332e7cde17d477eec1985d4fe6baf",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170483213"
+  },
+  {
+    "commit": "7e4057d2f24332e7cde17d477eec1985d4fe6baf",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170483213"
+  },
+  {
+    "commit": "4431bc1cd0acbdab487f8c234fdf18bd2bcb3bf4",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172015619"
+  },
+  {
+    "commit": "4431bc1cd0acbdab487f8c234fdf18bd2bcb3bf4",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172015619"
+  },
+  {
+    "commit": "0a07f9baaeb93cdd88836fee1e377306ae209804",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51222150654"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-mcp: neither does for files it does not load",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-ops: neither does for files it does not load",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-mcp: every import leads to a file and every computed load is declared",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-ops: every import leads to a file and every computed load is declared",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "file": "tests/architecture/service-restart-rule.test.ts",
+    "test": "a merge that changes only files the service does not load > the Minsky server keeps running",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "file": "tests/architecture/service-restart-rule.test.ts",
+    "test": "a merge that changes only files the service does not load > the ops daemon keeps running",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "1aec15f04e3d1ed4f57c1749eb6e105d3bf29750",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > every Minsky tool has one name, whatever the server is called",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51234726869"
+  },
+  {
+    "commit": "1aec15f04e3d1ed4f57c1749eb6e105d3bf29750",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51234726869"
+  },
+  {
+    "commit": "86cfddbbbc64c126af2e4f12354546d3c0a8b11c",
+    "file": "scripts/compact-note.test.ts",
+    "test": "a chat in which the person typed nothing > gets a note, and hears that nothing was found, where, and who opened the chat",
+    "job": "the second zone alone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51239716359",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "file": "evals/feasibility/vercel/unit.test.ts",
+    "test": "local sandbox > file API refuses paths outside the sandbox root",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518"
+  },
+  {
+    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "file": "evals/feasibility/vercel/unit.test.ts",
+    "test": "local sandbox > host-side file API refuses symlinks a sandboxed command left pointing outside ROOT",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518"
+  },
+  {
+    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > names one process of it",
+    "job": "the second zone alone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > names the whole run",
+    "job": "the second zone alone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > quotes what a shell would split",
+    "job": "the second zone alone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > replaces a seed and a process number that the run was started with",
+    "job": "the second zone alone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-mcp: neither does for files it does not load",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-ops: neither does for files it does not load",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-mcp: every import leads to a file and every computed load is declared",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-ops: every import leads to a file and every computed load is declared",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "file": "tests/architecture/service-restart-rule.test.ts",
+    "test": "a merge that changes only files the service does not load > the Minsky server keeps running",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "file": "tests/architecture/service-restart-rule.test.ts",
+    "test": "a merge that changes only files the service does not load > the ops daemon keeps running",
+    "job": "both zones",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  }
+]

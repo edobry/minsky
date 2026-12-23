@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import kept from "./ci-failures-2026-12.json";
 import type { CommitCheck } from "./commit";
 import { cleanEnvironment, startPrograms } from "./environment";
 import {
@@ -16,6 +17,7 @@ import {
   measured,
   renderFailures,
   renderTimes,
+  type CiFailure,
   type Measured,
 } from "./lookback";
 import type { Edge } from "./selection";
@@ -86,6 +88,19 @@ describe("with what a commit is compared", () => {
 const NEAR = "src/near.test.ts";
 const LAZY = "src/lazy.test.ts";
 const OTHER = "src/other.test.ts";
+
+describe("the kept list of tests that failed in CI", () => {
+  test("every entry names a commit and a test file, as the look back reads them", () => {
+    const list: CiFailure[] = kept;
+    expect(list.length).toBeGreaterThan(0);
+    for (const { commit, file, test: name, secondZoneOnly } of list) {
+      expect(commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(file).toMatch(/\.test\.tsx?$/);
+      expect(name).not.toBe("");
+      expect([undefined, true]).toContain(secondZoneOnly);
+    }
+  });
+});
 
 describe("whether step 1 would have run a test that failed in CI", () => {
   const files = [NEAR, LAZY, OTHER, "tests/db.test.ts"];
