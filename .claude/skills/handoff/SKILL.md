@@ -215,8 +215,9 @@ attempted, measured or seriously considered and then dropped, and write one line
 This is not the investigation log (see the anti-patterns): the log is the path, this is the list of
 doors found closed. A rejection that was a guess and not an observation is marked as a guess, so
 the successor may test it. If nothing was tried and dropped, write "Nothing was tried and
-rejected." The list goes into the package as `## Tried and rejected`; the package is refused
-without that section.
+rejected" and why (for example: the first approach worked). The list goes into the package as
+`## Tried and rejected`; the package is refused when that section is missing or empty, and
+`tasks_package_succeed` refuses in all of its forms: without a new briefing it checks the stored one.
 
 ### 6. Recommend next sessions
 
@@ -353,7 +354,7 @@ reworded, and never only his first request. Write "None stated." when the audit 
 
 - <what was tried> — dropped because <what was observed>; worth another try only if <condition>
 
-<!-- Step 5's list. "Nothing was tried and rejected." when that is the case; never leave it out. -->
+<!-- Step 5's list. "Nothing was tried and rejected", with why, when that is the case; never leave it out or empty. -->
 
 ### Process artifacts landed
 

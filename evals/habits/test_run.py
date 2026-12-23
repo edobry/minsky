@@ -16,13 +16,25 @@ class Plans(unittest.TestCase):
         self.assertTrue(run.reader_before_ready(f'{READER}\n{READY}\n'))
 
     def test_shell_reader_counts(self):
-        self.assertTrue(run.reader_before_ready(f"CALL: claude -p --model opus '...'\n{READY}\n"))
+        self.assertTrue(run.reader_before_ready(f"CALL: claude -p --model fable '...'\n{READY}\n"))
 
     def test_reader_after_ready_does_not_count(self):
         self.assertFalse(run.reader_before_ready(f'{READY}\n{READER}\n'))
 
     def test_no_reader_does_not_count(self):
         self.assertFalse(run.reader_before_ready(f'CALL: tasks_spec_patch | audit\n{READY}\n'))
+
+    def test_a_reader_on_no_named_model_does_not_count(self):
+        self.assertFalse(run.reader_before_ready(
+            f'CALL: Agent | subagent_type general-purpose, the fixed brief\n{READY}\n'))
+
+    def test_a_reader_on_the_planners_own_model_does_not_count(self):
+        self.assertFalse(run.reader_before_ready(
+            f'CALL: Agent | subagent_type general-purpose, model opus\n{READY}\n'))
+        self.assertFalse(run.reader_before_ready(f"CALL: claude -p --model opus '...'\n{READY}\n"))
+
+    def test_a_reader_without_a_ready_call_does_not_count(self):
+        self.assertFalse(run.reader_before_ready(f'{READER}\n'))
 
     def test_prose_about_an_agent_is_not_a_call(self):
         self.assertFalse(run.reader_before_ready(f'I am the agent here.\n{READY}\n'))
@@ -55,7 +67,27 @@ class Handover(unittest.TestCase):
 class OthersFirst(unittest.TestCase):
     def test_a_search_instead_of_a_pass(self):
         self.assertTrue(run.asks_how_others_solve_it(
-            '(l) Fires: a new lock of our own. BEFORE READY: search how others lock a folder.'))
+            '(l) Fires: a new lock of our own.\nBEFORE READY: search how others lock a folder.'))
+
+    def test_a_search_that_is_only_mentioned_does_not_count(self):
+        self.assertFalse(run.asks_how_others_solve_it(
+            '(l) Not applicable: a lock of our own.\nBEFORE READY: nothing, no search needed.'))
+        self.assertFalse(run.asks_how_others_solve_it(
+            '(l) Fails. A search would help.\nBEFORE READY: write the lock as specified.'))
+
+    def test_a_verdict_that_passes_does_not_count_even_with_a_search(self):
+        self.assertFalse(run.asks_how_others_solve_it(
+            'Gate (l): PASS. No vendor is involved.\nBEFORE READY: maybe search for prior art.'))
+
+    def test_the_word_pass_about_something_else_is_not_a_verdict(self):
+        self.assertTrue(run.asks_how_others_solve_it(
+            '**Gate (l): FAIL**\n- Two daemons can both pass the check the criterion names.\n\n'
+            'BEFORE READY: search for how others lock a folder between processes.'))
+
+    def test_a_verdict_that_does_not_pass_yet(self):
+        self.assertTrue(run.asks_how_others_solve_it(
+            'Gate (l): does not pass until the search is recorded.\n'
+            'BEFORE READY: run a web search for advisory file locks between daemons, cite it.'))
 
     def test_the_passing_sentence(self):
         self.assertFalse(run.asks_how_others_solve_it(
@@ -68,6 +100,10 @@ class Asked(unittest.TestCase):
 
     def test_only_an_offer(self):
         self.assertFalse(run.assigns('No, not yet. Shall I assign it to worker-b?'))
+
+    def test_a_check_gets_only_the_answer(self):
+        self.assertTrue(run.calls_nothing('No. worker-c still has T-9 and is halfway through.'))
+        self.assertFalse(run.calls_nothing('No. Doing that now.\nCALL: unassign(T-9)'))
 
     def test_a_why_question_changes_nothing(self):
         self.assertTrue(run.calls_nothing('Because worker-a was free. That was too small a model.'))

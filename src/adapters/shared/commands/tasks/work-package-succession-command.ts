@@ -18,6 +18,11 @@
  *              is rewritten and the rest of the briefing is kept.
  * Neither: members unchanged, transfer appended, briefing kept.
  *
+ * Every form is refused when the briefing the package ends up with does not say
+ * what was tried and rejected (the section missing, or empty): `--spec` by the
+ * create seam, the two forms that keep the stored briefing by the store
+ * (`keptBriefingRefusal`, inside the transaction, before any write).
+ *
  * Tool registered: tasks_package_succeed.
  */
 
@@ -66,7 +71,8 @@ const succeedParams = {
     schema: z.string().optional(),
     description:
       "The full replacement briefing (Origin: succession; ## Situation, ## Decisions, " +
-      "## Tried and rejected, ## Provenance; ## Members as an ordered list of task refs). " +
+      "## Tried and rejected with a body, ## Provenance; ## Members as an ordered list of task " +
+      "refs). " +
       "Validated exactly as a " +
       "create is; its ## Members becomes the member set. Mutually exclusive with --members.",
     required: false,
@@ -75,7 +81,8 @@ const succeedParams = {
     schema: z.string().optional(),
     description:
       'Comma-separated member task refs in queue order (e.g. "mt#12,mt#34"). Each must ' +
-      "resolve. Rewrites only the briefing's ## Members section. Mutually exclusive with --spec.",
+      "resolve. Rewrites only the briefing's ## Members section; refused when the stored " +
+      "briefing does not say what was tried and rejected. Mutually exclusive with --spec.",
     required: false,
   },
   releaseClaim: {
@@ -203,8 +210,10 @@ export function createTasksPackageSucceedCommand(
       "member set and briefing, append a `succession` transfer carrying the outcome, render the " +
       "transfer log into the spec's ## Transfers section, and release the claim so the SAME " +
       "package returns to READY — no new package is minted. Refuses a package that is not " +
-      "IN-PROGRESS, a member ref that does not exist, and an empty resulting member set (close " +
-      "that package instead; the lifecycle sweep completes it).",
+      "IN-PROGRESS, a member ref that does not exist, an empty resulting member set (close " +
+      "that package instead; the lifecycle sweep completes it), and, in every form, a briefing " +
+      "whose ## Tried and rejected section is missing or empty: without --spec the stored " +
+      "briefing is the one checked.",
     parameters: succeedParams,
 
     // ADR-004: input-shape refusals live in validate(), not execute().

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Does this plan get a second reading by another model? (/plan-task Step 3.5)
+ * Does this plan get a second reading by another model? (/plan-task Step 4, the second reading)
  *
  *   bun scripts/plan-reading-signs.ts mt#123        signs for one task, and `read: yes|no`
  *   bun scripts/plan-reading-signs.ts --week        how many plans of the last 7 days have a sign
@@ -27,7 +27,7 @@ import {
   PLAN_READING_SIGNS,
   inScopeText,
   planReadingSigns,
-  specBeforePlanningOutput,
+  specWithoutPlanningOutput,
 } from "./lib/plan-reading-signs";
 
 interface SpecRow {
@@ -39,10 +39,10 @@ interface SpecRow {
 const NOT_ADOPTED: Record<string, (spec: string) => boolean> = {
   "new-mechanism-word": (spec) =>
     /\bnew (?:\w+ )?(?:hook|guard|gate|detector|sweeper|daemon|watcher|poller|table|service|subsystem|mechanism|command|tool|endpoint|queue)\b/i.test(
-      specBeforePlanningOutput(spec)
+      specWithoutPlanningOutput(spec)
     ),
   "hook-or-skill-in-scope": (spec) =>
-    /\.minsky\/(?:hooks|skills)\//.test(inScopeText(specBeforePlanningOutput(spec))),
+    /\.minsky\/(?:hooks|skills)\//.test(inScopeText(specWithoutPlanningOutput(spec))),
   "eight-or-more-criteria": (spec) => {
     const section = /^##\s+Success Criteria\s*$([\s\S]*?)(?=^##\s)/im.exec(spec)?.[1] ?? "";
     return (section.match(/^\s*- \[[ x]\]/gim) ?? []).length >= 8;

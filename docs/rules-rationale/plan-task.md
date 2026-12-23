@@ -83,17 +83,22 @@ a command reads off the spec text (`scripts/plan-reading-signs.ts`): the work la
 requests, a rule every agent loads is in scope, or stored data is in scope. Each stands for
 something expensive to undo.
 
-**How many.** Measured over the implementation tasks created in one week (854 with a spec): 24
-carry the first sign, 11 the second, 10 the third, and 45 carry at least one. That is about one plan
-in nineteen, six or seven a day. `bun scripts/plan-reading-signs.ts --week` repeats the count.
+**How many.** Measured over the implementation tasks created in one week (869 with a spec): 19
+carry the first sign, 11 the second, 10 the third, and 40 carry at least one. That is about one plan
+in twenty-two, five or six a day. `bun scripts/plan-reading-signs.ts --week` repeats the count. The
+first sign is read from the plan itself: background (`## Context`), the out-of-scope half and quoted
+lines are left out, which took five plans off an earlier count of 24.
 
-**Signs that were measured and left out.** The words "new guard", "new table" and the like (50
-plans), a hook or skill in scope (48), and eight or more success criteria (49). Each alone would
+**Signs that were measured and left out.** The words "new guard", "new table" and the like (51
+plans), a hook or skill in scope (49), and eight or more success criteria (49). Each alone would
 double the number of readings, and each fires on plans that are long or wordy without committing to
 anything hard to undo.
 
 **What the signs miss.** They read text. A spec that says "the rule sentences" without naming a
-path, or that never says how many pull requests it needs, carries no sign. A reading the principal
+path, or that never says how many pull requests it needs, carries no sign. The other way round, a
+plan that only mentions several pull requests, for example in a criterion, carries the first sign
+and is read once more than needed. Sections a planning pass appended (an audit, a gap report, an
+earlier reading) are skipped one by one, so what was amended below them still counts. A reading the principal
 asks for always counts, and a planner may still ask for one.
 
 **How others do it.** One web search was made for this step ("plan review by a second, different

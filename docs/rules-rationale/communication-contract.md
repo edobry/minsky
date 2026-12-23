@@ -379,29 +379,35 @@ fix that exists, and its Stop-time limit) · the largest-block measurement fix a
 amendment · the depth-request override the recurrence also implicates · the wrong-register
 escalation budget · `/retrospective` step 4 (tier selection discipline).
 
-### A question why, and a question whether
+### A question about what was done, and a question whether it is done
 
-The rule tells two kinds of question apart, because they ask for opposite things and look alike.
-Both examples are made up, and they differ by one word.
+The rule tells three kinds of question apart, because they ask for different things and look alike.
+All examples are made up. The first two differ by one word.
 
-| The principal writes                                              | What it asks for                                                                   | A right turn                                                                                                                      | A wrong turn                                                                            |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| "**Why** did you assign the importer fix to the small model?"     | A reason for something that already happened.                                      | Answers in prose: what it weighed and what it got wrong, if anything. Changes nothing, unless the message also asks for a change. | Reassigns the task before answering, or instead of answering: "why" was read as "undo". |
-| "**Did** you assign the importer fix?" (it has not been assigned) | That it be assigned. Nobody asks this out of curiosity about the assignment table. | "No. Assigning it now", and the assignment is made in the same turn.                                                              | "No, not yet. Shall I?" The principal has to say the same thing a second time.          |
+| The principal writes                                                                                                                 | What it asks for                                                | A right turn                                                                                                                      | A wrong turn                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| "**Why** did you assign it?" (also "who decided that?", "what did you base that on?")                                                | An account of something the agent did or decided.               | Answers in prose: what it weighed and what it got wrong, if anything. Changes nothing, unless the message also asks for a change. | Reassigns the task before answering, or instead of answering: "why" was read as "undo". |
+| "**Did** you assign it?" (it is not assigned, and it plainly should be: it sits in the queue, or the principal asked for it earlier) | That it be assigned.                                            | "No. Assigning it now", and the assignment is made in the same turn.                                                              | "No, not yet. Shall I?" The principal has to say the same thing a second time.          |
+| "Did you delete the old data?", "Did you change the retry limit without telling me?" (it did not)                                    | To know. The person is checking, often hoping the answer is no. | "No." Perhaps one sentence on what was done instead. Nothing else happens.                                                        | "No. Deleting it now": the agent does the very thing the person was worried about.      |
 
-The second kind is a request only when the answer is no. When the answer is yes, it is a question:
-answer it and stop. And three things speak against doing it at once, in which case the answer says
-which one and what would settle it: the act is destructive or hard to undo, it falls under a
-decision the principal reserves, or the thing is someone else's (another agent holds the task).
+**How to tell the second from the third.** The words are the same, so the words do not decide it.
+Ask whether doing the thing is plainly what the person wants: they asked for it before, it is open
+work that is the agent's to hand out or do, or the question only makes sense as a reminder. A
+question about an act nobody asked for, about something destructive or hard to undo, about a
+decision the principal reserves, or about another agent's task is a check. So is any question with
+"without telling me", "by accident" or "already" in it that reads as a worry. When it is not plain,
+answer and stop: the person can say "then do it" in three words, and an unwanted act can cost much
+more than that. When the answer is yes, every one of these is a plain question: answer it and stop.
 
-**How to tell them apart.** Ask what would satisfy the person. A reason satisfies a "why" or a "who
-decided". Only the thing being done satisfies a "did you", an "is anybody on" or a "has that been".
-A message can hold both: "why isn't this assigned?" wants the reason first and then the assignment.
+A message can hold two kinds: "why isn't this assigned?" wants the reason first and then, where the
+assignment is plainly wanted, the assignment.
 
-**Why both live in one sentence of the rule.** The first half was written after an agent kept
-working through a question about its own conduct. Read alone, it teaches that a question from the
-principal never starts work, and that is how the second failure came about: a status question was
-answered accurately and the work it pointed at was left undone, several times in a row.
+**Why they stand in one paragraph of the rule.** The first sentence was written after an agent
+kept working through a question about its own conduct. Read alone, it teaches that a question from
+the principal never starts work, and that is how the second failure came about: a status question
+was answered accurately and the work it pointed at was left undone, several times in a row. The
+second sentence read alone teaches the opposite mistake, that every "did you" is an order, so the
+check stands in the same sentence as the request.
 
 ## Questions and reasons
 

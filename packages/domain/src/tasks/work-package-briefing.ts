@@ -14,8 +14,8 @@
  *  - succession  — a finishing conversation packaged its in-flight work:
  *                  requires ## Situation, ## Decisions (with rationale),
  *                  ## Tried and rejected (what was attempted and dropped, and
- *                  why, so the successor does not walk the same dead ends) and
- *                  ## Provenance. Members are welcome but not demanded.
+ *                  why, so the successor does not walk the same dead ends; the
+ *                  section must have a body) and ## Provenance. Members are welcome but not demanded.
  * Neither origin demands the other's sections.
  */
 
@@ -41,17 +41,22 @@ export interface ParsedBriefing {
   members: ParsedMember[];
   /** Section headings present at any depth (##+), lower-cased. */
   sections: Set<string>;
+  /**
+   * The subset of `sections` with nothing under the heading: no text before the next heading of
+   * the same or a higher level. Deeper headings and their text count as the section's body.
+   */
+  emptySections: Set<string>;
   /** Every entity ref cited anywhere in the briefing (deduped, order kept). */
   citedRefs: string[];
 }
 
 export interface BriefingValidationFailure {
-  code: "missing-origin" | "invalid-origin" | "missing-section" | "empty-members";
+  code: "missing-origin" | "invalid-origin" | "missing-section" | "empty-section" | "empty-members";
   detail: string;
 }
 
 const ORIGIN_LINE_RE = /^Origin:\s*(\S+)\s*$/m;
-const HEADING_RE = /^#{2,}\s+(.+?)\s*$/gm;
+const HEADING_RE = /^(#{2,})\s+(.+?)\s*$/gm;
 const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/gm;
 const TASK_REF_RE = /\b(?:mt|md|gh)#\d+\b/g;
 /**
@@ -64,8 +69,9 @@ const CITED_REF_RE = /\b(?:(?:mt|md|gh)#\d+|(?:ask|mem|ws)#\d+)\b/g;
 
 /**
  * The section that keeps a successor from redoing work: each approach the finishing
- * conversation tried and dropped, with the reason. "Nothing was tried and rejected." is a
- * valid body; a missing heading is not, because silence cannot be told from an omission.
+ * conversation tried and dropped, with the reason. "Nothing was tried and rejected", with why,
+ * is a valid body. A missing heading is not, and neither is a heading with nothing under it:
+ * in both cases silence cannot be told from an omission.
  */
 export const TRIED_AND_REJECTED_SECTION = "tried and rejected";
 
@@ -82,10 +88,7 @@ export function parseWorkPackageBriefing(spec: string): ParsedBriefing {
     ? (rawOrigin as WorkPackageCreateOrigin)
     : null;
 
-  const sections = new Set<string>();
-  for (const m of spec.matchAll(HEADING_RE)) {
-    if (m[1]) sections.add(m[1].toLowerCase());
-  }
+  const { sections, emptySections } = readSections(spec);
 
   const members = parseMembersSection(spec);
 
@@ -99,7 +102,32 @@ export function parseWorkPackageBriefing(spec: string): ParsedBriefing {
     }
   }
 
-  return { origin, rawOrigin, members, sections, citedRefs };
+  return { origin, rawOrigin, members, sections, emptySections, citedRefs };
+}
+
+/**
+ * Every heading, and which of them have no body. A section runs to the next heading of the
+ * same or a higher level, so `### Approach A` under `## Tried and rejected` is part of it. A
+ * heading that appears twice is empty only if every occurrence is.
+ */
+function readSections(spec: string): { sections: Set<string>; emptySections: Set<string> } {
+  const headings = [...spec.matchAll(HEADING_RE)].map((m) => ({
+    depth: (m[1] ?? "").length,
+    name: (m[2] ?? "").toLowerCase(),
+    start: m.index ?? 0,
+    bodyStart: (m.index ?? 0) + m[0].length,
+  }));
+  const sections = new Set<string>();
+  const withBody = new Set<string>();
+  headings.forEach((heading, index) => {
+    if (!heading.name) return;
+    sections.add(heading.name);
+    const next = headings.slice(index + 1).find((later) => later.depth <= heading.depth);
+    const body = spec.slice(heading.bodyStart, next ? next.start : spec.length);
+    if (body.trim().length > 0) withBody.add(heading.name);
+  });
+  const emptySections = new Set([...sections].filter((name) => !withBody.has(name)));
+  return { sections, emptySections };
 }
 
 /**
@@ -179,12 +207,13 @@ export function validateWorkPackageBriefing(parsed: ParsedBriefing): BriefingVal
   }
 
   for (const section of REQUIRED_SECTIONS_BY_ORIGIN[parsed.origin]) {
-    if (!parsed.sections.has(section)) {
+    if (section === TRIED_AND_REJECTED_SECTION) {
+      const failure = triedAndRejectedFailureOf(parsed, `A ${parsed.origin} briefing`);
+      if (failure) failures.push(failure);
+    } else if (!parsed.sections.has(section)) {
       failures.push({
         code: "missing-section",
-        detail: `A ${parsed.origin} briefing requires a "## ${titleCase(section)}" section.${
-          section === TRIED_AND_REJECTED_SECTION ? TRIED_AND_REJECTED_HINT : ""
-        }`,
+        detail: `A ${parsed.origin} briefing requires a "## ${titleCase(section)}" section.`,
       });
     }
   }
@@ -207,7 +236,36 @@ export function validateWorkPackageBriefing(parsed: ParsedBriefing): BriefingVal
 
 const TRIED_AND_REJECTED_HINT =
   " List each approach that was tried and dropped, with why, so the next conversation does " +
-  'not repeat it; write "Nothing was tried and rejected." when that is the case.';
+  'not repeat it; when there was none, write "Nothing was tried and rejected" and why.';
+
+function triedAndRejectedFailureOf(
+  parsed: Pick<ParsedBriefing, "sections" | "emptySections">,
+  subject: string
+): BriefingValidationFailure | null {
+  const heading = `"## ${titleCase(TRIED_AND_REJECTED_SECTION)}"`;
+  if (!parsed.sections.has(TRIED_AND_REJECTED_SECTION)) {
+    return {
+      code: "missing-section",
+      detail: `${subject} requires a ${heading} section.${TRIED_AND_REJECTED_HINT}`,
+    };
+  }
+  if (parsed.emptySections.has(TRIED_AND_REJECTED_SECTION)) {
+    return {
+      code: "empty-section",
+      detail: `${subject} has a ${heading} section, but it is empty.${TRIED_AND_REJECTED_HINT}`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Whether a briefing says what was tried and rejected, whatever its origin: null when it
+ * does, otherwise the failure. For a briefing that is handed on as it stands (a succession
+ * that passes no replacement), where the per-origin validation above does not run.
+ */
+export function triedAndRejectedFailure(spec: string): BriefingValidationFailure | null {
+  return triedAndRejectedFailureOf(readSections(spec), "A briefing that is handed on");
+}
 
 function titleCase(heading: string): string {
   return heading.charAt(0).toUpperCase() + heading.slice(1);

@@ -710,7 +710,8 @@ work built on it. A reading costs a model run, so it goes to few plans, chosen b
 how hard the work feels. Run `bun scripts/plan-reading-signs.ts mt#X`. It reads the spec text and
 prints the signs and `read: yes` or `read: no`:
 
-- `several-prs`: the plan says the work lands as more than one pull request or phase;
+- `several-prs`: the plan itself (not its Context, its out-of-scope text or a quotation) says the
+  work lands as more than one pull request or phase;
 - `all-agents-rule`: In scope changes a rule every agent loads (`.minsky/rules/`, `CLAUDE.md`,
   `AGENTS.md`);
 - `live-data`: In scope changes stored data (a migration, a backfill, an `--execute` run).
