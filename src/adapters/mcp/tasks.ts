@@ -6,6 +6,11 @@ import { registerTaskCommandsWithMcp } from "./shared-command-integration";
 import { registerTaskEditTools } from "./task-edit-tools";
 import { log } from "@minsky/shared/logger";
 
+const MANY_TO_READ =
+  "For many statuses use `refs_status`; to change kind or tags on many tasks, `tasks_bulk-edit`.";
+const MANY_TO_CHANGE =
+  "To change kind or tags on many tasks use `tasks_bulk-edit`; for many statuses, `refs_status`.";
+
 /**
  * Registers task tools with the MCP command mapper
  */
@@ -48,17 +53,18 @@ export function registerTaskTools(
         },
       },
       "tasks.get": {
-        description: "Get a specific task by ID",
+        description: `Get a specific task by ID. ${MANY_TO_READ}`,
       },
       "tasks.create": {
         description: "Create a new task",
       },
       "tasks.edit": {
-        description:
-          "Edit task title and/or specification content with basic operations. Supports: title updates, complete spec replacement from content or file. For marker-based patching, use tasks.spec.patch instead.",
+        description: `Edit task title and/or specification content with basic operations. Supports: title updates, complete spec replacement from content or file. For marker-based patching, use tasks.spec.patch instead. ${
+          MANY_TO_CHANGE
+        }`,
       },
       "tasks.spec.get": {
-        description: "Get the specification for a task",
+        description: "Get the specification for a task. For a web `link`, call `refs_status`.",
       },
       "tasks.status.get": {
         description: "Get the status of a task",
