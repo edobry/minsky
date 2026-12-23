@@ -67,9 +67,25 @@ To ship a new rule, skill or hook, add its row to the table in the same change.
 packs: [core, data]
 ```
 
-`minsky config doctor` shows the listed packs with the number of shipped items in each, and says
-that the setting is not applied yet. A name that is not a pack is reported as a warning. Without
-the key the doctor prints the counts for every pack and the same sentence.
+What `minsky config doctor` prints depends on whether the key is set:
+
+| The `packs` key                                    | Plain `config doctor`                                                                                                                  | With `--verbose`                                                                                                     |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| not set                                            | nothing about packs: the row is a pass, and the plain output leaves out passing rows                                                   | the `Packs` row, with the number of shipped items in every pack and the sentence that the setting is not applied yet |
+| a list of pack names                               | a `Packs` warning that names the listed packs, gives the number of shipped items in each, and says that the setting is not applied yet | the same row, among all the others                                                                                   |
+| a list with a name that is not a pack              | the same warning; it names that name and lists the packs there are                                                                     | the same row                                                                                                         |
+| not a list (`packs:` left empty, or `packs: core`) | a `Packs` warning that the value is not a list of pack names                                                                           | the same row                                                                                                         |
+
+`--json` prints every row as data, also the passing ones: `check`, `status`, `message`,
+`suggestion`.
+
+A set key is a warning because that is the only kind of row the plain output prints without
+failing the command. The doctor exits with a failure only when a row is an error, and the `Packs`
+row never is. A wrong value does not stop the configuration from loading either: the key accepts
+any value, and the doctor is what reports it.
+
+The doctor reads the merged configuration, not the project's file alone. A `packs` key in your
+user configuration replaces the project's list on that machine.
 
 ## Not built
 

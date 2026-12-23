@@ -52,6 +52,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 - [**Configuration Guide**](./configuration-guide.md) — Configuration overview
 - [**Configuration Validation Guide**](./configuration-validation-guide.md) — Validation patterns
 - [**Repository Configuration**](./repository-configuration.md) — Repository backend configuration
+- [**Packs**](./packs.md) — The provisional `packs` setting and the table of what Minsky ships into a project
 - [**GitHub App Bot Setup**](./github-app-bot-setup.md) — Configure GitHub App bot identity (`minsky-ai[bot]`) for automated PR reviews
 - [**GitHub Issues Backend Guide**](./github-issues-backend-guide.md) — GitHub Issues task backend setup
 

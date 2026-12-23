@@ -326,6 +326,15 @@ Deliberately a pointer and not a copy: none of those variables are listed here t
 adding one would create a second, partial home for the set and leave a reader unable to tell
 whether an absent variable is undocumented or nonexistent.
 
+### The `packs` key (`config doctor`)
+
+A top-level `packs` list names the packs a project wants, for example `packs: [core, data]`. It is
+provisional and not applied yet: no file is installed or left out because of it. When the key is
+set, `minsky config doctor` prints a "Packs" warning that names the listed packs and says so; a
+name that is not a pack, or a value that is not a list, is reported in the same line and does not
+stop the configuration from loading. Without the key the line is a pass, shown with `--verbose` or
+`--json`. See [Packs](./packs.md).
+
 ### Rules without their check (`config doctor`)
 
 Some rules Minsky installs have an automatic check behind them, and that check is not always set
