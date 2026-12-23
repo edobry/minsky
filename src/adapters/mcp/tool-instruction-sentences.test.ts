@@ -62,18 +62,25 @@ afterAll(() => {
 
 const toolOf = (command: string) => listed.get(toClaudeDesktopName(command));
 
-const DISCONNECT_RULE = "`.minsky/rules/mcp-disconnect-cadence.mdc`";
-const DISPATCH_RULE = "`.minsky/rules/subagent-dispatch-cadence.mdc`";
+const readRule = (name: string) =>
+  `read the rule \`${name}\` (with \`rules_get\`, or at \`.minsky/rules/${name}.mdc\`)`;
+const DISCONNECT_RULE = readRule("mcp-disconnect-cadence");
+const DISPATCH_RULE = readRule("subagent-dispatch-cadence");
 
-const INSTRUCTIONS_TEXT =
-  "Specific work instructions for the subagent. A ban in here carries its basis and an " +
-  'explicit licence to falsify it ("do not attempt X because <the channel you checked>; if ' +
-  "that basis doesn't hold, say so and proceed\"): bare, it strips the worker of standing to " +
-  "correct you. Before you write that something is impossible or unavailable, run one search " +
-  "for the capability itself, not the mechanism you already ruled out. If you call in a " +
-  "stronger model because you are stuck, name its reporting register here: receipts " +
-  "(narrated checkpoints, verification evidence inline, report before a consequential move), " +
-  "whatever the model.";
+const INSTRUCTIONS_TEXT = [
+  "Specific work instructions for the subagent.",
+  "Give every ban in here its basis and an explicit licence to falsify it",
+  '("do not attempt X because <your basis>; if that basis doesn\'t hold, say so and proceed"):',
+  "bare, it strips the worker of standing to correct you.",
+  "Before you write a negative conclusion in here (blocked, unavailable, not there), run one",
+  "search for the capability itself, not the mechanism you already ruled out.",
+  'Name the channel you checked ("verified unavailable via <channel>"), never a bare "blocked".',
+  "If this dispatch is an escalation to Opus (you are struggling: the same tool error twice,",
+  "an architecture question you cannot resolve, multi-file reasoning that is not converging;",
+  "or it is a deep investigation), name its reporting register here: receipts (narrated",
+  "checkpoints, verification evidence inline, report before a consequential move), whatever",
+  "the model tier.",
+].join(" ");
 
 describe("the worker's instructions field, as the tool list carries it (mt#6236)", () => {
   test.each(["session.generate_prompt", "tasks.dispatch"])("%s", (command) => {
@@ -88,20 +95,22 @@ describe("tool descriptions, as the tool list carries them (mt#6236)", () => {
     [
       "tasks.create",
       "Create a new task. A task is for durable work: work that needs a spec, a status, a PR " +
-        "or an audit trail. Short-lived steps of the current turn belong on your client's own " +
-        "to-do list; inside a skill chain, neither.",
+        "or an audit trail. Ephemeral items belong on your client's own to-do list. While a " +
+        "skill chain is driving the work, its task is the list: keep no second to-do list, and " +
+        "file no task just to track its steps.",
     ],
     [
       "validate.lint",
-      "Run ESLint and return structured results. Do not spend turns hand-fixing formatting " +
-        "that the linter fixes by itself (spacing, trailing commas, import order, " +
-        "indentation): `.minsky/rules/ai-linter-autofix-guideline.mdc`.",
+      "Run ESLint and return structured results. Do not make repeated attempts to hand-fix " +
+        "minor formatting that the project's linter autofix handles (spacing, trailing commas, " +
+        "import sorting, indentation) when the code is otherwise correct: " +
+        `${readRule("ai-linter-autofix-guideline")}.`,
     ],
     [
       "validate.typecheck",
-      "The explicit type check; never run `bun run tsc` by hand. In Claude Code, hooks run " +
-        "the checker by themselves. Runs the TypeScript type checker and returns structured " +
-        "results.",
+      "The explicit type check. In the Minsky repository, never run `bun run tsc` by hand, " +
+        "and in Claude Code its hooks run the checker by themselves. Runs the TypeScript type " +
+        "checker and returns structured results.",
     ],
     [
       "debug.systemInfo",
@@ -116,15 +125,14 @@ describe("tool descriptions, as the tool list carries them (mt#6236)", () => {
   test.each([
     [
       "tasks.dispatch-recover",
-      `To look into failed or lost workers (outcome classes, thresholds, queries), read ${
+      `To investigate subagent outcomes (outcome classes, escalation thresholds, SQL queries), ${
         DISPATCH_RULE
       }.`,
     ],
     [
       "mcp.status",
-      `To look into lost connections (cause classes, thresholds, how to read the logs), read ${
-        DISCONNECT_RULE
-      }.`,
+      "To investigate MCP disconnects (cause classes, escalation thresholds, " +
+        `log-reading recipes), ${DISCONNECT_RULE}.`,
     ],
     ["credentials.request", "Then poll credentials.request-status for the answer."],
     ["credentials.request-status", "On `declined`, do not ask again."],

@@ -203,6 +203,7 @@ import type { PromptType } from "@minsky/domain/session/prompt-generation";
 import { resolveAgentHarness } from "@minsky/domain/runtime/harness-detection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { closeDispatch, describeCloseCall } from "./dispatch-close";
+import { readRulePointer } from "../read-rule-pointer";
 
 // ---------------------------------------------------------------------------
 // Git-ops seam (mt#2831) — injectable so unit tests never spawn real git.
@@ -710,8 +711,8 @@ export function createTasksDispatchRecoverCommand(
       "attempts CAN converge on a correct end state (idempotent work + luck), but this is " +
       "not guaranteed — treat any of these symptoms as a signal to stop and check whether " +
       "another attempt is genuinely still running before continuing. " +
-      "To look into failed or lost workers (outcome classes, thresholds, queries), read " +
-      "`.minsky/rules/subagent-dispatch-cadence.mdc`.",
+      "To investigate subagent outcomes (outcome classes, escalation thresholds, SQL " +
+      `queries), ${readRulePointer("subagent-dispatch-cadence")}.`,
     parameters: tasksDispatchRecoverParams,
     execute: async (
       params: InferParams<typeof tasksDispatchRecoverParams>,

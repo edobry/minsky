@@ -192,11 +192,11 @@ tsTester.run("no-unregistered-minsky-env-var", rule, {
       errors: [
         {
           message: new RegExp(
-            "If MINSKY_SKIP_A_NEW_GUARD is meant as the override of a NEW guard, do not " +
-              "register it: the canonical form is MINSKY_HOOK_OVERRIDE=<guard> " +
-              "\\(ADR-028 D3\\), and the per-guard MINSKY_\\* names are legacy\\. Dispatcher " +
-              "guards read the canonical form already; a standalone guard has to read it " +
-              "itself\\.$"
+            "If MINSKY_SKIP_A_NEW_GUARD is meant as the override of a NEW guard, do not add " +
+              "a per-guard name at all \\(neither register nor rename it\\): the canonical " +
+              "form is MINSKY_HOOK_OVERRIDE=<guard> \\(ADR-028 D3\\), and the per-guard " +
+              "MINSKY_\\* names are legacy\\. Only dispatcher guards and a few standalone " +
+              "ones read the canonical form\\.$"
           ),
         },
       ],
