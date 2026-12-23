@@ -147,8 +147,9 @@ file list you read in check 1. Do not halt the whole task on a partial overlap.
    - Surface any open PR of a related task: check 1's list has it, with the task's id in the title
      or branch.
    - **Reconcile before READY** every flagged title-overlap or already-shipped sibling: subsume
-     (close one, absorb its constraints), supersede, or confirm-orthogonal (state explicitly why the
-     scopes don't actually overlap).
+     (same outcome and one task is a subset of the other: close one, absorb its constraints),
+     coordinate (same outcome but independent work), supersede, or confirm-orthogonal (state
+     explicitly why the scopes don't actually overlap).
 
 \`parallel-work-guard.ts\` looks again: at \`tasks_create\` for children filed since, at \`session_start\`
 for shared files that no PR title showed (within a time limit).
