@@ -37,7 +37,7 @@ pasting the line is the person's.
      another chat starts with `via <chat>:`. An approval needs the person's own words, here or in a place
      you name, and covers only what it names.
    - If the script says the person typed nothing here, take their words from the chat that the first
-     message came from (the script names it) or from the messages other chats sent.
+     message came from (the script names it if it can) or from the messages other chats sent.
    - "Open requests": go through the person's messages one by one. Each is finished, a direction, or an
      open request. "Promised to other chats": what you told another chat you would do or send.
    - Copy ids and paths. Mark guesses as guesses. No passwords or keys.

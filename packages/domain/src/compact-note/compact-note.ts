@@ -17,6 +17,7 @@ import { parseJsonlLine, readField } from "../transcripts/transcript-line-fields
 import {
   COMPACT_SUMMARY_ORIGIN,
   HARNESS_META_ORIGIN,
+  OTHER_CHAT_ORIGIN,
   classifyUserLineOrigin,
 } from "../transcripts/user-line-origin";
 
@@ -84,8 +85,9 @@ function launchedBy(line: unknown): string | null {
 }
 
 /**
- * The other chat that this one's first message came from: its id, or its name
- * and address. Null when the message came from the person, a worker or the app.
+ * Which other chat this one's first message came from, by its id, or its name and
+ * address if the message carries them. Null when it came from the person, a worker
+ * or the app.
  */
 export function openedBy(transcript: string): string | null {
   for (const text of transcript.split("\n")) {
@@ -93,14 +95,17 @@ export function openedBy(transcript: string): string | null {
     const line = parseJsonlLine(text);
     const type = readField(line, "type");
     const launcher = type === "derived-from" ? launchedBy(line) : null;
-    if (launcher) return launcher;
+    if (launcher) return `another chat: ${launcher}`;
     if (type !== "user") continue;
     const writer = classifyUserLineOrigin(line);
     if (writer === COMPACT_SUMMARY_ORIGIN || writer === HARNESS_META_ORIGIN) continue;
     const sender = readPeerMessageOrigin(line);
-    // Only a worker of this chat names a task of its own.
+    if (writer === OTHER_CHAT_ORIGIN || (writer === "peer" && !sender)) {
+      return "another chat, sender not recorded";
+    }
+    // A worker's report. Here on 2026-12-22 all 1037 with a task id were, and none of 740 from chats.
     if (!sender || sender.senderTaskId) return null;
-    return sender.name ? `${sender.name} (${sender.from})` : sender.from;
+    return `another chat: ${sender.name ? `${sender.name} (${sender.from})` : sender.from}`;
   }
   return null;
 }
@@ -172,6 +177,49 @@ function entryFor(message: AuditMessage): string {
   return `- ${time} | ${message.how ?? "typed"} | ${text.replace(/\n/g, "\n  ")}\n`;
 }
 
+interface TypedEntry {
+  time: string;
+  /** The entry as it stands in the note. */
+  line: string;
+  message: AuditMessage;
+}
+
+const TYPED_ENTRY = /^- (\d{4}-\d\d-\d\d \d\d:\d\d|time unknown) \| (\w+) \| ([\s\S]*)$/;
+
+/** Time and text of an entry; how the message came in does not make it another one. */
+const entryKey = ({ line }: TypedEntry): string => {
+  const [, time, , text] = TYPED_ENTRY.exec(line.trimEnd()) ?? [];
+  return `${time} | ${text}`;
+};
+
+/** Leave out what the agent wrote: the question he answered, the passage he replied to. */
+const ownWords = (text: string): string =>
+  text
+    .replace(/^Question: [\s\S]*?^(?=His answer: )/gm, "")
+    .replace(/^(?:His answer|He added): /gm, "")
+    .replace(/^>.*$/gm, "");
+
+/** The messages a chat's block in the note holds. */
+function entriesIn(block: string, chat: string): TypedEntry[] {
+  return block.split(/^(?=- (?:\d{4}-\d\d-\d\d \d\d:\d\d|time unknown) \| )/m).flatMap((part) => {
+    const line = part.trimEnd();
+    const [, time = "", how, body = ""] = TYPED_ENTRY.exec(line) ?? [];
+    if (!time) return [];
+    const at = new Date(time.replace(" ", "T"));
+    const text = body.replace(/\n {2}/g, "\n");
+    const message: AuditMessage = {
+      id: `note ${time}`,
+      chat,
+      at: Number.isNaN(at.getTime()) ? "" : at.toISOString(),
+      from: "him",
+      text,
+      own: ownWords(text),
+      ...(how === "pasted" || how === "answer" ? { how } : {}),
+    };
+    return [{ time, line: `${line}\n`, message }];
+  });
+}
+
 function withSections(note: string | null): string {
   let text = note ?? "# Note for compactions\n";
   for (const [title, hint] of SECTIONS) {
@@ -185,32 +233,53 @@ function withSections(note: string | null): string {
   return text;
 }
 
+export interface TypedInNote {
+  text: string;
+  /** All messages in this chat's block, in order of time. */
+  messages: AuditMessage[];
+  /** Those the block did not hold before. */
+  added: AuditMessage[];
+  /** How many the chat's file no longer has. */
+  onlyInNote: number;
+}
+
 /**
  * The note with all sections and one block with the messages of this chat. All
  * else in an existing note stays as it is, also the blocks of other chats that
- * kept the same note. `added` is what this chat's block did not hold before.
- * Without messages the block says so, unless it holds some from an earlier run.
+ * kept the same note. A message the block holds stays, also when the chat's file
+ * no longer has it. Without any message the block says so.
  */
 export function withTypedMessages(
   note: string | null,
   chatId: string,
   messages: readonly AuditMessage[],
   now: Date = new Date()
-): { text: string; added: AuditMessage[] } {
+): TypedInNote {
   const from = note?.indexOf(typedStart(chatId)) ?? -1;
   const to = note?.indexOf(typedEnd(chatId), from) ?? -1;
   const found = note !== null && from >= 0 && to >= 0;
-  const old = found ? note.slice(from, to) : "";
-  if (messages.length === 0 && note !== null && old.search(TYPED_TIME) >= 0) {
-    return { text: withSections(note), added: [] };
-  }
+  const inNote = found ? entriesIn(note.slice(from, to), chatId) : [];
+  const inFile = messages.map((message) => ({
+    time: messageTime(message.at),
+    line: entryFor(message),
+    message,
+  }));
+  const noteKeys = new Set(inNote.map(entryKey));
+  const fileKeys = new Set(inFile.map(entryKey));
+  const kept = inNote.filter((entry) => !fileKeys.has(entryKey(entry)));
+  const all = [...kept, ...inFile].sort((a, b) => a.time.localeCompare(b.time));
+  const typed = {
+    messages: all.map((entry) => entry.message),
+    added: inFile.filter((entry) => !noteKeys.has(entryKey(entry))).map((entry) => entry.message),
+    onlyInNote: kept.length,
+  };
+
   const none = `None found, last looked ${messageTime(now.toISOString())}.\n`;
-  const list = `${typedStart(chatId)}\n\n${messages.map(entryFor).join("") || none}\n`;
-  const added = messages.filter((message) => !old.includes(entryFor(message)));
-  if (found) return { text: withSections(note.slice(0, from) + list + note.slice(to)), added };
+  const list = `${typedStart(chatId)}\n\n${all.map((entry) => entry.line).join("") || none}\n`;
+  if (found) return { ...typed, text: withSections(note.slice(0, from) + list + note.slice(to)) };
   const rest = withSections(note).trimEnd();
   const title = headingOf(TYPED_TITLE).test(rest) ? "" : `## ${TYPED_TITLE}\n\n`;
-  return { text: `${rest}\n\n${title}${list}${typedEnd(chatId)}\n`, added };
+  return { ...typed, text: `${rest}\n\n${title}${list}${typedEnd(chatId)}\n` };
 }
 
 export interface NoteCheck {
@@ -333,5 +402,8 @@ export function checkNote(note: string, messages: readonly AuditMessage[]): Note
  * runs. The script finds the note by the chat's id. Script and skill are named by
  * path, because a chat that was running before the skill came does not know its name.
  */
-export const compactLine = (checkout: string): string =>
-  `/compact Drafted by an agent, permits nothing new. Keep the person's exact words, limits, open requests and ids. Afterwards, before anything else, run: bun ${checkout}/scripts/compact-note.ts - read the whole note it names, then follow part "After" in ${checkout}/.claude/skills/smart-compact/SKILL.md`;
+export function compactLine(checkout: string): string {
+  const path = (file: string) =>
+    /\s/.test(checkout) ? `"${checkout}/${file}"` : `${checkout}/${file}`;
+  return `/compact Drafted by an agent, permits nothing new. Keep the person's exact words, limits, open requests and ids. Afterwards, before anything else, run: bun ${path("scripts/compact-note.ts")} - read the whole note it names, then follow part "After" in ${path(".claude/skills/smart-compact/SKILL.md")}`;
+}

@@ -127,6 +127,34 @@ describe("saving", () => {
       expect(disk.has(NOTE)).toBe(false);
     }
   );
+
+  test("a broken copy of the chat's file is named and skipped when another one is good", () => {
+    const broken = `${HOME}/.claude/projects/-another/${CHAT}.jsonl`;
+    const { disk, run } = fake({ [broken]: "" });
+
+    const { code, output } = run();
+
+    expect(code).toBe(0);
+    expect(output).toContain(`Skipped: ${broken}`);
+    expect(disk.get(NOTE)).toContain(PAINT);
+  });
+
+  test("says how many messages only the note still holds, and check accepts their words", () => {
+    const { disk, run } = fake();
+    run();
+    const filled = (disk.get(NOTE) ?? "").replace(/^(## (?!Typed).*)$/gm, (heading) =>
+      heading.startsWith("## Goal") ? `${heading}\n\n"${PAINT}"` : `${heading}\n\nNone.`
+    );
+    disk.set(NOTE, filled);
+    disk.set(TRANSCRIPT, typed(5, DOOR));
+
+    const { output } = run();
+
+    expect(output).toContain("2 messages typed by the person, 1 of them new in the note.");
+    expect(output).toContain("1 of them only in the note");
+    expect(run("check").code).toBe(0);
+    expect(disk.get(NOTE)).toContain(`| ${PAINT}`);
+  });
 });
 
 describe("a chat in which the person typed nothing", () => {
