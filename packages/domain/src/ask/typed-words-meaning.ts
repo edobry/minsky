@@ -145,9 +145,6 @@ const WORD = /[\p{L}\p{N}]+(?:'\p{L}+)*/gu;
 /** The words of a text. */
 export const wordsOf = (text: string): string[] => normalizeWords(text).match(WORD) ?? [];
 
-/** Does a text hold a word that says no, later or only if? */
-export const saysNoLaterOrOnlyIf = (text: string): boolean => wordsOf(text).some(blocks);
-
 /**
  * Marks between words that change nothing: full stops, exclamation marks, one
  * comma, colon or semicolon, a dash. Closed on purpose. A bracket, a quote
@@ -235,7 +232,7 @@ const POINTING = set("it this that the them now go ahead do please then and so j
 const COMMON = set("the a an it its this that to of for in on at with by from as be is are or one");
 
 /** The sentences of a message. All of it: a code block is read line by line like the rest. */
-export const sentencesOf = (text: string): string[] =>
+const sentencesOf = (text: string): string[] =>
   text
     .split(/(?<=[.!?])\s+|\n+|;\s*/)
     .map((sentence) => sentence.trim())

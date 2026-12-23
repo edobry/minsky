@@ -184,6 +184,99 @@ describe("which numbered texts were shown to him", () => {
     expect(message?.numberedBefore).toEqual([]);
     expect(message?.numberedShown).toEqual([]);
   });
+
+  test.each([
+    ["null", { stop_reason: null }],
+    ["missing", {}],
+    ["max_tokens", { stop_reason: "max_tokens" }],
+    ["stop_sequence", { stop_reason: "stop_sequence" }],
+    ["tool_use", { stop_reason: "tool_use" }],
+  ])("a text whose stop reason is %s is not known to have been shown", (_value, stop) => {
+    const line = (content: unknown, minute: number) => ({
+      ...chatSaid("", minute),
+      message: { role: "assistant", ...stop, content },
+    });
+    const text = list("a text");
+    const lines = [OPENING, line([{ type: "text", text }], 1), fromApp("ok", 3)];
+    const [message] = readTypedMessages(lines);
+    expect(message?.numberedBefore).toEqual([text]);
+    expect(message?.numberedShown).toEqual([false]);
+    // A question card on such a line is shown for certain, and the text beside it is not.
+    const input = { questions: [{ question: "Which? 1. one 2. two", options: [] }] };
+    const card = { type: "tool_use", id: "t", name: "AskUserQuestion", input };
+    const [withCard] = readTypedMessages([
+      OPENING,
+      line([{ type: "text", text }, card], 1),
+      fromApp("ok", 3),
+    ]);
+    expect(withCard?.numberedShown).toEqual([true, false]);
+    expect(withCard?.numberedBefore[1]).toBe(text);
+  });
+
+  test("a text whose record says that the turn ended on it was shown for certain", () => {
+    const [message] = readTypedMessages([OPENING, chatSaid(list("the end"), 1), fromApp("ok", 3)]);
+    expect(message?.numberedShown).toEqual([true]);
+  });
+});
+
+describe("what stands between the nearest numbered text and his message", () => {
+  const LIST = "1. one\n2. two";
+  const OTHER_STYLE = "(1) one (2) two";
+  const mayAnswerLater = (...between: unknown[]) =>
+    readTypedMessages([OPENING, chatSaid(LIST, 1), ...between, fromApp("ok", 9)])[0]
+      ?.mayAnswerLater;
+
+  test("nothing, or a text that asks nothing and lists nothing", () => {
+    expect(mayAnswerLater()).toBe(false);
+    expect(mayAnswerLater(chatSaid("Take your time.", 2))).toBe(false);
+  });
+
+  test.each<[string, (text: string, minute: number) => unknown]>([
+    ["the chat at the end of a turn", chatSaid],
+    [
+      "the chat beside a tool call",
+      (text, minute) => ({
+        ...chatSaid(text, minute),
+        message: { stop_reason: "tool_use", content: [{ type: "text", text }] },
+      }),
+    ],
+    [
+      "another chat",
+      (text, minute) => fromApp(text, minute, { fromConnector: true, textNotTyped: true }),
+    ],
+    ["a notification", (text, minute) => typedWhileBusy(text, minute, "task-notification")],
+    [
+      "the app, in a line of its own",
+      (text, minute) => ({ type: "system", timestamp: minuteAt(minute), content: text }),
+    ],
+    [
+      "a hook, in a message for him",
+      (text, minute) => ({
+        type: "attachment",
+        timestamp: minuteAt(minute),
+        attachment: { type: "hook_system_message", content: text },
+      }),
+    ],
+  ])("a question or a list in another style, written by %s", (_writer, write) => {
+    expect(mayAnswerLater(write(OTHER_STYLE, 2))).toBe(true);
+    expect(mayAnswerLater(write("Shall I go on?", 2))).toBe(true);
+    // Also when something harmless follows it.
+    expect(mayAnswerLater(write(OTHER_STYLE, 2), chatSaid("Take your time.", 3))).toBe(true);
+    expect(mayAnswerLater(write("Take your time.", 2))).toBe(false);
+  });
+
+  test("a question card asks, whatever its text holds", () => {
+    const input = { questions: [{ question: "Pick a colour", options: [{ label: "Red" }] }] };
+    const content = [{ type: "tool_use", id: "t", name: "AskUserQuestion", input }];
+    const card = { ...chatSaid("", 2), message: { stop_reason: "tool_use", content } };
+    expect(mayAnswerLater(card)).toBe(true);
+  });
+
+  test("text he never saw does not count, nor does what stood before the nearest list", () => {
+    const skill = marked(OTHER_STYLE, 2, { origin: { kind: "human" }, isMeta: true });
+    expect(mayAnswerLater(skill, toolResult(OTHER_STYLE, 3))).toBe(false);
+    expect(mayAnswerLater(chatSaid(OTHER_STYLE, 2), chatSaid(LIST, 3))).toBe(false);
+  });
 });
 
 describe("the chat's file", () => {

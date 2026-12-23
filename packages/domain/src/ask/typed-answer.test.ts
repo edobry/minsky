@@ -477,6 +477,41 @@ describe("a reply with numbered parts", () => {
     expect(refusalOf(colour, "green", files)).toBe(TWO_LISTS);
   });
 
+  test.each([
+    ["(1) (2) on one line", "(1) Delete the old branch? (2) Drop the log table?"],
+    ["(1) (2), with no question mark", "To confirm: (1) delete the old branch, (2) drop the log."],
+    ["Q1: Q2:", "Q1: Delete the old branch\nQ2: Drop the log table"],
+    ["#1 #2", "#1 Delete the old branch\n#2 Drop the log table"],
+    ["a) b)", "a) Delete the old branch\nb) Drop the log table"],
+    ["first, second", "First, I delete the old branch. Second, I drop the log table."],
+    ["one plain question", "Shall I delete the old branch and drop the log table?"],
+  ])("a later message of the chat he may have answered (%s): nothing is stored", (_how, later) => {
+    const files = typed(ON_LINES, [chatSaid(later, 7), chatSaid("Take your time.", 8)]);
+    for (const [a, option] of [
+      [door, "approve"],
+      [windowAsk, "decline"],
+      [colour, "green"],
+    ] as const) {
+      expect(refusalOf(a, option, files)).toBe("later-message-may-be-meant");
+    }
+    const verdict = judgePart(door, "approve", files);
+    expect(verdict.accepted ? "" : verdict.why).toContain("later message");
+    expect(verdict.accepted ? "" : verdict.why).toContain(ASK_ONCE_MORE);
+  });
+
+  test("questions in a text without a stop reason tie nothing", () => {
+    const line = {
+      ...chatSaid(QUESTIONS, 6),
+      message: {
+        role: "assistant",
+        stop_reason: null,
+        content: [{ type: "text", text: QUESTIONS }],
+      },
+    };
+    const files = [[OPENING, line, fromApp(ON_LINES, 10)]];
+    expect(refusalOf(door, "approve", files)).toBe(MAYBE_NOT_SHOWN);
+  });
+
   test("a numbered list another chat sent in between counts; text he never saw does not", () => {
     const otherChat = { fromConnector: true, textNotTyped: true };
     const fromOtherChat = fromApp(OTHER_LIST, 7, otherChat);

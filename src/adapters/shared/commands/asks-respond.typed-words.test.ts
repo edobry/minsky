@@ -552,6 +552,22 @@ describe("a numbered reply the operator typed in a chat", () => {
     }
   });
 
+  test("with a later list of the chat numbered in another style, no approval is stored", async () => {
+    const { repo, door, windowAsk, colour, questions } = await threeAsks();
+    const later = chatSaid("(1) Delete the old branch? (2) Drop the log table?", 0);
+    const deps = chatOf(colour, questions, REPLY, later);
+    for (const [ask, option] of [
+      [door, "approve"],
+      [windowAsk, "decline"],
+      [colour, "green"],
+    ] as const) {
+      const result = await record(repo, ask, option, deps);
+      expect(result).toMatchObject({ recorded: false, refusal: "later-message-may-be-meant" });
+      expect(result.notice).toContain(STILL_OPEN);
+      await expectStillOpen(repo, ask);
+    }
+  });
+
   test('"1. yes, unless it costs something" stores nothing', async () => {
     const { repo, door, colour } = await threeAsks();
     const question = `1. Merge the door change? (${door.shortId})`;

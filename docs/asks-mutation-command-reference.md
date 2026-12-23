@@ -164,13 +164,21 @@ The tie between a part and an ask is never guessed, and every doubt records noth
   bare yes, no or number, or the place of an option.
 - A condition, a question or a refusal inside an earlier part stops only that part.
 - The numbered questions are read the same way as the reply. They must stand in the nearest text
-  with numbers before his reply, and that text must have been shown to him for certain: what this
-  chat wrote at the end of a turn, or a question card. A note the chat wrote beside a tool call,
-  and a line that another chat, an agent or a notification put into the chat, may not have been
-  shown to him. Such a text holds no questions, and as the nearest one it stops every part. Hook
-  and skill text, summaries and tool results were never shown and are not counted.
+  with numbers before his reply, and that text must have been shown to him for certain: a text of
+  this chat whose record says that the turn ended on it (`stop_reason` is `end_turn`), or a
+  question card. Any other text of the chat (beside a tool call, or with a missing, null or other
+  stop reason), a line the app wrote into the chat (a recap, a command's output, a hook's message
+  for him), and a line that another chat, an agent or a notification put into it, may not have been
+  shown to him. Such a text holds no questions, and as the nearest one it stops every part. Other
+  hook text, skill text, summaries and tool results were never shown and are not counted.
+- Nothing that he may have been answering instead may stand between those questions and his reply.
+  A text in between that was shown to him, or may have been, is allowed only when it is no question
+  card and holds no question mark and no list of any kind: two markers of one style, one after the
+  other, such as "1." "1)" "(1)" "1:" "#1" "Q1" "Question 1" "a)" "(a)" "A." or "First ... Second
+  ...". A plain "Still working." is allowed. Anything else stops every part.
 - Each of these records nothing: another text with numbers between the questions and the reply,
-  two lists in the text that asks, questions that can be read in two ways (a number inside a line
+  two lists in the text that asks (also in two styles: "(1) ... (2) ..." or "a) ... b) ..." beside
+  the numbered questions), questions that can be read in two ways (a number inside a line
   that may start a question, as in "1. Paint the gate 2. Merge the door change"), two questions
   that name the same ask, and more parts than questions (his numbers may then not be the chat's).
 - A question must name one ask, for certain. A link or a short number does. A title does only as
@@ -202,29 +210,30 @@ under any name, the ask stays open, and the result carries `recorded: false`, th
 `notice` with the reason. For every row below from `ask-changed` on, the next step is to ask him
 once more, in one line.
 
-| Refused, with nothing recorded                               | `refusal`                   |
-| ------------------------------------------------------------ | --------------------------- |
-| The chat has no Claude file (Codex, the phone channel)       | `no-chat-file`              |
-| The chat's file could not be read                            | `lookup-failed`             |
-| The words are in no message a person sent                    | `words-not-found`           |
-| The words stand only in text someone else wrote              | `words-by-other-writer`     |
-| He sent them only before the ask or its last change          | `words-too-old`             |
-| The ask was changed or closed while Minsky looked            | `ask-changed`               |
-| His message asks something                                   | `words-are-a-question`      |
-| An approval, and his message is no clear yes                 | `words-are-no-clear-yes`    |
-| His message names another option than the one given          | `words-name-another-option` |
-| His message does not name the option, or `option` is missing | `words-pick-no-option`      |
-| His numbered reply can be split in more than one way         | `reply-split-unclear`       |
-| Words before the first number, or after the last answer      | `words-around-the-parts`    |
-| No numbered questions were shown to him before the reply     | `no-numbered-questions`     |
-| Two numbered lists are in question                           | `two-numbered-lists`        |
-| The numbered questions can be read in more than one way      | `questions-split-unclear`   |
-| The last text with numbers may not have been shown to him    | `list-maybe-not-shown`      |
-| No numbered question names this ask                          | `ask-not-named`             |
-| The question names two asks, or two questions name this ask  | `question-names-more-asks`  |
-| His reply has no part with the number of the question        | `no-part-for-the-question`  |
-| He typed another message between the questions and the reply | `he-wrote-in-between`       |
-| His reply has more parts than there are questions            | `more-parts-than-questions` |
+| Refused, with nothing recorded                               | `refusal`                    |
+| ------------------------------------------------------------ | ---------------------------- |
+| The chat has no Claude file (Codex, the phone channel)       | `no-chat-file`               |
+| The chat's file could not be read                            | `lookup-failed`              |
+| The words are in no message a person sent                    | `words-not-found`            |
+| The words stand only in text someone else wrote              | `words-by-other-writer`      |
+| He sent them only before the ask or its last change          | `words-too-old`              |
+| The ask was changed or closed while Minsky looked            | `ask-changed`                |
+| His message asks something                                   | `words-are-a-question`       |
+| An approval, and his message is no clear yes                 | `words-are-no-clear-yes`     |
+| His message names another option than the one given          | `words-name-another-option`  |
+| His message does not name the option, or `option` is missing | `words-pick-no-option`       |
+| His numbered reply can be split in more than one way         | `reply-split-unclear`        |
+| Words before the first number, or after the last answer      | `words-around-the-parts`     |
+| No numbered questions were shown to him before the reply     | `no-numbered-questions`      |
+| Two numbered lists are in question                           | `two-numbered-lists`         |
+| The numbered questions can be read in more than one way      | `questions-split-unclear`    |
+| The last text with numbers may not have been shown to him    | `list-maybe-not-shown`       |
+| A later message may be what he answered                      | `later-message-may-be-meant` |
+| No numbered question names this ask                          | `ask-not-named`              |
+| The question names two asks, or two questions name this ask  | `question-names-more-asks`   |
+| His reply has no part with the number of the question        | `no-part-for-the-question`   |
+| He typed another message between the questions and the reply | `he-wrote-in-between`        |
+| His reply has more parts than there are questions            | `more-parts-than-questions`  |
 
 `option` without `chat` and `quote`, or only one of those two, is an error and nothing is recorded.
 

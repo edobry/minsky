@@ -17,6 +17,7 @@
  * program on the same machine that writes into a chat's file.
  */
 import { contentText, promptLine, saidToHim, sentText } from "../request-audit/messages";
+import { QUESTION_TOOL } from "../transcripts/codex-rollout";
 import { readField } from "../transcripts/transcript-line-fields";
 import {
   COMPACT_SUMMARY_ORIGIN,
@@ -24,6 +25,7 @@ import {
   classifyUserLineOrigin,
   isMarkedAsSentByAPerson,
 } from "../transcripts/user-line-origin";
+import { mayAskSomething } from "./enumerations";
 
 /** How many of the chat's last replies are kept beside what it said since his previous message. */
 export const REPLIES_KEPT = 3;
@@ -98,25 +100,34 @@ export interface TypedMessage {
    * (`numberedShown`). His numbers are tied only to the nearest one, and only
    * when it was shown to him for certain.
    *
-   * Shown for certain: what the chat wrote at the end of a turn (an assistant
-   * line that does not stop for a tool call), and the questions of a question
-   * card.
+   * Shown for certain: what the chat wrote on a line whose record says that the
+   * turn ended on it (`stop_reason` is "end_turn"), and the questions of a
+   * question card.
    *
    * Not known, so it holds no questions and, as the nearest, stops every part:
-   * a note the chat wrote beside a tool call (the app shows some and folds
-   * others), an assistant line of a helper agent, and every line another
-   * writer put into the chat: another chat, a peer agent, a notification, a
-   * coordinator, a dispatch brief, a line nobody marked.
+   * a text of the chat on any other line (a note beside a tool call, which the
+   * app shows or folds; a line whose stop reason is missing, null or another
+   * value), an assistant line of a helper agent, a line the app wrote into the
+   * chat for him (a recap, a command's output, a hook's message), and every
+   * line another writer put into the chat: another chat, a peer agent, a
+   * notification, a coordinator, a dispatch brief, a line nobody marked.
    *
-   * Never shown, so left out: hook and skill text, summaries, tool results, a
-   * helper agent's prompts and the app's own text. His own messages are
-   * replies, not lists shown to him.
+   * Never shown, so left out: other hook text, skill text, summaries, tool
+   * results and a helper agent's prompts. His own messages are replies, not
+   * lists shown to him.
    */
   numberedBefore: string[];
   /** For each of `numberedBefore`: true when it was shown to him for certain. */
   numberedShown: boolean[];
   /** How many of `numberedBefore`, counted from the nearest, stand after his previous message. */
   numberedSince: number;
+  /**
+   * True when a text that was shown to him, or may have been, stands between
+   * the nearest of `numberedBefore` and this message and may have asked him
+   * something: it is a question card, or holds a question mark or a list of any
+   * kind (`mayAskSomething`). His numbers may then answer that text.
+   */
+  mayAnswerLater: boolean;
 }
 
 export type WordsSearch =
@@ -230,15 +241,42 @@ function judge(line: unknown): Candidate | null {
   return words ? { line, words, writer: "", at, maybeShown: "" } : refused("the app");
 }
 
+/** A text that stands in the chat before a message of his. */
+interface TextBefore {
+  text: string;
+  /** Was it shown to him for certain? */
+  shown: boolean;
+  /** A question card asks him something, whatever its text holds. */
+  card: boolean;
+}
+
 /**
- * The text an assistant line carries beside a tool call. `saidToHim` leaves it
- * out as not meant for him. Whether the app showed it to him is not known.
+ * The texts of an assistant line, each with whether it was shown to him for
+ * certain. The record has to say so: only "end_turn" means that the turn ended
+ * on this line. A missing or null stop reason says nothing, and lines beside a
+ * tool call carry it too.
  */
-function noteBesideATool(line: unknown): string {
+function textsOfTheChat(line: unknown): TextBefore[] {
   const message = readField(line, "message");
   const content = readField(message, "content");
-  if (readField(message, "stop_reason") !== "tool_use" || !Array.isArray(content)) return "";
-  return contentText(content.filter((block) => readField(block, "type") === "text")).trim();
+  const helper = isHelperLine(line);
+  const isCard = (block: unknown): boolean => readField(block, "name") === QUESTION_TOOL;
+  const cards = Array.isArray(content) ? content.filter(isCard) : [];
+  const rest = Array.isArray(content) ? content.filter((block) => !isCard(block)) : content;
+  const ended = readField(message, "stop_reason") === "end_turn";
+  return [
+    { text: contentText(rest).trim(), shown: ended && !helper, card: false },
+    { text: contentText(cards).trim(), shown: !helper, card: cards.length > 0 },
+  ];
+}
+
+/** The text of a line the app wrote into the chat for him: a recap, a command's output, a hook's message. */
+function textOfTheApp(line: unknown): string {
+  const type = readField(line, "type");
+  if (type === "system") return asText(readField(line, "content")).trim();
+  const attachment = readField(line, "attachment");
+  if (type !== "attachment" || readField(attachment, "type") !== "hook_system_message") return "";
+  return asText(readField(attachment, "content")).trim();
 }
 
 /**
@@ -253,26 +291,32 @@ export function readTypedMessages(lines: readonly unknown[]): TypedMessage[] {
   const numbered: { text: string; shown: boolean }[] = [];
   /** How many texts with numbered items stood in the chat when he last typed a message. */
   let numberedAtHisLast = 0;
+  /** Did a text after the last one with numbered items ask him something, or may it have? */
+  let askedLater = false;
+  const stands = ({ text, shown, card }: TextBefore): void => {
+    if (holdsNumberedItems(text)) {
+      numbered.push({ text, shown });
+      askedLater = false;
+    } else if (card || mayAskSomething(text)) askedLater = true;
+  };
   let since: string[] = [];
   let opening = true;
   for (const line of lines) {
     if (readField(line, "type") === "assistant") {
-      const helper = isHelperLine(line);
-      const note = helper ? "" : noteBesideATool(line);
-      if (holdsNumberedItems(note)) numbered.push({ text: note, shown: false });
+      textsOfTheChat(line).forEach(stands);
       const said = saidToHim(line).trim();
       if (said) {
         since.push(said);
         replies.push(said);
-        if (holdsNumberedItems(said)) numbered.push({ text: said, shown: !helper });
       }
       continue;
     }
     const candidate = judge(line);
-    if (candidate && !candidate.words && holdsNumberedItems(candidate.maybeShown)) {
-      numbered.push({ text: candidate.maybeShown.trim(), shown: false });
+    if (!candidate?.words) {
+      const text = candidate ? candidate.maybeShown.trim() : textOfTheApp(line);
+      stands({ text, shown: false, card: false });
+      continue;
     }
-    if (!candidate?.words) continue;
     if (!opening) {
       const kept = numbered.slice(-NUMBERED_KEPT).reverse();
       typed.push({
@@ -283,6 +327,7 @@ export function readTypedMessages(lines: readonly unknown[]): TypedMessage[] {
         numberedBefore: kept.map((each) => each.text),
         numberedShown: kept.map((each) => each.shown),
         numberedSince: Math.min(numbered.length - numberedAtHisLast, NUMBERED_KEPT),
+        mayAnswerLater: askedLater,
       });
     }
     numberedAtHisLast = numbered.length;

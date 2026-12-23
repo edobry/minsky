@@ -2,9 +2,15 @@
 import { describe, expect, test } from "bun:test";
 
 import { asksNamedIn } from "./ask-naming";
-import { numberedQuestions, readNumberedReply, splitNumberedReply } from "./numbered-reply";
+import {
+  numberedQuestions,
+  readNumberedReply,
+  splitNumberedReply,
+  tieToQuestion,
+} from "./numbered-reply";
 import type { Ask } from "./types";
 
+const REPLY = "1. yes\n2. no\n3. the second one";
 const UNCLEAR = "unclear";
 const ONE_MESSAGE = "one message";
 
@@ -18,7 +24,7 @@ function partsOf(text: string): string[] | typeof UNCLEAR | typeof ONE_MESSAGE {
 describe("splitNumberedReply", () => {
   test.each([
     ["1. Yes. 2. No. 3. The second one.", ["Yes.", "No.", "The second one."]],
-    ["1. yes\n2. no\n3. the second one", ["yes", "no", "the second one"]],
+    [REPLY, ["yes", "no", "the second one"]],
     ["1) yes\n2) no", ["yes", "no"]],
     ["1: yes\n2: no", ["yes", "no"]],
     ["  1. yes\n  2. no", ["yes", "no"]],
@@ -206,7 +212,6 @@ const OPEN: readonly Ask[] = [DOOR, WINDOW, GATE, NAME];
 const MORE_ASKS = "question-names-more-asks";
 const NO_PART = "no-part-for-the-question";
 const SPLIT_OF_QUESTIONS = "questions-split-unclear";
-const REPLY = "1. yes\n2. no\n3. the second one";
 
 const AROUND = "words-around-the-parts";
 const NO_CLEAR_YES = "words-are-no-clear-yes";
@@ -441,6 +446,21 @@ describe("readNumberedReply", () => {
   test("two numbered lists in the message that asks: nothing is stored", () => {
     const before = [`${OTHER_LIST}\n\nQuestions:\n${QUESTIONS}`];
     expect(refusalOf({ ask: DOOR, option: "approve", before, last: GATE })).toBe(TWO_LISTS);
+  });
+
+  test.each([
+    ["before it", `(1) Delete the branch (2) Drop the table\n\n${QUESTIONS}`],
+    ["after it", `${QUESTIONS}\n\nQ1: Delete the branch\nQ2: Drop the table`],
+    ["inside a question", `${QUESTIONS} a) now b) later`],
+    ["inside a question, with numbers", `${QUESTIONS} 1) now 2) later`],
+  ])("a list in another style in the message that asks, %s: nothing is stored", (_where, text) => {
+    const split = splitNumberedReply(REPLY);
+    if (!split.numbered || !split.clear) throw new Error("expected parts");
+    expect(tieToQuestion(DOOR, split.parts, [text], [])).toMatchObject({
+      ok: false,
+      refusal: "two-numbered-lists",
+    });
+    expect(tieToQuestion(DOOR, split.parts, [QUESTIONS], [])).toMatchObject({ ok: true });
   });
 
   test("an ask that no numbered question names gets no part", () => {

@@ -256,10 +256,21 @@ export function judgeTypedAnswer(
     if (message.numberedBefore.length > 0 && message.numberedShown[0] !== true) {
       return refuse(
         "list-maybe-not-shown",
-        "The last text with numbers before his reply is a note the chat wrote beside a tool " +
-          "call, or a line another writer put into the chat. Whether it was shown to him is not " +
-          "known, so it is not certain which numbered list his reply answers. Nothing is stored " +
+        "The last text with numbers before his reply is a text of the chat that the record does " +
+          "not show as the end of a turn (as beside a tool call), or a line another writer or " +
+          "the app put into the chat. Whether it was shown to him is not known, so it is not " +
+          "certain which numbered list his reply answers. Nothing is stored " +
           `for any part. ${ASK_AGAIN} (Read: his numbered reply of ${message.at}.)`
+      );
+    }
+    // Nor may anything stand between that text and his reply that he may have been answering.
+    if (message.numberedBefore.length > 0 && message.mayAnswerLater) {
+      return refuse(
+        "later-message-may-be-meant",
+        "Between the numbered questions and his numbered reply stands a later message that was " +
+          "shown to him, or may have been, and that holds a question or a list. His reply may " +
+          `answer that later message. Nothing is stored for any part. ${ASK_AGAIN} (Read: his ` +
+          `numbered reply of ${message.at}.)`
       );
     }
     const numbered = readNumberedReply(

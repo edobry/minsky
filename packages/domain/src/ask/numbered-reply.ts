@@ -43,9 +43,13 @@
  *   that part.
  * - More parts than questions means that his numbers may not be the chat's,
  *   and stops all parts.
+ * - A second list in another style in the text that asks ("(1) ... (2) ...",
+ *   "a) ... b) ...") may be what he numbers, and stops all parts. So does a
+ *   later text with a question or a list of any kind (`typed-answer`).
  */
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 
+import { enumerationsIn } from "../principal-words/enumerations";
 import { numberMarksOf, type NumberMark } from "../principal-words/typed-messages";
 import { namingOf, type NamedAsk } from "./ask-naming";
 import {
@@ -79,6 +83,7 @@ export type NumberedRefusal =
   | "words-around-the-parts"
   | "no-numbered-questions"
   | "list-maybe-not-shown"
+  | "later-message-may-be-meant"
   | "two-numbered-lists"
   | "questions-split-unclear"
   | "ask-not-named"
@@ -293,6 +298,15 @@ export function tieToQuestion(
           "The last text with numbers shown to him before his reply holds more than one numbered " +
             "list, or a list that does not count from 1, so which question a number means is not certain."
         );
+  }
+  const styles = enumerationsIn(nearest);
+  if (styles.length > 1) {
+    return noTie(
+      "two-numbered-lists",
+      "The text with the numbered questions shown to him before his reply holds a second list in " +
+        `another style (${styles.map((style) => `"${style}"`).join(" and ")}), so which list his ` +
+        "numbers mean is not certain."
+    );
   }
   const naming = questions.items.map((question) => namingOf(ask, question, couldBeMeant));
   const mine = naming.flatMap((each, place) => (each.names ? [place] : []));
