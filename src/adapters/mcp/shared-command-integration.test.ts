@@ -22,6 +22,8 @@ import { createTasksClaimsListCommand } from "../shared/commands/tasks/claims-co
 import { registerTasksCommands } from "../shared/commands/tasks-modular";
 import { redact } from "../../utils/redaction";
 import { registerTaskTools } from "./tasks";
+import { CommandMapper } from "../../mcp/command-mapper";
+import type { MinskyMCPServer, ToolDefinition } from "../../mcp/server";
 
 type CapturedCall = {
   params: Record<string, unknown>;
@@ -1356,6 +1358,17 @@ describe("MCP shared-command bridge", () => {
 
   // mt#5783: a client holding a tool definition from before a parameter existed
   // does not know its type and sends a boolean as text.
+  // mt#6139: the conversion lives in the real mapper, so these go through it.
+  function makeRealMapper(toolName: string) {
+    const captured: { handler?: (args: Record<string, unknown>) => Promise<unknown> } = {};
+    const mapper = new CommandMapper({
+      addTool: (tool: ToolDefinition) => {
+        if (tool.name === toolName) captured.handler = (args) => tool.handler?.(args) as never;
+      },
+    } as unknown as MinskyMCPServer);
+    return { mapper, captured };
+  }
+
   describe("boolean sent as text (mt#5783)", () => {
     function setup(schema: z.ZodTypeAny) {
       const id = `tasks.__mcp_bridge_bool_text_${Math.random().toString(36).slice(2)}__`;
@@ -1375,7 +1388,7 @@ describe("MCP shared-command bridge", () => {
           return { success: true };
         },
       });
-      const { mapper, captured } = makeMockMapper(id);
+      const { mapper, captured } = makeRealMapper(id);
       registerSharedCommandsWithMcp(mapper as never, {
         categories: [CommandCategory.TASKS],
         booleanTextLog: (message, meta) => {
@@ -1466,7 +1479,7 @@ describe("MCP shared-command bridge", () => {
             return { success: true };
           },
         });
-        const { mapper, captured } = makeMockMapper(id);
+        const { mapper, captured } = makeRealMapper(id);
         registerSharedCommandsWithMcp(mapper as never, {
           categories: [CommandCategory.TASKS],
           commandOverrides: {
@@ -1505,7 +1518,7 @@ describe("MCP shared-command bridge", () => {
             { allowOverwrite: true }
           );
           try {
-            const { mapper, captured } = makeMockMapper("tasks.list");
+            const { mapper, captured } = makeRealMapper("tasks.list");
             registerTaskTools(mapper as never);
 
             await captured.handler?.({ all });

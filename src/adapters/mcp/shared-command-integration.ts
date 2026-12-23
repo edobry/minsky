@@ -18,8 +18,6 @@ import {
 import { log } from "@minsky/shared/logger";
 import { redact } from "../../utils/redaction";
 import { boundWireResult } from "./bound-wire-result";
-import { readBooleanText } from "../../mcp/presence-claim-policy";
-import { unwrappedZodType } from "../shared/bridges/parameter-mapper";
 import { z } from "zod";
 import { guardProjectSetup } from "@minsky/domain/configuration/guard";
 import { getErrorMessage } from "@minsky/domain/errors/index";
@@ -138,40 +136,6 @@ export function convertParametersToZodSchema(
   });
 
   return zodSchema;
-}
-
-/**
- * A client holding a tool definition that predates a parameter does not know
- * its type and sends a boolean as text (mt#5783). Returns a copy of the
- * caller's arguments with `"true"` / `"false"` replaced by the boolean, only
- * where the declared schema rejects the text, unwraps to a boolean and accepts
- * the boolean, so a schema that accepts strings keeps the string.
- *
- * Runs before `argDefaults`, whose functions read these arguments.
- */
-function convertBooleanText(
-  args: Record<string, unknown>,
-  parameterDefs: CommandParameterMap,
-  onConverted: (parameter: string) => void
-): Record<string, unknown> {
-  const converted: Record<string, unknown> = { ...args };
-
-  for (const [key, paramDef] of Object.entries(parameterDefs)) {
-    const value = converted[key];
-    const bool = readBooleanText(value);
-    if (typeof value !== "string" || typeof bool !== "boolean") continue;
-
-    const schema = paramDef.schema as z.ZodTypeAny | undefined;
-    if (typeof schema?.safeParse !== "function") continue;
-    if (unwrappedZodType(schema) !== "boolean") continue;
-
-    if (schema.safeParse(value).success || !schema.safeParse(bool).success) continue;
-
-    converted[key] = bool;
-    onConverted(key);
-  }
-
-  return converted;
 }
 
 /**
@@ -601,6 +565,9 @@ export function registerSharedCommandsWithMcp(
         // Advertising-only omission (mt#4579). The schema above stays FULL so
         // `declaredParamKeys` keeps accepting the server's injected value.
         mcpHiddenParamKeys: collectMcpHiddenParamKeys(command.parameters),
+        // This handler refuses a wrong value itself, with the CLI's message.
+        validatesParamValues: true,
+        booleanTextLog: config.booleanTextLog,
         // Behavior flags travel as a set, never field-by-field (mt#3989).
         // This literal used to name `mutating` alone, so `readsPresence` —
         // declared at the tool and consumed by the server — never arrived, and
@@ -668,16 +635,9 @@ export function registerSharedCommandsWithMcp(
             // default for that branch — used by `tasks.list` to skip the
             // `limit: 50` default when `all: true` is set so the full-history
             // view is uncapped.
-            const booleanTextLog =
-              config.booleanTextLog ??
-              ((message: string, meta: { event: string; parameter: string }) =>
-                log.info(message, meta));
-            const filteredArgs = convertBooleanText(args ?? {}, command.parameters, (parameter) =>
-              booleanTextLog("mcp.boolean_text_converted", {
-                event: "mcp.boolean_text_converted",
-                parameter,
-              })
-            );
+            // A copy, because defaults are filled in below. The mapper has
+            // already converted boolean text (mt#6139).
+            const filteredArgs: Record<string, unknown> = { ...(args ?? {}) };
             const argDefaults = overrides?.argDefaults;
             if (argDefaults) {
               for (const [key, valueOrFn] of Object.entries(argDefaults)) {
