@@ -19,6 +19,7 @@ import { emptyCounts, tallyTranscript } from "../../scripts/replay-compose-step"
 // All examples are made up. No text of a real chat belongs in this file.
 
 const CHAT = "chat-1";
+const UNREADABLE = "transcript-unreadable";
 // Names of two result shapes, used by several tables.
 const KEY_VALUE = "key and value lines";
 const ALONE = "the message alone";
@@ -667,6 +668,33 @@ describe("a turn no person started", () => {
     expect(deps.reads).toEqual([0, length, length]);
   });
 
+  test("a typed turn reads the chat once, for its note, and not on later calls", () => {
+    const deps = fake();
+    deps.transcript = stored({ ...startedBy("human", 0, REQUEST), isMeta: false });
+    run(prompt(REQUEST), deps);
+    expect(calls(deps, 30, withPath)).toEqual([formatNote(15)]);
+    expect(deps.reads).toEqual([0]);
+  });
+
+  test("a withheld turn reads nothing more once it has had its note", () => {
+    const deps = withheldTurn();
+    deps.transcript += `${stored(queued(30, "human", REQUEST))}\n`;
+    expect(calls(deps, 1, withPath)).toEqual([formatNote(16)]);
+    const reads = [...deps.reads];
+    deps.transcript += `${stored(startedBy("peer", 60, TIMER))}\n`;
+    expect(calls(deps, 10, withPath)).toEqual([]);
+    expect(deps.reads).toEqual(reads);
+    expect(events(deps).map((e) => (e as unknown[])[0])).toEqual(["no-note", "note"]);
+  });
+
+  test("an unreadable chat is logged once when the note is given anyway", () => {
+    const deps = fake();
+    deps.transcript = new Error("no such file");
+    run(prompt(REQUEST), deps);
+    calls(deps, 30, withPath);
+    expect(deps.logs.map((l) => l["event"])).toEqual([UNREADABLE, "note"]);
+  });
+
   test("a message after the last tool call leaves no missed line: no note was given", () => {
     const deps = withheldTurn();
     deps.transcript += `${stored(queued(30, "human", REQUEST))}\n`;
@@ -699,7 +727,7 @@ describe("a turn no person started", () => {
     deps.transcript = new Error("no such file");
     run(prompt(REQUEST), deps);
     expect(atCall(deps)).toEqual([formatNote(15)]);
-    expect(deps.logs.map((l) => l["event"])).toEqual(["transcript-unreadable", "note"]);
+    expect(deps.logs.map((l) => l["event"])).toEqual([UNREADABLE, "note"]);
   });
 
   test("the continuation text after a compaction starts no turn of Eugene's", () => {

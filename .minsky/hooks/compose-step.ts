@@ -24,9 +24,11 @@
 // A tool call appends one character to a file of a few hundred bytes and reads
 // that file. Tool calls sent together run this hook at the same time, so the
 // count is the number of appended marks, not a number that is read and written
-// back, and the note is claimed by creating a marker file exclusively. The
-// transcript is read in full when the note is due and at the end of a turn that
-// was due. A turn whose note was withheld reads only the bytes added since.
+// back, and the note is claimed by creating a marker file exclusively. A tool call
+// reads the transcript in full once, when the note is due. A turn whose note was
+// withheld then reads only the bytes added since, until the note is given. After
+// that no tool call reads it. The end of a turn that was due, or that composed,
+// reads it in full.
 //
 // Off: `MINSKY_HOOK_OVERRIDE=compose-step` (or `all`), read here.
 //
@@ -532,7 +534,10 @@ export function run(
     const composing = isComposeCall(input.tool_name ?? "", input.tool_input);
     io.appendMark(id, composing ? MARK_COMPOSE : MARK_CALL);
     const state = parseTurnState(io.readTurn(id));
-    if (!state || !isComposeDue({ ...state, worker: false, headless: false })) return null;
+    // Once the note is given, a later call has nothing to decide and reads no chat.
+    if (!state || state.noted || !isComposeDue({ ...state, worker: false, headless: false })) {
+      return null;
+    }
     if (input.transcript_path) {
       try {
         const from = state.withheldTo ?? 0;

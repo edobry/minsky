@@ -85,10 +85,12 @@ override variable itself. One module keeps the state file and the off switch in 
 ## Cost per tool call
 
 One process start, one appended character and one read of a file of a few hundred bytes. No
-subprocess, and no transcript read except on the call where the note is due. A turn whose note was
-withheld reads, on each later call, only the bytes added to the transcript since the last look. Tool calls sent together run the hook at the same time, so the
-count is the number of appended marks, and the note is claimed by creating a marker file
-exclusively: two calls at once cannot both give it.
+subprocess. A tool call reads the transcript only while the note is due and not yet given: in full
+on the first such call, and after a withheld note only the bytes added since the last look. Once the
+note is given, no later tool call reads it. The end of a turn that reached 15 calls, or called the
+tool, reads it in full. Tool calls sent together run the hook at the same time, so the count is the
+number of appended marks, and the note is claimed by creating a marker file exclusively: two calls
+at once cannot both give it.
 
 ## State and log
 
