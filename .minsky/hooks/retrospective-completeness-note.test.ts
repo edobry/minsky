@@ -55,6 +55,7 @@ const WIDGET_RETRO = "/tmp/widget-retro.md";
 const NOTES_RETRO = "/tmp/notes/2-retro-widget.md";
 const SAY_WHERE = "where the full version is";
 const ASK_RETRO = "please run a retrospective";
+const MISSING = "missing_sections";
 
 let uuid = 0;
 function prompt(text: string): TranscriptLine {
@@ -78,8 +79,24 @@ function call(id: string, name: string, input: Record<string, unknown>): Transcr
   } as unknown as TranscriptLine;
 }
 const skill = (id: string): TranscriptLine => call(id, "Skill", { skill: "retrospective" });
-const heredoc = (path: string, body: string): TranscriptLine =>
-  call("w1", "Bash", { command: `cat > ${path} <<'EOF'\n${body}\nEOF` });
+/** A write call with the result that says what became of it. */
+function write(
+  id: string,
+  name: string,
+  args: Record<string, unknown>,
+  result: unknown = { success: true }
+): TranscriptLine[] {
+  const content = typeof result === "string" ? result : JSON.stringify(result);
+  return [
+    call(id, name, args),
+    {
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: id, content }] },
+    } as unknown as TranscriptLine,
+  ];
+}
+const heredoc = (path: string, body: string): TranscriptLine[] =>
+  write("w1", "Bash", { command: `cat > ${path} <<'EOF'\n${body}\nEOF` }, "");
 
 const input = {
   transcript_path: "/unused.jsonl",
@@ -253,10 +270,30 @@ describe("the Fixes part and what the retrospective wrote", () => {
     expect(buildNote(assess(chat, chat, written))).toContain("Fixes");
   });
 
-  test("a linked task that says what is changed stands for Fixes", () => {
+  test("a Success Criteria heading on an existing task is not Fixes", () => {
     const chat = withoutFixes("**Filed:** mt#9001.");
     const written = [{ kind: "task" as const, ref: "mt#9001", text: SPEC }];
+    expect(buildNote(assess(chat, chat, written))).toContain("Fixes");
+  });
+
+  test("a task created by the retrospective and named at the end stands for Fixes", () => {
+    const chat = withoutFixes("**Filed:** mt#9001.");
+    const written = [{ kind: "task" as const, ref: "mt#9001", text: SPEC, created: true }];
     expect(buildNote(assess(chat, chat, written))).toBeNull();
+  });
+
+  test("a created task the closing message does not name does not stand for Fixes", () => {
+    const chat = withoutFixes("Filed mt#9001 along the way.");
+    const written = [{ kind: "task" as const, ref: "mt#9001", text: SPEC, created: true }];
+    expect(buildNote(assess(chat, "Done.", written))).toContain("Fixes");
+  });
+
+  test("a linked file with its own Fix label stands for Fixes", () => {
+    const closing = withoutFixes(`The change is described in ${WIDGET_RETRO}.`);
+    const written = [
+      { kind: "file" as const, ref: WIDGET_RETRO, text: "### Fixes\nThe page is not cached." },
+    ];
+    expect(buildNote(assess(closing, closing, written))).toBeNull();
   });
 
   test("a linked memory with its own Fix label stands for Fixes", () => {
@@ -285,21 +322,67 @@ describe("the Fixes part and what the retrospective wrote", () => {
     expect(buildNote(assess(chat, chat, written))).toContain("Fixes");
   });
 
-  test("run: memory and task-criterion writes with no Fixes part get a note naming Fixes", async () => {
-    const lines = [
-      prompt(ASK_RETRO),
-      skill("s1"),
-      call("m1", "mcp__minsky__memory_create", { name: "n", content: "A cached page." }),
-      call("t1", "mcp__minsky__tasks_spec_patch", {
-        taskId: "mt#9001",
-        section: "Success Criteria",
-        text: "- [ ] The count is read live.",
-      }),
-      say(withoutFixes("Saved a memory and added a criterion to mt#9001.")),
-    ];
-    const outcome = await run(input, ctx(lines), storeDir);
-    expect(outcome?.calibration?.["missing_sections"]).toEqual(["Fixes"]);
+  // The shape a real `tasks_spec_patch` call has: one `content` field, the
+  // heading repeated as the anchor, the new line, and the marker lines.
+  const ADDED_CRITERION = [
+    "// ... existing code ...",
+    "## Success Criteria",
+    "",
+    "- [ ] The count is read live.",
+    "// ... existing code ...",
+  ].join("\n");
+  const patch = (args: Record<string, unknown>, result?: unknown) =>
+    write("t1", "mcp__minsky__tasks_spec_patch", { taskId: "mt#9001", ...args }, result);
+  const runWith = async (writes: TranscriptLine[], closing: string) => {
+    const lines = [prompt(ASK_RETRO), skill("s1"), ...writes, say(withoutFixes(closing))];
+    return run(input, ctx(lines), storeDir);
+  };
+
+  test("run: a memory and a criterion added to an existing task are not a fix", async () => {
+    const outcome = await runWith(
+      [
+        ...write(
+          "m1",
+          "mcp__minsky__memory_create",
+          { name: "n", content: "A cached page." },
+          { id: "11111111-2222-4333-8444-555555555555", shortId: "mem#9002" }
+        ),
+        ...patch({ content: ADDED_CRITERION }),
+      ],
+      "Saved mem#9002 and added a criterion to mt#9001."
+    );
+    expect(outcome?.calibration?.[MISSING]).toEqual(["Fixes"]);
     expect(outcome?.additionalContext).toContain("Fixes");
+  });
+
+  test("run: a task the retrospective created and names at the end is its fix", async () => {
+    const outcome = await runWith(
+      write(
+        "c1",
+        "mcp__minsky__tasks_create",
+        { title: "Read the count live", spec: "## Summary\nRead it live." },
+        { success: true, taskId: "mt#9004" }
+      ),
+      "Filed mt#9004."
+    );
+    expect(outcome?.additionalContext).toBeUndefined();
+  });
+
+  const FIX_LINE = "**Fix:** the count is read live.";
+  const notCarriedOut: Array<[string, Record<string, unknown>, unknown]> = [
+    ["refused", { content: FIX_LINE }, { success: false, error: "Nothing was saved." }],
+    ["previewed", { content: FIX_LINE, dryRun: true }, { success: true, dryRun: true }],
+  ];
+  for (const [what, args, result] of notCarriedOut) {
+    test(`run: a ${what} write lends nothing`, async () => {
+      const outcome = await runWith(patch(args, result), "Recorded on mt#9001.");
+      expect(outcome?.calibration?.[MISSING]).toEqual(["Fixes"]);
+    });
+  }
+
+  test("run: the same write, carried out, is a fix", async () => {
+    const outcome = await runWith(patch({ content: FIX_LINE }), "Recorded on mt#9001.");
+    expect(outcome?.additionalContext).toBeUndefined();
   });
 });
 
@@ -312,7 +395,7 @@ describe("run — the acceptance tests", () => {
     const lines = [
       prompt(ASK_RETRO),
       skill("s1"),
-      heredoc(NOTES_RETRO, FULL_PARTS),
+      ...heredoc(NOTES_RETRO, FULL_PARTS),
       say("Here is what went wrong, in short: the widget count came from a cached page."),
     ];
     const outcome = await run(input, ctx(lines), storeDir);
@@ -326,7 +409,7 @@ describe("run — the acceptance tests", () => {
     const lines = [
       prompt(ASK_RETRO),
       skill("s1"),
-      heredoc(NOTES_RETRO, FULL_PARTS),
+      ...heredoc(NOTES_RETRO, FULL_PARTS),
       say("Short version: a cached page. The full retrospective is in `2-retro-widget.md`."),
     ];
     const outcome = await run(input, ctx(lines), storeDir);
@@ -338,7 +421,7 @@ describe("run — the acceptance tests", () => {
       prompt(ASK_RETRO),
       skill("s1"),
       say("Writing the full version to `2-retro-widget.md` now."),
-      heredoc(NOTES_RETRO, FULL_PARTS),
+      ...heredoc(NOTES_RETRO, FULL_PARTS),
       say("Short version: the widget count came from a cached page."),
     ];
     const outcome = await run(input, ctx(lines), storeDir);
@@ -472,7 +555,7 @@ describe("run — it must not disturb the chat", () => {
     const anonymous = { transcript_path: "/unused.jsonl" } as unknown as Parameters<typeof run>[0];
     const outcome = await run(anonymous, ctx(lines), storeDir);
     expect(outcome?.additionalContext).toBeUndefined();
-    expect(outcome?.calibration?.["missing_sections"]).toEqual(["Verification"]);
+    expect(outcome?.calibration?.[MISSING]).toEqual(["Verification"]);
   });
 
   test("a store that cannot be written does not throw", async () => {

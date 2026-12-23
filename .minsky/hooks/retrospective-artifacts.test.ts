@@ -14,11 +14,23 @@ function toolUse(id: string, name: string, input: Record<string, unknown>): Tran
   } as unknown as TranscriptLine;
 }
 
-function toolResult(id: string, text: string): TranscriptLine {
+function toolResult(id: string, text: string, isError = false): TranscriptLine {
   return {
     type: "user",
-    message: { content: [{ type: "tool_result", tool_use_id: id, content: text }] },
+    message: {
+      content: [{ type: "tool_result", tool_use_id: id, content: text, is_error: isError }],
+    },
   } as unknown as TranscriptLine;
+}
+
+/** A call whose result says it was carried out. */
+function carried(
+  id: string,
+  name: string,
+  input: Record<string, unknown>,
+  result = JSON.stringify({ success: true })
+): TranscriptLine[] {
+  return [toolUse(id, name, input), toolResult(id, result)];
 }
 
 describe("extractHeredocWrites", () => {
@@ -59,30 +71,30 @@ describe("extractHeredocWrites", () => {
 
 describe("collectWrittenArtifacts", () => {
   test("collects a file written with the Write tool", () => {
-    const lines = [
-      toolUse("t1", "Write", { file_path: "/tmp/retro.md", content: "### Fixes\n1. x" }),
-    ];
+    const lines = carried(
+      "t1",
+      "Write",
+      { file_path: "/tmp/retro.md", content: "### Fixes\n1. x" },
+      "File created successfully at: /tmp/retro.md"
+    );
     expect(collectWrittenArtifacts(lines)).toEqual([
       { kind: "file", ref: "/tmp/retro.md", text: "### Fixes\n1. x" },
     ]);
   });
 
   test("collects a here-document from a shell command", () => {
-    const lines = [
-      toolUse("t1", "Bash", { command: "cat > /tmp/r.md <<'EOF'\n### Verification\nyes\nEOF" }),
-    ];
+    const command = "cat > /tmp/r.md <<'EOF'\n### Verification\nyes\nEOF";
+    const lines = carried("t1", "Bash", { command }, "");
     expect(collectWrittenArtifacts(lines)).toEqual([
       { kind: "file", ref: "/tmp/r.md", text: "### Verification\nyes" },
     ]);
   });
 
   test("collects a task spec patch under the task id", () => {
-    const lines = [
-      toolUse("t1", "mcp__minsky__tasks_spec_patch", {
-        taskId: "mt#9001",
-        content: "### Root cause\nx",
-      }),
-    ];
+    const lines = carried("t1", "mcp__minsky__tasks_spec_patch", {
+      taskId: "mt#9001",
+      content: "### Root cause\nx",
+    });
     expect(collectWrittenArtifacts(lines)).toEqual([
       { kind: "task", ref: "mt#9001", text: "### Root cause\nx" },
     ]);
@@ -100,18 +112,93 @@ describe("collectWrittenArtifacts", () => {
 
   test("joins several writes to one target", () => {
     const lines = [
-      toolUse("t1", "Write", { file_path: "/tmp/r.md", content: "### Triage\nMinor" }),
-      toolUse("t2", "Edit", {
-        file_path: "/tmp/r.md",
-        old_string: "a",
-        new_string: "### Fixes\nb",
-      }),
+      ...carried("t1", "Write", { file_path: "/tmp/r.md", content: "### Triage\nMinor" }, "ok"),
+      ...carried(
+        "t2",
+        "Edit",
+        { file_path: "/tmp/r.md", old_string: "a", new_string: "### Fixes\nb" },
+        "ok"
+      ),
     ];
     const artifacts = collectWrittenArtifacts(lines);
     expect(artifacts).toHaveLength(1);
     expect(artifacts[0]?.text).toContain("### Triage");
     expect(artifacts[0]?.text).toContain("### Fixes");
   });
+
+  test("marks a created task, and only a created one", () => {
+    const lines = [
+      ...carried(
+        "t1",
+        "mcp__minsky__tasks_create",
+        { title: "t", spec: "## Summary\nx" },
+        JSON.stringify({ success: true, taskId: "mt#9004" })
+      ),
+      ...carried("t2", "mcp__minsky__tasks_edit", {
+        taskId: "mt#9001",
+        specContent: "y",
+        execute: true,
+      }),
+    ];
+    expect(collectWrittenArtifacts(lines)).toEqual([
+      { kind: "task", ref: "mt#9004", text: "## Summary\nx", created: true },
+      { kind: "task", ref: "mt#9001", text: "y" },
+    ]);
+  });
+
+  const SPEC_PATCH = "mcp__minsky__tasks_spec_patch";
+  const patchInput = { taskId: "mt#9001", content: "## Success Criteria\n- [ ] x" };
+  const fileInput = { sessionId: "s", path: "r.md", content: "### Fixes\nx" };
+  /** A call whose result is flagged as an error. */
+  const errored = (name: string, input: Record<string, unknown>, text: string) => [
+    toolUse("t1", name, input),
+    toolResult("t1", text, true),
+  ];
+  const notCarriedOut: Array<[string, TranscriptLine[]]> = [
+    [
+      "a refused spec patch",
+      carried(
+        "t1",
+        SPEC_PATCH,
+        patchInput,
+        JSON.stringify({ success: false, error: "Nothing was saved." })
+      ),
+    ],
+    ["a failed call", errored(SPEC_PATCH, patchInput, "Tool execution failed")],
+    [
+      "a dry-run",
+      carried(
+        "t1",
+        SPEC_PATCH,
+        { ...patchInput, dryRun: true },
+        JSON.stringify({ success: true, dryRun: true, preview: "x" })
+      ),
+    ],
+    [
+      "a task edit without execute, which only previews",
+      carried("t1", "mcp__minsky__tasks_edit", { taskId: "mt#9001", specContent: "x" }),
+    ],
+    ["a result that cannot be read", carried("t1", "session_write_file", fileInput, "garbled")],
+    ["a call with no result", [toolUse("t1", "session_write_file", fileInput)]],
+    [
+      "a write a hook denied",
+      errored("Write", { file_path: "/tmp/r.md", content: "x" }, "PreToolUse:Write hook error"),
+    ],
+    [
+      "a here-document in a command still running in the background",
+      carried(
+        "t1",
+        "Bash",
+        { command: "cat > /tmp/r.md <<'EOF'\nx\nEOF" },
+        "Command running in background with ID: b1."
+      ),
+    ],
+  ];
+  for (const [what, lines] of notCarriedOut) {
+    test(`does not collect ${what}`, () => {
+      expect(collectWrittenArtifacts(lines)).toEqual([]);
+    });
+  }
 
   test("skips a write with no text and a create with no returned id", () => {
     const lines = [
@@ -171,7 +258,7 @@ describe("isLinked", () => {
     const uuid = "11111111-2222-4333-8444-555555555555";
     const lines = [
       toolUse("t1", "mcp__minsky__memory_patch", { id: uuid, section: "Recurrences", text: "x" }),
-      toolResult("t1", "ok, see mem#7 for the other one"),
+      toolResult("t1", JSON.stringify({ success: true, content: "see mem#7" })),
     ];
     const [memoryByUuid] = collectWrittenArtifacts(lines);
     expect(memoryByUuid?.ref).toBe(uuid);

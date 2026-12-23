@@ -402,17 +402,6 @@ export interface Assessment {
   linkedRefs: string[];
 }
 
-/**
- * Labels under which a written text SAYS WHAT IS CHANGED: the Fixes part's own
- * label, or a task spec's "Success Criteria" — the form in which a filed task
- * states the change it asks for.
- */
-const SPEC_CHANGE_LABEL = /^success criteria\b/i;
-
-function saysWhatIsChanged(text: string): boolean {
-  return hasSection(text, "Fixes") || labelsOf(text).some((l) => SPEC_CHANGE_LABEL.test(l));
-}
-
 function missingIn(
   text: string,
   fixRecorded: boolean
@@ -446,19 +435,17 @@ export function assess(
   const linked = holding.filter((a) => isLinked(a, closingText));
   const join = (extra: WrittenArtifact[]) => [chatText, ...extra.map((a) => a.text)].join("\n\n");
 
-  // A task or memory the retrospective wrote stands for the Fixes part only
-  // when BOTH hold: the retrospective or the closing message names it, and its
-  // text says what is changed. A write by itself does not: the skill has every
+  // Something the retrospective wrote stands for the Fixes part in two cases,
+  // and only when the closing message names it: a task it FILED, or a text that
+  // carries a Fixes label of its own. Nothing else does: the skill has every
   // retrospective save a memory, and this family's own record (mem#598, second
   // entry) names "only a memory and a criterion on one task" as a retrospective
-  // WITHOUT Fixes. A recurrence entry or a single added criterion carries no
-  // such label and is not a fix. (An earlier form took any such write for the
-  // fix; it silenced exactly that failure.)
+  // WITHOUT Fixes. An addition to an existing task never counts for a heading
+  // such as "Success Criteria", which a patch repeats to say where it goes.
   const fixRecorded = artifacts.some(
     (a) =>
-      a.kind !== "file" &&
-      (isLinked(a, chatText) || isLinked(a, closingText)) &&
-      saysWhatIsChanged(a.text)
+      isLinked(a, closingText) &&
+      ((a.kind === "task" && a.created === true) || hasSection(a.text, "Fixes"))
   );
 
   const base = missingIn(join(linked), fixRecorded);

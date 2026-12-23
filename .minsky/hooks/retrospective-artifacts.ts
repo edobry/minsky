@@ -9,6 +9,10 @@
 // call carries what it wrote. So this is a pure function of the transcript — no
 // I/O on the prompt path, and the same turn always reads the same.
 //
+// A call counts only when its RESULT says the write was carried out: a refused,
+// failed, previewed or unanswered call wrote nothing, and neither does one whose
+// result cannot be read.
+//
 // Reach, stated per channel:
 //   - files: `Write` / `Edit` / the session file tools, and a shell
 //     here-document (`cat > path <<EOF`), with a variable assigned in the same
@@ -20,7 +24,6 @@
 // place, and a shell write in any other form (`printf >`, `tee` without a
 // here-document, an editor).
 
-import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { extractToolResultText } from "./transcript";
 import type { TranscriptLine } from "./transcript";
 
@@ -35,10 +38,9 @@ export interface WrittenArtifact {
   aliases?: string[];
   /** Everything the turn wrote to it, joined in order. */
   text: string;
+  /** Set on a task the turn filed, as opposed to one it added to. */
+  created?: boolean;
 }
-
-/** How much of a tool result is kept to find a created id in. */
-const RESULT_HEAD_CHARS = 4000;
 
 /** Longest tool input examined. A larger one is skipped, not truncated. */
 const MAX_INPUT_CHARS = 400_000;
@@ -155,12 +157,17 @@ interface ToolUse {
   input: Record<string, unknown>;
 }
 
+interface ToolResult {
+  text: string;
+  isError: boolean;
+}
+
 function toolUsesOf(turnLines: TranscriptLine[]): {
   uses: ToolUse[];
-  results: Map<string, string>;
+  results: Map<string, ToolResult>;
 } {
   const uses: ToolUse[] = [];
-  const results = new Map<string, string>();
+  const results = new Map<string, ToolResult>();
   const push = (id: unknown, name: unknown, input: unknown): void => {
     if (typeof name !== "string" || !input || typeof input !== "object") return;
     uses.push({ id: str(id), name: bareToolName(name), input: input as Record<string, unknown> });
@@ -175,39 +182,71 @@ function toolUsesOf(turnLines: TranscriptLine[]): {
       if (!block) continue;
       if (block["type"] === "tool_use") push(block["id"], block["name"], block["input"]);
       if (block["type"] === "tool_result" && typeof block["tool_use_id"] === "string") {
-        const text = extractToolResultText(block["content"]);
-        // Only an id is ever read out of a result, and it stands at its start.
-        if (text) results.set(block["tool_use_id"], safeTruncate(text, RESULT_HEAD_CHARS, "head"));
+        results.set(block["tool_use_id"], {
+          text: extractToolResultText(block["content"]),
+          isError: block["is_error"] === true,
+        });
       }
     }
   }
   return { uses, results };
 }
 
-/** A JSON field of a tool result, also where the result is JSON inside a string. */
-const resultField = (name: string, value: string): RegExp =>
-  new RegExp(`\\\\?"${name}\\\\?"\\s*:\\s*\\\\?"(${value})`);
-const RESULT_SHORT_ID = resultField("shortId", "mem#\\d+");
-const RESULT_UUID = resultField("id", "[0-9a-f-]{36}");
+type Json = Record<string, unknown>;
+
+function jsonObject(text: string): Json | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Json)
+      : undefined;
+  } catch {
+    // intentional-swallow: a result that is not JSON is one that cannot be read
+    return undefined;
+  }
+}
+
+/** The harness's own write tools answer in prose; their error flag is the verdict. */
+const PLAIN_RESULT_TOOLS = new Set(["Write", "Edit"]);
+/** A shell command still running has not said what it wrote. */
+const STILL_RUNNING = /^Command running in background\b/;
+
+/** A memory write answers with the record itself, which has no `success` field. */
+function isMemoryRecord(json: Json): boolean {
+  const record = (json["memory"] ?? json) as Json;
+  return str(record["id"]) !== undefined || str(record["shortId"]) !== undefined;
+}
+
+/** Does the result of `use` say that its write was carried out? */
+function carriedOut(use: ToolUse, result: ToolResult | undefined): boolean {
+  if (!result || result.isError) return false;
+  if (PLAIN_RESULT_TOOLS.has(use.name)) return true;
+  if (use.name === "Bash") return !STILL_RUNNING.test(result.text);
+  // `tasks_edit` only previews unless told to execute.
+  if (use.name === "tasks_edit" && use.input["execute"] !== true) return false;
+  if (use.input["dryRun"] === true) return false;
+  const json = jsonObject(result.text);
+  if (!json || json["success"] === false || json["dryRun"] === true) return false;
+  return json["success"] === true || (MEMORY_WRITE_TOOLS.has(use.name) && isMemoryRecord(json));
+}
+
+const UUID = /^[0-9a-f-]{36}$/;
 
 /**
- * Both ids of a written memory, as far as the call shows them. The short
- * number is taken from the result's own `shortId` field; a bare `mem#N`
- * anywhere in the result is trusted only for a create, which has no id of its
- * own to go by — a patched memory's text may cite other memories.
+ * Both ids of a written memory: the one the call named it by, and the ones its
+ * result reports for it.
  */
 function memoryIds(
   given: string | undefined,
-  result: string
+  result: Json
 ): { short: string | undefined; uuid: string | undefined } {
+  const record = (result["memory"] ?? result) as Json;
   const givenShort = given !== undefined && /^mem#\d+$/.test(given) ? given : undefined;
-  const givenOther = given !== undefined && givenShort === undefined ? given : undefined;
-  const short =
-    givenShort ??
-    RESULT_SHORT_ID.exec(result)?.[1] ??
-    (given === undefined ? /\bmem#\d+\b/.exec(result)?.[0] : undefined);
-  const uuid = givenOther ?? RESULT_UUID.exec(result)?.[1];
-  return { short, uuid };
+  const givenOther = givenShort === undefined ? given : undefined;
+  return {
+    short: givenShort ?? str(record["shortId"]),
+    uuid: givenOther ?? (UUID.test(str(record["id"]) ?? "") ? str(record["id"]) : undefined),
+  };
 }
 
 /**
@@ -221,20 +260,24 @@ export function collectWrittenArtifacts(turnLines: TranscriptLine[]): WrittenArt
     kind: WrittenArtifact["kind"],
     ref: string | undefined,
     text: string | undefined,
-    ids: string[] = []
+    ids: string[] = [],
+    created = false
   ) => {
-    if (!ref || !text) return;
+    // A filed task counts as written even when its call carried no text.
+    if (!ref || text === undefined || (!text && !created)) return;
     const key = `${kind}:${ref}`;
     const existing = byRef.get(key);
     const aliases = [...new Set([...(existing?.aliases ?? []), ...ids])];
     const more = aliases.length > 1 ? { aliases } : {};
     if (existing) Object.assign(existing, { text: `${existing.text}\n${text}` }, more);
-    else byRef.set(key, { kind, ref, text, ...more });
+    else byRef.set(key, { kind, ref, text, ...more, ...(created ? { created } : {}) });
   };
 
   for (const use of uses) {
     const { name, input } = use;
     const result = use.id ? results.get(use.id) : undefined;
+    if (!result || !carriedOut(use, result)) continue;
+    const reply = jsonObject(result.text) ?? {};
 
     if (FILE_WRITE_TOOLS.has(name)) {
       const text = writtenText(input);
@@ -246,10 +289,12 @@ export function collectWrittenArtifacts(turnLines: TranscriptLine[]): WrittenArt
         for (const write of extractHeredocWrites(command)) add("file", write.path, write.text);
       }
     } else if (TASK_WRITE_TOOLS.has(name)) {
-      const id = str(input["taskId"]) ?? /\bmt#\d+\b/.exec(result ?? "")?.[0];
-      add("task", id, writtenText(input));
+      const created = name === "tasks_create";
+      const id = str(input["taskId"]) ?? str(reply["taskId"]);
+      const text = writtenText(input) ?? (created ? "" : undefined);
+      add("task", id, text, [], created);
     } else if (MEMORY_WRITE_TOOLS.has(name)) {
-      const { short, uuid } = memoryIds(str(input["id"]), result ?? "");
+      const { short, uuid } = memoryIds(str(input["id"]), reply);
       add(
         "memory",
         short ?? uuid,

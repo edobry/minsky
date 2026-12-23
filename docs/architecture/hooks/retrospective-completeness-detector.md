@@ -62,13 +62,14 @@ or follows the end of a sentence (`**Incident.** …`). A word in a sentence is 
   (`**Correction noted** … **Fix** … **Memory saved**`) is the minor level unless a higher level is
   stated. Limit: a line that names a level it rejects without a "not" before it ("this looked like
   a minor correction but is a process failure") is read as the first one.
-- **Fixes needs a Fixes label, or a linked write that says what is changed.** A task or memory the
-  retrospective wrote stands for the Fixes part only when the retrospective or the closing message
-  names it AND its text carries a Fixes label or a task spec's "Success Criteria". A write by
-  itself does not count: the skill has every retrospective save a memory, and this family's record
-  names a retrospective with "only a memory and a criterion on one task" as one without Fixes. A
-  recurrence entry or one added criterion is therefore not a fix. A retrospective that decides on
-  no new fix passes by saying so under the label ("**Fix — deliberately none.**").
+- **Fixes needs a Fixes label, or a task filed for it.** Something the retrospective wrote stands
+  for the Fixes part in two cases only, both of them named in the closing message: a task the
+  retrospective **created**, or a written text (file, task or memory) that carries a Fixes label of
+  its own. An addition to an existing task or memory never counts because of a heading such as
+  "Success Criteria", which a spec patch repeats to say where it goes. The skill has every
+  retrospective save a memory, and this family's record names a retrospective with "only a memory
+  and a criterion on one task" as one without Fixes. A retrospective that decides on no new fix
+  passes by saying so under the label ("**Fix — deliberately none.**").
 
 ## A retrospective in a file, a task or a memory
 
@@ -78,6 +79,11 @@ or its uuid, whichever the write call used. **The closing message is the assista
 turn's last tool call.** A path mentioned earlier, while the file was being written, is not a link:
 the reader of the closing message is not told by it. The text is read from the write call itself,
 so nothing is read from disk or the database (`.minsky/hooks/retrospective-artifacts.ts`).
+
+**Only a write that was carried out is read.** The call's result has to say so: a refused or failed
+call, a dry run, a `tasks_edit` without `execute`, a command still running in the background, a call
+with no result and a result that cannot be read all count as nothing written. A shell
+here-document counts when its command ended without an error.
 
 Only a text that holds at least three of the parts is taken for the retrospective. A new fix-task's
 spec or a recurrence entry on a memory is something the retrospective produced, and lends it no
@@ -106,6 +112,7 @@ in the chat under its label or an obvious equivalent and in anything the closing
 | First version of the note, second replay | 24    | 23    | 1 (4%)   |
 | After review, first replay               | 25    | 23    | 2 (8%)   |
 | After review, second replay              | 25    | 23    | 2 (8%)   |
+| After the second review, one replay      | 25    | 23    | 2 (8%)   |
 
 Why the 40 were wrong: 12 repeated a retrospective already recorded, 11 had the parts as bold
 lead-ins, 7 had a part under a combined or equivalent heading, 6 were the compressed minor form, 3
@@ -123,11 +130,16 @@ finding in the replayed turn, 2 held back because the turn was still running, 2 
 The last change (the second replay after review) accepted "why nothing caught it" as a Failure mode
 label; it changed which parts four notes name, not which notes are sent.
 
+The second review showed that one criterion added to an existing task still stood for Fixes, when
+the patch repeated the "Success Criteria" heading, and that refused and previewed writes were read
+as written. The Fixes rule was narrowed to the two cases above and only carried-out writes are read.
+One replay, nothing tuned after it: the same notes are sent, and one of them now also names Fixes.
+
 The two wrong notes: a skill call for triage only that produced no text, and a retrospective whose
 recurrence check stands in a linked entry on a task that the check does not take for the
 retrospective (fewer than three parts).
 
-Four more are disputable, and are counted right above:
+Five more are disputable, and are counted right above:
 
 - Two name Recurrence check where the recurrence finding is stated inside the Triage line, with no
   label of its own. Each also names parts that are plainly absent.
@@ -135,8 +147,11 @@ Four more are disputable, and are counted right above:
   reported that under a label of its own. They are right by the rule above, which this family's
   record sets. In the same cases, three retrospectives with the same decision ("no new fix") wrote
   it under a Fix label and get no note.
+- One, changed by the second review, names Fixes where the retrospective recorded the occurrence on
+  an existing task and said in running text which task's work is the fix. It also names parts that
+  are plainly absent.
 
-Counted as wrong, the first two give 4 of 25 (16%); all four give 6 of 25 (24%), which is over the
+Counted as wrong, the first two give 4 of 25 (16%); all five give 7 of 25 (28%), which is over the
 bar. So the note is live on the reading that the Fixes rule is right, and a reader who rejects that
 rule should turn it off.
 
