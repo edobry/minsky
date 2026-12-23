@@ -74,6 +74,7 @@ import {
   extractSignatureTokens,
   parseDuplicateCheckRecord,
   concedesOverlap,
+  type Reconciliation,
   type SignatureToken,
 } from "./duplicate-signature-tokens";
 import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/persistence/types";
@@ -155,7 +156,7 @@ export interface ScanResult {
  * and yields the unnarrowed element type. Every field read then types as
  * `unknown` at the use site, which is how this was caught.
  */
-type SpecRow = {
+export type SpecRow = {
   id: string;
   title: string | null;
   status: string | null;
@@ -215,6 +216,60 @@ export async function scanForSignatureMatches(title: string, spec: string): Prom
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Turn the rows the content query returned into reportable matches, leaving out
+ * every task the duplicate-check record already concedes.
+ */
+export function collectMatches(
+  list: SpecRow[],
+  surviving: SignatureToken[],
+  conceded: Map<string, Reconciliation>
+): SignatureMatch[] {
+  // Attribute each row to the SURVIVING tokens it actually contains.
+  // `surviving` preserves rule-precedence order, so the first hit on a task is
+  // its strongest evidence.
+  const hitsByToken = new Map<string, SpecRow[]>();
+  for (const row of list) {
+    const haystack = row.content.toLowerCase();
+    for (const token of surviving) {
+      if (!haystack.includes(token.text.toLowerCase())) continue;
+      const bucket = hitsByToken.get(token.text);
+      if (bucket) bucket.push(row);
+      else hitsByToken.set(token.text, [row]);
+    }
+  }
+
+  const matches: SignatureMatch[] = [];
+  const seenTaskIds = new Set<string>();
+
+  // No ubiquity check here: pass 1 already decided it on exact counts, and
+  // re-deriving it from this bounded row set is what let a truncated token read
+  // as distinctive.
+  for (const token of surviving) {
+    const hits = hitsByToken.get(token.text) ?? [];
+    for (const row of hits) {
+      // A verdict of subsume/coordinate/supersede already concedes the overlap, so a
+      // match there confirms the author rather than contradicting them.
+      if (concedesOverlap(conceded.get(row.id))) continue;
+      // One report per task: the first (highest-precedence) token that hits it
+      // is the most informative, and repeating a task per token is noise.
+      if (seenTaskIds.has(row.id)) continue;
+      seenTaskIds.add(row.id);
+      matches.push({
+        taskId: row.id,
+        // Normalized here rather than required by the guard: both are nullable
+        // in the schema, and a null title is not a reason to drop a real match.
+        title: typeof row.title === "string" ? row.title : null,
+        status: typeof row.status === "string" ? row.status : null,
+        token,
+        excerpt: excerptAround(row.content, token.text),
+      });
+    }
+  }
+
+  return matches;
 }
 
 /** The un-raced scan body. Never rejects — converts every failure to a value. */
@@ -331,47 +386,7 @@ async function runScan(tokens: SignatureToken[], spec: string): Promise<ScanResu
     // undefined field deep in the loop instead of here.
     const list = Array.isArray(rows) ? rows.filter(isSpecRow) : [];
 
-    // Attribute each row to the SURVIVING tokens it actually contains.
-    // `surviving` preserves rule-precedence order, so the first hit on a task is
-    // its strongest evidence.
-    const hitsByToken = new Map<string, SpecRow[]>();
-    for (const row of list) {
-      const haystack = row.content.toLowerCase();
-      for (const token of surviving) {
-        if (!haystack.includes(token.text.toLowerCase())) continue;
-        const bucket = hitsByToken.get(token.text);
-        if (bucket) bucket.push(row);
-        else hitsByToken.set(token.text, [row]);
-      }
-    }
-
-    const matches: SignatureMatch[] = [];
-    const seenTaskIds = new Set<string>();
-
-    // No ubiquity check here: pass 1 already decided it on exact counts, and
-    // re-deriving it from this bounded row set is what let a truncated token read
-    // as distinctive.
-    for (const token of surviving) {
-      const hits = hitsByToken.get(token.text) ?? [];
-      for (const row of hits) {
-        // A verdict of subsume/supersede already concedes the overlap, so a
-        // match there confirms the author rather than contradicting them.
-        if (concedesOverlap(conceded.get(row.id))) continue;
-        // One report per task: the first (highest-precedence) token that hits it
-        // is the most informative, and repeating a task per token is noise.
-        if (seenTaskIds.has(row.id)) continue;
-        seenTaskIds.add(row.id);
-        matches.push({
-          taskId: row.id,
-          // Normalized here rather than required by the guard: both are nullable
-          // in the schema, and a null title is not a reason to drop a real match.
-          title: typeof row.title === "string" ? row.title : null,
-          status: typeof row.status === "string" ? row.status : null,
-          token,
-          excerpt: excerptAround(row.content, token.text),
-        });
-      }
-    }
+    const matches = collectMatches(list, surviving, conceded);
 
     return { matches, tokensTried: tokens, tokensDroppedAsUbiquitous: dropped };
   } catch (err) {
@@ -404,7 +419,7 @@ export function buildSignatureWarning(result: ScanResult): string {
     "",
     "Open each task above and read its spec before continuing — a title-level judgment is",
     "what this check exists to catch. If it genuinely does not overlap, say so in the",
-    "duplicate-check record naming the task and why; if it does, subsume or supersede instead."
+    "duplicate-check record naming the task and why; if it does, subsume, coordinate or supersede instead."
   );
   if (result.tokensDroppedAsUbiquitous.length > 0) {
     lines.push(
