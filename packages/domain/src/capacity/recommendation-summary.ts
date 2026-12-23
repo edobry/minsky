@@ -54,38 +54,59 @@ function about(hours: number): string {
 const judgedByRoom = (w: WindowFit | null): w is WindowFit =>
   w !== null && w.demandPercent === null && w.reasons.includes(ROOM_ONLY);
 
-/**
- * The sentence that names the age of the reading behind an answer; empty when the answer rests on
- * a current reading. It speaks for the binding allowance when that one is aged.
- */
-export function agedNote(r: Body): string {
-  const top = r.options[0];
-  if (top === undefined || (r.decision.kind !== "assign" && r.decision.kind !== "wait")) return "";
+const hasEstimate = (w: WindowFit): boolean => w.demandPercent !== null;
+
+/** The reading behind an answer when it is an older one; the binding allowance's first. */
+function agedUse(top: RankedOption) {
   const aged = [top.binding, ...top.windows].find((w) => w?.lastReading?.used === true);
   const use = aged?.lastReading;
-  if (use === undefined || use === null || !use.used) return "";
-  const since = use.paceKnown
-    ? `${num(use.addedPercent)} points probably used since are counted`
-    : `the pace is unknown, so ${num(use.ratePerHour)} points an hour are assumed`;
-  return ` Based on a reading ${span(use.ageMs)} old; ${since}.`;
+  return use === undefined || use === null || !use.used ? null : use;
 }
 
-/** How much one allowance has left and when it renews, for an option that fits or is tight. */
-function roomOf(w: WindowFit): string {
-  const name = allowanceName(w.allowance);
-  const left = `${num(w.headroomPercent ?? 0)}% left`;
-  const recent = w.pace.recentPerHour;
-  if (w.verdict === "tight" && recent !== null && recent > 0 && w.headroomPercent !== null) {
-    const during = w.remainingMs === null ? "" : ` for ${span(w.remainingMs)}`;
-    return (
-      `${name} has ${left}${during}, and the recent pace (${num(recent)} points an hour) ` +
-      `would use it up in ${about(w.headroomPercent / recent)}`
-    );
+/** `reading 8m old, 1.6 points added`; empty when the answer rests on a current reading. */
+function ageOf(top: RankedOption): string {
+  const use = agedUse(top);
+  if (use === null) return "";
+  const added = use.paceKnown
+    ? `${num(use.addedPercent)} points added`
+    : `pace unknown, ${num(use.ratePerHour)} points an hour assumed`;
+  return `reading ${span(use.ageMs)} old, ${added}`;
+}
+
+const NEXT_CHECK = " Next check ";
+
+/**
+ * Adds to the earlier wording what it cannot say: the age of an older reading, and that
+ * allowances with no estimate were judged by room. Both go before the next check, so a reader of
+ * a shortened sentence still gets them.
+ */
+export function withNotes(summary: string, r: Body): string {
+  const top = r.options[0];
+  if (top === undefined || (r.decision.kind !== "assign" && r.decision.kind !== "wait")) {
+    return summary;
   }
-  const renews = w.remainingMs === null ? "" : ` and renews in ${span(w.remainingMs)}`;
-  const enough =
-    w.pace.recentVsSustainable === "within" ? "; at the recent pace that is enough" : "";
-  return `${name} has ${left}${renews}${enough}`;
+  const age = ageOf(top);
+  const mixed = top.windows.some(judgedByRoom) && top.windows.some(hasEstimate);
+  const notes =
+    (age === "" ? "" : ` ${capital(age)}.`) +
+    (mixed ? " Allowances with no estimate were judged by room." : "");
+  const [head = "", ...rest] = summary.split(NEXT_CHECK);
+  const tail = rest.length === 0 ? "" : `${NEXT_CHECK}${rest.join(NEXT_CHECK)}`;
+  return `${head}${notes}${tail}`;
+}
+
+/** How much one allowance has left, when it renews and how old the reading is. */
+function roomOf(w: WindowFit, age: string): string {
+  const name = allowanceName(w.allowance);
+  const renews = w.remainingMs === null ? "" : `, renews in ${span(w.remainingMs)}`;
+  const reading = age === "" ? "" : ` (${age})`;
+  const recent = w.pace.recentPerHour;
+  const lasts =
+    w.verdict === "tight" && recent !== null && recent > 0 && w.headroomPercent !== null
+      ? `; at the recent pace (${num(recent)} points an hour) it lasts ` +
+        `${about(w.headroomPercent / recent)}`
+      : "";
+  return `${name} has ${num(w.headroomPercent ?? 0)}% left${renews}${reading}${lasts}`;
 }
 
 /** `for routine work` / `for hard work`, when the room order is what named this model. */
@@ -104,14 +125,18 @@ function assignByRoom(r: Body, top: RankedOption, ctx: SummaryContext): string |
     .filter((w) => w !== b && w.headroomPercent !== null)
     .map((w) => `; ${allowanceName(w.allowance)} has ${num(w.headroomPercent ?? 0)}% left`)
     .join("");
+  const judged = top.windows.some(hasEstimate)
+    ? "Judged by room where no estimate was given."
+    : "Judged by room.";
   const peers = r.alternatives
     .filter((o) => o.account === top.account && o.fit === top.fit && judgedByRoom(o.binding))
     .map((o) => o.model);
   const also = peers.length === 0 ? "" : ` Also with room: ${peers.join(", ")}.`;
+  // Last, because a reader that shortens the sentence may cut it.
   const hint = work !== "" && ctx.difficulty === undefined ? HARD_HINT : "";
   return (
-    `Use ${top.account}/${top.model}${work}${short}: ${roomOf(b)}${others}. ` +
-    `Judged by room, no cost estimate given.${also}${hint}${agedNote(r)}`
+    `Use ${top.account}/${top.model}${work}${short}: ${roomOf(b, ageOf(top))}${others}. ` +
+    `${judged}${also}${hint}`
   );
 }
 
@@ -130,10 +155,11 @@ function waitNearlyFull(r: Body, top: RankedOption, ctx: SummaryContext): string
   const renews =
     b.resetAt === null || b.remainingMs === null
       ? "; no renewal time is known"
-      : ` and renews in ${span(b.remainingMs)}, at ${timeOf(b.resetAt, ctx.timeZone)}`;
+      : `, renews in ${span(b.remainingMs)} at ${timeOf(b.resetAt, ctx.timeZone)}`;
+  const age = ageOf(top);
   return (
     `Wait: ${subject} nearly full. ${capital(allowanceName(b.allowance))} has ` +
-    `${num(b.headroomPercent ?? 0)}% left${under}${renews}.${agedNote(r)}`
+    `${num(b.headroomPercent ?? 0)}% left${under}${renews}${age === "" ? "" : ` (${age})`}.`
   );
 }
 

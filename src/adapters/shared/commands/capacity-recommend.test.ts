@@ -209,7 +209,7 @@ describe("capacity.recommend execution", () => {
     expect(result.reasons).not.toContain("demand-missing");
     expect(result.binding?.projectedPercent).toBeNull();
     expect(result.summary).toStartWith("Use claude/sonnet for routine work: the shared week");
-    expect(result.summary).toContain("Judged by room, no cost estimate given.");
+    expect(result.summary).toContain("Judged by room.");
   });
 
   test("workers scale the demand and can turn a fit into a wait", async () => {
@@ -1383,7 +1383,7 @@ describe("capacity.recommend --models names (mt#6010)", () => {
 describe("capacity.recommend answers from the last reading and by room", () => {
   type Answer = {
     kind: string;
-    decision: { kind: string; account?: string; model?: string };
+    decision: { kind: string; account?: string; model?: string; waitUntil?: number | null };
     summary: string;
     reasons: string[];
     confidence: string;
@@ -1422,7 +1422,7 @@ describe("capacity.recommend answers from the last reading and by room", () => {
     expect(answer.reasons).not.toContain("evidence-stale");
     expect(answer.reasons).not.toContain("pace-unknown");
     expect(answer.evidence).toMatchObject({ basis: "last-reading", ageMs: 480_000, valid: true });
-    expect(answer.summary).toContain("Based on a reading 8m old; 1.6 points probably used since");
+    expect(answer.summary).toContain("renews in 4d0h (reading 8m old, 1.6 points added)");
     expect(JSON.stringify(answer)).not.toContain(NATIVE);
   });
 
@@ -1436,7 +1436,7 @@ describe("capacity.recommend answers from the last reading and by room", () => {
     expect(answer.decision.kind).toBe("assign");
     expect(answer.reasons).toContain("pace-unknown");
     expect(answer.confidence).toBe("low");
-    expect(answer.summary).toContain("the pace is unknown, so 12 points an hour are assumed");
+    expect(answer.summary).toContain("(reading 8m old, pace unknown, 12 points an hour assumed)");
   });
 
   test("a reading 31 minutes old cannot rank, and the sentence says why", async () => {
@@ -1476,10 +1476,24 @@ describe("capacity.recommend answers from the last reading and by room", () => {
     );
     expect(answer.decision.kind).toBe("wait");
     expect(answer.summary).toBe(
-      "Wait: claude/opus is nearly full. The shared week has 3% left (under 6 points) and " +
-        "renews in 4d0h, at 2026-12-25 07:00 EST."
+      "Wait: claude/opus is nearly full. The shared week has 3% left (under 6 points), " +
+        "renews in 4d0h at 2026-12-25 07:00 EST."
     );
     expect(answer.alternatives).toEqual([]);
+  });
+
+  test("a full week answers wait with the renewal time, fresh or two minutes old", async () => {
+    for (const minutesAgo of [0.2, 2]) {
+      const answer = await ask({ collect: async () => claudeSnapshot(weekAt(100, minutesAgo)) });
+      expect(answer.decision).toEqual({ kind: "wait", waitUntil: RENEWAL });
+      expect(answer.summary).toContain("renews in 4d0h at 2026-12-25T12:00:00.000Z");
+    }
+  });
+
+  test("the description no longer says that missing demand is reported", () => {
+    const { description } = setup().command;
+    expect(description).not.toContain("demand is missing");
+    expect(description).toContain("ranks by the room left");
   });
 
   test("without a zone the times in sentences are ISO in UTC", async () => {

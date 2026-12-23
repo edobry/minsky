@@ -51,7 +51,7 @@ import {
   type LastReadingLimits,
   type PlanningRefusal,
 } from "./planning-balance";
-import { agedNote, plainSummary } from "./recommendation-summary";
+import { plainSummary, withNotes } from "./recommendation-summary";
 import type { Provider } from "./types";
 
 export { span } from "./planning-balance";
@@ -983,5 +983,5 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
           maxAgeMs: request.lastReading?.maxAgeMs,
           nearlyFullPoints: request.roomOnly?.nearlyFullPoints,
         });
-  return { ...body, summary: plain ?? `${summaryOf(body)}${agedNote(body)}` };
+  return { ...body, summary: plain ?? withNotes(summaryOf(body), body) };
 }

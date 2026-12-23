@@ -35,12 +35,12 @@ The default answer is concise: a `decision`, a one or two sentence `summary`, `c
 codes, the evidence time and validity, the binding allowance, the next check and the alternatives.
 `--detail` adds every ranked option with every window.
 
-| Decision         | Meaning                                                                          |
-| ---------------- | -------------------------------------------------------------------------------- |
-| `assign`         | The top option fits (or is a tight fit, or an explicitly allowed paid fallback). |
-| `wait`           | Every eligible option exceeds an allowance; `waitUntil` is the earliest renewal. |
-| `needs-evidence` | The top option is unknown: no usable reading, or an unknown model scope.         |
-| `none`           | Nothing is eligible: outage, unverified identity, exhausted, or an unusable pin. |
+| Decision         | Meaning                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------- |
+| `assign`         | The top option fits (or is a tight fit, or an explicitly allowed paid fallback).            |
+| `wait`           | Every eligible option exceeds an allowance or is full; `waitUntil` is the earliest renewal. |
+| `needs-evidence` | The top option is unknown: no usable reading, or an unknown model scope.                    |
+| `none`           | Nothing is eligible: outage, unverified identity, or an unusable pin.                       |
 
 The binding allowance is the one with the highest demand over remaining headroom. It carries its
 usage, headroom, projected usage range, time to renewal, the sustainable pace (headroom over time
@@ -61,7 +61,7 @@ answer about a tenth of the time. It now plans with the last reading when that i
 - With no known pace it assumes **12 points an hour**, says so (`pace-unknown`) and lowers the
   confidence to `low`. It does not refuse.
 - The window carries `evidence-aged` in place of `evidence-stale`, and the summary names the age:
-  `Based on a reading 8m old; 1.6 points probably used since are counted.`
+  `(reading 8m old, 1.6 points added)`, right after the room and the renewal
 - `evidence.basis` is `last-reading`, `evidence.ageMs` the age, and the answer is valid until the
   reading is 30 minutes old or the allowance renews, whichever comes first. Confidence is at most
   `medium`.
@@ -90,16 +90,27 @@ estimate and has a reading younger than 90 seconds gets the answer and the wordi
 The sentences name the allowance, how much is left, when it renews and how old the reading is.
 Times are in the zone of the machine. Numbers below are made up:
 
-| Case             | Summary                                                                                                                                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Plenty of room   | `Use claude/sonnet for routine work: the shared week has 62% left and renews in 4d0h; at the recent pace that is enough. Judged by room, no cost estimate given.`                                             |
-| Little room      | `Use claude/sonnet for routine work, but room is short: the shared week has 12.4% left for 6d6h, and the recent pace (4 points an hour) would use it up in about 3h. Judged by room, no cost estimate given.` |
-| Nearly full      | `Wait: every Claude model is nearly full. The shared week has 5% left (under 6 points) and renews in 6d6h, at 2026-12-25 13:00 EST.`                                                                          |
-| Reading too old  | `Cannot rank yet: the last reading is 1h4m old and the limit is 30m. Readings normally come every 10 minutes; check that the checker is running.`                                                             |
-| Before a renewal | `Cannot rank yet: the last reading was taken before the renewal at 2026-12-19 06:58 EST.`                                                                                                                     |
+| Case             | Summary                                                                                                                                                                           |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plenty of room   | `Use claude/sonnet for routine work: the shared week has 62% left, renews in 4d0h (reading 8m old, 1.6 points added). Judged by room.`                                            |
+| Little room      | `Use claude/sonnet for routine work, but room is short: the shared week has 12.4% left, renews in 6d6h; at the recent pace (4 points an hour) it lasts about 3h. Judged by room.` |
+| Nearly full      | `Wait: every Claude model is nearly full. The shared week has 5% left (under 6 points), renews in 6d6h at 2026-12-25 13:00 EST.`                                                  |
+| Reading too old  | `Cannot rank yet: the last reading is 1h4m old and the limit is 30m. Readings normally come every 10 minutes; check that the checker is running.`                                 |
+| Before a renewal | `Cannot rank yet: the last reading was taken before the renewal at 2026-12-19 06:58 EST.`                                                                                         |
 
-When several models of one account are in the top class the sentence ends with
-`Also with room: opus, fable, haiku.`, so the list order is not read as a choice. A `wait` because
+Model, room, renewal and the age of the reading come first, within the first 240 characters, so a
+reader that shortens the sentence keeps them. When several models of one account are in the top
+class, `Also with room: opus, fable, haiku.` follows, so the list order is not read as a choice.
+The hint about hard work is last.
+
+With an estimate for only some allowances, the binding allowance is the one with the worst
+verdict. Among equals, two allowances with an estimate compare by coverage, any other pair by the
+least room. The worker count is unknown as soon as an allowance judged by room is short or nearly
+full; otherwise it is counted from the estimates, and the sentence says the others were judged by
+room.
+
+A reading that was refused shows no headroom. A full allowance, whether its reading is fresh or
+older, answers `wait` with its renewal time instead of `none`. A `wait` because
 everything is nearly full ends with `A recorded reset could give room back, see resetStrategy.`
 when the [`resetStrategy` block](#the-resetstrategy-block) names a reset.
 

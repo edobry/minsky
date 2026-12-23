@@ -30,6 +30,8 @@ const ID = "aabbccdd-0000-4444-8333-000000000009";
 const verified = verifyClaudeAccount({ accountUuid: ID, usageCache: { accountUuid: ID } }, KEY);
 const ALL_MODELS = ["fable", "opus", "sonnet", "haiku"];
 const WEEK_PACE = "claude|all/10080";
+const FABLE_WEEK = "model:fable/10080";
+const FABLE_PACE = `claude|${FABLE_WEEK}`;
 const ZONE = "America/New_York";
 const AGED = "evidence-aged";
 const STALE = "evidence-stale";
@@ -195,7 +197,7 @@ describe("a reading past 90 seconds is planned with", () => {
     expect(r.reasons).toContain("pace-unknown");
     expect(r.confidence).toBe("low");
     expect(r.decision.kind).toBe("assign");
-    expect(r.summary).toContain("20m old; the pace is unknown, so 12 points an hour are assumed");
+    expect(r.summary).toContain("(reading 20m old, pace unknown, 12 points an hour assumed)");
   });
 
   test("an aged reading at 100% waits and never assigns", () => {
@@ -256,8 +258,8 @@ describe("no estimate: ranked by room", () => {
     expect(top.supportedWorkers).toBeNull();
     expect(r.confidence).toBe("medium");
     expect(r.summary).toBe(
-      "Use claude/sonnet for routine work: the shared week has 62% left and renews in 4d0h; " +
-        "at the recent pace that is enough. Judged by room, no cost estimate given. " +
+      "Use claude/sonnet for routine work: the shared week has 62% left, renews in 4d0h. " +
+        "Judged by room. " +
         "For hard work (design, unclear bugs, risky changes) ask again with difficulty hard."
     );
   });
@@ -271,9 +273,8 @@ describe("no estimate: ranked by room", () => {
     expect(itemAt(r.options, 0).fit).toBe("tight");
     expect(r.reasons).toContain("recent-pace-above-sustainable");
     expect(r.summary).toBe(
-      "Use claude/sonnet for routine work, but room is short: the shared week has 12.4% left " +
-        "for 6d6h, and the recent pace (4 points an hour) would use it up in about 3h. " +
-        "Judged by room, no cost estimate given."
+      "Use claude/sonnet for routine work, but room is short: the shared week has 12.4% left, " +
+        "renews in 6d6h; at the recent pace (4 points an hour) it lasts about 3h. Judged by room."
     );
   });
 
@@ -283,8 +284,8 @@ describe("no estimate: ranked by room", () => {
     expect(r.options.every((o) => o.reasons.includes("nearly-full"))).toBe(true);
     expect(r.decision).toEqual({ kind: "wait", waitUntil: T + 150 * HOUR });
     expect(r.summary).toBe(
-      "Wait: every Claude model is nearly full. The shared week has 5% left (under 6 points) " +
-        "and renews in 6d6h, at 2026-12-25 13:00 EST."
+      "Wait: every Claude model is nearly full. The shared week has 5% left (under 6 points), " +
+        "renews in 6d6h at 2026-12-25 13:00 EST."
     );
   });
 
@@ -299,7 +300,9 @@ describe("no estimate: ranked by room", () => {
     const aged = advise({ ageMinutes: 30, used: 93 }, pace);
     expect(weekOf(aged).plannedUsedPercent).toBeCloseTo(95);
     expect(aged.decision.kind).toBe("wait");
-    expect(aged.summary).toContain("Based on a reading 30m old; 2 points probably used since");
+    expect(aged.summary).toContain(
+      "renews in 4d0h at 2026-12-23 07:00 EST (reading 30m old, 2 points added)."
+    );
     const fresh = advise({ used: 93 }, pace);
     expect(weekOf(fresh).headroomPercent).toBe(7);
     expect(fresh.decision.kind).toBe("assign");
@@ -308,7 +311,7 @@ describe("no estimate: ranked by room", () => {
   test("a Fable answer is bound by the shorter of its two weeks and names both", () => {
     const r = advise(
       { used: 87.6, renewsInMs: 150 * HOUR, fable: 4.3 },
-      { recentPace: { [WEEK_PACE]: 4, "claude|model:fable/10080": 0.1 }, difficulty: "hard" },
+      { recentPace: { [WEEK_PACE]: 4, [FABLE_PACE]: 0.1 }, difficulty: "hard" },
       {},
       ["fable"]
     );
@@ -390,7 +393,7 @@ describe("which model is named first when ranked by room", () => {
   });
 
   test("with a stated estimate the order is the one from before", () => {
-    const demand = { "all/10080": points(3), "model:fable/10080": points(3) };
+    const demand = { "all/10080": points(3), [FABLE_WEEK]: points(3) };
     const eligibility = eligibilityOf(roomy, {}, ALL_MODELS);
     const before = build({ eligibility, demand });
     const after = build({ eligibility, demand, ...LIMITS });
@@ -404,7 +407,7 @@ describe("a fresh reading with a stated estimate", () => {
     const eligibility = eligibilityOf({ used: 60, fable: 30 }, {}, ALL_MODELS);
     const request = {
       eligibility,
-      demand: { "all/10080": points(3), "model:fable/10080": points(2) },
+      demand: { "all/10080": points(3), [FABLE_WEEK]: points(2) },
       recentPace: { [WEEK_PACE]: 0.2 },
     };
     const before = build(request);
@@ -413,5 +416,166 @@ describe("a fresh reading with a stated estimate", () => {
     expect(after.summary).toStartWith("Assign claude/fable: fits;");
     expect(weekOf(after).plannedUsedPercent).toBe(weekOf(after).usedPercent);
     expect(after.evidence).toMatchObject({ basis: "current", ageMs: 30 * SECOND });
+  });
+});
+
+describe("an estimate for only some allowances", () => {
+  const fableOf = (r: Recommendation) => itemAt(r.options, 0);
+
+  test("a nearly full allowance judged by room binds, not the one with an estimate", () => {
+    const r = advise({ used: 96, fable: 10 }, { demand: { [FABLE_WEEK]: points(5) } }, {}, [
+      "fable",
+    ]);
+    const top = fableOf(r);
+    expect(top.fit).toBe("exceeds");
+    expect(top.binding?.allowance.scope).toBe("all");
+    expect(top.supportedWorkers).toBeNull();
+    expect(r.decision.kind).toBe("wait");
+  });
+
+  test("a short allowance judged by room binds and leaves the worker count unknown", () => {
+    const r = advise(
+      { used: 87.6, renewsInMs: 150 * HOUR, fable: 10 },
+      { demand: { [FABLE_WEEK]: points(5) }, recentPace: { [WEEK_PACE]: 4 } },
+      {},
+      ["fable"]
+    );
+    const top = fableOf(r);
+    expect(top.fit).toBe("tight");
+    expect(top.binding?.allowance.scope).toBe("all");
+    expect(top.supportedWorkers).toBeNull();
+    expect(r.summary).toContain("the shared week has 12.4% left");
+    expect(r.summary).toContain("Judged by room where no estimate was given.");
+  });
+
+  test("with room everywhere the workers are counted from the estimates, and it says so", () => {
+    const r = advise({ used: 20, fable: 10 }, { demand: { [FABLE_WEEK]: points(30) } }, {}, [
+      "fable",
+    ]);
+    const top = fableOf(r);
+    expect(top.fit).toBe("fits");
+    // Equal verdicts: the least room decides between an estimated and a room-judged allowance.
+    expect(top.binding?.allowance.scope).toBe("all");
+    expect(top.supportedWorkers).toBe(3);
+    expect(r.summary).toContain("Judged by room where no estimate was given.");
+  });
+
+  test("an estimated allowance that is tight binds over a roomy one judged by room", () => {
+    const r = advise({ used: 20, fable: 10 }, { demand: { [FABLE_WEEK]: points(80) } }, {}, [
+      "fable",
+    ]);
+    const top = fableOf(r);
+    expect(top.fit).toBe("tight");
+    expect(top.binding?.allowance.scope).toBe("model:fable");
+    expect(top.supportedWorkers).toBe(1);
+    expect(r.summary).toStartWith("Assign claude/fable: tight;");
+    expect(r.summary).toContain("Allowances with no estimate were judged by room.");
+  });
+
+  test("with an estimate for every allowance the binding is the one from before", () => {
+    const demand = { "all/10080": points(3), [FABLE_WEEK]: points(30) };
+    const eligibility = eligibilityOf({ used: 20, fable: 10 }, {}, ["fable"]);
+    const before = build({ eligibility, demand });
+    const after = build({ eligibility, demand, ...LIMITS });
+    expect(after).toEqual(before);
+    expect(fableOf(after).binding?.allowance.scope).toBe("model:fable");
+  });
+});
+
+describe("a refused reading and a full allowance", () => {
+  test("a refused reading shows no headroom in the new mode, and the old one as before", () => {
+    const eligibility = eligibilityOf({ ageMinutes: 31, used: 60 });
+    const demand = { "all/10080": points(3) };
+    const refused = weekOf(build({ eligibility, demand, ...LIMITS }));
+    expect(refused).toMatchObject({ headroomPercent: null, projectedPercent: null });
+    expect(refused.plannedUsedPercent).toBeNull();
+    expect(refused.usedPercent).toBe(60);
+    expect(itemAt(build({ eligibility, demand, ...LIMITS }).options, 0).binding).toBeNull();
+    expect(weekOf(build({ eligibility, demand })).headroomPercent).toBe(40);
+  });
+
+  test("100% waits with the renewal time whether the reading is fresh or older", () => {
+    const wait = { kind: "wait", waitUntil: T + 96 * HOUR } as const;
+    for (const ageMinutes of [0.5, 2, 10]) {
+      const byRoom = advise({ ageMinutes, used: 100 }, {}, { keepExhausted: true }, ALL_MODELS);
+      expect(byRoom.decision).toEqual(wait);
+      expect(byRoom.summary).toContain("renews in 4d0h at 2026-12-23 07:00 EST");
+      const stated = advise(
+        { ageMinutes, used: 100 },
+        { demand: { "all/10080": points(0) } },
+        { keepExhausted: true }
+      );
+      expect(stated.decision).toEqual(wait);
+    }
+  });
+
+  test("without keepExhausted a fresh full allowance is excluded, as before", () => {
+    const eligibility = eligibilityOf({ used: 100 });
+    if (eligibility.kind !== "eligibility") throw new Error("fixture rejected");
+    expect(eligibility.eligible).toEqual([]);
+    expect(eligibility.excluded.map((e) => e.reason)).toEqual(["exhausted"]);
+    expect(build({ eligibility }).decision.kind).toBe("none");
+  });
+});
+
+describe("the first 240 characters of the sentence", () => {
+  const LIMIT = 240;
+  const pace = { [WEEK_PACE]: 4, [FABLE_PACE]: 0.1 };
+  const cases: readonly [string, Recommendation, readonly string[]][] = [
+    [
+      "plenty of room, older reading, every model",
+      advise(
+        { ageMinutes: 8, used: 38, fable: 10 },
+        { recentPace: { [WEEK_PACE]: 0.3 } },
+        {},
+        ALL_MODELS
+      ),
+      ["claude/sonnet", "62% left", "renews in 4d0h", "reading 8m old"],
+    ],
+    [
+      "little room, older reading, pace unknown for the age",
+      advise({ ageMinutes: 20, used: 80, renewsInMs: 150 * HOUR, fable: 10 }, {}, {}, ALL_MODELS),
+      ["claude/sonnet", "16% left", "renews in 6d6h", "reading 20m old"],
+    ],
+    [
+      "little room at a known pace",
+      advise(
+        { ageMinutes: 30, used: 85.6, renewsInMs: 150 * HOUR, fable: 4.3 },
+        { recentPace: pace, difficulty: "hard" },
+        {},
+        ALL_MODELS
+      ),
+      ["claude/opus", "12.4% left", "renews in 6d6h", "reading 30m old"],
+    ],
+    [
+      "nearly full",
+      advise(
+        { ageMinutes: 30, used: 93, renewsInMs: 150 * HOUR },
+        { recentPace: pace },
+        {},
+        ALL_MODELS
+      ),
+      ["every Claude model", "5% left", "renews in 6d6h", "reading 30m old"],
+    ],
+    [
+      "a stated estimate on an older reading",
+      advise(
+        { ageMinutes: 8, used: 60 },
+        { demand: { "all/10080": points(3) }, recentPace: { [WEEK_PACE]: 12 } }
+      ),
+      ["claude/sonnet", "64.6% projected", "renews in 4d0h", "Reading 8m old"],
+    ],
+  ];
+  for (const [name, r, parts] of cases) {
+    test(`${name}: model, room, renewal and age come first`, () => {
+      const head = r.summary.slice(0, LIMIT);
+      for (const part of parts) expect(head).toContain(part);
+    });
+  }
+
+  test("the hint about hard work is the last sentence", () => {
+    const r = advise({ ageMinutes: 8, used: 38, fable: 10 }, {}, {}, ALL_MODELS);
+    expect(r.summary).toEndWith("ask again with difficulty hard.");
+    expect(r.summary).toContain("Also with room: opus, fable, haiku. For hard work");
   });
 });
