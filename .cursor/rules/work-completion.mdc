@@ -67,6 +67,8 @@ status only**, at the source, never the full PR.
 `Monitor` for per-occurrence streams; `ScheduleWakeup` for interval re-checks with no single exit
 condition. Cadence: 30s+ for remote APIs — back off on repeated 5xx/429s.
 
+**Pull request reviews.** To wait for a pull request review, use `session_pr_drive` or `session_pr_wait-for-review`; a supervising chat that must not hold its turn starts the returned `waitCommand` once with `run_in_background: true`; a fixed sleep is only for what has no wait tool.
+
 **Claude's week is full** and `capacity recommend` names `minsky observability capacity wait`:
 start that once with Bash, `run_in_background: true`, and end the turn. It uses no Claude. Read the
 end it prints: capacity may be unknown, not back. Do not ask Eugene whether a reset was used, or

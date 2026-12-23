@@ -306,3 +306,13 @@ describe("generateSubagentPrompt — a worker starts in the workspace (mt#6159)"
     expect(startsFor(scope)).toEqual([WORKSPACE]);
   });
 });
+
+describe("generateSubagentPrompt — waiting for a review (mt#6293)", () => {
+  test("a worker is told to wait with the tool, not a sleep, and to hand back waitCommand", () => {
+    const { prompt } = generateSubagentPrompt({ ...BASE_PARAMS, type: "implementation" });
+
+    expect(prompt).toContain("`session_pr_drive` or `session_pr_wait-for-review`");
+    expect(prompt).toContain("a fixed sleep is only for what has no wait tool");
+    expect(prompt).toContain("include it in your report");
+  });
+});

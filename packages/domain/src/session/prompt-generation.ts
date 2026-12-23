@@ -495,6 +495,9 @@ After committing, create a PR using:
 - Tool: \`mcp__minsky__session_pr_create\`
 - Parameters: \`task: "${displayId}"\`
 
+To wait for a pull request review, use \`session_pr_drive\` or \`session_pr_wait-for-review\`; a supervising chat that must not hold its turn starts the returned \`waitCommand\` once with \`run_in_background: true\`; a fixed sleep is only for what has no wait tool.
+When a result carries \`waitCommand\`, include it in your report.
+
 Do NOT merge the PR.`;
 }
 
