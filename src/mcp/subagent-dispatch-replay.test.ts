@@ -12,6 +12,7 @@ import {
   type SubagentInvocationInput,
 } from "./subagent-dispatch-tracker";
 import { makeFakeDb, type FakeRow } from "../../tests/utils/subagent-invocations-fake-db";
+import { subagentInvocationsTable } from "@minsky/domain/storage/schemas/subagent-invocations-schema";
 import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
 import { decideDispatchRecording } from "../../.minsky/hooks/agent-dispatch-stamp";
 import {
@@ -26,6 +27,7 @@ import {
   type StopRecordingDeps,
 } from "../../.minsky/hooks/record-subagent-invocation";
 import {
+  BACKGROUND_FROM_WORKSPACE,
   FOREGROUND_FROM_WORKSPACE,
   RECORDED_LAUNCHES,
   type RecordedLaunch,
@@ -47,8 +49,9 @@ function makeInput(overrides: Partial<SubagentInvocationInput> = {}): SubagentIn
 }
 
 // ---------------------------------------------------------------------------
-// The three hooks of one launch, run in the order the harness sent their events, against
-// this tracker. Only the effects are replaced: the launch store and the note of an unjoined
+// The three hooks of one launch, against this tracker, in the order of the launch: recorded
+// for the two captured launches, inferred from the reported status for the four taken from
+// transcripts (see the fixture). Only the effects are replaced: the launch store and the note of an unjoined
 // stop are kept in memory, and the stop hook's database step writes through the tracker
 // above the fake database. What decides which row is written is the hooks' own code.
 // ---------------------------------------------------------------------------
@@ -78,6 +81,10 @@ describe("replay of recorded launches through the hooks (mt#6074)", () => {
       noteUnjoined: (agentId) => {
         unjoined.add(agentId);
         return true;
+      },
+      storedLaunch: (agentId) => launches.get(agentId) ?? null,
+      clearUnjoined: (agentId) => {
+        unjoined.delete(agentId);
       },
       record: async (plan) => {
         const rowId = await tracker.recordSubagentInvocation(
@@ -212,6 +219,68 @@ describe("replay of recorded launches through the hooks (mt#6074)", () => {
       parentToolUseId: FOREGROUND_FROM_WORKSPACE.after.tool_use_id,
       endedAt: BASE_DATE,
     });
+  });
+
+  test("a missing dispatch row and a marker that is set: the worker still gets its own row", async () => {
+    // The dispatch-time write did not land, and the folder's marker names the dispatch into
+    // the workspace. Until the first review of this change the worker was written onto it.
+    const otherId = await seedOtherDispatchInto(WORKSPACE);
+    markerRow = otherId;
+
+    await stopAndReport(FOREGROUND_FROM_WORKSPACE);
+
+    expect(store.size).toBe(2);
+    expect(store.get(otherId)).toMatchObject({
+      agentSessionId: null,
+      endedAt: null,
+      outcome: "pending",
+      parentToolUseId: null,
+    });
+    const own = rowsOfWorker(FOREGROUND_FROM_WORKSPACE);
+    expect(own).toHaveLength(1);
+    expect(own[0]?.id).not.toBe(otherId);
+    expect(own[0]).toMatchObject({
+      parentToolUseId: FOREGROUND_FROM_WORKSPACE.after.tool_use_id,
+      endedAt: BASE_DATE,
+    });
+    expect(unjoined.size).toBe(0);
+  });
+
+  test("the same when the marker's row carries another launch's key", async () => {
+    const otherId = await tracker.recordSubagentInvocation(
+      makeInput({
+        outcome: "pending",
+        subagentSessionId: WORKSPACE,
+        parentAgentSessionId: "the-chat-that-dispatched-into-the-workspace",
+        parentToolUseId: "toolu_01DispatchIntoTheWorkspace",
+      })
+    );
+    markerRow = otherId ?? undefined;
+
+    await stopAndReport(BACKGROUND_FROM_WORKSPACE);
+
+    expect(store.size).toBe(2);
+    expect(store.get(String(otherId))).toMatchObject({
+      endedAt: null,
+      parentToolUseId: "toolu_01DispatchIntoTheWorkspace",
+    });
+    expect(rowsOfWorker(BACKGROUND_FROM_WORKSPACE)[0]).toMatchObject({
+      parentToolUseId: BACKGROUND_FROM_WORKSPACE.after.tool_use_id,
+      endedAt: BASE_DATE,
+    });
+  });
+
+  test("the in-memory table refuses a second row for one launch, as the unique index does", async () => {
+    const pair = { parentAgentSessionId: "chat", parentToolUseId: "toolu_01OneLaunch" };
+    const db = makeFakeDb(store);
+    const insert = (id: string) =>
+      db.insert(subagentInvocationsTable).values({ ...makeInput(pair), id });
+
+    await insert("row-a");
+
+    await expect(Promise.resolve(insert("row-b"))).rejects.toThrow("launch pair");
+    await expect(Promise.resolve(insert("row-a"))).rejects.toThrow("id row-a");
+    expect(store.size).toBe(1);
   });
 
   test("two foreground workers one after the other from the same workspace: two rows", async () => {

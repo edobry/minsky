@@ -2,7 +2,8 @@
  * How a stop event is joined to its launch, and what happens when it cannot be (mt#6074).
  *
  * The replay of whole launches against the real tracker is in
- * `src/mcp/subagent-dispatch-tracker.test.ts`, beside the fake database it needs.
+ * `src/mcp/subagent-dispatch-replay.test.ts`; the in-memory table it runs on is
+ * `tests/utils/subagent-invocations-fake-db.ts`.
  */
 import { describe, expect, mock, test } from "bun:test";
 import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
@@ -102,7 +103,7 @@ describe("buildInvocationInput", () => {
 });
 
 describe("recordSubagentStop", () => {
-  function deps(launches: Record<string, DispatchStamp> = {}) {
+  function deps(launches: Record<string, DispatchStamp> = {}, storedMeanwhile?: DispatchStamp) {
     const written: RecordingPlan[] = [];
     const unjoined = new Map<string, UnjoinedStop>();
     const stopDeps: StopRecordingDeps = {
@@ -113,7 +114,13 @@ describe("recordSubagentStop", () => {
         }),
       noteUnjoined: (agentId, stop) => {
         unjoined.set(agentId, stop);
+        // A launch stored between the stop's first look and its note.
+        if (storedMeanwhile) launches[agentId] = storedMeanwhile;
         return true;
+      },
+      storedLaunch: (id) => launches[id] ?? null,
+      clearUnjoined: (agentId) => {
+        unjoined.delete(agentId);
       },
       record: (plan): Promise<StopRecordingResult> => {
         written.push(plan);
@@ -156,6 +163,23 @@ describe("recordSubagentStop", () => {
     expect(result.outcome).toBe("recorded");
     expect(written).toHaveLength(1);
     expect(written[0]?.join).toEqual({ launch, source: "launch-event" });
+    expect(unjoined.size).toBe(0);
+  });
+
+  test("a launch stored while the stop was being noted is found by the second look", async () => {
+    // The race of a background worker: its stop reads the store before the launch is stored,
+    // and `record-agent-launch` looks for a note before the note is written.
+    const { stop, after } = BACKGROUND_FROM_WORKSPACE;
+    const launch = {
+      parentAgentSessionId: after.session_id,
+      parentToolUseId: String(after.tool_use_id),
+    };
+    const { stopDeps, written, unjoined } = deps({}, launch);
+
+    const result = await recordSubagentStop(stop, null, stopDeps, NOW_MS);
+
+    expect(result.outcome).toBe("recorded");
+    expect(written.map((plan) => plan.join)).toEqual([{ launch, source: "stored-launch" }]);
     expect(unjoined.size).toBe(0);
   });
 

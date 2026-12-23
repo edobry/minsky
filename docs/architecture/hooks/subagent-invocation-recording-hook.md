@@ -88,8 +88,8 @@ launched it. See "How a launch and its worker are joined" below for where the ho
   `tasks.dispatch-recover` write the marker, nothing clears it, and in a workspace it names the
   dispatch INTO that workspace, not a worker launched from a chat in it. The marker's row is
   taken in one case, a launch row that has ended while the marker's row is open and has no
-  launch key of its own (a worker continued after a recovery). Not handled yet: a stop whose
-  launch key names no row goes to the marker's row, also when that row has another launch's key.
+  launch key of its own (a worker continued after a recovery). A stop whose launch key names no
+  row never takes the marker's row: it gets a row of its own, under a new id.
 - **Unresolved task id** — the hook records anyway, sending `UNKNOWN_TASK_ID`; the tracker's
   UPDATE path drops the sentinel so the real dispatch-time `task_id` survives. Same treatment
   `UNKNOWN_AGENT_TYPE` gets for `agent_type`.
@@ -182,7 +182,10 @@ transcripts were reported at once, like a background launch, the rest when finis
 the top-level chat's `session_id` and the call's `tool_use_id` in both.
 
 `record-agent-launch` also closes the row of a background worker whose unjoined note already
-exists when the launch is reported: that worker stopped before its launch was stored.
+exists when the launch is reported: that worker stopped before its launch was stored. The stop
+hook, for its part, asks the launch store once more after writing its note. `record-agent-launch`
+stores first and looks for a note second, so one of the two always sees the other; when both do,
+both write the same row.
 
 ### The stamp in older prompts
 
@@ -204,8 +207,11 @@ Not covered:
   its stop stays noted as unjoined. Three workers between 2026-12-22T20:44Z and 2026-12-23T02:15Z
   had no stored launch and no transcript on the Mac that recorded them; why their launch was not
   reported is not known.
-- A background worker that reads the launch store before it is written, and writes its note after
-  `record-agent-launch` looked for one, keeps its `pending` row.
+- A second stop of a worker whose row has ended (a worker that was sent a further message) is
+  written to the marker's row when that row is open and has no launch key, which is the same
+  shape as a worker continued after a recovery.
+- The task id read from the worker's folder is the launching chat's, and it replaces the task
+  id the dispatch gave the row.
 - `record-agent-dispatch` still joins the open row of a workspace that the prompt names. Two
   workers running at the same time, launched with prompts naming the same workspace, can share
   one dispatch row.

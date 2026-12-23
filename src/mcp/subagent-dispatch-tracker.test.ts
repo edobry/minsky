@@ -1325,6 +1325,42 @@ describe("SubagentDispatchTracker — owner and close (mt#5610)", () => {
     });
   });
 
+  // The id is the marker of the worker's folder, which is the launching chat's. A launch
+  // whose own row is missing must not be written onto the dispatch into that workspace.
+  test("a launch key that names no row inserts its own row, whatever the id names (mt#6074)", async () => {
+    const other = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_other" };
+    const keyedId = await record({
+      outcome: "pending",
+      subagentSessionId: "another-workspace",
+      ...other,
+    });
+    const keylessId = await record({ outcome: "pending" });
+    // The stop hook sends no workspace.
+    const mine = {
+      parentAgentSessionId: DISPATCHED_BY,
+      parentToolUseId: "toolu_mine",
+      subagentSessionId: null,
+    };
+
+    const viaKeyed = await record({ id: keyedId as string, endedAt: hoursAgo(1), ...mine });
+    const viaKeyless = await record({
+      id: keylessId as string,
+      endedAt: hoursAgo(1),
+      ...mine,
+      parentToolUseId: "toolu_mine_too",
+    });
+
+    expect(viaKeyed).not.toBe(keyedId);
+    expect(viaKeyless).not.toBe(keylessId);
+    expect(store.size).toBe(4);
+    expect(store.get(viaKeyed as string)).toMatchObject({ parentToolUseId: "toolu_mine" });
+    expect(store.get(keyedId as string)).toMatchObject({
+      endedAt: null,
+      parentToolUseId: "toolu_other",
+    });
+    expect(store.get(keylessId as string)).toMatchObject({ endedAt: null, parentToolUseId: null });
+  });
+
   test("closeInvocations reports a failed write as null", async () => {
     const failing = new SubagentDispatchTracker({
       update() {

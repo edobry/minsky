@@ -9,7 +9,14 @@
  * - **transcript**: a launch as the launching chat's transcript recorded it. The ids, the
  *   folder, the launch mode and the reported status are the recorded ones; the event envelope
  *   around them follows the capture. Workers launched from a workspace and workers launched by
- *   a worker come from here, because no capture of them exists.
+ *   a worker come from here, because no capture of them exists. For these four, the stop
+ *   event and the order of the events were never observed: both are BUILT here, from the
+ *   launch's ids and its reported status (`completed` is taken to mean the stop came first).
+ *   So for them the replay assumes that the stop carries the launching call's `session_id`
+ *   and `cwd`, and for a worker of a worker the top-level chat's `session_id`.
+ *
+ * The capture ran in a scratch folder, not in the main checkout. Both are folders that are no
+ * workspace, which is all the hooks read from the path.
  *
  * Prompts, descriptions and replies are left out: only identifiers and fields the hooks read.
  * Home folders are shortened to `/Users/x`, and the capture's scratch folder to
@@ -22,10 +29,14 @@ export interface RecordedLaunch {
   source: "capture" | "transcript";
   /** Claude Code version that produced the record. */
   version: string;
-  /** Which event came first. A foreground launch reports only after its worker stopped. */
+  /**
+   * Which event came first. A foreground launch reports only after its worker stopped.
+   * Recorded for `capture`; for `transcript` inferred from the reported status.
+   */
   order: "stop-then-launch" | "launch-then-stop";
   before: ToolHookInput;
   after: ToolHookInput;
+  /** Recorded for `capture`; for `transcript` built from the launch's fields. */
   stop: StopHookInput;
 }
 
@@ -131,7 +142,7 @@ const CAPTURE_TRANSCRIPT = `${PROJECTS}/-private-tmp-capture-work/${CAPTURE_SESS
 
 /** Foreground, from a folder that is no workspace: the capture. */
 export const FOREGROUND_FROM_MAIN_FOLDER = recorded({
-  name: "foreground from the main folder",
+  name: "foreground from a folder that is no workspace",
   source: "capture",
   version: "2.1.353",
   sessionId: CAPTURE_SESSION,
@@ -146,7 +157,7 @@ export const FOREGROUND_FROM_MAIN_FOLDER = recorded({
 
 /** Background, from a folder that is no workspace: the capture. */
 export const BACKGROUND_FROM_MAIN_FOLDER = recorded({
-  name: "background from the main folder",
+  name: "background from a folder that is no workspace",
   source: "capture",
   version: "2.1.353",
   sessionId: CAPTURE_SESSION,

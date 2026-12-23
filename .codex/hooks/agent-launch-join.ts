@@ -175,7 +175,10 @@ export function noteUnjoinedStop(
   if (!file) return false;
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify(stop)}\n`, "utf-8");
+    // Rename into place, so `record-agent-launch` never reads half a note and takes it for none.
+    const temp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(temp, `${JSON.stringify(stop)}\n`, "utf-8");
+    fs.renameSync(temp, file);
   } catch {
     // intentional-swallow: reported through the return value; the caller logs it.
     return false;

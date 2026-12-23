@@ -150,6 +150,8 @@ describe("unjoined stops (mt#6074)", () => {
     expect(readUnjoinedStop(WORKER, dir)).toBeNull();
 
     expect(noteUnjoinedStop(WORKER, note, NOW, dir)).toBe(true);
+    // Renamed into place: no half-written file is left beside the note.
+    expect(readdirSync(dir)).toEqual([`${WORKER}.json`]);
     expect(readUnjoinedStop(WORKER, dir)).toEqual(note);
 
     clearUnjoinedStop(WORKER, dir);

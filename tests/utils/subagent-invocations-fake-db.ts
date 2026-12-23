@@ -4,8 +4,11 @@
  *
  * It implements the part of the drizzle query builder the tracker uses: select, insert and
  * update, with WHERE support by rendering the condition through `PgDialect` and reading the
- * SQL back. Moved here unchanged from `src/mcp/subagent-dispatch-tracker.test.ts`, so a second
+ * SQL back. Moved here from `src/mcp/subagent-dispatch-tracker.test.ts`, so a second
  * test file can run the real tracker.
+ *
+ * It enforces the primary key and the UNIQUE index on the launch pair, and rejects a write
+ * that breaks either, as Postgres does.
  */
 import { PgDialect } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -317,6 +320,34 @@ function findTopLevelAnd(clause: string): number {
  *   - insert().values() → Promise<void>
  *   - update().set().where() → Promise<void>
  */
+/**
+ * The two constraints of the real table that decide which row a write lands on: the primary
+ * key, and the UNIQUE index on the launch pair. `ownId` is the row being updated, or null for
+ * an INSERT.
+ */
+function constraintViolation(
+  store: Map<string, FakeRow>,
+  row: FakeRow,
+  ownId: string | null
+): Error | null {
+  if (ownId === null && store.has(row.id)) {
+    return new Error(`duplicate key value violates unique constraint (id ${row.id})`);
+  }
+  if (row.parentAgentSessionId == null || row.parentToolUseId == null) return null;
+  for (const other of store.values()) {
+    if (other.id === (ownId ?? row.id) && ownId !== null) continue;
+    if (
+      other.parentAgentSessionId === row.parentAgentSessionId &&
+      other.parentToolUseId === row.parentToolUseId
+    ) {
+      return new Error(
+        `duplicate key value violates unique constraint (launch pair ${row.parentToolUseId})`
+      );
+    }
+  }
+  return null;
+}
+
 export function makeFakeDb(store: Map<string, FakeRow>): PostgresJsDatabase {
   function rows(): FakeRow[] {
     return Array.from(store.values());
@@ -464,7 +495,17 @@ export function makeFakeDb(store: Map<string, FakeRow>): PostgresJsDatabase {
       return {
         values(input: SubagentInvocationInput) {
           const row = inputToRow(input);
-          store.set(row.id, row);
+          const conflict = constraintViolation(store, row, null);
+          if (!conflict) store.set(row.id, row);
+          if (conflict) {
+            // Rejects where Postgres would, at the await.
+            return {
+              onConflictDoUpdate: (_opts: unknown) => Promise.reject(conflict),
+              returning: (_fields?: unknown) => Promise.reject(conflict),
+              then: (_resolve: (v: void) => void, reject: (e: unknown) => void) =>
+                Promise.reject(conflict).catch(reject),
+            };
+          }
           return {
             onConflictDoUpdate(_opts: unknown): Promise<void> {
               return Promise.resolve();
@@ -498,7 +539,16 @@ export function makeFakeDb(store: Map<string, FakeRow>): PostgresJsDatabase {
               const updated: Array<{ id: string }> = [];
               for (const [id, row] of store) {
                 if (pred(row)) {
-                  store.set(id, { ...row, ...(updates as Partial<FakeRow>) } as FakeRow);
+                  const next = { ...row, ...(updates as Partial<FakeRow>) } as FakeRow;
+                  const conflict = constraintViolation(store, next, id);
+                  if (conflict) {
+                    const failed = Promise.reject(conflict);
+                    failed.catch(() => {});
+                    return Object.assign(failed, {
+                      returning: (_fields?: unknown) => Promise.reject(conflict),
+                    });
+                  }
+                  store.set(id, next);
                   updated.push({ id });
                 }
               }

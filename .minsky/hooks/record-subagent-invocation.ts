@@ -24,7 +24,12 @@ import { readInput } from "./types";
 import type { StopHookInput } from "./types";
 import { resolveTranscriptCandidates } from "./transcript";
 import { findStampInTranscriptLines, type DispatchStamp } from "./agent-dispatch-stamp";
-import { noteUnjoinedStop, readStoredLaunch, type UnjoinedStop } from "./agent-launch-join";
+import {
+  clearUnjoinedStop,
+  noteUnjoinedStop,
+  readStoredLaunch,
+  type UnjoinedStop,
+} from "./agent-launch-join";
 // Type-only, so it erases at compile time and cannot load a domain module ahead of the
 // bootstrap below.
 import type { ObservedSubagentInvocationOutcome } from "../../packages/domain/src/storage/schemas/subagent-invocations-schema";
@@ -215,8 +220,8 @@ export type RecordingDecision =
  * join is worse than no join.
  *
  * Best-effort by construction: a missing path, an unreadable file, or a
- * transcript with no stamp all return null, and the caller falls through to the
- * pre-mt#2292 keys.
+ * transcript with no stamp all return null. With no stored launch either, the stop
+ * is then noted as unjoined and nothing is written (mt#6074).
  *
  * Exported for testing.
  */
@@ -228,8 +233,8 @@ export function recoverDispatchStamp(
   try {
     return findStampInTranscriptLines(readFile(agentTranscriptPath).split("\n"));
   } catch {
-    // Unreadable transcript — the join degrades, the write still proceeds on
-    // the older keys. Not silent: the caller records which key it used.
+    // Unreadable transcript: no stamp. Not silent: without a stored launch the caller
+    // notes the stop as unjoined and warns.
     return null;
   }
 }
@@ -419,6 +424,9 @@ export interface RecordingPlan {
 export interface StopRecordingDeps {
   resolveJoin: (input: StopHookInput, knownLaunch: DispatchStamp | null) => ResolvedJoin | null;
   noteUnjoined: (agentId: string, stop: UnjoinedStop) => boolean;
+  /** The launch store alone, asked once more after the note is written. */
+  storedLaunch: (agentId: string) => DispatchStamp | null;
+  clearUnjoined: (agentId: string) => void;
   record: (plan: RecordingPlan) => Promise<StopRecordingResult>;
 }
 
@@ -457,7 +465,19 @@ async function recordInvocation(
         `[record-subagent-invocation] warn: the unjoined stop of ${agentId} could not be noted\n`
       );
     }
-    return { outcome: "unjoined", workspace: subagentSessionId };
+    // Once more, now that the note is there. A background launch can be stored between the
+    // first look and the note. `record-agent-launch` stores first and then looks for a note,
+    // so one of the two always sees the other; when both do, both write the same row.
+    const late = deps.storedLaunch(agentId);
+    if (!late) return { outcome: "unjoined", workspace: subagentSessionId };
+    const result = await deps.record({
+      input,
+      agentId,
+      join: { launch: late, source: "stored-launch" },
+      subagentSessionId,
+    });
+    if (result.outcome === "recorded") deps.clearUnjoined(agentId);
+    return result;
   }
 
   return deps.record({ input, agentId, join, subagentSessionId });
@@ -533,10 +553,10 @@ async function recordJoined(plan: RecordingPlan): Promise<StopRecordingResult> {
  * missing dispatch row means an INSERT of this launch's own row, and an existing row keeps
  * the workspace its dispatch gave it.
  *
- * `id`, from the folder's current-invocation marker, is still sent. The tracker ranks it
- * after the launch key and uses it for a worker continued after a recovery (mt#6144).
- * Not handled yet: when the launch key names no row and the marker names one, the tracker
- * takes the marker's row, also when that row belongs to another launch.
+ * `id`, from the folder's current-invocation marker, is still sent. The tracker uses it in
+ * one case, a worker continued after a recovery (mt#6144): the launch's row has ended and
+ * the marker's row is open with no launch of its own. When the launch key names no row, the
+ * tracker inserts this launch's row and leaves the marker's row alone.
  *
  * Pure, so a test can see exactly which keys reach the tracker.
  */
@@ -834,9 +854,9 @@ export async function recordFailureBestEffort(
  * Session workspaces are stored at `~/.local/state/minsky/sessions/<sessionId>`.
  * The session id is a UUID; we take the last non-empty path segment.
  *
- * Used as the upsert correlation key by `recordSubagentInvocation` — both
- * dispatch-time and SubagentStop-time writes resolve to the same session id
- * so the upsert finds the pending row.
+ * Not a key for the row (mt#6074): a worker runs in the folder of the chat that
+ * launched it, so this is that chat's workspace. It decides whether a workspace is
+ * classified, where the folder's marker is read, and what the skip warning names.
  *
  * Returns null if the cwd doesn't have an extractable session id (e.g.,
  * empty, no sessions/ segment).
@@ -949,6 +969,8 @@ async function resolveTaskId(cwd: string): Promise<string | null> {
 const REAL_STOP_DEPS: StopRecordingDeps = {
   resolveJoin: (input, knownLaunch) => resolveStopJoin(input, knownLaunch),
   noteUnjoined: (agentId, stop) => noteUnjoinedStop(agentId, stop),
+  storedLaunch: (agentId) => readStoredLaunch(agentId),
+  clearUnjoined: (agentId) => clearUnjoinedStop(agentId),
   record: (plan) => recordJoined(plan),
 };
 
