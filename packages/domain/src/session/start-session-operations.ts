@@ -663,12 +663,8 @@ Navigate to your main workspace and try again:
       // worked without commits reads `stale` here yet holds fresh presence
       // claims, and the gate refuses for it).
       //
-      // `gitService` is DELIBERATELY not passed: deleteSessionImpl's
-      // remote-branch deletion runs only when it is present, and recovery
-      // case (a) (`recoverFromRemoteBranch`) is about to base the new session
-      // ON that remote branch — the delete must not destroy the recovery
-      // source. The git-state guard inside is unaffected (it falls back to
-      // its own createGitService()).
+      // `gitService` is not passed: the git-state guard inside falls back to its
+      // own createGitService().
       const { deleteSessionImpl } = await import("./session-lifecycle-operations");
       const db = deps.db;
       const provider = deps.persistenceProvider;

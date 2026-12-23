@@ -548,7 +548,7 @@ describe("createAskWithFormLint", () => {
         repo,
         {
           kind: KIND_AUTHORIZATION_APPROVE,
-          title: "Grant a permission",
+          title: "I need a permission granted",
           question,
         },
         { workspaceRoot: NONEXISTENT_WORKSPACE_ROOT }
@@ -579,7 +579,7 @@ describe("createAskWithFormLint", () => {
       repo,
       {
         kind: KIND_AUTHORIZATION_APPROVE,
-        title: "Approve one GitHub App permission",
+        title: "I need one GitHub App permission",
         question,
       },
       { workspaceRoot: NONEXISTENT_WORKSPACE_ROOT }

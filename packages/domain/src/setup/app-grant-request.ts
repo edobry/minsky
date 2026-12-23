@@ -125,20 +125,20 @@ export function buildAppGrantRequestAsk(input: BuildAppGrantRequestInput): AppGr
   };
 
   const question = [
-    `**Grant the ${slug} GitHub App access to \`${repo}\`.**`,
+    `**I need the ${slug} GitHub App to have access to \`${repo}\`.**`,
     "",
     `The installation does not currently cover this repository, so Minsky cannot open a pull request on it — and because the reviewer bot rides the same App's webhooks, the session → PR → review → merge loop is blocked, not just PR creation.`,
     "",
     settingsUrl
-      ? `Grant it here: ${settingsUrl} — pick \`${repo}\` under Repository access, then Save.`
-      : `Grant it under GitHub → Settings → Applications → Installed GitHub Apps → ${slug} → Repository access.`,
+      ? `Please grant it here: ${settingsUrl} — pick \`${repo}\` under Repository access, then Save.`
+      : `Please grant it under GitHub → Settings → Applications → Installed GitHub Apps → ${slug} → Repository access.`,
     "",
     `Nothing is broken; onboarding is waiting on this. Minsky notices the grant on its own — there is nothing to confirm here afterwards. Decline if you would rather not.`,
   ].join("\n");
 
   return {
     kind: APP_GRANT_REQUEST_ASK_KIND,
-    title: `Grant ${slug} access to ${repo}`,
+    title: `Please grant ${slug} access to ${repo}`,
     question,
     metadata: { [APP_GRANT_REQUEST_METADATA_KEY]: payload },
   };

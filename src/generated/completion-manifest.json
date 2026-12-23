@@ -2310,14 +2310,6 @@
               "takesValue": true
             },
             {
-              "flags": ["--show-effort"],
-              "description": "Include effort estimates if available"
-            },
-            {
-              "flags": ["--show-priority"],
-              "description": "Include priority information if available"
-            },
-            {
               "flags": ["--json"],
               "description": "Output in JSON format"
             },
@@ -2923,6 +2915,46 @@
             }
           ],
           "commandId": "tasks.expire-remainder"
+        },
+        {
+          "name": "main-goal",
+          "description": "main-goal commands",
+          "subcommands": [
+            {
+              "name": "set",
+              "description": "Mark a task as the main goal of a chat, by the name the chat carries in the app. A chat has one main goal: the task that carried its mark before loses it, and the answer names it.",
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "ID of the task to mark (e.g. mt#123)"
+                },
+                {
+                  "name": "chat",
+                  "required": true,
+                  "description": "Name of the chat whose main goal this is, in quotes"
+                }
+              ],
+              "commandId": "tasks.main-goal.set"
+            },
+            {
+              "name": "clear",
+              "description": "Take the main-goal mark off a task. Its chat then has no main goal.",
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "The task, e.g. \"mt#123\""
+                }
+              ],
+              "commandId": "tasks.main-goal.clear"
+            },
+            {
+              "name": "list",
+              "description": "List the tasks marked as a chat's main goal, each with its chat. Whether a goal moves is shown by `bun scripts/standing-goals.ts`.",
+              "commandId": "tasks.main-goal.list"
+            }
+          ]
         }
       ]
     },
@@ -3494,7 +3526,7 @@
             },
             {
               "flags": ["--commit-timeout-ms"],
-              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 10 minutes.",
+              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 12 minutes.",
               "takesValue": true
             },
             {
@@ -6799,6 +6831,23 @@
                 }
               ],
               "commandId": "capacity.plans"
+            },
+            {
+              "name": "wait",
+              "description": "Command line only. Waits without using Claude until Claude capacity is back (a used reset or the weekly renewal seen in a stored reading), then prints the new levels and ends. It also ends, with its own word and a nonzero exit code, when readings stopped, Conductor's jobs do not run or the time is over. Start it with Bash and run_in_background: true. Reads two local files; opens no database, asks no provider and writes nothing.",
+              "options": [
+                {
+                  "flags": ["--max-minutes"],
+                  "description": "Give up after this many minutes (then 15 more awake minutes, so a Mac that just woke gets its reading first). Default: no limit of its own.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--state-dir"],
+                  "description": "Another folder with copies of Conductor's two files, for a check by hand. Default: the Conductor state folder of this Mac.",
+                  "takesValue": true
+                }
+              ],
+              "commandId": "capacity.wait"
             }
           ]
         }

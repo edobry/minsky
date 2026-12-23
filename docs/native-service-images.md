@@ -34,7 +34,8 @@ translated before using the native image.
   [Native CLI limitations](cli-native-distribution.md) also apply to tool calls
   that need project code, checkout scripts or external programs.
 - Reviewer runs `/app/reviewer` with the [usual service settings](../services/reviewer/DEPLOY.md).
-  It embeds its migration journal and SQL. Unset `MINSKY_REVIEWER_MIGRATIONS` to apply
+  It embeds its migration journal and SQL. Postgres' parser, which the migration rule
+  reads them with, is the file `/app/storage/libpg-query.wasm` beside it. Unset `MINSKY_REVIEWER_MIGRATIONS` to apply
   at startup, or set it to `verify` after migrating out of band. Use `/ready` for
   traffic admission. The Claude provider's file helper runs separately under Bun
   via `/app/reviewer-bun`. The image does not install a Claude CLI or supply logins.

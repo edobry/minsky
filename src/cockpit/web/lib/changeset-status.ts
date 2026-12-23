@@ -152,3 +152,18 @@ export function deriveNeedsYou({ state, approved, checks }: NeedsYouInput): Need
   // Open, no review yet, nothing failing.
   return { level: "waiting", kind: "awaiting-review", headline: "Awaiting review" };
 }
+
+/**
+ * The Review card's line. It says "ready to merge" only for checks that were read and all passed,
+ * so it cannot disagree with the CI card below it (mt#6146).
+ */
+export function reviewHeadline(input: NeedsYouInput): string {
+  if (input.approved !== true) return "Awaiting reviewer approval";
+  const { kind } = deriveNeedsYou(input);
+  if (kind === "ci-failing") return "Approved — CI failing";
+  if (kind === "ci-running") return "Approved — CI running";
+  if (kind !== "awaiting-merge") return "Approved";
+  return input.checks?.allPassed && !input.checks.notConfirmed
+    ? "Approved — ready to merge"
+    : "Approved — CI not confirmed";
+}
