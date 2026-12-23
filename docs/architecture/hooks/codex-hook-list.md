@@ -71,7 +71,7 @@ directory inside the repository.
 - The checks behind the guard dispatcher do not run on Codex.
 - Codex does not set `CLAUDE_PROJECT_DIR`. A script that sizes its own time budget from Claude's list
   uses its default of 15 seconds there, whatever timeout the Codex list gives it.
-- No test here can notice that a newer Codex behaves differently. The trust check says when the installed
-  version is not the one the contract was checked against.
-- Not checked with a real Codex yet: the generated list from start to end, and the names hooks see for
-  Minsky's own tools.
+- No test here can notice that a newer Codex behaves differently. The trust check names the facts in the
+  contract that were measured on another version than the installed one.
+- Not checked with a real Codex yet: the generated list from start to end, the names hooks see for
+  Minsky's own tools, and the trust check in a Codex home that trusts the project.
