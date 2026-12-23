@@ -17,13 +17,18 @@
 // harness gave up silently. This bound fires earlier and says so. A changed error set, a
 // fresh user turn (`stop_hook_active === false`) or a clean run resets the count.
 //
+// Reuse of a pass (mt#6165): a root whose tree is exactly the one that last passed is not
+// checked again — see typecheck-proof.ts. Only a pass is reused; a failing root is compiled
+// on every stop, so the repeat bound above is unchanged.
+//
 // Consolidates: typecheck-on-stop.sh, typecheck-on-subagent-stop.sh, typecheck-tracked-roots.sh
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "fs";
-import { readInput, execSync, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
+import { readInput, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { StopHookInput } from "./types";
 import { recordFireLogEntry } from "./fire-log";
+import { checkRootWithProof, recordTypecheckRun } from "./typecheck-proof";
 
 /** This guard's fire-log identifier (mt#5081). */
 const GUARD_NAME = "typecheck-on-stop";
@@ -301,10 +306,17 @@ async function main(): Promise<void> {
 
   // Per-root timeout: 15s each — prevents one hung check from consuming the entire hook budget
   const PER_ROOT_TIMEOUT_MS = 15_000;
+  // Longest wait for another process's proof: its check can take the per-root limit.
+  const MAX_WAIT_MS = PER_ROOT_TIMEOUT_MS + 5_000;
+  // Of the 60 s the settings give this hook, what waiting and checking may use together.
+  const HOOK_BUDGET_MS = 55_000;
+  // Kept free per root still to check: the check itself and the fingerprints around it
+  // (two of them after a wait, two git commands of at most 3 s each).
+  const ROOT_RESERVE_MS = PER_ROOT_TIMEOUT_MS + 12_000;
   const failures: RootFailure[] = [];
   const inconclusive: string[] = [];
 
-  for (const root of roots) {
+  for (const [index, root] of roots.entries()) {
     if (!existsSync(root)) continue;
     if (!existsSync(`${root}/tsconfig.json`)) continue;
 
@@ -314,19 +326,38 @@ async function main(): Promise<void> {
     const localBinary = resolveTsgoBinary(root);
     if (!localBinary) continue;
 
-    const result = execSync([localBinary, "--noEmit"], {
-      cwd: root,
-      timeout: PER_ROOT_TIMEOUT_MS,
+    // A pass for exactly this tree is reused instead of checked again, and of several turns
+    // ending together one checks while the rest wait for its proof (typecheck-proof.ts).
+    // The wait ends early enough that this root and every later one can still be checked
+    // for themselves inside the hook's own time limit.
+    const rootStartMs = Date.now();
+    const rootsLeft = roots.length - index;
+    const result = checkRootWithProof({
+      root,
+      checker: localBinary,
+      timeoutMs: PER_ROOT_TIMEOUT_MS,
+      waitDeadlineMs: Math.min(
+        rootStartMs + MAX_WAIT_MS,
+        startMs + HOOK_BUDGET_MS - rootsLeft * ROOT_RESERVE_MS
+      ),
+    });
+    recordTypecheckRun({
+      hook: GUARD_NAME,
+      event: fireLogEvent,
+      sessionId: input.session_id,
+      root,
+      result,
+      durationMs: Date.now() - rootStartMs,
     });
 
     // Skip a hung root — don't block the hook on it — but remember it was not verified.
-    if (result.timedOut) {
+    if (result.kind === "timeout") {
       inconclusive.push(root);
       continue;
     }
 
-    if (result.exitCode !== 0) {
-      failures.push({ root, output: result.stdout || result.stderr });
+    if (result.kind === "fail") {
+      failures.push({ root, output: result.output });
     }
   }
 
