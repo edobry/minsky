@@ -22,7 +22,7 @@ metadata:
     tests:
       - eslint-rules/no-db-call-in-loop.test.js
       - eslint-rules/no-unguarded-bulk-upsert.test.js
-    coverage: "partial: in service code, one lint rule reports a database call made once per item of a loop over a collection or of a map, forEach or flatMap callback, raw SQL included and also through a function of the same file, and the other reports a Drizzle upsert of many rows that has no change condition; this does not see scripts, tests or the Cockpit's web code, a query or a loop behind another file, a while loop, a function passed by name, an upsert written as raw SQL, an upsert whose change condition is wrong, or rows deleted and inserted again."
+    coverage: "partial: in service code, one lint rule reports a database call made once per item of a loop over a collection or of a map, forEach or flatMap callback, also through a function of the same file, where raw SQL counts only as a `sql` template that is awaited where it is written, a `sql.unsafe` call or an `execute` call on a database object, and the other reports a Drizzle upsert of many rows that has no change condition; this does not see scripts, tests or the Cockpit's web code, a query or a loop behind another file, a while loop, a function passed by name, a `sql` template that is stored, returned or collected before it is awaited, a database object under a name the rule does not know, an upsert written as raw SQL, an upsert whose change condition is wrong, or rows deleted and inserted again."
 ---
 
 # Batch owner lookups

@@ -25,9 +25,12 @@ import {
   resolveBehavior,
   structuralProblems,
   type Behavior,
+  type CheckPointer,
 } from "@minsky/domain/rules/behaviors";
 import { getEnforcement } from "@minsky/domain/rules/enforcement-mapping";
+import { dispatcherTable } from "@minsky/domain/rules/guard-tables";
 import { RULE_BUNDLES, type RuleBundle } from "@minsky/domain/rules/rule-bundles";
+import { GUARD_REGISTRY } from "../../../.minsky/hooks/registry";
 import { scanCommandIds } from "../../utils/test-utils/command-source-scan";
 import { projectFiles } from "./project-files";
 import { renderList, renderStatus } from "./render";
@@ -35,11 +38,24 @@ import { behaviorsReport } from "./report";
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const HOOK_BEHAVIOR = "edit-canonical-source";
+/** The type the rule-to-check list gives a Claude Code hook. */
+const CLAUDE_HOOK_TYPE = "claude-code-hook" as const;
 const LIST = "list";
 const STATUS = "status";
 const repo = projectFiles(REPO_ROOT);
 const behaviors = loadBehaviors(repo);
 const bundles: readonly RuleBundle[] = RULE_BUNDLES;
+/** The behavior files this repository holds. A new file is added here by hand. */
+const EIGHT = [
+  "preserve-active-tests",
+  "edit-canonical-source",
+  "batch-owner-lookups",
+  "edit-only-in-workspace",
+  "never-print-secrets",
+  "never-guess-workspace-paths",
+  "log-errors-with-cause",
+  "no-task-ids-in-docs",
+] as const;
 
 function behaviorNamed(name: string): Behavior {
   const behavior = behaviors.find((candidate) => candidate.name === name);
@@ -49,16 +65,54 @@ function behaviorNamed(name: string): Behavior {
 
 const stem = (file: string) => basename(file).replace(/\.[a-z]+$/, "");
 
+/** How the entry of the rule-to-check list reads for a check pointer of each kind. */
+function listedAs(check: CheckPointer): { kind: string; file: string } | null {
+  const mechanisms = getEnforcement(check.entry)?.mechanisms ?? [];
+  if (check.kind === "eslint") {
+    const [lint] = mechanisms;
+    return lint?.type === "eslint"
+      ? { kind: check.kind, file: `${lint.eslintRuleId.replace("custom/", "")}.js` }
+      : null;
+  }
+  if (check.kind === "claude-hook") {
+    const hook = mechanisms.find((m) => m.type === CLAUDE_HOOK_TYPE && !m.dispatcherGuard);
+    return hook ? { kind: check.kind, file: basename(hook.configPath ?? "") } : null;
+  }
+  if (check.kind === "dispatched-guard") {
+    // The entry names the guard, and the guard's source file carries that name.
+    const guard = mechanisms.find((m) => m.type === CLAUDE_HOOK_TYPE && m.dispatcherGuard);
+    return guard?.type === CLAUDE_HOOK_TYPE
+      ? { kind: check.kind, file: `${guard.dispatcherGuard}.ts` }
+      : null;
+  }
+  // The entry names the pipeline; the pipeline imports the file that holds the step.
+  const step = mechanisms.find((m) => m.type === "git-hook" && m.pipelineStep);
+  const pipeline = repo.read(step?.configPath ?? "") ?? "";
+  return step && pipeline.includes(`"./${stem(check.file)}"`)
+    ? { kind: check.kind, file: basename(check.file) }
+    : null;
+}
+
 describe("the behavior files of this repository", () => {
-  test("are the three units that rule-bundles.ts defines", () => {
-    expect(behaviors.map((behavior) => behavior.name).sort()).toEqual(
-      bundles.map((bundle) => bundle.id).sort()
-    );
+  test("are eight: the three units of rule-bundles.ts and five more", () => {
+    expect(behaviors.map((behavior) => behavior.name)).toEqual([...EIGHT].sort());
+    for (const bundle of bundles) expect(EIGHT).toContain(bundle.id);
   });
 
-  for (const bundle of bundles) {
-    describe(bundle.id, () => {
-      const behavior = behaviorNamed(bundle.id);
+  test("between them use every kind of check the loader knows", () => {
+    const kinds = new Set(behaviors.flatMap((behavior) => behavior.checks.map((c) => c.kind)));
+    expect([...kinds].sort()).toEqual([
+      "claude-hook",
+      "dispatched-guard",
+      "eslint",
+      "pre-commit-step",
+    ]);
+  });
+
+  for (const name of EIGHT) {
+    describe(name, () => {
+      const behavior = behaviorNamed(name);
+      const bundle = bundles.find((candidate) => candidate.id === name);
       const status = resolveBehavior(behavior, repo);
 
       test("each rule file exists and holds the quoted sentence exactly once", () => {
@@ -86,12 +140,7 @@ describe("the behavior files of this repository", () => {
 
       test("each check is the entry of that id in the rule-to-check list", () => {
         for (const check of behavior.checks) {
-          const [mechanism] = getEnforcement(check.entry)?.mechanisms ?? [];
-          const listed =
-            mechanism?.type === "eslint"
-              ? { kind: "eslint", file: `${mechanism.eslintRuleId.replace("custom/", "")}.js` }
-              : { kind: "claude-hook", file: basename(mechanism?.configPath ?? "") };
-          expect({ entry: check.entry, ...listed }).toEqual({
+          expect({ entry: check.entry, ...listedAs(check) }).toEqual({
             entry: check.entry,
             kind: check.kind,
             file: basename(check.file),
@@ -99,7 +148,12 @@ describe("the behavior files of this repository", () => {
         }
       });
 
-      test("carries what today's unit carries: rules, skill, checks and file kinds", () => {
+      test("carries what its unit in rule-bundles.ts carries, if it has one", () => {
+        if (!bundle) {
+          // The five later behaviors have no unit; the test above ties them to the list.
+          expect(bundles.map((candidate) => candidate.id)).not.toContain(name);
+          return;
+        }
         const rules = behavior.guidance.filter((pointer) => pointer.kind === "rule");
         const skills = behavior.guidance.filter((pointer) => pointer.kind === "skill");
         expect(rules.map((pointer) => pointer.name)).toEqual([...bundle.rules]);
@@ -138,26 +192,22 @@ describe("an exported copy", () => {
 
   test("passes every structural check of the format under .agents/behaviors/", () => {
     const exported = projectFiles(root);
-    expect(exported.listFolders(BEHAVIORS_EXPORT_DIR).sort()).toEqual(
-      bundles.map((bundle) => bundle.id).sort()
-    );
-    for (const bundle of bundles) {
-      const problems = structuralProblems(exported, `${BEHAVIORS_EXPORT_DIR}/${bundle.id}`);
-      expect({ behavior: bundle.id, problems }).toEqual({ behavior: bundle.id, problems: [] });
+    expect(exported.listFolders(BEHAVIORS_EXPORT_DIR).sort()).toEqual([...EIGHT].sort());
+    for (const name of EIGHT) {
+      const problems = structuralProblems(exported, `${BEHAVIORS_EXPORT_DIR}/${name}`);
+      expect({ behavior: name, problems }).toEqual({ behavior: name, problems: [] });
     }
-    expect(loadBehaviors(exported, BEHAVIORS_EXPORT_DIR)).toHaveLength(bundles.length);
+    expect(loadBehaviors(exported, BEHAVIORS_EXPORT_DIR)).toHaveLength(EIGHT.length);
   });
 
   test("is the source text unchanged, and the source fails only the folder check", () => {
     const exported = projectFiles(root);
-    for (const bundle of bundles) {
-      const file = `${bundle.id}/${BEHAVIOR_FILE_NAME}`;
+    for (const name of EIGHT) {
+      const file = `${name}/${BEHAVIOR_FILE_NAME}`;
       expect(exported.read(`${BEHAVIORS_EXPORT_DIR}/${file}`)).toBe(
         repo.read(`${BEHAVIORS_SOURCE_DIR}/${file}`)
       );
-      expect(structuralProblems(repo, `${BEHAVIORS_SOURCE_DIR}/${bundle.id}`)).toEqual([
-        "location",
-      ]);
+      expect(structuralProblems(repo, `${BEHAVIORS_SOURCE_DIR}/${name}`)).toEqual(["location"]);
     }
   });
 });
@@ -165,12 +215,63 @@ describe("an exported copy", () => {
 describe("the behaviors command", () => {
   const statuses = behaviors.map((behavior) => resolveBehavior(behavior, repo));
 
-  test("status prints three behaviors with all three parts found", () => {
+  test("status prints eight behaviors with all three parts found", () => {
     const text = renderStatus(statuses);
-    for (const bundle of bundles) {
-      expect(text).toContain(`${bundle.id}: guidance found, check found, tests found`);
+    expect(statuses).toHaveLength(8);
+    for (const name of EIGHT) {
+      expect(text).toContain(`${name}: guidance found, check found, tests found`);
     }
     expect(statuses.every(allPartsFound)).toBe(true);
+  });
+
+  const checksOf = (name: string) =>
+    statuses
+      .find((candidate) => candidate.name === name)
+      ?.checks.map(({ label, claude, codex, preCommit }) => ({ label, claude, codex, preCommit }));
+
+  test("status finds both guards of the dispatcher registered for Claude and not listed for Codex", () => {
+    // The Codex hook list of this repository does not hold the dispatcher.
+    expect(checksOf("never-print-secrets")).toEqual([
+      {
+        label: "dispatched-guard secret-print-guard",
+        claude: "registered",
+        codex: "not listed",
+        preCommit: null,
+      },
+    ]);
+    expect(checksOf("never-guess-workspace-paths")).toEqual([
+      {
+        label: "dispatched-guard guessed-workspace-path-guard",
+        claude: "registered",
+        codex: "not listed",
+        preCommit: null,
+      },
+    ]);
+  });
+
+  test("status finds the pre-commit step registered in the pipeline, and prints it so", () => {
+    expect(checksOf("no-task-ids-in-docs")).toEqual([
+      {
+        label: "pre-commit-step doc-task-id-check",
+        claude: null,
+        codex: "not listed",
+        preCommit: "registered",
+      },
+    ]);
+    expect(renderStatus(statuses)).toContain("pre-commit: registered");
+  });
+
+  test("the dispatcher's table is read as the dispatcher holds it", () => {
+    // The table is read as text. Compared here with the table itself, imported:
+    // a guard the text reading missed would be called not registered.
+    const held = GUARD_REGISTRY.map(({ name, event }) => `${event} ${name}`).sort();
+    for (const hooksDir of [".minsky/hooks", ".claude/hooks", ".codex/hooks"]) {
+      const read = dispatcherTable((file) => repo.read(file), hooksDir) ?? [];
+      expect({ hooksDir, table: read.map(({ name, event }) => `${event} ${name}`).sort() }).toEqual(
+        { hooksDir, table: held }
+      );
+    }
+    expect(held.length).toBeGreaterThan(10);
   });
 
   test("status says for Codex only listed or not listed", () => {
