@@ -1,0 +1,512 @@
+/**
+ * What the check of main goals reads (mt#6134): the marked tasks, their child tasks, the work
+ * seen on each, and how busy the chats are that marked them. Reads only, writes nothing.
+ *
+ * The number of queries is fixed, whatever the number of goals and steps. A reader returns the
+ * facts or the reason it could not look, never an empty list for a failure.
+ *
+ * `nowMs` may lie in the past: every query then leaves out what happened later, so that a past
+ * day can be replayed from the database. Two things cannot be looked back at and are named in
+ * `docs/standing-goals.md`: which workspace was used when, and which marks stood then.
+ */
+
+import { sql, type SQL } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { listLiveConversations } from "../conversation-run-state/claude-code-session-roster";
+import { getLoggableErrorSummary } from "../errors/index";
+import { TERMINAL_TASK_STATUS_VALUES } from "../tasks/workflows";
+import { DEFAULT_CHATS_SOURCES, listOf, MAX_ROWS, withDatabase } from "./hourly-watch-readers";
+import {
+  MAIN_GOAL_TAG_PREFIX,
+  mainGoalChat,
+  type GoalReading,
+  type StepReading,
+} from "./standing-goals";
+import type { Reading } from "./stalled-chats";
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+export const STRETCH_MS = 5 * MINUTE_MS;
+/** Enough of a spec to find the sentence that files a task for later. */
+const SPEC_CHARS = 8_000;
+/**
+ * A worker without an end notice counts as running this long, not for ever: one that died
+ * leaves no notice. The longest worker of the replayed days ran a little over five hours.
+ */
+const WORKER_HOURS = 8;
+/** How a worker's tool calls are filed: under this prefix and its agent id. */
+const WORKER_CALLS_PREFIX = "agent-";
+
+type Row = Record<string, unknown>;
+
+// ---------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------
+
+export interface TaskRow {
+  id: string;
+  title: string;
+  status: string;
+  kind: string;
+  /** JSON list of tags, as stored. */
+  tags: string;
+  spec: string;
+  createdMs: number;
+  updatedMs: number;
+}
+
+/** One kind of event of one task: when it first and last happened. */
+export interface EventRow {
+  task: string;
+  kind: string;
+  /** The new status of a status change, else null. */
+  status: string | null;
+  earliestMs: number;
+  latestMs: number;
+}
+
+export interface GoalRows {
+  /** The goals, their child tasks and the tasks those depend on. */
+  tasks: TaskRow[];
+  children: Array<{ goal: string; step: string }>;
+  dependencies: Array<{ step: string; on: string }>;
+  events: EventRow[];
+  /**
+   * Workers by the task they were started for. `activeMs` is their last tool call, known once
+   * a worker has ended; start and end alone overstate a worker that was resumed much later.
+   */
+  workers: Array<{
+    task: string;
+    startedMs: number;
+    activeMs: number | null;
+    endedMs: number | null;
+    running: boolean;
+  }>;
+  workspaces: Array<{ task: string; usedMs: number }>;
+  claims: Array<{ task: string; atMs: number }>;
+  asks: Array<{ task: string; id: string }>;
+  /** 5-minute stretches of the last hour in which a chat or one of its ended workers called a tool. */
+  toolCalls: Array<{ conversationId: string; stretch: number }>;
+  /** Workers of the chats that still run, whatever their task: their tool calls are not filed yet. */
+  chatWorkers: Array<{ conversationId: string; startedMs: number; endedMs: number | null }>;
+}
+
+export interface Mark {
+  taskId: string;
+  chat: string;
+  /** Given for a replay, when no running chat carries the name any more. */
+  conversationId?: string | null;
+}
+
+export interface ResolvedMark {
+  taskId: string;
+  chat: string;
+  /** The running conversation that carries the name, or null. */
+  conversationId: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// From rows to readings
+// ---------------------------------------------------------------------------
+
+const WORK_EVENTS = new Set(["session.started", "changeset.created"]);
+
+function latestOf(values: Array<number | null | undefined>, nowMs: number): number | null {
+  const known = values.filter(
+    (value): value is number => typeof value === "number" && value <= nowMs
+  );
+  return known.length > 0 ? Math.max(...known) : null;
+}
+
+/** The readings of the marked goals at `nowMs`. Pure. Throws when a marked task is not in the rows. */
+export function assembleGoals(
+  marks: readonly ResolvedMark[],
+  rows: GoalRows,
+  nowMs: number
+): GoalReading[] {
+  const tasks = new Map(rows.tasks.map((task) => [task.id, task]));
+  const terminal = new Set(TERMINAL_TASK_STATUS_VALUES);
+  const eventsOf = (id: string): EventRow[] => rows.events.filter((event) => event.task === id);
+
+  /** When a task was closed, or null while it is open. A task that is open today never was. */
+  const closedMs = (task: TaskRow): number | null => {
+    if (!terminal.has(task.status)) return null;
+    const closings = eventsOf(task.id)
+      .filter((event) => event.kind === "pr.merged" || terminal.has(event.status ?? ""))
+      .map((event) => event.earliestMs);
+    return closings.length > 0 ? Math.min(...closings) : task.updatedMs;
+  };
+  const openAt = (task: TaskRow): boolean => {
+    const closed = closedMs(task);
+    return task.createdMs <= nowMs && (closed === null || closed > nowMs);
+  };
+
+  const work = (id: string): { workerRunning: boolean; lastWorkMs: number | null } => {
+    const workers = rows.workers.filter((worker) => worker.task === id);
+    const workerRunning = workers.some((worker) => worker.running);
+    const lastWorkMs = latestOf(
+      [
+        ...workers.flatMap((worker) =>
+          worker.activeMs === null ? [worker.startedMs, worker.endedMs] : [worker.activeMs]
+        ),
+        ...rows.workspaces.filter((entry) => entry.task === id).map((entry) => entry.usedMs),
+        ...eventsOf(id)
+          .filter((event) => WORK_EVENTS.has(event.kind))
+          .map((event) => event.latestMs),
+      ],
+      nowMs
+    );
+    return { workerRunning, lastWorkMs: workerRunning ? nowMs : lastWorkMs };
+  };
+
+  const stepOf = (task: TaskRow): StepReading => ({
+    id: task.id,
+    title: task.title,
+    status: task.status,
+    kind: task.kind,
+    tags: task.tags,
+    spec: task.spec,
+    // A task that is not in the rows cannot be shown to be closed, so it blocks.
+    openDependencies: rows.dependencies.filter((edge) => {
+      const on = tasks.get(edge.on);
+      return edge.step === task.id && (on === undefined || openAt(on));
+    }).length,
+    openAskIds: rows.asks.filter((ask) => ask.task === task.id).map((ask) => ask.id),
+    ...work(task.id),
+    pullRequestOpenedMs: latestOf(
+      eventsOf(task.id)
+        .filter((event) => event.kind === "changeset.created")
+        .map((event) => event.latestMs),
+      nowMs
+    ),
+    editedMs: latestOf([task.updatedMs], nowMs),
+    claimedMs: latestOf(
+      rows.claims.filter((claim) => claim.task === task.id).map((claim) => claim.atMs),
+      nowMs
+    ),
+  });
+
+  const firstStretch = Math.floor((nowMs - HOUR_MS) / STRETCH_MS);
+  const lastStretch = Math.floor((nowMs - 1) / STRETCH_MS);
+  const busyStretches = (conversationId: string): number => {
+    const stretches = new Set<number>();
+    for (const call of rows.toolCalls) {
+      const inHour = call.stretch >= firstStretch && call.stretch <= lastStretch;
+      if (call.conversationId === conversationId && inHour) stretches.add(call.stretch);
+    }
+    for (const worker of rows.chatWorkers) {
+      if (worker.conversationId !== conversationId) continue;
+      const from = Math.max(firstStretch, Math.floor(worker.startedMs / STRETCH_MS));
+      const to = Math.min(lastStretch, Math.floor((worker.endedMs ?? nowMs) / STRETCH_MS));
+      for (let stretch = from; stretch <= to; stretch++) stretches.add(stretch);
+    }
+    return Math.min(stretches.size, HOUR_MS / STRETCH_MS);
+  };
+
+  return marks.map((mark) => {
+    const task = tasks.get(mark.taskId);
+    if (!task) throw new Error(`no task ${mark.taskId}`);
+    const children = rows.children
+      .filter((edge) => edge.goal === task.id)
+      .flatMap((edge) => tasks.get(edge.step) ?? []);
+    return {
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      chat: mark.chat,
+      createdMs: task.createdMs,
+      steps: children.filter(openAt).map(stepOf),
+      ...work(task.id),
+      lastStepClosedMs: latestOf(children.map(closedMs), nowMs),
+      chatRunning: mark.conversationId !== null,
+      busyStretches: mark.conversationId === null ? null : busyStretches(mark.conversationId),
+      explained: new Map(),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The database
+// ---------------------------------------------------------------------------
+
+function msOf(value: unknown): number {
+  return typeof value === "string" && /\D/.test(value) ? Date.parse(value) : Number(value);
+}
+
+function nullableMs(value: unknown): number | null {
+  return value === null || value === undefined ? null : msOf(value);
+}
+
+/** `in (...)` needs at least one value. */
+function valuesOf(values: readonly string[]): SQL {
+  return values.length > 0 ? listOf(values) : sql`null`;
+}
+
+/** A connection or a transaction: both can run a query. */
+type Queryable = Pick<PostgresJsDatabase, "execute">;
+
+async function rowsOf(db: Queryable, query: SQL): Promise<Row[]> {
+  const found = [...(await db.execute(query))] as Row[];
+  if (found.length >= MAX_ROWS)
+    throw new Error(`more than ${MAX_ROWS} rows, so the answer would be incomplete`);
+  return found;
+}
+
+export interface MarkedTask {
+  id: string;
+  title: string;
+  status: string;
+  tags: string[];
+  /** The chat whose main goal it is. */
+  chat: string;
+}
+
+function tagsOf(value: unknown): string[] {
+  try {
+    const parsed: unknown = JSON.parse(String(value ?? "[]"));
+    return Array.isArray(parsed)
+      ? parsed.filter((tag): tag is string => typeof tag === "string")
+      : [];
+  } catch {
+    // intentional-swallow: tags that are no JSON list carry no mark
+    return [];
+  }
+}
+
+/** Every task that carries a mark, closed ones included. One query. */
+export async function queryMarkedTasks(db: PostgresJsDatabase): Promise<MarkedTask[]> {
+  const found = await rowsOf(
+    db,
+    sql`select id, title, status::text as status, tags from tasks
+        where tags like ${`%"${MAIN_GOAL_TAG_PREFIX}%`} limit ${MAX_ROWS}::int`
+  );
+  return found.flatMap((row) => {
+    const tags = tagsOf(row.tags);
+    const chat = mainGoalChat(tags);
+    if (chat === null) return [];
+    return [
+      {
+        id: String(row.id),
+        title: String(row.title ?? ""),
+        status: String(row.status),
+        tags,
+        chat,
+      },
+    ];
+  });
+}
+
+/** Ten queries, whatever the number of goals, in a transaction that cannot write. */
+async function queryGoalRows(
+  db: PostgresJsDatabase,
+  goalIds: string[],
+  conversationIds: string[],
+  nowMs: number
+): Promise<GoalRows> {
+  const goals = valuesOf(goalIds);
+  const conversations = valuesOf(conversationIds);
+  const now = sql`to_timestamp(${nowMs}::double precision / 1000)`;
+  const ms = (column: SQL): SQL => sql`(extract(epoch from ${column}) * 1000)::bigint`;
+  const steps = sql`select from_task_id from task_relationships where type = 'parent' and to_task_id in (${goals})`;
+  const needed = sql`select to_task_id from task_relationships where type = 'depends' and from_task_id in (${steps})`;
+  const inScope = (column: SQL): SQL =>
+    sql`(${column} in (${goals}) or ${column} in (${steps}) or ${column} in (${needed}))`;
+  const limit = sql`limit ${MAX_ROWS}::int`;
+
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`set transaction read only`);
+    await tx.execute(sql`set local statement_timeout = '30s'`);
+    const read = (query: SQL): Promise<Row[]> => rowsOf(tx, query);
+
+    const tasks = await read(sql`
+      select t.id, t.title, t.status::text as status, t.kind, t.tags,
+        left(coalesce(s.content, ''), ${SPEC_CHARS}::int) as spec,
+        ${ms(sql`t.created_at`)} as created, ${ms(sql`t.updated_at`)} as updated
+      from tasks t left join task_specs s on s.task_id = t.id
+      where ${inScope(sql`t.id`)} ${limit}`);
+    const children = await read(sql`
+      select to_task_id as goal, from_task_id as step from task_relationships
+      where type = 'parent' and to_task_id in (${goals}) ${limit}`);
+    const dependencies = await read(sql`
+      select from_task_id as step, to_task_id as needs from task_relationships
+      where type = 'depends' and from_task_id in (${steps}) ${limit}`);
+    const events = await read(sql`
+      select related_task_id as task, event_type::text as kind, payload->>'newStatus' as status,
+        ${ms(sql`min(created_at)`)} as earliest, ${ms(sql`max(created_at)`)} as latest
+      from system_events
+      where ${inScope(sql`related_task_id`)} and created_at <= ${now}
+        and event_type::text in ('session.started', 'changeset.created', 'pr.merged', 'task.status_changed')
+      group by 1, 2, 3 ${limit}`);
+    const workers = await read(sql`
+      select w.task_id as task, ${ms(sql`max(w.started_at)`)} as started,
+        ${ms(sql`max(p."timestamp")`)} as active,
+        ${ms(sql`max(w.ended_at) filter (where w.ended_at <= ${now})`)} as ended,
+        bool_or(w.ended_at is null
+          and w.started_at > ${now} - make_interval(hours => ${WORKER_HOURS}::int)) as running
+      from subagent_invocations w left join agent_tool_call_projection p
+        on p.agent_session_id = ${WORKER_CALLS_PREFIX} || w.agent_session_id and p."timestamp" <= ${now}
+      where ${inScope(sql`w.task_id`)} and w.started_at <= ${now}
+      group by 1 ${limit}`);
+    const workspaces = await read(sql`
+      select task_id as task, max(last_activity_at) as used from sessions
+      where ${inScope(sql`task_id`)} and last_activity_at is not null
+      group by 1 ${limit}`);
+    const claims = await read(sql`
+      select t.id as task, ${ms(sql`max(c.last_refreshed_at)`)} as at
+      from presence_claims c join tasks t on c.subject_id = replace(t.id, '#', '')
+      where c.subject_kind = 'task' and ${inScope(sql`t.id`)} and c.last_refreshed_at <= ${now}
+      group by 1 ${limit}`);
+    // Commits and reviews make asks of their own, which a machine answers.
+    const asks = await read(sql`
+      select parent_task_id as task, coalesce(short_id, id::text) as id from asks
+      where ${inScope(sql`parent_task_id`)} and created_at <= ${now}
+        and coalesce(responded_at, closed_at, 'infinity') > ${now}
+        and (state not in ('cancelled', 'expired') or closed_at > ${now})
+        and kind <> 'quality.review' and title not like 'Commit authorization:%' ${limit}`);
+    const toolCalls = await read(sql`
+      select coalesce(w.parent_agent_session_id, p.agent_session_id) as conversation,
+        floor(extract(epoch from p."timestamp") * 1000 / ${STRETCH_MS}::int)::bigint as stretch
+      from agent_tool_call_projection p left join subagent_invocations w
+        on p.agent_session_id = ${WORKER_CALLS_PREFIX} || w.agent_session_id
+      where p."timestamp" > ${now} - interval '1 hour' and p."timestamp" <= ${now}
+        and (p.agent_session_id in (${conversations}) or w.parent_agent_session_id in (${conversations}))
+      group by 1, 2 ${limit}`);
+    const chatWorkers = await read(sql`
+      select parent_agent_session_id as conversation, ${ms(sql`started_at`)} as started,
+        ${ms(sql`ended_at`)} as ended
+      from subagent_invocations
+      where parent_agent_session_id in (${conversations}) and started_at <= ${now}
+        and started_at > ${now} - make_interval(hours => ${WORKER_HOURS}::int)
+        and ended_at is null ${limit}`);
+
+    return {
+      tasks: tasks.map((row) => ({
+        id: String(row.id),
+        title: String(row.title ?? ""),
+        status: String(row.status),
+        kind: String(row.kind ?? ""),
+        tags: String(row.tags ?? "[]"),
+        spec: String(row.spec ?? ""),
+        createdMs: msOf(row.created),
+        updatedMs: msOf(row.updated),
+      })),
+      children: children.map((row) => ({ goal: String(row.goal), step: String(row.step) })),
+      dependencies: dependencies.map((row) => ({ step: String(row.step), on: String(row.needs) })),
+      events: events.map((row) => ({
+        task: String(row.task),
+        kind: String(row.kind),
+        status: typeof row.status === "string" ? row.status : null,
+        earliestMs: msOf(row.earliest),
+        latestMs: msOf(row.latest),
+      })),
+      workers: workers.map((row) => ({
+        task: String(row.task),
+        startedMs: msOf(row.started),
+        activeMs: nullableMs(row.active),
+        endedMs: nullableMs(row.ended),
+        running: row.running === true,
+      })),
+      // Stored as text; a moment after `nowMs` is left out when the readings are put together.
+      workspaces: workspaces.map((row) => ({ task: String(row.task), usedMs: msOf(row.used) })),
+      claims: claims.map((row) => ({ task: String(row.task), atMs: msOf(row.at) })),
+      asks: asks.map((row) => ({ task: String(row.task), id: String(row.id) })),
+      toolCalls: toolCalls.map((row) => ({
+        conversationId: String(row.conversation),
+        stretch: Number(row.stretch),
+      })),
+      chatWorkers: chatWorkers.map((row) => ({
+        conversationId: String(row.conversation),
+        startedMs: msOf(row.started),
+        endedMs: nullableMs(row.ended),
+      })),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+export interface GoalsQuery {
+  nowMs: number;
+  /** Marks to use in place of the tags, for a replay of a day on which no mark stood. */
+  marks?: Mark[];
+}
+
+/** What {@link readGoals} needs from outside; tests pass their own. */
+export interface GoalsSources {
+  marks: () => Promise<Mark[]>;
+  conversations: (
+    now: Date
+  ) => Promise<
+    | { ok: true; conversations: Array<{ conversationId: string; name: string | null }> }
+    | { ok: false; reason: string }
+  >;
+  rows: (goalIds: string[], conversationIds: string[], nowMs: number) => Promise<GoalRows>;
+  /** Tasks a chat said something waits for, with the time it said so. */
+  explained: (conversationId: string) => Promise<ReadonlyMap<string, number>>;
+}
+
+export const DEFAULT_GOALS_SOURCES: GoalsSources = {
+  marks: async () => {
+    const terminal = new Set(TERMINAL_TASK_STATUS_VALUES);
+    const marked = await withDatabase("the marked tasks", queryMarkedTasks);
+    return marked
+      .filter((task) => !terminal.has(task.status))
+      .map((task) => ({ taskId: task.id, chat: task.chat }));
+  },
+  conversations: (now) => listLiveConversations(undefined, now),
+  rows: (goalIds, conversationIds, nowMs) =>
+    withDatabase("the goals and their steps", (db) =>
+      queryGoalRows(db, goalIds, conversationIds, nowMs)
+    ),
+  explained: async (conversationId) =>
+    (await DEFAULT_CHATS_SOURCES.record(conversationId)).explained,
+};
+
+/** The marked goals with their steps and the work seen on each. */
+export async function readGoals(
+  query: GoalsQuery,
+  sources: GoalsSources = DEFAULT_GOALS_SOURCES
+): Promise<Reading<GoalReading[]>> {
+  let what = "the marked tasks";
+  try {
+    const marks = query.marks ?? (await sources.marks());
+    if (marks.length === 0) return { ok: true, value: [] };
+
+    const roster = await sources.conversations(new Date(query.nowMs));
+    if (!roster.ok) return { ok: false, reason: `the list of running chats: ${roster.reason}` };
+    const byName = new Map(
+      roster.conversations.flatMap((chat) => (chat.name ? [[chat.name, chat.conversationId]] : []))
+    );
+    const resolved: ResolvedMark[] = marks.map((mark) => ({
+      taskId: mark.taskId,
+      chat: mark.chat,
+      conversationId: mark.conversationId ?? byName.get(mark.chat) ?? null,
+    }));
+    const conversationIds = [...new Set(resolved.flatMap((mark) => mark.conversationId ?? []))];
+
+    what = "the goals and their steps";
+    const rows = await sources.rows(
+      resolved.map((mark) => mark.taskId),
+      conversationIds,
+      query.nowMs
+    );
+    const goals = assembleGoals(resolved, rows, query.nowMs);
+
+    // What a chat said is in its transcript, and only a running chat's statement is asked for.
+    what = "what the chats said";
+    const said = new Map<string, ReadonlyMap<string, number>>();
+    for (const conversationId of query.marks ? [] : conversationIds)
+      said.set(conversationId, await sources.explained(conversationId));
+    return {
+      ok: true,
+      value: goals.map((goal, index) => ({
+        ...goal,
+        explained: said.get(resolved[index]?.conversationId ?? "") ?? goal.explained,
+      })),
+    };
+  } catch (error) {
+    return { ok: false, reason: `${what}: ${getLoggableErrorSummary(error)}` };
+  }
+}
