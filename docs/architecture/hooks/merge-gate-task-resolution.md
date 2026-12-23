@@ -53,8 +53,9 @@ tasks are refused, and so is a workspace that cannot be read. The way out is to 
 `task` when the pull request is on `task/mt-<id>`, otherwise with the full session id.
 
 **`repo`** points the merge at another repository, where it merges the pull request with the number
-from the session. So a call that names `repo` is refused unless it is the repository that is judged. It
-can be a GitHub URL or a folder.
+from the session. So once a target is resolved, a call that names `repo` is refused unless it is the repository
+that is judged. Without a target, `repo` is not compared and the call only gets the ordinary warning.
+`repo` can be a GitHub URL or a folder.
 
 A workspace's branch counts when it is `task/mt-<id>` or `codex/mt-<id>` with an optional
 hyphenated ending. With both selectors the real branch is used, so a pull request from a Codex branch

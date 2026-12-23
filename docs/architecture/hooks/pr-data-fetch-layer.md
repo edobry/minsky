@@ -66,11 +66,10 @@ outside this module's scope.
 ## Git-binary resolution robustness + crash-safe spawn
 
 Without it, all four gates can crash with `ENOENT: posix_spawn 'git'` from
-`deriveRepoFromGit` -> `execWithPath` -> `Bun.spawnSync(["git", ...])`. Because every gate's
-`deriveRepoFromGit(cwd)` failure path is designed to fail-open, an uncaught crash before that
-path could even run is indistinguishable to the harness from a clean allow — the merges go
-through with zero gate enforcement, and the only trace is a raw uncaught-exception stack
-instead of a diagnosable warning.
+`deriveRepoFromGit` -> `execWithPath` -> `Bun.spawnSync(["git", ...])`. The harness cannot
+tell an uncaught crash from a clean allow. So the merge goes through with zero gate enforcement,
+even past the review gate, which refuses when it can handle a `deriveRepoFromGit(repoDir)` failure
+itself. The only trace is a raw uncaught-exception stack instead of a warning or a refusal.
 
 Two independent failure causes, handled once in the shared `types.ts` exec layer (not
 per-gate):
@@ -85,9 +84,8 @@ per-gate):
    `ExecResult` (so it fails open exactly like a normal non-zero exit,
    which `deriveRepoFromGit` and every downstream caller already handles)
    and emits a loud `console.error("[hook-exec] DEGRADED: ...")` naming the
-   exact command that failed to spawn — visible even for a caller (like
-   `require-review-before-merge.ts`) with no fail-open warning
-   of its own for this branch.
+   exact command that failed to spawn, whatever the calling gate itself
+   reports.
 2. **Why the hook spawn env can lack PATH.**
    `execWithPath`'s PATH augmentation
    (`/opt/homebrew/bin:/usr/local/bin:${process.env.PATH ?? ""}`) is a fixed
@@ -121,10 +119,10 @@ per-caller changes. `record-subagent-invocation.ts`'s one raw
 left as-is — it is wrapped in its own try/catch, so it doesn't
 share this crash class.
 
-`require-review-before-merge.ts` emits the same
-`⚠️ [require-review-before-merge] Could not derive owner/repo...` shape the other three
-gates use on a `deriveRepoFromGit` failure, so a genuine repo-derivation failure is never
-invisible regardless of which gate hits it.
+When `deriveRepoFromGit` fails, `require-review-before-merge.ts` refuses the merge and the fire log
+records `deny` with `crashed`. The other gates let the merge pass and write a warning. So a failure
+to read the repository always leaves a trace. The refusal is described in
+[`merge-gate-task-resolution.md`](./merge-gate-task-resolution.md#when-the-target-has-no-pull-request).
 
 ## Forge-CLI fallback on gh transport-class failure
 

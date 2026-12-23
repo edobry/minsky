@@ -142,8 +142,9 @@ Two cases, with opposite outcomes:
   or a `CLAUDE.md` size cannot be fetched (a transport error, not a 404). When only the per-rule
   ceiling cannot be measured, the aggregate check still decides.
 
-The sibling `session_pr_merge` gates make the same distinction, except the review gate: it refuses
-when the repository or the PR is not found.
+The sibling `session_pr_merge` gates make the same distinction, with two exceptions when the
+repository or the PR is not found: the review gate refuses, and the out-of-band gate allows without
+a warning in the answer.
 
 ## Hook file
 

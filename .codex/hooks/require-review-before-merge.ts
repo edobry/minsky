@@ -1458,7 +1458,7 @@ async function main(): Promise<void> {
   // mt#5999: this gate refuses when it cannot find the pull request, whatever the
   // reason. It is the one that requires a review, and it refuses already when the
   // reviews or the required checks cannot be read. Letting the merge pass here was
-  // silent. The four sibling gates only warn; one refusal is enough.
+  // silent. The four sibling gates warn or allow; one refusal is enough.
   const { headBranch, repoDir } = resolution;
   const onlyTask = resolution.source === "tool_input" && !input.tool_input?.["sessionId"];
   const refuseWithoutPullRequest = (repository: string | null, failure?: string) => {
