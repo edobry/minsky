@@ -21,10 +21,10 @@
 //   - Allows silently (no stdout, no additionalContext): branch even with main,
 //     fresh branch (no upstream), detached HEAD, undetectable default branch.
 //     These are the four "nothing to report" paths in the Behavioral Contract.
-//   - Allows with audit-line on stdout: merge / rebase / cherry-pick in
+//   - Allows with audit-line on stderr: merge / rebase / cherry-pick in
 //     progress (mt#1739). The operator is finalising a commit that resolves
 //     staleness, so blocking would create a chicken-and-egg deadlock. Emits a
-//     stdout audit line (`merge-in-progress (.git/<MARKER>) ...`) so operators
+//     stderr audit line (`merge-in-progress (.git/<MARKER>) ...`) so operators
 //     see that the hook recognised the merge state.
 //   - Warnings always surface even on silent paths: when the pre-check git fetch
 //     failed (network down, auth issue, etc.), the resulting "comparison may be
@@ -477,7 +477,7 @@ export function checkBranchFreshness(
   // Returned WITHOUT silent: true because this is an operator-driven action
   // (not one of the four "nothing to report" routine cases — even-with-main,
   // fresh branch, detached HEAD, undetectable default). The entrypoint emits
-  // `result.reason` to stdout as an audit line so operators see that the
+  // `result.reason` to stderr as an audit line so operators see that the
   // hook recognised the merge state, mirroring the MINSKY_SKIP_FRESHNESS=1
   // override-audit convention.
   const midMergeMarker = detectMergeInProgress(repoDir);
@@ -1343,8 +1343,10 @@ if (import.meta.main) {
       lines.push(`[check-branch-fresh] ${w}`);
     }
     if (lines.length > 0) {
+      // The log lines go to stderr: with anything besides the JSON object on stdout, Claude Code
+      // drops the whole output, this note included (mt#3625, mt#6007).
       for (const line of lines) {
-        process.stdout.write(`${line}\n`);
+        process.stderr.write(`${line}\n`);
       }
       writeOutput({
         hookSpecificOutput: {
