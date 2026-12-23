@@ -219,6 +219,8 @@ export function conductorLoops(
       name: "capacity-sampler",
       envPrefix: "CAPACITY_SAMPLER",
       fixedSchedule: true,
+      // Its child opens the database itself and already runs every minute.
+      needsDatabase: false,
       defaultIntervalMs: MINUTE,
       tick: createConductorTick(
         (ipc) =>
@@ -251,6 +253,8 @@ export function conductorLoops(
       name: "capacity-notices",
       envPrefix: "CAPACITY_NOTICES",
       fixedSchedule: true,
+      // It reports a stopped sampler without the database.
+      needsDatabase: false,
       // Readings come about six minutes apart at best.
       defaultIntervalMs: 5 * MINUTE,
       tick: createNoticesTick(
@@ -273,6 +277,7 @@ export function conductorLoops(
       name: "capacity-claude-refresh",
       envPrefix: "CAPACITY_CLAUDE_REFRESH",
       fixedSchedule: true,
+      needsDatabase: false,
       defaultIntervalMs: MINUTE,
       tick: createRefreshTick(
         (ipc, usageMs) =>

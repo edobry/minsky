@@ -30,16 +30,19 @@ import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { readBuildCommit } from "@minsky/shared/build-commit";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
   createOpsLoopHost,
   defaultOpsLoopStatePath,
   OPS_SERVICE_NAME,
+  OPS_TICK_TIMEOUT_MS,
   type HostedLoopDefinition,
   type OpsLoopHealth,
   type OpsLoopHost,
   type OpsLoopHostOptions,
 } from "./loop-host";
 import { createIntervalSweeper } from "../../cockpit/sweepers";
+import { createOpsDatabase } from "./database-wait";
 import {
   OpsStalenessExit,
   readGitHead,
@@ -145,6 +148,8 @@ export interface OpsDaemonHealthBody extends OpsDaemonIdentity {
   localSettings: Pick<OpsLocalSettings, "file" | "problems">;
   /** Present while running loops hold a pending restart (mt#5830). */
   restartWait?: RestartWait;
+  /** Present only while the database cannot be used (mt#6042). */
+  database?: { reachable: false; waitingJobs: string[] };
   loops: OpsLoopHealth[];
 }
 
@@ -154,7 +159,8 @@ export function buildOpsDaemonHealthBody(
   restartPending: boolean,
   nowMs: number,
   restartWait: RestartWait | null = null,
-  local: OpsLocalSettings = NO_LOCAL_SETTINGS
+  local: OpsLocalSettings = NO_LOCAL_SETTINGS,
+  databaseAway = false
 ): OpsDaemonHealthBody {
   return {
     service: OPS_SERVICE_NAME,
@@ -165,6 +171,14 @@ export function buildOpsDaemonHealthBody(
     restartPending,
     localSettings: { file: local.file, problems: local.problems },
     ...(restartWait ? { restartWait } : {}),
+    ...(databaseAway
+      ? {
+          database: {
+            reachable: false as const,
+            waitingJobs: loops.filter((loop) => loop.waitsForDatabase).map((loop) => loop.name),
+          },
+        }
+      : {}),
     loops,
   };
 }
@@ -233,6 +247,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
 
   // The port is taken before any loop is scheduled. A second daemon started on
   // the same port fails here, having run nothing.
+  const database = createOpsDatabase(options.container);
   let host: OpsLoopHost | null = null;
   let staleness: OpsStalenessExit | null = null;
   const loops = (): OpsLoopHealth[] => host?.health() ?? [];
@@ -260,7 +275,8 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
               staleness?.isPending() ?? false,
               now(),
               staleness?.restartWait() ?? null,
-              options.localSettings
+              options.localSettings,
+              database.away()
             )
           );
         }
@@ -333,12 +349,25 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     localLiveAllowed: options.localLiveAllowed,
     stateStore: options.stateStore,
     isProcessAlive: options.isProcessAlive,
+    database,
   });
   host = {
     ...loopHost,
     attempt: (name, signal) => work.track(name, () => loopHost.attempt(name, signal)),
   };
   watcher.start();
+  // Without this a waiting loop would start at its next check, up to a minute later.
+  database.onReturned(() => {
+    for (const loop of loops().filter((known) => known.scheduled)) {
+      void host?.attempt(loop.name, AbortSignal.timeout(OPS_TICK_TIMEOUT_MS)).catch((error) => {
+        log.error("ops_daemon.start_after_database_failed", {
+          event: "ops_daemon.start_after_database_failed",
+          loop: loop.name,
+          error: getLoggableErrorSummary(error),
+        });
+      });
+    }
+  });
 
   const port = server.port ?? options.port;
   log.info("ops_daemon.started", {

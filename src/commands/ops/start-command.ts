@@ -696,7 +696,8 @@ export async function adoptionSweeperTick(
       event: "adoption_sweeper.list_error",
       error: message,
     });
-    return;
+    // A failed run, not a finished one: the host runs it again if the database is away.
+    throw err;
   }
 
   // Post-filter by recency.

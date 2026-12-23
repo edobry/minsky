@@ -55,6 +55,14 @@
  * releases the loop at the same ceiling, so one stuck tick cannot stop the loop
  * for good.
  *
+ * ## While the database is away
+ *
+ * A loop that is due is not started while the database cannot be used, so nothing is
+ * recorded for it and it starts on the first check after the database is back. A tick
+ * that failed and left a database that does not answer does not use up its turn: the
+ * record says so (`failedForDatabase`), and the loop is due again, also after a
+ * restart. See `./database-wait.ts` (mt#6042).
+ *
  * ## Which loops are on
  *
  * `./job-settings.ts` decides each loop's mode: environment variables first,
@@ -63,6 +71,7 @@
  * to the tick.
  */
 import { createRequiredState, requiredOpsDigest, REQUIRED_LOOP } from "./required-state";
+import type { OpsDatabase } from "./database-wait";
 import { acquireLoopOwner, checkStateFile } from "./loop-host-owner";
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -153,6 +162,8 @@ export interface HostedLoopDefinition {
   executeFlag?: string | null;
   /** False for a loop with an execute flag but no dry-run: it runs only when live. */
   hasDryRun?: boolean;
+  /** False for a loop that must run while the database is away. Default: true. */
+  needsDatabase?: boolean;
   tick: (container: AppContainerInterface, context?: LoopTickContext) => Promise<void>;
 }
 
@@ -199,6 +210,8 @@ export interface OpsLoopHealth {
    * unsettled, here or in another live process.
    */
   dueAt: string | null;
+  /** Present while the loop is held back, or is owed a turn, because of the database. */
+  waitsForDatabase?: true;
 }
 
 export interface PersistedLoopState {
@@ -207,6 +220,8 @@ export interface PersistedLoopState {
   startedByPid?: number | null;
   lastRunAt: string | null;
   lastErrorAt: string | null;
+  /** Present when the last attempt failed because the database did not answer. */
+  failedForDatabase?: true;
 }
 
 export type PersistedState = Record<string, PersistedLoopState>;
@@ -222,6 +237,7 @@ interface LoopSlot {
   health: OpsLoopHealth;
   /** The process that recorded `health.lastStartedAt`, when known. */
   startedByPid: number | null;
+  failedForDatabase: boolean;
   inFlight: InFlightTick | null;
   stop: (() => void) | null;
 }
@@ -250,6 +266,8 @@ export interface OpsLoopHostOptions {
   pid?: number;
   /** Whether a process on this machine is running. Defaults to `isProcessAlive` in `src/cockpit/port-recovery.ts`. */
   isProcessAlive?: (pid: number) => boolean;
+  /** The database the ticks use. Without it no loop waits for one. */
+  database?: Pick<OpsDatabase, "away" | "answers">;
   /** Names this host in its log lines. Defaults to `"ops-daemon"`. */
   hostLabel?: string;
   /** Waits between tries for the state lock. Defaults to a timer. */
@@ -436,10 +454,8 @@ export function parsePersistedState(raw: string, strict = false): PersistedState
       throw new Error("Invalid ops loop record");
     }
     if (typeof value !== "object" || value === null) continue;
-    const { lastStartedAt, startedByPid, lastRunAt, lastErrorAt } = value as Record<
-      string,
-      unknown
-    >;
+    const { lastStartedAt, startedByPid, lastRunAt, lastErrorAt, failedForDatabase } =
+      value as Record<string, unknown>;
     if (strict) {
       const timestamps = [lastStartedAt, lastRunAt, lastErrorAt];
       if (
@@ -458,6 +474,7 @@ export function parsePersistedState(raw: string, strict = false): PersistedState
       startedByPid: typeof startedByPid === "number" ? startedByPid : null,
       lastRunAt: typeof lastRunAt === "string" ? lastRunAt : null,
       lastErrorAt: typeof lastErrorAt === "string" ? lastErrorAt : null,
+      ...(failedForDatabase === true ? { failedForDatabase: true as const } : {}),
     };
   }
   return state;
@@ -696,6 +713,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     ) {
       health.lastStartedAt = recorded.lastStartedAt;
       slot.startedByPid = recorded.startedByPid ?? null;
+      slot.failedForDatabase = recorded.failedForDatabase === true;
     }
     for (const field of ["lastRunAt", "lastErrorAt"] as const) {
       const theirs = recorded[field];
@@ -727,6 +745,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         health.lastRunAt = latest.lastRunAt;
         health.lastErrorAt = latest.lastErrorAt;
         slot.startedByPid = latest.startedByPid ?? null;
+        slot.failedForDatabase = latest.failedForDatabase === true;
       }
       return;
     }
@@ -778,7 +797,23 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     startedByPid: slot.startedByPid,
     lastRunAt: slot.health.lastRunAt,
     lastErrorAt: slot.health.lastErrorAt,
+    ...(slot.failedForDatabase ? { failedForDatabase: true as const } : {}),
   });
+
+  const needsDatabase = (slot: LoopSlot): boolean => slot.definition.needsDatabase !== false;
+
+  /**
+   * True while the loop is owed a turn that the database took from it, or is due and
+   * held back because the database is away.
+   */
+  const waitsForDatabase = (slot: LoopSlot): boolean => {
+    const { health } = slot;
+    if (!health.enabled || health.isRunning || !needsDatabase(slot)) return false;
+    if (slot.failedForDatabase) return true;
+    if (!options.database?.away()) return false;
+    const dueAt = dueAtOf(slot);
+    return dueAt !== null && Date.parse(dueAt) <= now();
+  };
 
   const startProbe = (): StartProbe => ({
     nowMs: now(),
@@ -828,12 +863,18 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       if (classifyRecordedStart(recorded, probe) === "running") return null;
       // A start left behind by a process that died mid-tick does not count.
       const counted = withoutInterruptedStart(recorded, probe);
-      if (!isLoopDue(counted, health.intervalMs, now(), leadMs)) return null;
+      // Nor does an attempt that the database took.
+      if (!slot.failedForDatabase && !isLoopDue(counted, health.intervalMs, now(), leadMs)) {
+        return null;
+      }
+      // Nothing is recorded, so the loop stays due for the next check.
+      if (needsDatabase(slot) && options.database?.away()) return null;
 
       const startedMs = now();
       const flight: InFlightTick = { startedMs, abandoned: false };
       health.lastStartedAt = new Date(startedMs).toISOString();
       slot.startedByPid = ownPid;
+      slot.failedForDatabase = false;
       // Recorded before the work so another process, or this daemon after a
       // restart mid-tick, sees the attempt.
       writeRecord(slot, recordOf(slot));
@@ -972,6 +1013,17 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
     // The loop stays held until its outcome is on disk, so nothing that waits
     // for an idle moment (a shutdown, a restart onto new code) cuts the write.
     try {
+      if (failure && needsDatabase(slot) && options.database) {
+        if (!(await options.database.answers())) {
+          slot.failedForDatabase = true;
+          log.warn("ops_loop.waits_for_database", {
+            event: "ops_loop.waits_for_database",
+            loop: name,
+            host: hostLabel,
+            message: "The database does not answer. The loop runs again when it does.",
+          });
+        }
+      }
       await recordOutcome(slot);
     } finally {
       if (slot.inFlight === flight) {
@@ -1008,6 +1060,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
         dueAt: null,
       },
       startedByPid: prior?.startedByPid ?? null,
+      failedForDatabase: prior?.failedForDatabase === true,
       inFlight: null,
       stop: null,
     };
@@ -1048,7 +1101,12 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
 
   return {
     attempt,
-    health: () => [...slots.values()].map((slot) => ({ ...slot.health, dueAt: dueAtOf(slot) })),
+    health: () =>
+      [...slots.values()].map((slot) => ({
+        ...slot.health,
+        dueAt: dueAtOf(slot),
+        ...(waitsForDatabase(slot) ? { waitsForDatabase: true as const } : {}),
+      })),
     stop: () => {
       stopped = true;
       const cancellations = [...slots.values()].map((slot) => {
