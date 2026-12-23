@@ -65,9 +65,9 @@ filter drops what ties a line to its context, so two matching lines may come fro
 A missing log line is a claim about the LOGGER, not the code path: `tests/setup.ts` silences
 winston's Console under the in-process harness. That the code uses the real logger proves nothing:
 that logger is the one silenced. **A verified fact adjacent to the question makes the inference feel
-checked.** Ask what the view CANNOT show before treating its silence as data. The falsifier is what
-the program actually PRODUCED (the unfiltered log, the HTTP response body), not the log you
-filtered.
+checked.** Ask what the view CANNOT show before treating its silence as data. Falsifiers: for a
+filtered log, the unfiltered one; for a silenced logger, another output (the HTTP response body);
+the full log is silent too.
 
 **An accessor can also invent a value (mt#4227).** `jq '{startedAt}'` prints `null` for a key that
 is not there; `.get(k)`, `obj?.field` and a DataFrame column do the same, as does any projection
@@ -187,22 +187,18 @@ the table above already prescribes (clean readable ref in the label, full id in 
 ```
 
 **When you don't have the UUID, write the bare short id and leave it unlinked.** The cockpit
-links it by itself; the terminal does not, so prefer the linked form when the UUID is at hand.
+links it by itself; the terminal only if its hook has it cached, so prefer the linked form when the UUID is at hand.
 
 ## Format rules
 
 - **Label = the clean human-readable ref, kept verbatim.** For a task that is the bare `mt#2370` (with the `#`, unencoded — only the URI gets `%23`). For a UUID entity use a short readable label (a name, or a short id prefix) so the principal is not reading a raw UUID; the target still carries the **full** id.
 - **Keep the label free of markdown-link metacharacters.** No `]`, `(`, or `)` in the label — those break the `[label](url)` syntax. A clean entity ref (`mt#2370`, a short id, a short name) never contains them. The id in the target is percent-encoded by the codec, so the URL side is always safe to close at the first `)`.
-- **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts. This governs terminal/chat/cockpit emission; the one sanctioned host-carrying form is the `link` a tool returns (below), for surfaces that reject the scheme outright.
+- **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts. This governs terminals and the cockpit; the one host-carrying form is the `link` a tool returns (below), for Claude app chats and surfaces that reject the scheme.
 - **Always emit; degrade gracefully.** Terminals without OSC-8 support show the plain label text — which is why the label must be a readable ref, not the URL.
-- **Task and PR refs linkify themselves on Claude Code (mt#2565) — write the clean bare ref.** A hook turns every bare `mt#NNNN` and `PR #N` into a deeplink as the message is displayed; a ref you linked by hand is left alone, and refs inside code or blockquotes are never touched. The hook is **Claude Code only**: hand-link when the output is bound elsewhere. **For `ask#N` / `mem#N` / `ws#N` write the linked form when you hold the UUID**: the hook links these from a cached list, and an id missing from it stays bare. Detail: `docs/rules-rationale/cockpit-deeplinks.md §The one-link-per-entity ration is provisional`.
+- **In a Claude Code terminal, task and PR refs linkify themselves (mt#2565) — write the clean bare ref.** A hook turns every bare `mt#NNNN` and `PR #N` into a deeplink as the message is displayed; a ref you linked by hand is left alone, and refs inside code or blockquotes are never touched. The hook is **Claude Code only**: hand-link when the output is bound elsewhere. **For `ask#N` / `mem#N` / `ws#N` write the linked form when you hold the UUID**: the hook links these from a cached list, and an id missing from it stays bare. Detail: `docs/rules-rationale/cockpit-deeplinks.md §The one-link-per-entity ration is provisional`.
 
-- **Link the first mention of an entity in EVERY message where it appears (mt#3286)**, not once per conversation; one link per entity per message is plenty. A turn's **closing or action message additionally links every pending-decision entity**, even when an earlier message in the same turn already linked it: the closing message is where the operator acts.
-- **PR / changeset references use the `changeset` type.** Emit `[PR #<n>](minsky://changeset/<n>)` when referencing a PR by number. The label should be the human-readable form (`PR #1234`); the id in the URI is the plain PR number (`1234`). Bare `#1234` without the `PR` prefix stays plain text.
-
-## Examples
-
-`Implemented [mt#2519](minsky://task/mt%232519).` On a non-OSC-8 terminal this renders as plain text — still readable.
+- **Where no hook links it for you, link the first mention of an entity in EVERY message where it appears (mt#3286)**, not once per conversation; one link per entity per message is plenty. A turn's **closing or action message additionally links every pending-decision entity**, even when an earlier message in the same turn already linked it: the closing message is where the operator acts.
+- **PR / changeset references use the `changeset` type.** Hand-linked, that is `[PR #<n>](minsky://changeset/<n>)`. The label should be the human-readable form (`PR #1234`); the id in the URI is the plain PR number (`1234`). Bare `#1234` without the `PR` prefix stays plain text.
 
 ## Claude app chats: web links only (mt#5901)
 
@@ -210,7 +206,7 @@ The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported 
 
 ## The https bridge form for https-only surfaces (mt#4604)
 
-Surfaces such as Notion, GitHub-rendered bodies, Slack, and email accept only http(s) targets and strip a `minsky://` link. On such a surface use the ready `link` that `refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list` and the changeset reads return (set when `mcp.entityLinks` is configured), under the same clean label. Do not compose a host by hand. Without a `link`, leave the ref bare: a row with none means no origin is configured. A returned link is the cockpit page or the bridge form `/r/<type>/<id>`. `minsky://` stays canonical everywhere else.
+Surfaces such as Notion, GitHub-rendered bodies, Slack, and email accept only http(s) targets and strip a `minsky://` link. On such a surface use the ready `link` that `refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list` and the changeset reads return (set when `mcp.entityLinks` is configured), under the same clean label. Do not compose a host by hand. Without a `link`, leave the ref bare: a row with none means no origin is configured. A returned link is the cockpit page or the bridge form `/r/<type>/<id>`. Outside these and Claude app chats, `minsky://` stays canonical.
 
 ## Terminal caveats
 
@@ -327,7 +323,7 @@ The ask is the record of a question. While the principal is replying, also write
 in the chat: what is wanted, why now, options with a recommendation, what waits on it. A name or link
 is not enough. Once written out there, it counts as asked. Repeat it only when they ask, its facts
 change, or they return after three or more reports, once each time. After a partial answer, name the
-rest in one line. Four lines each, outside the report budget; number several.
+rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them); number several.
 
 Give each judgment call, request and number its reason in one clause. Explain or drop coined names.
 
@@ -361,7 +357,7 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-**What the substrate guarantees:** one notification per ask, also after an edit or a repeated create, at most 3 per 24h (a suppression is logged), and a failed delivery is recorded as an `ask.page_failed` event and never fails ask creation. Do not send a second one yourself.
+**What the substrate guarantees:** one notification per ask, also after an edit, at most 3 per 24h (suppressions are logged); a failed delivery is an `ask.page_failed` event and never fails creation. A second `asks_create` for the same matter sends a second page, so don't file the ask again.
 
 **Both halves are required for the marker.** A severity event you can fix yourself does not
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
@@ -370,9 +366,9 @@ inbox.
 **The marker ROUTES, not just notifies.** The router forces `operator` + inbox for every ask kind
 carrying it. Pick the kind that fits the question; the marker decides who sees it.
 
-**Dedupe carve-out — the only transport judgment left to you.** When the principal is actively responding in the same conversation, omit the `severity: "incident"` marker and say plainly in chat that this is an operator-only incident. Do not omit it merely because the principal spoke recently: 39 minutes ago is the walked-away case.
+**Dedupe carve-out.** When the principal is actively responding in the same conversation, omit the `severity: "incident"` marker and say plainly in chat that this is an operator-only incident. Do not omit it merely because the principal spoke recently: 39 minutes ago is the walked-away case.
 
-An ask on default routing (`transport: inbox`) is not an escalation: it waits in places the principal has to go look at. Detail: `docs/rules-rationale/communication-contract.md §Severity transport binding`.
+An ask on default routing (`transport: inbox`) is not an escalation: it waits in places the principal must go look at. Detail: `docs/rules-rationale/communication-contract.md §Severity transport binding`.
 
 ## Decision artifacts lead with the decision (surface-general)
 
@@ -512,7 +508,7 @@ session started in; workers in another workspace read them by path.
 - **Required-checks** (`required-checks-bypass-merge-gate`) — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
 - **Merge-review REQUEST_CHANGES override** (`require-review-request-changes-override`) — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.
 - **Execution-evidence** (`execution-evidence-merge-gate`) — new tests/scripts w/o evid (BLOCKS),
-  `.test.tsx`/`.spec.tsx` included. `[unverified-tests]`. Five log-only surfaces ride along:
+  `.test.tsx`/`.spec.tsx` included. `[unverified-tests]`. Five warn-only surfaces ride along:
   per-AT `MINSKY_SKIP_AT_COVERAGE`; per-criterion `MINSKY_SKIP_SC_COVERAGE`; test-first
   `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (a bugfix PR MODIFYING a test records it observed FAILING
   pre-fix); render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (a render change carries a URL or

@@ -74,7 +74,7 @@ that needs understanding goes to a separate worker, not into a reminder for the 
 
 ## Who may permit an exception
 
-A guard is lifted in one of three ways, and it depends on the guard:
+How a guard is lifted depends on the guard. The common ways:
 
 - **A switch**, usually set before the client starts. The guard's own message names it.
 - **A grant**, written during the work with a reason and an end time
@@ -84,10 +84,12 @@ A guard is lifted in one of three ways, and it depends on the guard:
   requested changes: it looks up the answer to the ask itself and accepts only an approval recorded
   for the operator
   ([how it works](./hooks/require-review-request-changes-override.md)).
-  It is the only guard that insists on a person's answer.
+- **A marker or declaration the agent writes itself**, for example `[unverified-tests]` in a pull
+  request title. This is the weakest form: it records the exception and nobody has permitted it.
 
-Some guards have no way around them. Apart from guards, an approved ask can also allow one single
-command that Claude Code would otherwise stop ([how it works](./hooks/ask-permission-bridge.md)).
+Some guards have no way around them. An approved ask can also allow one single command that Claude
+Code would otherwise stop ([how it works](./hooks/ask-permission-bridge.md)); in the terms of
+[interceptors.md](./interceptors.md), that bridge is itself a guard that allows.
 
 Not solved yet: the name "operator" on an answer is not proof of who gave it, because the caller
 supplies it.
@@ -96,8 +98,9 @@ supplies it.
 
 - [`enforcement-mapping.ts`](../../packages/domain/src/rules/enforcement-mapping.ts) lists the
   automatic checks, the rules each one backs, and whether it works everywhere (`portable`) or only in
-  one client (`harness-trapped`). A rule that no entry names is advice only. The tests beside it fail
-  when a named rule or check does not exist.
+  one client (`harness-trapped`). The list is incomplete: a guard that runs through the dispatcher
+  may be missing. So before calling a rule advice only, also look in `.minsky/hooks/registry*.ts`
+  and `hooks/`. The tests beside it fail when a named rule or check does not exist.
 - [`rule-bundles.ts`](../../packages/domain/src/rules/rule-bundles.ts) ties a few rules to their skill
   and checks, and reports whether each check is active in a given setup.
 - [`rule-text-comparison.md`](../../evals/instructions/rule-text-comparison.md) shows, for some rules,
@@ -110,7 +113,7 @@ supplies it.
 | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Skills may be written in TypeScript or Markdown; their source is in `.minsky/`                     | Accepted, [ADR-015](./adr-015-skill-authoring-format-policy.md)                              |
 | A detector uses the cheapest method that is good enough: fixed text, then similarity, then a model | Accepted, [ADR-024](./adr-024-detection-mechanism-ladder-for-guidance-hooks.md)              |
-| "Interceptor" is the word for hooks that act on an agent's work                                    | Decided, [interceptors.md](./interceptors.md)                                                |
+| "Interceptor" is the word for whatever acts at a set point in an agent's work, a hook or not       | Decided, [interceptors.md](./interceptors.md)                                                |
 | The kinds keep their names, and today's approvals are enough for one person                        | Accepted with the position paper, December 2026. A judgement from two examples, not a test   |
 | A setting on each guard that says who may lift it                                                  | Not built. To be looked at again when a second person gives answers in the same project      |
 | A lock that a project cannot remove, for a company                                                 | Not built. A guard is a file in the project, so whoever can change the project can remove it |

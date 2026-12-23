@@ -556,7 +556,7 @@ conversation to the default. **Why executive is sampled:** agent silence is self
 inbox at creation.
 
 **What the substrate guarantees, in full.** Exactly one notification per ask (the claim is a
-conditional write, so a repeat create or a later edit cannot re-notify).
+conditional write, so a later edit cannot re-notify; a second `asks_create` is a new ask and does).
 
 **The missed page.** A correctly diagnosed, correctly filed, correctly severity-reported incident
 (recorded in mem#779) still cost about 4h of avoidable downtime because no notification was sent.

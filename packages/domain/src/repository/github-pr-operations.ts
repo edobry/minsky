@@ -1016,10 +1016,22 @@ export async function mergePullRequest(
 
     const merge = mergeResponse.data;
 
+    // The merge response does not name the merger, and `pr.user` is the author. A failed read
+    // must not fail a merge that already happened.
+    let mergedBy = "unknown";
+    try {
+      const { data: merged } = await octokit.rest.pulls.get(coordinates);
+      mergedBy = merged.merged_by?.login || "unknown";
+    } catch (readError) {
+      log.warn(`[merge] Merged PR #${prNumber}, but could not read who merged it`, {
+        error: getLoggableErrorSummary(readError),
+      });
+    }
+
     return {
       commitHash: merge.sha,
       mergeDate: new Date().toISOString(),
-      mergedBy: pr.user?.login || "unknown",
+      mergedBy,
       metadata: {
         pr_number: prNumber,
         pr_url: pr.html_url,
