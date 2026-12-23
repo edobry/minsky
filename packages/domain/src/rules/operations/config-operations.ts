@@ -12,12 +12,32 @@ import { log } from "@minsky/shared/logger";
 import { parseYamlText } from "../../configuration/parse-config-text";
 import { RuleService } from "../../rules";
 import { deriveRulePresets, resolveActiveRules, type RuleTierInfo } from "../rule-selection";
-import { readRuleSelectionConfig } from "../selection-resolution";
+import { readRuleSelectionConfig, type SelectionConfigFsDeps } from "../selection-resolution";
 import { loadRuleCorpus } from "../corpus";
 import { ValidationError, getLoggableErrorSummary } from "../../errors/index";
 import type { RulesSelectionConfig, RulesConfigResult, RulesPresetsResult } from "./types";
 
 // ─── Rules Selection Config ──────────────────────────────────────────────────
+
+function notChanged(problem: string): ValidationError {
+  return new ValidationError(
+    `The rules selection was not changed: ${problem}. Fix the file and try again.`
+  );
+}
+
+/**
+ * The read that a change starts from. A file that exists and cannot be read or
+ * parsed stops the change: its empty selection would replace the stored lists
+ * if the writer's own read then worked (mt#6005).
+ */
+async function readSelectionToChange(
+  workspacePath: string,
+  fsDeps: SelectionConfigFsDeps
+): Promise<RulesSelectionConfig> {
+  const config = await readRuleSelectionConfig(workspacePath, fsDeps);
+  if (config.parseError !== undefined) throw notChanged(config.parseError);
+  return config;
+}
 
 /**
  * Read the rules selection config (presets/enabled/disabled) from the project
@@ -48,17 +68,16 @@ export async function writeRulesSelectionConfig(
   try {
     content = String(await fs.readFile(configPath, "utf8"));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw notChanged(`could not read ${configPath}: ${getLoggableErrorSummary(error)}`);
+    }
   }
   let raw: Record<string, unknown>;
   try {
     raw = (parseYamlText(content) || {}) as Record<string, unknown>;
   } catch (error) {
     // `parseYamlText` errors carry a code and a position, never the file's text.
-    throw new ValidationError(
-      `${configPath} could not be parsed, so it was not changed. ` +
-        `Fix the file and try again: ${getLoggableErrorSummary(error)}`
-    );
+    throw notChanged(`could not parse ${configPath}: ${getLoggableErrorSummary(error)}`);
   }
 
   if (!raw.rules) raw.rules = {};
@@ -164,11 +183,12 @@ async function assertKnownRuleId(workspacePath: string, ruleId: string): Promise
  */
 export async function enableRule(
   workspacePath: string,
-  ruleId: string
+  ruleId: string,
+  fsDeps: SelectionConfigFsDeps = fs
 ): Promise<{ enabled: string[]; disabled: string[] }> {
   await assertKnownRuleId(workspacePath, ruleId);
 
-  const config = await readRulesSelectionConfig(workspacePath);
+  const config = await readSelectionToChange(workspacePath, fsDeps);
 
   if (!config.enabled.includes(ruleId)) {
     config.enabled.push(ruleId);
@@ -185,11 +205,12 @@ export async function enableRule(
  */
 export async function disableRule(
   workspacePath: string,
-  ruleId: string
+  ruleId: string,
+  fsDeps: SelectionConfigFsDeps = fs
 ): Promise<{ enabled: string[]; disabled: string[] }> {
   await assertKnownRuleId(workspacePath, ruleId);
 
-  const config = await readRulesSelectionConfig(workspacePath);
+  const config = await readSelectionToChange(workspacePath, fsDeps);
 
   if (!config.disabled.includes(ruleId)) {
     config.disabled.push(ruleId);

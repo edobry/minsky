@@ -386,6 +386,10 @@ export function registerSetupCommands(deps: SetupCommandDeps = {}) {
               for (const r of preview) {
                 if (r.status === "already-configured") {
                   agentSettingsMessages.push(`Agent settings already configured for ${r.harness}.`);
+                } else if (r.status === "unreadable") {
+                  agentSettingsMessages.push(
+                    `Agent settings NOT applied: ${r.settingsPath} was not changed (${r.problem}).`
+                  );
                 } else if (r.status === "not-detected") {
                   // Silently skip undetected harnesses
                 }

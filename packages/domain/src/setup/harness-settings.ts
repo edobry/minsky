@@ -13,7 +13,9 @@ import { homedir } from "os";
 import { existsSync as fsExistsSync } from "fs";
 import type { FsLike } from "../interfaces/fs-like";
 import { createRealFs } from "../interfaces/real-fs";
+import { getLoggableErrorSummary } from "../errors/index";
 import { deepMergeConfigs } from "../configuration/deep-merge";
+import { parseJsonText } from "../configuration/parse-config-text";
 
 /**
  * Recommended performance settings for Claude Code.
@@ -32,13 +34,19 @@ export interface HarnessSettingsChange {
   to: unknown;
 }
 
-export type HarnessSettingsStatus = "applied" | "already-configured" | "not-detected";
+export type HarnessSettingsStatus =
+  | "applied"
+  | "already-configured"
+  | "not-detected"
+  | "unreadable";
 
 export interface HarnessSettingsResult {
   harness: string;
   status: HarnessSettingsStatus;
   changes: HarnessSettingsChange[];
   settingsPath: string;
+  /** With `unreadable`: why the file was left as it is. Quotes none of it. */
+  problem?: string;
 }
 
 export interface ApplyHarnessSettingsOptions {
@@ -106,6 +114,7 @@ function computeChanges(
  * - If there are differences: merges and writes (unless dryRun)
  * - If all values already match: reports "already-configured"
  * - If Claude Code not detected: reports "not-detected"
+ * - If the file holds text that is no JSON object: reports "unreadable" and writes nothing
  * - Non-destructive: all existing keys not in the recommended set are preserved
  */
 export async function applyClaudeCodeSettings(
@@ -130,11 +139,26 @@ export async function applyClaudeCodeSettings(
   const settingsExists = await fileSystem.exists(settingsPath);
   if (settingsExists) {
     const content = await fileSystem.readFile(settingsPath, "utf-8");
-    try {
-      current = JSON.parse(content) as Record<string, unknown>;
-    } catch {
-      // Treat unparseable file as empty — we'll merge into it
-      current = {};
+    // An empty file has nothing to lose. Anything else that is no settings
+    // object would be replaced by the recommended keys alone (mt#6005).
+    if (content.trim() !== "") {
+      let parsed: unknown;
+      let problem = "it does not hold a JSON object";
+      try {
+        parsed = parseJsonText(content);
+      } catch (error) {
+        problem = getLoggableErrorSummary(error);
+      }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return {
+          harness: "claude-code",
+          status: "unreadable",
+          changes: [],
+          settingsPath,
+          problem,
+        };
+      }
+      current = parsed as Record<string, unknown>;
     }
   }
 

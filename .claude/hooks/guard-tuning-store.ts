@@ -199,6 +199,27 @@ export function readGuardTuningStore(
   return store;
 }
 
+/**
+ * The read that a write starts from. The fail-open `{}` of
+ * `readGuardTuningStore` would replace every stored tune, so a file that is
+ * there and cannot be read or holds no store stops the write (mt#6005).
+ */
+function readStoreToChange(storePath: string, fsDeps: GuardTuningStoreFsDeps): GuardTuningStore {
+  try {
+    const parsed: unknown = JSON.parse(fsDeps.readFileSync(storePath, "utf-8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("not a JSON object");
+    }
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "ENOENT") {
+      // No parser message: it can quote the file.
+      throw new Error(`${storePath} was not changed: ${code ?? "it does not hold a JSON object"}`);
+    }
+  }
+  return readGuardTuningStore(storePath, fsDeps);
+}
+
 /** Read one tuned value, or undefined when none is in force. */
 export function readTunedValue(
   thresholdKey: string,
@@ -240,7 +261,7 @@ export function writeTunedValue(
   return withGuardTuningStoreLock(
     storePath,
     () => {
-      const store = readGuardTuningStore(storePath, fsDeps);
+      const store = readStoreToChange(storePath, fsDeps);
       const previousValue = store[thresholdKey]?.value;
 
       const entry: TunedThreshold = {
@@ -284,7 +305,7 @@ export function revertTunedValue(
   return withGuardTuningStoreLock(
     storePath,
     () => {
-      const store = readGuardTuningStore(storePath, fsDeps);
+      const store = readStoreToChange(storePath, fsDeps);
       const existing = store[thresholdKey];
       if (!existing) return undefined;
 
