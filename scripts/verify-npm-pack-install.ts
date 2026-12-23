@@ -17,6 +17,7 @@
  *
  * What it exercises, in the order a user would hit it:
  *   1. `npm pack`                      — produce the exact publishable artifact
+ *   1a. the tarball's members          — no native executable; every shipped skill file is in it
  *   2. the packed manifest             — no local-only protocol specs survived into it
  *   3. `bun add <tarball>`             — local install, in a scratch dir outside the repo
  *   4. `minsky --version`              — the installed bin actually runs
@@ -54,7 +55,8 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync
 import { join, dirname } from "path";
 import { tmpdir } from "os";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
-import { installResult } from "./lib/pack-install";
+import { copySkills } from "./build-copy-skills";
+import { installResult, missingPackMembers } from "./lib/pack-install";
 
 /** Dependency-spec prefixes that resolve locally and cannot resolve from a registry. */
 const LOCAL_ONLY_PROTOCOLS = ["workspace:", "file:", "link:"];
@@ -123,6 +125,7 @@ try {
     "dist/mcp-shim.js",
     "dist/storage/migrations/pg/meta/_journal.json",
     "dist/rules/corpus/base.mdc",
+    "dist/skills/corpus/plan-task/SKILL.md",
     "dist/hooks/types.ts",
     "dist/cockpit-web/index.html",
     "scripts/cli-entry.ts",
@@ -151,7 +154,7 @@ try {
   const directList = run("tar", ["-tzf", directTarball], { cwd: workDir });
   const directMembers = directList.stdout.split("\n");
   const included = directMembers.includes(`package/${nativePath}`);
-  const missing = requiredPaths.filter((path) => !directMembers.includes(`package/${path}`));
+  const missing = missingPackMembers(directList.stdout, requiredPaths);
   if (
     !record(
       "direct Bun package excludes native and retains required files",
@@ -197,6 +200,33 @@ try {
     )
   ) {
     throw new Error("could not verify exclusion of the native executable from the tarball");
+  }
+
+  // The stand-in pack above shows only that no `files` pattern drops these
+  // paths. This looks at the artifact that ships. The skill files are listed by
+  // the build's own copy step, run into a scratch folder, so the list is every
+  // file a build writes and a reference file the tarball lost is named.
+  const shippedSkillFiles = copySkills(repoRoot, join(workDir, "expected-skills")).map(
+    (file) => `dist/skills/corpus/${file.split("\\").join("/")}`
+  );
+  const requiredInTarball = [
+    "dist/minsky.js",
+    "dist/mcp-shim.js",
+    "dist/storage/migrations/pg/meta/_journal.json",
+    "dist/cockpit-web/index.html",
+    ...shippedSkillFiles,
+  ];
+  const missingFromTarball = missingPackMembers(members.stdout, requiredInTarball);
+  if (
+    !record(
+      "portable package holds the bundle and every shipped skill file",
+      missingFromTarball.length === 0,
+      missingFromTarball.length === 0
+        ? `${requiredInTarball.length} required files, ${shippedSkillFiles.length} of them skill files`
+        : `missing: ${missingFromTarball.join(", ")}`
+    )
+  ) {
+    throw new Error("the tarball lacks files the installed package needs");
   }
 
   // ── 2. The packed manifest is registry-resolvable ──────────────────────────
