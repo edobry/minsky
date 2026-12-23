@@ -22,6 +22,8 @@ import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persist
 import { SessionStatus } from "@minsky/domain/session/types";
 import type { SessionRecord } from "@minsky/domain/session/types";
 import { TASK_STATUS } from "@minsky/domain/tasks/taskConstants";
+import { sessionStartBlockedReason } from "@minsky/domain/session/session-startability";
+import type { DispatchSessionStarter } from "./dispatch-session-start";
 import {
   EMBEDDED_SKILLS_HEADER,
   RECOMMENDED_SKILLS_HEADER,
@@ -684,5 +686,109 @@ describe("tasks_dispatch prompt shape follows the MCP caller (mt#5413)", () => {
     expect(result.skillsEmbedded).toEqual([]);
     expect(result.prompt as string).not.toContain(EMBEDDED_SKILLS_HEADER);
     expect(result.prompt as string).not.toContain(RECOMMENDED_SKILLS_HEADER);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Title mode (mt#6105): the task it mints must reach a worker, or not stay behind
+// ---------------------------------------------------------------------------
+
+describe("tasks_dispatch title mode (mt#6105)", () => {
+  let savedClaudeCode: string | undefined;
+
+  beforeEach(() => {
+    savedClaudeCode = process.env.CLAUDECODE;
+    process.env.CLAUDECODE = "1";
+  });
+
+  afterEach(() => {
+    if (savedClaudeCode === undefined) {
+      delete process.env.CLAUDECODE;
+    } else {
+      process.env.CLAUDECODE = savedClaudeCode;
+    }
+  });
+
+  function makeFixtures(failStart?: string) {
+    const taskService = new FakeTaskService({ idPrefix: "mt#" });
+    const sessionProvider = new FakeSessionProvider({ initialSessions: [] });
+    // Stands in for the git work only: the status rule is the one SessionService applies.
+    const startSession: DispatchSessionStarter = async ({ taskId }) => {
+      const task = await taskService.getTask(taskId);
+      const blocked = sessionStartBlockedReason(task?.status, task?.kind);
+      if (blocked) throw new Error(blocked);
+      if (failStart) throw new Error(failStart);
+      const sessionId = `session-for-${taskId}`;
+      await sessionProvider.addSession({
+        sessionId,
+        repoName: "minsky",
+        repoUrl: "https://github.com/edobry/minsky.git",
+        createdAt: new Date().toISOString(),
+        taskId,
+        status: SessionStatus.CREATED,
+      });
+      return { sessionId };
+    };
+    const cmd = createTasksDispatchCommand(
+      () => new FakePersistenceProvider(),
+      async () => sessionProvider,
+      throwingDep as never, // no parentTaskId in these tests
+      () => taskService,
+      undefined,
+      startSession
+    );
+    const dispatch = (extra: Record<string, unknown> = {}) =>
+      cmd.execute({
+        title: "A task the dispatch creates",
+        instructions: "do the thing",
+        type: "implementation",
+        ...validPremise,
+        ...extra,
+      } as never) as Promise<Record<string, unknown>>;
+    // The spec writes the command makes, which the fake task service does not store.
+    const specWrites: string[] = [];
+    Object.assign(taskService, {
+      updateTask: async (taskId: string, updates: { spec?: string }) => {
+        if (updates.spec) specWrites.push(updates.spec);
+        return taskService.getTask(taskId);
+      },
+    });
+    return { taskService, sessionProvider, dispatch, specWrites };
+  }
+
+  test("walks the new task to READY and returns a session and a prompt", async () => {
+    const { taskService, dispatch } = makeFixtures();
+
+    const result = await dispatch();
+
+    expect(result.success).toBe(true);
+    expect(result.mode).toBe("created");
+    expect(result.statusWalk).toEqual(["PLANNING", "READY"]);
+    expect(result.sessionId).toBe(`session-for-${result.taskId}`);
+    expect(result.prompt as string).toContain("do the thing");
+    expect((await taskService.listTasks()).length).toBe(1);
+  });
+
+  test("closes the new task and names it when the session cannot start", async () => {
+    const { taskService, dispatch, specWrites } = makeFixtures("clone failed");
+
+    const failure = await dispatch().then(
+      () => null,
+      (error: Error) => error
+    );
+
+    const [task] = await taskService.listTasks();
+    expect(task?.status).toBe(TASK_STATUS.CLOSED);
+    expect(failure?.message).toContain("clone failed");
+    expect(failure?.message).toContain(`${task?.id} was created by this call and has been closed`);
+    expect(specWrites).toEqual(["do the thing\n\n## No worker was started\n\nclone failed\n"]);
+  });
+
+  test("refuses a prose scope before any task exists", async () => {
+    const { taskService, dispatch } = makeFixtures();
+
+    await expect(dispatch({ scope: "the files about dispatch" })).rejects.toThrow(ValidationError);
+
+    expect(await taskService.listTasks()).toEqual([]);
   });
 });
