@@ -32,6 +32,13 @@ logs
 _.log
 report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
+# One-off investigation debris: probe scripts and scratch files at the repo
+# root, pasted attachments, and ad-hoc run logs. None of it is project source.
+/probe-*.ts
+/.tmp-*
+.codex-attachments/
+/.minsky/*.log
+
 # dotenv environment variable files
 .env
 .env.development.local
