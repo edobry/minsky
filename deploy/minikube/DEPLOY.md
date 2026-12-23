@@ -48,6 +48,11 @@ The command ends with 0 only when the new version runs, and names its commit. If
 repeat it: it wrote down what it replaced, in `deploy-<service>.json` in the cluster's folder.
 Afterwards the cluster keeps this image and the one before it.
 
+An image that no pod has used for a week is removed from the cluster's node by itself, so old
+versions do not fill its disk. The images of running pods stay. A cluster that was installed before
+this setting existed gets it with a second `bun install.ts install --execute`, which starts the
+kubelet again and leaves the pods running.
+
 It is for a cluster from `migration.ts --mode prepare`.
 
 Between the end of the old pod and the start of the new one nothing answers. That is some seconds.

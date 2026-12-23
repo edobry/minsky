@@ -25,15 +25,26 @@ const CILIUM = {
 /** Inside the cluster: the database, the cluster's API and the Reviewer. */
 const NODE_PORTS = [31497, 8443, 31498];
 /**
+ * A week. The kubelet removes an image from the node once no pod has used it for this long.
+ * The images of running pods stay.
+ */
+const UNUSED_IMAGE_AGE = "168h";
+/**
  * What `minikube start` does at every start and Docker does not. Docker writes the node's
  * /etc/hosts anew each time, without the name under which the pods find the cluster's API, and
  * Minikube leaves the kubelet switched off. Without both, the container comes back after a
  * restart of Docker or the Mac, but no pod does.
+ *
+ * The last line is about the node's disk. Minikube writes `imageMaximumGCAge: 0s` into the
+ * kubelet's settings, which means never, and sets the disk limit to 100 percent, so every version
+ * that ever ran would stay. The kubelet reads the file only at its start, so the line is put
+ * right before each start, in place of the one that is there.
  */
 export const AFTER_DOCKER = {
   path: "/etc/systemd/system/kubelet.service.d/20-after-docker.conf",
   text: `[Service]
-ExecStartPre=/bin/sh -c 'grep -q " control-plane.minikube.internal$" /etc/hosts || echo "$(hostname -i) control-plane.minikube.internal" >> /etc/hosts'`,
+ExecStartPre=/bin/sh -c 'grep -q " control-plane.minikube.internal$" /etc/hosts || echo "$(hostname -i) control-plane.minikube.internal" >> /etc/hosts'
+ExecStartPre=/bin/sed -i "s/^imageMaximumGCAge: .*/imageMaximumGCAge: ${UNUSED_IMAGE_AGE}/" /var/lib/kubelet/config.yaml`,
 };
 /** Nobody watches these certificates, so they must not run out one day and stop everything. */
 const CERTIFICATE_DAYS = 3650;
@@ -392,11 +403,13 @@ function cluster(mac: Mac, settings: Settings): Step[] {
       run: () => {
         mac.act(["docker", "update", "--restart=unless-stopped", profile]);
         mac.act(["docker", "start", profile]);
+        // systemd reads the file only when told, and the kubelet its settings only at its start.
+        // Starting the kubelet again leaves the pods running.
         mac.act(
           [
             ...["docker", "exec", "-i", profile, "sh", "-ec"],
             ...[
-              'mkdir -p "$(dirname "$0")"; cat > "$0"; systemctl daemon-reload',
+              'mkdir -p "$(dirname "$0")"; cat > "$0"; systemctl daemon-reload; systemctl restart kubelet',
               AFTER_DOCKER.path,
             ],
           ],
