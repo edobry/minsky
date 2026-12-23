@@ -7,11 +7,12 @@
  * test. It is a container from `scripts/lib/throwaway-postgres.ts` that is left
  * unmarked, so it stands in for a live database.
  *
- * Gate: RUN_INTEGRATION_TESTS=1 and RUN_TESTCONTAINER_TESTS=1.
+ * Gate: RUN_INTEGRATION_TESTS=1 and RUN_TESTCONTAINER_TESTS=1. The image must be on the
+ * machine already. CI names its mirror through GUARD_TEST_POSTGRES_IMAGE.
  *
  *   RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1 \
  *     bun test --preload ./tests/setup.ts --timeout=120000 \
- *       tests/integration/guarded-migrate.testcontainer.integration.test.ts
+ *       tests/integration/guarded-migrate.integration.test.ts
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the command reads real migration files */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -28,6 +29,8 @@ import {
   type GuardedMigrateOptions,
 } from "../../packages/domain/src/persistence/guarded-migrate";
 import type { StatementKind } from "../../packages/domain/src/persistence/migration-rule";
+import { PGVECTOR_DOCKER_IMAGE } from "../../packages/domain/src/persistence/pgvector-preflight";
+import { runPostgresSchemaMigrations } from "../../packages/domain/src/persistence/postgres-migration-operations";
 import {
   MINSKY_MIGRATIONS,
   UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV,
@@ -90,6 +93,8 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "minsky-guarded-migrate-"));
     const { port } = await startThrowawayPostgres(handle, "guarded-migrate", USER, undefined, {
+      // The command checks for pgvector before anything else.
+      image: process.env.GUARD_TEST_POSTGRES_IMAGE ?? PGVECTOR_DOCKER_IMAGE,
       marked: false,
     });
     base = `postgresql://${USER}@127.0.0.1:${port}`;
@@ -315,6 +320,50 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       expect(result).toMatchObject({ applied: [], newerInLedger: 1 });
       expect(result.comparison).toContain("Ledger and files agree");
       expect(result.comparison).toContain("1 newer one(s) that this version does not know");
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("the command itself: the preview names the verdict, the statement and the metadata, and --execute refuses the same set", async () => {
+    const db = await newDatabase();
+    try {
+      const folder = folderOf(BASE, NULLABLE, { tag: "0002_drop", sql: DROP.sql });
+      const plan = await runPostgresSchemaMigrations(db.url, {
+        dryRun: true,
+        migrationsFolder: folder,
+        approvalFreeKinds: RECOMMENDED,
+      });
+      expect("plan" in plan && plan.plan.pendingJudgments).toEqual([
+        { file: "0001_nullable.sql", needsApproval: false, reasons: [] },
+        {
+          file: "0002_drop.sql",
+          needsApproval: true,
+          reasons: [
+            {
+              kind: "touches-data",
+              reason: "drops the column b",
+              statement: "ALTER TABLE t DROP COLUMN b",
+            },
+          ],
+        },
+      ]);
+
+      const execute = () =>
+        runPostgresSchemaMigrations(db.url, { dryRun: false, migrationsFolder: folder });
+      process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV] = "1";
+      try {
+        await expect(execute()).rejects.toThrow(
+          "migrations 0001_nullable and 1 more need the operator's yes"
+        );
+        expect(await db.columns()).toEqual(["a", "b"]);
+        await db.ask(folder, NULLABLE.tag);
+        await db.ask(folder, "0002_drop");
+        await execute();
+        expect(await db.columns()).toEqual(["a", "c"]);
+      } finally {
+        delete process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV];
+      }
     } finally {
       await db.close();
     }

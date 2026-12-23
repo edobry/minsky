@@ -265,7 +265,7 @@ jobs:
         # database that has the table; see the mt#3482 PR body for their output.
 
       # Starts its own two servers, from the image the step above pulled.
-      - name: Integration (unmerged-migration guard)
+      - name: Integration (unmerged-migration guard, and the migrate rule)
         if: ${{ !cancelled() }}
         env:
           RUN_INTEGRATION_TESTS: "1"
@@ -273,7 +273,8 @@ jobs:
           GUARD_TEST_POSTGRES_IMAGE: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
         run: |
           bun test --preload ./tests/setup.ts --timeout=120000 \
-            tests/integration/unmerged-migration-guard.integration.test.ts
+            tests/integration/unmerged-migration-guard.integration.test.ts \
+            tests/integration/guarded-migrate.integration.test.ts
 
   supabase:
     name: Integration (Supabase branch DB)

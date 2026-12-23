@@ -1,7 +1,7 @@
 /**
  * The parts of `guarded-migrate.ts` that decide without a database. What needs a
  * real server (lock, limits, the operator's yes) is in
- * `tests/integration/guarded-migrate.testcontainer.integration.test.ts`.
+ * `tests/integration/guarded-migrate.integration.test.ts`.
  */
 import { describe, expect, test } from "bun:test";
 import {
