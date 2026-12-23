@@ -34,22 +34,33 @@ could not be placed) gets no note.
 
 A chat that was open before the tool was merged does not have it in its tool list. The hook cannot
 see a chat's tool list, so the note names both ways: the tool, and `minsky principal compose --json`
-in a shell, which does not depend on the list. A shell call counts as a compose call in the count
-and in the check.
+in a shell (`minsky principal compose --json --true-now=… -- "<asked>"`), which does not depend on
+the list. A shell run counts as a compose call in the count and in the check.
 
 ## The four outcomes
 
 The check reads the stored chat once, at the end of a turn that reached 15 calls or called the tool,
-and compares the tool's answer with the closing message, ignoring differences in white space:
+and compares the tool's answer with the closing message, ignoring differences in white space. It
+looks at the stored chat from the moment the turn's prompt was submitted, which is where the count
+starts too. A message that arrives while the agent works does not move that start:
 
 | Outcome    | Meaning                                                          |
 | ---------- | ---------------------------------------------------------------- |
 | `composed` | The closing message is the returned message.                     |
 | `changed`  | The tool returned a message and the agent posted something else. |
-| `missed`   | The turn was due and the tool was not called.                    |
-| `failed`   | The tool was called and no call returned a message.              |
+| `missed`   | The turn was due and the tool was not called in this turn.       |
+| `failed`   | The tool was called in this turn and no call returned a message. |
 
-A turn is checked once. A stop that a hook caused (`stop_hook_active`) is skipped.
+A turn that called the tool is never logged as `missed`. If the hook counted a compose call and the
+stored chat does not show it, the outcome is `failed` and `resultsRead` is 0.
+
+A call for the help text (`minsky principal compose --help`), a search for the words or a commit
+message that contains them is not a compose call: only a run of the command counts.
+
+A turn is checked once, with one exception. This hook never sends the agent back, so a stop with
+`stop_hook_active` means another `Stop` hook did, for example the type check. The message after
+that is a new closing message and is checked again; its line carries `afterSendBack: true`. For such
+a turn the last `closing` line is the one that counts.
 
 ## Why it is not in the guard dispatcher
 
@@ -74,7 +85,8 @@ Under `${MINSKY_STATE_DIR:-~/.local/state/minsky}`:
 - `compose-step/<conversation id>.noted`: exists while the turn has had its note.
 - `compose-step-log.jsonl`: one line each, without message text:
   - `note`: the number of calls.
-  - `closing`: the outcome, the number of calls and compose calls, and whether the turn reached 15.
+  - `closing`: the outcome, the number of calls and compose calls, the number of compose answers
+    read from the stored chat, and whether the turn reached 15.
   - `transcript-unreadable`: the error. This is not counted as a miss.
 
 Files older than seven days are removed once the folder holds more than 600.
@@ -83,7 +95,8 @@ Files older than seven days are removed once the folder holds more than 600.
 
 `bun scripts/replay-compose-step.ts --from <day> --to <day>` applies the rule to stored chats and
 prints counts only. It also starts a turn at a message that was queued while the agent worked,
-which the hook does not: the stored chat does not say which of the two happened.
+which the hook does not: the stored chat does not say which of the two happened. Lines the harness
+wrote itself (`isMeta`) start no turn.
 
 ## Known limits
 
@@ -94,4 +107,6 @@ which the hook does not: the stored chat does not say which of the two happened.
 - A prompt with no envelope and no known opening text is taken for the principal, as in
   `inject-turn-starter`.
 - A closing message the hook input does not carry is logged as `changed` when the tool was called.
+- A turn another `Stop` hook sent back has two `closing` lines; a reader has to take the last.
+- A compose run inside `$(…)` or a script file is not seen as one.
 - Codex runs no hooks, so nothing is automatic there. The tool itself works.

@@ -13,7 +13,7 @@
 // It differs from the hook in one way, on purpose: the hook starts a turn only when
 // a prompt is submitted, while this also starts one at a message that was queued
 // while the agent worked, because the stored chat does not say which of the two
-// happened.
+// happened. Lines the harness wrote itself (`isMeta`) start no turn.
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -95,7 +95,9 @@ export function tallyTranscript(
     const content = line.message?.content;
     const blocks = Array.isArray(content) ? (content as Array<Block | null>) : [];
 
-    const message = incoming(line);
+    // A line the harness wrote itself (`isMeta`) is not a message from anybody.
+    const meta = (line as { isMeta?: boolean }).isMeta === true;
+    const message = meta ? null : incoming(line);
     if (message && !blocks.some((b) => b?.type === "tool_result")) {
       const starter = classifyPrompt(message.text);
       const fromOrigin = message.origin === undefined ? null : message.origin === "human";

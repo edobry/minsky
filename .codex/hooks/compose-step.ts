@@ -43,7 +43,12 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { classifyPrompt, incoming, parseLines, textOf, type Starter } from "./inject-turn-starter";
+import {
+  splitOutsideQuotes,
+  stripEnvVarAssignments,
+  stripSurroundingQuotes,
+} from "./command-shape";
+import { classifyPrompt, parseLines, textOf, type Starter } from "./inject-turn-starter";
 
 const GUARD_NAME = "compose-step";
 
@@ -71,6 +76,8 @@ export interface ComposeStepInput {
 
 export interface TurnState {
   starter: Starter;
+  /** When the turn's prompt was submitted, or null when the state file does not say. */
+  startedAt: number | null;
   /** Tool calls since the message that started the turn. */
   calls: number;
   /** How many of them were a compose call. */
@@ -103,8 +110,9 @@ export function parseTurnState(raw: string | null): TurnState | null {
   if (!raw) return null;
   const [head, ...marks] = raw.split("\n");
   let starter: unknown;
+  let at: unknown;
   try {
-    starter = (JSON.parse(head ?? "") as { starter?: unknown }).starter;
+    ({ starter, at } = JSON.parse(head ?? "") as { starter?: unknown; at?: unknown });
   } catch {
     // intentional-swallow: an unreadable state file means no decision, so no note
     return null;
@@ -114,6 +122,7 @@ export function parseTurnState(raw: string | null): TurnState | null {
   const composeCalls = count(MARK_COMPOSE);
   return {
     starter,
+    startedAt: typeof at === "number" ? at : null,
     calls: count(MARK_CALL) + composeCalls,
     composeCalls,
     closed: count(MARK_CLOSED) > 0,
@@ -121,13 +130,34 @@ export function parseTurnState(raw: string | null): TurnState | null {
 }
 
 const COMPOSE_TOOL = /^mcp__.+__principal[._]compose$/;
-const COMPOSE_COMMAND = /\bprincipal\s+compose\b/;
 
-/** A call of the tool, or of `minsky principal compose` in a shell. */
+/** `;`, `&`, `|` and a line break end a command, outside quotes. `&&` and `||` are two of them. */
+const endsCommand = (ch: string): number => (";&|\n".includes(ch) ? 1 : 0);
+const isSpace = (ch: string): number => (/\s/.test(ch) ? 1 : 0);
+
+/**
+ * Whether a shell text RUNS `minsky principal compose`. The words inside a quoted argument (a
+ * search, a commit message) are not a run, and neither is a call for the help text.
+ */
+export function isComposeCommand(command: string): boolean {
+  for (const part of splitOutsideQuotes(command, endsCommand)) {
+    const words = stripEnvVarAssignments(splitOutsideQuotes(part, isSpace).filter(Boolean));
+    const program = stripSurroundingQuotes(words[0] ?? "");
+    if (program.split("/").at(-1) !== "minsky") continue;
+    if (words[1] !== "principal" || words[2] !== "compose") continue;
+    const args = words.slice(3);
+    const end = args.indexOf("--");
+    const options = end < 0 ? args : args.slice(0, end);
+    if (!options.includes("--help") && !options.includes("-h")) return true;
+  }
+  return false;
+}
+
+/** A call of the tool, or a run of `minsky principal compose` in a shell. */
 export function isComposeCall(toolName: string, toolInput?: Record<string, unknown>): boolean {
   if (COMPOSE_TOOL.test(toolName)) return true;
   const command = toolInput?.["command"];
-  return typeof command === "string" && COMPOSE_COMMAND.test(command);
+  return typeof command === "string" && isComposeCommand(command);
 }
 
 // ---------------------------------------------------------------------------
@@ -140,8 +170,9 @@ export function formatNote(calls: number): string {
     "closing message is to be composed.\n\n" +
     "Before your final message, write the sheet and call the Minsky tool `principal_compose` " +
     "with it. Post the returned `message` unchanged, as your only closing message. If this " +
-    "chat's tool list does not have the tool, run `minsky principal compose --json` in the " +
-    "shell (`--help` lists the parts; pass each as `--name=text`).\n\n" +
+    "chat's tool list does not have the tool, run it in the shell: `minsky principal compose " +
+    '--json --true-now=… -- "<asked>"`, with the other parts as options too (`--help` lists ' +
+    "them).\n\n" +
     "Do not compose if Eugene asked a direct question that needs a direct answer, or if the " +
     "work is not finished and you go on. If the answer says it was not composed, post your " +
     "own message."
@@ -180,9 +211,17 @@ export function extractComposedMessage(resultText: string): string | null {
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 
-/** `composeResults`: the result text of each compose call of the turn, in order. */
-export function classifyClosing(closingText: string, composeResults: string[]): ClosingOutcome {
-  if (composeResults.length === 0) return "missed";
+/**
+ * `composeResults`: the result text of each compose call found in the stored chat, in order.
+ * `composeCalls`: how many compose calls the hook itself counted in this turn. A turn that
+ * called the tool is never a miss, also when the stored chat does not show the call.
+ */
+export function classifyClosing(
+  closingText: string,
+  composeResults: string[],
+  composeCalls = composeResults.length
+): ClosingOutcome {
+  if (composeResults.length === 0) return composeCalls > 0 ? "failed" : "missed";
   const composed = composeResults
     .map(extractComposedMessage)
     .filter((m): m is string => m !== null);
@@ -200,17 +239,17 @@ interface Block {
   content?: unknown;
 }
 
-/** The result texts of the compose calls made after the last message to the agent. */
-export function composeResultsOfLastTurn(rawTranscript: string): string[] {
+/**
+ * The result texts of the compose calls of the turn that started at `sinceMs`.
+ *
+ * The turn starts where the hook's own count starts: at the submitted prompt. A message that
+ * arrives while the agent works (a queued message, a notice from a background job) does not
+ * start a new turn, so the place is found by time and not by the last incoming message.
+ */
+export function composeResultsSince(rawTranscript: string, sinceMs: number): string[] {
   const lines = parseLines(rawTranscript);
-  let from = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
-    if (line && incoming(line)) {
-      from = i;
-      break;
-    }
-  }
+  const from = lines.findIndex((line) => Date.parse(line.timestamp ?? "") >= sinceMs);
+  if (from < 0) return [];
   const callIds: string[] = [];
   const results = new Map<string, string>();
   for (const line of lines.slice(from)) {
@@ -340,7 +379,9 @@ export function run(
     });
 
   if (input.hook_event_name === "UserPromptSubmit") {
-    if (input.prompt) io.startTurn(id, JSON.stringify({ starter: classifyPrompt(input.prompt) }));
+    if (input.prompt) {
+      io.startTurn(id, JSON.stringify({ starter: classifyPrompt(input.prompt), at: deps.now() }));
+    }
     return null;
   }
 
@@ -356,17 +397,20 @@ export function run(
   }
 
   if (input.hook_event_name === "Stop") {
-    // A stop that a hook caused is the same closing message again.
-    if (input.stop_hook_active) return null;
+    // This hook never sends the agent back, so `stop_hook_active` means another Stop hook did.
+    // What follows is then a new closing message, and it is checked again; the last `closing`
+    // line of a turn is the one that counts.
+    const sentBack = input.stop_hook_active === true;
     const state = parseTurnState(io.readTurn(id));
-    if (!state || state.closed) return null;
-    io.appendMark(id, MARK_CLOSED);
+    if (!state || (state.closed && !sentBack)) return null;
+    if (!state.closed) io.appendMark(id, MARK_CLOSED);
     const reached = state.starter === "eugene" && state.calls >= MIN_CALLS;
     if (!reached && state.composeCalls === 0) return null;
     let results: string[];
     try {
       if (!input.transcript_path) throw new Error("the hook input has no transcript_path");
-      results = composeResultsOfLastTurn(io.readTranscript(input.transcript_path));
+      const raw = io.readTranscript(input.transcript_path);
+      results = composeResultsSince(raw, state.startedAt ?? Number.POSITIVE_INFINITY);
     } catch (error) {
       log("transcript-unreadable", {
         error: error instanceof Error ? error.message : String(error),
@@ -374,10 +418,12 @@ export function run(
       return null;
     }
     log("closing", {
-      outcome: classifyClosing(input.last_assistant_message ?? "", results),
+      outcome: classifyClosing(input.last_assistant_message ?? "", results, state.composeCalls),
       calls: state.calls,
       composeCalls: state.composeCalls,
+      resultsRead: results.length,
       reached,
+      ...(sentBack ? { afterSendBack: true } : {}),
     });
   }
   return null;

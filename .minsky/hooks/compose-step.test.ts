@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   MIN_CALLS,
   classifyClosing,
-  composeResultsOfLastTurn,
+  composeResultsSince,
   extractComposedMessage,
   formatNote,
   isComposeCall,
+  isComposeCommand,
   isComposeDue,
   parseTurnState,
   run,
@@ -18,8 +19,12 @@ import { emptyCounts, tallyTranscript } from "../../scripts/replay-compose-step"
 // All examples are made up. No text of a real chat belongs in this file.
 
 const CHAT = "chat-1";
+const HELP_COMMAND = "minsky principal compose --help";
 const REQUEST = "Please fix the export.";
 const COMPOSE_TOOL = "mcp__minsky__principal_compose";
+const NOW = Date.UTC(2026, 0, 5, 12);
+/** A time stamp `seconds` after the start of the turn. */
+const after = (seconds: number): string => new Date(NOW + seconds * 1000).toISOString();
 const COMPOSED_TEXT = "The export works again.\n\nNothing is needed from you.";
 
 interface Fake extends ComposeStepDeps {
@@ -39,7 +44,7 @@ function fake(env: NodeJS.ProcessEnv = {}): Fake {
     logs,
     transcript: "",
     env,
-    now: () => Date.UTC(2026, 0, 5, 12),
+    now: () => NOW,
     io: {
       readTurn: (id) => turns.get(id) ?? null,
       startTurn(id, head) {
@@ -95,37 +100,78 @@ function calls(deps: Fake, n: number, extra: ComposeStepInput = {}): string[] {
   return notes;
 }
 
+const composeCall = (id: string, seconds: number) => ({
+  type: "assistant",
+  timestamp: after(seconds),
+  message: { content: [{ type: "tool_use", id, name: COMPOSE_TOOL, input: {} }] },
+});
+const composeAnswer = (id: string, seconds: number, result: string) => ({
+  type: "user",
+  timestamp: after(seconds),
+  message: {
+    content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: result }] }],
+  },
+});
+/** A message that arrives while the agent works: stored as a queued command. */
+const queued = (seconds: number, kind: string, text: string) => ({
+  type: "attachment",
+  timestamp: after(seconds),
+  attachment: { type: "queued_command", origin: { kind }, prompt: text },
+});
+const typedAt = (seconds: number, text: string) => ({
+  type: "user",
+  timestamp: after(seconds),
+  origin: { kind: "human" },
+  message: { content: text },
+});
+const stored = (...lines: unknown[]): string => lines.map((l) => JSON.stringify(l)).join("\n");
+
 /** A stored chat: one typed message, then a compose call with `result`, if given. */
 function transcriptWith(result?: string): string {
-  const lines: unknown[] = [
-    { type: "user", origin: { kind: "human" }, message: { content: REQUEST } },
-  ];
-  if (result !== undefined) {
-    lines.push(
-      {
-        type: "assistant",
-        message: { content: [{ type: "tool_use", id: "t1", name: COMPOSE_TOOL, input: {} }] },
-      },
-      {
-        type: "user",
-        message: {
-          content: [
-            { type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: result }] },
-          ],
-        },
-      }
-    );
-  }
-  return lines.map((l) => JSON.stringify(l)).join("\n");
+  const lines: unknown[] = [typedAt(0, REQUEST)];
+  if (result !== undefined) lines.push(composeCall("t1", 60), composeAnswer("t1", 70, result));
+  return stored(...lines);
 }
 
 const composedResult = JSON.stringify({ success: true, composed: true, message: COMPOSED_TEXT });
+// The server writes a result as indented JSON into one text block. These are the two shapes of
+// `principal.compose`, with made-up values.
+const wireComposed = JSON.stringify(
+  {
+    success: true,
+    composed: true,
+    message: COMPOSED_TEXT,
+    seconds: 8.9,
+    inputTokens: 2700,
+    outputTokens: 763,
+    model: "claude-opus-5-6",
+  },
+  null,
+  2
+);
+const NOT_COMPOSED = "Not composed (timeout: no answer in time). Post your own message.";
+const wireNotComposed = JSON.stringify(
+  {
+    success: false,
+    composed: false,
+    reason: "timeout",
+    detail: "no answer in time",
+    seconds: 45,
+    inputTokens: null,
+    outputTokens: null,
+    model: null,
+    error: NOT_COMPOSED,
+  },
+  null,
+  2
+);
 
 describe("isComposeDue", () => {
   const due: DueInput = {
     worker: false,
     headless: false,
     starter: "eugene",
+    startedAt: NOW,
     calls: MIN_CALLS,
     composeCalls: 0,
     closed: false,
@@ -153,13 +199,17 @@ describe("isComposeDue", () => {
 
 describe("the state file", () => {
   test("counts the marks after the first line", () => {
-    expect(parseTurnState('{"starter":"eugene"}\nc\nc\nk\n')).toEqual({
+    expect(parseTurnState('{"starter":"eugene","at":5}\nc\nc\nk\n')).toEqual({
       starter: "eugene",
+      startedAt: 5,
       calls: 3,
       composeCalls: 1,
       closed: false,
     });
-    expect(parseTurnState('{"starter":"machine"}\nc\ns\n')?.closed).toBe(true);
+    expect(parseTurnState('{"starter":"machine"}\nc\ns\n')).toMatchObject({
+      startedAt: null,
+      closed: true,
+    });
   });
 
   test("an empty, broken or foreign file is no state", () => {
@@ -173,9 +223,29 @@ describe("isComposeCall", () => {
   test("the tool under any server name, and the command in a shell", () => {
     expect(isComposeCall(COMPOSE_TOOL)).toBe(true);
     expect(isComposeCall("mcp__0a1b-2c3d__principal_compose")).toBe(true);
-    expect(isComposeCall("Bash", { command: "minsky principal compose --json --asked=x" })).toBe(
-      true
-    );
+    expect(isComposeCall("Bash", { command: 'minsky principal compose --json -- "x"' })).toBe(true);
+  });
+
+  test.each([
+    'minsky principal compose --json --true-now="Done; all | fine" -- "Is it done?"',
+    "cd /tmp && MINSKY_LOG=off /usr/local/bin/minsky principal compose --json -- asked",
+    'echo start\nminsky principal compose --json -- "--help"',
+  ])("a run of the command is one: %s", (command) => {
+    expect(isComposeCommand(command)).toBe(true);
+  });
+
+  test.each([
+    HELP_COMMAND,
+    "minsky principal compose -h",
+    "minsky principal compose --json --help",
+    'grep -rn "minsky principal compose" docs',
+    'git commit -m "fix: minsky principal compose --json timeout"',
+    "echo 'run minsky principal compose --json'",
+    "minsky principal notify --json -- compose",
+    "which minsky; echo principal compose",
+  ])("the words without a run are not: %s", (command) => {
+    expect(isComposeCommand(command)).toBe(false);
+    expect(isComposeCall("Bash", { command })).toBe(false);
   });
 
   test("other tools and commands are not", () => {
@@ -193,7 +263,7 @@ describe("the note", () => {
     expect(calls(deps, 1)).toEqual([formatNote(15)]);
     expect(calls(deps, 30)).toEqual([]);
     expect(deps.logs).toEqual([
-      { timestamp: "2026-01-05T12:00:00.000Z", event: "note", conversationId: CHAT, calls: 15 },
+      { timestamp: after(0), event: "note", conversationId: CHAT, calls: 15 },
     ]);
   });
 
@@ -202,7 +272,8 @@ describe("the note", () => {
     expect(note.startsWith("[compose-step] ")).toBe(true);
     expect(note).toContain("`principal_compose`");
     expect(note).toContain("unchanged, as your only closing message");
-    expect(note).toContain("minsky principal compose --json");
+    expect(note).toContain('minsky principal compose --json --true-now=… -- "<asked>"');
+    expect(note).not.toContain("--name=text");
     expect(note).toContain("a direct question that needs a direct answer");
     expect(note).toContain("not finished");
     expect(note.length).toBeLessThan(700);
@@ -253,6 +324,14 @@ describe("the note", () => {
     run(call(COMPOSE_TOOL), deps);
     expect(calls(deps, 20)).toEqual([]);
   });
+
+  test("still comes after a look at the help text or a search for the words", () => {
+    const deps = fake();
+    run(prompt(REQUEST), deps);
+    run(call("Bash", { tool_input: { command: HELP_COMMAND } }), deps);
+    run(call("Bash", { tool_input: { command: 'grep -rn "principal compose" docs' } }), deps);
+    expect(calls(deps, 13)).toEqual([formatNote(15)]);
+  });
 });
 
 describe("the check at the end of the turn", () => {
@@ -288,7 +367,7 @@ describe("the check at the end of the turn", () => {
   });
 
   test("failed: the tool answered that it was not composed", () => {
-    const deps = dueTurn("Not composed (timeout: no answer in time). Post your own message.");
+    const deps = dueTurn(NOT_COMPOSED);
     run(stop("All done."), deps);
     expect(outcome(deps)).toEqual([["closing", "failed"]]);
   });
@@ -299,11 +378,95 @@ describe("the check at the end of the turn", () => {
     expect(JSON.stringify(deps.logs)).not.toContain("export");
   });
 
-  test("does nothing when the check itself was the reason for the turn", () => {
+  test("a composed turn is not a miss when a message arrived after the compose call", () => {
+    for (const late of [
+      queued(80, "task-notification", "<task-notification>made-up</task-notification>"),
+      queued(80, "human", "One more thing."),
+      typedAt(80, "One more thing."),
+    ]) {
+      const deps = dueTurn(composedResult);
+      deps.transcript = stored(
+        typedAt(0, REQUEST),
+        composeCall("t1", 60),
+        composeAnswer("t1", 70, composedResult),
+        late
+      );
+      run(stop(COMPOSED_TEXT), deps);
+      expect(deps.logs).toMatchObject([{ outcome: "composed", composeCalls: 1, resultsRead: 1 }]);
+    }
+  });
+
+  test("a message that arrived before the compose call changes nothing either", () => {
+    const deps = dueTurn(composedResult);
+    deps.transcript = stored(
+      typedAt(0, REQUEST),
+      queued(30, "human", "One more thing."),
+      composeCall("t1", 60),
+      composeAnswer("t1", 70, composedResult)
+    );
+    run(stop(COMPOSED_TEXT), deps);
+    expect(outcome(deps)).toEqual([["closing", "composed"]]);
+  });
+
+  test("a compose call of an earlier turn does not count for this one", () => {
     const deps = dueTurn();
-    expect(run(stop("All done.", { stop_hook_active: true }), deps)).toBeNull();
-    expect(deps.logs).toEqual([]);
-    expect(parseTurnState(deps.turns.get(CHAT) ?? null)?.closed).toBe(false);
+    deps.transcript = stored(
+      typedAt(-600, "An earlier request."),
+      composeCall("t0", -500),
+      composeAnswer("t0", -490, composedResult),
+      typedAt(0, REQUEST)
+    );
+    run(stop(COMPOSED_TEXT), deps);
+    expect(outcome(deps)).toEqual([["closing", "missed"]]);
+  });
+
+  test("a turn that called the tool is never a miss, also when the chat does not show it", () => {
+    const deps = dueTurn(composedResult);
+    deps.transcript = stored(typedAt(0, REQUEST));
+    run(stop("All done."), deps);
+    expect(deps.logs).toMatchObject([{ outcome: "failed", composeCalls: 1, resultsRead: 0 }]);
+  });
+
+  test("a look at the help text is a miss, not a failed call", () => {
+    const deps = dueTurn();
+    const help = { command: HELP_COMMAND };
+    deps.transcript = stored(typedAt(0, REQUEST), {
+      type: "assistant",
+      timestamp: after(60),
+      message: { content: [{ type: "tool_use", id: "h1", name: "Bash", input: help }] },
+    });
+    run(stop("All done."), deps);
+    expect(outcome(deps)).toEqual([["closing", "missed"]]);
+  });
+
+  test("reads both answers of the tool as the server writes them", () => {
+    expect(extractComposedMessage(wireComposed)).toBe(COMPOSED_TEXT);
+    expect(extractComposedMessage(wireNotComposed)).toBeNull();
+    const composed = dueTurn(wireComposed);
+    run(stop(COMPOSED_TEXT), composed);
+    expect(outcome(composed)).toEqual([["closing", "composed"]]);
+    const failed = dueTurn(wireNotComposed);
+    run(stop("All done."), failed);
+    expect(outcome(failed)).toEqual([["closing", "failed"]]);
+  });
+
+  test("never writes a note, whatever it finds", () => {
+    const deps = dueTurn(composedResult);
+    expect(run(stop("Something else."), deps)).toBeNull();
+    expect(run(stop("Again.", { stop_hook_active: true }), deps)).toBeNull();
+  });
+
+  test("a stop after another hook sent the agent back is a new closing message", () => {
+    // This hook never sends the agent back, so `stop_hook_active` is never its own doing.
+    const deps = dueTurn();
+    run(stop("All done."), deps);
+    run(call(COMPOSE_TOOL), deps);
+    deps.transcript = transcriptWith(composedResult);
+    run(stop(COMPOSED_TEXT, { stop_hook_active: true }), deps);
+    expect(deps.logs.map((l) => [l["outcome"], l["afterSendBack"]])).toEqual([
+      ["missed", undefined],
+      ["composed", true],
+    ]);
   });
 
   test("logs a turn once: a second closing message is not checked again", () => {
@@ -337,10 +500,12 @@ describe("the check at the end of the turn", () => {
     expect(classifyClosing("x", ["Not composed", composedResult])).toBe("changed");
   });
 
-  test("only looks at compose calls after the last message to the agent", () => {
-    const earlier = transcriptWith(composedResult);
-    expect(composeResultsOfLastTurn(earlier)).toEqual([composedResult]);
-    expect(composeResultsOfLastTurn(`${earlier}\n${transcriptWith()}`)).toEqual([]);
+  test("looks at the stored chat from the start of the turn on", () => {
+    const chat = transcriptWith(composedResult);
+    expect(composeResultsSince(chat, NOW)).toEqual([composedResult]);
+    expect(composeResultsSince(chat, NOW + 65_000)).toEqual([]);
+    expect(composeResultsSince(chat, NOW + 3_600_000)).toEqual([]);
+    expect(composeResultsSince(chat, Number.POSITIVE_INFINITY)).toEqual([]);
   });
 });
 
@@ -415,6 +580,18 @@ describe("the replay", () => {
       unplaced: 0,
       originDisagrees: 1,
     });
+  });
+
+  test("a line the harness wrote itself starts no turn", () => {
+    const counts = emptyCounts();
+    const meta = { type: "user", isMeta: true, message: { content: "Made-up harness text." } };
+    tallyTranscript(
+      chat(typed(REQUEST), toolUses("a", 10), meta, toolUses("b", 6), closing("m1", 1)),
+      FROM,
+      TO,
+      counts
+    );
+    expect(counts).toMatchObject({ eugeneStarted: 1, caught: 1, under15: 0 });
   });
 
   test("its result is numbers only, without any chat text", () => {
