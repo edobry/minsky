@@ -61,8 +61,9 @@ export function useInterceptorAggregates() {
 }
 
 /**
- * How soon to ask again when an answer came without the snapshot. The server
- * renews the snapshot only when asked, so asking is what brings it.
+ * How soon to ask again after an answer without the snapshot, or a failed
+ * request. The server renews the snapshot only when asked. After a failed
+ * refresh it waits at least five minutes, and answers without one until then.
  */
 const MISSING_SNAPSHOT_RETRY_MS = 15_000;
 
@@ -75,8 +76,11 @@ export function useInterceptorDetail(
     queryFn: () => fetchDetail(guardName as string),
     enabled: Boolean(guardName),
     staleTime: 60_000,
-    refetchInterval: (query) =>
-      query.state.data?.snapshotComputedAt === null ? missingRetryMs : false,
+    refetchInterval: (query) => {
+      const { data, errorUpdatedAt } = query.state;
+      const missing = data ? data.snapshotComputedAt === null : errorUpdatedAt > 0;
+      return missing ? missingRetryMs : false;
+    },
   });
 }
 

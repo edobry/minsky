@@ -391,4 +391,33 @@ describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
       expect(screen.getByTestId("driven-model-mismatch").textContent).toBe("asked for Opus 5.6")
     );
   });
+
+  test("keeps what it knows when the read made at channel open fails", async () => {
+    let down = false;
+    let failedReads = 0;
+    globalThis.fetch = (async () =>
+      !down
+        ? Response.json({
+            sessions: [
+              { sessionId: "model-page-4", harnessSessionId: "h1", argv: ["--model", "opus"] },
+            ],
+          })
+        : (failedReads++, new Response("down", { status: 503 }))) as unknown as typeof fetch;
+
+    renderPage("model-page-4");
+    await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+    down = true;
+    firstWs().simulateOpen();
+    firstWs().simulateMessage({
+      type: "system",
+      subtype: "init",
+      session_id: "h1",
+      model: "claude-opus-5-5",
+    });
+    await waitFor(() => expect(failedReads).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+
+    expect(screen.getByTestId("driven-model-mismatch").textContent).toBe("asked for Opus 5.6");
+  });
 });

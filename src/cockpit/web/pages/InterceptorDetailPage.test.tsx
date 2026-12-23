@@ -469,4 +469,33 @@ describe("InterceptorDetailPage — figures missing with the snapshot (mt#6058)"
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(asked).toBe(3);
   });
+
+  test("asks again after the request itself fails, and says figures are missing", async () => {
+    let down = true;
+    global.fetch = mock(async (input: unknown) => {
+      const aggregates = String(input).includes("interceptor-aggregates");
+      const body =
+        aggregates && down
+          ? { state: "degraded", reason: "database unavailable" }
+          : { state: "ok", payload: aggregates ? detailPayload() : catalog() };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <InterceptorDetail name={GUARD} missingRetryMs={10} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => expect(screen.getByTestId(MISSING)).toBeTruthy());
+    down = false;
+    await waitFor(() => expect(screen.getByTestId("interceptor-detail-sources")).toBeTruthy());
+    expect(screen.queryByTestId(MISSING)).toBeNull();
+  });
 });

@@ -76,11 +76,27 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
  * crashes on every invocation writes `allow` each time and looks clean here.
  * The canary is the only thing that answers "does it work".
  */
-function ActivitySection({ detail }: { detail: InterceptorDetailPayload | undefined }) {
+function ActivitySection({
+  detail,
+  failed,
+}: {
+  detail: InterceptorDetailPayload | undefined;
+  /** A request for `detail` has failed and none has succeeded yet. */
+  failed: boolean;
+}) {
   if (!detail) {
     return (
       <Field label="Health, cost, activity">
         <InterceptorHealthPending testId="interceptor-detail-health-pending" />
+        {failed && (
+          <p
+            className="m-0 mt-1 text-warn-amber"
+            role="status"
+            data-testid="interceptor-detail-figures-missing"
+          >
+            The request for them failed. Asking again.
+          </p>
+        )}
       </Field>
     );
   }
@@ -437,7 +453,7 @@ export function InterceptorDetail({
   // Fetched for the name in the URL, not gated on the catalog resolving it: a
   // name the catalog does not declare can still have fire-log activity, and
   // that divergence is a finding worth seeing rather than hiding.
-  const { data: detail } = useInterceptorDetail(name, missingRetryMs);
+  const { data: detail, errorUpdatedAt } = useInterceptorDetail(name, missingRetryMs);
 
   const entry = data?.entries.find((e) => e.guardName === name);
 
@@ -483,7 +499,7 @@ export function InterceptorDetail({
           <dl className="m-0">
             {/* Health first: "does this still work" is why an operator opens a
                 detail page, and it was the question slice 1 had to decline. */}
-            <ActivitySection detail={detail} />
+            <ActivitySection detail={detail} failed={errorUpdatedAt > 0} />
 
             <Field label="Stratum">
               {entry.stratum ? (

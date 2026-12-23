@@ -415,7 +415,7 @@ operator's own credentials + the operator's own machine.
 - **Model** — each task-detail launch control carries a model picker
   beside the button. It defaults to **Sonnet** and offers the dispatch tiers
   (Sonnet / Opus / Haiku / Fable) from the registry in
-  `src/cockpit/web/lib/dispatch-models.ts`; the selection is passed to the
+  `packages/domain/src/ai/dispatch-models.ts`; the selection is passed to the
   spawned binary as `--model` with the tier's full model name (for example
   `claude-sonnet-5-6`), never a short alias. It is a defaulted-with-visible-override
   control, not a required per-launch choice — leaving it untouched reproduces
@@ -708,7 +708,7 @@ optional and `taskId`/`cwd` mutually exclusive (400 when both are present):
 
 Optional on any shape: `"permissionMode": "bypassPermissions" \| "default"`, and
 `"model"` — a dispatch-model id from
-`src/cockpit/web/lib/dispatch-models.ts`: `"sonnet"` \| `"opus"` \| `"haiku"` \|
+`packages/domain/src/ai/dispatch-models.ts`: `"sonnet"` \| `"opus"` \| `"haiku"` \|
 `"fable"`. When present it is resolved to a full model name (for example `"opus"` to
 `claude-opus-5-6`) and passed as the spawned binary's `--model` argument; an unrecognized id
 is rejected with `400` rather than silently falling back to the default. Omit it to inherit
