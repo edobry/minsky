@@ -1441,6 +1441,45 @@ describe("extractor observability — assistant-lines-present-but-no-model (mt#3
   });
 });
 
+describe("AgentTranscriptIngestService — key collision warning (mt#5778)", () => {
+  /** Ingest one user line with the given content, recording what reaches the warn sink. */
+  async function ingestRecordingWarnings(line: RawTurnLine) {
+    const source = new FakeTranscriptSource();
+    source.addSession(SESSION_A, [line]);
+    const db = makeDb(new Map<string, FakeRow>());
+    db._primeSession(SESSION_A);
+    const warnings: Array<Record<string, unknown> | undefined> = [];
+    const svc = makeSvc(db, source, undefined, undefined, (_message, meta) => warnings.push(meta));
+    const result = await svc.ingestSession(makeDiscovered(SESSION_A));
+    return { result, warnings };
+  }
+
+  test("does not warn when no object key is lost", async () => {
+    const { result, warnings } = await ingestRecordingWarnings({
+      type: "user",
+      timestamp: TS1,
+      uuid: "u1",
+      message: { role: "user", content: "hi" },
+    });
+
+    expect(result).toEqual({ ingested: 1 });
+    expect(warnings).toEqual([]);
+  });
+
+  test("warns with the count when two keys collapse into one", async () => {
+    // U+0000 is replaced by U+FFFD, so the two keys become the same key.
+    const line = JSON.parse(
+      `{"type":"user","uuid":"u1","timestamp":"${TS1}",` +
+        `"message":{"role":"user","content":"hi"},"extra":{"a\\u0000":1,"a\\ufffd":2}}`
+    ) as RawTurnLine;
+
+    const { result, warnings } = await ingestRecordingWarnings(line);
+
+    expect(result).toEqual({ ingested: 1 });
+    expect(warnings).toEqual([{ agentSessionId: SESSION_A, keyCollisions: 1 }]);
+  });
+});
+
 // ── mt#3656: writer-divergence detection is WIRED, not just importable ────────
 
 describe("writer-divergence verdict is persisted by ingestSession", () => {
