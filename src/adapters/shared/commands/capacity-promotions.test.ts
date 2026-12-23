@@ -330,6 +330,42 @@ describe("a boost Claude Code announces (mt#5799)", () => {
     expect((await t.read()).notice).toMatchObject({ kind: "dated", extension: true });
   });
 
+  test("no to an extension keeps the confirmed boost and is not asked again", async () => {
+    const later = DATED.dated.map((entry) => ({ ...entry, to: Date.UTC(2027, 0, 11) }));
+    const t = announcing({ ...DATED, dated: later });
+    // Saved from the earlier notice, so under the id the notice gives it.
+    const id = "claude-boost-2026-12-21";
+    for (const params of [
+      { action: "record", record: { ...boost, id } },
+      { action: "confirm", id, confirmedAt: SEEN, availability: "shown" },
+    ]) {
+      await t.run(CAPACITY_PROMOTION_COMMAND_ID, { accountBinding: A, ...params, execute: true });
+    }
+    const { notice } = await t.read();
+    expect(notice).toMatchObject({ kind: "dated", extension: true });
+    for (const command of notice.ifNo.map(paste)) {
+      await t.run(CAPACITY_PROMOTION_COMMAND_ID, { ...command, execute: true });
+    }
+    const after = await t.read();
+    expect(after.noticeOmitted).toBe("nothing-new");
+    expect(after.promotions.boosts.find((b: any) => b.id === id)).toMatchObject({
+      status: "start-unverified",
+      availability: "shown",
+    });
+  });
+
+  test("before the boost starts, says when it starts and offers no commands", async () => {
+    const source = { ...DATED, cachedAt: Date.parse("2026-12-21T17:30:00Z") };
+    const early = announcing(source);
+    early.setNow(Date.parse("2026-12-21T18:00:00Z"));
+    const { notice } = await early.read();
+    expect(Object.keys(notice).sort()).toEqual(["kind", "next", "startsAt", "text"]);
+    expect(notice.next).toContain("2026-12-21T19:00:00.000Z");
+    expect(notice.next).toContain("recorded then");
+    expect(notice.next).not.toContain("No exact times");
+    expect(early.byBinding.size).toBe(0);
+  });
+
   test("wording alone is quoted, with no record and no commands", async () => {
     const { notice } = await announcing({ ...DATED, dated: [] }).read();
     expect(Object.keys(notice).sort()).toEqual(["kind", "next", "text"]);

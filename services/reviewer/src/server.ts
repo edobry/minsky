@@ -63,6 +63,9 @@ import {
   recoverPendingReviews,
   loadBootRecoveryConfig,
   createGithubPullRequestLookup,
+  isNotFoundError,
+  retryPullRequestRead,
+  PR_READ_RETRY_BASE_MS,
 } from "./boot-recovery";
 import {
   bootDomainContainer,
@@ -75,6 +78,8 @@ import {
   pruneOldRows,
   extractPersistedHeaders,
 } from "./webhook-events";
+import type { WebhookOutcome } from "./db/schemas/webhook-events-schema";
+import { sleep } from "@minsky/shared/sleep";
 import { recordReviewFailure } from "./failure-alert";
 import { DomainAskEmitter, makeContainerAskRepoProvider, type AskEmitter } from "./ask-emitter";
 import { publishCheckRun } from "./check-run-publisher";
@@ -292,8 +297,10 @@ export function createApp(
   // The longest this process may take to exit after SIGTERM (mt#5914). Whoever sends the signal
   // decides that, so there is no wait before the drain unless the setting says so.
   stopLimitMs = parsePositiveIntEnv("REVIEWER_STOP_LIMIT_SECONDS", 0) * 1000 || drainTimeoutMs,
-  // Injected only by tests: the GitHub client of `/retrigger`.
-  retriggerOctokit: typeof createOctokit = createOctokit
+  // Injected only by tests: the GitHub client of `/retrigger` and of the comment commands.
+  retriggerOctokit: typeof createOctokit = createOctokit,
+  // Injected only by tests: the first pause before a failed read for `/review` is tried again.
+  prReadRetryBaseMs = PR_READ_RETRY_BASE_MS
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
@@ -585,12 +592,14 @@ export function createApp(
     prNumber: number,
     prAuthor: string,
     headSha: string,
-    deliveryId: string
+    deliveryId: string,
+    requestRow?: string
   ): void {
     // Mark that the reviewer was called (detached review started).
     if (db !== undefined) {
       work.follow(updateOutcome(db, deliveryId, "reviewer_called"));
     }
+    settleRequest(requestRow, "reviewer_called");
 
     work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildInProgressBody()));
 
@@ -624,6 +633,12 @@ export function createApp(
         });
 
         const durationMs = Date.now() - reviewStartMs;
+        // The request row never ends as failed: `failure-alert.ts` would count one failure
+        // twice. It stays open while another process reviews this head, which may end without a
+        // result; boot recovery then looks whether the head has a review.
+        if (result.reason !== "concurrent_inflight") {
+          settleRequest(requestRow, result.status === "reviewed" ? "review_submitted" : "skipped");
+        }
         if (result.status === "reviewed") {
           work.follow(
             updateStatusCommentSafe(owner, repo, prNumber, buildCompletedBody(result, durationMs))
@@ -678,6 +693,7 @@ export function createApp(
         const stack = err instanceof Error ? err.stack?.slice(0, 500) : undefined;
 
         work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(message)));
+        settleRequest(requestRow, "skipped");
 
         log.error("review_error", {
           event: "review_error",
@@ -738,6 +754,43 @@ export function createApp(
     work.follow(promise);
   }
 
+  /**
+   * Move the stored row of a `/review` request along (mt#6129). A failed review ends it as
+   * `skipped`: the failure is recorded on the delivery's own row, and boot recovery reads neither.
+   */
+  function settleRequest(requestRow: string | undefined, outcome: WebhookOutcome): void {
+    if (db !== undefined && requestRow !== undefined) {
+      work.follow(updateOutcome(db, requestRow, outcome));
+    }
+  }
+
+  /** The row of a requested review, in the shape of a pull request webhook. */
+  function storeRequest(
+    rowId: string,
+    owner: string,
+    repo: string,
+    prNumber: number,
+    prAuthor: string,
+    headSha: string | undefined
+  ): Promise<boolean> {
+    if (db === undefined) return Promise.resolve(false);
+    return recordWebhookReceipt(
+      db,
+      rowId,
+      "pull_request",
+      {},
+      {
+        action: HELD_REQUEST_ACTION,
+        pull_request: {
+          number: prNumber,
+          user: { login: prAuthor },
+          head: headSha === undefined ? {} : { sha: headSha },
+        },
+        repository: { owner: { login: owner }, name: repo },
+      }
+    );
+  }
+
   /** Webhook deliveries whose record failed, while their handlers run. */
   const unrecordedDeliveries = new Set<string>();
 
@@ -756,29 +809,23 @@ export function createApp(
     prAuthor: string,
     headSha: string,
     deliveryId: string,
-    recorded: boolean
+    recorded: boolean,
+    requestRow?: string
   ): Promise<void> {
     await updateStatusCommentSafe(owner, repo, prNumber, buildPendingBody());
 
     if (db === undefined || !work.held) {
-      startDetachedReview(owner, repo, prNumber, prAuthor, headSha, deliveryId);
+      startDetachedReview(owner, repo, prNumber, prAuthor, headSha, deliveryId, requestRow);
       return;
     }
     if (!recorded) {
-      const stored = await recordWebhookReceipt(
-        db,
+      const stored = await storeRequest(
         `held-${deliveryId}`,
-        "pull_request",
-        {},
-        {
-          action: HELD_REQUEST_ACTION,
-          pull_request: {
-            number: prNumber,
-            user: { login: prAuthor },
-            head: { sha: headSha },
-          },
-          repository: { owner: { login: owner }, name: repo },
-        }
+        owner,
+        repo,
+        prNumber,
+        prAuthor,
+        headSha
       );
       if (!stored) {
         log.warn("held_request_not_stored", {
@@ -962,23 +1009,38 @@ export function createApp(
       triggeredBy: commentUser?.["login"] as string | undefined,
     });
 
-    try {
-      const octokit = await createOctokit(cfg);
-      const { data: pr } = await octokit.pulls.get({
-        owner: repoOwner,
-        repo: repoName,
-        pull_number: prNumber,
+    const readPullRequest = () =>
+      withTimeout("comment_command.pr_fetch", cfg.githubTimeoutMs, async (signal) => {
+        const octokit = await retriggerOctokit(cfg);
+        const { data } = await octokit.pulls.get({
+          owner: repoOwner,
+          repo: repoName,
+          pull_number: prNumber,
+          request: { signal },
+        });
+        return { octokit, pr: data };
       });
 
-      if (pr.draft) {
-        log.info("comment_command.skip_draft", {
-          event: "comment_command.skip_draft",
+    // A /review is stored before the pull request is read, so that boot recovery finds it when
+    // this process ends while GitHub does not answer (mt#6129). /resolve starts no review.
+    const rowId = `held-${deliveryId}`;
+    const author = (issueUser?.["login"] as string | undefined) ?? "unknown";
+    const stored =
+      isReviewCmd && (await storeRequest(rowId, repoOwner, repoName, prNumber, author, undefined));
+    const requestRow = stored ? rowId : undefined;
+
+    const act = async ({ octokit, pr }: Awaited<ReturnType<typeof readPullRequest>>) => {
+      if (pr.draft || pr.state === "closed") {
+        const event = pr.draft ? "comment_command.skip_draft" : "comment_command.skip_not_open";
+        log.info(event, {
+          event,
           command: commandName,
           delivery_id: deliveryId,
           pr: prNumber,
           owner: repoOwner,
           repo: repoName,
         });
+        settleRequest(requestRow, "skipped");
         return;
       }
 
@@ -991,13 +1053,15 @@ export function createApp(
         repoOwner,
         repoName,
         prNumber,
-        pr.user?.login ?? (issueUser?.["login"] as string) ?? "unknown",
+        pr.user?.login ?? author,
         pr.head.sha,
         deliveryId,
-        false
+        stored,
+        requestRow
       );
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
+    };
+
+    const fetchFailed = (err: unknown) => {
       log.error("comment_command.pr_fetch_failed", {
         event: "comment_command.pr_fetch_failed",
         command: commandName,
@@ -1005,9 +1069,34 @@ export function createApp(
         pr: prNumber,
         owner: repoOwner,
         repo: repoName,
-        error: message,
+        stored,
+        error: getLoggableErrorSummary(err),
       });
+      // Anything else keeps the stored request, for the next process.
+      if (isNotFoundError(err)) settleRequest(requestRow, "skipped");
+    };
+
+    let first: Awaited<ReturnType<typeof readPullRequest>>;
+    try {
+      first = await readPullRequest();
+    } catch (err: unknown) {
+      fetchFailed(err);
+      if (!isReviewCmd || isNotFoundError(err)) return;
+      // The webhook is answered now. The tries go on apart from it, and the drain does not wait
+      // for them: the stored request is what a shutdown leaves to the next process.
+      void sleep(prReadRetryBaseMs)
+        .then(async () => {
+          const read = await retryPullRequestRead(
+            readPullRequest,
+            prReadRetryBaseMs,
+            () => !work.closed
+          );
+          if (!work.closed) await act(read);
+        })
+        .catch(fetchFailed);
+      return;
     }
+    await act(first).catch(fetchFailed);
   });
 
   /**

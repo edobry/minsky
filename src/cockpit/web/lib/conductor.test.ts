@@ -116,6 +116,15 @@ test("works backwards from protected work when per-run cost is unknown", () => {
   expect(project(example.rows, 0).rows[0]?.ceiling).toBeNull();
 });
 
+test("a budget far below a hundredth of a point is not shown as zero", () => {
+  const row = { ...firstRow(example.rows), left: 86, review: 20, run: 1 };
+  const ceiling = (count: number) => project([row], count).rows[0]?.ceiling;
+  expect(ceiling(10_000)).toBe(0.0066);
+  // Never up: 66 / 7,000 is 0.009428571428...
+  expect(ceiling(7_000)).toBe(0.00942857);
+  expect(ceiling(100)).toBe(0.66);
+});
+
 test("only the reading whose renewal passed loses its projection", () => {
   const data = parseAssessment(
     snapshot([
