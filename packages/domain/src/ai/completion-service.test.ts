@@ -598,3 +598,43 @@ describe("DefaultAICompletionService — request-field forwarding contract (mt#4
     expect(forwarded).toEqual([77, 77, 77]);
   });
 });
+
+// Values the SDK can reject with that are not `Error` instances (mt#5780).
+describe("transforming a value that is not an Error", () => {
+  const marker = "synthetic-provider-text";
+
+  for (const [label, value] of [
+    ["a plain object with no recognised fields", { note: marker, detail: marker, hint: marker }],
+    ["a string", marker],
+    ["undefined", undefined],
+  ] as const) {
+    it(`names no provider text for ${label}`, () => {
+      const wrapped = transformError(value, "morph", "m") as AICompletionError;
+
+      expect(wrapped.message).toBe(
+        "AI completion failed: the provider returned an error with no recognised type or code"
+      );
+      expect(wrapped.code).toBe("COMPLETION_ERROR");
+      // Kept for callers, as for any other rejection.
+      expect(wrapped.details?.originalError === value).toBe(true);
+    });
+  }
+
+  it("keeps the status, the known type and the existing log fields", () => {
+    const wrapped = transformError(
+      { type: "server_error", statusCode: 503, message: marker },
+      "morph",
+      "m"
+    );
+
+    expect(wrapped.message).toBe("AI completion failed: provider error (server_error, HTTP 503)");
+    expect(getAIErrorLogContext(wrapped, "morph")).toMatchObject({ statusCode: 503 });
+  });
+
+  it("keeps the mapping a string already had, without the string", () => {
+    const wrapped = transformError(`rate limit ${marker}`, "morph", "m") as AICompletionError;
+
+    expect(wrapped.code).toBe("RATE_LIMIT_ERROR");
+    expect(wrapped.message.split(marker).length - 1).toBe(0);
+  });
+});

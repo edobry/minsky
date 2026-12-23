@@ -5,7 +5,8 @@
  * identical apart from the log label. The Anthropic fetcher deliberately does not use this: it
  * authenticates with `x-api-key`/`anthropic-version` headers and logs non-OK responses (mt#3337).
  *
- * Also the home of the field selection every model-listing diagnostic goes through (mt#5744).
+ * Also the home of the field selection every model-listing diagnostic goes through (mt#5744), which
+ * refresh and in-stream completion failures reuse (mt#5779, mt#5780).
  */
 
 import { log } from "@minsky/shared/logger";
@@ -25,6 +26,28 @@ const LOGGABLE_ERROR_CODES = [
   "NO_FETCHER",
   "REFRESH_FAILED",
   "REQUEST_TIMEOUT",
+];
+/**
+ * The `type` and `code` values providers document for an error sent as plain data, such as an
+ * event inside a stream. Any other value is free text and is not repeated.
+ */
+const PROVIDER_ERROR_NAMES = [
+  "api_error",
+  "authentication_error",
+  "billing_error",
+  "context_length_exceeded",
+  "insufficient_quota",
+  "invalid_api_key",
+  "invalid_request_error",
+  "model_not_found",
+  "not_found_error",
+  "overloaded_error",
+  "permission_error",
+  "rate_limit_error",
+  "rate_limit_exceeded",
+  "request_too_large",
+  "server_error",
+  "timeout_error",
 ];
 
 export interface ModelFetchDiagnostics {
@@ -62,8 +85,10 @@ export function getModelFetchDiagnostics(error: unknown): ModelFetchDiagnostics 
           ? "ModelCacheError"
           : error instanceof Error
             ? (LOGGABLE_ERROR_NAMES.find((name) => name === error.name) ?? "Error")
-            : "unknown";
-    const code = LOGGABLE_ERROR_CODES.find((known) => known === ownValue(error, "code"));
+            : (PROVIDER_ERROR_NAMES.find((name) => name === ownValue(error, "type")) ?? "unknown");
+    const code = [...LOGGABLE_ERROR_CODES, ...PROVIDER_ERROR_NAMES].find(
+      (known) => known === ownValue(error, "code")
+    );
     const statusCode = getHttpErrorStatus(error) ?? getHttpErrorStatus(ownValue(error, "cause"));
     return {
       errorType,
