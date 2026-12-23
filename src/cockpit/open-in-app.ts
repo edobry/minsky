@@ -10,16 +10,16 @@
  *
  * ## How the pane is recognised
  *
- * It does not name itself. Its bundle (Claude desktop 19.39161.7) removes every
- * product name except Mozilla, AppleWebKit, Chrome and Safari before a request
- * reaches an ordinary site. What is left is a Chromium that names no brand in
- * `Sec-CH-UA`, loading a page through Tailscale Serve from this Mac's own
- * Tailscale address. Chrome, Edge and Brave name themselves, and Safari and
- * Firefox do not claim to be Chrome.
+ * It names itself. On the first real click, 2026-12-22, the pane of Claude
+ * desktop 19.39161.7 sent no `Sec-CH-UA` brands and this browser name:
  *
- * Another unnamed Chromium on this Mac that uses the Tailscale address opens the
- * app too. One that uses `127.0.0.1`, as the Cockpit app does, never carries a
- * forwarded address and is not affected.
+ *   Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
+ *   like Gecko) Claude/19.39161.7 Chrome/156.0.8078.129 Safari/537.36
+ *
+ * So the app opens only for a name containing `Claude/`, on a page loaded
+ * through Tailscale Serve from this Mac's own Tailscale address. Any other
+ * browser on this Mac, a headless check included, gets the normal page. If a
+ * later Claude app stops naming itself, its pane gets the normal page too.
  *
  * Every other request goes on to the normal page untouched, and so does one that
  * cannot be judged.
@@ -128,17 +128,9 @@ function readBrands(headers: IncomingHttpHeaders): string[] {
   return [...header.matchAll(/"([^"]*)"\s*;\s*v=/g)].map((match) => match[1] ?? "");
 }
 
-/**
- * True for a Chromium that names no brand of its own: only `Chromium`, and the
- * made-up `Not A Brand` entry that every Chromium adds.
- */
-function isUnnamedChromium(headers: IncomingHttpHeaders): boolean {
-  return (
-    /\bChrome\//.test(headers["user-agent"] ?? "") &&
-    readBrands(headers).every(
-      (brand) => brand === "Chromium" || /^\W*Not\W?A\W?Brand$/i.test(brand)
-    )
-  );
+/** True for the Claude desktop app's own browser name. */
+function isClaudeApp(headers: IncomingHttpHeaders): boolean {
+  return /\bClaude\//.test(headers["user-agent"] ?? "");
 }
 
 // ---------------------------------------------------------------------------
@@ -221,8 +213,8 @@ export function mountOpenInApp(
 
   /**
    * One line for each different browser that loads these pages from this Mac, so
-   * that the first real click shows what the pane sends and that it went on to
-   * the short page. Both could only be read from the app's code. No ids.
+   * that a later version of the Claude app that sends something else shows up,
+   * as does whether its pane went on to the short page. No ids.
    */
   const logged = new Set<string>();
   const logOnce = (page: "item" | "short", opensApp: boolean, req: express.Request): void => {
@@ -243,7 +235,7 @@ export function mountOpenInApp(
     try {
       if (!ITEM_TYPES[type].isId(req.params["id"] ?? "") || !isPageLoad(req)) return false;
       if (!isFromThisMac(req, options.readOwnAddresses)) return false;
-      const opensApp = isUnnamedChromium(req.headers);
+      const opensApp = isClaudeApp(req.headers);
       logOnce(page, opensApp, req);
       return opensApp;
     } catch (err) {

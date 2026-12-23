@@ -92,43 +92,18 @@ export interface SessionMergeParams {
   json?: boolean;
   cleanupSession?: boolean; // Session cleanup after merge (default: true)
   /**
-   * Operator-override waiver: when true, allows merge for self-authored bot PRs
-   * blocked only by the same-App-identity self-approval rule when the reviewer
-   * bot has not fired (webhook-miss class). Bot identities resolve from config
-   * (github.botIdentityLogin / reviewer.botLogin, mt#2392) with Minsky's own
-   * App logins (minsky-ai[bot] / minsky-reviewer[bot]) as defaults.
-   *
-   * Only used by session.pr.merge -- has no effect in other contexts.
-   *
-   * Conditions that must ALL hold for the waiver to apply:
-   *   - PR author is the configured bot identity (waiver does not apply to human-authored PRs).
-   *   - No CHANGES_REQUESTED review exists on the PR (DISMISSED reviews are excluded).
-   *   - At least one COMMENTED review from the SAME identity as the PR author exists.
-   *   - No review from the configured reviewer bot exists.
-   *   - No other merge blockers are active (PR is not a draft, no merge conflicts, PR is open).
-   *     Checked via approvalStatus.hasNonApprovalMergeBlockers rather than canMerge because
-   *     canMerge is always false when isApproved=false, making it useless in this path.
-   *
-   * Default: false (safety check is enforced by default; waiver requires explicit opt-in).
-   * An audit log entry at INFO level is emitted when the waiver is used.
-   */
-  acceptStaleReviewerSilence?: boolean;
-
-  /**
    * Audited reviewer-convergence-failure bypass (mt#2215). When true, allows merge of a
    * self-authored bot PR blocked by a CHANGES_REQUESTED review that is a verified
-   * false-positive (mt#2211), or by reviewer CoT-leakage / self-reversal / webhook silence
+   * false-positive (mt#2211), or by reviewer CoT-leakage / self-reversal
    * (feedback_self_authored_pr_merge_constraints).
    *
-   * Distinct from acceptStaleReviewerSilence: that waiver only covers reviewer ABSENCE and
-   * explicitly refuses when a CHANGES_REQUESTED review exists; forceBypass is the path for the
-   * CHANGES_REQUESTED-present case.
+   * This is only for the CHANGES_REQUESTED-present case. A silent reviewer is not waived.
    *
    * Preconditions enforced (all must hold):
    *   - bypassReason is a non-empty string.
    *   - At least one prior review round occurred (rawReviews.length >= 1).
    *   - At least one present (non-DISMISSED) CHANGES_REQUESTED review exists — forceBypass is the
-   *     CHANGES_REQUESTED-present path; the reviewer-absent case is acceptStaleReviewerSilence.
+   *     CHANGES_REQUESTED-present path; the reviewer-absent case has no override.
    *   - No required status check is failing (CI-not-green), checked where status-check data is
    *     available in the approval metadata.
    *   - No non-approval merge blocker is active (draft / conflict / not-open).

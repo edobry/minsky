@@ -39,9 +39,11 @@ export function isTaskCreateTool(toolName: string): boolean {
 /**
  * The one rule for a boolean sent as text (mt#5783): exactly `"true"` or
  * `"false"` reads as that boolean, and anything else comes back unchanged. A
- * client holding a stale tool definition sends booleans this way. The MCP
- * bridge converts with this too, so the policy and the call that actually runs
- * agree.
+ * client holding a stale tool definition sends booleans this way. The bridge
+ * for shared-registry commands converts with this too, so for those the policy
+ * and the call that runs agree. A tool registered directly with
+ * `CommandMapper.addCommand` (`tasks.spec.patch`, the session file tools) gets
+ * the raw text, so there they can differ (mt#6055).
  */
 export function readBooleanText(value: unknown): unknown {
   if (value === "true") return true;

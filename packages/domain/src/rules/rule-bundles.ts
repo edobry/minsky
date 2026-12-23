@@ -43,7 +43,11 @@ export const RULE_BUNDLES = [
   {
     id: "batch-owner-lookups",
     rules: ["efficient-database-queries"],
-    checks: [],
+    // Lint of service code. Scripts and tests are left out on purpose.
+    checks: [
+      { entry: "db-call-in-loop", fileKinds: ["ts", "cockpit", "hook"] },
+      { entry: "unguarded-bulk-upsert", fileKinds: ["ts", "cockpit", "hook"] },
+    ],
   },
 ] as const satisfies readonly RuleBundle[];
 
@@ -155,7 +159,8 @@ function hookStatus(
 function lintStatus(
   ruleId: string,
   configs: LintConfigs,
-  fileKinds: readonly FileKind[]
+  fileKinds: readonly FileKind[],
+  notCovered?: string
 ): CheckStatus {
   const coverage = lintCoverage(configs, ruleId);
   const off = fileKinds.filter((kind) => coverage[kind] === "off");
@@ -163,7 +168,8 @@ function lintStatus(
     return plain("not installed", "The lint rule is off for every file kind it is meant for.");
   }
   const on = "Switched on in the lint configuration supplied; this does not show that lint runs.";
-  return off.length ? plain("partial", on, [...off]) : plain("active", on);
+  const misses = notCovered ? [...off, notCovered] : [...off];
+  return misses.length ? plain("partial", on, misses) : plain("active", on);
 }
 
 /** Whether one check from the list is in force for a client. */
@@ -175,7 +181,7 @@ export function checkStatus(
 ): CheckStatus {
   if (check.type === "claude-code-hook") return hookStatus(check, client, settings);
   if (check.type === "eslint" && settings.lintConfigs) {
-    return lintStatus(check.eslintRuleId, settings.lintConfigs, fileKinds);
+    return lintStatus(check.eslintRuleId, settings.lintConfigs, fileKinds, check.notCovered);
   }
   return plain("not checked", "This command does not inspect this kind of check.");
 }

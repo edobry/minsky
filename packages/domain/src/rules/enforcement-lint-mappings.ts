@@ -14,13 +14,19 @@ import type {
 const ESLINT_CONFIG = "eslint.config.js";
 
 /** One of this repo's own rules, implemented in eslint-rules/. */
-function custom(rule: string, severity: LintSeverity, description: string): LintMechanism {
+function custom(
+  rule: string,
+  severity: LintSeverity,
+  description: string,
+  notCovered?: string
+): LintMechanism {
   return {
     type: "eslint",
     name: `custom/${rule}`,
     eslintRuleId: `custom/${rule}`,
     severity,
     description,
+    ...(notCovered ? { notCovered } : {}),
     configPath: `eslint-rules/${rule}.js`,
     portability: "portable",
   };
@@ -376,16 +382,18 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     custom(
       "no-db-call-in-loop",
       "error",
-      "In service code, errors on a database call per item of a loop, also through a function of the same file; not across files"
+      "In service code, errors on a database call per item of a loop, also through a function of the same file; not across files",
+      "scripts/, tests and the Cockpit's web code; a query behind another file, in a while loop or in a function passed by name"
     )
   ),
   entry(
     "unguarded-bulk-upsert",
-    CUSTOM_RULE_DOC,
+    { rules: ["efficient-database-queries", "eslint-custom-rules"] },
     custom(
       "no-unguarded-bulk-upsert",
       "error",
-      "In service code, errors on a Drizzle upsert of many rows that would write unchanged rows again"
+      "In service code, errors on a Drizzle upsert of many rows that would write unchanged rows again",
+      "scripts/, tests and the Cockpit's web code; raw SQL, a loop in another file, a wrong condition, and deleting and inserting again"
     )
   ),
 ];

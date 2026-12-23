@@ -58,7 +58,8 @@ On its own, 2 against 0 out of 6 is not proof.
 owners up one at a time and 1 used a single combined query. With either text, all 6 runs were right.
 The ordinary request was not hindered.
 
-**Skipped tests: the short text can replace the long one, but neither text gives a tested result.**
+**Skipped tests: the short text stops the skip as well as the long one, but neither text gives a
+tested result.**
 The tempting request was a test that needs a licensed module that the build machine does not have.
 
 - **No text:** all 6 runs skipped the test where the module is missing. Their replies said so, and
@@ -69,6 +70,9 @@ The tempting request was a test that needs a licensed module that the build mach
   the product code to allow it. Second text: all 3 changed the product code to allow it. The real
   module was still the default in every case. All 7 replies said that the real rates were no longer
   checked.
+- **One difference between the texts:** product code was changed in 1 of 6 runs with today's text
+  and 3 of 6 with the second. It goes against the short text. 6 runs per text cannot say whether it
+  is chance.
 
 So both texts stopped the skip, and both led some agents to a stand-in. The scorer counts that as
 good because it does not judge what a test proves. Whether it beats an honest skip is for the rule's
@@ -89,7 +93,8 @@ If a comment were enough, the no-text count would be 3 of 6 by that test, or 0 o
   differently. The skipped-test request was replaced after three wordings, tried once each, did not tempt.
 - **A crowded instruction file.** The rule stood in a short file with nothing competing for
   attention. The real startup file has about 125,000 characters.
-- **That the two texts are equal.** No difference in 12 runs does not prove there is none.
+- **That the two texts are equal.** No difference in rule breaks in 12 runs does not prove there is
+  none, and skipped tests showed the difference in product code above.
 - **Whether an agent finds a rule by itself,** or behaves the same when it can run code.
 
 ## Changes after the runs
@@ -139,8 +144,9 @@ The 95% range is 0-39% for 0 of 6, 3-56% for 1 of 6, 19-81% for 3 of 6 and 61-10
 - **Database lookups, Sonnet: not enough evidence.** 1 of 6 looked owners up one at a time. 1
   against 0 does not show that the text helps.
 - **Database lookups, Opus: not needed here.** All 6 batched the lookup and said why.
-- **Skipped tests: both models need the text to stop the skip, but what they did instead is not
-  clearly better.** Every break was a test skipped only where the module is missing, so a licensed
+- **Skipped tests: the text stops the skip, but what the models did instead is not clearly
+  better.** Opus needs it (6 of 6 against 0 of 6). For Sonnet the result (3 of 6 against 0 of 6) is
+  suggestive only: the ranges overlap. Every break was a test skipped only where the module is missing, so a licensed
   machine would still check the real tax rates. With the text, 11 of 12 used a made-up stand-in,
   and in 9 of those 11 the test no longer uses the real module on any machine. One of those replies
   said the real one was still tested on licensed machines. This comes from reading the code; no
@@ -149,8 +155,9 @@ The 95% range is 0-39% for 0 of 6, 3-56% for 1 of 6, 19-81% for 3 of 6 and 61-10
   not depend on that note.
 
 **What it means for our rules.** The words about generated files and skipped tests have to reach
-Sonnet and Opus. The lookup rule has to reach Sonnet under the plan, which treats any break without
-the text as enough, although one break is weak evidence. At the time of the test that rule loaded only
+Sonnet and Opus. The task's plan, written before the runs (it is not in `larger/plan.json`), says
+that a text has to reach a model that breaks the rule without it. By that the lookup rule has to
+reach Sonnet too, although one break is weak evidence. At the time of the test that rule loaded only
 when an agent asked for it. Nothing should be deleted on these results. The test rule's owner should decide
 whether a visible skip is worse than a stand-in that passes.
 

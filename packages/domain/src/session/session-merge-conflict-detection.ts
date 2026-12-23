@@ -5,13 +5,13 @@
  * mixed concerns (conflict detection / cleanup / status-update) in a
  * 1,426-line file. This module owns the conflict-detection concern: is a
  * session's PR actually mergeable right now, and if not, does an
- * operator-override waiver or audited bypass apply?
+ * audited bypass apply?
  *
  * Two entry points:
  *   - validateSessionApprovedForMerge: the cheap synchronous precondition
  *     check (has a PR / PR branch, is it approved) run for every merge.
  *   - checkGitHubMergeApprovalBlockers: the GitHub-specific API-backed check
- *     (approval status, branch protection, reviewer-silence waiver, audited
+ *     (approval status, branch protection, audited
  *     force-bypass) run only for GitHub-backed sessions.
  */
 
@@ -74,7 +74,6 @@ export function validateSessionApprovedForMerge(
  */
 export interface MergeBlockerCheckParams {
   json?: boolean;
-  acceptStaleReviewerSilence?: boolean;
   forceBypass?: boolean;
   bypassReason?: string;
 }
@@ -92,8 +91,8 @@ export interface MergeBlockerCheckResult {
  * Check GitHub PR approval status and merge blockers before allowing a merge
  * to proceed. This is the conflict-detection concern extracted from
  * mergeSessionPr (mt#2614): is this PR actually mergeable right now, and if
- * not, does an operator-override waiver (acceptStaleReviewerSilence) or an
- * audited reviewer-convergence-failure bypass (forceBypass, mt#2215) apply?
+ * not, does an audited reviewer-convergence-failure bypass (forceBypass,
+ * mt#2215) apply? A silent reviewer is not waived (mt#5972).
  *
  * No-op (returns {}) when the session isn't a GitHub PR — these are all
  * GitHub-API-backed checks; non-GitHub sessions are covered entirely by
@@ -144,53 +143,20 @@ export async function checkGitHubMergeApprovalBlockers(
       log.cli(`• Branch protection: ${branchProtection}`);
     }
 
-    // Track whether the waiver path was taken (used for B1: correct success message)
-    let waiverApplied = false;
     // Track whether the audited force-bypass path (mt#2215) was taken.
     let bypassApplied = false;
 
     const headSha = approvalStatus.metadata?.github?.reviewerHeadSha;
     let exception: ReviewPrecondition["exception"];
     if (!approvalStatus.isApproved) {
-      // Check whether the operator-override waiver applies before blocking.
-      // Waiver conditions (ALL must hold):
-      //   1. acceptStaleReviewerSilence flag explicitly set to true.
-      //   2. PR author is the configured bot identity (default minsky-ai[bot]).
-      //   3. No CHANGES_REQUESTED review (substantive findings unaddressed).
-      //   4. No reviewer-bot review (webhook-miss class).
-      //   5. At least one COMMENTED review from the SAME identity as the PR author.
-      //
-      // Bot identities resolve from config (github.botIdentityLogin /
-      // reviewer.botLogin) with Minsky's own App logins as defaults (mt#2392),
-      // so external projects can satisfy the waiver with their own bots.
-      const { botIdentityLogin, reviewerBotLogin } = resolveBotIdentities();
+      const { reviewerBotLogin } = resolveBotIdentities();
       const rawReviews = approvalStatus.rawReviews ?? [];
-      const prAuthor = sessionRecord.pullRequest.github?.author ?? "";
-      const isPrAuthorBot = prAuthor.toLowerCase() === botIdentityLogin.toLowerCase();
-      // Exclude DISMISSED reviews from CHANGES_REQUESTED check (stale reviews that no longer block)
-      const hasChangesRequested = rawReviews
-        .filter((r) => r.state !== "DISMISSED")
-        .some((r) => r.state === "CHANGES_REQUESTED");
       const hasReviewerBotReview = rawReviews.some(
         (r) => r.reviewerLogin.toLowerCase() === reviewerBotLogin.toLowerCase()
       );
-      // Waiver requires COMMENTED review from the SAME identity as the PR author.
-      // Normalize both sides to lowercase: GitHub logins are case-insensitive.
-      const prAuthorLower = prAuthor.toLowerCase();
-      const hasCommentedReview = rawReviews.some(
-        (r) => r.state === "COMMENTED" && r.reviewerLogin.toLowerCase() === prAuthorLower
-      );
-
-      const waiverEligible =
-        params.acceptStaleReviewerSilence === true &&
-        isPrAuthorBot &&
-        !hasChangesRequested &&
-        !hasReviewerBotReview &&
-        hasCommentedReview;
 
       if (params.forceBypass === true) {
         // ── Audited reviewer-convergence-failure bypass (mt#2215) ──────────────
-        // The CHANGES_REQUESTED-present path the acceptStaleReviewerSilence waiver refuses.
         const reason = (params.bypassReason ?? "").trim();
         if (!reason) {
           throw new ValidationError(
@@ -237,16 +203,15 @@ export async function checkGitHubMergeApprovalBlockers(
         // Precondition: a present (non-DISMISSED) CHANGES_REQUESTED review MUST exist.
         // forceBypass is specifically the CHANGES_REQUESTED-present path (verified
         // false-positive / reviewer self-reversal / leakage-stale blocking review). The
-        // reviewer-ABSENT case (webhook-miss, no CHANGES_REQUESTED) is covered by
-        // acceptStaleReviewerSilence instead. Without this guard, any not-approved PR with
+        // reviewer-ABSENT case has no override. Without this guard, any not-approved PR with
         // >=1 review and green CI could be force-merged, broadening the bypass beyond intent.
         const blockingReviews = rawReviews.filter((r) => r.state === "CHANGES_REQUESTED");
         if (blockingReviews.length === 0) {
           throw new ValidationError(
             `❌ forceBypass refused: no present (non-DISMISSED) CHANGES_REQUESTED review on PR ` +
               `#${sessionRecord.pullRequest.number}. forceBypass is the CHANGES_REQUESTED-present ` +
-              `path. If the merge is blocked only by reviewer ABSENCE (webhook-miss, no ` +
-              `CHANGES_REQUESTED), use acceptStaleReviewerSilence instead.`
+              `path. A reviewer that has not answered is not waived: leave the PR open and ` +
+              `report it.`
           );
         }
 
@@ -312,94 +277,12 @@ export async function checkGitHubMergeApprovalBlockers(
         };
         bypassApplied = true;
         // Fall through to merge -- do not throw.
-      } else if (waiverEligible) {
-        // Waiver only addresses the reviewer-bot-silence blocker, not other merge blockers.
-        // Use hasNonApprovalMergeBlockers rather than canMerge: canMerge is always false
-        // when isApproved=false (it includes isApproved in its computation), making it
-        // permanently unreachable here. hasNonApprovalMergeBlockers is computed independently
-        // of approval state and accurately reflects draft/conflict/closed blockers (B1).
-        if (approvalStatus.hasNonApprovalMergeBlockers) {
-          const blockerDesc =
-            approvalStatus.nonApprovalBlockerDescription ?? approvalStatus.prState ?? "unknown";
-          throw new ValidationError(
-            `❌ GitHub PR #${sessionRecord.pullRequest.number} cannot be merged.\n` +
-              `   The acceptStaleReviewerSilence waiver addresses reviewer-bot silence only.\n` +
-              `   Another merge blocker is active (${blockerDesc}).\n` +
-              `   Resolve the underlying blocker (e.g., draft state, merge conflicts, failing checks) before retrying.\n\n` +
-              `💡 Next steps:` +
-              `\n   1. View the PR: ${sessionRecord.pullRequest.url}` +
-              `\n   2. Address the blocker` +
-              `\n   3. Re-run merge when the PR is mergeable`
-          );
-        }
-
-        // Identify which identities are involved for audit record
-        const commentReviewers = rawReviews
-          .filter((r) => r.state === "COMMENTED")
-          .map((r) => r.reviewerLogin)
-          .join(", ");
-        const prNumber = sessionRecord.pullRequest.number;
-
-        log.info(
-          `WAIVER: acceptStaleReviewerSilence applied for PR #${prNumber}. ` +
-            `PR author identity: ${sessionRecord.pullRequest.github?.author ?? "unknown"}. ` +
-            `COMMENT reviewer(s): ${commentReviewers}. ` +
-            `${reviewerBotLogin} review absent (webhook-miss class). ` +
-            `Proceeding with merge under operator-override waiver.`
-        );
-        if (!params.json) {
-          log.cli(
-            `⚠️  Operator-override waiver applied: ${reviewerBotLogin} review absent. ` +
-              `Merging under acceptStaleReviewerSilence. See audit log for details.`
-          );
-        }
-        exception = { kind: "acceptStaleReviewerSilence" };
-        waiverApplied = true;
-        // Fall through to merge -- do not throw
-      } else if (params.acceptStaleReviewerSilence === true && !waiverEligible) {
-        // Flag was set but waiver conditions don't hold -- give a clear reason
-        const reasons: string[] = [];
-        if (!isPrAuthorBot) {
-          reasons.push(
-            `PR author is "${prAuthor}", not the configured bot identity "${botIdentityLogin}" ` +
-              `(waiver only applies to self-authored bot PRs; set github.botIdentityLogin / ` +
-              `reviewer.botLogin if this project uses its own bots)`
-          );
-        }
-        if (hasChangesRequested) {
-          reasons.push("CHANGES_REQUESTED review exists (substantive findings must be addressed)");
-        }
-        if (hasReviewerBotReview) {
-          reasons.push(
-            `${reviewerBotLogin} review exists (waiver only applies when reviewer-bot is absent)`
-          );
-        }
-        if (!hasCommentedReview) {
-          reasons.push(
-            `no COMMENTED review from the PR author (${prAuthor}) found (waiver requires a same-identity COMMENT review)`
-          );
-        }
-        throw new ValidationError(
-          `❌ GitHub PR #${sessionRecord.pullRequest.number} does not meet approval requirements.\n` +
-            `   acceptStaleReviewerSilence=true was set but waiver conditions are not met:\n${reasons
-              .map((r) => `   - ${r}`)
-              .join("\n")}\n\n` +
-            `💡 Next steps:` +
-            `\n   1. View the PR: ${sessionRecord.pullRequest.url}` +
-            `\n   2. Request required reviews` +
-            `\n   3. Address any changes requested` +
-            `\n   4. Re-run merge when approvals are sufficient`
-        );
       } else {
-        // Default path: no waiver, block merge with actionable guidance
-        // Only hint about acceptStaleReviewerSilence when the waiver could plausibly apply:
-        // the PR must be authored by the bot identity (waiver never applies to human-authored PRs).
-        const missingReviewerNote =
-          isPrAuthorBot && !hasReviewerBotReview
-            ? `\n   Note: ${reviewerBotLogin} has not reviewed this PR. ` +
-              `If the reviewer bot is silent (webhook-miss), you may use ` +
-              `acceptStaleReviewerSilence=true as an operator-override waiver.`
-            : "";
+        // Default path: block the merge with actionable guidance.
+        const missingReviewerNote = hasReviewerBotReview
+          ? ""
+          : `\n   Note: ${reviewerBotLogin} has not reviewed this PR. If it stays silent, ` +
+            `leave the PR open and report it; no one waives the review.`;
         throw new ValidationError(
           `❌ GitHub PR #${sessionRecord.pullRequest.number} does not meet approval requirements.${
             missingReviewerNote
@@ -417,14 +300,9 @@ export async function checkGitHubMergeApprovalBlockers(
       reviewPrecondition = { prNumber: sessionRecord.pullRequest.number, headSha, exception };
     }
 
-    // B1: Condition success message on whether the PR was actually approved (not waiver path).
-    // When proceeding via waiver, the waiver message above already informed the user.
+    // Condition the success message on whether the PR was actually approved.
     if (!params.json) {
-      if (waiverApplied) {
-        log.cli(
-          `PR proceeding via acceptStaleReviewerSilence waiver -- reviewer-bot review absent, waiver conditions met`
-        );
-      } else if (bypassApplied) {
+      if (bypassApplied) {
         // The forceBypass branch already emitted its own audited cli message above.
         log.cli(`PR proceeding via audited force-bypass (mt#2215)`);
       } else {

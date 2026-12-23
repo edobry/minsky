@@ -18,6 +18,7 @@ import { z } from "zod";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import {
   promotionInstant,
+  earliestStart,
   promotionRecordSchema,
   type PromotionEntry,
   type PromotionRecord,
@@ -52,8 +53,18 @@ export type PromotionNotice =
       readonly record: PromotionRecord;
       /** The account already decided this boost, but with an earlier end. */
       readonly extension: boolean;
+      /**
+       * For an extension: the added time alone, so that declining it leaves the decided boost and
+       * what it keeps out of calibration as they are.
+       */
+      readonly declineRecord?: PromotionRecord;
     }
-  | { readonly kind: "wording"; readonly text: string };
+  | {
+      readonly kind: "wording";
+      readonly text: string;
+      /** A dated boost that has not started yet: it can be recorded from then on. */
+      readonly startsAt?: number;
+    };
 
 const noticeItem = z.object({ text: z.string() });
 
@@ -146,10 +157,19 @@ function decidedEnds(
         record.terms.kind === "usage-boost" &&
         (confirmation !== null || withdrawnAt !== null) &&
         // The same earliest start that calibration isolation uses.
-        (record.start.exact ?? record.start.notBefore ?? record.observedAt) < candidate.to &&
+        earliestStart(record) < candidate.to &&
         candidate.from < record.endsAt
     )
     .map(({ record }) => record.endsAt);
+}
+
+/** The part of an extended boost after `from`, under its own id. */
+function addedTime(record: PromotionRecord, from: number): PromotionRecord {
+  return {
+    ...record,
+    id: `${record.id}-ext-${new Date(record.endsAt).toISOString().slice(0, 10)}`,
+    start: { exact: from, notBefore: null, notAfter: null },
+  };
 }
 
 /**
@@ -172,14 +192,24 @@ export function detectPromotionNotice(
   // The wording describes the boost that has just ended.
   if (running.length === 0 && source.dated.length > 0) return null;
   const [boost, another] = running;
-  const record =
+  const candidate =
     boost === undefined || another !== undefined ? null : candidateRecord(boost, cachedAt.data);
+  // One that has not started is only quoted: nobody can yet say whether the account has it.
+  const upcoming = boost !== undefined && candidate !== null && boost.from > now ? boost : null;
+  const startsAt = upcoming?.from ?? null;
+  const record = upcoming === null ? candidate : null;
+  if (upcoming !== null && entries !== null) {
+    if (decidedEnds(entries, upcoming).some((end) => end >= upcoming.to)) return null;
+  }
   if (boost !== undefined && record !== null) {
     if (entries === null) return null;
     const ends = decidedEnds(entries, boost);
     if (ends.some((end) => end >= boost.to)) return null;
-    return { kind: "dated", record, extension: ends.length > 0 };
+    if (ends.length === 0) return { kind: "dated", record, extension: false };
+    const declineRecord = addedTime(record, Math.max(...ends));
+    return { kind: "dated", record, extension: true, declineRecord };
   }
   const text = source.texts.map(plainText).find((candidate) => candidate !== "");
-  return text === undefined ? null : { kind: "wording", text };
+  if (text === undefined) return null;
+  return { kind: "wording", text, ...(startsAt === null ? {} : { startsAt }) };
 }

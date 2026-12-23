@@ -43,7 +43,9 @@
  *     one — the record shows webhook-triggered attempts, never the retrigger
  *     you just fired.
  *  2. Rows are pruned at `MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS`
- *     (default 90). Past that horizon the deployment logs are the fallback.
+ *     (default 90). Older entries are only in the reviewer's own log, where that
+ *     service runs (its log file under the menu bar app, `kubectl logs
+ *     deployment/reviewer` in the cluster), as far back as that log reaches.
  *  3. The window is bounded — see {@link DEFAULT_WINDOW_DAYS}. "No record" is
  *     always relative to the window actually queried, which is why the
  *     effective window is echoed back in `filter.since`.
@@ -152,19 +154,13 @@ export interface ReviewerEventsReport {
     /**
      * True when the record holds no evidence that a review was ever ATTEMPTED
      * on this head — `no-record` (no delivery at all) and `not-a-review-trigger`
-     * (only routine non-trigger traffic such as `check_suite` receipts). In both
-     * cases the ladder may continue toward its webhook-silence bypass.
+     * (only routine non-trigger traffic such as `check_suite` receipts).
      *
      * False for every other verdict: the service received a reviewer-triggering
-     * delivery and ran, declined, stalled, or is still in flight, so §7a's
-     * webhook-silence condition does not hold.
+     * delivery and ran, declined, stalled, or is still in flight.
      *
-     * **This defaults toward permitting the bypass, deliberately.** A wrong
-     * `false` blocks a legitimate merge on a PR the reviewer never saw, which
-     * is a silent stall with no signal attached; a wrong `true` merely returns
-     * the ladder to the behaviour it had before this command existed, where the
-     * remaining rungs still apply. The asymmetry is why non-trigger traffic
-     * must not be counted as reviewer activity (PR #3560 R1).
+     * Silence never permits a merge (mt#5972). Non-trigger traffic must still
+     * not be counted as reviewer activity (PR #3560 R1).
      */
     isSilence: boolean;
     detail: string;
@@ -314,7 +310,7 @@ export function buildBounds(since: string): string[] {
   return [
     `Window: deliveries received at or after ${since}. "No record" means no record IN THIS WINDOW.`,
     "A retrigger-initiated review leaves NO row: POST /retrigger synthesises its own delivery id and no receipt is inserted (measured: 0 of 36,609 rows). This record shows webhook-triggered attempts only.",
-    "Rows are pruned at MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS (default 90). Past that horizon, the reviewer service's deployment logs are the fallback.",
+    "Rows are pruned at MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS (default 90). Older entries are only in the reviewer's own log, where that service runs (under the tray app, ~/.local/state/minsky/logs/reviewer-stderr.log; in the cluster, `kubectl logs deployment/reviewer`), as far back as that log reaches.",
     "error_details.message is best-effort: an octokit HttpError can carry an empty message with the cause only in .stack (2 of 143 rows). Key on `outcome`; read the message as a hint.",
   ];
 }

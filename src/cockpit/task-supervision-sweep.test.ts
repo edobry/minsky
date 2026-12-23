@@ -73,6 +73,14 @@ describe("buildSupervisedChildInstructions", () => {
     umbrellaTaskId: "mt#4553",
   });
 
+  test("names the skills the prompt does not carry for this child (mt#6055)", () => {
+    // A `claude-code` prompt embeds no skills, and the child is started without the
+    // implementer agent definition that would preload them.
+    for (const skill of ["implement-task", "prepare-pr", "testing-guide", "error-handling"]) {
+      expect(instructions).toContain(`/${skill}`);
+    }
+  });
+
   test("names the task and its umbrella", () => {
     expect(instructions).toContain("mt#4554");
     expect(instructions).toContain("mt#4553");

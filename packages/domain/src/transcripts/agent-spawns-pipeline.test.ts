@@ -81,6 +81,8 @@ function makeDb(opts: {
   linkedPairs?: Set<string>;
   /** Counts link inserts and statements of every kind. */
   counts?: { linkInserts: number; statements: number };
+  /** Collects what the query of the spawn turns is ordered by. */
+  orderedBy?: unknown[];
   /** Make the read of the stored spawns reject. */
   failStoredSpawnsQuery?: boolean;
 }) {
@@ -120,7 +122,7 @@ function makeDb(opts: {
             innerJoin: (_joinTable: unknown, _condition: unknown) => ({
               where: (_condition2: unknown) => {
                 // Spawn-boundary query: join turn rows with transcript rows.
-                return Promise.resolve(
+                const joined = Promise.resolve(
                   turnRows.map((t) => {
                     const transcript = transcriptRows.find(
                       (tr) => tr.agentSessionId === t.agentSessionId
@@ -134,6 +136,13 @@ function makeDb(opts: {
                     };
                   })
                 );
+                // `runForSession` orders by turn; the full sweep does not.
+                return Object.assign(joined, {
+                  orderBy: (...columns: Array<{ name: string }>) => {
+                    opts.orderedBy?.push(...columns.map((column) => column.name));
+                    return joined;
+                  },
+                });
               },
             }),
             where: (_condition: unknown) => {
@@ -1194,7 +1203,24 @@ describe("runForSession writes only what differs from the stored spawns (mt#5941
   });
 
   test("when the stored spawns cannot be read, nothing is written", async () => {
-    const { upserts, linkInserts } = await extract(new Map(), spawnTurns(2), new Set(), true);
+    const { upserts, linkInserts, result } = await extract(
+      new Map(),
+      spawnTurns(2),
+      new Set(),
+      true
+    );
+    expect(result.firstError).toEqual(new Error("simulated stored-spawns read failure"));
     expect({ upserts, linkInserts }).toEqual({ upserts: 0, linkInserts: 0 });
+  });
+});
+
+describe("the spawn turns of one chat (mt#6068)", () => {
+  test("are read in turn order, so that the later turn of a call counts", async () => {
+    const orderedBy: unknown[] = [];
+    const db = makeDb({ turnRows: [], transcriptRows: [], spawnsStore: new Map(), orderedBy });
+
+    await makePipeline(db).runForSession("aaaaaaaa-0000-0000-0000-000000000001");
+
+    expect(orderedBy).toEqual(["turn_index"]);
   });
 });

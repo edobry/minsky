@@ -5,6 +5,7 @@
  * into the internal AICompletionResponse format.
  */
 
+import { JSONParseError, TypeValidationError } from "ai";
 import { AIUsage, AICompletionError, AIProviderError } from "./types";
 import {
   AuthenticationError,
@@ -13,6 +14,7 @@ import {
   RateLimitError,
   ServerError,
 } from "./enhanced-error-types";
+import { getModelFetchDiagnostics } from "./model-cache/fetchers/validate-bearer-connection";
 import { SUPPORTED_PROVIDERS } from "./provider-registry";
 
 const UNKNOWN = "unknown";
@@ -105,6 +107,26 @@ export function mapFinishReason(reason: string): "stop" | "length" | "tool-calls
   return reasonMap[reason] ?? "stop";
 }
 
+/** The SDK's errors for a stream event it cannot read. Their message quotes the event. */
+function isUnreadableEvent(error: unknown): boolean {
+  return TypeValidationError.isInstance(error) || JSONParseError.isInstance(error);
+}
+
+/** Name a failure that arrived as data, from known values only. */
+function describeProviderData(error: unknown): string {
+  if (isUnreadableEvent(error)) return "the provider sent a response that could not be read";
+
+  const { errorType, code, statusCode } = getModelFetchDiagnostics(error);
+  const known = [
+    errorType === UNKNOWN ? undefined : errorType,
+    code,
+    statusCode === undefined ? undefined : `HTTP ${statusCode}`,
+  ].filter((part) => part !== undefined);
+  return known.length > 0
+    ? `provider error (${known.join(", ")})`
+    : "the provider returned an error with no recognised type or code";
+}
+
 /**
  * Transform any thrown value into a typed AICompletionError or AIProviderError.
  */
@@ -113,11 +135,23 @@ export function transformError(error: unknown, provider?: string, model?: string
     return error;
   }
 
-  const errorMessage = error instanceof Error ? error.message : String(error);
+  // A provider failure inside a stream is not an `Error`: it is the provider's own object or text.
+  // The message names it from known fields only. The value itself stays on `details.originalError`
+  // for callers and retries, and nothing prints or logs `details`.
+  const isProviderData = !(error instanceof Error) || isUnreadableEvent(error);
+  // Read only to choose the mapping. An unreadable event's message is the provider's text.
+  const searchable =
+    error instanceof Error && !isUnreadableEvent(error)
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  const errorMessage =
+    error instanceof Error && !isProviderData ? error.message : describeProviderData(error);
   const resolvedProvider = provider || "unknown";
   const resolvedModel = model || "unknown";
 
-  if (errorMessage.includes("API key") || errorMessage.includes("authentication")) {
+  if (searchable.includes("API key") || searchable.includes("authentication")) {
     return new AIProviderError(
       `Authentication failed for ${resolvedProvider}: ${errorMessage}`,
       resolvedProvider,
@@ -126,7 +160,7 @@ export function transformError(error: unknown, provider?: string, model?: string
     );
   }
 
-  if (errorMessage.includes("rate limit") || errorMessage.includes("quota")) {
+  if (searchable.includes("rate limit") || searchable.includes("quota")) {
     return new AIProviderError(
       `Rate limit exceeded for ${resolvedProvider}: ${errorMessage}`,
       resolvedProvider,
@@ -135,7 +169,7 @@ export function transformError(error: unknown, provider?: string, model?: string
     );
   }
 
-  if (errorMessage.includes("model") && errorMessage.includes("not found")) {
+  if (searchable.includes("model") && searchable.includes("not found")) {
     return new AICompletionError(
       `Model ${resolvedModel} not found for provider ${resolvedProvider}: ${errorMessage}`,
       resolvedProvider,

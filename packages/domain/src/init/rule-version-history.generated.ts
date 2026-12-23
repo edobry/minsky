@@ -29,6 +29,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   ],
   "ensure-ascii-code-symbols": [
     "41c9e56b340a21d53a3b36dd2122bac416c721551658e4b361de7d43e6ed4ed2",
+    "628ca58466c5bf8ece95e8981db8f61951521fcaa42c44279887e0adce7ed46a",
   ],
   "git-safety": [
     "dcb1c7d0304d23ee111fc85c9802b6c36859ea6b5a5570aeeb1bae7da11acb76",
@@ -41,6 +42,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "1216dad15efd6850137749f87dad15544852c4f178977f5c791faacab7d9c745",
     "2c31ccefce2345289cc053e8b64261d57845c1b7e3c9a7dbe100acd417a1ec04",
     "701ad5322f9f55a6c2e982330cacd9fdc164a32feb6b84e198bd588a48ca1503",
+    "8a9d14701e1d948b0a6247e0e74d30d6e80ceb373dc3eb02307b78073e5bcb3e",
     "9315e11d2d14ebcc86398d99bcc295669eeeffc9a768f62eb2c40689003fdc7f",
   ],
   "meta-cognitive-boundary-protocol": [
@@ -51,6 +53,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   ],
   "minsky-session-workflow": [
     "6546e0cd4634d24c73590f2065fe8d96bde65c9a299c8f4a266c25c5b04bbf6d",
+    "e1c926e810bc48ccb3fe57b26fcb9ccdd50b6f9f6ff027a8afb19ebdf0b0a306",
   ],
   "operational-safety-dry-run-first": [
     "c452c0ab45bcca6c661da099832eaa0191ad36ece08009412770989f85271d7d",
@@ -65,6 +68,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   ],
   "task-status-workflow-protocol": [
     "2e47ead0aa2398ed0bff2909f4fa299ee36032d40cf93e4a4506e2b61ae15b3c",
+    "53a1e13c032373028eca514a5403247778f8eba2f3356433bffe48ff7f441c0c",
     "c7355e0b98a8a12328f386c8f9f3bb2d1c7bbbec362578286fa1fda6f61a00f4",
   ],
   "test-expectations": [

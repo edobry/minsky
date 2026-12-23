@@ -182,6 +182,14 @@ export const taskEditParams = {
     description: "Execute the changes (default is dry-run preview)",
     required: false,
   },
+  accounting: {
+    schema: z.union([z.string(), z.array(z.string()), z.record(z.string(), z.string())]).optional(),
+    description:
+      "Only after a refusal: a new text that loses an open criterion, or adds a block that overrules the criteria or parks the task, is refused and lists each line with a short id. " +
+      'Repeat the call with one entry per id: {"a1b2": "dropped: <why>"}, or on the command line --accounting "a1b2=dropped: <why>" (can be repeated). ' +
+      'Entries: "delivered: <where>", "moved: <open task id>", "dropped: <why>", "reworded: <new line>", "kept" for a block.',
+    required: false,
+  },
 };
 
 /**

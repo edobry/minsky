@@ -26,7 +26,9 @@
  *   tried again after a minute. After any other failure those turns do not
  *   re-trigger via the watcher until the next append; the periodic sweep
  *   (mt#2321) is the recovery layer for that window, and the failure is recorded
- *   in {@link TranscriptWatcherTracker} (SC5).
+ *   in {@link TranscriptWatcherTracker} (SC5). Not for turns, spawns and tool
+ *   calls that the database has refused three times: the ingest service leaves
+ *   them until the chat has new lines or the process restarts.
  * - **Two whole chats at a time, whatever the number of busy ones (mt#5909).** Further
  *   files wait in order as a path only. Going through a whole chat holds its text, so
  *   without this limit the daemon's memory grew with the number of open chats. New lines
@@ -89,11 +91,6 @@ const MAX_CONCURRENT_SHORT_INGESTS = 4;
  */
 const RETRY_DELAY_MS = 60_000;
 
-/**
- * An ingest that will work later: the database failed, or the file was replaced during the
- * read. Already counted and logged where it happened. It carries nothing of the chat, so
- * waiting for the next attempt costs a path and no text.
- */
 /** Thrown by `ingestFile` when new lines alone are not enough. The whole chat is next then. */
 export class NeedsWholeChatError extends Error {
   constructor() {
@@ -102,6 +99,11 @@ export class NeedsWholeChatError extends Error {
   }
 }
 
+/**
+ * An ingest that will work later: the database failed, or the file was replaced during the
+ * read. Already counted and logged where it happened. It carries nothing of the chat, so
+ * waiting for the next attempt costs a path and no text.
+ */
 export class RetryIngestLaterError extends Error {
   constructor() {
     super("the ingest is to be tried again later");
@@ -854,7 +856,8 @@ async function fileExists(path: string): Promise<boolean> {
 
 /**
  * True when the cause was the database or a file that was replaced during the read. Any
- * other error counts toward the chat's quarantine, and quick retries would use that up.
+ * other error may count toward the chat's quarantine, or toward giving up on its turns,
+ * and quick retries would use that up.
  */
 function isWorthRetrying(err: unknown): boolean {
   return (

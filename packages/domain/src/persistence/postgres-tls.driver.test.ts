@@ -176,7 +176,6 @@ function startServer({ key, cert, ca }: Identity): Promise<FakeServer> {
 
 const dsn = (user: string, port: number, host = SERVER_HOST) =>
   `postgresql://${user}:${user}-pw@${host}:${port}/minsky?sslmode=verify-full`;
-const noWarn = { warn: () => {} };
 
 async function connectOnce(client: ReturnType<typeof postgres>): Promise<void> {
   const reserved = await client.reserve();
@@ -201,7 +200,6 @@ describe("real postgres-js driver with the verified-TLS opt-in", () => {
     const client = buildPostgresClient(
       { connectionString: dsn("pool_role", serverGood.port), maxConnections: 2, connectTimeout: 5 },
       postgres,
-      noWarn,
       material(firstClient)
     );
     try {
@@ -224,7 +222,6 @@ describe("real postgres-js driver with the verified-TLS opt-in", () => {
     const client = buildPostgresClient(
       { connectionString: dsn("pool_role", serverGood.port, "127.0.0.1"), connectTimeout: 5 },
       postgres,
-      noWarn,
       material(firstClient)
     );
     try {
@@ -247,7 +244,7 @@ describe("real postgres-js driver with the verified-TLS opt-in", () => {
       connectTimeout: 5,
     };
     const deps = material(firstClient);
-    const pool = buildPostgresClient(config, postgres, noWarn, deps);
+    const pool = buildPostgresClient(config, postgres, deps);
     const listen = buildListenPostgresClient(config, postgres, deps);
     try {
       const held = await Promise.all([
@@ -293,7 +290,6 @@ describe("negative controls against the real driver", () => {
     const client = buildPostgresClient(
       { connectionString: dsn("pool_role", port, host), maxConnections: 1, connectTimeout: 3 },
       postgres,
-      noWarn,
       material(dir)
     );
     let refused = false;
@@ -370,7 +366,6 @@ describe("negative controls against the real driver", () => {
           connectTimeout: 3,
         },
         postgres,
-        noWarn,
         material(stranger)
       );
       try {
@@ -391,7 +386,6 @@ describe("negative controls against the real driver", () => {
       buildPostgresClient(
         { connectionString: `postgresql://u:p@${SERVER_HOST}:${serverGood.port}/minsky` },
         postgres,
-        noWarn,
         material(firstClient)
       )
     ).toThrow();

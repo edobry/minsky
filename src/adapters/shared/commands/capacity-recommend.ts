@@ -36,6 +36,11 @@ import {
   withCollectionStatus,
 } from "@minsky/domain/capacity/provider-assessment";
 import {
+  LAST_READING_MAX_AGE_MS,
+  NEARLY_FULL_ROOM_POINTS,
+  UNKNOWN_PACE_POINTS_PER_HOUR,
+} from "@minsky/domain/capacity/planning-balance";
+import {
   buildRecommendation,
   conciseRecommendation,
   recentPaceFrom,
@@ -128,6 +133,10 @@ export interface RecommendCommandDeps {
   readonly codexModels: () => Promise<readonly string[] | null>;
   readonly now: () => number;
   /**
+   * The IANA zone the answer's sentences give times in. Optional: without it they are ISO in UTC.
+   */
+  readonly timeZone?: () => string;
+  /**
    * Decision telemetry capture (mt#5644). Optional: a command built without it neither records
    * nor reports a capture state.
    */
@@ -193,7 +202,8 @@ const params = {
     schema: z.enum(["hard", "routine"]),
     description:
       "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked " +
-      "first while it fits and a Fable reset is recorded. routine or absent changes nothing.",
+      "first while it fits and a Fable reset is recorded. Without a cost estimate it also sets " +
+      "which Claude model is named first: Sonnet for routine or absent, Opus for hard.",
     required: false,
   },
   demand: {
@@ -201,8 +211,9 @@ const params = {
     description:
       'Percentage points ONE worker draws per allowance, keyed "<scope>/<durationMinutes>", ' +
       'e.g. {"all/300":{"low":2,"high":5},"all/10080":3}. A number is a point estimate, an ' +
-      "object a range, null states the demand is unknown. An allowance with no entry is " +
-      "reported as missing demand; nothing is inferred.",
+      "object a range, null states the demand is unknown. Optional: an allowance with no entry " +
+      "or null is judged by the room it has left (plenty, little, nearly full), and no cost is " +
+      "inferred.",
     required: false,
   },
   bound: {
@@ -368,6 +379,25 @@ function distinct(rows: readonly PaceRow[]): readonly PaceRow[] {
 type AdviceResponse = object;
 
 const WEEK_MINUTES = 10_080;
+const RESET_HINT = "A recorded reset could give room back, see resetStrategy.";
+
+/** Points a nearly full `wait` to a recorded reset, which the ranking itself never counts. */
+function withResetHint(r: Recommendation, strategy: ResetStrategy | null): Recommendation {
+  const nearlyFull = r.decision.kind === "wait" && r.reasons.includes("nearly-full");
+  if (!nearlyFull || strategy === null || strategy.reset === null) return r;
+  return { ...r, summary: `${r.summary} ${RESET_HINT}` };
+}
+
+/** The zone for times in sentences; undefined when it is not given or cannot be read. */
+function zoneOf(deps: RecommendCommandDeps): string | undefined {
+  try {
+    const zone = deps.timeZone?.();
+    return zone === undefined || zone === "" ? undefined : zone;
+  } catch {
+    // intentional-swallow: without a zone the sentences give times in UTC
+    return undefined;
+  }
+}
 
 interface AccountPromotions {
   readonly accountBinding: string;
@@ -683,7 +713,8 @@ async function adviseFromLocal(
       byWindow.set(key, [...(byWindow.get(key) ?? []), r]);
     }
     for (const [key, group] of byWindow) {
-      const pace = recentPaceFrom(distinct(group), assessedAt, ASSESSMENT_HORIZON_MS);
+      // The pace limit is the age limit of a reading, so a reading planned with has a pace.
+      const pace = recentPaceFrom(distinct(group), assessedAt, LAST_READING_MAX_AGE_MS);
       if (pace !== null) recentPace[`${handle}|${key}`] = pace;
     }
   }
@@ -715,11 +746,14 @@ async function adviseFromLocal(
     assessedAt,
     catalog: [],
     workload: { priority: input.priority ?? "normal" },
+    // A full allowance stays an option, so the answer is "wait" with its renewal time.
+    keepExhausted: true,
     ...(excluded.length === 0 ? {} : { exclusions: excluded }),
     ...(pin === undefined ? {} : { pin }),
   });
   const promotions = await readPromotionViews(deps, gathered, assessedAt);
   const hard = input.difficulty === "hard";
+  const timeZone = zoneOf(deps);
   const strategy = await claudeResetStrategy(
     deps,
     gathered,
@@ -739,6 +773,14 @@ async function adviseFromLocal(
     ...(input.demand === undefined ? {} : { demand: specsOf(input.demand) }),
     recentPace,
     unassessed,
+    // A reading up to 30 minutes old is planned with, and no estimate means ranking by room.
+    lastReading: {
+      maxAgeMs: LAST_READING_MAX_AGE_MS,
+      unknownPacePerHour: UNKNOWN_PACE_POINTS_PER_HOUR,
+    },
+    roomOnly: { nearlyFullPoints: NEARLY_FULL_ROOM_POINTS },
+    ...(input.difficulty === undefined ? {} : { difficulty: input.difficulty }),
+    ...(timeZone === undefined ? {} : { timeZone }),
   };
   const usual = buildRecommendation(request);
   const built = resetBacked.length === 0 ? usual : buildRecommendation({ ...request, resetBacked });
@@ -748,7 +790,7 @@ async function adviseFromLocal(
   const withPromotions = <T extends object>(r: T) =>
     blocks === undefined ? r : { ...r, promotions: blocks };
   if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
-  const result = explainResetBacked(built, usual);
+  const result = withResetHint(explainResetBacked(built, usual), strategy);
   const detail = input.detail === true;
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
@@ -775,6 +817,7 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     weekly: (provider, nativeId, range) =>
       withRecentHistory((sql) => readWeeklyReadings(sql, provider, nativeId, range)),
     now: () => Date.now(),
+    timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
     capture: liveCaptureDeps(),
     promotions: (accountBinding) =>
       createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
@@ -809,7 +852,8 @@ export function registerCapacityRecommendCommand(
     name: "recommend",
     description:
       "Recommend an account and model for a proposed worker from the signed-in local clients: " +
-      "assign, wait with a next check, or say what evidence or demand is missing. Ranks by fit, " +
+      "assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 " +
+      "minutes old; with no cost estimate it ranks by the room left. Ranks by fit, " +
       "preference and renewal, not by percent alone. Advisory only; dispatches nothing. " +
       "Local CLI or stdio MCP only.",
     requiresSetup: false,

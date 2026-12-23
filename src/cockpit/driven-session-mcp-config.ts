@@ -40,9 +40,12 @@
  *
  * ## Invariant
  *
- * Like `driven-session-host.ts`, this module imports no domain code — only
- * `node:fs`. It builds a config from process-level and filesystem facts, so the
- * host can build spawn argv without reaching into the domain layer.
+ * This module imports `node:fs` and one domain leaf,
+ * `configuration/parse-config-text` (which needs only `yaml`): the operator's
+ * `.mcp.json` carries tokens, and `JSON.parse` errors can quote the file
+ * (mt#6055). Nothing else from the domain layer belongs here. It builds a config
+ * from process-level and filesystem facts, so the host can build spawn argv
+ * without the domain layer's services.
  *
  * That is why the mt#4239 additions below RETURN their rejections instead of
  * logging them: a logger would be the first import to erode the invariant, and
@@ -293,9 +296,8 @@ export interface DrivenSessionMcpResolution {
 /**
  * Resolve the whole `--mcp-config` payload for one driven session (mt#4239).
  *
- * Returns the rejections rather than logging them, keeping this module free of
- * every import but `node:fs` — the same no-domain-imports invariant the module
- * docblock states, and what lets the selection logic be tested without a logger
+ * Returns the rejections rather than logging them, keeping this module's imports
+ * to what the module docblock names, which is what lets the selection logic be tested without a logger
  * or a spawned process.
  */
 export function resolveDrivenSessionMcpConfig(

@@ -1080,6 +1080,58 @@ describe("query count per run (mt#5953)", () => {
   });
 });
 
+describe("createDispatchWatchdogDeps turns query rows into lookups", () => {
+  /** Postgres returns `bigint` as text. A null or non-numeric value is no signal. */
+  function depsReturning(rows: Array<Record<string, unknown>>) {
+    return createDispatchWatchdogDeps(
+      { unsafe: async () => rows },
+      {
+        getTaskStatus: async () => null,
+        getLastCommitAtMs: async () => null,
+        getSessionExists: async () => true,
+        getLastWorkspaceMtimeAtMs: async () => null,
+      }
+    );
+  }
+
+  test("event times are split by task and by session", async () => {
+    const deps = depsReturning([
+      { kind: "task", key: "mt#1", latest_at: "1000" },
+      { kind: "session", key: "s1", latest_at: "2000" },
+      { kind: "task", key: "mt#2", latest_at: null },
+      { kind: "session", key: "s2", latest_at: "not a number" },
+    ]);
+
+    const times = await deps.getLatestEventTimes(["mt#1", "mt#2"], ["s1", "s2"]);
+
+    expect([...times.byTaskId]).toEqual([["mt#1", 1000]]);
+    expect([...times.bySessionId]).toEqual([["s1", 2000]]);
+  });
+
+  test("presence times are keyed by session id", async () => {
+    const deps = depsReturning([
+      { subject_id: "s1", latest_at: "3000" },
+      { subject_id: "s2", latest_at: null },
+    ]);
+
+    expect([...(await deps.getPresenceActivityAtMs(["s1", "s2"]))]).toEqual([["s1", 3000]]);
+  });
+
+  test("pull-request states are keyed by session id", async () => {
+    const deps = depsReturning([
+      { session: "s1", pull_request: JSON.stringify({ state: "open" }) },
+      { session: "s2", pull_request: JSON.stringify({ state: "merged" }) },
+      { session: "s3", pull_request: null },
+    ]);
+
+    expect([...(await deps.getOpenPrStates(["s1", "s2", "s3"]))]).toEqual([
+      ["s1", true],
+      ["s2", false],
+      ["s3", null],
+    ]);
+  });
+});
+
 describe("flags on a mixed set match per-row evaluation (mt#5953)", () => {
   interface Fixture {
     task: string;

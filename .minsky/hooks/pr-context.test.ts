@@ -46,6 +46,7 @@ const PR_META_JSON = JSON.stringify({
   body: "## Summary\n\nConsolidates the fetch layer.",
   headSha: "abc1234def",
   baseBranch: "main",
+  author: "app/minsky-ai",
 });
 
 /** Builds an ExecFn that returns canned responses based on command prefix (matches
@@ -108,6 +109,7 @@ describe("fetchPrMetaByBranch", () => {
       body: "## Summary\n\nConsolidates the fetch layer.",
       headSha: "abc1234def",
       baseBranch: "main",
+      author: "app/minsky-ai",
     });
     expect(count()).toBe(1);
   });
@@ -208,8 +210,22 @@ describe("resolvePrRefByBranch", () => {
       pr: "1234",
       headSha: "abc1234def",
       baseBranch: "main",
+      author: "app/minsky-ai",
     });
     expect(count()).toBe(1);
+  });
+
+  it("asks gh for the author and reads its login", () => {
+    let command = "";
+    resolvePrRefByBranch(REPO, "task/mt-2617", {
+      cwd: CWD,
+      exec: (args) => {
+        command = args.join(" ");
+        return { exitCode: 0, stdout: PR_META_JSON, stderr: "" };
+      },
+    });
+    expect(command).toContain("headRefOid,baseRefName,author");
+    expect(command).toContain("author: .author.login");
   });
 
   it("tells an answer without a pull request apart from no answer", () => {

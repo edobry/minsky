@@ -451,6 +451,11 @@ Temporary usage boosts and one-off reset grants are not read from any provider f
 operator-entered and evaluated separately from these readings. See
 [conductor-promotions.md](conductor-promotions.md).
 
+## Messages on the phone
+
+The account owner is told without asking when the Claude week renews, when readings stop, and when
+an allowance is nearly full. See [conductor-notices.md](conductor-notices.md).
+
 ## Which plan each program uses
 
 `capacity.plans` says which AI plan or metered key each program on this Mac uses, how that is known
