@@ -14,6 +14,9 @@ export const idleInterval = 60 * MINUTE_MS;
  * nobody works: a used reset or the renewal is then seen within one such interval instead of an
  * hour. Ten minutes, not five: a day has 1,440 minutes and `DAY_LIMIT` allows 150 checks, so 9.6
  * minutes is the shortest spacing that never reaches the limit, and this phase can last six days.
+ *
+ * The same level as `RESET_AT_PERCENT` of `reset-strategy.ts`. It is stated here and not imported,
+ * because that module reaches this one through the assessment; a test holds the two together.
  */
 export const NEAR_LIMIT_PERCENT = 95;
 const WEEK_MINUTES = 10_080;
@@ -199,6 +202,22 @@ export function nextEligibleAt(
   return Math.max(previous + interval, previous + backoff, capClearsAt(state.attempts, now) ?? 0);
 }
 
+/** Whether the shared week or the Fable week among these readings is nearly full. */
+export function isNearLimit(
+  readings: readonly {
+    readonly scope: string;
+    readonly durationMinutes: number | null;
+    readonly usedPercent: number | null;
+  }[]
+): boolean {
+  return readings.some(
+    (r) =>
+      r.durationMinutes === WEEK_MINUTES &&
+      WEEK_SCOPES.includes(r.scope) &&
+      (r.usedPercent ?? 0) >= NEAR_LIMIT_PERCENT
+  );
+}
+
 interface CacheIdentity {
   account: string;
   fetched: number;
@@ -221,12 +240,7 @@ export function cacheIdentity(config: ClaudeConfigSubset, now: number): CacheIde
   const fetched = result.frame.readings[0]?.observedAt;
   // No look at the renewal time: after it has passed the level still shows the old week, and that
   // is when the next reading matters most. The first reading under the level ends the phase.
-  const nearLimit = result.frame.readings.some(
-    (r) =>
-      r.durationMinutes === WEEK_MINUTES &&
-      WEEK_SCOPES.includes(r.scope) &&
-      (r.usedPercent ?? 0) >= NEAR_LIMIT_PERCENT
-  );
+  const nearLimit = isNearLimit(result.frame.readings);
   return fetched != null && Number.isSafeInteger(fetched) ? { account, fetched, nearLimit } : null;
 }
 

@@ -5,6 +5,9 @@
  * database and no provider, so any number of chats can wait at once and none of them uses Claude.
  * The wait ends in one of six ways, and each has its own word:
  *
+ * - **"Not short" only well below the limit.** At its first look the wait ends at once when a
+ *   recent reading shows both weeks under 85%, the level below which `capacity recommend` cannot
+ *   have told the chat to wait for a week. See `WAIT_NOT_SHORT_BELOW`.
  * - **Only a stored event says "back".** `capacity-back` and `week-renewed` come from a notice whose
  *   reading is newer than the reading the wait started from, whatever became of the message to the
  *   owner. A level that merely reads lower later on is not an event and ends nothing.
@@ -13,6 +16,12 @@
  * - **Looks are counted, not hours.** The command sleeps with the Mac, so a night of sleep is neither
  *   a stoppage nor a wait that took too long: after waking, the jobs get 45 looks to catch up.
  */
+import {
+  LAST_READING_MAX_AGE_MS,
+  NEARLY_FULL_ROOM_POINTS,
+  UNKNOWN_PACE_POINTS_PER_HOUR,
+} from "./planning-balance";
+import { STOPPED_TICKS } from "./plan-notices";
 import type { WeekLevels } from "./reset-use";
 import type { SampleOutcome } from "./sampler";
 
@@ -43,13 +52,34 @@ export const WAIT_LOOK_MS = 20_000;
  */
 export const WAIT_IDLE_LOOKS = 45;
 /** Failed Claude ticks in a row before readings count as stopped; the number of the notices. */
-export const WAIT_STOPPED_TICKS = 180;
-/** A reading older than this does not say how full the week is at the start of a wait. */
-export const WAIT_FRESH_MS = 30 * MINUTE_MS;
+export const WAIT_STOPPED_TICKS = STOPPED_TICKS;
+/**
+ * A reading older than this does not say how full the week is at the start of a wait. The oldest
+ * reading `capacity recommend` plans with, so both judge the same readings.
+ */
+export const WAIT_FRESH_MS = LAST_READING_MAX_AGE_MS;
+const FULL_PERCENT = 100;
+/** The most `capacity recommend` adds to a reading when it knows no pace: 6 points in 30 minutes. */
+const MOST_ADDED_POINTS = Math.ceil(
+  (UNKNOWN_PACE_POINTS_PER_HOUR * LAST_READING_MAX_AGE_MS) / (60 * MINUTE_MS)
+);
+/** Room for a known pace above the assumed one: up to 18 points an hour. Chosen, not measured. */
+const PACE_MARGIN_POINTS = 3;
+/**
+ * A wait ends as `not-short` only when both weeks read below this: 85.
+ *
+ * It is tied to `capacity recommend`, which tells a chat to start the wait. That answer says
+ * `wait` for a nearly full week from 94% planned use on (`NEARLY_FULL_ROOM_POINTS`), and planned use
+ * is the reading plus the use since. So `recommend` can say "wait" at a reading well under 95%, and
+ * a wait that then ended at once with "not short" would send the chat round in a circle. Below this
+ * level `recommend` cannot call a week nearly full, and it names the wait command only at or above
+ * it (`capacity-recommend.ts`). Derived from the constants of `planning-balance.ts`, so the two
+ * cannot drift apart; a test asks both at every level.
+ */
+export const WAIT_NOT_SHORT_BELOW =
+  FULL_PERCENT - NEARLY_FULL_ROOM_POINTS - MOST_ADDED_POINTS - PACE_MARGIN_POINTS;
 /** How long after the renewal time a renewal may stay unseen before the wait gives up. */
 export const WAIT_RENEWAL_LATE_MS = 180 * MINUTE_MS;
-/** At or above this a week is nearly full; the level of the 95% notices. */
-export const WAIT_SHORT_PERCENT = 95;
 
 export interface WaitNotice {
   readonly kind: string;
@@ -71,8 +101,13 @@ export interface WaitLook {
 
 export interface WaitState {
   readonly startedAt: number;
-  /** The reading the wait started from; only an event after it ends the wait. */
+  /**
+   * Only an event after this ends the wait: the reading the wait started from, or the start of the
+   * command when that is earlier or no reading is known yet.
+   */
   readonly from: number;
+  /** False until a levels row was seen; the first one seen then sets `from`. */
+  readonly fromReading: boolean;
   /** The renewal time known at the start. */
   readonly renewsAt: number | null;
   readonly lastTick: number | null;
@@ -129,14 +164,27 @@ export function waitLook(
   const { now, outbox, ticks } = look;
   const read = outbox === "missing" ? null : outbox;
   const first = state === null;
-  const before: WaitState = state ?? {
+  const started: WaitState = state ?? {
     startedAt: now,
-    from: read?.levels?.at ?? now,
-    renewsAt: read?.levels?.renewsAt ?? null,
+    from: now,
+    fromReading: false,
+    renewsAt: null,
     lastTick: ticks?.last ?? null,
     idleLooks: 0,
     overLooks: null,
   };
+  // The first levels row seen says which reading the chat acted on. It may be older than the start
+  // of the command, never newer: an event after the start always counts.
+  const seen = started.fromReading ? null : (read?.levels ?? null);
+  const before: WaitState =
+    seen === null
+      ? started
+      : {
+          ...started,
+          from: Math.min(seen.at, started.startedAt),
+          fromReading: true,
+          renewsAt: seen.renewsAt,
+        };
 
   const newTick = ticks !== null && ticks.last !== before.lastTick;
   const idle = read === null || ticks === null || (!first && !newTick);
@@ -165,7 +213,7 @@ export function waitLook(
     if (event !== null) return done(event);
     const levels = read.levels;
     const fresh = levels !== null && levels.at <= now && now - levels.at <= WAIT_FRESH_MS;
-    if (first && fresh && Math.max(levels.shared, levels.fable) < WAIT_SHORT_PERCENT) {
+    if (first && fresh && Math.max(levels.shared, levels.fable) < WAIT_NOT_SHORT_BELOW) {
       return done(ended("not-short", levelsText(levels), NEXT));
     }
   }

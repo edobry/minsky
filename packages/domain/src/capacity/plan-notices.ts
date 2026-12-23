@@ -457,11 +457,18 @@ function dueNotices(
       hard: false,
     });
   const strategy = ask(grants, falls);
-  // The last part counts the falls of this week, so that a crossing after a used reset has a key of
-  // its own and is told again.
+  // The last part counts the falls of this week that took the level of this notice from 95% or
+  // more to under it, so that a crossing after a used reset has a key of its own and is told again.
+  // A fall that left the level nearly full is no second crossing and must not ring a second time.
   const weekStart = answer.renewsAt - WEEK_MS;
-  const fallen = fallsIn(answers).filter(({ after }) => after.observedAt > weekStart).length;
-  const keyOf = (kind: NoticeKind) => `${kind}/${keyTime(answer.renewsAt)}/${fallen}`;
+  const weekFalls = fallsIn(answers).filter(({ after }) => after.observedAt > weekStart);
+  const cleared = (level: (a: Answer) => number): number =>
+    weekFalls.filter(
+      ({ before, after }) => level(before) >= RESET_AT_PERCENT && level(after) < RESET_AT_PERCENT
+    ).length;
+  const count = { "reset-due": cleared((a) => a.fable), "shared-due": cleared((a) => a.shared) };
+  const keyOf = (kind: "reset-due" | "shared-due") =>
+    `${kind}/${keyTime(answer.renewsAt)}/${count[kind]}`;
 
   const state = strategy?.state;
   const helpful = helpfulReset(strategy, grants, ask);

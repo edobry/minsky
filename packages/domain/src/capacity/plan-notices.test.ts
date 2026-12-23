@@ -20,6 +20,8 @@ import {
   type GrantView,
 } from "./promotions";
 import type { RecentReading } from "./recent-history";
+import { NEAR_LIMIT_PERCENT } from "./claude-refresh";
+import { RESET_AT_PERCENT } from "./reset-strategy";
 import type { SampleOutcome } from "./sampler";
 
 const ZONE = "America/New_York";
@@ -678,5 +680,49 @@ describe("when the check that runs every minute reads the database", () => {
     });
     expect(newestLevels(readings, READ - MINUTE)?.shared).toBe(99.6);
     expect(newestLevels([], READ)).toBeNull();
+  });
+});
+
+describe("a second ring needs a second crossing", () => {
+  const first = at("2026-12-23T10:00");
+  const ringing = (readings: RecentReading[], over: Partial<NoticeInput> = {}) =>
+    decide({ now: MIDWEEK, readings, ...over })
+      .notices.filter((n) => n.ring)
+      .map((n) => n.key);
+
+  test("a Fable fall that leaves the shared week nearly full keeps the key of the shared week", () => {
+    // Fable 50 to 2 is a fall, but the shared week never went under 95%: nothing new to tell.
+    const readings = [
+      ...answer(first, 50, 97),
+      ...answer(first + 10 * MINUTE, 2, 96),
+      ...answer(MIDWEEK - 5 * MINUTE, 3, 96.5),
+    ];
+    expect(ringing(readings)).toEqual([SHARED_KEY]);
+  });
+
+  test("a fall of the shared week from under 95% is no crossing either", () => {
+    const readings = [
+      ...answer(first, 3, 80),
+      ...answer(first + 10 * MINUTE, 1, 10),
+      ...answer(MIDWEEK - 5 * MINUTE, 3, 95.3),
+    ];
+    expect(ringing(readings)).toEqual([SHARED_KEY]);
+  });
+
+  test("each notice counts the falls of its own level", () => {
+    // The shared week was cleared from 99%, Fable from 20%: only the shared week crossed again.
+    const readings = [
+      ...answer(first, 20, 99),
+      ...answer(first + 10 * MINUTE, 0.5, 0.6),
+      ...answer(MIDWEEK - 5 * MINUTE, 96, 95.3),
+    ];
+    expect(ringing(readings, { grants: grants({}) })).toEqual([
+      RESET_KEY,
+      "shared-due/2026-12-29T07:00Z/1",
+    ]);
+  });
+
+  test("the checker's level near the limit is the level of these notices", () => {
+    expect(NEAR_LIMIT_PERCENT).toBe(RESET_AT_PERCENT);
   });
 });

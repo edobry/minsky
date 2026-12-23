@@ -13,8 +13,10 @@
  *   judge its kind changes nothing, but a notice past its own end is removed even then.
  * - **Nothing old.** The first time a kind is judged on a machine, what holds then is stored as
  *   `baseline` and not sent. A notice whose reading or tick is over a day old is `too-old`.
- * - **Few.** At most three messages in 24 hours, the ones that ring first, and one about stopped
- *   readings. What does not fit is `over-cap` and is not sent later.
+ * - **Few.** At most six messages in 24 hours, the ones that ring first, and one about stopped
+ *   readings. What does not fit is `over-cap` and is not sent later. "Capacity is back" is never
+ *   held back and does not count: it comes once per used reset, and it is the one message that says
+ *   an earlier warning no longer holds.
  *
  * Rows hold keys made of times, the message texts and outcomes; no account, chat or token.
  *
@@ -32,8 +34,13 @@ import type { WeekLevels } from "./reset-use";
 export const NOTICE_OUTBOX_FILE_NAME = "plan-notices.sqlite";
 /** The child filed what it could, but could not read every source: send, then count a failure. */
 export const NOTICES_INCOMPLETE_EXIT = 3;
-/** Same number as the phone pages for incidents. */
-export const MAX_MESSAGES_PER_DAY = 3;
+/**
+ * The owner's choice. Three was too few on the one evening a reset was used: a stoppage, a renewal
+ * and a 95% warning had filled the day, and the message that capacity was back would not have gone.
+ */
+export const MAX_MESSAGES_PER_DAY = 6;
+/** Sent whatever was sent before, and not counted against the others. */
+const NEVER_HELD_BACK: NoticeKind = "capacity-back";
 
 const DAY_MS = 86_400_000;
 const BUSY_TIMEOUT_MS = 2_000;
@@ -216,14 +223,17 @@ export function noticeOutbox(db: Database): NoticeOutbox {
           dayAgo,
         ]);
         const delivered = db
-          .query<{ kind: NoticeKind }, [number]>("SELECT kind FROM notice WHERE sent_at > ?")
-          .all(dayAgo);
+          .query<
+            { kind: NoticeKind },
+            [number, string]
+          >("SELECT kind FROM notice WHERE sent_at > ? AND kind <> ?")
+          .all(dayAgo, NEVER_HELD_BACK);
         const full = delivered.length >= MAX_MESSAGES_PER_DAY;
         const saidStopped = delivered.some((d) => d.kind === "stopped");
         db.run(
           `UPDATE notice SET outcome = 'over-cap'
-           WHERE outcome IS NULL AND (?1 OR (?2 AND kind = 'stopped'))`,
-          [Number(full), Number(saidStopped)]
+           WHERE outcome IS NULL AND kind <> ?3 AND (?1 OR (?2 AND kind = 'stopped'))`,
+          [Number(full), Number(saidStopped), NEVER_HELD_BACK]
         );
         const next = db
           .query<

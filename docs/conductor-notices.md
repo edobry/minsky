@@ -1,7 +1,7 @@
 # Messages about the Claude plan
 
 Conductor tells the account owner on the phone when something about the Claude week needs to be
-known. There are four events, each told once. Nothing has to be opened or asked for.
+known. There are five events, each told once. Nothing has to be opened or asked for.
 
 | Event                   | When                                                        | Sound  |
 | ----------------------- | ----------------------------------------------------------- | ------ |
@@ -9,6 +9,7 @@ known. There are four events, each told once. Nothing has to be opened or asked 
 | Readings stopped        | 180 failed Claude checks in a row                           | silent |
 | Use a reset now         | Fable is at 95% and a recorded reset is unused              | rings  |
 | Shared week nearly full | the shared week is at 95%, with or without a recorded reset | rings  |
+| Capacity is back        | a week fell before its renewal time: a reset was used       | silent |
 
 The two that ring are not sent when the week renews before the rest is used at the recent pace.
 Silent messages arrive without a sound and wait. The messages look like this:
@@ -28,7 +29,9 @@ Every message with levels says when they were read, by the reading's own time an
 sending, with the weekday when that was not today. A message read an hour late still says what it is
 about.
 
-A climb to 95% after such a fall is a new event and is told again.
+A climb to 95% after a fall that had brought that level under 95% is a new event and is told again.
+A fall that left the level at 95% or more is not: the shared week is counted for its own message, and
+Fable for the message about a reset.
 
 Times are in the time zone of the Mac.
 
@@ -60,7 +63,9 @@ at 95%, so a reset that stays recorded for months does not make the check larger
   nearly full week is dropped at the latest when that week renews or the named reset can no longer be
   used, also when nothing could be read then.
 - What is already true when the loop first runs on a Mac is stored and not sent.
-- At most three messages in 24 hours, the ringing ones first, and one about stopped readings.
+- At most six messages in 24 hours, the ringing ones first, and one about stopped readings.
+  "Capacity is back" is never held back and does not count among the six: it comes once per used
+  reset and is the message that says an earlier warning no longer holds.
 - A message whose reading is more than a day old is not sent.
 
 Failed checks are counted, not hours, so a sleeping Mac is not a stoppage. The checker looks at least
@@ -108,7 +113,7 @@ because a tool call would hold the turn it is meant to free.
 
 | First line printed | Exit code | When                                                                                                                        |
 | ------------------ | --------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `not-short`        | 0         | At the start, the newest reading is at most 30 minutes old and both allowances are under 95%.                               |
+| `not-short`        | 0         | At the start, the newest reading is at most 30 minutes old and both allowances are under 85%.                               |
 | `capacity-back`    | 0         | A used reset was seen in a reading newer than the one the wait started from.                                                |
 | `week-renewed`     | 0         | The weekly renewal was seen in such a reading.                                                                              |
 | `readings-stopped` | 3         | The last 180 Claude checks of the sampler stored no reading.                                                                |
@@ -118,9 +123,14 @@ because a tool call would hold the turn it is meant to free.
 After the first line come the text of the notice, or the levels, and what to do next. Only the three
 ends with exit code 0 say that capacity is there. The others say that it is unknown.
 
-- The wait ends on the event whether or not a message went to the phone: a notice held back by the
-  limit of three messages a day wakes the chats all the same.
 - A level that merely reads lower later on ends nothing. Only a stored event does.
+- Why 85% and not 95%: `capacity recommend` plans with the reading plus the use since, up to 6 points
+  in 30 minutes, and calls a week nearly full from 94% on. So it can say `wait` at a reading under
+  95%. Below 85% it cannot, and it names the wait command only for the shared week or the Fable week
+  at 85% or more. A chat is therefore never sent from one command to the other and back.
+- A wait started before any reading is known takes its starting point from the first reading that
+  appears. An event newer than the start of the command always counts.
+- The message to the phone is not what wakes a chat. The wait reads the filed event itself.
 - The command sleeps with the Mac. It counts looks, not hours, so a night of sleep is neither a
   stoppage nor a wait that took too long.
 - From the reset to the wake-up: the next reading (at most 10 minutes near the limit), the sampler's

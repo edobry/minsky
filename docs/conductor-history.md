@@ -298,7 +298,7 @@ stat -f '%Sm %Lp' "$state/calibration.json"
 ```
 
 Check the expected commit and new PID. Look for scheduled `capacity-sampler`
-(60000 ms), `capacity-calibration` (3600000 ms) and `capacity-notices` (300000 ms),
+(60000 ms), `capacity-calibration` (3600000 ms) and `capacity-notices` (60000 ms),
 which [messages the account owner](conductor-notices.md). Previously recorded
 attempts survive restarts. Check `dueAt`, advancing `lastRunAt` and any
 `lastErrorAt`. A completed tick can still refuse a source. Inspect [sampling
@@ -417,6 +417,33 @@ bun --no-env-file scripts/refresh-claude-usage.ts --rearm
 ```
 
 #### Diagnosing an unexpected command result
+
+One usage command that is killed at its deadline without any output does not halt the checker. It
+counts as a failed check: the ledger's `failures` goes up by one, the next check waits for the usual
+backoff of 10, 20, 40 and then 60 minutes, and the ledger gets a field `timeouts` with the number of
+such timeouts in a row. The third in a row halts with `unexpected-command`. A timeout after any
+output, a nonzero exit and an unexpected answer halt at once, as before. The first attested answer
+removes the field.
+
+A build from before this rule refuses a ledger that has the `timeouts` field. Before going back to
+such a build, see that no row is open:
+
+```sh
+jq 'has("timeouts")' "$HOME/.local/state/minsky/conductor/claude-refresh.json"
+```
+
+It prints `false` after the next attested check, at most an hour later. If it stays `true`, stop
+Ops, remove the field and start Ops again; the older build then counts that check as an ordinary
+failure:
+
+```sh
+f="$HOME/.local/state/minsky/conductor/claude-refresh.json"
+jq 'del(.timeouts)' "$f" > "$f.new" && chmod 600 "$f.new" && mv "$f.new" "$f"
+```
+
+While the shared week or Fable is at 95% or more in the local usage cache, the checker keeps its
+10-minute spacing also when no chat works, so that a used reset or the renewal is read within ten
+minutes. `capacity assess` names that next check. The limit of 150 checks a day holds.
 
 A check that halts with `unexpected-command` records why in the private 0600
 `claude-refresh-diagnostic.json` beside the ledger, using fixed categories only:

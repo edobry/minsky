@@ -4,6 +4,7 @@
  * Collector, identity proof, client version, clock, environment and MCP transports are all
  * injected, so nothing here reads a client file, probes a provider or touches storage.
  */
+import { waitLook } from "@minsky/domain/capacity/capacity-wait";
 import { describe, expect, test } from "bun:test";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
@@ -1539,5 +1540,91 @@ describe("capacity.recommend answers from the last reading and by room", () => {
   test("the help of demand says it is optional and what happens without it", () => {
     const { description } = setup().command.parameters["demand"] ?? {};
     expect(description).toContain("judged by the room it has left");
+  });
+});
+
+describe("capacity.recommend and capacity wait never send a chat round in a circle", () => {
+  const WAIT = "minsky observability capacity wait";
+  const MINUTE_MS = 60_000;
+  interface Waiting {
+    readonly decision: { readonly kind: string };
+    readonly summary: string;
+    readonly waitCommand?: string;
+  }
+  const readAt = (ageMs: number, shared: number, fable: number, opus = 10) => {
+    const at = NOW - ageMs;
+    const renews = NOW + 48 * HOUR;
+    return [
+      row("all", 300, 20, at, NOW + 2 * HOUR),
+      row("all", 10_080, shared, at, renews),
+      { ...row("model:fable", 10_080, fable, at, renews), share: 0.5 },
+      { ...row("model:opus", 10_080, opus, at, renews), share: 0.5 },
+    ] satisfies CachedReading[];
+  };
+  const askWith = async (readings: CachedReading[], input: object = { demand: {} }) => {
+    const { command } = setup({
+      collect: async () => claudeSnapshot(readings),
+      promotions: async () => [],
+    });
+    return (await command.execute({ detail: true, ...input }, { interface: "cli" })) as Waiting;
+  };
+  /** How a wait started right after that answer, over the same reading, ends at its first look. */
+  const firstLook = (ageMs: number, shared: number, fable: number) =>
+    waitLook(null, {
+      now: NOW,
+      outbox: {
+        levels: { at: NOW - ageMs, renewsAt: NOW + 48 * HOUR, shared, fable },
+        notices: [],
+      },
+      ticks: { last: 1, claude: ["accepted"] },
+    }).outcome?.end;
+  test("at every level, fresh and 29 minutes old: where the command is named, the wait waits", async () => {
+    let named = 0;
+    for (const ageMs of [10_000, 29 * MINUTE_MS]) {
+      for (let level = 0; level <= 100; level++) {
+        for (const [shared, fable] of [
+          [level, 20],
+          [20, level],
+          [level, level],
+        ] as const) {
+          const answer = await askWith(readAt(ageMs, shared, fable));
+          if (answer.waitCommand === undefined) continue;
+          named++;
+          expect(answer.waitCommand).toBe(WAIT);
+          expect(answer.decision.kind).toBe("wait");
+          expect([level, ageMs, firstLook(ageMs, shared, fable)]).toEqual([
+            level,
+            ageMs,
+            undefined,
+          ]);
+        }
+      }
+    }
+    expect(named).toBeGreaterThan(10);
+  });
+  test("a full shared week names it; so does a full Fable week when Fable is what was asked for", async () => {
+    expect((await askWith(readAt(10_000, 99, 20))).waitCommand).toBe(WAIT);
+    const pinned = await askWith(readAt(10_000, 20, 99), {
+      demand: {},
+      pin: { account: "claude", model: "fable" },
+    });
+    expect(pinned.decision.kind).toBe("wait");
+    expect(pinned.waitCommand).toBe(WAIT);
+  });
+  test("a pin on a model whose own week is full while others have room does not", async () => {
+    const pinned = await askWith(readAt(10_000, 20, 20, 99), {
+      demand: {},
+      pin: { account: "claude", model: "opus" },
+    });
+    expect(pinned.decision.kind).toBe("wait");
+    expect(pinned).not.toHaveProperty("waitCommand");
+  });
+  test("a job too large for the room left, in a week far from full, does not", async () => {
+    const large = await askWith(readAt(10_000, 60, 20), {
+      demand: { "all/300": 5, "all/10080": 50, "model:fable/10080": 1, "model:opus/10080": 1 },
+    });
+    expect(large.decision.kind).toBe("wait");
+    expect(large).not.toHaveProperty("waitCommand");
+    expect(firstLook(10_000, 60, 20)).toBe("not-short");
   });
 });

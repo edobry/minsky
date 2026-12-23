@@ -10,6 +10,7 @@ import { DAY, HOUR, MINUTE } from "./fixtures";
 import {
   NOTICE_OUTBOX_FILE_NAME,
   noticeOutbox,
+  MAX_MESSAGES_PER_DAY,
   openNoticeOutbox,
   readNoticesForWait,
   type NoticeOutbox,
@@ -205,14 +206,15 @@ describe("only what is true and new", () => {
 });
 
 describe("few messages", () => {
-  test("three a day, the ringing one first and then the oldest; the rest is not sent later", () => {
+  test("six a day, the ringing one first and then the oldest; the rest is not sent later", () => {
     const outbox = started();
-    const silent = ["first", "second", "third"].map((key) => notice(key));
+    const silent = ["first", "second", "a", "b", "c", "third"].map((key) => notice(key));
     silent.forEach((_, i) => outbox.record(found(...silent.slice(0, i + 1)), NOW + i * MINUTE));
     const ringing = notice("ringing", { kind: "reset-due", ring: true });
     const all = found(...silent, ringing);
     outbox.record(all, NOW + HOUR);
-    expect(sendAll(outbox, NOW + HOUR)).toEqual(["ringing", "first", "second"]);
+    expect(sendAll(outbox, NOW + HOUR)).toEqual(["ringing", "first", "second", "a", "b", "c"]);
+    expect(MAX_MESSAGES_PER_DAY).toBe(6);
     expect(outcomes(outbox).third).toBe("over-cap");
     outbox.record(all, NOW + 2 * DAY);
     expect(sendAll(outbox, NOW + 2 * DAY)).toEqual([]);
@@ -220,10 +222,10 @@ describe("few messages", () => {
 
   test("an unconfirmed message counts, because it may have arrived", () => {
     const outbox = started();
-    outbox.record(found(...["a", "b", "c", "d"].map((key) => notice(key))), NOW);
+    outbox.record(found(...["a", "b", "c", "d", "e", "f", "g"].map((key) => notice(key))), NOW);
     const next = outbox.claim(NOW);
     outbox.settle(String(next?.key), "unconfirmed");
-    expect(sendAll(outbox, NOW)).toEqual(["b", "c"]);
+    expect(sendAll(outbox, NOW)).toEqual(["b", "c", "d", "e", "f"]);
   });
 
   test("one message about stopped readings a day", () => {
@@ -330,5 +332,38 @@ describe("what is kept for readers without a database", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("capacity that is back is never held back", () => {
+  const BACK_KINDS: readonly NoticeKind[] = [...ALL_KINDS, "capacity-back"];
+  const withBack = (...notices: PlanNotice[]): NoticeDecision => ({
+    notices,
+    judged: BACK_KINDS,
+    incomplete: false,
+  });
+  const backAt = (key: string, triggeredAt: number): PlanNotice =>
+    notice(key, { kind: "capacity-back", triggeredAt, trueUntil: NOW + 6 * DAY });
+
+  test("it is sent after six other messages, as on the evening of a full day", () => {
+    const outbox = started();
+    outbox.record(withBack(), NOW - DAY);
+    const others = ["a", "b", "c", "d", "e", "f"].map((key) => notice(key));
+    outbox.record(withBack(...others), NOW);
+    expect(sendAll(outbox, NOW)).toHaveLength(6);
+    outbox.record(withBack(...others, backAt("back/a", NOW + HOUR), notice("g")), NOW + HOUR);
+    expect(sendAll(outbox, NOW + HOUR)).toEqual(["back/a"]);
+    expect(outcomes(outbox)).toMatchObject({ "back/a": "sent", g: "over-cap" });
+  });
+
+  test("it does not count against the others, and two resets are two messages", () => {
+    const outbox = started();
+    outbox.record(withBack(), NOW - DAY);
+    const backs = [backAt("back/a", NOW), backAt("back/b", NOW + MINUTE)];
+    outbox.record(withBack(...backs), NOW + MINUTE);
+    expect(sendAll(outbox, NOW + MINUTE)).toEqual(["back/a", "back/b"]);
+    const others = ["a", "b", "c", "d", "e", "f", "g"].map((key) => notice(key));
+    outbox.record(withBack(...backs, ...others), NOW + HOUR);
+    expect(sendAll(outbox, NOW + HOUR)).toEqual(["a", "b", "c", "d", "e", "f"]);
   });
 });

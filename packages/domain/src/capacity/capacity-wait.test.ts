@@ -4,8 +4,12 @@
  */
 import { describe, expect, test } from "bun:test";
 import { DAY, HOUR, MINUTE } from "./fixtures";
+import { LAST_READING_MAX_AGE_MS, NEARLY_FULL_ROOM_POINTS } from "./planning-balance";
+import { STOPPED_TICKS } from "./plan-notices";
 import {
   WAIT_EXIT,
+  WAIT_FRESH_MS,
+  WAIT_NOT_SHORT_BELOW,
   WAIT_IDLE_LOOKS,
   WAIT_LOOK_MS,
   WAIT_STOPPED_TICKS,
@@ -79,6 +83,8 @@ describe("a wait that is not needed", () => {
   test.each([
     ["the shared week is nearly full", { ...FULL, shared: 95, fable: 3 }],
     ["Fable is nearly full", { ...FULL, shared: 40, fable: 95.2 }],
+    ["the shared week is at the level recommend can call nearly full", { ...FULL, shared: 85 }],
+    ["Fable is at that level", { ...FULL, shared: 20, fable: 85 }],
     ["the reading is 31 minutes old", { ...FULL, shared: 30, fable: 20, at: START - 31 * MINUTE }],
     ["no level is known", null],
   ] as const)("goes on waiting when %s", (_name, levels) => {
@@ -291,5 +297,65 @@ describe("what a wait may say", () => {
       expect(WAIT_EXIT[end]).not.toBe(0);
       expect(lines.join(" ")).toContain("Capacity is unknown, not back.");
     }
+  });
+});
+
+describe("the level below which a wait is not needed", () => {
+  test("is 85, from the constants capacity recommend plans with", () => {
+    // Nearly full from 94% planned use on; at most 6 points are added to a reading; 3 for a pace
+    // above the assumed one.
+    expect(WAIT_NOT_SHORT_BELOW).toBe(100 - NEARLY_FULL_ROOM_POINTS - 6 - 3);
+    expect(WAIT_NOT_SHORT_BELOW).toBe(85);
+    expect(WAIT_FRESH_MS).toBe(LAST_READING_MAX_AGE_MS);
+    expect(WAIT_STOPPED_TICKS).toBe(STOPPED_TICKS);
+  });
+
+  test("just under it, with a recent reading, the wait ends at once", () => {
+    const levels = { ...FULL, shared: 84.9, fable: 84.9 };
+    expect(run([lookAt(START, { levels })])?.end).toBe("not-short");
+    expect(run([lookAt(START, { levels: { ...levels, at: START - 29 * MINUTE } })])?.end).toBe(
+      "not-short"
+    );
+  });
+});
+
+describe("a wait that starts before any reading is known", () => {
+  const event = (triggeredAt: number) =>
+    lookAt(START + 2 * WAIT_LOOK_MS, { notices: [back(triggeredAt)], tick: 3 });
+  const blind = lookAt(START, { levels: null });
+
+  test("takes its starting point from the first levels row that appears", () => {
+    // The row shows the reading of 20:49. The fall read at 20:52, before the command started at
+    // 20:55, is newer than that reading and is the event the chat waits for.
+    const appears = lookAt(START + WAIT_LOOK_MS, { tick: 2 });
+    expect(run([blind, appears, event(READ_AT + 3 * MINUTE)])?.end).toBe("capacity-back");
+    // An event of before that reading is not.
+    expect(run([blind, appears, event(READ_AT - MINUTE)])).toBeNull();
+  });
+
+  test("an event newer than the start of the command always counts", () => {
+    // Also when the first row that appears is a reading taken after the start.
+    const later = { ...FULL, at: START + 5 * MINUTE, shared: 20, fable: 2 };
+    const appears = lookAt(START + WAIT_LOOK_MS, { levels: later, tick: 2 });
+    expect(run([blind, appears, event(START + MINUTE)])?.end).toBe("capacity-back");
+    expect(
+      run([blind, lookAt(START + WAIT_LOOK_MS, { levels: null, notices: [back(START + 1)] })])?.end
+    ).toBe("capacity-back");
+  });
+
+  test("with no row and no event it keeps waiting, and an older event ends nothing", () => {
+    expect(
+      run([blind, lookAt(START + WAIT_LOOK_MS, { levels: null, notices: [back(START - 1)] })])
+    ).toBeNull();
+  });
+
+  test("a wait that started from a reading keeps it when newer rows follow", () => {
+    const newer = { ...FULL, at: START + 5 * MINUTE };
+    const looks = [
+      lookAt(START),
+      lookAt(START + WAIT_LOOK_MS, { levels: newer, tick: 2 }),
+      event(START - MINUTE),
+    ];
+    expect(run(looks)?.end).toBe("capacity-back");
   });
 });

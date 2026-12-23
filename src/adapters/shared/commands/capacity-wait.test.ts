@@ -178,18 +178,30 @@ describe("the two local files", () => {
   test("14 waits over the same files all end on one added row, and change nothing", async () => {
     const state = await folder();
     try {
-      const before = readdirSync(state.dir).sort();
-      const sizes = () => before.map((name) => statSync(join(state.dir, name)).mtimeMs);
-      const waits = Array.from({ length: 14 }, () => {
+      const names = readdirSync(state.dir).sort();
+      const modified = () => names.map((name) => statSync(join(state.dir, name)).mtimeMs);
+      // Reading alone leaves both files as they were.
+      const untouched = modified();
+      expect(readWaitFiles(state.dir)).toEqual({
+        outbox: { levels: FULL, notices: [] },
+        ticks: { last: 1, claude: ["accepted"] },
+      });
+      expect(modified()).toEqual(untouched);
+
+      // One counter for all 14: the notices check files the event once, while they sleep.
+      const FILE_AFTER_SLEEPS = 3 * 14;
+      let sleeps = 0;
+      let filedAtLook: number | null = null;
+      const looksOf: number[] = Array(14).fill(0);
+      const endedAtLook: number[] = [];
+      const waits = looksOf.map((_, chat) => {
         let now = START;
-        let looks = 0;
         const registry = createSharedCommandRegistry();
         registerCapacityWaitCommand(registry, () => ({
           now: () => now,
           sleep: async (ms) => {
             now += ms;
-            // The notices check files the event while the chats sleep after their third look.
-            if (++looks === 3 * 14) {
+            if (++sleeps === FILE_AFTER_SLEEPS) {
               state.tick(START + MINUTE, "accepted");
               state.outbox.record(
                 {
@@ -199,18 +211,21 @@ describe("the two local files", () => {
                 },
                 START + MINUTE
               );
+              filedAtLook = Math.max(...looksOf);
             }
+            // Lets the other waits take their turn, as separate processes would.
+            await Promise.resolve();
           },
-          look: readWaitFiles,
-          exit: () => {},
+          look: (dir) => {
+            looksOf[chat] = (looksOf[chat] ?? 0) + 1;
+            return readWaitFiles(dir);
+          },
+          exit: () => {
+            endedAtLook[chat] = looksOf[chat] ?? 0;
+          },
         }));
         return registry.getCommand(CAPACITY_WAIT_COMMAND_ID);
       });
-      const untouched = sizes();
-      const read = readWaitFiles(state.dir);
-      expect(read.outbox).toEqual({ levels: FULL, notices: [] });
-      expect(read.ticks).toEqual({ last: 1, claude: ["accepted"] });
-      expect(sizes()).toEqual(untouched);
       const ends = await Promise.all(
         waits.map(
           (w) => w?.execute({ stateDir: state.dir }, { interface: "cli" }) as Promise<Ended>
@@ -218,7 +233,15 @@ describe("the two local files", () => {
       );
       // Stored as the baseline and never sent, and still the event every wait ends on.
       expect(ends.map((e) => e.end)).toEqual(Array(14).fill("capacity-back"));
-      expect(readdirSync(state.dir).sort()).toEqual(before);
+      expect(sleeps).toBeGreaterThanOrEqual(FILE_AFTER_SLEEPS);
+      // Filed once, and each wait ended at its next look after that.
+      expect(readWaitFiles(state.dir).outbox).toMatchObject({ notices: [{ key: "back/a" }] });
+      expect(filedAtLook).not.toBeNull();
+      for (const look of endedAtLook) {
+        expect(look - (filedAtLook as unknown as number)).toBeLessThanOrEqual(1);
+      }
+      expect(endedAtLook).toHaveLength(14);
+      expect(readdirSync(state.dir).sort()).toEqual(names);
     } finally {
       state.close();
     }
