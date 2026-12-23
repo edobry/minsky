@@ -137,6 +137,7 @@ import {
 } from "../../lib/session-film-virtualization";
 import { formatDurationShort } from "../../lib/format-duration";
 import { cn } from "../../lib/utils";
+import { isRowActivationClick, isRowActivationKey } from "../../lib/row-events";
 import {
   actorIconFor,
   BATCH_ROW_ICON,
@@ -841,12 +842,13 @@ export function SessionFilmRibbon({
                   tabIndex={0}
                   aria-current={isPlayhead ? "true" : undefined}
                   aria-expanded={isExpanded}
-                  onClick={activate}
+                  onClick={(e) => {
+                    if (isRowActivationClick(e)) activate();
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      activate();
-                    }
+                    if (!isRowActivationKey(e)) return;
+                    e.preventDefault();
+                    activate();
                   }}
                   style={{ minHeight: ROW_HEIGHT_PX }}
                   className={cn(
