@@ -795,6 +795,18 @@ describe("runHook — interrupted or overlapped while moving an edit", () => {
     expect(checkout.text()).toBe(EDITED_AND_UPDATED);
   });
 
+  it("says so as well when the branch reached the update although the files did not move", () => {
+    const { checkout, earlier } = updateAt(FILE_MOVE);
+    git(checkout.work, "update-ref", "HEAD", "refs/remotes/origin/main");
+    checkout.lock(INDEX_LOCK);
+
+    const result = run(checkout, { earlier });
+    checkout.unlock(INDEX_LOCK);
+
+    expectReportedStaged(result.visible, checkout.work);
+    expect(result.visible).not.toContain("behind");
+  });
+
   it.each(STEPS.filter(([, name]) => ["stash", "read-tree", "reset"].includes(name)))(
     "index lock taken before command %i (%s): the edit stays and a later run finishes",
     (step) => {

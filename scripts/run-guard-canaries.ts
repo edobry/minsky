@@ -44,8 +44,9 @@
  *   bun scripts/run-guard-canaries.ts --json      # structured JSON report
  *   bun scripts/run-guard-canaries.ts --no-persist  # skip the DB write (tests/dev)
  *
- * Exit code: 0 = every declared canary passed; 1 = at least one canary
- * failed (a broken guard was detected) or a moduleLoader/import errored.
+ * Exit code: 0 = every declared canary passed and cleaned up; 1 = at least one
+ * canary failed (a broken guard was detected), a canary's `cleanup` threw, or a
+ * moduleLoader/import errored.
  * Guards with NO declared canary are reported separately (MISSING) and do
  * NOT affect the exit code — this script itself is agnostic to whether
  * full coverage has been reached; the mt#2889 PR body cites full-coverage

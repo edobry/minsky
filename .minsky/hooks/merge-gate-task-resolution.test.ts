@@ -689,10 +689,10 @@ describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
       rmSync(repo, { recursive: true, force: true });
     }
 
-    // The gate does not wait for the call, so this waits for it to be noted. The test's own time
-    // limit is the only bound.
+    // The gate does not wait for the call, so this waits for it to be noted. It looks a limited
+    // number of times, so that a call that never comes fails below and leaves no loop behind.
     // eslint-disable-next-line custom/no-real-fs-in-tests -- written by the real subprocess
-    while (!existsSync(stubCalls)) await Bun.sleep(20);
+    for (let looks = 0; looks < 500 && !existsSync(stubCalls); looks++) await Bun.sleep(20);
     // eslint-disable-next-line custom/no-real-fs-in-tests -- written by the real subprocess
     expect(readFileSync(stubCalls, "utf8")).toStartWith("events emit hook.fired");
   });

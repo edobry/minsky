@@ -310,8 +310,9 @@ import without triggering the stdin-blocking entry point. See
 - **Env vars**: `CLAUDE_PROJECT_DIR`
 - **Output (stdout)**: Nothing, unless the checkout could not be updated or there is something else
   to say about it. Then one JSON object (`systemMessage` + `additionalContext`), which reaches the
-  agent and the user. It says nothing about changed server code: the MCP server restarts itself,
-  and `mcp-daemon-staleness-detector` tells the agent
+  agent and the user. It says nothing about changed server code: the MCP server restarts itself.
+  For a stdio server, `mcp-daemon-staleness-detector` also tells the agent. That detector skips an
+  HTTP server, whose clients reconnect by themselves
 - **Output (stderr)**: None, except the shared exec helper's warning if git cannot be started
 - **Exit code**: Always 0, the documented one for JSON output; a failed pull is reported in the JSON
 - **Timeout**: 20s; the hook stops its own pull at 17s and any other git command at 19s, so that it
@@ -425,7 +426,7 @@ path is live-verified by `scripts/smoke-transcript-ingest-hook.ts`.
 5. **tsgo**: `--noEmit` for both edit and stop; edit checks each edited root once (fast feedback), stop checks all tracked roots (correctness gate)
 6. **Error filtering**: edit hook separates file-local vs cascade errors; stop hook aggregates all
 7. **Review gate**: five gates in fixed order — review presence → spec verification → documentation impact → review freshness (covers HEAD) → CI check_runs presence (mt#1309). API/parse failures on the CI gate produce a distinct deny reason from the webhook-miss case.
-8. **Post-merge pull**: ff-only, never takes local edits out of the working tree, waits for a held lock, warns if src/ changed or the update failed
+8. **Post-merge pull**: ff-only, never takes local edits out of the working tree, waits for a held lock, tries again if another fetch wrote FETCH_HEAD, reports a failed update or edits left staged
 
 ## Deferred follow-ups
 

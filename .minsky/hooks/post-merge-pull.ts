@@ -21,8 +21,8 @@
 // A second fetch at the same moment can write FETCH_HEAD, which `git pull` takes its commit from.
 // The hook then fetches without writing that file and merges `origin/main` by name (mt#5851).
 //
-// It says nothing about changed server code: the MCP server restarts itself, and
-// `mcp-daemon-staleness-detector` tells the agent.
+// It says nothing about changed server code: the MCP server restarts itself. For a stdio server,
+// `mcp-daemon-staleness-detector` also tells the agent; over HTTP the client reconnects by itself.
 
 import { lastBuildProblem } from "../../packages/shared/src/last-build";
 import { execSync } from "./types";
@@ -185,7 +185,8 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
       `[post-merge-pull] ${state}Your local edits are safe, but they are left staged.\n` +
         `  - ${reason(failed)}\n` +
         `To unstage them, run \`git reset -N\` in ${cwd} (agents: \`mcp__minsky__git_reset\` with ` +
-        "mode `mixed`; if it is refused, tell the user)."
+        "mode `mixed`, which keeps a newly added file but no longer tracks it; if it is refused, " +
+        "tell the user)."
     );
   };
 
@@ -234,10 +235,10 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
     const target = git("rev-parse", FETCHED_MAIN).stdout;
     const leaveInPlace = (failed: GitResult | string) => {
       // Another run may have finished the same update in the meantime.
-      if (head() === target) return true;
-      reportBehind(failed, true);
-      if (leftStaged) reportStaged(leftStaged, false);
-      return false;
+      const updated = head() === target;
+      if (!updated) reportBehind(failed, true);
+      if (leftStaged) reportStaged(leftStaged, updated);
+      return updated;
     };
 
     // A commit of the tracked files as they are now. This changes no file and no stash entry.
