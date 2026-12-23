@@ -131,6 +131,8 @@ const window = (
   verdict: "fits",
   reasons: [],
   usedPercent: 100 - headroomPercent,
+  plannedUsedPercent: 100 - headroomPercent,
+  lastReading: null,
   headroomPercent,
   demandPercent: demand === null ? null : { low: 1, median: 2, high: demand },
   demandBasis: "manual",

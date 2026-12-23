@@ -31,6 +31,22 @@ tester.run("no-db-call-in-loop", rule, {
     },
     { code: inFunction("for (const chunk of chunks(items)) await db.insert(t).values(chunk);") },
     { code: inFunction("for (const rows of batches(items)) await db.insert(t).values(rows);") },
+    // Still many rows per round (mt#6068).
+    {
+      code: inFunction("for (const chunk of chunk(items, 500)) await db.insert(t).values(chunk);"),
+    },
+    { code: inFunction("for (const rows of chunk(items, 500)) await db.insert(t).values(rows);") },
+    { code: inFunction("for (const rows of idChunks) await db.insert(t).values(rows);") },
+    { code: inFunction("for (const rows of Array.from(chunks)) await db.insert(t).values(rows);") },
+    {
+      code: inFunction(
+        "for (const [i, rows] of chunks.entries()) await db.insert(t).values(rows);"
+      ),
+    },
+    { code: inFunction("await Promise.all(batches.map(async (b) => db.insert(t).values(b)));") },
+    // A callback outside a loop, and a function that is only kept, are not per item.
+    { code: inFunction("await withRetry(() => db.select().from(t));") },
+    { code: inFunction("for (const i of items) register({ run: () => db.select().from(t) });") },
     // Paging, polling and retrying are not per item.
     { code: inFunction("while (cursor) { cursor = await db.select().from(t).limit(100); }") },
     { code: inFunction("for (let i = 0; i < 3; i++) await db.execute(q);") },
@@ -104,6 +120,54 @@ tester.run("no-db-call-in-loop", rule, {
         "const found = []; found.push(...items); for (const x of found) await db.execute(x);"
       ),
       errors: reports("execute"),
+    },
+    // One row per round, whatever the collection is called (mt#6068).
+    {
+      code: inFunction("for (const row of chunk) await db.insert(t).values(row);"),
+      errors: reports("insert"),
+    },
+    {
+      code: inFunction("for (const row of this.page) await db.update(t).set(row);"),
+      errors: reports("update"),
+    },
+    {
+      code: inFunction("for (let i = 0; i < batch.length; i++) await db.update(t).set(batch[i]);"),
+      errors: reports("update"),
+    },
+    {
+      code: inFunction("for (const [i, row] of batch.entries()) await db.update(t).set(row);"),
+      errors: reports("update"),
+    },
+    {
+      code: inFunction("await Promise.all(chunk.map((row) => db.insert(t).values(row)));"),
+      errors: reports("insert"),
+    },
+    {
+      code: inFunction(
+        "for (const id of ids.slice(0, 50)) await db.delete(t).where(eq(t.id, id));"
+      ),
+      errors: reports("delete"),
+    },
+    {
+      code: inFunction("for (const row of await loadPage()) await db.update(t).set(row);"),
+      errors: reports("update"),
+    },
+    // An inline retry, transaction and limiter callback (mt#6068).
+    {
+      code: inFunction(
+        'for (const i of items) await withPgPoolRetry(() => db.update(t).set(i), "w");'
+      ),
+      errors: reports("update"),
+    },
+    {
+      code: inFunction(
+        "for (const i of items) await pool.transaction(async (q) => { await tx.update(t).set(i); });"
+      ),
+      errors: reports("update"),
+    },
+    {
+      code: inFunction("await Promise.all(items.map((i) => limit(() => db.update(t).set(i))));"),
+      errors: reports("update"),
     },
     // One report per loop, however many statements it holds.
     {

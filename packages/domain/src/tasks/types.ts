@@ -167,6 +167,8 @@ export interface TaskBackend {
   // getTaskMetadata/setTaskMetadata: rich metadata access; only database-backed backends implement it
   getTaskMetadata?(id: string): Promise<TaskMetadata | null>;
   setTaskMetadata?(id: string, metadata: TaskMetadata): Promise<void>;
+  // replaceTaskSpec: write a new text only if the stored one still is `expected`
+  replaceTaskSpec?(id: string, expected: string, next: string): Promise<{ replaced: boolean }>;
   // updateTags: replace all tags on a task; only tag-capable backends implement it
   updateTags?(id: string, tags: string[]): Promise<void>;
   // setTaskKind: set the workflow kind on a task; only database-backed backends implement it

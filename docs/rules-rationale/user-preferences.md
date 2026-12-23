@@ -298,8 +298,9 @@ operator can glance at mid-stream, not a notification saved for a final report.
 This is the discipline layer of a two-layer fix; the detection layer is
 `silent-stretch-detector.ts` (`.minsky/hooks/`, ADR-028 `GUARD_REGISTRY`) — a calibration-first
 (ADR-024 ladder) `UserPromptSubmit` guard that measures the just-completed turn for tool-only
-silence and logs a record to `.minsky/silent-stretch-calibration.jsonl` when a stretch crossed
-the threshold without a heartbeat; it does not yet inject a reminder (v1 is log-only).
+silence. When a stretch crossed the threshold without a heartbeat, it logs a record to
+`.minsky/silent-stretch-calibration.jsonl` and injects a reminder. It ran log-only first, to be
+calibrated.
 The failure this prevents: _"I think you ran into the harness bug again. Maybe you're making
 progress. I can't see it because there's been no UI updates in 24 minutes"_ — the operator
 interrupted two in-flight, healthy tool calls because silence was indistinguishable from a hang.

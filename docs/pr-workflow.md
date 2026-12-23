@@ -318,8 +318,8 @@ before rolling back the publisher through a reviewed PR. Recheck service health.
 
 ### Bypass path (reviewer-bot deadlocks)
 
-The client's explicit reviewer-silence waiver covers verified silence only. Its audited
-force-bypass path covers the specific blocking reviews handled by that decision. A
+A silent reviewer is not waived: the pull request stays open and the chat reports it. The
+audited force-bypass path covers the specific blocking reviews handled by that decision. A
 local hook grant affects only the hook. None of these exceptions can issue a successful
 App check or waive GitHub protection. A non-exempt caller still needs every required
 check for direct merges. A direct push has no separate approval path and remains subject

@@ -183,6 +183,9 @@ Immediately after fetching the spec, call `mcp__minsky__tasks_spec_freshness` wi
   - **Amend** — the drift changes what the spec should say (a cited dependency shipped, a blocker
     cleared, a stated assumption no longer holds). Call `mcp__minsky__tasks_spec_patch` to update
     the spec with the change and its basis; the amendment itself is the disposition record.
+    An edit that loses an open criterion, or adds a block that overrules the criteria or parks
+    the task, is refused and lists each line with a short id: repeat the call with `accounting`,
+    one entry per id (delivered, moved, dropped or reworded; `kept` for a block).
   - **Proceed-acknowledged** — the drift doesn't change the plan (e.g. a cited task finished exactly
     as expected, or the change is immaterial to this task's scope). State the one-line
     acknowledgment in the transcript (e.g. "mt#2812 went DONE 2026-07-16 as expected — no spec

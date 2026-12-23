@@ -10,6 +10,8 @@ interface FixturePullRequest {
   body: string;
   headSha: string;
   baseBranch: string;
+  /** As gh prints it. An unmarked review counts only when this differs from its account. */
+  author?: string;
   files: Array<{ filename: string; status: string }>;
   reviews: Array<{ body: string; commit_id: string; submitted_at: string; user: object }>;
   /** Size of CLAUDE.md on the head; it has 1000 bytes on the base. */
@@ -21,6 +23,7 @@ function cleanPullRequest(number: number, headSha: string): FixturePullRequest {
   return {
     number,
     title: "Clean fixture",
+    author: "app/minsky-ai",
     body: "## Summary\n\nWording only.",
     headSha,
     baseBranch: "main",

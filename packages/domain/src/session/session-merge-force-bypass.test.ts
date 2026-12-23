@@ -2,8 +2,7 @@
  * Acceptance tests for the audited reviewer-convergence-failure bypass (mt#2215).
  *
  * forceBypass is the in-band, audited replacement for the raw `gh api PUT /merge` bypass.
- * It is the CHANGES_REQUESTED-present path that the acceptStaleReviewerSilence waiver
- * explicitly refuses. It:
+ * It covers only the CHANGES_REQUESTED-present case. It:
  *   - requires a non-empty bypassReason,
  *   - requires at least one prior review round,
  *   - refuses when a required status check is failing (CI-not-green),
@@ -150,30 +149,6 @@ describe("session merge — audited force-bypass (mt#2215)", () => {
     });
   });
 
-  it("only carries the silence waiver after checking eligibility", async () => {
-    const { deps, mocks } = buildDeps(
-      changesRequestedStatus({
-        metadata,
-        rawReviews: [{ reviewerLogin: botPullRequest.github.author, state: "COMMENTED" }],
-      })
-    );
-    await mergeSessionPr(
-      {
-        session: botPrSession.sessionId,
-        json: true,
-        acceptStaleReviewerSilence: true,
-      },
-      deps
-    );
-    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
-      reviewPrecondition: {
-        prNumber: botPullRequest.number,
-        headSha,
-        exception: { kind: "acceptStaleReviewerSilence" },
-      },
-    });
-  });
-
   it("never grants an exception for a flag on an already approved PR", async () => {
     const { deps, mocks } = buildDeps({ isApproved: true, canMerge: true, metadata });
     await mergeSessionPr(
@@ -275,7 +250,7 @@ describe("session merge — audited force-bypass (mt#2215)", () => {
 
   it("rejects when no present CHANGES_REQUESTED review exists (only COMMENTED)", async () => {
     // >=1 review, green CI, no blockers — but the lone review is COMMENTED, not
-    // CHANGES_REQUESTED. forceBypass must refuse (this is the acceptStaleReviewerSilence case).
+    // CHANGES_REQUESTED. forceBypass must refuse.
     const { deps, mocks } = buildDeps(
       changesRequestedStatus({
         rawReviews: [

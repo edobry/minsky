@@ -6,11 +6,15 @@ spends, redeems and switches nothing, and it changes no setting.
 
 Code: `packages/domain/src/capacity/recommendation.ts` (pure builder),
 `src/adapters/shared/commands/capacity-recommend.ts` (command and local collection),
+`packages/domain/src/capacity/planning-balance.ts` (the balance planned with from an older reading),
+`packages/domain/src/capacity/recommendation-summary.ts` (the plain sentences),
 `packages/domain/src/capacity/running-workers.ts` (Claude work already running),
 `packages/domain/src/capacity/reset-strategy.ts` (hard work and a recorded Fable reset),
 `packages/domain/src/capacity/reset-use.ts` (noticing a used reset).
 
 ```
+minsky observability capacity recommend
+minsky observability capacity recommend --difficulty hard
 minsky observability capacity recommend --demand '{"all/300":{"low":2,"high":5},"all/10080":3}'
 minsky observability capacity recommend --demand '{...}' --workers 3 --duration-minutes 90
 minsky observability capacity recommend --demand '{...}' --difficulty hard
@@ -31,22 +35,123 @@ The default answer is concise: a `decision`, a one or two sentence `summary`, `c
 codes, the evidence time and validity, the binding allowance, the next check and the alternatives.
 `--detail` adds every ranked option with every window.
 
-| Decision         | Meaning                                                                          |
-| ---------------- | -------------------------------------------------------------------------------- |
-| `assign`         | The top option fits (or is a tight fit, or an explicitly allowed paid fallback). |
-| `wait`           | Every eligible option exceeds an allowance; `waitUntil` is the earliest renewal. |
-| `needs-evidence` | The top option is unknown: stale or missing evidence, or missing demand.         |
-| `none`           | Nothing is eligible: outage, unverified identity, exhausted, or an unusable pin. |
+| Decision         | Meaning                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------- |
+| `assign`         | The top option fits (or is a tight fit, or an explicitly allowed paid fallback).            |
+| `wait`           | Every eligible option exceeds an allowance or is full; `waitUntil` is the earliest renewal. |
+| `needs-evidence` | The top option is unknown: no usable reading, or an unknown model scope.                    |
+| `none`           | Nothing is eligible: outage, unverified identity, or an unusable pin.                       |
 
 The binding allowance is the one with the highest demand over remaining headroom. It carries its
 usage, headroom, projected usage range, time to renewal, the sustainable pace (headroom over time
-to renewal), the recent pace and the pace the stated duration would need.
+to renewal), the recent pace and the pace the stated duration would need. With no estimate it is
+the allowance that limits most: the worst verdict, then the least room.
+
+### Answering from the last reading
+
+Readings of the Claude account arrive about every ten minutes. Until this change the command
+needed one younger than 90 seconds and otherwise answered "cannot rank yet", which left it able to
+answer about a tenth of the time. It now plans with the last reading when that is at most
+**30 minutes** old:
+
+- The balance planned with is the reading plus the use since, at the recent pace of that
+  allowance. A reading of 60% taken 8 minutes ago at 12 points an hour is planned as 61.6%.
+  `usedPercent` stays the reading as taken; `plannedUsedPercent` is what headroom, sustainable
+  pace, projected use and the fit are computed from.
+- With no known pace it assumes **12 points an hour**, says so (`pace-unknown`) and lowers the
+  confidence to `low`. It does not refuse.
+- The window carries `evidence-aged` in place of `evidence-stale`, and the summary names the age:
+  `(reading 8m old, 1.6 points added)`, right after the room and the renewal
+- `evidence.basis` is `last-reading`, `evidence.ageMs` the age, and the answer is valid until the
+  reading is 30 minutes old or the allowance renews, whichever comes first. Confidence is at most
+  `medium`.
+
+It still answers "cannot rank yet" for a reading older than 30 minutes, a reading taken before a
+renewal or with no known renewal time, conflicting readings, a reading from the future, an
+allowance the last answer left out and unknown usage. A reading from before a renewal is never
+planned with for the time after it. A client or snapshot store that cannot be read is not
+assessed, as before.
+
+### No estimate: ranked by room
+
+`--demand` is optional. An allowance with no estimate, or with `null`, is judged by the room it has
+left (`room-only`), from the planned balance:
+
+| Room                                                    | Verdict   | Reason code                     |
+| ------------------------------------------------------- | --------- | ------------------------------- |
+| Under **6 points**                                      | `exceeds` | `nearly-full`                   |
+| More, but the recent pace is above the sustainable pace | `tight`   | `recent-pace-above-sustainable` |
+| More, and the pace is within it or unknown              | `fits`    |                                 |
+
+No projected use, coverage or supported worker count is given for such an allowance. An allowance
+with a stated estimate keeps the rules it had, on the planned balance. A caller who states an
+estimate and has a reading younger than 90 seconds gets the answer and the wording from before.
+
+The sentences name the allowance, how much is left, when it renews and how old the reading is.
+Times are in the zone of the machine. Numbers below are made up:
+
+| Case             | Summary                                                                                                                                                                           |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Plenty of room   | `Use claude/sonnet for routine work: the shared week has 62% left, renews in 4d0h (reading 8m old, 1.6 points added). Judged by room.`                                            |
+| Little room      | `Use claude/sonnet for routine work, but room is short: the shared week has 12.4% left, renews in 6d6h; at the recent pace (4 points an hour) it lasts about 3h. Judged by room.` |
+| Nearly full      | `Wait: every Claude model is nearly full. The shared week has 5% left (under 6 points), renews in 6d6h at 2026-12-25 13:00 EST.`                                                  |
+| Reading too old  | `Cannot rank yet: the last reading is 1h4m old and the limit is 30m. Readings normally come every 10 minutes; check that the checker is running.`                                 |
+| Before a renewal | `Cannot rank yet: the last reading was taken before the renewal at 2026-12-19 06:58 EST.`                                                                                         |
+
+Model, room, renewal and the age of the reading come first, within the first 240 characters, so a
+reader that shortens the sentence keeps them. When several models of one account are in the top
+class, `Also with room: opus, fable, haiku.` follows, so the list order is not read as a choice.
+The hint about hard work is last.
+
+With an estimate for only some allowances, the binding allowance is the one with the worst
+verdict. Among equals, two allowances with an estimate compare by coverage, any other pair by the
+least room. The worker count is unknown as soon as an allowance judged by room is short or nearly
+full; otherwise it is counted from the estimates, and the sentence says the others were judged by
+room.
+
+A reading that was refused shows no headroom. A full allowance, whether its reading is fresh or
+older, answers `wait` with its renewal time instead of `none`. A `wait` because
+everything is nearly full ends with `A recorded reset could give room back, see resetStrategy.`
+when the [`resetStrategy` block](#the-resetstrategy-block) names a reset.
+
+### The three numbers
+
+Measured on 2026-12-22 over 48 hours of stored readings of one Claude account. They live in
+`planning-balance.ts`.
+
+| Number                                       | Value                 | Evidence                                                                                                                                                                                                                    |
+| -------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Oldest reading planned with                  | 30 minutes, inclusive | The pause between readings had a median of 9.7 minutes and was under 24 minutes 95% of the time. Past 30 minutes almost no more time is covered: by then the checker has stopped, and that needs a report, not an estimate. |
+| Pace assumed when none is known              | 12 points an hour     | The largest rise seen within 30 minutes was 5.7 points; 12 an hour adds 6 in that time.                                                                                                                                     |
+| Room below which an allowance is nearly full | 6 points              | One 30-minute pause can use 5.7 points.                                                                                                                                                                                     |
+
+Back-test over 586 pairs of readings 5 to 30 minutes apart in the same renewal period, the earlier
+one taken as "the last reading": with no projection the later reading was higher by up to 5.7
+points and by more than 2 points in 3.8% of pairs. With the projection the largest shortfall was
+1.5 points and no pair was short by more than 2.
+
+Rerun that comparison over the stored quota history before changing any of the three numbers.
+Signs that they are wrong: an `assign` followed by a reading of 98% or more, or planned balances
+that fall short of the next reading by more than 2 points in more than 5% of pairs. Then lower the
+age limit or raise the floor.
+
+### What the answer does not know
+
+- Use from another device or surface between two readings.
+- A reset used or a boost started since the last reading. The answer can then be `wait` or "room is
+  short" while there is room; it corrects itself with the next reading.
+- Whether one very large job fits. Room says only whether the allowance is close to its end. State
+  an estimate with `--demand` when the size of the job matters.
+- What a point costs. No cost per worker is assumed.
+- With an older reading an answer can be `wait` as well as `assign`. That errs on the cautious
+  side, and the sentence names the age.
 
 ## Inputs
 
 - `--demand`: points ONE worker draws per allowance, keyed `<scope>/<durationMinutes>`. A number is
-  a point, `{low, median?, high}` a range, `null` an explicit unknown. **Nothing is inferred**: an
-  allowance with no entry is reported as `demand-missing`.
+  a point, `{low, median?, high}` a range, `null` an explicit unknown. Optional. **No cost is
+  inferred**: an allowance with no entry, or with `null`, is
+  [judged by its room](#no-estimate-ranked-by-room).
 - `--workers`: parallel workers; total demand is the per-worker demand times the count. Each option
   reports how many workers the stated demand supports.
 - `--bound`: which end of a stated range decides the fit. Default `high`.
@@ -62,8 +167,9 @@ to renewal), the recent pace and the pace the stated duration would need.
   what [work already running](#claude-work-already-running) would draw meanwhile.
 - `--difficulty hard`: the work is design, an unclear bug, a risky change or a review of important
   code. While a Fable reset is recorded, Fable is then ranked first; see
-  [below](#hard-work-and-a-recorded-fable-reset). `routine`, or leaving it out, changes nothing.
-  Difficulty is never guessed from the work.
+  [below](#hard-work-and-a-recorded-fable-reset). Without an estimate it also decides which Claude
+  model is named first (see [ranking](#how-options-are-ranked)). With an estimate, `routine` or
+  leaving it out changes nothing. Difficulty is never guessed from the work.
 - `--priority`, `--detail`.
 
 ## How options are ranked
@@ -77,11 +183,19 @@ Not by percent alone. In order:
 2. A live preference.
 3. For hard work only: Fable, while a Fable reset is recorded. A tight Fable fit then ranks with the
    fits, unless the caller prefers another option that is tight.
-4. The sooner renewal of the longest window: headroom about to renew is the cheapest to spend.
-5. Lower coverage of the binding allowance.
-6. Input order (Claude before Codex, models in catalog order).
+4. Only for options ranked by room, with no estimate: Sonnet, Opus, Fable, Haiku for routine work
+   or when no difficulty is given; Opus, Fable, Sonnet, Haiku for hard work. This is the
+   principal's choice: Sonnet for routine work, Opus for hard work. Haiku is last in both because
+   it is meant for simple search and formatting only. A model the order does not list (a
+   Codex model) comes after the listed ones, in input order. The sentence says which it applied (`for routine work`, `for hard work`), and when no
+   difficulty was given it adds how to ask for hard work. With a stated estimate this step is
+   skipped.
+5. The sooner renewal of the longest window: headroom about to renew is the cheapest to spend.
+6. Lower coverage of the binding allowance.
+7. Input order (Claude before Codex, models in catalog order).
 
-A window counts only with fresh, applicable evidence and a stated demand. An allowance the latest
+A window counts only with usable, applicable evidence: a reading younger than 90 seconds, or one
+up to 30 minutes old that is [planned with](#answering-from-the-last-reading). An allowance the latest
 answer omits is unknown (`window-unreported`) even if an older fresh row exists, so it is never a
 definite fit. A known exceed is still
 reported when another window has a gap, but a gap is never turned into a fit.
@@ -299,15 +413,21 @@ minsky observability capacity recommend --demand '{"all/300":5,"all/10080":3}' -
   a valid model name. A missing, oversized or malformed catalog leaves Codex not assessed
   (`catalog-unavailable`) and a pin on it `unknown`: there is no built-in model list to fall back
   on. A pin on a model the catalog lacks is ineligible, never replaced by another.
-- The freshness horizon is the same provisional 90 seconds `capacity.assess` uses. Past it a
-  window is stale and the answer is `needs-evidence`; the next check is immediate.
+- The freshness horizon is the same provisional 90 seconds `capacity.assess` uses, and "current"
+  keeps that meaning for `capacity.assess`, eligibility and decision telemetry. Past it this
+  command plans with the reading for up to 30 minutes
+  ([above](#answering-from-the-last-reading)). Past 30 minutes the window is stale and the answer
+  is `needs-evidence`; the next check is immediate.
+- A collection that fails and falls back to cached readings still marks the account unavailable.
+  The 30 minutes apply to a reading the client reported, not to a failed read.
 - The recent pace needs two readings of the same allowance and reset window at least 90 seconds
   apart. The private snapshot cache keeps one row per allowance, so it cannot supply them. The
   command reads the bounded stored quota history of the same subscription from the local database
   (read-only, one query, the last 6 hours, at most 5000 rows) and combines it with the live row.
   Rows must have been observed and received by the assessment time and must match a live allowance;
-  the newest must be within the freshness horizon. A missing, failing, oversized or malformed
-  history leaves the pace unknown and the answer is still served. The 90 seconds, 6 hours and 5000
+  the newest must be at most 30 minutes old, the same limit as for a reading. A missing, failing,
+  oversized or malformed history leaves the pace unknown and the answer is still served; an older
+  reading is then planned with at 12 points an hour. The 90 seconds, 6 hours and 5000
   rows are provisional, not calibrated.
 - While a recorded reset counts, a second read-only query fetches the weekly readings since its last
   confirmation, at most 50,000 rows (about 100 days). If it fails or finds more, a use is unknown and the
@@ -330,6 +450,8 @@ The advice can be offered to a supervisor with a runnable launch path and adopti
 
 ```
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/recommendation.test.ts
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/recommendation-last-reading.test.ts
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/planning-balance.test.ts
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/reset-strategy.test.ts
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/live-account.test.ts
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/running-workers.test.ts

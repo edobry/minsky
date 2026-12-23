@@ -196,16 +196,20 @@ describe("capacity.recommend execution", () => {
     expect(full.options.map((o) => o.model)).toEqual(["fable", "opus", "sonnet", "haiku"]);
   });
 
-  test("missing demand is explained, not guessed", async () => {
+  test("without a cost estimate the answer is ranked by room, and no cost is guessed", async () => {
     const { command } = setup();
     const result = (await command.execute({}, { interface: "cli" })) as {
-      decision: { kind: string };
+      decision: { kind: string; account?: string; model?: string };
       reasons: string[];
-      nextCheck: { reason: string };
+      summary: string;
+      binding: { projectedPercent: unknown } | null;
     };
-    expect(result.decision.kind).toBe("needs-evidence");
-    expect(result.reasons).toContain("demand-missing");
-    expect(result.nextCheck.reason).toBe("supply-demand");
+    expect(result.decision).toEqual({ kind: "assign", account: "claude", model: "sonnet" });
+    expect(result.reasons).toContain("room-only");
+    expect(result.reasons).not.toContain("demand-missing");
+    expect(result.binding?.projectedPercent).toBeNull();
+    expect(result.summary).toStartWith("Use claude/sonnet for routine work: the shared week");
+    expect(result.summary).toContain("Judged by room.");
   });
 
   test("workers scale the demand and can turn a fit into a wait", async () => {
@@ -742,8 +746,8 @@ describe("capacity.recommend decision telemetry (mt#5644)", () => {
   test("a stale answer is classified from every option, and a pin is recorded as a pin", async () => {
     const stale = READINGS.map((r) => ({
       ...r,
-      observedAt: NOW - 400_000,
-      receivedAt: NOW - 400_000,
+      observedAt: NOW - 2_000_000,
+      receivedAt: NOW - 2_000_000,
     }));
     const { command, store, flush } = withCapture({
       collect: async () => claudeSnapshot(stale),
@@ -755,12 +759,32 @@ describe("capacity.recommend decision telemetry (mt#5644)", () => {
     expect(event).toMatchObject({
       pin: { account: "claude", model: "sonnet" },
       staleness: "stale-only",
-      latestAgeMs: 400_000,
+      latestAgeMs: 2_000_000,
       optionsConsidered: 1,
       staleOptions: 1,
       staleOnlyOptions: 1,
-      staleMaxAgeMs: 400_000,
+      staleMaxAgeMs: 2_000_000,
     });
+  });
+
+  test("an answer from a reading 8 minutes old is recorded as not stale, with its age", async () => {
+    const aged = READINGS.map((r) => ({
+      ...r,
+      observedAt: NOW - 480_000,
+      receivedAt: NOW - 480_000,
+    }));
+    const { command, store, flush } = withCapture({ collect: async () => claudeSnapshot(aged) });
+    const result = await run(command);
+    expect(result.decision?.kind).toBe("assign");
+    flush();
+    const [event] = store.all();
+    expect(event).toMatchObject({
+      decision: "assign",
+      staleness: "none",
+      latestAgeMs: 480_000,
+      staleOptions: 0,
+    });
+    expect((event as { reasons: string[] }).reasons).toContain("evidence-aged");
   });
 });
 
@@ -1111,6 +1135,20 @@ describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
     expect(answer.resetStrategy?.text).toStartWith("A Fable reset is recorded (1, use by");
   });
 
+  test("a nearly full wait points to a recorded reset, and only when one is recorded", async () => {
+    const HINT = "A recorded reset could give room back, see resetStrategy.";
+    const full = { collect: async () => claudeSnapshot(weeks(96, 60)) };
+    const roomOnly = { demand: {} };
+    const answer = await ask(recordedAs(eventsOf(WHOLE_WEEK_RESET)), roomOnly, full);
+    expect(answer.decision.kind).toBe("wait");
+    expect(answer.reasons).toContain("nearly-full");
+    expect(answer.summary).toStartWith("Wait: every Claude model is nearly full.");
+    expect(answer.summary).toEndWith(HINT);
+    const without = await ask(nothing, roomOnly, full);
+    expect(without.decision.kind).toBe("wait");
+    expect(without.summary).not.toContain(HINT);
+  });
+
   test("nothing is added to the summary when Fable already led without the reset", async () => {
     // A point on each week: every model fits and Fable comes first in the catalog.
     const input = { ...HARD, demand: { "all/300": 5, "all/10080": 1, [FABLE_WEEK]: 1 } };
@@ -1339,5 +1377,155 @@ describe("capacity.recommend --models names (mt#6010)", () => {
       'Unknown model in --models: "Sonet 5". Known names: fable, opus, sonnet, haiku. ' +
         "The local Codex model list was unavailable."
     );
+  });
+});
+
+describe("capacity.recommend answers from the last reading and by room", () => {
+  type Answer = {
+    kind: string;
+    decision: { kind: string; account?: string; model?: string; waitUntil?: number | null };
+    summary: string;
+    reasons: string[];
+    confidence: string;
+    evidence: { basis: string; ageMs: number | null; valid: boolean };
+    binding: { pace: { recentPerHour: number | null } } | null;
+    alternatives: { model: string }[];
+  };
+  const MINUTE = 60_000;
+  const WEEK = 10_080;
+  const RENEWAL = NOW + 96 * HOUR;
+  const AGED = "evidence-aged";
+  const weekAt = (used: number, minutesAgo: number) => [
+    row("all", WEEK, used, NOW - minutesAgo * MINUTE, RENEWAL),
+  ];
+  const stored = (used: number, minutesAgo: number): RecentReading => ({
+    limitId: "claude",
+    scope: "all",
+    durationMinutes: WEEK,
+    observedAt: NOW - minutesAgo * MINUTE,
+    receivedAt: NOW - minutesAgo * MINUTE,
+    usedPercent: used,
+    resetAt: RENEWAL,
+  });
+  const ask = async (overrides: Partial<RecommendCommandDeps>, input: object = {}) =>
+    (await setup(overrides).command.execute(input, { interface: "cli" })) as Answer;
+
+  test("a reading 8 minutes old with stored readings gives an answer with a pace", async () => {
+    const answer = await ask({
+      collect: async () => claudeSnapshot(weekAt(60, 8)),
+      // 54% thirty minutes before the newest reading: 12 points an hour.
+      recent: async () => [stored(54, 38), stored(60, 8)],
+    });
+    expect(answer.decision).toEqual({ kind: "assign", account: "claude", model: "sonnet" });
+    expect(answer.binding?.pace.recentPerHour).toBeCloseTo(12);
+    expect(answer.reasons).toContain(AGED);
+    expect(answer.reasons).not.toContain("evidence-stale");
+    expect(answer.reasons).not.toContain("pace-unknown");
+    expect(answer.evidence).toMatchObject({ basis: "last-reading", ageMs: 480_000, valid: true });
+    expect(answer.summary).toContain("renews in 4d0h (reading 8m old, 1.6 points added)");
+    expect(JSON.stringify(answer)).not.toContain(NATIVE);
+  });
+
+  test("with the stored history unreadable it still answers, at 12 points an hour", async () => {
+    const answer = await ask({
+      collect: async () => claudeSnapshot(weekAt(60, 8)),
+      recent: async () => {
+        throw new Error(`connect ECONNREFUSED ${NATIVE}`);
+      },
+    });
+    expect(answer.decision.kind).toBe("assign");
+    expect(answer.reasons).toContain("pace-unknown");
+    expect(answer.confidence).toBe("low");
+    expect(answer.summary).toContain("(reading 8m old, pace unknown, 12 points an hour assumed)");
+  });
+
+  test("a reading 31 minutes old cannot rank, and the sentence says why", async () => {
+    const answer = await ask({ collect: async () => claudeSnapshot(weekAt(60, 31)) });
+    expect(answer.decision.kind).toBe("needs-evidence");
+    expect(answer.reasons).toContain("evidence-stale");
+    expect(answer.summary).toStartWith(
+      "Cannot rank yet: the last reading is 31m old and the limit is 30m."
+    );
+  });
+
+  test("a reading from before a renewal cannot rank", async () => {
+    const before = [row("all", WEEK, 60, NOW - 5 * MINUTE, NOW - 2 * MINUTE)];
+    const answer = await ask({ collect: async () => claudeSnapshot(before) });
+    expect(answer.decision.kind).toBe("needs-evidence");
+    expect(answer.reasons).not.toContain(AGED);
+    expect(answer.summary).toContain("taken before the renewal");
+  });
+
+  test("a client that cannot be read stays unavailable", async () => {
+    const answer = await ask({
+      collect: async (request) => ({
+        kind: "unknown",
+        provider: request.provider,
+        reason: "no-reading",
+      }),
+    });
+    expect(answer.decision.kind).toBe("none");
+    expect(answer.reasons).toContain("provider-unavailable");
+    expect(answer.reasons).not.toContain(AGED);
+  });
+
+  test("a pin on a nearly full model answers wait and names no other model", async () => {
+    const answer = await ask(
+      { collect: async () => claudeSnapshot(weekAt(97, 0.2)), timeZone: () => "America/New_York" },
+      { pin: { account: "claude", model: "opus" } }
+    );
+    expect(answer.decision.kind).toBe("wait");
+    expect(answer.summary).toBe(
+      "Wait: claude/opus is nearly full. The shared week has 3% left (under 6 points), " +
+        "renews in 4d0h at 2026-12-25 07:00 EST."
+    );
+    expect(answer.alternatives).toEqual([]);
+  });
+
+  test("a full week answers wait with the renewal time, fresh or two minutes old", async () => {
+    for (const minutesAgo of [0.2, 2]) {
+      const answer = await ask({ collect: async () => claudeSnapshot(weekAt(100, minutesAgo)) });
+      expect(answer.decision).toEqual({ kind: "wait", waitUntil: RENEWAL });
+      expect(answer.summary).toContain("renews in 4d0h at 2026-12-25T12:00:00.000Z");
+    }
+  });
+
+  test("the description no longer says that missing demand is reported", () => {
+    const { description } = setup().command;
+    expect(description).not.toContain("demand is missing");
+    expect(description).toContain("ranks by the room left");
+  });
+
+  test("without a zone the times in sentences are ISO in UTC", async () => {
+    const answer = await ask({ collect: async () => claudeSnapshot(weekAt(97, 0.2)) });
+    expect(answer.summary).toContain("at 2026-12-25T12:00:00.000Z.");
+  });
+
+  test("difficulty decides which Claude model is named first when ranked by room", async () => {
+    const roomy = { collect: async () => claudeSnapshot(weekAt(20, 0.2)) };
+    const routine = await ask(roomy);
+    expect(routine.decision.model).toBe("sonnet");
+    expect(routine.alternatives.map((o) => o.model)).toEqual(["opus", "fable", "haiku"]);
+    expect(routine.summary).toContain("ask again with difficulty hard");
+    const hard = await ask(roomy, { difficulty: "hard" });
+    expect(hard.decision.model).toBe("opus");
+    expect(hard.summary).toStartWith("Use claude/opus for hard work:");
+    const filtered = await ask(roomy, { models: ["opus", "fable"] });
+    expect(filtered.decision.model).toBe("opus");
+  });
+
+  test("a stated estimate keeps the earlier order and wording", async () => {
+    const answer = await ask(
+      { collect: async () => claudeSnapshot(weekAt(20, 0.2)) },
+      { demand: { "all/10080": 3 } }
+    );
+    expect(answer.decision.model).toBe("fable");
+    expect(answer.summary).toStartWith("Assign claude/fable: fits;");
+    expect(answer.reasons).not.toContain("room-only");
+  });
+
+  test("the help of demand says it is optional and what happens without it", () => {
+    const { description } = setup().command.parameters["demand"] ?? {};
+    expect(description).toContain("judged by the room it has left");
   });
 });
