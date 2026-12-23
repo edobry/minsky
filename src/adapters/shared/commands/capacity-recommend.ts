@@ -691,7 +691,7 @@ async function adviseFromLocal(
   const resetBacked = hard
     ? (strategy?.backs ?? []).map((model) => ({ account: CLAUDE, model }))
     : [];
-  const built = buildRecommendation({
+  const request = {
     eligibility,
     ...(input.workers === undefined ? {} : { workers: input.workers }),
     ...(input.durationMinutes === undefined ? {} : { durationMinutes: input.durationMinutes }),
@@ -699,15 +699,16 @@ async function adviseFromLocal(
     ...(input.demand === undefined ? {} : { demand: specsOf(input.demand) }),
     recentPace,
     unassessed,
-    ...(resetBacked.length === 0 ? {} : { resetBacked }),
-  });
+  };
+  const usual = buildRecommendation(request);
+  const built = resetBacked.length === 0 ? usual : buildRecommendation({ ...request, resetBacked });
   const blocks =
     promotions &&
     Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
   const withPromotions = <T extends object>(r: T) =>
     blocks === undefined ? r : { ...r, promotions: blocks };
   if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
-  const result = explainResetBacked(built);
+  const result = explainResetBacked(built, usual);
   const detail = input.detail === true;
   const runningWork = await runningWorkContext(deps, result, detail);
   return {

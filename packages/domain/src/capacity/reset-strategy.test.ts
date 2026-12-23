@@ -70,6 +70,7 @@ function grantsAfter(...changes: object[]): readonly GrantView[] {
     .grants;
 }
 const FABLE_GRANT = grantsAfter(recordOf(FABLE_ID), confirmOf(FABLE_ID));
+const WHOLE_WEEK_GRANT = grantsAfter(recordOf(WHOLE_WEEK_ID), confirmOf(WHOLE_WEEK_ID));
 const BOTH = grantsAfter(
   recordOf(FABLE_ID),
   confirmOf(FABLE_ID),
@@ -141,7 +142,7 @@ describe("prefer Fable while a reset is recorded", () => {
     });
     expect(s.text).toEndWith(
       "The shared week allows about 40 more Fable points, so Fable stops near 43.2%. " +
-        "A reset then gives back about 21.6 shared points."
+        "A Fable reset then gives back about 21.6 shared points."
     );
   });
 
@@ -149,6 +150,34 @@ describe("prefer Fable while a reset is recorded", () => {
     const s = strategyOf({ shared: 40, fable: 30, share: null });
     expect(s).toMatchObject({ state: PREFER, sharedPointsBack: null, ceiling: null });
     expect(s.text).toContain("amount unknown");
+  });
+});
+
+describe("how old the readings are", () => {
+  const AGE = "This reading is 20m old.";
+
+  test("the text says it when they are older than the 90-second horizon", () => {
+    expect(strategyOf({ shared: 40, fable: 30, age: 20 * MINUTE }).text).toEndWith(
+      `Routine work stays on Sonnet. ${AGE}`
+    );
+    const whole = { grants: WHOLE_WEEK_GRANT };
+    expect(strategyOf({ shared: 40, fable: 30, age: 20 * MINUTE }, whole).text).toEndWith(AGE);
+  });
+
+  test("so does the text that keeps a reset for the renewal", () => {
+    const s = strategyOf(
+      { shared: 70, fable: 96, renewsIn: HOUR, age: 20 * MINUTE },
+      { pacePerHour: { [FABLE_KEY]: 2 } }
+    );
+    expect(s.state).toBe(RENEWAL_FIRST);
+    expect(s.text).toEndWith(AGE);
+  });
+
+  test.each([
+    ["89 seconds: not said", 89_000, false],
+    ["90 seconds: said", 90_000, true],
+  ])("%s", (_name, age, said) => {
+    expect(strategyOf({ shared: 40, fable: 30, age }).text.includes("old")).toBe(said);
   });
 });
 
@@ -240,8 +269,7 @@ describe("the renewal comes first", () => {
   });
 
   test("a reset that is lost before the renewal is not kept for it", () => {
-    const grants = grantsAfter(recordOf(WHOLE_WEEK_ID), confirmOf(WHOLE_WEEK_ID));
-    const slow = { pacePerHour: { [FABLE_KEY]: 0.01 }, grants };
+    const slow = { pacePerHour: { [FABLE_KEY]: 0.01 }, grants: WHOLE_WEEK_GRANT };
     expect(strategyOf({ shared: 70, fable: 96, renewsIn: 5 * DAY }, slow).state).toBe(USE_NOW);
     expect(strategyOf({ shared: 70, fable: 96, renewsIn: DAY }, slow).state).toBe(RENEWAL_FIRST);
   });
@@ -251,18 +279,50 @@ describe("which reset first", () => {
   test("the one that expires first, and a whole-week reset clears Fable too", () => {
     const s = strategyOf({ shared: 80, fable: 3.2 }, { grants: BOTH });
     expect(s.reset).toMatchObject({ id: WHOLE_WEEK_ID, clears: "whole-week" });
+    expect(s).toMatchObject({ state: PREFER, backs: ["fable"] });
     expect(s).toMatchObject({ sharedPointsBack: 80, sharedPercentAfter: 0 });
-    expect(s.text).toContain("gives back all shared points used, 80 so far");
-    expect(s.text).toEndWith(
-      "It expires before any Fable reset and clears Fable as well, so use it first. " +
-        "Unused after 2026-12-25 02:59 EST it is lost."
+  });
+
+  test("the Fable reset is the reason to prefer Fable, even when the other expires first", () => {
+    expect(strategyOf({ shared: 40, fable: 30 }, { grants: BOTH }).text).toBe(
+      "A Fable reset is recorded (3, use by 2027-02-15 23:59 PST, last confirmed 2026-12-22). " +
+        "Give hard work to Fable instead of Opus: a reset gives back the shared points Fable " +
+        "uses, 15 so far. Routine work stays on Sonnet. A whole-week reset is recorded (1, use " +
+        "by 2026-12-25 02:59 EST, last confirmed 2026-12-22). It gives back all shared points " +
+        "used, 40 so far. It expires before any Fable reset and clears Fable as well, so use it " +
+        "first. Unused after 2026-12-25 02:59 EST it is lost."
     );
   });
 
-  test("a whole-week reset alone is not compared with a Fable reset", () => {
-    const grants = grantsAfter(recordOf(WHOLE_WEEK_ID), confirmOf(WHOLE_WEEK_ID));
+  test("where Fable stops is told with what a Fable reset gives back there", () => {
+    expect(strategyOf({ shared: 80, fable: 3.2 }, { grants: BOTH }).ceiling).toEqual({
+      fablePointsLeft: 40,
+      fableStopsAtPercent: 43.2,
+      sharedPointsBackThen: 21.6,
+    });
+  });
+
+  test("a whole-week reset alone backs no model and leaves hard work as usual", () => {
+    const s = strategyOf({ shared: 80, fable: 3.2 }, { grants: WHOLE_WEEK_GRANT, hard: true });
+    expect(s).toMatchObject({
+      state: "whole-week-reset-only",
+      backs: [],
+      reset: { id: WHOLE_WEEK_ID, clears: "whole-week" },
+      sharedPointsBack: 80,
+      ceiling: null,
+    });
+    expect(s.text).toBe(
+      "A whole-week reset is recorded (1, use by 2026-12-25 02:59 EST, last confirmed " +
+        "2026-12-22). It gives back all shared points used, 80 so far. It clears Fable as well. " +
+        "Unused after 2026-12-25 02:59 EST it is lost. It gives back the work of every model " +
+        "alike, so hard work is ranked as usual."
+    );
+  });
+
+  test("a whole-week reset alone is named for use, but not compared with a Fable reset", () => {
+    const grants = WHOLE_WEEK_GRANT;
     const s = strategyOf({ shared: 96, fable: 36 }, { grants });
-    expect(s).toMatchObject({ state: NEARLY_FULL, sharedPointsBack: 96 });
+    expect(s).toMatchObject({ state: NEARLY_FULL, sharedPointsBack: 96, backs: [] });
     expect(s.text).toContain("It clears Fable as well.");
     expect(s.text).not.toContain("any Fable reset");
     expect(strategyOf({ shared: 70, fable: 96 }, { grants }).text).toContain(

@@ -8,6 +8,8 @@
  * counted as room.
  *
  * - **A reset is only ever recorded, never inferred** from a renewal, a notice or a falling meter.
+ * - **Only a Fable reset backs Fable.** A whole-week reset gives back the work of every model alike,
+ *   so it is named for use but does not move hard work.
  * - **A confirmation outlives the weekly renewal here**, unlike `usable` in `promotions.ts`: unused
  *   resets are kept across it, so the operator is not asked again each week. The text always says
  *   when the reset was last confirmed.
@@ -16,7 +18,7 @@
  */
 import { localTime, type GrantView } from "./promotions";
 import { ASSESSMENT_HORIZON_MS } from "./provider-assessment";
-import { span, type Recommendation } from "./recommendation";
+import { span, type Recommendation, type RecommendationResult } from "./recommendation";
 
 /** The operator's rule: at this use of either week a reset is worth naming. */
 export const RESET_AT_PERCENT = 95;
@@ -33,14 +35,16 @@ const FABLE_SCOPE = "model:fable";
 const SHARED_SCOPE = "all";
 const weekKey = (scope: string) => `${scope}/${WEEK_MINUTES}`;
 
+/** Short on purpose: a delegation offer cuts the summary it ends at 240 characters. */
 export const RESET_BACKED_SENTENCE =
-  "Fable is first for hard work: a recorded reset gives back the shared points it uses.";
+  "Fable leads: a recorded Fable reset gives back the shared points it uses.";
 const OWNER_ONLY =
   "Only the account owner can use it, in Claude under Settings, Usage; it cannot be undone.";
 const RECORD_DOC = "docs/conductor-promotions.md";
 
 export type ResetStrategyState =
   | "prefer-fable"
+  | "whole-week-reset-only"
   | "use-reset-now"
   | "shared-week-nearly-full"
   | "renewal-comes-first"
@@ -49,7 +53,7 @@ export type ResetStrategyState =
 export interface ResetStrategy {
   readonly state: ResetStrategyState;
   readonly text: string;
-  /** Models to rank first for hard work. */
+  /** Models to rank first for hard work: Fable while a Fable reset counts, else none. */
   readonly backs: readonly string[];
   /** The reset to use first: the one that expires first. */
   readonly reset: {
@@ -63,7 +67,10 @@ export interface ResetStrategy {
   readonly sharedPointsBack: number | null;
   /** What the shared week would then read; null = unknown. */
   readonly sharedPercentAfter: number | null;
-  /** Set when the shared week fills before Fable reaches the point where a reset is due. */
+  /**
+   * Set when the shared week fills before Fable reaches the point where a reset is due. The points
+   * back are those of a Fable reset.
+   */
   readonly ceiling: {
     readonly fablePointsLeft: number;
     readonly fableStopsAtPercent: number;
@@ -167,7 +174,7 @@ function pointsBack(grant: GrantView, { shared, fable }: Weeks): number | null {
 }
 
 /** How far Fable can still climb when the shared week, which it also draws on, fills first. */
-function ceilingOf(grant: GrantView, { shared, fable }: Weeks): ResetStrategy["ceiling"] {
+function ceilingOf({ shared, fable }: Weeks): ResetStrategy["ceiling"] {
   if (fable.share === null) return null;
   const left = (FULL_PERCENT - shared.used) / fable.share;
   const stopsAt = fable.used + left;
@@ -175,7 +182,7 @@ function ceilingOf(grant: GrantView, { shared, fable }: Weeks): ResetStrategy["c
   return {
     fablePointsLeft: show(left),
     fableStopsAtPercent: show(stopsAt),
-    sharedPointsBackThen: show(clearsWholeWeek(grant) ? FULL_PERCENT : stopsAt * fable.share),
+    sharedPointsBackThen: show(stopsAt * fable.share),
   };
 }
 
@@ -188,19 +195,18 @@ function renewalComesFirst(week: Week, weeks: Weeks, grant: GrantView, now: numb
   return week.perHour * ((weeks.renewsAt - now) / HOUR_MS) < FULL_PERCENT - week.used;
 }
 
-function stateOf(
-  weeks: Weeks | null,
-  grant: GrantView,
-  now: number
-): Exclude<ResetStrategyState, "no-reset-recorded"> {
-  if (weeks === null) return "prefer-fable";
+type DueState = "use-reset-now" | "shared-week-nearly-full" | "renewal-comes-first";
+
+/** What the two weeks ask for, or null while neither is nearly used up or they are unknown. */
+function dueStateOf(weeks: Weeks | null, grant: GrantView, now: number): DueState | null {
+  if (weeks === null) return null;
   const due = (week: Week) => week.used >= RESET_AT_PERCENT;
   const { shared, fable } = weeks;
   if (due(fable) && !renewalComesFirst(fable, weeks, grant, now)) return "use-reset-now";
   if (due(shared) && !renewalComesFirst(shared, weeks, grant, now)) {
     return "shared-week-nearly-full";
   }
-  return due(fable) || due(shared) ? "renewal-comes-first" : "prefer-fable";
+  return due(fable) || due(shared) ? "renewal-comes-first" : null;
 }
 
 const nameOf = (g: GrantView): string => (clearsWholeWeek(g) ? "whole-week reset" : "Fable reset");
@@ -214,29 +220,42 @@ function factsOf(g: CountingGrant): string {
   ].join(", ");
 }
 
+/** Says how old the readings are once they are past the horizon a recommendation accepts. */
+function ageNote(weeks: Weeks, now: number): string | null {
+  const age = now - weeks.readAt;
+  return age < ASSESSMENT_HORIZON_MS ? null : `This reading is ${span(age)} old`;
+}
+
+const soFar = (back: number | null): string =>
+  back === null ? "amount unknown" : `${show(back)} so far`;
+
+/** The whole-week reset beside or instead of a Fable reset, and why it comes first. */
+function wholeWeekText(grant: CountingGrant, weeks: Weeks | null, order: string): string {
+  const back = weeks === null ? null : pointsBack(grant, weeks);
+  return (
+    `A whole-week reset is recorded (${factsOf(grant)}). It gives back all shared points used, ` +
+    `${soFar(back)}. ${order} Unused after ${grant.expiresAtLocal} it is lost.`
+  );
+}
+
 function preferFableText(
-  grant: CountingGrant,
-  back: number | null,
-  ceiling: ResetStrategy["ceiling"],
-  order: string
+  fable: CountingGrant,
+  weeks: Weeks | null,
+  ceiling: ResetStrategy["ceiling"]
 ): string {
-  const soFar = back === null ? "amount unknown" : `${show(back)} so far`;
-  const whole = clearsWholeWeek(grant);
-  const gain = whole
-    ? `this reset gives back all shared points used, ${soFar}`
-    : `a reset gives back the shared points Fable uses, ${soFar}`;
+  const back = weeks === null ? null : pointsBack(fable, weeks);
   return [
-    `A ${nameOf(grant)} is recorded (${factsOf(grant)}).`,
-    `Give hard work to Fable instead of Opus: ${gain}.`,
+    `A Fable reset is recorded (${factsOf(fable)}).`,
+    "Give hard work to Fable instead of Opus: a reset gives back the shared points Fable uses, " +
+      `${soFar(back)}.`,
     "Routine work stays on Sonnet.",
     ...(ceiling === null
       ? []
       : [
           `The shared week allows about ${ceiling.fablePointsLeft} more Fable points, so Fable ` +
             `stops near ${ceiling.fableStopsAtPercent}%.`,
-          `A reset then gives back about ${ceiling.sharedPointsBackThen} shared points.`,
+          `A Fable reset then gives back about ${ceiling.sharedPointsBackThen} shared points.`,
         ]),
-    ...(whole ? [order, `Unused after ${grant.expiresAtLocal} it is lost.`] : []),
   ].join(" ");
 }
 
@@ -261,7 +280,7 @@ function dueText(
   const whole = clearsWholeWeek(grant);
   const amount =
     back === null ? "gives back an unknown number of" : `gives back about ${show(back)}`;
-  const age = now - weeks.readAt;
+  const age = ageNote(weeks, now);
   return [
     ...(state === "use-reset-now"
       ? [
@@ -274,22 +293,41 @@ function dueText(
     `The week renews ${localTime(weeks.renewsAt, grant.timezone)}; the reset is lost if unused ` +
       `after ${grant.expiresAtLocal}.`,
     ...(whole ? [order] : []),
-    ...(age >= ASSESSMENT_HORIZON_MS
-      ? [`This reading is ${span(age)} old: take a new one before the reset is used.`]
-      : []),
+    ...(age === null ? [] : [`${age}: take a new one before the reset is used.`]),
     `Afterwards record the use (${RECORD_DOC}) and take a new reading.`,
+  ].join(" ");
+}
+
+/** While neither week is nearly used up: what the recorded resets mean for hard work. */
+function undueText(
+  first: CountingGrant,
+  fable: CountingGrant | undefined,
+  weeks: Weeks | null,
+  ceiling: ResetStrategy["ceiling"],
+  order: string,
+  now: number
+): string {
+  const age = weeks === null ? null : ageNote(weeks, now);
+  return [
+    ...(fable === undefined ? [] : [preferFableText(fable, weeks, ceiling)]),
+    ...(clearsWholeWeek(first) ? [wholeWeekText(first, weeks, order)] : []),
+    ...(fable === undefined
+      ? ["It gives back the work of every model alike, so hard work is ranked as usual."]
+      : []),
+    ...(age === null ? [] : [`${age}.`]),
   ].join(" ");
 }
 
 function renewalText(grant: CountingGrant, weeks: Weeks, now: number): string {
   const { shared, fable, renewsAt } = weeks;
+  const age = ageNote(weeks, now);
   const due =
     fable.used >= RESET_AT_PERCENT
       ? `Fable is at ${show(fable.used)}%`
       : `The shared week is at ${show(shared.used)}%`;
   return (
     `${due}, but the week renews in ${span(renewsAt - now)}, before the rest is used at the ` +
-    `recent pace. Keep the ${nameOf(grant)} (${factsOf(grant)}).`
+    `recent pace. Keep the ${nameOf(grant)} (${factsOf(grant)}).${age === null ? "" : ` ${age}.`}`
   );
 }
 
@@ -312,23 +350,24 @@ export function resetStrategy(input: ResetStrategyInput): ResetStrategy | null {
       ceiling: null,
     };
   }
+  const fable = grants.find((g) => !clearsWholeWeek(g));
   const weeks = weeksOf(input);
   const back = weeks === null ? null : pointsBack(grant, weeks);
-  const state = stateOf(weeks, grant, now);
-  const ceiling = weeks === null || state !== "prefer-fable" ? null : ceilingOf(grant, weeks);
-  const order = grants.some((g) => !clearsWholeWeek(g))
-    ? "It expires before any Fable reset and clears Fable as well, so use it first."
-    : "It clears Fable as well.";
-  const text =
-    weeks === null || state === "prefer-fable"
-      ? preferFableText(grant, back, ceiling, order)
-      : state === "renewal-comes-first"
-        ? renewalText(grant, weeks, now)
-        : dueText(state, grant, weeks, back, order, now);
+  const due = dueStateOf(weeks, grant, now);
+  const ceiling = weeks === null || due !== null || fable === undefined ? null : ceilingOf(weeks);
+  const order =
+    fable === undefined
+      ? "It clears Fable as well."
+      : "It expires before any Fable reset and clears Fable as well, so use it first.";
   return {
-    state,
-    text,
-    backs: [FABLE],
+    state: due ?? (fable === undefined ? "whole-week-reset-only" : "prefer-fable"),
+    text:
+      weeks === null || due === null
+        ? undueText(grant, fable, weeks, ceiling, order, now)
+        : due === "renewal-comes-first"
+          ? renewalText(grant, weeks, now)
+          : dueText(due, grant, weeks, back, order, now),
+    backs: fable === undefined ? [] : [FABLE],
     reset: {
       id: grant.id,
       clears: clearsWholeWeek(grant) ? "whole-week" : "fable",
@@ -342,9 +381,14 @@ export function resetStrategy(input: ResetStrategyInput): ResetStrategy | null {
   };
 }
 
-/** Says in the summary why Fable leads, when a recorded reset is what put it there. */
-export function explainResetBacked(r: Recommendation): Recommendation {
-  const [top, second] = r.options;
-  if (r.decision.kind !== "assign" || top?.resetBacked !== true || second === undefined) return r;
+/**
+ * Says in the summary why Fable leads, when a recorded reset is what put it there: `usual` is the
+ * same request ranked without the reset.
+ */
+export function explainResetBacked(r: Recommendation, usual: RecommendationResult): Recommendation {
+  const [top] = r.options;
+  const before = usual.kind === "recommendation" ? usual.options[0] : undefined;
+  if (r.decision.kind !== "assign" || top?.resetBacked !== true || before === undefined) return r;
+  if (before.account === top.account && before.model === top.model) return r;
   return { ...r, summary: `${r.summary} ${RESET_BACKED_SENTENCE}` };
 }
