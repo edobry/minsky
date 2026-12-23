@@ -5,8 +5,8 @@ paths: ['.minsky/hooks/**']
 
 # Adding a hook module: the registries it obliges (mt#4508)
 
-This rule comes by itself with a read or edit under `.minsky/hooks/`: through Minsky's file tools in
-a workspace, or a native one in the checkout the session started in. Otherwise read it by path.
+This rule comes by itself with a read or edit under `.minsky/hooks/` (Minsky's file tools, or
+Claude's own in the start checkout); else, and with Codex's own tools, read it by path.
 
 One new `.minsky/hooks/<name>.ts` obliges several registries, and they fail at DIFFERENT gates —
 so an author who fixes them one at a time learns the count by exhausting it. mt#4494 hit four

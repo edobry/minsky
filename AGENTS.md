@@ -12,7 +12,7 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 
 ### Pace and Integrity
 
-- Do not relax assertions or delete tests simply to reach a green state. If behavior legitimately changed, correcting an expectation needs no approval: comment the reason and give the old and new value in the commit message. Ask only when the change removes what a test protects (a deleted test, or an assertion loosened with nothing in its place).
+- Do not relax assertions or delete tests simply to reach a green state. If behavior legitimately changed, correcting an expectation needs no approval: comment the reason and give the old and new value in the commit message. Ask only when the change removes what a test protects (such as a deleted test, or an assertion loosened with nothing in its place).
 - It is acceptable for tests to fail temporarily while restoring full, correct coverage after merges. Prioritize fidelity over speed.
 - Never infer urgency. If you perceive time pressure, assume there is none and ask the user before making trade-offs (a corrected expectation is not one).
 
@@ -1243,8 +1243,9 @@ evidence, deploy, growth, branch-freshness, spec-read, bypass-merge and out-of-b
 `<name>`, in parentheses after the guard, is the page name, not always the override name
 (parallel work: `parallel-work-open-pr`).
 **Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first.** Scoped rules
-(it and `hook-observers`) come with Minsky's file tools, and with native ones in the start checkout
-(`hook-observers`, being long, only as a pointer); else read them by path.
+(it and `hook-observers`) come with Minsky's file tools (`hook-observers`, being long, only as a
+pointer) and with Claude's own in the start checkout; else, and with Codex's own tools, read them by
+path.
 
 - **Parallel-work** (`parallel-work-guard`) — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
 - **Bypass-merge** (`bypass-merge-guard`) — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.
@@ -1426,7 +1427,7 @@ The two checklists that enforce this — content (does it carry what a decision 
 - `subagent-dispatch-cadence` — dispatch outcome taxonomy, escalation thresholds, SQL inspection patterns (investigating subagent outcomes)
 - `documentation-taxonomy` — doc-type taxonomy, homes, title patterns (authoring docs; `/create-task`, `/draft-rfc`, `/draft-adr` carry the workflow)
 - `architectural-bypass-prevention` — encapsulation/facade/initialization-guard patterns to prevent bypass of controlled interfaces (designing modules or interfaces)
-- `efficient-database-queries` — no database I/O in loops. Loads by itself on a read under `packages/domain/src`, `src/adapters`, `services/reviewer/src`, `src/cockpit` (not `web/`), `scripts` or `services/reviewer/scripts` (native, or Minsky's file tools); else read it by name before writing database code
+- `efficient-database-queries` — no database I/O in loops. Loads by itself on a read under `packages/domain/src`, `src/adapters`, `services/reviewer/src`, `src/cockpit` (not `web/`), `scripts` or `services/reviewer/scripts` (Minsky's file tools, or Claude's own in the start checkout); else, and with Codex's own tools, read it by name before writing database code
 - `git-safety` — destructive git operations (reset --hard, push --force, etc.) require the `git-safety` skill; ESLint `custom/no-unsafe-git-exec` backs it structurally
 - `json-parsing` — use `jq`, never `grep`/`awk`/`sed`, when parsing or filtering JSON command output
 - `ai-linter-autofix-guideline` — don't spend cycles hand-perfecting formatting the linter autofixes

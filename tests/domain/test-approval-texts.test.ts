@@ -21,12 +21,25 @@ const readFlat = (relPath: string): string =>
 const APPROVAL_BEFORE_ADJUSTING =
   /approval[^.]{0,40}\bbefore (adjusting|updating|changing|correcting) (a |an |the )?(test|expectation)/i;
 
+/** The same demand with the change named first, or "ask" in place of "approval". */
+const ADJUSTING_AFTER_APPROVAL =
+  /(before (adjusting|updating|changing|correcting) (a |an |the )?(test|expectation|assertion)[^.]{0,60}\b(approval|ask)\b|\bask\b[^.]{0,60}\bbefore (adjusting|updating|changing|correcting) (a |an |the )?(test|expectation|assertion))/i;
+
 describe("a corrected test expectation needs no approval, on every surface (mt#6230)", () => {
   test("the pattern catches the sentence this replaced", () => {
     const replaced =
       "If behavior legitimately changed, document it and get explicit user approval before adjusting tests.";
 
     expect(APPROVAL_BEFORE_ADJUSTING.test(replaced)).toBe(true);
+  });
+
+  test("the reversed-order pattern catches a made-up sentence", () => {
+    for (const madeUp of [
+      "Before changing a test, get approval from the principal.",
+      "Ask the user before updating assertions.",
+    ]) {
+      expect(ADJUSTING_AFTER_APPROVAL.test(madeUp)).toBe(true);
+    }
   });
 
   test("item 5 of test-expectations.mdc grants it", () => {
@@ -40,6 +53,7 @@ describe("a corrected test expectation needs no approval, on every surface (mt#6
       const text = readFlat(surface);
 
       expect(text).not.toMatch(APPROVAL_BEFORE_ADJUSTING);
+      expect(text).not.toMatch(ADJUSTING_AFTER_APPROVAL);
       expect(text).toContain("correcting an expectation needs no approval");
       expect(text).toContain("(a corrected expectation is not one)");
     });

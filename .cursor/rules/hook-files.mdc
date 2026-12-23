@@ -27,8 +27,9 @@ evidence, deploy, growth, branch-freshness, spec-read, bypass-merge and out-of-b
 `<name>`, in parentheses after the guard, is the page name, not always the override name
 (parallel work: `parallel-work-open-pr`).
 **Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first.** Scoped rules
-(it and `hook-observers`) come with Minsky's file tools, and with native ones in the start checkout
-(`hook-observers`, being long, only as a pointer); else read them by path.
+(it and `hook-observers`) come with Minsky's file tools (`hook-observers`, being long, only as a
+pointer) and with Claude's own in the start checkout; else, and with Codex's own tools, read them by
+path.
 
 - **Parallel-work** (`parallel-work-guard`) — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
 - **Bypass-merge** (`bypass-merge-guard`) — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.

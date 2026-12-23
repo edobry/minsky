@@ -5,7 +5,7 @@ paths: ['**/*.ts', '**/*.tsx', '**/*.js', '**/*.jsx']
 
 # Custom ESLint Rules
 
-Read this rule whole before you write or change TypeScript or JavaScript: it says what lint refuses.
+Read this rule whole before you write or change TypeScript or JavaScript: it says what the custom lint rules refuse.
 
 What the custom rules listed in `code-style.mdc` refuse, and what to write instead. This rule loads when editing TypeScript or JavaScript. The reasons, measurements and history stand at the top of each rule in `eslint-rules/`: read them before you change a rule.
 
