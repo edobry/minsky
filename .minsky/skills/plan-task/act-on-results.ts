@@ -76,7 +76,9 @@ item 1. Do not retry in a loop, and do not ask the principal to arrange a reader
    (i) \`tasks_status_set\` READY → IN-PROGRESS (a legal direct transition for this kind);
    (ii) do the investigation / state operation; (iii) record the deliverable in the spec via
    \`tasks_spec_patch\` under \`## Findings\`, \`## Outcome\`, or \`## Closeout evidence\`;
-   (iv) \`tasks_status_set\` → DONE, which is refused unless that evidence section is populated. Then
+   (iv) \`tasks_status_set\` → DONE, which is refused unless that evidence section is populated. It
+   is also refused while the spec has open boxes: the refusal lists them, and the same call with
+   \`accounting\` (\`{"rest": "delivered: <where>"}\`, dropped or moved boxes by id) passes. Then
    continue the conversation's next step as usual.
 
 4. **Continue the lifecycle: invoke \`/implement-task mt#X\` directly.** Do NOT stop and hand the

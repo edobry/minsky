@@ -97,7 +97,9 @@ mt#A (PLANNING), mt#B (TODO). Resolve one of: ...` followed by the three suggest
   caller through this gate server-side. Requires an injected `taskGraphService`
   (the MCP/CLI registry always injects one); direct domain callers without it
   skip the guard rather than fail.
-- `CLOSED` is not guarded — abandoning a parent with open children remains legal.
+- This guard does not look at `CLOSED`: abandoning a parent with open children remains
+  legal. `CLOSED` by hand is still asked about the task's own open boxes; see
+  "Closing by hand: open boxes" below.
 - Failure mode it prevents: a parent set DONE while its lynchpin child sat at PLANNING;
   the pinned regression fixture lives in
   `packages/domain/src/tasks/parent-done-closeout-guard.test.ts`. Umbrella-flavored
@@ -223,7 +225,8 @@ CLOSED      → TODO (reopen)
   (`## Findings summary`, `## Outcomes`) is refused, and the refusal says so rather than
   reporting the section as missing.
 - **The walk**: `tasks_status_set` READY → IN-PROGRESS → do the work → record findings
-  via `tasks_spec_patch` → `tasks_status_set` → DONE. `/plan-task` Step 4 encodes this
+  via `tasks_spec_patch` → `tasks_status_set` → DONE, with `accounting` when the spec
+  still has open boxes (see "Closing by hand: open boxes" below). `/plan-task` Step 4 encodes this
   (it skips the `/implement-task` chain-walk for this kind), and its gate criteria adapt:
   (b) accepts findings-shaped success criteria; (h) reports N/A.
 
@@ -327,6 +330,50 @@ CLOSED      → TODO (reopen)
 | CLOSED | closed | Canceled | Canceled |
 
 ---
+
+## Closing by hand: open boxes
+
+This holds for every kind. `tasks_status_set` to `DONE` or `CLOSED` is refused while the
+task text has open boxes (`- [ ]`) that are not accounted for. Nothing is changed, and the
+refusal lists each open box with a four-character id. The answer is the same call again
+with `accounting`:
+
+| What became of the boxes      | `accounting`                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------- |
+| Everything open was delivered | `{"rest": "delivered: <where>"}`                                                            |
+| Some were dropped or moved    | `{"a1b2": "dropped: <why>", "c3d4": "moved: <open task id>", "rest": "delivered: <where>"}` |
+| The task is a duplicate       | `{"rest": "duplicate: <task id>"}`                                                          |
+
+- A delivered box is ticked. A dropped or moved box stays unticked and gets a dated line
+  under `## Removed from the plan`, so it is not asked about again.
+- `rest` covers only delivered boxes. Dropped and moved boxes are named one by one.
+- An id that names no open box of the task is refused and named. A mistyped id is never
+  covered by `rest`.
+- `moved` needs a task that exists and is open. `duplicate` needs a task that exists and
+  is not the task itself; it takes no other entry, and it is checked and recorded also for
+  a task without open boxes.
+- A closing by hand that accounts for open boxes, or names a duplicate, writes one dated line
+  under `## Closing record`.
+- On the command line the entries are `--accounting "rest=delivered: <where>"`, repeated
+  once per entry.
+
+`BLOCKED` by hand needs one line with two parts, separated by `;`: what the task waits
+for, and who picks it up. Both parts must be there:
+`{"blocked": "<what it waits for>; <who picks it up>"}`. The line is written under
+`## Blocked`. The refusal shows the open boxes once.
+
+A merge is never refused for open boxes. The merge result lists them (`openBoxes`),
+whichever of the merge call and the webhook set the task to `DONE` first, and the task
+gets one line with their number under `## Closing record`. If that line cannot be
+written, the merge still succeeds and the result says why (`openBoxesNoteError`).
+
+Not handled yet:
+
+- A backend that keeps no task text (GitHub Issues) cannot save ticks or lines. The
+  closing goes through after the answer, and the reply says that nothing was saved
+  (`closingNotSaved`).
+- Open criteria that are plain list items, not boxes, are not asked about.
+- `rest: delivered` is taken at its word; nothing checks where the work was delivered.
 
 ## Workflow definition shape
 
