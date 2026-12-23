@@ -6,12 +6,15 @@ import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
 import {
   NOT_FROM_A_PERSON,
+  appResumes,
   chatSaid,
+  dequeued,
   fromApp,
   fromTerminal,
   typedWhileBusy,
   chatWorks,
   enqueued,
+  inBlocks,
   overAtTheEnd,
 } from "@minsky/domain/principal-words/fixtures";
 import { evaluateAskRows } from "../../../../.minsky/hooks/ask-verification";
@@ -188,6 +191,26 @@ describe("a yes the operator typed in a chat", () => {
     expect(result).toMatchObject({ recorded: false, refusal: "question-not-shown-when-typed" });
     expect(result.notice).toContain(STILL_OPEN);
     await expectStillOpen(repo, ask);
+  });
+
+  test("a yes sent after the ask is accepted, though the app once sent a sentence of its own (mt#6237)", async () => {
+    const { repo, ask } = await waitingAsk(APPROVAL);
+    const sent = (seconds: number, line: Line): Line[] =>
+      [enqueued(undefined, 0), dequeued(0), line].map((each) => secondsAfter(ask, seconds, each));
+    const deps = chatWith(
+      ...sent(-600, appResumes(0)),
+      secondsAfter(ask, -500, chatSaid("Going on.", 0)),
+      ...sent(-72, inBlocks("thanks", 0)),
+      secondsAfter(ask, 30, chatSaid(`Please answer: ${DOOR_TITLE}`, 0)),
+      ...sent(371, inBlocks(WORDS, 0))
+    );
+    const result = await answer(repo, ask, deps);
+    expect(result.refusal).toBeUndefined();
+    expect(result.ask.response).toMatchObject({
+      responder: OPERATOR,
+      answeredVia: "chat",
+      inChat: { at: secondsAfter(ask, 371, {})["timestamp"] },
+    });
   });
 
   test("the first message of a chat is not accepted", async () => {

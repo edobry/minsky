@@ -13,6 +13,10 @@
  * - **From any other terminal**: the operator, or the other name the caller gave.
  *   A weaker name is never raised to `operator`.
  *
+ * An agent's answer closes the ask. The chat that filed an ask for the operator
+ * is the one that asks him, so its plain answer is refused (mt#6237): most often
+ * it holds what he typed there, and closing the ask would take it from him.
+ *
  * - **Typed by the operator in a chat** (mt#6084): the caller names the chat and
  *   some of his exact words. Minsky finds the message itself in the chat's file,
  *   among the messages a person sent after the ask and its last change, reads
@@ -62,7 +66,8 @@ export const TYPED_WORDS_HELP =
   "same rules. If that tie is not certain, or words before the first number or after the last " +
   "answer may be meant for every part, nothing is recorded. " +
   "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
-  "never as the operator's, and opens no guard.";
+  "never as the operator's, and opens no guard; from the chat that filed the ask for the " +
+  "operator it is refused and nothing is recorded.";
 
 /** The parameters of `asks.respond` that name an answer typed in a chat. */
 export const typedWordsParams = {
@@ -129,10 +134,13 @@ export function resolveAnswerSource(input: {
   return { responder: agent ?? (input.requested?.trim() || OPERATOR), answeredVia: "cli" };
 }
 
+/** Is it the operator who has to answer? An open ask without a target waits for him too. */
+const isForTheOperator = (ask: Ask): boolean =>
+  !ask.routingTarget || ask.routingTarget === OPERATOR;
+
 /** What an agent has to know about the answer it just recorded, or `undefined`. */
 export function describeAgentAnswer(ask: Ask, source: AnswerSource): string | undefined {
-  if (source.responder === OPERATOR) return undefined;
-  if (ask.routingTarget && ask.routingTarget !== OPERATOR) return undefined;
+  if (source.responder === OPERATOR || !isForTheOperator(ask)) return undefined;
   return (
     `Recorded as an answer from ${source.responder}, not from the operator. ` +
     "This ask is now closed and the operator can no longer answer it. It opens no guard, and a " +
@@ -167,7 +175,7 @@ export type RespondToAskResult = {
   /** `false` when nothing was recorded and the ask is still open. Absent otherwise. */
   recorded?: false;
   /** Why nothing was recorded. */
-  refusal?: TypedAnswerRefusal;
+  refusal?: TypedAnswerRefusal | "asker-answers-itself";
 };
 
 /**
@@ -251,6 +259,37 @@ export async function respondToAsk(
   });
 
   return { ask };
+}
+
+/**
+ * Record a plain answer, without `chat` and `quote`, that came in over a command.
+ *
+ * Refused, with nothing stored, when the chat that filed an ask for the operator
+ * answers it itself. The refusal names the fields that record his typed answer:
+ * a client that connected before they existed does not show them (mt#6237).
+ */
+export async function respondAsCaller(
+  repo: AskRepository,
+  params: RespondToAskParams
+): Promise<RespondToAskResult> {
+  const ask = await repo.getById(params.id);
+  const asksHimself =
+    ask?.state === "suspended" &&
+    params.responder !== OPERATOR &&
+    ask.filedByAgentId === params.responder &&
+    isForTheOperator(ask);
+  if (!asksHimself) return respondToAsk(repo, params);
+  return {
+    ask,
+    recorded: false,
+    refusal: "asker-answers-itself",
+    notice:
+      "Nothing was recorded and the ask is still open. This chat filed the ask for the " +
+      "operator, so it cannot answer it itself. If he typed his answer in a chat, call again " +
+      "with `chat` (the id of that chat), `quote` (some of his exact words) and, when the ask " +
+      "has options, `option`. The server takes these fields also when your list of this tool's " +
+      "fields does not show them. To withdraw the ask, use asks_cancel.",
+  };
 }
 
 /** What the lookup of typed words needs from outside. Injected, so a test reads no real chat. */

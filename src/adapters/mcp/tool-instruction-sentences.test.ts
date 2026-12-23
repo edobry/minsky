@@ -140,3 +140,13 @@ describe("tool descriptions, as the tool list carries them (mt#6236)", () => {
     expect(toolOf(command)?.description).toEndWith(` ${sentence}`);
   });
 });
+
+describe("the fields an agent needs for an ask, as the tool list carries them (mt#6237)", () => {
+  test.each([
+    ["asks.respond", ["chat", "quote", "option"]],
+    ["asks.create", ["downsideIfWrong"]],
+  ])("%s", (command, fields) => {
+    const properties = toolOf(command)?.inputSchema.properties;
+    for (const field of fields) expect(properties?.[field]?.description).toBeTruthy();
+  });
+});

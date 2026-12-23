@@ -354,7 +354,7 @@ export function readTypedMessages(lines: readonly unknown[]): TypedMessage[] {
     const candidate = judge(line);
     if (!candidate?.words) {
       const text = candidate ? candidate.maybeShown.trim() : textOfTheApp(line);
-      const from = (candidate?.raw && queue.waitedSince(candidate.raw)) || at;
+      const from = (candidate && queue.waitedSince(line, candidate.raw)) || at;
       // A line that waited stands in the file with the time it began to wait.
       const to = isHandedOverMidTurn(line) ? Math.max(at, latest) : at;
       const written = timed ? { from: Math.min(from, at), to } : ANY_TIME;

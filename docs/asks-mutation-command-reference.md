@@ -101,6 +101,12 @@ guard, and a blocking wait on it ends without a decision. Do not file the questi
 closed ask by its id only to report what happened, do not act on it, and go on with the gated work
 only when the operator confirms separately. To withdraw an ask, use `asks_cancel` and not an answer.
 
+The chat that filed an ask for the operator cannot answer it this way: nothing is recorded, the ask
+stays open, and the result has `recorded: false` and `refusal: "asker-answers-itself"`. What the
+operator typed is recorded with `chat`, `quote` and `option`. The server takes these fields also when
+the client's field list does not show them: a client can keep the list it read when it connected.
+Reconnecting the client to Minsky (`/mcp` in Claude Code) loads the current one.
+
 **With `chat` and `quote`: an answer the operator typed in a chat.** The agent passes `chat` (the id
 of the Claude chat), `quote` (some of his exact words, in whole words) and, when the ask has
 options, `option`. Minsky opens that chat's file itself and looks for the words among the messages a

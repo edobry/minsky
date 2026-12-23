@@ -3,12 +3,14 @@ import { describe, expect, test } from "bun:test";
 import { chatReader, claudeChatFiles, readClaudeChat, type ChatFileIo } from "./chat-file";
 import {
   NOT_FROM_A_PERSON,
+  appResumes,
   chatSaid,
   chatWorks,
   dequeued,
   enqueued,
   fromApp,
   fromTerminal,
+  inBlocks,
   marked,
   minuteAt,
   overAtTheEnd,
@@ -418,6 +420,109 @@ describe("a message that waited while the chat was busy", () => {
     const lines = chat(enqueued(REPLY, 3), overAtTheEnd(REPLY, 7));
     expect(findTypedWords([lines], "no", ASKED)).toMatchObject({ found: false, why: "too-old" });
     expect(findTypedWords([lines], "no", new Date(minuteAt(2))).found).toBe(true);
+  });
+});
+
+describe("a record without a text belongs to one line, whoever wrote that line", () => {
+  const YES = "yes, paint it";
+  const sentIdle = (line: Record<string, unknown>, minute: number) => [
+    enqueued(undefined, minute),
+    dequeued(minute),
+    line,
+  ];
+  const ats = (lines: unknown[]) => readTypedMessages(lines).map(({ at }) => at);
+
+  test("the app's own sentence takes its record with it, so later messages keep their own time", () => {
+    const lines = [
+      OPENING,
+      chatSaid("Working.", 1),
+      ...sentIdle(appResumes(2), 2),
+      chatSaid("Done.", 3),
+      ...sentIdle(inBlocks("thanks", 4), 4),
+      chatSaid("Paint the door?", 5),
+      ...sentIdle(inBlocks(YES, 7), 7),
+    ];
+    // The app's sentence is no message of his, and is not counted as one.
+    expect(ats(lines)).toEqual([minuteAt(4), minuteAt(7)]);
+    expect(readTypedMessages(lines).at(-1)).toMatchObject({
+      typingTimeKnown: true,
+      overtaken: false,
+    });
+    const search = findTypedWords([lines], YES, new Date(minuteAt(6)));
+    expect(search).toMatchObject({ found: true, message: { at: minuteAt(7) } });
+    // Before the ask is still before the ask.
+    expect(findTypedWords([lines], "thanks", new Date(minuteAt(6)))).toMatchObject({
+      found: false,
+      why: "too-old",
+      searched: 2,
+    });
+  });
+
+  test("a line of his that holds no words takes its record with it", () => {
+    const file = inBlocks("", 2, { message: { role: "user", content: [{ type: "document" }] } });
+    const lines = [OPENING, ...sentIdle(file, 2), chatSaid("Done.", 3)];
+    expect(ats([...lines, ...sentIdle(inBlocks(YES, 7), 7)])).toEqual([minuteAt(7)]);
+  });
+
+  test("so does another writer's line that was handed over in the middle of a turn", () => {
+    const note = typedWhileBusy("", 2, "task-notification");
+    const attachment = note["attachment"] as Record<string, unknown>;
+    const inList = { ...attachment, prompt: [{ type: "text", text: "a notice" }] };
+    const lines = [OPENING, enqueued(undefined, 2), chatWorks(3), { ...note, attachment: inList }];
+    expect(ats([...lines, ...sentIdle(inBlocks(YES, 7), 7)])).toEqual([minuteAt(7)]);
+  });
+
+  test.each<[string, unknown[]]>([
+    [
+      "a peer's line, whose text is not that of its record",
+      [
+        enqueued("a wrapped note", 2),
+        enqueued(undefined, 3),
+        dequeued(4),
+        marked("a note", 4, { origin: { kind: "peer" }, isMeta: true, promptSource: "system" }),
+      ],
+    ],
+    [
+      "skill text that was not sent through the queue",
+      [
+        enqueued(undefined, 3),
+        dequeued(4),
+        marked("", 4, {
+          isMeta: true,
+          message: { role: "user", content: [{ type: "text", text: "skill text" }] },
+        }),
+      ],
+    ],
+  ])("%s leaves his waiting record alone", (_what, before) => {
+    const lines = [OPENING, ...before, chatSaid("Paint the door?", 5), dequeued(7)];
+    expect(readTypedMessages([...lines, inBlocks(YES, 7)]).at(-1)).toMatchObject({
+      at: minuteAt(3),
+      typingTimeKnown: true,
+      overtaken: true,
+    });
+  });
+
+  test("when his message waits beside the app's sentence, either record may be his", () => {
+    const LIST = "1. sand it\n2. paint it";
+    const lines = [
+      OPENING,
+      enqueued(undefined, 2),
+      chatSaid(LIST, 3),
+      enqueued(undefined, 4),
+      dequeued(5),
+      appResumes(5),
+      chatWorks(6),
+      dequeued(7),
+      inBlocks("1. yes\n2. no", 7),
+    ];
+    // The earlier moment counts against the ask, and the list may not have been on his screen.
+    expect(readTypedMessages(lines).at(-1)).toMatchObject({
+      at: minuteAt(2),
+      typingTimeKnown: true,
+      overtaken: true,
+      numberedBefore: [LIST],
+      numberedShown: [false],
+    });
   });
 });
 

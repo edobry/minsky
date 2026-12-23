@@ -266,7 +266,8 @@ describe("the Layer 1 fallback names the connection, not the server process (mt#
 });
 
 describe("the real asks.respond over MCP (mt#2898)", () => {
-  test("an answer sent as the operator is stored as the calling agent's", async () => {
+  /** Answer an ask that waits for the operator, as an agent does; gives the ask after it and the result. */
+  async function answerAsAgent(filedByAgentId?: string) {
     const repo = new FakeAskRepository();
     const ask = await repo.create({
       kind: "authorization.approve",
@@ -275,6 +276,7 @@ describe("the real asks.respond over MCP (mt#2898)", () => {
       title: "Fixture ask",
       question: "Harmless fixture question",
       routingTarget: "operator",
+      filedByAgentId,
     });
     repo._seedAtState({ ...ask, state: "suspended", routingTarget: "operator" });
 
@@ -304,14 +306,25 @@ describe("the real asks.respond over MCP (mt#2898)", () => {
       _meta: { [AGENT_ID_META_KEY]: DECLARED_AGENT_ID },
     });
 
-    expect((await repo.getById(ask.id))?.response).toMatchObject({
+    await client.close();
+    await server.close();
+    return { stored: await repo.getById(ask.id), result: JSON.stringify(content) };
+  }
+
+  test("an answer sent as the operator is stored as the calling agent's", async () => {
+    const { stored, result } = await answerAsAgent();
+    expect(stored?.response).toMatchObject({
       responder: DECLARED_AGENT_ID,
       answeredVia: "mcp",
       payload: { message: "approved" },
     });
-    expect(JSON.stringify(content)).toContain("not from the operator");
+    expect(result).toContain("not from the operator");
+  });
 
-    await client.close();
-    await server.close();
+  test("the chat that filed the ask cannot close it so, and is told which fields to give (mt#6237)", async () => {
+    const { stored, result } = await answerAsAgent(DECLARED_AGENT_ID);
+    expect(stored?.state).toBe("suspended");
+    expect(stored?.response).toBeUndefined();
+    for (const name of ["`chat`", "`quote`", "`option`"]) expect(result).toContain(name);
   });
 });

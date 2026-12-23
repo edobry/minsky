@@ -113,7 +113,7 @@ import {
   machineTypedAnswerDeps,
   refuseStrayTypedParams,
   resolveAnswerSource,
-  respondToAsk,
+  respondAsCaller,
   respondWithTypedWords,
   typedWordsParams,
   type RespondToAskResult,
@@ -2220,7 +2220,7 @@ export function registerAsksCommands(
               },
               machineTypedAnswerDeps()
             )
-          : respondToAsk(repo, { id, message: params.message as string, ...source });
+          : respondAsCaller(repo, { id, message: params.message as string, ...source });
 
         return answered.then(async (result) => {
           // Nothing recorded: no event, no wake, and the ask is still open (mt#6084).
