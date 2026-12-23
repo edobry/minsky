@@ -5,6 +5,8 @@ paths: ['.minsky/hooks/**', '.claude/hooks/**']
 
 # Hook Observers
 
+Read this rule whole before you add, change or rely on a non-blocking observer hook.
+
 NON-BLOCKING hooks: detectors, injection, reminders, trackers, SessionEnd ingest — no
 decisions. Gates + compile workflow: `hook-files`.
 

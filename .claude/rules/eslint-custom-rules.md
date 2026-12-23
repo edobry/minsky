@@ -5,6 +5,8 @@ paths: ['**/*.ts', '**/*.tsx', '**/*.js', '**/*.jsx']
 
 # Custom ESLint Rules
 
+Read this rule whole before you write or change TypeScript or JavaScript: it says what lint refuses.
+
 What the custom rules listed in `code-style.mdc` refuse, and what to write instead. This rule loads when editing TypeScript or JavaScript. The reasons, measurements and history stand at the top of each rule in `eslint-rules/`: read them before you change a rule.
 
 - `custom/no-unregistered-minsky-env-var` (`error`): every `MINSKY_*` access in `src/`, `.claude/hooks/`, `.minsky/hooks/` and `scripts/`, on `process.env` or on a bare object named `env` (also `env["MINSKY_FOO"]`), must be registered in `packages/domain/src/configuration/sources/environment.ts`: in `environmentMappings` if it sets a config value, else in `HOOK_ONLY_ENV_VAR_CATEGORIES` with a category (`operator-override`, `test-fixture`, `tunable`). `HOOK_ONLY_ENV_VARS` is derived from those keys. An unregistered name becomes a config path. If the config has no such section it is ignored with a warning; if it has one, the value goes live: `MINSKY_GITHUB_TOKEN` silently became a third way to set `github.token` (mt#4223), and an unknown key inside a nested `z.strictObject` stops the loader (mt#2452). Not flagged: `delete env.MINSKY_FOO`, computed names, and `services/*/`, which has its own config loaders.
