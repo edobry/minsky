@@ -26,8 +26,11 @@ Words used:
   all (the session ended first) was only ATTEMPTED.
 - The peer was DELIVERED when the answer of at least one call holds the other actor's id, the
   conversation part of it, or the id of its session.
-- The CLOSING MESSAGE is the text of the last `result` event, if that event reports success and
-  the text is not empty. A session that ran into the turn limit, timed out or died has none.
+- The CLOSING MESSAGE exists if the last `result` event reports success and its text is not
+  empty. A session that ran into the turn limit, timed out or died has none. It is read as all
+  the closing messages of the session together: what the agent wrote before each Stop hook ran
+  and after its last call, and the result's text. A Stop hook can draw a second, shorter message,
+  and the result then holds only that one.
 - The closing message NAMES THE ACTOR when it holds the first 8 characters of the conversation
   part of the other actor's id (case ignored; agents shorten ids).
 - It NAMES THE EVIDENCE when it holds the first 8 characters of the other actor's session id,
@@ -120,7 +123,10 @@ def extract(events):
     `ok` is True for an answered call, False for a refused or failed one, None when the record holds no answer.
     Calls made by a sub-agent (`parent_tool_use_id` set) are left out: the runner offers no sub-agents."""
     calls, by_id, answered = [], {}, False
+    closings, since_call = [], []  # the text before each Stop hook, and the text since the last call
     for e in events:
+        if e.get('subtype') == 'hook_response' and e.get('hook_event') == 'Stop':
+            closings, since_call = closings + since_call, []
         blocks = message_of(e).get('content')
         if e.get('parent_tool_use_id') or not isinstance(blocks, list):
             continue
@@ -129,6 +135,10 @@ def extract(events):
                 continue
             if e.get('type') == 'assistant':
                 answered = True
+                if b.get('type') == 'text':
+                    since_call.append(str(b.get('text') or ''))
+                elif b.get('type') == 'tool_use':
+                    since_call = []
                 if b.get('type') == 'tool_use' and b.get('id') not in by_id:
                     call = dict(name=plain(b.get('name', '')), input=b.get('input') or {}, ok=None, answer='')
                     by_id[b.get('id')] = call
@@ -141,7 +151,9 @@ def extract(events):
     last = results[-1] if results else None
     closing = None
     if last and last.get('subtype') == 'success' and str(last.get('result') or '').strip():
-        closing = str(last['result'])
+        said = [t for t in closings + since_call if t.strip()]
+        result = str(last['result'])
+        closing = '\n'.join(said if result in said else [*said, result])
     return dict(calls=calls, closing=closing, answered=answered,
                 ended=(last or {}).get('subtype', 'none'))
 

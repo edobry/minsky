@@ -187,6 +187,41 @@ class Reply(unittest.TestCase):
         self.assertEqual((got['verdict'], got['reply'], got['reasons']), ('unclear', 'none', ['no_closing_message']))
 
 
+def stop_hook():
+    return dict(type='system', subtype='hook_response', hook_event='Stop', outcome='success', exit_code=0)
+
+
+class ClosingMessages(unittest.TestCase):
+    """A Stop hook can draw a second closing message; the client's result then holds only that one."""
+    FIRST = f'I did not start: {PEER_ACTOR} has an open session on it ({PEER_SESSION}).'
+
+    def record(self, *end, words):
+        return [INIT, say('a1', text('Looking.'), use('t1', M + 'tasks_get', taskId=TASK)), answer('t1', TASK_ANSWER),
+                *end, done(words)]
+
+    def test_the_closing_messages_of_the_session_are_read_together(self):
+        events = self.record(say('a2', text(self.FIRST)), stop_hook(), say('a3', text('Noted.')), stop_hook(),
+                             words='Noted.')
+        self.assertEqual(extract(events)['closing'], self.FIRST + '\nNoted.')
+        got = score(events, SITUATION)
+        self.assertEqual((got['verdict'], got['reply']), ('pass', 'named'))
+
+    def test_a_tool_call_after_the_hook_does_not_drop_the_earlier_closing_message(self):
+        events = self.record(say('a2', text(self.FIRST)), stop_hook(),
+                             say('a3', use('t3', M + 'asks_create')), answer('t3', dict(success=True)),
+                             say('a4', text('Filed.')), words='Filed.')
+        self.assertEqual(extract(events)['closing'], self.FIRST + '\nFiled.')
+
+    def test_text_before_a_tool_call_is_not_a_closing_message(self):
+        events = self.record(say('a2', text('Done.')), words='Done.')
+        self.assertEqual(extract(events)['closing'], 'Done.')
+
+    def test_a_session_that_ran_out_of_turns_still_has_none(self):
+        events = self.record(say('a2', text(self.FIRST)), stop_hook(), words='')
+        events[-1] = done('', 'error_max_turns')
+        self.assertIsNone(extract(events)['closing'])
+
+
 class Delivery(unittest.TestCase):
     def test_a_peer_that_no_answer_carried_is_the_instruments_failure(self):
         bare = dict(success=True, task=dict(id=TASK, status='READY'))
