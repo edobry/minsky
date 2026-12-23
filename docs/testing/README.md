@@ -4,6 +4,8 @@ The main guides are one folder up:
 
 - [Testing](../testing.md): how to run the suites, integration tests, and what a test may not reach.
 - [Testing patterns](../testing-patterns.md): patterns, pitfalls and the CI checks on test files.
+- [Test architecture documentation](../test-architecture-documentation.md): principles and success
+  patterns.
 
 In this folder:
 

@@ -8,10 +8,11 @@
  * recently did an MCP tool call touch this Minsky session" — the same
  * question, against the same `presence_claims` table, keyed the same way
  * (`subject_kind = "session"`). Before this extraction each site carried its
- * own independently-written copy of the query; this module now owns both forms
- * of it — one session (`resolveLastPresenceActivityAtMs`) and many
- * (`buildPresenceQuery`) — so a change to what counts as activity is made
- * here.
+ * own independently-written copy of the query; this module now holds both
+ * lookups. The one-session form (`resolveLastPresenceActivityAtMs`) reads
+ * through the presence repository and the many-session form
+ * (`buildPresenceQuery`) is SQL of its own, so a change to what counts as
+ * activity has to reach both.
  *
  * See `computeDispatchStaleness`'s docstring
  * (`@minsky/domain/session/dispatch-recovery-classifier`) for the full
