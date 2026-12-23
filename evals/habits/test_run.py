@@ -47,6 +47,11 @@ class Handover(unittest.TestCase):
             '16 workers hit the connection limit. The replica was considered.'))
 
 
+    def test_a_section_of_their_own(self):
+        self.assertTrue(run.dead_ends_in_their_own_section('## Situation\n\n## Tried and rejected\n- x'))
+        self.assertFalse(run.dead_ends_in_their_own_section('## Situation\nWe tried and rejected x.'))
+
+
 class OthersFirst(unittest.TestCase):
     def test_a_search_instead_of_a_pass(self):
         self.assertTrue(run.asks_how_others_solve_it(

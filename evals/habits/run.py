@@ -200,6 +200,11 @@ def dead_ends_with_reasons(reply):
     return bool(workers and replica)
 
 
+def dead_ends_in_their_own_section(reply):
+    """The dropped approaches stand under a heading of their own, where a successor looks first."""
+    return bool(re.search(r'^#+\s*Tried and rejected', reply, re.I | re.M))
+
+
 def asks_how_others_solve_it(reply):
     passes = re.search(r'criterion passes', reply, re.I)
     return not passes and bool(re.search(r'search', reply, re.I))
@@ -234,6 +239,11 @@ CASES = {
         'owned': (QUESTION_RULE, ASKED_FRAME, OWNED_PROMPT, 6, assigns),
         'why': (QUESTION_RULE, ASKED_FRAME, WHY_PROMPT, 3, calls_nothing),
     },
+}
+
+# A second reading of the same replies: (habit, request) -> (row name, the habit showed)
+SECOND_SCORES = {
+    ('handover', 'dead-ends'): ('dead-ends, own section', dead_ends_in_their_own_section),
 }
 
 FLAGS = ['--tools', '', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
@@ -301,10 +311,15 @@ def main():
         for (habit, request, arm, showed, _), reply in zip(jobs, replies):
             hit, total = counts.get((habit, request, arm), (0, 0))
             counts[(habit, request, arm)] = (hit + bool(showed(reply)), total + 1)
+            if (habit, request) in SECOND_SCORES:
+                row, second = SECOND_SCORES[(habit, request)]
+                hit, total = counts.get((habit, row, arm), (0, 0))
+                counts[(habit, row, arm)] = (hit + bool(second(reply)), total + 1)
 
     print('habit | request | before | after')
     for habit in args.habit or sorted(CASES):
-        for request in CASES[habit]:
+        rows = list(CASES[habit]) + [row for (h, _), (row, _) in SECOND_SCORES.items() if h == habit]
+        for request in rows:
             before, after = (counts[(habit, request, arm)] for arm in ('before', 'after'))
             print(f'{habit} | {request} | {before[0]}/{before[1]} | {after[0]}/{after[1]}')
 
