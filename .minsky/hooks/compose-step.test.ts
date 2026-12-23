@@ -272,11 +272,18 @@ describe("the note", () => {
     expect(note.startsWith("[compose-step] ")).toBe(true);
     expect(note).toContain("`principal_compose`");
     expect(note).toContain("unchanged, as your only closing message");
-    expect(note).toContain('minsky principal compose --json --true-now=… -- "<asked>"');
-    expect(note).not.toContain("--name=text");
+    // The option form in full, so that no `--help` call is needed.
+    expect(note).toContain(
+      "minsky principal compose --json --true-now=… --decisions=… --needed=… --problems=… " +
+        '--words=… --last-messages=… -- "<asked>"'
+    );
     expect(note).toContain("a direct question that needs a direct answer");
-    expect(note).toContain("not finished");
-    expect(note.length).toBeLessThan(700);
+    // Was "the work is not finished": a supervisor's work is almost always running.
+    expect(note).not.toContain("not finished");
+    expect(note).toContain("you go on working in this same turn");
+    expect(note).toContain("workers or background jobs still run");
+    // Was 700: the option names and the sentence about running workers were added.
+    expect(note.length).toBeLessThan(800);
   });
 
   test("comes again in the next turn", () => {
@@ -506,6 +513,128 @@ describe("the check at the end of the turn", () => {
     expect(composeResultsSince(chat, NOW + 65_000)).toEqual([]);
     expect(composeResultsSince(chat, NOW + 3_600_000)).toEqual([]);
     expect(composeResultsSince(chat, Number.POSITIVE_INFINITY)).toEqual([]);
+  });
+});
+
+describe("a compose run in the shell", () => {
+  const message =
+    "The export works again, and the two old files are renamed.\n\n" +
+    "Nothing is needed from you now. One check is still open and runs tonight.";
+  const edited = `${message.split("\n\n")[0]}\n\nI added a line of my own.`;
+  // Three ways an agent printed the answer of `--json`, none of them plain JSON.
+  const keyValue = `composed: true\ninputTokens: 10\nmessage: ${message}\nmodel: m\nsuccess: true`;
+  const filtered = `exit 0\ncomposed,message,success\ntrue\n${message}`;
+  const cut = JSON.stringify({ composed: true, message }, null, 2)
+    .split("\n")
+    .slice(0, 3)
+    .join("\n");
+
+  test.each([
+    ["key and value lines", keyValue],
+    ["filtered output", filtered],
+    ["JSON with its end cut off", cut],
+    ["the message alone", message],
+  ])("posted as returned, printed as %s, is composed", (_name, result) => {
+    expect(classifyClosing(message, [result])).toBe("composed");
+  });
+
+  test.each([
+    ["key and value lines", keyValue],
+    ["the message alone", message],
+  ])("posted edited, printed as %s, is changed", (_name, result) => {
+    expect(classifyClosing(edited, [result])).toBe("changed");
+  });
+
+  test.each([
+    ["a refusal as JSON", wireNotComposed],
+    ["a refusal as key and value lines", `composed: false\nerror: ${NOT_COMPOSED}`],
+    ["a shell error", "Exit code 1\nerror: unknown option '--true'"],
+    ["only an exit status", "exit 0"],
+    ["nothing", ""],
+  ])("%s is failed", (_name, result) => {
+    expect(classifyClosing(message, [result])).toBe("failed");
+  });
+});
+
+describe("a turn no person started", () => {
+  /** A stored prompt line, as the harness writes it: who started the turn is `turnOrigin`. */
+  const startedBy = (turnOrigin: string, seconds: number, text: string) => ({
+    type: "user",
+    timestamp: after(seconds),
+    turnOrigin,
+    isMeta: true,
+    message: { content: text },
+  });
+  // No envelope and no leading tag, so the text alone reads like a typed message.
+  const TIMER = "Daily check, set by this chat. Read the list and report.";
+  const atCall = (deps: Fake): string[] => calls(deps, 15, { transcript_path: "/made-up/c.jsonl" });
+
+  test.each(["scheduled", "peer", "task_notification"])(
+    "gets no note and no missed line when the chat stores it as %s",
+    (turnOrigin) => {
+      const deps = fake();
+      deps.transcript = stored(startedBy(turnOrigin, 0, TIMER));
+      run(prompt(TIMER), deps);
+      expect(atCall(deps)).toEqual([]);
+      run(stop("All checked."), deps);
+      expect(deps.logs).toEqual([
+        { timestamp: after(0), event: "no-note", conversationId: CHAT, calls: 15, turnOrigin },
+      ]);
+    }
+  );
+
+  test("a compaction summary does not decide who started the turn", () => {
+    const deps = fake();
+    const summary = { ...startedBy("human", 30, "A summary."), isCompactSummary: true };
+    deps.transcript = stored(startedBy("scheduled", 0, TIMER), summary);
+    run(prompt(TIMER), deps);
+    expect(atCall(deps)).toEqual([]);
+  });
+
+  test("a typed turn with a compaction in it keeps its note", () => {
+    const deps = fake();
+    const summary = { ...startedBy("peer", 30, "A summary."), isCompactSummary: true };
+    deps.transcript = stored({ ...startedBy("human", 0, REQUEST), isMeta: false }, summary);
+    run(prompt(REQUEST), deps);
+    expect(atCall(deps)).toEqual([formatNote(15)]);
+  });
+
+  test("a message Eugene sent into such a turn brings the note back", () => {
+    const deps = fake();
+    deps.transcript = stored(startedBy("scheduled", 0, TIMER), queued(30, "human", REQUEST));
+    run(prompt(REQUEST), deps);
+    expect(atCall(deps)).toEqual([formatNote(15)]);
+  });
+
+  test("an unreadable chat leaves the decision to the prompt, and says so", () => {
+    const deps = fake();
+    deps.transcript = new Error("no such file");
+    run(prompt(REQUEST), deps);
+    expect(atCall(deps)).toEqual([formatNote(15)]);
+    expect(deps.logs.map((l) => l["event"])).toEqual(["transcript-unreadable", "note"]);
+  });
+
+  test("the continuation text after a compaction starts no turn of Eugene's", () => {
+    const deps = fake();
+    run(prompt("This session is being continued from a previous conversation."), deps);
+    expect(calls(deps, 20)).toEqual([]);
+  });
+
+  test("the replay counts it as started by a machine", () => {
+    const counts = emptyCounts();
+    const closing = {
+      type: "assistant",
+      timestamp: after(60),
+      message: { id: "m1", stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] },
+    };
+    const typedFirst = { ...typedAt(-60, REQUEST), entrypoint: "cli" };
+    tallyTranscript(
+      stored(typedFirst, startedBy("scheduled", 0, TIMER), closing),
+      NOW - 3_600_000,
+      NOW + 3_600_000,
+      counts
+    );
+    expect(counts).toMatchObject({ closing: 1, machineStarted: 1, eugeneStarted: 0 });
   });
 });
 
