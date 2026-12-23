@@ -284,7 +284,9 @@ export class PreCommitHook {
      * and on CI, where only the limit within one commit holds; the entry point passes the real
      * ones.
      */
-    private typecheckPlaces?: MachinePlaces
+    private typecheckPlaces?: MachinePlaces,
+    /** Test seam: every step of `run()` goes through this, by name, so a test can pick outcomes. */
+    private runStep: typeof runInstrumentedStep = runInstrumentedStep
   ) {}
 
   /**
@@ -299,7 +301,7 @@ export class PreCommitHook {
     fn: () => Promise<HookResult>,
     overrideEnvVar?: string
   ): Promise<HookResult> {
-    return runInstrumentedStep(guardName, fn, overrideEnvVar);
+    return this.runStep(guardName, fn, overrideEnvVar);
   }
 
   /**

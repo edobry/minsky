@@ -22,6 +22,7 @@ import {
   isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCapacityWaitInvocation,
   isCompileInvocation,
   isHostedMcpServer,
   isMcpStartStdio,
@@ -149,6 +150,12 @@ describe("capacity recommendation startup", () => {
     expect(isCapacityPlansInvocation(command(category, group, "plans"))).toBe(true);
     expect(isCapacityPlansInvocation(command(category, group, leaf))).toBe(false);
     expect(isCapacityPlansInvocation(command(category, "plans"))).toBe(false);
+  });
+
+  test("allows the wait command without initializing persistence", () => {
+    expect(isCapacityWaitInvocation(command(category, group, "wait"))).toBe(true);
+    expect(isCapacityWaitInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityWaitInvocation(command(category, "wait"))).toBe(false);
   });
 
   describe("plans through the real CLI tree, with debug logging on (mt#5961)", () => {

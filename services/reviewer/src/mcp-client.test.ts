@@ -423,3 +423,80 @@ describe("callMcp — initialize handshake", () => {
     expect(result.ok).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// callMcp: how the tools/call answer is read
+// ---------------------------------------------------------------------------
+
+/** One tools/call through the handshake, answered with `response`. */
+async function callAnsweredWith(response: () => Response) {
+  setupHandshakeFetch(response);
+  const { callMcp } = await import("./mcp-client");
+  return callMcp(
+    "session.list",
+    {},
+    { mcpUrl: CONFIG_WITH_MCP.mcpUrl as string, mcpToken: CONFIG_WITH_MCP.mcpToken as string }
+  );
+}
+
+const rpcResult = (result: unknown) => ({ jsonrpc: "2.0", id: 2, result });
+
+describe("callMcp — reading the tool result", () => {
+  test("a result with isError is a tool-error, not a success", async () => {
+    const result = await callAnsweredWith(() =>
+      mockJsonResponse(
+        rpcResult({ isError: true, content: [{ type: "text", text: "tool execution failed" }] })
+      )
+    );
+
+    expect(result).toMatchObject({ ok: false, reason: "tool-error" });
+  });
+
+  test.each([401, 500])("HTTP %i is an http-error carrying the status", async (status) => {
+    const result = await callAnsweredWith(() => new Response("server said no", { status }));
+
+    expect(result).toMatchObject({ ok: false, reason: "http-error", httpStatus: status });
+  });
+
+  test("an event-stream answer is read from its LAST data event", async () => {
+    const progress = { type: "progress", message: "working" };
+    const answer = rpcResult({ content: [{ type: "text", text: "from the last event" }] });
+    const body = `data: ${JSON.stringify(progress)}\n\ndata: ${JSON.stringify(answer)}\n\n`;
+
+    const result = await callAnsweredWith(
+      () => new Response(body, { headers: { "Content-Type": "text/event-stream" } })
+    );
+
+    expect(result).toMatchObject({ ok: true, contentText: "from the last event" });
+  });
+
+  test("a type:'json' entry is returned as contentJson, apart from the text", async () => {
+    const result = await callAnsweredWith(() =>
+      mockJsonResponse(
+        rpcResult({
+          content: [
+            { type: "json", json: { tier: 2 } },
+            { type: "text", text: "beside it" },
+          ],
+        })
+      )
+    );
+
+    expect(result).toMatchObject({ ok: true, contentJson: { tier: 2 }, contentText: "beside it" });
+  });
+
+  test("text in several parts is joined in order", async () => {
+    const result = await callAnsweredWith(() =>
+      mockJsonResponse(
+        rpcResult({
+          content: [
+            { type: "text", text: '{"tier":' },
+            { type: "text", text: "1}" },
+          ],
+        })
+      )
+    );
+
+    expect(result).toMatchObject({ ok: true, contentText: '{"tier":1}', contentJson: null });
+  });
+});
