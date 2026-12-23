@@ -149,15 +149,12 @@ export function convertParametersToZodSchema(
  * `normalizeCliParameters` in `parameter-mapper.ts` for the CLI-side mirror
  * of the same gap.
  *
- * This also closes the MCP-only "required is unenforced" gap (mt#3144): the
- * MCP dispatch pipeline never runs `.parse()`/`.safeParse()` against incoming
- * tool-call args anywhere else. `src/mcp/server.ts`'s CallTool handler passes
- * `request.params.arguments` straight to `tool.handler(...)` with no schema
- * validation (server.ts:1032-1150), and `src/mcp/command-mapper.ts`'s
- * `enforceDeclaredParams` (mt#2778) checks only the KEY SET, not values —
- * its own comment says so explicitly: "Value/type/required/default
- * enforcement is deliberately out of scope here (mt#2705 / mt#1638 own that
- * trajectory)" (command-mapper.ts:111-112). So a `required: true` parameter
+ * This also closes the MCP-only "required is unenforced" gap (mt#3144):
+ * `src/mcp/server.ts`'s CallTool handler passes `request.params.arguments` to
+ * `tool.handler(...)` with no schema validation. `src/mcp/command-mapper.ts`
+ * checks the parameter names (`enforceDeclaredParams`, mt#2778) and converts a
+ * boolean sent as text (mt#6139); for shared commands it leaves every other
+ * value check to this function. So a `required: true` parameter
  * previously reached `execute()` as `undefined` when omitted and crashed on
  * first dereference with an unhelpful raw error (the memory.create
  * incident: `content: z.string()`, `required: true`, no defensive guard,
@@ -180,14 +177,14 @@ function convertMcpArgsToParameters(
       // mt#3155: validate the PROVIDED value against its declared schema and
       // assign the PARSE OUTPUT, so Zod coercions/transforms apply — mirroring
       // `normalizeCliParameters` (parameter-mapper.ts), which has always done
-      // this on the CLI side. Nothing upstream on the MCP dispatch path
-      // validates values: `src/mcp/server.ts`'s CallTool handler is registered
+      // this on the CLI side. Apart from boolean text (mt#6139), nothing
+      // upstream checks a shared command's values: the CallTool handler is registered
       // via the low-level `setRequestHandler(CallToolRequestSchema, ...)`,
       // which checks only the JSON-RPC envelope, and the per-tool
       // `inputSchema` is merely ADVERTISED in `tools/list` — which harness
-      // clients demonstrably do not enforce (mt#2737). `enforceDeclaredParams`
-      // (mt#2778) checks the KEY SET only. So this is the single point where a
-      // wrong-typed provided value can be rejected before `execute()` runs.
+      // clients demonstrably do not enforce (mt#2737). So this is the single
+      // point where a wrong-typed provided value of a shared command can be
+      // rejected before `execute()` runs.
       const providedSchema = paramDef.schema as z.ZodTypeAny | undefined;
 
       // Plain-object (non-Zod) legacy schemas have no `.parse()` — pass them

@@ -21,6 +21,13 @@ describe("booleans of shared commands seen by the mapper (mt#6139)", () => {
     before = sharedCommandRegistry.getAllCommands();
     sharedCommandRegistry.clear();
     await registerAllSharedCommands();
+    // `forge.*` registers when its module loads, so a second registration
+    // does not bring it back.
+    for (const command of before) {
+      if (!sharedCommandRegistry.getCommand(command.id)) {
+        sharedCommandRegistry.registerCommand(command);
+      }
+    }
   });
 
   afterAll(() => {
@@ -41,11 +48,15 @@ describe("booleans of shared commands seen by the mapper (mt#6139)", () => {
 
     const declared = sharedCommandRegistry.getAllCommands().flatMap((command) =>
       Object.entries(command.parameters)
+        // A plain-object legacy schema is converted by neither side.
+        .filter(([, param]) => typeof param.schema?.safeParse === "function")
         .filter(([, param]) => unwrappedZodType(param.schema) === "boolean")
         .map(([key]) => `${command.id}.${key}`)
     );
 
     expect(declared.length).toBeGreaterThan(100);
+    // A command that registers only when its module loads.
+    expect(found).toContain("forge.ci_run_rerun.fullRerun");
     expect(found.sort()).toEqual(declared.sort());
   });
 });
