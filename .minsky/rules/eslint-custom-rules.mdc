@@ -2,10 +2,13 @@
 name: eslint-custom-rules
 description: Full detail on the custom ESLint rules that police architectural patterns and deploy-boundary safety. Loads when editing files in the trees these rules cover.
 globs:
-  - 'src/adapters/shared/commands/**'
+  - 'src/**'
+  - 'packages/**'
+  - 'services/**'
+  - 'scripts/**'
+  - 'tests/**'
   - 'eslint-rules/**'
   - '.minsky/hooks/**'
-  - 'packages/domain/src/configuration/**'
 alwaysApply: false
 tags:
   - minsky

@@ -43,7 +43,8 @@
  *     one — the record shows webhook-triggered attempts, never the retrigger
  *     you just fired.
  *  2. Rows are pruned at `MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS`
- *     (default 90). Past that horizon the deployment logs are the fallback.
+ *     (default 90). Past that horizon the reviewer's own log file is the fallback:
+ *     it runs locally, where `deployment_logs` is not supported.
  *  3. The window is bounded — see {@link DEFAULT_WINDOW_DAYS}. "No record" is
  *     always relative to the window actually queried, which is why the
  *     effective window is echoed back in `filter.since`.
@@ -314,7 +315,7 @@ export function buildBounds(since: string): string[] {
   return [
     `Window: deliveries received at or after ${since}. "No record" means no record IN THIS WINDOW.`,
     "A retrigger-initiated review leaves NO row: POST /retrigger synthesises its own delivery id and no receipt is inserted (measured: 0 of 36,609 rows). This record shows webhook-triggered attempts only.",
-    "Rows are pruned at MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS (default 90). Past that horizon, the reviewer service's deployment logs are the fallback.",
+    "Rows are pruned at MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS (default 90). Past that horizon, the fallback is the reviewer's own log (~/.local/state/minsky/logs/reviewer-stderr.log under the tray app).",
     "error_details.message is best-effort: an octokit HttpError can carry an empty message with the cause only in .stack (2 of 143 rows). Key on `outcome`; read the message as a hint.",
   ];
 }

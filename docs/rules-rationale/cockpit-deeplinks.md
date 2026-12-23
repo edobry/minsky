@@ -128,8 +128,9 @@ narrow the event is; the installed binary's own embedded schema (2.1.226) shows 
 completed lines while the message streams** — input `{turn_id, message_id, index, final, delta}`,
 dispatched with `forceSyncExecution` — not once per finished message. Three consequences:
 
-- The hook sits in the display hot path, so it loads no domain code and touches no DB or network.
-  Measured cost is ~22ms per invocation (20 runs of the compiled hook against a representative
+- The hook sits in the display hot path, so in a terminal it loads no domain code and touches no
+  DB or network. In a Claude app chat it also needs the web link address: it loads configuration
+  (domain code) for that and caches the address for 10 minutes. Measured cost in a terminal is ~22ms per invocation (20 runs of the compiled hook against a representative
   delta), which is process startup plus one small state-file read.
 - Fenced-code elision needs state the delta cannot carry: a ```fence opens in one delta and
 closes in a later one. Hence a single`message_id`-keyed state file, reset when a new message
