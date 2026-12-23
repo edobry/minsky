@@ -285,19 +285,33 @@ describe("DrizzleSessionRepository preserve_workspace writes (mt#5650)", () => {
 describe("DrizzleSessionRepository failed queries", () => {
   const failure = new Error("relation sessions is unreadable (test)");
 
-  /** A query builder on which every step chains and awaiting it fails. */
-  function failingDb() {
-    const chain: Record<string, unknown> = {
-      then: (resolve: unknown, reject: (reason: Error) => void) => reject(failure),
-    };
-    for (const step of ["from", "where", "limit", "orderBy", "offset", "$dynamic"]) {
-      chain[step] = () => chain;
+  /**
+   * A query builder on which every step chains. The first `succeeding` queries
+   * answer with one matching id row; every later one fails.
+   */
+  function failingDb(succeeding = 0) {
+    let queries = 0;
+    function query() {
+      const fails = ++queries > succeeding;
+      const chain: Record<string, unknown> = {
+        then: (resolve: (rows: unknown[]) => void, reject: (reason: Error) => void) =>
+          fails ? reject(failure) : resolve([{ sessionId: "s1" }]),
+      };
+      for (const step of ["from", "where", "limit", "orderBy", "offset", "$dynamic"]) {
+        chain[step] = () => chain;
+      }
+      return chain;
     }
-    return { select: () => chain } as never;
+    return { select: query } as never;
   }
 
   test("getSession rejects with the query's error instead of reporting no session", async () => {
     const repo = new DrizzleSessionRepository(failingDb());
+    await expect(repo.getSession("s1")).rejects.toBe(failure);
+  });
+
+  test("getSession rejects when the record query fails after the id probe", async () => {
+    const repo = new DrizzleSessionRepository(failingDb(1));
     await expect(repo.getSession("s1")).rejects.toBe(failure);
   });
 

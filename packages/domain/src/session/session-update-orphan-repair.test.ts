@@ -11,7 +11,7 @@ import { describe, expect, it } from "bun:test";
 import { updateSessionImpl, type UpdateSessionDependencies } from "./session-update-operations";
 import { FakeGitService } from "../git/fake-git-service";
 import { FakeSessionProvider } from "./fake-session-provider";
-import { MinskyError, ResourceNotFoundError } from "../errors/index";
+import { ResourceNotFoundError } from "../errors/index";
 import type { SessionRecord } from "./types";
 
 const ORPHAN_ID = "task#123";
@@ -145,10 +145,22 @@ describe("updateSessionImpl: dry run", () => {
     expect(gitService.pushedCalls).toEqual([]);
   });
 
+  it("puts a dirty tree's changes back and writes nothing", async () => {
+    const { gitService, writes, deps, params } = makeDryRun(false);
+    gitService.hasUncommittedChanges = async () => true;
+
+    const result = await updateSessionImpl(params, deps);
+
+    expect(result.stashRestore).toMatchObject({ stashed: true, restored: true });
+    expect(gitService.popStashCalls.length).toBe(1);
+    expect(writes).toEqual([]);
+    expect(gitService.pushedCalls).toEqual([]);
+  });
+
   it("writes nothing when it predicts conflicts, and reports them", async () => {
     const { gitService, writes, deps, params } = makeDryRun(true);
 
-    await expect(updateSessionImpl(params, deps)).rejects.toThrow(MinskyError);
+    await expect(updateSessionImpl(params, deps)).rejects.toThrow("Dry run detected conflicts");
 
     expect(writes).toEqual([]);
     expect(gitService.pushedCalls).toEqual([]);
