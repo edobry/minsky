@@ -63,7 +63,10 @@ describe("buildAppGrantRequestAsk (mt#4693)", () => {
       settingsUrl: SETTINGS_URL,
     });
     expect(draft.question).toContain(SETTINGS_URL);
-    expect(draft.title).toBe(`Grant minsky-ai access to ${REPO}`);
+    expect(draft.title).toBe(`Please grant minsky-ai access to ${REPO}`);
+    // mt#6145: the body says what is needed too.
+    expect(draft.question).toStartWith("**I need the minsky-ai GitHub App to have access");
+    expect(draft.question).toContain("Please grant it here:");
   });
 
   it("degrades to navigation prose rather than guessing a URL when the id is unknown", () => {

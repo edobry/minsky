@@ -629,15 +629,69 @@ describe("a client that is slow to produce its first output", () => {
       exitGraceMs: WIDE_GRACE_MS,
     });
   });
-  test("the same delay past the usage deadline still halts as a timeout with no output", async () => {
+  test("the same delay past the usage deadline is a failed check, not a stopped checker", async () => {
     const tick = await outputPastDeadline();
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({
+      halted: null,
+      outcome: "unchanged",
+      failures: 1,
+      timeouts: 1,
+    });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    // Recorded for a later look, though nothing is stopped.
+    expect(JSON.parse(readFileSync(diagPath, "utf8"))).toMatchObject({
+      records: [{ source: "check", termination: "timeout", output: "empty", cache: "unchanged" }],
+    });
+    // The normal backoff applies: the next tick starts no client.
+    const before = launches();
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
+    expect(launches()).toBe(before);
+    expect(ledger()).toMatchObject({ halted: null, timeouts: 1 });
+  });
+
+  const thirdSilentTimeout = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0, failures: 2, timeouts: 2 });
+    setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
+    return start(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: NARROW_USAGE_MS,
+      exitGraceMs: WIDE_GRACE_MS,
+    });
+  });
+  test("the third such timeout in a row stops the checker until a diagnosis", async () => {
+    const tick = await thirdSilentTimeout();
     expect(tick.code).toBe(1);
     expect(ledger()).toMatchObject({ halted: UNEXPECTED });
-    expect(ledger()).not.toHaveProperty("clientPid");
     expect(run(["--status"]).json).toMatchObject({
-      lastFailure: { source: "check", termination: "timeout", output: "empty", cache: "unchanged" },
+      lastFailure: { source: "check", termination: "timeout", output: "empty" },
       rearm: REQUIRES_DIAGNOSIS,
     });
+  });
+
+  const timeoutWithOutput = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    // The result is printed at once and the client then outlives the deadline, with no grace.
+    setMode(`linger:${FIRST_OUTPUT_DELAY_MS}`);
+    return start(["--tick", ...pinArgs()], { ops: true, usageMs: NARROW_USAGE_MS });
+  });
+  test("a timeout after any output stops the checker at once", async () => {
+    const tick = await timeoutWithOutput();
+    expect(tick.code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(ledger()).not.toHaveProperty("timeouts");
+    expect(run(["--status"]).json).toMatchObject({
+      lastFailure: { source: "check", termination: "timeout" },
+      rearm: REQUIRES_DIAGNOSIS,
+    });
+  });
+
+  test("an attested answer ends the row of silent timeouts", () => {
+    editLedger({ attempts: [], observedAt: 0, failures: 1, timeouts: 1 });
+    const tick = run(["--tick", ...pinArgs()], { ops: true });
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed", failures: 0 });
+    expect(ledger()).not.toHaveProperty("timeouts");
   });
 });
 
