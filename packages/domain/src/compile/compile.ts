@@ -23,6 +23,7 @@ import {
   monolithicOutputName,
   type MonolithicOwnership,
 } from "./monolithic-ownership";
+import { readDeclaredCompileTargets, selectDeclaredTargets } from "./declared-targets";
 
 /**
  * A target a bare invocation SKIPPED, with why.
@@ -200,6 +201,8 @@ export function minskyCompileTargetsWithGateReport(present: {
    * behaviour rather than silently keeping the old one.
    */
   ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
+  /** The project's `compile.targets` list (mt#6290). See `./declared-targets`. */
+  declared?: readonly string[];
 }): { targets: string[]; gatedOut: MinskyCompileGatedTarget[] } {
   const claudeCodeOnly = present.harness === "claude-code";
   const cursorRulesExists = present.existingOutputs?.cursorRules ?? false;
@@ -249,6 +252,14 @@ export function minskyCompileTargetsWithGateReport(present: {
       `\`minsky compile --target ${target}\` if you want the file anyway; it will then be ` +
       `maintained from that point on.`,
   });
+
+  if (present.declared) {
+    const selected = selectDeclaredTargets(present.declared, present, present.ownership);
+    return {
+      targets: selected.targets,
+      gatedOut: selected.foreign.map((f) => foreignGate(f.target, f.output)),
+    };
+  }
 
   if (present.skills) targets.push("claude-skills");
   if (present.rules) {
@@ -371,6 +382,7 @@ export async function probeMinskyCompileTargetsWithGateReport(
   };
 
   return minskyCompileTargetsWithGateReport({
+    declared: await readDeclaredCompileTargets(workspacePath, fsDeps),
     skills: await pathExists(path.join(workspacePath, ".minsky", "skills")),
     rules: await pathExists(path.join(workspacePath, ".minsky", "rules")),
     agents: await pathExists(path.join(workspacePath, ".minsky", "agents")),
@@ -468,7 +480,12 @@ export async function runMinskyCompile(
     workspacePath,
     fsDeps
   );
-  const targetIds = probedTargets.length > 0 ? probedTargets : ["claude-skills"];
+  // The fallback is for a project with no sources yet. A project whose declared targets are all
+  // left alone as the user's files compiles nothing instead.
+  const targetIds =
+    probedTargets.length > 0 || gatedOut.some((g) => g.kind === "foreign")
+      ? probedTargets
+      : ["claude-skills"];
 
   // mt#4986 SC2. A target gated out as FOREIGN never runs, so its own refusal
   // never fires and `skippedForeignOutputs` would be empty — the operator would

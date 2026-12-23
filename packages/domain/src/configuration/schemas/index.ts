@@ -65,6 +65,7 @@ import { projectConfigSchema, type ProjectConfig } from "./project";
 
 import { deploymentConfigSchema, type DeploymentSectionConfig } from "./deployment";
 import { mergeConfigSchema, type MergeConfig } from "./merge";
+import { compileConfigSchema } from "./compile";
 import { principalChannelConfigSchema, type PrincipalChannelConfig } from "./principal-channel";
 import { cockpitConfigSchema, type CockpitConfig } from "./cockpit";
 
@@ -118,6 +119,9 @@ export const configurationSchema = z.object({
 
   // Skills configuration (which shipped skills this project leaves out)
   skills: skillsConfigSchema,
+
+  // What a bare `minsky compile` writes in this project.
+  compile: compileConfigSchema,
 
   // The project's pack list. Shown by `config doctor`; applied by nothing yet.
   packs: packsConfigSchema,

@@ -40,6 +40,7 @@ import type {
 import { loadAdaptedRules, type SkipLogFn, type DynamicImportFn } from "./rule-loader";
 import { createSkipRecorder } from "./skip-recorder";
 import { claudeMdIsOurs } from "../monolithic-ownership";
+import { readDeclaredCompileTargets } from "../declared-targets";
 
 /**
  * Banner emitted in the BODY of every generated `.claude/rules/*.md` file,
@@ -186,6 +187,19 @@ function claudeRulesOutputDir(workspacePath: string): string {
   return join(workspacePath, ".claude", "rules");
 }
 
+/**
+ * Whether the always-apply rules go into `.claude/rules/`: when nothing else carries them. A
+ * declared list without `claude.md` says so by itself, so the files on disk do not decide.
+ */
+async function carriesAlwaysApply(
+  workspacePath: string,
+  fs: MinskyCompileFsDeps
+): Promise<boolean> {
+  const declared = await readDeclaredCompileTargets(workspacePath, fs);
+  if (declared && !declared.includes("claude.md")) return true;
+  return !(await claudeMdIsOurs(workspacePath, fs));
+}
+
 /** Build the claude-rules target, injecting fs/dynamicImport/skip-log for tests. */
 function makeClaudeRulesTarget(
   dynamicImport?: DynamicImportFn,
@@ -210,7 +224,7 @@ function makeClaudeRulesTarget(
       const outputDir = options.outputPath || claudeRulesOutputDir(workspacePath);
       // Must match `compile()`'s decision exactly, or `--check` reports a file
       // as an orphan on one run and expected on the next.
-      const includeAlwaysApply = !(await claudeMdIsOurs(workspacePath, fs));
+      const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
       const { files } = buildClaudeRulesContent(rules, outputDir, { includeAlwaysApply });
       return files.map((f) => f.path);
     },
@@ -233,7 +247,7 @@ function makeClaudeRulesTarget(
       // repository `CLAUDE.md` is generated, so this is `false` and the emitted
       // set is unchanged — which is what keeps its 138K always-apply corpus from
       // being duplicated into `.claude/rules/`.
-      const includeAlwaysApply = !(await claudeMdIsOurs(workspacePath, fs));
+      const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
 
       const { files, rulesIncluded, rulesSkipped } = buildClaudeRulesContent(rules, outputDir, {
         includeAlwaysApply,
