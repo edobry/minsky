@@ -377,6 +377,8 @@ const EMPTY_SELECTION_OUTPUT = new RegExp(
   [
     /^\s*(?:bun test v\S+ \(\w+\)\s+)?/,
     /--changed: (?:no changed files, nothing to run|\d+ changed files?, but no test files are affected)\s+/,
+    // The line bun prints when it shuffles (`randomize` in bunfig.toml), in this place only.
+    /(?:--seed=\d+\s+)?/,
     /0 pass\s+0 fail\s+Ran 0 tests across 0 files\. \[[^\]\n]*\]\s*$/,
   ]
     .map((part) => part.source)
