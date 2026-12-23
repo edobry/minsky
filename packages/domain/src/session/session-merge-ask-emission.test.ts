@@ -15,6 +15,7 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { SessionStatus } from "./types";
 import type { AskRepository, CreateAskInput } from "../ask/repository";
 import { FakeAskRepository } from "../ask/repository";
+import { mergeTurnForTest } from "./merge-turn/testing";
 
 // ---------------------------------------------------------------------------
 // Constants mirrored from session-merge-operations.ts (mt#1475)
@@ -329,6 +330,7 @@ describe("mergeSessionPr → quality.review Ask emission (mt#1475 SC#4)", () => 
         { session: SESSION_ID, json: true, cleanupSession: false },
         {
           sessionDB: stubSessionDB,
+          mergeTurn: mergeTurnForTest(),
           taskService: stubTaskService,
           createRepositoryBackend: async () => stubBackend,
           askRepository: fakeAskRepo,
@@ -445,6 +447,7 @@ describe("mergeSessionPr preserves the workspace across a concurrent webhook (mt
       { session: WS_ID, json: true, cleanupSession: !skipCleanup },
       {
         sessionDB,
+        mergeTurn: mergeTurnForTest(),
         taskService,
         createRepositoryBackend: async () => backend,
         askRepository: new FakeAskRepository(),
