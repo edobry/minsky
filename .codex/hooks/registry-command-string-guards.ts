@@ -279,7 +279,8 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     tuningOwnership: "invariant",
     event: "PreToolUse",
     // mt#6054: `Read` too, for the protected config folder and key files.
-    matcher: "Bash|mcp__minsky__session_exec|Read",
+    // mt#6270: `Grep` too, for a content search of the same files.
+    matcher: "Bash|mcp__minsky__session_exec|Read|Grep",
     module: () => import("./block-secret-file-read").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: true,

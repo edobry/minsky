@@ -44,7 +44,7 @@ Codex rejects these events as unknown configuration fields.
 
 The matcher names only tools that Codex is not known to have.
 
-- PreToolUse: `dispatch-pretooluse` on `Read`
+- PreToolUse: `dispatch-pretooluse` on `Read`, `Grep`
 
 ## Not turned on
 

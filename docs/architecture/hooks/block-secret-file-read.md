@@ -2,11 +2,11 @@
 
 Denies a command that would print a secret into the transcript.
 
-- **Event / matcher:** `PreToolUse` on shell commands (`Bash`, `mcp__minsky__session_exec`) and on
-  the native `Read` tool (protected folder, key files and the explicit list of names, examples and
-  public keys excepted).
+- **Event / matcher:** `PreToolUse` on shell commands (`Bash`, `mcp__minsky__session_exec`), on the
+  native `Read` tool (protected folder, key files and the explicit list of names, examples and
+  public keys excepted) and on the native `Grep` tool (a content search of those same files).
 - **Posture:** denies. Fails open on any error.
-- **Override:** `MINSKY_ALLOW_SECRET_FILE_READ=1`, which covers all four checks.
+- **Override:** `MINSKY_ALLOW_SECRET_FILE_READ=1`, which covers all five checks.
 - **Source:** `.minsky/hooks/block-secret-file-read.ts`. Its header records the incidents.
 
 Do not answer a denial with a redaction filter
@@ -53,7 +53,15 @@ minsky security check-credentials --quiet --file <file>   # exit 0 clean, 1 foun
 
 Those last two forms are allowed for every file check 1 covers.
 
-Does NOT cover: a program that opens the file itself; `echo "$(cat ...)"`; `xargs`; `sh -c` inside `find -exec`; a path held in a variable (`for f in ...; do cat "$f"`) other than `$HOME` or `$XDG_CONFIG_HOME`; a search from a parent of the folder; wrappers with options of their own (`timeout -s`, `nice`); `case` arms; the native `Grep` tool.
+### The Grep tool
+
+Claude Code's own `Grep` tool is refused when it would print lines of a file that `Read` is refused
+for: `output_mode: "content"` with the file named by `path`, by `glob`, or by the two together, or
+with no `path` from inside the protected folder. The search `pattern` is never read as a path.
+`output_mode: "files_with_matches"` (the default) and `"count"` print no line and pass. Examples,
+templates and public keys pass as they do for `Read`.
+
+Does NOT cover: a program that opens the file itself; `echo "$(cat ...)"`; `xargs`; `sh -c` inside `find -exec`; a path held in a variable (`for f in ...; do cat "$f"`) other than `$HOME` or `$XDG_CONFIG_HOME`; a search from a parent of the folder, through the shell or the `Grep` tool; a `Grep` glob with a wildcard in the name (`.env*`); wrappers with options of their own (`timeout -s`, `nice`); `case` arms; Minsky's own file readers and searchers (`session_read_file`, `session_grep_search`, `repo_read_file`, `repo_search`), which the guard is not called for.
 
 ## Check 2: secret-emitting scripts
 
@@ -65,10 +73,14 @@ path does.
 ## Check 3: process listings that show argv
 
 A process listing that requests the **argv** column (`ps` with no `-o`, or `-o` naming
-`command`/`args`/`cmd`; `top -c`; `pgrep -a`). argv is world-readable, so a secret any process
-passed as an argument lands in the output even though the command names no secret and no path.
-Keyed on the COLUMN, and PIPELINE-scoped: a listing whose pipeline ends in a counting sink
-(`| grep -c`, `| grep -q`, `| wc -l`) renders no row and is permitted.
+`command`/`args`/`cmd`; `top -c`; `pgrep -a`; `pgrep` with both `-l` and `-f`, in any order,
+bundled or apart). argv is world-readable, so a secret any process passed as an argument lands in
+the output even though the command names no secret and no path. Keyed on the COLUMN, and
+PIPELINE-scoped: a listing whose pipeline ends in a counting sink (`| grep -c`, `| grep -q`,
+`| wc -l`) renders no row and is permitted.
+
+On macOS `pgrep -l` prints the process name, and with `-f` the full argument list; `-a` there only
+includes ancestors. `pgrep -f` alone (ids) and `pgrep -l` alone (ids and names) pass.
 
 ## Check 4: vendor CLI environment dumps
 
@@ -78,7 +90,34 @@ A vendor CLI whose ordinary output is every environment variable WITH its value
 the value-dumping SUBCOMMAND, so `railway status`/`whoami`/`logs` stay allowed. PIPELINE-scoped
 like check 3: a key-projecting stage (`| jq -r 'keys[]'`) or a counting sink permits it.
 
+## Check 5: dumps of the shell's environment
+
+`env` or `printenv` with no program to run and no variable named prints every variable with its
+value. That denies, also at the head of a pipeline (`env | grep X`, `env | sort`) and inside a
+`bash -c` payload. So does `printenv NAME` when the name is a credential's: a part between
+underscores that is or ends in `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `APIKEY` or `CREDENTIAL`,
+or is `KEY`, `PAT`, `DSN`, `BEARER` or `AUTHORIZATION`, or a connection-string name such as
+`DATABASE_URL`.
+
+Allowed, because nothing of the environment is printed: `env` as a wrapper
+(`env NAME=value program`, `env -u NAME program`, `/usr/bin/env bun ...`), `env -i`, a pipeline
+that reaches a counting sink (`env | grep -c '^NAME='`, `env | wc -l`), output sent to a file,
+capture into a variable, `printenv NAME` for any other name, and the text `#!/usr/bin/env` in a
+file or a here-document. To look without printing a value:
+
+```bash
+[ -n "$NAME" ] && echo present                 # set or not
+env | grep -c '^NAME='                         # count, not the line
+awk 'BEGIN { for (k in ENVIRON) print k }'     # names only
+```
+
+Does NOT cover: `export -p`, `set` with no arguments, `declare -p`, `declare -x` and `typeset`,
+which print the same content; a dump inside a command substitution that is then printed
+(`echo "$(env)"`); a secret variable written into output (`echo "$NAME"`); another program printing
+its own environment (`docker exec ... env`, `ssh host env`); a later read of a file the dump was
+sent to.
+
 ## Why it denies rather than shipping calibration-first
 
-All four checks match a structured command string against a fixed list. There is no paraphrase
-axis, so each extension needed no new guard and no calibration-first ladder.
+All five checks match a structured command string, or a tool input, against a fixed list. There is
+no paraphrase axis, so each extension needed no new guard and no calibration-first ladder.
