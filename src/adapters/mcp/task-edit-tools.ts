@@ -173,6 +173,15 @@ export function assertNoSuspiciousSpecCollapse(
 // ========================
 
 /**
+ * The one parameter that answers a refused edit. Shared wording, so the three
+ * commands that change a task's text describe it alike.
+ */
+export const ACCOUNTING_DESCRIPTION =
+  "Only after a refusal: an edit that loses an open criterion, or adds a block that overrules the criteria or parks the task, is refused and lists each line with a short id. " +
+  'Send the same call again with one entry per id, e.g. {"a1b2": "dropped: <why>"}. ' +
+  'Entries: "delivered: <where>", "moved: <open task id>", "dropped: <why>", "reworded: <new line>", and "kept" for a block. They are written into the task under "Removed from the plan".';
+
+/**
  * Base schema for task operations
  */
 const TaskIdentifierSchema = z.object({
@@ -181,7 +190,22 @@ const TaskIdentifierSchema = z.object({
   workspace: z.string().optional().describe("Workspace path"),
   session: z.string().optional().describe("Session identifier"),
   backend: z.string().optional().describe("Backend type"),
+  accounting: z
+    .union([z.record(z.string(), z.string()), z.array(z.string())])
+    .optional()
+    .describe(ACCOUNTING_DESCRIPTION),
 });
+
+/** What a successful text write adds to its reply: rewordings and new entries. */
+function planNotes(outcome: {
+  reworded: Array<{ from: string; to: string }>;
+  removedFromPlan: string[];
+}): Record<string, unknown> {
+  return {
+    ...(outcome.reworded.length > 0 ? { reworded: outcome.reworded } : {}),
+    ...(outcome.removedFromPlan.length > 0 ? { removedFromPlan: outcome.removedFromPlan } : {}),
+  };
+}
 
 /**
  * Schema for task edit operations
@@ -276,7 +300,9 @@ Before mt#4181 every patch went to the model, which past roughly 500 lines retur
 
 export function registerTaskEditTools(
   commandMapper: CommandMapper,
-  container?: import("@minsky/domain/composition/types").AppContainerInterface
+  container?: import("@minsky/domain/composition/types").AppContainerInterface,
+  /** `now` is the clock of the draft rule and of the dates in the entries; tests set it. */
+  options?: { now?: () => Date }
 ): void {
   // Marker-based spec patching — lazy handler (mt#1792)
   commandMapper.addCommand({
@@ -286,7 +312,7 @@ export function registerTaskEditTools(
     getHandler: async () => {
       // mt#1792: defer heavy domain imports until first call.
       const [
-        { getTaskSpecContentFromParams, updateTaskFromParams },
+        { getTaskSpecContentFromParams, updateTaskSpecFromParams },
         { applyEditPattern },
         { hasExistingCodeMarkers, detectSuspiciousCollapse },
         { autoIndexTaskEmbedding },
@@ -478,16 +504,19 @@ export function registerTaskEditTools(
           }
 
           // Apply the changes by updating the task
-          await updateTaskFromParams(
+          // Through the gate: a text that loses part of the plan is refused
+          // here, with nothing written, unless `accounting` says where it went.
+          const written = await updateTaskSpecFromParams(
             {
               taskId: typedArgs.taskId,
               spec: finalContent,
+              accounting: typedArgs.accounting,
               repo: typedArgs.repo,
               workspace: typedArgs.workspace,
               session: typedArgs.session,
               backend: typedArgs.backend,
             },
-            getTaskDeps(container)
+            { ...getTaskDeps(container), now: options?.now }
           );
 
           // Fire-and-forget embedding re-index after spec update
@@ -505,6 +534,7 @@ export function registerTaskEditTools(
             taskId: typedArgs.taskId,
             message: `Successfully updated task ${typedArgs.taskId} specification`,
             instructions: typedArgs.instructions,
+            ...planNotes(written),
           });
         } catch (error) {
           log.error("Task spec.patch operation failed", { taskId: typedArgs.taskId, error });
@@ -526,7 +556,7 @@ export function registerTaskEditTools(
     getHandler: async () => {
       // mt#1792: defer heavy domain imports until first call.
       const [
-        { getTaskSpecContentFromParams, updateTaskFromParams },
+        { getTaskSpecContentFromParams, updateTaskSpecFromParams },
         { autoIndexTaskEmbedding },
         { createSuccessResponse, createErrorResponse },
       ] = await Promise.all([
@@ -613,16 +643,18 @@ export function registerTaskEditTools(
           const newContent = content.replace(typedArgs.search, () => replaceValue);
 
           // Apply the changes by updating the task
-          await updateTaskFromParams(
+          // Through the gate, as in tasks.spec.patch above.
+          const written = await updateTaskSpecFromParams(
             {
               taskId: typedArgs.taskId,
               spec: newContent,
+              accounting: typedArgs.accounting,
               repo: typedArgs.repo,
               workspace: typedArgs.workspace,
               session: typedArgs.session,
               backend: typedArgs.backend,
             },
-            getTaskDeps(container)
+            { ...getTaskDeps(container), now: options?.now }
           );
 
           // Fire-and-forget embedding re-index after spec update
@@ -645,6 +677,7 @@ export function registerTaskEditTools(
             message: `Successfully replaced text in task ${typedArgs.taskId} specification`,
             search: typedArgs.search,
             replace: typedArgs.replace,
+            ...planNotes(written),
           });
         } catch (error) {
           log.error("Task search_replace operation failed", {

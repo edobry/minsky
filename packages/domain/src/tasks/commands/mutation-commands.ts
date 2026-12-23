@@ -49,6 +49,7 @@ import {
 import { TaskStatus } from "../taskConstants";
 import type { TaskGraphService } from "../task-graph-service";
 import type { BasePersistenceProvider } from "../../persistence/types";
+import { writeTaskSpecThroughGate, type SpecWriteOutcome } from "../spec-write-gate";
 
 /**
  * Read a task's children via the injected `taskGraphService` and return the
@@ -283,28 +284,73 @@ export async function setTaskStatusFromParams(
   }
 }
 
+// A type alias, not an interface: the facade in ../../tasks.ts narrows a plain
+// record to it, and only a type alias is assignable to a record (an interface
+// has no implicit index signature), which is what makes that cast legal.
+export type UpdateTaskParams = {
+  taskId: string;
+  title?: string;
+  spec?: string;
+  /**
+   * Where each lost line of the plan went, by its short id. Needed only when
+   * the new `spec` loses an open criterion; see `../spec-write-gate.ts`.
+   */
+  accounting?: unknown;
+  repo?: string;
+  workspace?: string;
+  session?: string;
+  backend?: string;
+};
+
+export interface UpdateTaskDeps {
+  taskService?: TaskServiceInterface;
+  resolveRepoPath?: typeof resolveRepoPath;
+  createConfiguredTaskService?: InjectedTaskServiceFactory;
+  persistenceProvider?: BasePersistenceProvider;
+  resolveMainWorkspacePath?: () => Promise<string>;
+  /** Clock of the draft rule and of the dates in the entries. */
+  now?: () => Date;
+}
+
+/**
+ * Replace the text of a task. Every command that changes a text ends here, and
+ * from here in the gate, which refuses a text that loses part of the plan.
+ * Returns what the gate reports: the saved text, rewordings, new entries.
+ */
+export async function updateTaskSpecFromParams(
+  params: UpdateTaskParams & { spec: string },
+  deps?: UpdateTaskDeps
+): Promise<SpecWriteOutcome> {
+  const taskService = await resolveTaskService(
+    deps,
+    { session: params.session, repo: params.repo, backend: params.backend },
+    { mainWorkspacePath: true, repoPathOverride: true }
+  );
+  return writeTaskSpecThroughGate({
+    taskId: normalizeTaskIdInput(params.taskId),
+    spec: params.spec,
+    title: params.title,
+    accounting: params.accounting,
+    taskService,
+    now: deps?.now,
+  });
+}
+
 /**
  * Update a task using the provided parameters
  */
 export async function updateTaskFromParams(
-  params: {
-    taskId: string;
-    title?: string;
-    spec?: string;
-    repo?: string;
-    workspace?: string;
-    session?: string;
-    backend?: string;
-  },
-  deps?: {
-    taskService?: TaskServiceInterface;
-    resolveRepoPath?: typeof resolveRepoPath;
-    createConfiguredTaskService?: InjectedTaskServiceFactory;
-    persistenceProvider?: BasePersistenceProvider;
-    resolveMainWorkspacePath?: () => Promise<string>;
-  }
+  params: UpdateTaskParams,
+  deps?: UpdateTaskDeps
 ): Promise<Task> {
   try {
+    // A new text goes through the gate (see updateTaskSpecFromParams). Only a
+    // change without a text takes the direct path below.
+    if (params.spec !== undefined) {
+      const outcome = await updateTaskSpecFromParams({ ...params, spec: params.spec }, deps);
+      return outcome.task as Task;
+    }
+
     // Normalize taskId before validation
     const qualifiedTaskId = normalizeTaskIdInput(params.taskId);
 
@@ -347,9 +393,6 @@ export async function updateTaskFromParams(
     const updates: Partial<Task> = {};
     if (params.title !== undefined) {
       updates.title = params.title;
-    }
-    if (params.spec !== undefined) {
-      updates.spec = params.spec;
     }
 
     // Update the task. No THROWING "falsy result" guard here (mt#3190 R1,

@@ -9,7 +9,8 @@ import { ValidationError, ResourceNotFoundError } from "@minsky/domain/errors/in
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { BaseTaskCommand } from "./base-task-command";
 import { tasksEditParams } from "./task-parameters";
-import { getTaskFromParams } from "@minsky/domain/tasks";
+import { getTaskFromParams, updateTaskSpecFromParams } from "@minsky/domain/tasks";
+import type { SpecWriteOutcome } from "@minsky/domain/tasks/spec-write-gate";
 import type { Task } from "@minsky/domain/tasks/types";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
@@ -44,7 +45,9 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
 
   constructor(
     private readonly getPersistenceProvider?: () => PersistenceProvider,
-    private readonly getTaskService?: () => TaskServiceInterface
+    private readonly getTaskService?: () => TaskServiceInterface,
+    /** `now` is the clock of the draft rule and of the dates in the entries; tests set it. */
+    private readonly options?: { now?: () => Date }
   ) {
     super();
   }
@@ -254,6 +257,8 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
         );
       }
 
+      let planNotes: Pick<SpecWriteOutcome, "reworded" | "removedFromPlan"> | undefined;
+
       // Check if backend supports setTaskKind for workflow-kind updates (mt#2661)
       if (updates.kind && !backend.setTaskKind) {
         throw new ValidationError(`Backend "${backend.name}" does not support kind editing`);
@@ -261,16 +266,20 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
 
       // Apply updates
       if (updates.spec && backend.setTaskMetadata) {
-        // Update both title and spec via setTaskMetadata
-        await backend.setTaskMetadata(validatedTaskId, {
-          id: validatedTaskId,
-          title: updates.title || currentTask.title,
-          spec: updates.spec,
-          status: currentTask.status,
-          backend: currentTask.backend || backend.name,
-          updatedAt: new Date(),
-        });
-        this.debug("Updated task metadata with title and/or spec");
+        // The text goes through the same gate as tasks.spec.patch and
+        // tasks.spec.search_replace. This command used to write to the backend
+        // directly, so a full replacement could drop a criterion unseen. A
+        // refusal throws here, before anything is written.
+        planNotes = await updateTaskSpecFromParams(
+          {
+            taskId: validatedTaskId,
+            spec: updates.spec,
+            title: updates.title,
+            accounting: params.accounting,
+          },
+          { taskService: service, now: this.options?.now }
+        );
+        this.debug("Updated task text through the gate");
       } else if (updates.title) {
         // Title-only update via updateTask
         await service.updateTask?.(validatedTaskId, { title: updates.title });
@@ -334,6 +343,10 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
             title: currentTask.title,
             spec: currentTask.spec,
           },
+          ...(planNotes && planNotes.reworded.length > 0 ? { reworded: planNotes.reworded } : {}),
+          ...(planNotes && planNotes.removedFromPlan.length > 0
+            ? { removedFromPlan: planNotes.removedFromPlan }
+            : {}),
         }),
         params.json
       );
@@ -542,7 +555,8 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
  */
 export function createTasksEditCommand(
   getPersistenceProvider?: () => PersistenceProvider,
-  getTaskService?: () => TaskServiceInterface
+  getTaskService?: () => TaskServiceInterface,
+  options?: { now?: () => Date }
 ): TasksEditCommand {
-  return new TasksEditCommand(getPersistenceProvider, getTaskService);
+  return new TasksEditCommand(getPersistenceProvider, getTaskService, options);
 }
