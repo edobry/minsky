@@ -199,10 +199,10 @@ and one stray harness sentence.
 **Only the principal's words are judged.** A recorded user message also carries reminder blocks,
 subagent reports, skill bodies, and sentences the app writes itself: the canned resume after an
 error, usage-limit notes, the frame around a message sent mid-turn. `principalAuthoredText`
-removes those before either stage runs. Before it existed, 28 of 30 nominations in a 200-prompt
-sample sat inside such text, and both confirmed fires were a Stop hook's own advisory. It is a
-hand-kept list of observed shapes, not a parser; the confirm stage is the backstop for a shape it
-does not know. Rung 1 does not apply this filter and reads the whole recorded message, as it
+(`packages/domain/src/transcripts/principal-authored-text.ts`) removes those before either stage
+runs. Before it existed, 28 of 30 nominations in a 200-prompt sample sat inside such text, and both
+confirmed fires were a Stop hook's own advisory. It is a hand-kept list of observed shapes, not a
+parser; the confirm stage is the backstop for a shape it does not know. Rung 1 does not apply this filter and reads the whole recorded message, as it
 always has.
 
 **Which prompt is judged.** The one on the hook event (`prompt`), for Rung 1 and the stages
