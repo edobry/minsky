@@ -91,7 +91,7 @@ mechanical rule.
    \`all: true\`, which covers every status.
 2. Check \`mcp__minsky__tasks_children\` if decomposing an existing parent task — subtasks
    may already be filed.
-3. If overlapping tasks are found, settle it (subsume, supersede or confirm-orthogonal),
+3. If overlapping tasks are found, settle it (subsume, coordinate, supersede or confirm-orthogonal),
    write that into the spec, and report it. If another actor is working on the same task
    (open session, fresh claim, open PR), do not settle it: show the user who and what
    evidence, and let them decide who continues:
