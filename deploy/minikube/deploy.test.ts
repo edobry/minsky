@@ -153,7 +153,7 @@ test.each([
   expect(lab.said.at(-1)).toContain("stays in use, nothing was changed");
   expect(lab.said.at(-1)).toContain(reason);
   expect(lab.time).toBeLessThan(MINUTE);
-  expect(lab.commands.filter((line) => line.includes("delete"))).toHaveLength(3);
+  expect(lab.commands.filter((line) => line.includes("delete"))).toHaveLength(2);
 });
 
 test("a version that fails only after the swap is taken back", async () => {
@@ -255,9 +255,9 @@ test("differences are named by setting, not by position", () => {
 
 test("the manifest holds one Deployment and nothing of the database", () => {
   const manifest = renderService("ops", "ghcr.io/edobry/minsky:main-1");
-  expect([manifest.kind, manifest.metadata.name, manifest.spec.replicas]).toEqual([
-    ...["Deployment", "ops", 1],
-  ]);
+  expect([manifest.kind, manifest.metadata.name]).toEqual(["Deployment", "ops"]);
+  // So that a service switched off by hand stays off.
+  expect("replicas" in manifest.spec).toBe(false);
   expect(imageOf(manifest.spec.template.spec)).toBe("ghcr.io/edobry/minsky:main-1");
 });
 

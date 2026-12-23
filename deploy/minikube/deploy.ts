@@ -27,7 +27,7 @@ import {
   type PodSpec,
   type ServiceName,
 } from "./service";
-import { trialPod, trialPolicies } from "./trial";
+import { HEALTH, trialPod, trialPolicies } from "./trial";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -39,10 +39,6 @@ export const START_MS = 3 * MINUTE;
  * claude program with its 350 MB, which gives up after five and a half minutes.
  */
 const PREPARE_MS = 20 * MINUTE;
-const HEALTH = {
-  reviewer: { port: 3000, name: "minsky-reviewer" },
-  ops: { port: 48767, name: "minsky-ops" },
-};
 
 export interface Result {
   code: number;
@@ -180,8 +176,8 @@ export class Deploy {
       await this.sayLastLines(name);
       return started ? "it does not come up" : "it did not start";
     } finally {
+      // The network rules stay: `service.ts --trial` prints them too, for a tool that keeps them.
       await this.world.shell(removePod);
-      await this.world.shell(this.kubectl("delete", "-f", "-", "--ignore-not-found"), policies);
     }
   }
 
@@ -253,6 +249,8 @@ export class Deploy {
     const { world, target } = this;
     const { service, image } = target;
     const manifest = renderService(service, image);
+    // Left out of the printed manifest. `replace` would fill in the same.
+    manifest.spec.replicas = 1;
     const live = await this.read<Deployment>("deployment", service);
     if (!live) throw new Error(`There is no Deployment ${service} in this cluster`);
     if (live.spec.replicas === 0)

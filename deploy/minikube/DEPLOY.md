@@ -63,10 +63,29 @@ K=(kubectl --kubeconfig "$HOME/.local/share/minsky/cluster/kubeconfig" --context
 
 The Reviewer's search for missed reviews finds pull requests that were pushed in that time.
 
-## Only the manifest
+## For a tool that applies files from Git
 
-`bun service.ts --service reviewer --image IMAGE` prints the Deployment and changes nothing. A tool
-that applies manifests from Git can use the same output. It does not include the database.
+Two commands print what such a tool applies, one after the other. They change nothing, and the
+database is in neither:
+
+```bash
+bun service.ts --service reviewer --image IMAGE --trial   # first: must succeed
+bun service.ts --service reviewer --image IMAGE           # then: the Deployment
+```
+
+- **The trial** is a Job, `reviewer-trial` or `ops-trial`, with the two network rules it needs. It
+  is the trial of step 1, run inside the cluster: it waits until it reaches the database, starts
+  the version, and succeeds only when `/health` names the service and the commit at the end of the
+  image's tag. The version has 3 minutes to answer. If it ends by itself, the Job fails at once.
+  The last line of its log says why, and the lines above are the version's own.
+- A lost pod gets a second try. The Job ends after 28 minutes at the latest, also when the image
+  never arrives, so the tool's own time limit for this step must be longer.
+- The Job has the same name for every version, and Kubernetes does not let a Job be changed. So
+  the tool must be told to replace it (Flux: `force: true` on this step). Then a new version and a
+  way back both run it, and applying the same files again runs nothing. Do not give it a time after
+  which it is removed: the tool would make it again and run it again.
+- The Deployment names no number of pods. A new one starts with one, and a service that was
+  scaled to 0 by hand stays off.
 
 ## Migrations
 

@@ -5,10 +5,24 @@
  * login. It runs beside the service it is meant for, which is why it must not do that
  * service's work: every job is off, it has an empty folder instead of the service's state and
  * sign-ins, and it reaches the database and nothing else. It never applies a migration.
+ *
+ * `deploy.ts` starts that pod and asks it from outside. For a tool that only applies files,
+ * `trial` prints the same pod as a Job that asks itself.
  */
+import { waitProgram } from "./preflight";
 import type { Container, Deployment, ServiceName } from "./service";
 
 export const TRIAL_LABEL = "minsky.dev/trial";
+/** What each service answers on `/health`, and where. */
+export const HEALTH = {
+  reviewer: { port: 3000, name: "minsky-reviewer" },
+  ops: { port: 48767, name: "minsky-ops" },
+};
+/**
+ * Seconds for the network rules to take effect, for a version to answer, and for an image of
+ * 800 to 900 MB to arrive. The last two are what `deploy.ts` allows.
+ */
+const [RULES, START, PULL] = [60, 180, 1200];
 const DATABASE = { matchLabels: { app: "postgres" } };
 
 const off = (...names: string[]): Record<string, string> =>
@@ -125,5 +139,79 @@ export function trialPolicies() {
       ingress: [{ from: [{ podSelector: trial }], ports: database }],
     }),
   ];
+  return { apiVersion: "v1", kind: "List", items };
+}
+
+/**
+ * What the Job runs instead of the version's command: it waits for the database, which also
+ * shows that the rules above are in effect, starts the version, and asks it until it answers
+ * with its name and commit. Its last line says how it ended. Plain text, so that it comes out
+ * the same from every Bun.
+ */
+export function trialProgram(
+  name: string,
+  port: number,
+  commit: string,
+  command: string[],
+  [rules, start] = [RULES, START]
+) {
+  const database =
+    "const url=new URL(process.env.MINSKY_PERSISTENCE_POSTGRES_URL),host=url.hostname,port=url.port||5432;";
+  return `
+ import {connect} from "node:net";
+ {${waitProgram(rules, database)}
+ }
+ const version=Bun.spawn(${JSON.stringify(command)},{stdin:"ignore",stdout:"inherit",stderr:"inherit"});
+ let over=false;
+ const end=async(code,line)=>{over=true;version.kill(9);await version.exited;console.log(line);process.exit(code)};
+ version.exited.then((code)=>over||end(1,"Trial failed: the version ended by itself with exit code "+code));
+ const until=Date.now()+${start * 1000};
+ let last="none";
+ while (Date.now()<until) {
+   await Bun.sleep(1000);
+   try {
+     const answer=await fetch("http://127.0.0.1:${port}/health",{signal:AbortSignal.timeout(3000)});
+     const {service,commit}=await answer.json();
+     if (service==="${name}" && commit==="${commit}") await end(0,"Trial passed: ${name} answers at commit ${commit}");
+     last=JSON.stringify({service,commit});
+   } catch {}
+ }
+ await end(1,"Trial failed: /health did not name ${name} at commit ${commit} within ${start} s. Last answer: "+last);`;
+}
+
+export function trialJob(service: ServiceName, manifest: Deployment) {
+  const { metadata, spec } = trialPod(service, manifest);
+  const [container] = spec.containers;
+  const commit = /-([0-9a-f]{40})$/.exec(container.image)?.[1];
+  if (!commit) throw new Error(`The tag of ${container.image} does not end with a commit`);
+  const { name, port } = HEALTH[service];
+  const command = ["bun", "-e", trialProgram(name, port, commit, container.command)];
+  return {
+    apiVersion: "batch/v1",
+    kind: "Job",
+    // One name for all versions: a finished Job cannot be changed, so Flux makes a changed one
+    // anew (`force: true`). A new version and a way back run it, the same files again do not,
+    // and no old Job stays behind. It is never removed by a timer, or Flux would run it again.
+    metadata: { name: metadata.name },
+    spec: {
+      // A second try, for a pod that was lost because the Mac slept or the cluster restarted.
+      backoffLimit: 1,
+      // The end in every case, also for an image that never arrives: both tries and the download.
+      activeDeadlineSeconds: PULL + 2 * (RULES + START),
+      template: {
+        metadata: { labels: metadata.labels },
+        spec: { ...spec, containers: [{ ...container, command }] },
+      },
+    },
+  };
+}
+
+/** What is applied before a version may replace the running one: the rules, then the Job. */
+export function trial(service: ServiceName, manifest: Deployment) {
+  const { namespace } = manifest.metadata;
+  const items = [...trialPolicies().items, trialJob(service, manifest)].map((item) => ({
+    ...item,
+    metadata: { ...item.metadata, namespace },
+  }));
   return { apiVersion: "v1", kind: "List", items };
 }
