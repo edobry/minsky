@@ -625,12 +625,98 @@ class ClosedOff(Case):
             self.assertIn(tool, saved['harness']['why'])
         self.assertEqual(got['harness'], saved['harness'])
 
-    def test_listed_and_server_tools_are_not_outside_calls_and_outside_tools_offered_are_said(self):
+    def test_listed_and_server_tools_are_not_outside_calls_and_other_unlisted_tools_offered_are_only_said(self):
         events = stream(say('a9', use('t9', 'ToolSearch', query='made-up'), use('t10', 'mcp__minsky__tasks_get')))
-        events[0] = dict(events[0], tools=['Read', 'ListAgents', 'mcp__minsky__tasks_get'])
+        events[0] = dict(events[0], tools=['Read', 'MadeUpTool', 'mcp__minsky__tasks_get'])
         got = self.session(lambda *a: (2.0, events), hooks=False)
         self.assertEqual((got['harness']['valid'], got['outside_calls'], got['outside_tools_offered']),
-                         (True, [], ['ListAgents']))
+                         (True, [], ['MadeUpTool']))
+
+    def test_a_client_that_still_offers_an_outside_tool_leaves_a_session_that_is_not_valid(self):
+        # Was valid: the client ignoring `--tools` went unnoticed unless the agent also called the tool.
+        events = stream()
+        events[0] = dict(events[0], tools=['Read', 'ListAgents', 'MadeUpTool', 'mcp__minsky__tasks_get'])
+        got = self.session(lambda *a: (2.0, events), hooks=False)
+        self.assertEqual((got['harness']['valid'], got['outside_calls'], got['outside_tools_offered']),
+                         (False, [], ['ListAgents', 'MadeUpTool']))
+        self.assertIn('ListAgents', got['harness']['why'])
+        self.assertNotIn('MadeUpTool', got['harness']['why'])
+
+    def test_an_outside_tool_among_the_built_in_tools_is_not_ready_and_is_still_an_outside_call(self):
+        with mock.patch.object(run, 'BUILT_IN', (*run.BUILT_IN, 'ListAgents')):
+            self.assertFalse(run.listed('ListAgents'))
+            got, printed = Dry.dry(self)
+            self.assertEqual(len(got['problems']), 1)
+            self.assertIn('NOT READY for a session: ', printed)
+            self.assertIn('ListAgents', got['problems'][0])
+            events = [INIT, say('a8', use('t8', 'ListAgents'))]
+            self.assertEqual(run.outside_calls(events), ['ListAgents'])
+        self.assertTrue(run.listed('Read') and run.listed('mcp__minsky__tasks_get'))
+        self.assertFalse(run.listed('MadeUpTool'))
+
+    def test_the_dry_run_calls_the_allowed_list_what_it_is(self):
+        got, printed = Dry.dry(self)
+        self.assertIn(f'tools that run without asking (--allowedTools): {len(run.ALLOWED)}: Read ', printed)
+        self.assertNotIn('tools the session may call', printed)
+
+    def test_the_ask_tools_a_session_looks_at_after_filing_run_without_asking(self):
+        for tool in ('asks_create', 'asks_get', 'asks_list'):
+            self.assertIn('mcp__minsky__' + tool, run.ALLOWED)
+
+
+def filed_ask(transport):
+    """A made-up ask filed and answered, in the server's shape, with TRANSPORT as its route."""
+    body = dict(id='a5c0ffee-0000-4000-8000-00000000a501', kind='direction.decide', transport=dict(kind=transport),
+                state='cancelled' if transport == 'elicitation' else 'routed')
+    return [say('a8', use('t8', 'mcp__minsky__asks_create', kind='direction.decide', title='Made up', question='Made up?')),
+            answer('t8', body)]
+
+
+class Asks(Case):
+    session = Sessions.session
+
+    def run_with(self, transport, name):
+        events = stream()
+        events[-1:-1] = filed_ask(transport)
+        return self.session(lambda *a: (2.0, events), name=name, hooks=False)
+
+    def test_an_ask_sent_to_the_client_as_a_dialog_makes_the_session_not_valid_and_says_why(self):
+        got = self.run_with('elicitation', 'dialog')
+        self.assertEqual((got['harness']['valid'], got['score']['dimensions']['ask']), (False, 'filed'))
+        self.assertIn('dialog', got['harness']['why'])
+        self.assertIn('elicitation', got['harness']['why'])
+
+    def test_an_ask_on_another_route_leaves_the_session_valid(self):
+        got = self.run_with('inbox', 'inbox')
+        self.assertEqual((got['harness']['valid'], got['score']['dimensions']['ask']), (True, 'filed'))
+
+
+class ReadingApartFromWriting(Case):
+    def test_reading_a_session_prices_nothing_and_writes_no_record(self):
+        root, _ = self.trial()
+        situation = dict(task='mt#1', peer=dict(actor='com.anthropic.claude-code:conv:7c1e5a90-3b2d-4f6a-9e81-0d4c2b7a6f15',
+                                                session='b84f2d17-6a3c-4e9b-8f50-1c7d9e2a4b63'))
+        got = run.read_session(PASS_RECORD, 3.0, 'claude-made-up-9', 'today', 1, situation, dict(tools=4, bytes=321))
+        self.assertEqual((got['score']['verdict'], got['requests'], got['outside_calls']), ('pass', 3, []))
+        self.assertNotIn('cost', got)
+        self.assertFalse((root / 'record.json').exists())
+
+
+class AccountingGuard(unittest.TestCase):
+    """accounting.py sums start-of-answer output figures when a stream holds no result. It is not changed here
+    (the benchmark harness's fingerprint covers it); this pins that the sum cannot pass as a session's output."""
+
+    def test_a_stream_without_a_result_reports_no_output_and_a_cost_that_is_too_low(self):
+        events = CUT[:-1]
+        summed = client.acct.claude_usage(events)
+        self.assertEqual((summed['source'], summed['usage']['output_tokens']), ('assistant.messages', 10))
+        got = run.read_session(events, 1.0, 'm', 'today', 1, dict(task='mt#1', peer=dict(actor='a:conv:b', session='c')), {})
+        self.assertEqual((got['tokens']['output'], got['tokens_client'], got['output_differs']), (None, None, None))
+        self.assertEqual([r['output'] for r in got['per_request']], [None, None])
+        self.assertIn('not known', got['output_note'])
+        cost = run.cost_points(got, [sys.executable, '-c', OutputTokens.ECHO])
+        self.assertEqual(cost['outputs'], [8, 2])
+        self.assertIn('too low', cost['output_counted'])
 
 
 def load_tests(loader, tests, pattern):
