@@ -327,7 +327,7 @@ export function formatBlockMessage(
   lines.push("  2. REFRAME — if you meant a different PR/task, clarify the prompt and retry.");
   lines.push("  3. OVERRIDE — if iteration on a terminal item is intentional:");
   lines.push("       Set MINSKY_FORCE_LOOP_TERMINAL=1 in your environment and retry.");
-  lines.push("       The override is audit-logged to session stdout.");
+  lines.push("       The override is audit-logged.");
 
   return lines.join("\n");
 }
@@ -431,7 +431,7 @@ if (import.meta.main) {
   const forceTerminal = process.env[OVERRIDE_ENV_VAR];
   if (forceTerminal === "1") {
     const ts = new Date().toISOString();
-    process.stdout.write(`[loop-preflight] OVERRIDE active (${OVERRIDE_ENV_VAR}=1) — ts=${ts}\n`);
+    process.stderr.write(`[loop-preflight] OVERRIDE active (${OVERRIDE_ENV_VAR}=1) — ts=${ts}\n`);
     // Outcome deliberately UNSET: the guard did not run its check.
     recordAndExit("allow", {
       overrideEnvVar: OVERRIDE_ENV_VAR,
@@ -464,7 +464,7 @@ if (import.meta.main) {
   const result = runLoopPreflightCheck(prNumbers, taskIds, repoDir, warnings, timeoutMs);
 
   for (const w of warnings) {
-    process.stdout.write(`[loop-preflight] ${w}\n`);
+    process.stderr.write(`[loop-preflight] ${w}\n`);
   }
 
   if (result.blocked) {
