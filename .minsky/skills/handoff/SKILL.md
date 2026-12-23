@@ -63,7 +63,8 @@ ends it. An answer settles a question and nothing else.
    (`--last` only when no chat follows this one). Give its counts in the handoff. While it exits
    non-zero, write "not finished" with the numbers, and list the rows.
 6. Show him the directions from `directions.md` in that folder, one line each with his words, and
-   ask what is missing or wrong. He sees that faster than any check does.
+   ask what is missing or wrong. He sees that faster than any check does. Ask in a message of its
+   own, right after the handoff summary: the summary itself stays a state document.
 
 For a move, a separate agent then samples 30 requests and traces each one to its owner. The folder
 holds his private messages: quote none of them in the repository, a PR or a log. His directions are
@@ -319,8 +320,8 @@ Handoff package [mt#<n>](minsky://task/mt%23<n>) recorded: <short cluster descri
 - "<his words>" (<date>, <chat>) — <your reading, marked as yours, or nothing>
 - "<his yes>", to: "<the proposal he approved>" (<date>, <chat>)
 
-One line per goal, strategy, principle and approved proposal, from step 0's list. Never reworded,
-and never only his first request. Write "None stated." when the audit found none.
+<!-- One line per goal, strategy, principle and approved proposal, from step 0's list. Never
+reworded, and never only his first request. Write "None stated." when the audit found none. -->
 
 **Started by:** <one line on what triggered this conversation>
 
@@ -475,7 +476,7 @@ queue, independent of whatever text actually survived into the chat.
   written** — the rule had been split and verified under the ceiling ~23h earlier — and the next
   session repeated it to the principal verbatim, inside a planning report, at verified altitude. One
   ~10s command falsified it.
-- **Don't end with a question.** The handoff is a state document. If a question is needed, it goes in a separate turn.
+- **Don't end with a question.** The handoff is a state document. If a question is needed, it goes in a separate turn. Step 0's question about his directions is always needed, and goes in the message right after the summary.
 
 ## Key principles
 
