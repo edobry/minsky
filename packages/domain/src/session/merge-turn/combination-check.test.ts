@@ -3,7 +3,7 @@
  * temporary folder. What is tested here is what git and a child process do, which no fake can show.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- see above: a real git needs real folders */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -105,6 +105,12 @@ beforeEach(() => {
   };
 });
 
+/** What a merge does once the next one has the turn. */
+async function cleanUp(): Promise<void> {
+  for (const work of leftBehind.splice(0)) await work();
+}
+afterEach(cleanUp);
+
 /** Two sides that start from the same commit. */
 function sides(pullRequest: Files, base: Files, common: Files = COMMON): MergeTarget {
   const start = commit(common);
@@ -173,7 +179,7 @@ test("two sides that fit pass, and the copy goes away afterwards", async () => {
   expect(await check(target)).toEqual(PASSED);
   const [tree = ""] = treesSeen;
   expect(existsSync(join(tree, "src/a.txt")) && existsSync(join(tree, "src/b.txt"))).toBe(true);
-  for (const work of leftBehind) await work();
+  await cleanUp();
   expect(existsSync(dirname(tree))).toBe(false);
 });
 
@@ -188,7 +194,8 @@ test("the clone of the session stays as it was", async () => {
 test("works without a clone to borrow from", async () => {
   const target = sides(RULE, OFFENDER);
   const source = { url: clone };
-  const request = { target, source, limitMs: 60_000, afterwards: () => {} };
+  const afterwards = (work: () => Promise<void>): void => void leftBehind.push(work);
+  const request = { target, source, limitMs: 60_000, afterwards };
   expect((await checkCombination(request, deps)).outcome).toBe("failed");
 });
 
