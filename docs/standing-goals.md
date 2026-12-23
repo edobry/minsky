@@ -26,6 +26,14 @@ work package and a task with an open child task are never started themselves: th
 tasks are the steps, at every depth. Work on such a task in between counts for the goal. Work
 on a task that is not below the goal does not count for it.
 
+What holds a task in between holds every step below it: if it is blocked, waits for another
+task, has an open ask, is filed for later, or its chat said what it waits for, its steps wait
+too. A step that is being worked on still moves.
+
+One look reads at most 250 tasks below all goals together, the smallest goals first. A goal
+that does not fit reads as "could not look", by itself, with the number of its tasks; the
+other goals are judged as usual.
+
 ## What the check says
 
 ```

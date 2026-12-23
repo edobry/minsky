@@ -20,6 +20,7 @@ import {
   MAIN_GOAL_TAG_PREFIX,
   mainGoalChat,
   type GoalReading,
+  type StepAbove,
   type StepReading,
 } from "./standing-goals";
 import { isContainerKind, type Reading } from "./stalled-chats";
@@ -63,8 +64,9 @@ export interface TaskRow {
 }
 
 /**
- * Events of one task. A status change and a merge come one row each, with both times the same.
- * Starts of work come as one row per kind: when it first and last happened.
+ * Events of one task. A closing (a merge, or a change to a closed status) comes one row each,
+ * with both times the same. The status changes that open or reopen a task come as one row with
+ * the status "OPEN", and starts of work as one row per kind: when it first and last happened.
  */
 export interface EventRow {
   task: string;
@@ -101,6 +103,47 @@ export interface GoalRows {
   toolCalls: Array<{ conversationId: string; stretch: number }>;
   /** Workers of the chats that still run, whatever their task: their tool calls are not filed yet. */
   chatWorkers: Array<{ conversationId: string; startedMs: number; endedMs: number | null }>;
+  /** Goals that were left out of all rows above, with the number of tasks below each. */
+  tooLarge?: GoalSize[];
+}
+
+export interface GoalSize {
+  goal: string;
+  /** Tasks below the goal, at every depth, closed ones included. */
+  tasks: number;
+}
+
+/**
+ * How many tasks below all goals are read in one look. The rows of all goals share one limit
+ * (`MAX_ROWS`), and a task brings about six rows of events, so without this one very large goal
+ * would make every goal read as "could not look".
+ */
+export const TASKS_PER_LOOK = 250;
+
+/**
+ * Which goals to read together: the smallest first, as long as they fit. A goal that does not
+ * fit is named, and only it reads as "could not look".
+ */
+export function goalsToRead(
+  goalIds: readonly string[],
+  sizes: readonly GoalSize[],
+  limit: number = TASKS_PER_LOOK
+): { read: string[]; tooLarge: GoalSize[] } {
+  const sized = goalIds
+    .map((goal) => ({ goal, tasks: sizes.find((size) => size.goal === goal)?.tasks ?? 0 }))
+    .sort((first, second) => first.tasks - second.tasks);
+  const read: string[] = [];
+  const tooLarge: GoalSize[] = [];
+  let total = 0;
+  for (const entry of sized) {
+    if (tooLarge.length === 0 && total + entry.tasks <= limit) {
+      total += entry.tasks;
+      read.push(entry.goal);
+    } else {
+      tooLarge.push(entry);
+    }
+  }
+  return { read, tooLarge };
 }
 
 export interface Mark {
@@ -200,10 +243,20 @@ export function assembleGoals(
    * work package and a task with an open child are never started themselves: their open child
    * tasks are the steps, at every depth, and they are `between`.
    */
-  const below = (goalId: string): { steps: TaskRow[]; between: TaskRow[]; all: TaskRow[] } => {
-    const found = { steps: [] as TaskRow[], between: [] as TaskRow[], all: [] as TaskRow[] };
+  const below = (
+    goalId: string
+  ): {
+    steps: Array<{ task: TaskRow; above: TaskRow[] }>;
+    between: TaskRow[];
+    all: TaskRow[];
+  } => {
+    const found = {
+      steps: [] as Array<{ task: TaskRow; above: TaskRow[] }>,
+      between: [] as TaskRow[],
+      all: [] as TaskRow[],
+    };
     const seen = new Set([goalId]);
-    const visit = (id: string): void => {
+    const visit = (id: string, above: TaskRow[]): void => {
       for (const child of childrenOf(id)) {
         if (seen.has(child.id)) continue;
         seen.add(child.id);
@@ -211,21 +264,21 @@ export function assembleGoals(
         if (!openAt(child)) continue;
         if (isContainerKind(child.kind) || childrenOf(child.id).some(openAt)) {
           found.between.push(child);
-          visit(child.id);
+          visit(child.id, [...above, child]);
         } else {
-          found.steps.push(child);
+          found.steps.push({ task: child, above });
         }
       }
     };
-    visit(goalId);
+    visit(goalId, []);
     return found;
   };
 
-  const stepOf = (task: TaskRow): StepReading => ({
+  /** What can hold a task and every step below it. */
+  const holdOf = (task: TaskRow): StepAbove => ({
     id: task.id,
     title: task.title,
     status: task.status,
-    kind: task.kind,
     tags: task.tags,
     spec: task.spec,
     // A task that is not in the rows cannot be shown to be closed, so it blocks.
@@ -234,6 +287,12 @@ export function assembleGoals(
       return edge.step === task.id && (on === undefined || openAt(on));
     }).length,
     openAskIds: rows.asks.filter((ask) => ask.task === task.id).map((ask) => ask.id),
+  });
+
+  const stepOf = ({ task, above }: { task: TaskRow; above: TaskRow[] }): StepReading => ({
+    ...holdOf(task),
+    kind: task.kind,
+    above: above.map(holdOf),
     ...work(task.id),
     pullRequestOpenedMs: latestOf(
       eventsOf(task.id)
@@ -268,6 +327,26 @@ export function assembleGoals(
 
   return marks.flatMap((mark) => {
     const task = tasks.get(mark.taskId);
+    const size = rows.tooLarge?.find((entry) => entry.goal === mark.taskId);
+    if (size) {
+      // Left out of the rows on purpose, so that the other goals can be read.
+      const unread: GoalReading = {
+        id: mark.taskId,
+        title: task?.title ?? "",
+        status: task?.status ?? "",
+        chat: mark.chat,
+        createdMs: task?.createdMs ?? nowMs,
+        steps: [],
+        workerRunning: false,
+        lastWorkMs: null,
+        lastStepClosedMs: null,
+        chatRunning: mark.conversationId !== null,
+        busyStretches: null,
+        explained: new Map(),
+        unreadable: `${size.tasks} tasks below it, too many to read in one look`,
+      };
+      return [unread];
+    }
     if (!task) throw new Error(`no task ${mark.taskId}`);
     // Looking back: a goal that was filed later, or closed before, was no goal at that moment.
     if (!openAt(task)) return [];
@@ -366,14 +445,49 @@ export async function queryMarkedTasks(db: PostgresJsDatabase): Promise<MarkedTa
   });
 }
 
-/** Ten queries, whatever the number of goals, in a transaction that cannot write. */
+/**
+ * Eleven queries, whatever the number of goals, in a transaction that cannot write. The first
+ * counts the tasks below each goal; a goal that does not fit is left out of the other ten.
+ */
 export async function queryGoalRows(
   db: PostgresJsDatabase,
   goalIds: string[],
   conversationIds: string[],
   nowMs: number
 ): Promise<GoalRows> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`set transaction read only`);
+    await tx.execute(sql`set local statement_timeout = '30s'`);
+    const sizes = await rowsOf(
+      tx,
+      sql`
+      select root as goal, count(*)::int as tasks from (
+        with recursive below(root, id) as (
+          select to_task_id, from_task_id from task_relationships
+          where type = 'parent' and to_task_id in (${valuesOf(goalIds)})
+          union
+          select b.root, r.from_task_id from task_relationships r join below b on r.to_task_id = b.id
+          where r.type = 'parent')
+        select root, id from below) found
+      group by 1 limit ${MAX_ROWS}::int`
+    );
+    const { read, tooLarge } = goalsToRead(
+      goalIds,
+      sizes.map((row) => ({ goal: String(row.goal), tasks: Number(row.tasks) }))
+    );
+    return { ...(await queryRowsOf(tx, read, conversationIds, nowMs)), tooLarge };
+  });
+}
+
+/** The ten queries for the goals that fit. */
+async function queryRowsOf(
+  tx: Queryable,
+  goalIds: string[],
+  conversationIds: string[],
+  nowMs: number
+): Promise<GoalRows> {
   const goals = valuesOf(goalIds);
+  const closed = listOf(TERMINAL_TASK_STATUS_VALUES);
   const conversations = valuesOf(conversationIds);
   const now = sql`to_timestamp(${nowMs}::double precision / 1000)`;
   const ms = (column: SQL): SQL => sql`(extract(epoch from ${column}) * 1000)::bigint`;
@@ -389,14 +503,13 @@ export async function queryGoalRows(
     sql`(${column} in (${goals}) or ${column} in (${steps}) or ${column} in (${needed}))`;
   const limit = sql`limit ${MAX_ROWS}::int`;
 
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`set transaction read only`);
-    await tx.execute(sql`set local statement_timeout = '30s'`);
+  {
     const read = (query: SQL): Promise<Row[]> => rowsOf(tx, query);
 
     const tasks = await read(sql`
       select t.id, t.title, t.status::text as status, t.kind, t.tags,
-        left(coalesce(s.content, ''), ${SPEC_CHARS}::int) as spec,
+        case when t.status::text in (${closed}) then ''
+          else left(coalesce(s.content, ''), ${SPEC_CHARS}::int) end as spec,
         ${ms(sql`t.created_at`)} as created, ${ms(sql`t.updated_at`)} as updated
       from tasks t left join task_specs s on s.task_id = t.id
       where ${inScope(sql`t.id`)} ${limit}`);
@@ -407,13 +520,17 @@ export async function queryGoalRows(
       select from_task_id as step, to_task_id as needs from task_relationships
       where type = 'depends' and from_task_id in (${steps}) ${limit}`);
     const events = await read(sql`
-      select related_task_id as task, event_type::text as kind, payload->>'newStatus' as status,
+      select related_task_id as task, event_type::text as kind,
+        case when event_type::text = 'task.status_changed'
+            and payload->>'newStatus' not in (${closed}) then 'OPEN'
+          else payload->>'newStatus' end as status,
         ${ms(sql`min(created_at)`)} as earliest, ${ms(sql`max(created_at)`)} as latest
       from system_events
       where ${inScope(sql`related_task_id`)} and created_at <= ${now}
         and event_type::text in ('session.started', 'changeset.created', 'pr.merged', 'task.status_changed')
       group by 1, 2, 3,
-        case when event_type::text in ('task.status_changed', 'pr.merged') then id end ${limit}`);
+        case when event_type::text = 'pr.merged' or payload->>'newStatus' in (${closed})
+          then id end ${limit}`);
     // One row per worker: merged per task, an old worker's last tool call hid a newer worker.
     const workers = await read(sql`
       select w.task_id as task, ${ms(sql`w.started_at`)} as started,
@@ -498,7 +615,7 @@ export async function queryGoalRows(
         endedMs: nullableMs(row.ended),
       })),
     };
-  });
+  }
 }
 
 // ---------------------------------------------------------------------------

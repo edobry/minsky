@@ -10,6 +10,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { decideGoal } from "./standing-goals";
 import {
   assembleGoals,
+  goalsToRead,
   queryGoalRows,
   type EventRow,
   type GoalRows,
@@ -270,6 +271,120 @@ describe("a child task that holds steps of its own", () => {
   });
 });
 
+describe("a task between the goal and its steps that waits", () => {
+  const PACKAGE = "mt#20";
+  const LEAF = "mt#21";
+  const OTHER = "mt#99";
+  const held = (between: Partial<TaskRow>, overrides: Partial<GoalRows> = {}): GoalRows =>
+    rows({
+      tasks: [
+        task(GOAL, { status: "IN-PROGRESS" }),
+        task(PACKAGE, { kind: "umbrella", ...between }),
+        task(LEAF),
+        task(OTHER),
+      ],
+      children: [
+        { goal: GOAL, step: PACKAGE },
+        { goal: PACKAGE, step: LEAF },
+      ],
+      ...overrides,
+    });
+
+  test("it is blocked: its child waits, the goal does not stand still", () => {
+    const goal = only(held({ status: "BLOCKED" }));
+    expect(decideGoal(goal, NOW)).toMatchObject({
+      state: "waiting",
+      reason: "blocked",
+      steps: [LEAF],
+    });
+  });
+
+  test("it waits for another task that is open", () => {
+    const goal = only(held({}, { dependencies: [{ step: PACKAGE, on: OTHER }] }));
+    expect(decideGoal(goal, NOW)).toMatchObject({ state: "waiting", reason: "blocked" });
+  });
+
+  test("an ask about it is open", () => {
+    const goal = only(held({}, { asks: [{ task: PACKAGE, id: "ask#7" }] }));
+    expect(decideGoal(goal, NOW)).toMatchObject({ state: "waiting", reason: "ask" });
+  });
+
+  test("it is filed for later, by its title or its spec", () => {
+    expect(decideGoal(only(held({ title: "After the move: tidy up" })), NOW)).toMatchObject({
+      state: "waiting",
+      reason: "blocked",
+    });
+    expect(decideGoal(only(held({ spec: "Do not start before the move." })), NOW)).toMatchObject({
+      state: "waiting",
+      reason: "blocked",
+    });
+  });
+
+  test("its chat said what it waits for", () => {
+    const goal = only(held({}));
+    const said = { ...goal, explained: new Map([[PACKAGE, NOW - HOUR]]) };
+    expect(decideGoal(said, NOW)).toMatchObject({ state: "waiting", reason: "stated" });
+  });
+
+  test("a worker on its child still moves the goal", () => {
+    const goal = only(
+      held(
+        { status: "BLOCKED" },
+        {
+          workers: [
+            { task: LEAF, startedMs: NOW - HOUR, activeMs: null, endedMs: null, running: true },
+          ],
+        }
+      )
+    );
+    expect(decideGoal(goal, NOW).state).toBe("moving");
+  });
+
+  test("nothing above it waits: its child could start", () => {
+    expect(decideGoal(only(held({})), NOW)).toMatchObject({
+      state: "standing-still",
+      steps: [LEAF],
+    });
+  });
+});
+
+describe("a goal with too many tasks below it", () => {
+  test("the smallest goals are read together; the one that does not fit is named", () => {
+    const sizes = [
+      { goal: "mt#1", tasks: 40 },
+      { goal: "mt#2", tasks: 900 },
+      { goal: "mt#3", tasks: 60 },
+    ];
+    expect(goalsToRead(["mt#1", "mt#2", "mt#3", "mt#4"], sizes, 250)).toEqual({
+      read: ["mt#4", "mt#1", "mt#3"],
+      tooLarge: [{ goal: "mt#2", tasks: 900 }],
+    });
+  });
+
+  test("only that goal reads as could not look; the other goal is judged", () => {
+    const BIG = "mt#50";
+    const found = rows({
+      tasks: [task(GOAL, { status: "IN-PROGRESS" }), task(STEP)],
+      tooLarge: [{ goal: BIG, tasks: 900 }],
+    });
+    const goals = assembleGoals(
+      [MARK, { taskId: BIG, chat: "Other supervisor", conversationId: null }],
+      found,
+      NOW
+    );
+    expect(goals.map((goal) => decideGoal(goal, NOW).state)).toEqual([
+      "standing-still",
+      "could-not-look",
+    ]);
+    const [, big] = goals;
+    if (!big) throw new Error("expected two goals");
+    expect(decideGoal(big, NOW)).toMatchObject({
+      reason: "900 tasks below it, too many to read in one look",
+      tellChat: false,
+    });
+  });
+});
+
 describe("the queries", () => {
   /** A database that records each query and answers the workers and events queries. */
   function fakeDatabase(answers: { workers?: unknown[]; events?: unknown[] }) {
@@ -295,7 +410,7 @@ describe("the queries", () => {
     return text;
   };
 
-  test("ten queries in a transaction that cannot write, whatever the number of goals", async () => {
+  test("eleven queries in a transaction that cannot write, whatever the number of goals", async () => {
     const one = fakeDatabase({});
     await queryGoalRows(one.db, [GOAL], ["chat-a"], NOW);
     const many = fakeDatabase({});
@@ -303,7 +418,7 @@ describe("the queries", () => {
     expect(one.texts[0]).toBe("set transaction read only");
     expect(
       one.texts.filter((text) => text.startsWith("select") || text.startsWith(" select"))
-    ).toHaveLength(10);
+    ).toHaveLength(11);
     expect(many.texts).toHaveLength(one.texts.length);
   });
 
@@ -334,17 +449,45 @@ describe("the queries", () => {
     ]);
   });
 
-  test("status changes and merges come one row per event; starts of work stay grouped", async () => {
+  test("closings come one row per event; reopenings and starts of work stay grouped", async () => {
     const { db, texts } = fakeDatabase({});
     await queryGoalRows(db, [GOAL], [], NOW);
-    expect(find(texts, "from system_events")).toContain(
-      "case when event_type::text in ('task.status_changed', 'pr.merged') then id end"
-    );
+    const text = find(texts, "from system_events");
+    // A closing comes one row each; the status changes that reopen come as one row per task.
+    expect(text).toContain("then 'OPEN'");
+    expect(text).toContain("then id end");
   });
 
   test("the steps are the child tasks at every depth", async () => {
     const { db, texts } = fakeDatabase({});
     await queryGoalRows(db, [GOAL], [], NOW);
     expect(find(texts, "from tasks t")).toContain("with recursive");
+  });
+});
+
+describe("the queries leave out what is too large", () => {
+  test("a goal over the limit is not in the queries for rows, and is named", async () => {
+    const dialect = new PgDialect();
+    const seen: Array<{ text: string; params: unknown[] }> = [];
+    const tx = {
+      execute: async (query: SQL) => {
+        const built = dialect.sqlToQuery(query);
+        seen.push({ text: built.sql.replace(/\s+/g, " "), params: built.params });
+        if (built.sql.includes("count(*)"))
+          return [
+            { goal: "mt#10", tasks: 12 },
+            { goal: "mt#50", tasks: 5000 },
+          ];
+        return [];
+      },
+    };
+    const db = {
+      transaction: async <T>(work: (inner: typeof tx) => Promise<T>) => work(tx),
+    } as unknown as PostgresJsDatabase;
+    const found = await queryGoalRows(db, ["mt#10", "mt#50"], [], NOW);
+    expect(found.tooLarge).toEqual([{ goal: "mt#50", tasks: 5000 }]);
+    const tasksQuery = seen.find((entry) => entry.text.includes("from tasks t"));
+    expect(tasksQuery?.params).toContain("mt#10");
+    expect(tasksQuery?.params).not.toContain("mt#50");
   });
 });

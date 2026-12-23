@@ -76,6 +76,8 @@ function describe(goal: GoalReading, verdict: GoalVerdict, nowMs: number): strin
       return `STANDS STILL for ${hours(nowMs - verdict.sinceMs)} (since ${stamp(verdict.sinceMs)}): ${verdict.steps.length} of ${goal.steps.length} open steps could start, none has a worker${named(verdict.steps)}`;
     case "no-open-child":
       return `STANDS STILL for ${hours(nowMs - verdict.sinceMs)} (since ${stamp(verdict.sinceMs)}): open, but no open child task. Its steps are only text, or it is done and not closed`;
+    case "could-not-look":
+      return `COULD NOT LOOK at this goal: ${verdict.reason}`;
     case "waiting":
       return `waits (${{ ask: "an ask is open", stated: "its chat said what for", blocked: "blocked or filed for later" }[verdict.reason]})${named(verdict.steps)}`;
   }
@@ -201,7 +203,10 @@ async function main(): Promise<number> {
               verdict,
               goal: {
                 ...goal,
-                steps: goal.steps.map(({ spec: _spec, ...step }) => step),
+                steps: goal.steps.map(({ spec: _spec, above, ...step }) => ({
+                  ...step,
+                  above: (above ?? []).map((task) => task.id),
+                })),
                 explained: [...goal.explained],
               },
             })),

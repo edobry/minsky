@@ -120,7 +120,18 @@ export interface StepReading {
   editedMs: number | null;
   /** Shown in the dry run under a step it names. Never counts as movement. */
   claimedMs: number | null;
+  /**
+   * The tasks between the goal and this step. What holds one of them holds the step too: a
+   * step below a blocked umbrella cannot start, whatever its own status says.
+   */
+  above?: StepAbove[];
 }
+
+/** What can hold a task, and with it every step below it. */
+export type StepAbove = Pick<
+  StepReading,
+  "id" | "title" | "status" | "tags" | "spec" | "openDependencies" | "openAskIds"
+>;
 
 export interface GoalReading {
   id: string;
@@ -142,6 +153,8 @@ export interface GoalReading {
   busyStretches: number | null;
   /** Tasks the chat said something waits for, with the time it said so. */
   explained: ReadonlyMap<string, number>;
+  /** Why this one goal could not be read, while the others could. */
+  unreadable?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,6 +166,7 @@ export type GoalVerdict = { tellChat: boolean } & (
   | { state: "standing-still"; sinceMs: number; steps: string[]; overdue: boolean }
   | { state: "no-open-child"; sinceMs: number; overdue: boolean }
   | { state: "waiting"; reason: "ask" | "stated" | "blocked"; steps: string[] }
+  | { state: "could-not-look"; reason: string }
 );
 
 type StepState = "moving" | "startable" | "ask" | "stated" | "blocked";
@@ -172,10 +186,15 @@ function stepState(
 ): StepState {
   if (step.workerRunning || within(step.lastWorkMs, nowMs, config.movingMs)) return "moving";
   if (within(step.pullRequestOpenedMs, nowMs, config.reviewMs)) return "moving";
-  if (step.status === "BLOCKED" || step.openDependencies > 0) return "blocked";
-  if (step.openAskIds.length > 0) return "ask";
-  if (within(explained.get(step.id), nowMs, config.statementMs)) return "stated";
-  if (LATER_TITLE_RE.test(step.title) || isFiledForLater(step)) return "blocked";
+  // Its own work comes first: a step that is worked on moves, whatever holds a task above it.
+  const chain: StepAbove[] = [step, ...(step.above ?? [])];
+  if (chain.some((task) => task.status === "BLOCKED" || task.openDependencies > 0))
+    return "blocked";
+  if (chain.some((task) => task.openAskIds.length > 0)) return "ask";
+  if (chain.some((task) => within(explained.get(task.id), nowMs, config.statementMs)))
+    return "stated";
+  if (chain.some((task) => LATER_TITLE_RE.test(task.title) || isFiledForLater(task)))
+    return "blocked";
   return "startable";
 }
 
@@ -190,6 +209,8 @@ export function decideGoal(
   nowMs: number,
   config: StandingGoalsConfig = DEFAULT_STANDING_GOALS_CONFIG
 ): GoalVerdict {
+  if (goal.unreadable !== undefined)
+    return { state: "could-not-look", reason: goal.unreadable, tellChat: false };
   const states = new Map(
     goal.steps.map((step) => [step.id, stepState(step, goal.explained, nowMs, config)] as const)
   );
