@@ -3,7 +3,8 @@
  * Parse the URL once so the driver receives explicit identity, credentials and
  * trust material. The driver's sslmode string alone cannot convey these.
  * Loopback connects by address and verifies the localhost DNS certificate.
- * TLS connections must omit the plaintext socket factory (mt#3603).
+ * TLS connections carry the bounded socket factory too; postgres-js wraps the
+ * socket it returns, so the checks configured here are the ones applied (mt#3603).
  */
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
