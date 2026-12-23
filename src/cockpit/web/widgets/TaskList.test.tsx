@@ -516,7 +516,12 @@ const widened = {
 
 function ProjectSwitch() {
   const { setSelectedSlug } = useProject();
-  return <button onClick={() => setSelectedSlug(PEEZOMBIE_PROJECT.slug)}>Switch project</button>;
+  return (
+    <>
+      <button onClick={() => setSelectedSlug(PEEZOMBIE_PROJECT.slug)}>Switch project</button>
+      <button onClick={() => setSelectedSlug(MINSKY_PROJECT.slug)}>Switch back</button>
+    </>
+  );
 }
 
 describe("TaskList filter changes while loading (mt#5811)", () => {
@@ -662,6 +667,57 @@ describe("TaskList filter changes while loading (mt#5811)", () => {
     await server.held[1]?.fail();
     await waitFor(() => expect(screen.getByText(/Failed to load tasks/)).toBeDefined());
     expect(rows()).toBeNull();
+  });
+
+  test("a filter load after switching to a cached, failing project shows no other rows", async () => {
+    const server = stubSlowTasks([MINSKY_PROJECT, PEEZOMBIE_PROJECT]);
+    localStorage.setItem("cockpit.project.v1", MINSKY_PROJECT.slug);
+    const queryClient = await mountLoaded();
+    const switchTo = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+    // Cache the second project's tasks, then make its refresh fail.
+    switchTo("Switch project");
+    await waitFor(() => expect(server.held.length).toBe(1));
+    await server.held[0]?.answer({
+      state: "ok",
+      payload: { tasks: [task({ id: "mt#900", status: "TODO", title: "Other item" })] },
+    });
+    await waitFor(() => expect(screen.getByText("Other item")).toBeDefined());
+    act(() => void queryClient.refetchQueries({ queryKey: ["task-list", PEEZOMBIE_PROJECT.slug] }));
+    await waitFor(() => expect(server.held.length).toBe(2));
+    await server.held[1]?.fail();
+    await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+
+    switchTo("Switch back");
+    await waitFor(() => expect(rows()).not.toBeNull());
+    // Cached, so the list stays mounted through this switch.
+    switchTo("Switch project");
+    await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
+    expect(screen.queryByText("Loading…")).toBeNull();
+
+    const before = server.held.length;
+    activate("DONE");
+    await waitFor(() => expect(server.held.length).toBe(before + 1));
+    expect(screen.getByRole("status").textContent).toBe("Loading tasks…");
+    expect(rows()).toBeNull();
+  });
+
+  test.each([
+    ["a first load", false],
+    ["a refresh", true],
+  ])("the failure line of %s is the shared error state", async (_name, loadFirst) => {
+    const server = stubSlowTasks();
+    server.failActive = !loadFirst;
+    const queryClient = loadFirst ? await mountLoaded() : mount();
+    if (loadFirst) {
+      server.failActive = true;
+      await act(() => queryClient.refetchQueries({ queryKey: ["task-list"] }));
+    }
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/Failed to load tasks/);
+    expect(alert.className).toContain("text-destructive");
+    expect(alert.className).toContain("text-body");
   });
 
   test("the first load shows only its loading line", async () => {
