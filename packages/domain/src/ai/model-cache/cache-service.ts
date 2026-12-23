@@ -213,13 +213,20 @@ export class DefaultModelCacheService implements ModelCacheService {
       // Log at debug level - the error will be handled by calling code with user-friendly messages
       log.systemDebug(`Failed to refresh provider ${provider} after ${duration}ms: ${diagnostics}`);
 
-      // Update metadata with error
-      await this.updateProviderMetadata(provider, {
-        lastFetched: new Date(),
-        modelCount: 0,
-        lastFetchSuccessful: false,
-        lastError: diagnostics,
-      });
+      // Update metadata with error. A cache that cannot be written fails this too, and that
+      // second failure must not replace the one being reported.
+      try {
+        await this.updateProviderMetadata(provider, {
+          lastFetched: new Date(),
+          modelCount: 0,
+          lastFetchSuccessful: false,
+          lastError: diagnostics,
+        });
+      } catch (metadataError) {
+        log.systemDebug(
+          `Could not record the failed refresh of ${provider}: ${formatModelFetchDiagnostics(metadataError)}`
+        );
+      }
 
       if (error instanceof ModelCacheError) {
         throw error;
@@ -233,7 +240,8 @@ export class DefaultModelCacheService implements ModelCacheService {
           provider,
           "refresh_provider",
           "REFRESH_FAILED",
-          { error: errorMessage, duration }
+          // Callers are told a local reason from this, never from `error` (mt#6146).
+          { error: errorMessage, duration, diagnostics: getModelFetchDiagnostics(error) }
         ),
         statusCode === undefined ? {} : { statusCode }
       );

@@ -13,6 +13,8 @@ import { getErrorMessage } from "../errors/index";
 import {
   formatModelFetchDiagnostics,
   getHttpErrorStatus,
+  getModelFetchDiagnostics,
+  type ModelFetchDiagnostics,
 } from "./model-cache/fetchers/validate-bearer-connection";
 import { ModelCacheError } from "./model-cache/types";
 
@@ -21,6 +23,36 @@ const AUTHORED_CACHE_CODES = ["CONNECTION_FAILED", "NO_FETCHER"];
 
 function isAuthoredCacheError(error: unknown): error is ModelCacheError {
   return error instanceof ModelCacheError && AUTHORED_CACHE_CODES.includes(error.code ?? "");
+}
+
+/** Codes from reading or writing the model cache's files. */
+const CACHE_FILE_CODES = ["EACCES", "ENOENT", "ENOSPC", "EPERM", "EROFS"];
+
+/** The reason for a failure on this machine, in words written here. */
+function localReason({ errorType, code }: ModelFetchDiagnostics): string | undefined {
+  if (code !== undefined && CACHE_FILE_CODES.includes(code)) {
+    return `a model cache file operation failed (${code})`;
+  }
+  if (code === "REQUEST_TIMEOUT" || errorType === "AbortError" || errorType === "TimeoutError") {
+    return "the request timed out";
+  }
+  if (code === "DIRECTORY_CREATE_ERROR") return "the model cache folder could not be created";
+  if (code === "CACHE_READ_ERROR" || code === "METADATA_READ_ERROR") {
+    return "the model cache could not be read";
+  }
+  return undefined;
+}
+
+/** What a refresh failure may say: a local reason when one is known, else its bounded fields. */
+function describeRefreshFailure(error: unknown): string {
+  // The cache service's wrapper carries the diagnostics of the failure it wraps.
+  const wrapped =
+    error instanceof ModelCacheError && error.code === "REFRESH_FAILED"
+      ? (error.details?.diagnostics as ModelFetchDiagnostics | undefined)
+      : undefined;
+  return (
+    localReason(wrapped ?? getModelFetchDiagnostics(error)) ?? formatModelFetchDiagnostics(error)
+  );
 }
 
 /**
@@ -32,7 +64,7 @@ export function toBoundedRefreshError(provider: string, error: unknown): Error {
   const statusCode = getHttpErrorStatus(error);
   return Object.assign(
     new ModelCacheError(
-      `Failed to refresh provider ${provider}: ${formatModelFetchDiagnostics(error)}`,
+      `Failed to refresh provider ${provider}: ${describeRefreshFailure(error)}`,
       provider,
       "refresh_provider",
       "REFRESH_FAILED"
@@ -70,6 +102,6 @@ export function handleRefreshError(provider: string, error: unknown): void {
   } else if (isAuthoredCacheError(error)) {
     log.cliError(`❌ ${provider}: ${error.message}`);
   } else {
-    log.cliError(`❌ ${provider}: ${formatModelFetchDiagnostics(error)}`);
+    log.cliError(`❌ ${provider}: ${describeRefreshFailure(error)}`);
   }
 }

@@ -1,5 +1,8 @@
 /**
- * Child process for `provider-error-terminal.test.ts` (mt#5779, mt#5780).
+ * Child process for `provider-error-terminal.test.ts` (mt#5779, mt#5780, mt#6146).
+ *
+ * Also hands the CLI error handler real database errors and coded errors that are not from a
+ * database, to see which of them it heads "Database error".
  *
  * Runs the real refresh and completion paths against a loopback endpoint and hands the failure to
  * the real CLI error handler, so the parent reads what a terminal would show. The in-process test
@@ -11,8 +14,12 @@
 import "reflect-metadata";
 import { createServer, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
-import { rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Database } from "bun:sqlite";
+import postgres from "postgres";
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
 
 import { DefaultAICompletionService } from "@minsky/domain/ai/completion-service";
 import { DefaultAIConfigurationService } from "@minsky/domain/ai/config-service";
@@ -30,7 +37,7 @@ export const MARKERS = {
 export const RESULT_PREFIX = "@@RESULT ";
 
 export interface ProbeScenario {
-  kind: "refresh-single" | "refresh-all" | "thrown" | "stream";
+  kind: "refresh-single" | "refresh-all" | "thrown" | "stream" | "complete" | "cli-error";
   /** Listing response status for the refresh kinds. */
   status?: number;
   statusText?: string;
@@ -38,10 +45,79 @@ export interface ProbeScenario {
   rejectValidation?: boolean;
   /** For `thrown`: the message of an error with no HTTP status. */
   message?: string;
+  /** For `thrown`: the runtime's name or code on that error. */
+  errorName?: string;
+  errorCode?: string;
+  /** A file stands where the cache folder belongs, so nothing can be cached. */
+  blockCacheDir?: boolean;
+  /** For `complete`: the body of the provider's HTTP error, sent with `status`. */
+  body?: Record<string, unknown>;
+  /** For `cli-error`: which error to hand to the CLI. */
+  cliError?: CliErrorKind;
   provider?: "morph" | "anthropic";
   /** For `stream`: the error payload the provider sends inside its 200 response. */
   event?: Record<string, unknown>;
   terminal?: boolean;
+}
+
+export type CliErrorKind =
+  | "coded"
+  | "socket"
+  | "postgres"
+  | "postgres-wrapped"
+  | "drizzle-unreachable"
+  | "driver-connection"
+  | "sqlite";
+
+const DUPLICATE = { message: "duplicate key value", code: "23505", severity: "ERROR" };
+
+/** A port that was free a moment ago, so a connection to it is refused. */
+async function closedPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("no loopback port");
+  await new Promise((resolve) => server.close(resolve));
+  return address.port;
+}
+
+async function cliFailure(kind: CliErrorKind): Promise<unknown> {
+  const serverError = () => Object.assign(new postgres.PostgresError(DUPLICATE.message), DUPLICATE);
+  switch (kind) {
+    case "coded":
+      return Object.assign(new Error("the provider refused"), { code: "COMPLETION_ERROR" });
+    case "socket":
+      return Object.assign(new Error("connect refused"), { code: "ECONNREFUSED" });
+    case "postgres":
+      return serverError();
+    case "postgres-wrapped":
+      return new Error("Failed to save the task", { cause: serverError() });
+    case "driver-connection":
+      return Object.assign(new Error("write CONNECT_TIMEOUT"), { code: "CONNECT_TIMEOUT" });
+    case "drizzle-unreachable": {
+      const port = await closedPort();
+      const client = postgres({ host: "127.0.0.1", port, user: "u", database: "d", max: 1 });
+      try {
+        await drizzle(client).execute(sql`select 1`);
+      } catch (error) {
+        return error;
+      } finally {
+        await client.end({ timeout: 0 });
+      }
+      throw new Error("the closed port accepted a connection");
+    }
+    case "sqlite": {
+      const database = new Database(":memory:");
+      try {
+        database.run("select * from no_such_table");
+      } catch (error) {
+        return error;
+      } finally {
+        database.close();
+      }
+      throw new Error("the broken statement ran");
+    }
+  }
 }
 
 function countMarkers(text: string): number {
@@ -76,10 +152,20 @@ async function run(scenario: ProbeScenario): Promise<void> {
     Object.defineProperty(process.stderr, "isTTY", { value: true });
   }
 
+  if (scenario.kind === "cli-error") {
+    await rm(home, { recursive: true, force: true });
+    handleCliError(await cliFailure(scenario.cliError ?? "coded"));
+  }
+
   let requests = 0;
   const server = createServer((_request, response) => {
     requests += 1;
     if (scenario.kind === "stream") return sendEventStream(response, scenario);
+    if (scenario.kind === "complete") {
+      response.writeHead(scenario.status ?? 500, { "content-type": "application/json" });
+      response.end(JSON.stringify(scenario.body));
+      return;
+    }
     // A refresh validates first and lists second.
     if (scenario.rejectValidation || requests % 2 === 0) {
       response.writeHead(scenario.status ?? 500, scenario.statusText ?? MARKERS.status);
@@ -99,12 +185,21 @@ async function run(scenario: ProbeScenario): Promise<void> {
     cacheDir: join(home, ".cache", "minsky", "models"),
   });
   cacheService.registerFetcher(new MorphModelFetcher());
+  if (scenario.blockCacheDir) {
+    await mkdir(home, { recursive: true });
+    await writeFile(join(home, ".cache"), "");
+  }
   if (scenario.kind === "thrown") {
     cacheService.registerFetcher({
       provider,
       validateConnection: async () => true,
       fetchModels: async () => {
-        throw new Error(scenario.message);
+        if (scenario.blockCacheDir) return [];
+        throw Object.assign(
+          new Error(scenario.message),
+          scenario.errorName ? { name: scenario.errorName } : {},
+          scenario.errorCode ? { code: scenario.errorCode } : {}
+        );
       },
       getModelCapabilities: async () => [],
     });
@@ -119,7 +214,10 @@ async function run(scenario: ProbeScenario): Promise<void> {
 
   let failure: unknown;
   try {
-    if (scenario.kind === "stream") {
+    if (scenario.kind === "complete") {
+      const completion = new DefaultAICompletionService(configuration);
+      await completion.complete({ provider, prompt: "synthetic prompt" });
+    } else if (scenario.kind === "stream") {
       const completion = new DefaultAICompletionService(configuration);
       // Drained: the failure is what matters.
       await Array.fromAsync(completion.stream({ provider, prompt: "synthetic prompt" }));
