@@ -41,9 +41,14 @@ An agent cannot tell which device a chat will be read on, so the rule covers eve
 link is the `link` field on Minsky tool results, built from `mcp.entityLinks.cockpitUrl`. Prefer the
 Cockpit's HTTPS address there. On a tailnet-only Cockpit the reading device must be on the tailnet.
 
-The display hook is not the fix. It does run for chats in the desktop app, but it changes only the displayed
-text and leaves the stored message alone. Whether a phone reading the same chat sees its output has not been
-checked, so the link has to be in the message itself.
+In the desktop app on the Mac that runs the Cockpit, clicking such a web link opens the item in the Cockpit
+app. The app's browser pane names itself `Claude/<version>`, and for that name, from the Mac's own
+Tailscale address, the Cockpit hands the item to macOS and answers with a short page. Any other browser gets
+the normal web page.
+
+The display hook writes web links in Claude app chats, for the refs it linkifies. That is not a substitute for writing the link: it changes only the displayed text and leaves the
+stored message alone. Whether a phone reading the same chat sees its output has not been checked, so the
+link has to be in the message itself.
 
 To re-check after a Claude app update: tap a `minsky://` link in a chat on the phone. If it opens the
 Cockpit, this exception can go.
