@@ -59,6 +59,7 @@ import {
 import type { Ask, AskKind, AskState, AskOption, ContextRef } from "@minsky/domain/ask/types";
 import { reconcile, type ReconcileResult } from "@minsky/domain/ask/reconciler";
 import { getOpenIncidentAsks } from "@minsky/domain/ask/queries";
+import { describeOrderTitle } from "@minsky/domain/ask/title-order";
 import {
   policyFirstRoute,
   buildPolicyClosedEvent,
@@ -1023,7 +1024,10 @@ export function filterBlockingFormLintMatches(matches: FormLintMatch[]): FormLin
       // partial by construction (see its pattern's doc comment). Blocking on a
       // check that cannot see half its own class would reject the authors who
       // phrase it one way and wave through the ones who phrase it another.
-      m.check !== "meta-lede"
+      m.check !== "meta-lede" &&
+      // mt#6145: a warning only. A title that starts with one of those words can
+      // be a noun.
+      m.check !== "imperative-title"
   );
 }
 
@@ -1560,6 +1564,7 @@ export async function createAskWithFormLint(
     // for a non-incident create, which keeps that check silent.
     severity: params.severity,
     openIncidentAsks,
+    title: params.title,
   });
   const created = { ask, formWarnings: formLintMatches.map((m) => m.message), formLintMatches };
   await workflow.onCreated?.(created);
@@ -1963,6 +1968,9 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
  * order to run `/escalation-packaging` before each question used to: said at the
  * moment it applies, and it never blocks.
  */
+/** What `asks.edit` returns: the edited ask, and a warning if its title is an order. */
+export type AsksEditResult = { ask: Ask; formWarnings: string[]; packagingReminder: string };
+
 export const PACKAGING_REMINDER =
   "Can this ask be decided from its own text: what is asked, each option and what it costs?\n" +
   "If not, fix it with asks_edit. For a hard case, use /escalation-packaging.";
@@ -2523,7 +2531,7 @@ export function registerAsksCommands(
           });
         }
       },
-      execute: async (params): Promise<{ ask: Ask; packagingReminder: string }> => {
+      execute: async (params): Promise<AsksEditResult> => {
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.edit"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
@@ -2571,7 +2579,13 @@ export function registerAsksCommands(
           metadata: params.metadata as Record<string, unknown> | undefined,
           editor: params.editor as string | undefined,
         });
-        return { ...edited, packagingReminder: PACKAGING_REMINDER };
+        // mt#6145: judged on the ask as it now reads, whichever field changed.
+        const orderTitle = describeOrderTitle(edited.ask);
+        return {
+          ...edited,
+          formWarnings: orderTitle ? [orderTitle] : [],
+          packagingReminder: PACKAGING_REMINDER,
+        };
       },
     })
   );

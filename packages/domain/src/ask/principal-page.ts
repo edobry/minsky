@@ -179,10 +179,10 @@ export function buildPageMessage(ask: Ask): PageMessage {
     "",
     excerptQuestion(ask.question),
     "",
-    `Respond: [${label}](${deeplink})`,
+    `Please reply here: [${label}](${deeplink})`,
   ];
   return {
-    title: "Incident — needs you",
+    title: "I need you to act on an incident",
     message: lines.join("\n"),
     ...(ask.parentTaskId === undefined ? {} : { taskId: ask.parentTaskId }),
   };

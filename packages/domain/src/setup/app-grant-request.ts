@@ -138,7 +138,7 @@ export function buildAppGrantRequestAsk(input: BuildAppGrantRequestInput): AppGr
 
   return {
     kind: APP_GRANT_REQUEST_ASK_KIND,
-    title: `Grant ${slug} access to ${repo}`,
+    title: `Please grant ${slug} access to ${repo}`,
     question,
     metadata: { [APP_GRANT_REQUEST_METADATA_KEY]: payload },
   };
