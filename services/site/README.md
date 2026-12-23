@@ -91,10 +91,11 @@ rebuilds automatically; the site snapshot is the manual `build:talks` step above
 
 ## Deploy
 
-Deployed to Railway as its own service. Configuration lives in:
+Not deployed at present: `deploy.config.ts` declares `not-deployed`, and its comment says how to
+bring the site back. The Railway configuration is kept:
 
 - `infra/index.ts` — canonical IaC: Railway service definition + env vars (Pulumi + TF bridge)
-- `services/site/deploy.config.ts` — platform declaration (Railway adapter); Railway project/service/environment IDs inlined here
+- `services/site/deploy.config.ts` — platform declaration; keeps the Railway project/service/environment IDs, unread while offline
 - `services/site/nixpacks.toml` — build/install/start commands
 
 The `minsky-site` Railway project and service exist. The service needs this Railway-side configuration:

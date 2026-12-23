@@ -19,7 +19,7 @@ unchanged, deterministic BLOCKING floor): resolves the bound task's `## Acceptan
 and checks whether the `Execution evidence:` block addresses each executable AT by
 number/keyword or an explicit `[atN-deferred: mt#NNNN]` marker.
 
-Per the calibration ladder this is **LOG-ONLY**: an unaddressed AT appends a record to
+Per the calibration ladder this is **WARN-ONLY**: an unaddressed AT appends a record to
 `.minsky/execution-evidence-at-coverage-calibration.jsonl` and surfaces a WARN via
 `additionalContext` — it never emits `permissionDecision: "deny"`. Not handled yet: graduating to
 blocking (flip WARN to deny once the calibration false-positive rate is measured).
@@ -195,9 +195,9 @@ merged PRs in the prior 60 days: 23 newly in scope, of which **2** would newly h
 (PRs #2339 and #2253, both lacking the evidence block). 21 of 23 already carried it, which is why
 the widening shipped straight to blocking rather than calibration-first.
 
-## The other log-only surfaces
+## The other warn-only surfaces
 
-Five log-only calibration surfaces ride this gate. The AT and success-criteria surfaces are
+Five warn-only calibration surfaces ride this gate. The AT and success-criteria surfaces are
 described above. The other three:
 
 - **Test-first** (`MINSKY_SKIP_TEST_FIRST_EVIDENCE`): a bugfix-shaped PR MODIFYING an existing
@@ -217,6 +217,6 @@ described above. The other three:
   PRs touching a scanned root. `scripts/` is out: a one-shot script's exit is its own status code,
   supervised by nobody.
 
-  It deliberately has NO override of its own. A log-only surface has no decision to bypass, and
+  It deliberately has NO override of its own. A warning blocks nothing, but it is still shown, and
   minting another per-guard `MINSKY_*` name is what ADR-028 D3 exists to stop. The hook does
   not read `MINSKY_HOOK_OVERRIDE`, so nothing skips this surface.
