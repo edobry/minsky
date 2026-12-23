@@ -6,7 +6,7 @@
  * the base alone, and only what is new counts. A test that fails once and passes when it runs again
  * by itself is a random failure and does not count either.
  */
-import type { Finding, Outcome } from "./install";
+import type { Detail, Finding, Outcome } from "./install";
 
 const keyOf = ({ check, file }: Finding): string => `${check} ${file}`;
 
@@ -17,13 +17,24 @@ export interface Comparison {
   inherited: Finding[];
 }
 
+function countIds(details: Detail[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const { id } of details) counts.set(id, (counts.get(id) ?? 0) + 1);
+  return counts;
+}
+
 export function compareWithBase(combination: Finding[], base: Finding[]): Comparison {
   const known = new Map(base.map((finding) => [keyOf(finding), finding.details]));
   const own: Finding[] = [];
   const inherited: Finding[] = [];
   for (const finding of combination) {
-    const before = new Set((known.get(keyOf(finding)) ?? []).map(({ id }) => id));
-    const added = finding.details.filter(({ id }) => !before.has(id));
+    // Counted, because an id does not say which line: a second fault like the first is a new one.
+    const before = countIds(known.get(keyOf(finding)) ?? []);
+    const added = finding.details.filter(({ id }) => {
+      const left = before.get(id) ?? 0;
+      before.set(id, left - 1);
+      return left <= 0;
+    });
     if (added.length > 0) own.push({ ...finding, details: added });
     else inherited.push(finding);
   }
@@ -31,16 +42,14 @@ export function compareWithBase(combination: Finding[], base: Finding[]): Compar
 }
 
 export function joinOutcomes(outcomes: Outcome[]): { findings: Finding[]; problems: string[] } {
-  // Two type check projects can both read a file and report the same fault in it.
   const findings = new Map<string, Finding>();
   for (const finding of outcomes.flatMap((outcome) => outcome.findings)) {
-    const details = new Map(
-      [...(findings.get(keyOf(finding))?.details ?? []), ...finding.details].map((detail) => [
-        detail.text,
-        detail,
-      ])
-    );
-    findings.set(keyOf(finding), { ...finding, details: [...details.values()] });
+    const known = findings.get(keyOf(finding))?.details ?? [];
+    // Two type check projects can both read a file and report the same fault in it. Within one
+    // report, the same text twice is two faults.
+    const texts = new Set(known.map(({ text }) => text));
+    const details = [...known, ...finding.details.filter(({ text }) => !texts.has(text))];
+    findings.set(keyOf(finding), { ...finding, details });
   }
   return {
     findings: [...findings.values()],

@@ -30,10 +30,11 @@ const noWait: WaitStrategy = {
 const isWanted = Boolean(process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS);
 
 describe.if(isWanted)("the merge lock on PostgreSQL", () => {
-  let container: StartedTestContainer;
+  let container: StartedTestContainer | undefined;
   let clients: ReturnType<typeof postgres>[];
 
   const connect = () => {
+    if (!container) throw new Error("the container did not start");
     const url = `postgres://postgres:postgres@${container.getHost()}:${container.getMappedPort(5432)}`;
     const client = postgres(url, { max: 3, prepare: false, onnotice() {} });
     clients.push(client);
@@ -67,8 +68,9 @@ describe.if(isWanted)("the merge lock on PostgreSQL", () => {
   });
 
   afterAll(async () => {
-    await Promise.all(clients.map((client) => client.end({ timeout: 1 })));
-    await container.stop();
+    // One client has lost its connection on purpose, and there is no container when it did not start.
+    await Promise.allSettled(clients.map((client) => client.end({ timeout: 1 })));
+    await container?.stop();
   });
 
   test("one at a time, and the one who waits learns who is in front", async () => {

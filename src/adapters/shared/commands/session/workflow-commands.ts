@@ -9,7 +9,11 @@
  * `session.pr.*` consolidation and was deleted in mt#3941. `pr.approve` is the
  * live approve path.
  */
-import { CommandCategory, type CommandDefinition } from "../../command-registry";
+import {
+  CommandCategory,
+  type CommandDefinition,
+  type CommandExecutionContext,
+} from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import {
   sessionApproveCommandParams,
@@ -21,7 +25,6 @@ import { sessionCommitCommandParams } from "../session-parameters";
 import { type AIReviewResult } from "@minsky/domain/ai/review-service";
 import type { SessionMergeDependencies } from "@minsky/domain/session/session-merge-operations";
 import { createMergeTurn } from "@minsky/domain/session/merge-turn/merge-turn";
-import { MergeRefusedError } from "@minsky/domain/session/merge-turn/patience";
 import type {
   PersistenceProvider,
   SqlCapablePersistenceProvider,
@@ -716,7 +719,8 @@ export function createSessionPrApproveCommand(getDeps: LazySessionDeps): Command
 export function buildSessionMergeDeps(
   deps: Awaited<ReturnType<LazySessionDeps>>,
   container: MergeDepContainer | undefined,
-  askRepository?: AskRepository
+  askRepository?: AskRepository,
+  call: Pick<CommandExecutionContext, "callSignal" | "onProgress"> = {}
 ): SessionMergeDependencies {
   const persistenceProvider = container?.has("persistence")
     ? (container.get("persistence") as PersistenceProvider)
@@ -727,6 +731,8 @@ export function buildSessionMergeDeps(
     gitService: deps.gitService,
     persistenceProvider,
     mergeTurn: createMergeTurn(persistenceProvider),
+    signal: call.callSignal,
+    onProgress: call.onProgress,
     askRepository,
   };
 }
@@ -739,8 +745,8 @@ export function buildSessionMergeDeps(
 import {
   MERGE_ERROR_SUMMARY_EXCERPT_LIMIT,
   classifyMergeError,
+  toMergeError,
   withOriginalMessage,
-  mergeErrorMessage,
   type MergeErrorClass,
 } from "./merge-error-classification";
 
@@ -797,56 +803,12 @@ export function createSessionPrMergeCommand(getDeps: LazySessionDeps): CommandDe
               forceBypass: params.forceBypass as boolean | undefined,
               bypassReason: params.bypassReason as string | undefined,
             },
-            {
-              ...buildSessionMergeDeps(deps, context.container, askRepository),
-              signal: context.callSignal,
-              onProgress: context.onProgress,
-            }
+            buildSessionMergeDeps(deps, context.container, askRepository, context)
           );
 
           return { success: true, result, printed: true };
         } catch (err) {
-          // Says itself what happened, and may quote test names that read like a conflict.
-          if (err instanceof MergeRefusedError) throw err;
-          const errorClass = classifyMergeError(err);
-          if (errorClass.kind === "other") {
-            throw err;
-          }
-
-          const originalMessage = mergeErrorMessage(err);
-
-          if (errorClass.kind === "conflict") {
-            throw mcpStructuredError({
-              code: McpErrorCode.CONFLICT,
-              summary: withOriginalMessage(
-                "Merge conflict prevented PR from merging",
-                originalMessage
-              ),
-              details: { originalMessage },
-            });
-          }
-
-          if (errorClass.kind === "rate-limit") {
-            throw mcpStructuredError({
-              code: McpErrorCode.RATE_LIMITED,
-              summary: withOriginalMessage(
-                "GitHub API rate limit exceeded — wait a few minutes before retrying the merge",
-                originalMessage
-              ),
-              details: { originalMessage },
-            });
-          }
-
-          // errorClass.kind === "degraded"
-          const statusSuffix = errorClass.status ? ` (HTTP ${errorClass.status})` : "";
-          throw mcpStructuredError({
-            code: McpErrorCode.SERVICE_DEGRADED,
-            summary: withOriginalMessage(
-              `GitHub API degraded/unavailable${statusSuffix}`,
-              originalMessage
-            ),
-            details: { originalMessage },
-          });
+          throw toMergeError(err);
         }
       }
     ),

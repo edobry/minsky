@@ -310,18 +310,26 @@ export async function mergeSessionPr(
   // Re-check PR existence for merge operation
   const _hasLocalPr = sessionRecord.prBranch;
 
+  // Read before the gates: they judge this head, and only this head may be merged. A commit that is
+  // pushed while the merge waits for its turn has passed none of them.
+  const { pr } = repositoryBackend;
+  const prNumberToMerge = sessionRecord.pullRequest?.number;
+  const readTarget =
+    prNumberToMerge === undefined ? undefined : pr.getMergeTarget?.bind(pr, prNumberToMerge);
+  const target = readTarget && { gated: await readTarget(), read: readTarget };
+
   // For GitHub backend, check approval status via API before proceeding (conflict-detection
-  // concern, extracted to session-merge-conflict-detection.ts — mt#2614). Returns the canonical
-  // bypass audit signature when an audited force-bypass (mt#2215) was applied; threaded into the
-  // merge commit body via mergeOptions further below.
-  const { bypassAuditMessage, reviewPrecondition } = await checkGitHubMergeApprovalBlockers(
+  // concern, extracted to session-merge-conflict-detection.ts — mt#2614). For an
+  // audited force-bypass (mt#2215) it returns the step that dismisses the rejecting reviews.
+  const { applyForceBypass, reviewPrecondition } = await checkGitHubMergeApprovalBlockers(
     sessionRecord,
     repositoryBackend,
     params
   );
 
   // ── quality.review Ask emission (mt#1475) ──────────────────────────────
-  // Best-effort: emit a quality.review Ask before each merge attempt.
+  // Best-effort: emit a quality.review Ask before the first merge attempt. A refused merge is
+  // asked for again, and the Ask of the first attempt is still open then.
   // Failure must never block the merge — log and continue.
   if (deps.askRepository) {
     try {
@@ -332,36 +340,40 @@ export async function mergeSessionPr(
           : undefined;
       const taskId = sessionRecord.taskId;
 
-      await deps.askRepository.create({
-        kind: QUALITY_REVIEW_KIND,
-        classifierVersion: MERGE_CLASSIFIER_VERSION,
-        // requestor: the session ID in AgentId format (session identity)
-        requestor: sessionIdToUse,
-        parentSessionId: sessionIdToUse,
-        parentTaskId: taskId,
-        title: prNumber != null ? `Review PR #${prNumber} before merge` : "Review PR before merge",
-        question:
-          prUrl != null
-            ? `Review the changes in PR ${prUrl} before merge.`
-            : "Review the session PR changes before merge.",
-        contextRefs: prUrl
-          ? [
-              {
-                kind: "github-pr",
-                ref: prUrl,
-                description: prNumber != null ? `PR #${prNumber}` : "PR",
-              },
-            ]
-          : [],
-        metadata: {},
-      });
+      const asked = taskId ? await deps.askRepository.listByParentTask(taskId) : [];
+      if (selectOpenReviewAsksForMergedPr(asked, prNumber).length === 0) {
+        await deps.askRepository.create({
+          kind: QUALITY_REVIEW_KIND,
+          classifierVersion: MERGE_CLASSIFIER_VERSION,
+          // requestor: the session ID in AgentId format (session identity)
+          requestor: sessionIdToUse,
+          parentSessionId: sessionIdToUse,
+          parentTaskId: taskId,
+          title:
+            prNumber != null ? `Review PR #${prNumber} before merge` : "Review PR before merge",
+          question:
+            prUrl != null
+              ? `Review the changes in PR ${prUrl} before merge.`
+              : "Review the session PR changes before merge.",
+          contextRefs: prUrl
+            ? [
+                {
+                  kind: "github-pr",
+                  ref: prUrl,
+                  description: prNumber != null ? `PR #${prNumber}` : "PR",
+                },
+              ]
+            : [],
+          metadata: {},
+        });
 
-      log.debug(`${QUALITY_REVIEW_KIND} Ask emitted for merge`, {
-        sessionId: sessionIdToUse,
-        taskId,
-        prNumber,
-        state: ASK_INITIAL_STATE,
-      });
+        log.debug(`${QUALITY_REVIEW_KIND} Ask emitted for merge`, {
+          sessionId: sessionIdToUse,
+          taskId,
+          prNumber,
+          state: ASK_INITIAL_STATE,
+        });
+      }
     } catch (askError) {
       // Non-fatal: log at debug and continue so the merge always proceeds.
       log.debug(
@@ -393,10 +405,6 @@ export async function mergeSessionPr(
   // default (no trailers, default token) — it must never break the merge.
   const mergeOptions: MergePROptions = {};
   if (reviewPrecondition) mergeOptions.reviewPrecondition = reviewPrecondition;
-  // mt#2215: thread the canonical audited-bypass signature into the merge commit body.
-  if (bypassAuditMessage) {
-    mergeOptions.bypassAuditMessage = bypassAuditMessage;
-  }
   try {
     const prNumber =
       sessionRecord.backendType === "github" && sessionRecord.pullRequest
@@ -563,15 +571,21 @@ export async function mergeSessionPr(
 
   // Every gate has passed. From here on one merge at a time: the turn checks what this merge
   // would make of the base branch as it is now, and refuses it when that is broken.
-  const { pr } = repositoryBackend;
-  const prNumberToMerge = sessionRecord.pullRequest?.number;
   const { result: mergeInfo, report: mergeTurn } = await deps.mergeTurn.run({
     repository: config.github ? `${config.github.owner}/${config.github.repo}` : repoUrl,
     pullRequest: prNumberToMerge ?? 0,
-    readTarget:
-      prNumberToMerge === undefined ? undefined : pr.getMergeTarget?.bind(pr, prNumberToMerge),
+    target,
     source: { url: repoUrl, clone: workingDirectory },
-    merge: (headSha) => pr.merge(prIdentifier, sessionIdToUse, { ...mergeOptions, headSha }),
+    merge: async (headSha) => {
+      // Not before the turn: a refused merge must leave the reviews as they are, or the next attempt
+      // finds nothing to bypass. mt#2215: its signature goes into the merge commit.
+      const bypassAuditMessage = await applyForceBypass?.();
+      return pr.merge(prIdentifier, sessionIdToUse, {
+        ...mergeOptions,
+        headSha,
+        ...(bypassAuditMessage ? { bypassAuditMessage } : {}),
+      });
+    },
     signal: deps.signal,
     onProgress: deps.onProgress,
   });

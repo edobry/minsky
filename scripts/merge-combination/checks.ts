@@ -6,11 +6,16 @@
  */
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripAnsi } from "../lib/strip-csi-ansi";
 import { toBunTestPath } from "../run-related-tests";
-import { bunReportArgs, evaluateReportedRun, parseBunRunReport } from "../run-tests-gated";
+import {
+  bunReportArgs,
+  evaluateReportedRun,
+  parseBunRunReport,
+  readXmlAttribute,
+} from "../run-tests-gated";
 import { FULL_SUITE_PER_TEST_TIMEOUT_MS } from "../spawn-with-watchdog";
 import type { Detail, Exec, Finding, Outcome } from "./install";
 
@@ -52,6 +57,9 @@ interface LintedFile {
   messages: { ruleId: string | null; line?: number; message: string }[];
 }
 
+/** For the whole repository. Eight took 14 s where four took 23 s, on a Mac with 16 cores. */
+const LINT_PROCESSES = Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2)));
+
 /** `files` undefined: the whole repository. */
 export async function lint(run: Exec, root: string, files?: string[]): Promise<Outcome> {
   if (files?.length === 0) return { findings: [] };
@@ -60,7 +68,7 @@ export async function lint(run: Exec, root: string, files?: string[]): Promise<O
       ...["node_modules/.bin/eslint", "--format", "json", "--no-warn-ignored"],
       // `checkFormat` does the same with a third of the work.
       ...["--rule", "prettier/prettier: off"],
-      ...(files ?? [".", "--concurrency", "4"]),
+      ...(files ?? [".", "--concurrency", String(LINT_PROCESSES)]),
     ],
     root
   );
@@ -175,13 +183,8 @@ function split(files: string[], weights: Record<string, number>, parts: number):
   return all.map((part) => part.files);
 }
 
-const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-
 function readAttribute(attributes: string, name: string): string {
-  const value = new RegExp(`\\s${name}="([^"]*)"`).exec(` ${attributes}`)?.[1] ?? "";
-  return value.replace(/&(amp|lt|gt|quot|apos);/g, (whole, key: string) => {
-    return XML_ENTITIES[key] ?? whole;
-  });
+  return readXmlAttribute(attributes, name) ?? "";
 }
 
 /** Bun's name for a file that it could not load. The error says more. */

@@ -17,9 +17,11 @@ import { describe, it, expect, mock } from "bun:test";
 import { mergeSessionPr, type SessionMergeParams } from "./session-merge-operations";
 import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
+import { FakeAskRepository } from "../ask/repository";
 import { mergeTurnForTest } from "./merge-turn/testing";
 
 const TEST_SESSION_WORKDIR = "/test/session/workdir";
+const REFUSED = "would break main";
 const SHORT_REASON = "verified false-positive";
 const REVIEWER_BOT = "minsky-reviewer[bot]";
 
@@ -404,10 +406,53 @@ describe("session merge — taking turns", () => {
     const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
     const statuses: string[] = [];
     deps.taskService.setTaskStatus = async (_id: string, status: string) => statuses.push(status);
-    deps.mergeTurn = { run: () => Promise.reject(new Error("would break main")) };
-    await expect(mergeSessionPr(params, deps)).rejects.toThrow("would break main");
+    deps.mergeTurn = { run: () => Promise.reject(new Error(REFUSED)) };
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow(REFUSED);
     expect(mocks.merge).not.toHaveBeenCalled();
     expect(statuses).toEqual([]);
+  });
+
+  it("refuses a bypass without a trace, so that the next attempt can use it", async () => {
+    const { deps, mocks } = buildDeps(changesRequestedStatus());
+    const bypass = { ...params, forceBypass: true, bypassReason: SHORT_REASON };
+    const { mergeTurn } = deps;
+    deps.mergeTurn = { run: () => Promise.reject(new Error("the turn did not come")) };
+    await expect(mergeSessionPr(bypass, deps)).rejects.toThrow("the turn did not come");
+    expect(mocks.dismissReview).not.toHaveBeenCalled();
+
+    deps.mergeTurn = mergeTurn;
+    await mergeSessionPr(bypass, deps);
+    expect(mocks.dismissReview).toHaveBeenCalledTimes(1);
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
+      bypassAuditMessage: expect.stringContaining("CHANGES_REQUESTED dismissed: 55501"),
+    });
+  });
+
+  it("asks for one review of a pull request, however often its merge is refused", async () => {
+    const { deps } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    deps.askRepository = new FakeAskRepository();
+    deps.mergeTurn = { run: () => Promise.reject(new Error(REFUSED)) };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(mergeSessionPr(params, deps)).rejects.toThrow(REFUSED);
+    }
+    expect(await deps.askRepository.listByParentTask(botPrSession.taskId)).toHaveLength(1);
+  });
+
+  it("tells the turn which head the gates have seen, from before they ran", async () => {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const { createRepositoryBackend } = deps;
+    let head = "before-the-gates";
+    deps.createRepositoryBackend = async (config: any) => {
+      const backend = await createRepositoryBackend(config);
+      backend.pr.getMergeTarget = async () => ({ ...target, headSha: head });
+      backend.review.getApprovalStatus = (async () => {
+        head = "pushed-later";
+        return { ...approved, prState: "open", rawReviews: [] };
+      }) as any;
+      return backend;
+    };
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow("got a new commit");
+    expect(mocks.merge).not.toHaveBeenCalled();
   });
 
   it("takes no turn before the gates have passed", async () => {

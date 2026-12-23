@@ -75,6 +75,38 @@ describe("tests", () => {
   });
 });
 
+describe("a test that reads a file by its bare name", () => {
+  const reader = "scripts/reads.test.ts";
+  const readsHere = { [reader]: 'join(import.meta.dir, "run.ts")' };
+  const readsRoot = { [reader]: 'join(ROOT, "package.json")' };
+  const others = { "scripts/run.ts": "", "package.json": "{}", "package.ts": "" };
+
+  test.each([
+    ["next to it", readsHere, "scripts/run.ts"],
+    ["in the root", readsRoot, "package.json"],
+  ])("%s depends on that file", (_where, reading, read) => {
+    const files: Record<string, string> = { ...others, ...reading };
+    const names = Object.keys(files);
+    const tree = names.map((name) => [join(ROOT, name), files[name] ?? ""]);
+    const fs = createMockFilesystem(Object.fromEntries(tree)) as unknown as FsLike;
+    const dependencies = Dependencies.read(ROOT, names, [], fs);
+    expect([...dependencies.reachedFrom([read])]).toEqual([read, reader]);
+  });
+});
+
+test("a test with an import that nobody can resolve runs always", () => {
+  const files = ["src/dynamic.test.ts", "src/plain.test.ts"];
+  const read = (file: string) => (file === files[0] ? "await import(someVariable);" : "");
+  const dependencies = Dependencies.read(
+    ROOT,
+    [],
+    [],
+    createMockFilesystem({}) as unknown as FsLike
+  );
+  const nothing = { pullRequest: [], base: [] };
+  expect(selectTests(files, nothing, dependencies, read)).toEqual(["src/dynamic.test.ts"]);
+});
+
 test("an import of a type alone is none, and a script's first line does not hide the others", () => {
   expect(readImports("a.ts", FILES[A] ?? "")).toEqual([]);
   expect(readImports("b.ts", FILES[B] ?? "")).toEqual(["./a"]);

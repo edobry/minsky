@@ -7,7 +7,7 @@ export function mergeTurnForTest(): MergeTurn {
   return new MergeTurn({
     clock: systemClock,
     queue: new LocalQueue(systemClock),
-    database: async () => undefined,
+    database: async () => "none",
     check: async () => ({ outcome: "not-needed", why: "no-command" }),
     write: () => {},
     restartIsDue: () => false,

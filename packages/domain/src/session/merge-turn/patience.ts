@@ -45,8 +45,10 @@ export type RefusalKind =
   | "combination-fails"
   /** The check has no result, which is not a pass. */
   | "check-did-not-run"
-  /** Base or head moved while the check ran, twice. */
+  /** The base moved while the check ran, twice. */
   | "moved"
+  /** The pull request has another head or base branch than the one that passed the gates. */
+  | "pull-request-changed"
   /** The turn did not come in time, or the caller gave up. */
   | "waited"
   /** The lock could not be taken, or was lost before the merge. */

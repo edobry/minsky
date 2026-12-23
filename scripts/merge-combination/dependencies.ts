@@ -18,6 +18,8 @@ import {
 
 const CODE = /\.(ts|tsx|js|mjs)$/;
 export const TEST_FILE = /\.test\.(ts|tsx|js)$/;
+/** `"package.json"` or `"run.ts"`: a file named without its folder, in quotes. */
+const BARE_NAME = /["'`]([^"'`\s/]+)["'`]/g;
 
 /** `@/` in the Cockpit web app, see its `tsconfig.json`. */
 const WEB_ALIAS = "@/";
@@ -92,7 +94,9 @@ export class Dependencies {
       if (!TEST_FILE.test(file)) continue;
       // A test that reads a file names its path, from the root or from its own folder.
       const folder = file.slice(0, file.lastIndexOf("/") + 1);
-      for (const literal of extractPathLiterals(text)) {
+      // Most words in quotes are no files. Those that are not `known` make no edge.
+      const names = [...text.matchAll(BARE_NAME)].map(([, name = ""]) => name);
+      for (const literal of new Set([...extractPathLiterals(text), ...names])) {
         for (const path of [literal, `${folder}${literal}`]) {
           const used = toRepoRelative(path);
           if (used && used !== file && known.has(used)) all.add(file, used);

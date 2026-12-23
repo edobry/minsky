@@ -30,7 +30,8 @@ interface Tree {
   /** Test files that pass from the second time on. */
   random?: string[];
   types: Record<string, string>;
-  lint: Record<string, string>;
+  /** A message for each time that the linter finds it. */
+  lint: Record<string, string[]>;
   unformatted: string[];
 }
 
@@ -133,9 +134,9 @@ const exec: Exec = async (command, cwd) => {
     return { ...ok(errors.join("\n")), exitCode: errors.length > 0 ? 2 : 0 };
   }
   if (line.includes("eslint")) {
-    const results = Object.entries(tree.lint).map(([file, message]) => ({
+    const results = Object.entries(tree.lint).map(([file, found]) => ({
       filePath: join(cwd, file),
-      messages: [{ ruleId: "custom/new-rule", line: 7, message }],
+      messages: found.map((message, i) => ({ ruleId: "custom/new-rule", line: 7 + i, message })),
     }));
     return { ...ok(JSON.stringify(results)), exitCode: results.length > 0 ? 1 : 0 };
   }
@@ -185,8 +186,8 @@ test("a test that fails only in the combination: named, with the commit of the b
 test("a base that is red already does not stop the pull request, and is noted", async () => {
   combined.failing[TEST] = [ADDS_UP];
   base.failing[TEST] = [ADDS_UP];
-  combined.lint[OTHER] = "not like this";
-  base.lint[OTHER] = "not like this";
+  combined.lint[OTHER] = ["not like this"];
+  base.lint[OTHER] = ["not like this"];
   combined.types[OTHER] = "TS1234: No.";
   base.types[OTHER] = "TS1234: No.";
   const { failures, notes } = await check();
@@ -203,6 +204,25 @@ test("a red base does not hide what the pull request adds in the same file", asy
   ]);
 });
 
+test("the same fault a second time is a new one, also in a file that is red already", async () => {
+  combined.lint[OTHER] = ["not like this", "not like this"];
+  base.lint[OTHER] = ["not like this"];
+  expect((await check()).failures).toMatchObject([
+    { check: "lint", what: OTHER, details: ["line 8: not like this (custom/new-rule)"] },
+  ]);
+});
+
+test("a project whose types cannot be checked here is named when a side touches it", async () => {
+  write({
+    "package.json": '{ "scripts": { "typecheck:infra": "tsgo --noEmit -p infra/tsconfig.json" } }',
+    "infra/package.json": "{}",
+    "infra/tsconfig.json": "{}",
+  });
+  expect((await check()).notes).toEqual([]);
+  changedByBase = [OTHER, "infra/index.ts"];
+  expect((await check()).notes?.[0]).toContain("infra/tsconfig.json were not checked");
+});
+
 test("a failure that does not repeat is random: noted, and not a failure", async () => {
   combined.failing[TEST] = [ADDS_UP];
   combined.random = [TEST];
@@ -212,7 +232,7 @@ test("a failure that does not repeat is random: noted, and not a failure", async
 });
 
 test("lint, types and format each count", async () => {
-  combined.lint[CHANGED] = "not like this";
+  combined.lint[CHANGED] = ["not like this"];
   combined.types[CHANGED] = "TS2322: Type 'a' is not assignable.";
   combined.unformatted = [CHANGED];
   expect((await check()).failures).toMatchObject([

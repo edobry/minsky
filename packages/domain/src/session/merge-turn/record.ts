@@ -21,6 +21,11 @@ export interface MergeTurnRecord {
   baseSha?: string;
   headSha?: string;
   waitedMs: number;
+  /**
+   * `process-only`: there is no database, so other processes could merge at the same time. Absent
+   * when the turn never came.
+   */
+  lock?: "database" | "process-only";
   /** The last check of the turn. Absent when the turn never came that far. */
   check?: {
     outcome: Verdict["outcome"];
@@ -29,7 +34,7 @@ export interface MergeTurnRecord {
     failures?: Pick<CheckFailure, "check" | "what">[];
     notes?: string[];
   };
-  /** 2 when base or head moved during the first check. */
+  /** 2 when the base moved during the first check. */
   rounds: number;
   /** From having the turn to giving it back, the merge included. */
   heldMs: number;

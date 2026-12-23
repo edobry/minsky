@@ -5,6 +5,7 @@
  * Each side has passed all checks alone. So a check can only fail now if both sides take part in
  * it, and everything else need not run again.
  */
+import { hasUnresolvedIdentifierImport } from "../find-related-tests";
 import { TEST_FILE, type Dependencies } from "./dependencies";
 
 export interface Sides {
@@ -78,6 +79,12 @@ export function looksAtFolders(file: string, text: string): boolean {
   return LISTS_FILES.test(text) && KNOWS_THE_REPOSITORY.test(text);
 }
 
+/** Tests that run whatever has changed. */
+function runsAlways(file: string, text: string): boolean {
+  // It imports something, and nobody can tell what.
+  return looksAtFolders(file, text) || hasUnresolvedIdentifierImport(text);
+}
+
 export function selectTests(
   files: readonly string[],
   sides: Sides,
@@ -90,7 +97,7 @@ export function selectTests(
     (file) =>
       TEST_FILE.test(file) &&
       !NOT_HERE.some((folder) => file.startsWith(folder)) &&
-      ((byPullRequest.has(file) && byBase.has(file)) || looksAtFolders(file, read(file)))
+      ((byPullRequest.has(file) && byBase.has(file)) || runsAlways(file, read(file)))
   );
 }
 

@@ -12,6 +12,7 @@
 import { log } from "@minsky/shared/logger";
 import type { PersistenceProvider } from "../../persistence/types";
 import { isSqlCapable } from "../../persistence/types";
+import { UnconfiguredPersistenceProvider } from "../../persistence/unconfigured-provider";
 import type { MergeTarget } from "../../repository/index";
 import { isRestartDue, SERVER_RESTARTS } from "../../utils/server-restart";
 import { getLoggableErrorSummary } from "../../errors/index";
@@ -44,8 +45,13 @@ export interface MergeTurnRequest<T> {
   repository: string;
   /** 0 when the backend has no numbers. */
   pullRequest: number;
-  /** Reads what would be merged into what, now. Absent when the backend cannot tell. */
-  readTarget?: () => Promise<MergeTarget>;
+  /** Absent when the backend cannot tell which commits it merges. */
+  target?: {
+    /** The head that the gates have judged, and the branch it was to go into then. */
+    gated: Pick<MergeTarget, "headSha" | "baseRef">;
+    /** Reads what would be merged into what, now. */
+    read: () => Promise<MergeTarget>;
+  };
   source: CombinedTreeSource;
   /** Merges. With a head commit, exactly that one or nothing. */
   merge: (headSha?: string) => Promise<T>;
@@ -58,7 +64,11 @@ export interface MergeTurnRequest<T> {
 /** What a turn did, for the caller of the merge. */
 export interface MergeTurnReport {
   waitedMs: number;
+  /** `process-only`: there is no database, so other processes could merge at the same time. */
+  lock: "database" | "process-only";
   check: Exclude<Verdict["outcome"], "failed" | "did-not-run">;
+  /** Why no check was needed, when none was. */
+  why?: string;
   checkMs: number;
   notes: string[];
 }
@@ -66,8 +76,11 @@ export interface MergeTurnReport {
 export interface MergeTurnDeps {
   clock: MergeClock;
   queue: LocalQueue;
-  /** Undefined when there is no database; then only the merges of this process take turns. */
-  database: () => Promise<LockDatabase | undefined>;
+  /**
+   * `none` when this installation has no database; then only the merges of one process take turns.
+   * Rejects when there should be one and it cannot be used.
+   */
+  database: () => Promise<LockDatabase | "none">;
   check: (request: CombinationCheckRequest) => Promise<Verdict>;
   write: WriteRecord;
   restartIsDue: () => boolean;
@@ -94,19 +107,15 @@ export class MergeTurn {
     let hasTurnSince: number | undefined;
     const afterwards: (() => Promise<void>)[] = [];
     try {
-      // The base branch is a part of the lock's name. Where nobody can tell it, the repository
-      // alone has to do.
-      const base = (await request.readTarget?.())?.baseRef ?? "";
-      const result = await this.inTurn(
-        `${request.repository}#${base}`,
-        request,
-        startedAt,
-        (lock) => {
-          hasTurnSince = clock.now();
-          turn.waitedMs = Math.round(hasTurnSince - startedAt);
-          return this.checkAndMerge(request, lock, turn, afterwards);
-        }
-      );
+      // Where nobody can tell the base branch, the repository alone has to do. GitHub does not tell
+      // upper and lower case apart in it.
+      const name = `${request.repository.toLowerCase()}#${request.target?.gated.baseRef ?? ""}`;
+      const result = await this.inTurn(name, request, startedAt, (lock, kind) => {
+        hasTurnSince = clock.now();
+        turn.lock = kind;
+        turn.waitedMs = Math.round(hasTurnSince - startedAt);
+        return this.checkAndMerge(request, lock, turn, afterwards);
+      });
       turn.outcome = "merged";
       return { result, report: reportOf(turn) };
     } catch (error) {
@@ -126,7 +135,7 @@ export class MergeTurn {
     name: string,
     request: MergeTurnRequest<unknown>,
     startedAt: number,
-    work: (lock: HeldLock) => Promise<T>
+    work: (lock: HeldLock, kind: MergeTurnReport["lock"]) => Promise<T>
   ): Promise<T> {
     const { clock, queue, restartIsDue } = this.deps;
     const { pullRequest, signal, onProgress } = request;
@@ -148,7 +157,7 @@ export class MergeTurn {
     if (!leave) throw waitedInVain(queue.first(name) ?? ahead, signal);
     try {
       const database = await this.openDatabase();
-      if (!database) return await work({ confirm: async () => {} });
+      if (database === "none") return await work({ confirm: async () => {} }, "process-only");
       const onBusy = (holder?: number): void => {
         ahead = nameOf(holder);
         onProgress?.(`Waiting for the merge of ${ahead}`);
@@ -156,7 +165,7 @@ export class MergeTurn {
       const turn = await withDatabaseLock(
         database,
         { name, pullRequest, patience, clock, onBusy },
-        work
+        (lock) => work(lock, "database")
       );
       if (!turn) throw waitedInVain(ahead, signal);
       return turn.result;
@@ -165,13 +174,13 @@ export class MergeTurn {
     }
   }
 
-  private async openDatabase(): Promise<LockDatabase | undefined> {
+  private async openDatabase(): Promise<LockDatabase | "none"> {
     try {
       return await this.deps.database();
     } catch (error) {
       throw new MergeRefusedError(
         "no-lock",
-        `The database cannot be reached, so nobody can tell whether another merge is running: ` +
+        `The database cannot be used, so nobody can tell whether another merge is running: ` +
           `${getLoggableErrorSummary(error)}. ${NOTHING_MERGED}`,
         error
       );
@@ -179,16 +188,24 @@ export class MergeTurn {
   }
 
   private async checkAndMerge<T>(
-    { pullRequest, readTarget, source, merge, signal, onProgress }: MergeTurnRequest<T>,
+    { pullRequest, target: request, source, merge, signal, onProgress }: MergeTurnRequest<T>,
     lock: HeldLock,
     turn: MergeTurnRecord,
     afterwards: (() => Promise<void>)[]
   ): Promise<T> {
     const { clock, check } = this.deps;
-    if (!readTarget) {
+    if (!request) {
       await lock.confirm();
       return merge();
     }
+    const { gated, read } = request;
+    /** @throws when it is no longer the pull request that passed the gates. */
+    const readTarget = async (): Promise<MergeTarget> => {
+      const now = await read();
+      if (now.headSha !== gated.headSha) throw hasNewHead(pullRequest);
+      if (now.baseRef !== gated.baseRef) throw hasNewBase(pullRequest, gated.baseRef, now.baseRef);
+      return now;
+    };
 
     const holdUntil = clock.now() + HOLD_LIMIT_MS;
     let target = await readTarget();
@@ -214,31 +231,44 @@ export class MergeTurn {
       if (refusal) throw refusal;
 
       const current = await readTarget();
-      const isSame =
-        current.baseSha === target.baseSha &&
-        current.headSha === target.headSha &&
-        current.baseRef === target.baseRef;
+      const isSame = current.baseSha === target.baseSha;
       // With the check off there is nothing that a move could make out of date.
       const isUnchecked = verdict.outcome === "not-needed" && verdict.why !== "contains-base";
       if (isSame || isUnchecked) {
         if (signal?.aborted) throw waitedInVain(undefined, signal);
         await lock.confirm();
-        return merge(isUnchecked ? undefined : target.headSha);
+        return merge(gated.headSha);
       }
-      log.info("merge turn: base or head moved during the check", { pullRequest, target, current });
+      log.info("merge turn: the base moved during the check", { pullRequest, target, current });
       target = current;
     }
     throw new MergeRefusedError(
       "moved",
-      `PR #${pullRequest} or ${target.baseRef} got new commits during both checks, so what would ` +
-        `be merged now has not been checked. Somebody merges without taking turns. ` +
-        `${NOTHING_MERGED} Ask for the merge again.`
+      `${gated.baseRef} got new commits during both checks, so what would be made of it now has ` +
+        `not been checked. Somebody merges without taking turns. ${NOTHING_MERGED} Ask for the ` +
+        `merge again.`
     );
   }
 }
 
 function nameOf(pullRequest: number | undefined): string {
   return pullRequest ? `PR #${pullRequest}` : "another merge";
+}
+
+function hasNewHead(pullRequest: number): MergeRefusedError {
+  return new MergeRefusedError(
+    "pull-request-changed",
+    `PR #${pullRequest} got a new commit after this merge was asked for. Its review and its checks ` +
+      `are about the older one. ${NOTHING_MERGED} Ask for the merge again when the new commit has both.`
+  );
+}
+
+function hasNewBase(pullRequest: number, before: string, now: string): MergeRefusedError {
+  return new MergeRefusedError(
+    "pull-request-changed",
+    `PR #${pullRequest} goes into ${now} now, and this merge has the turn for ${before}. ` +
+      `${NOTHING_MERGED} Ask for the merge again.`
+  );
 }
 
 function waitedInVain(ahead: string | undefined, signal?: AbortSignal): MergeRefusedError {
@@ -263,10 +293,13 @@ function summarize(verdict: Verdict, durationMs: number): MergeTurnRecord["check
   };
 }
 
-function reportOf({ waitedMs, check }: MergeTurnRecord): MergeTurnReport {
+function reportOf({ waitedMs, lock, check }: MergeTurnRecord): MergeTurnReport {
+  const isChecked = check?.outcome === "passed";
   return {
     waitedMs,
-    check: check?.outcome === "passed" ? "passed" : "not-needed",
+    lock: lock ?? "process-only",
+    check: isChecked ? "passed" : "not-needed",
+    ...(isChecked ? {} : { why: check?.why ?? "backend-cannot-tell" }),
     checkMs: check?.durationMs ?? 0,
     notes: check?.notes ?? [],
   };
@@ -275,16 +308,33 @@ function reportOf({ waitedMs, check }: MergeTurnRecord): MergeTurnReport {
 /** One line for all merges of this process, however many commands and sessions ask for them. */
 const processQueue = new LocalQueue(systemClock);
 
+/**
+ * The database that the merges of all processes share, or `none` for an installation that was set up
+ * without one.
+ *
+ * @throws in every other case. A process whose database did not come up at its start has a
+ *   placeholder in its place; merging without the lock then would go unnoticed.
+ */
+export async function openLockDatabase(
+  persistence: PersistenceProvider | undefined
+): Promise<LockDatabase | "none"> {
+  if (persistence instanceof UnconfiguredPersistenceProvider) {
+    if (!persistence.configuredButUnavailable) return "none";
+    throw new Error(`it did not come up when this process started: ${persistence.reason}`);
+  }
+  if (!isSqlCapable(persistence)) throw new Error("this process has no database that can lock");
+  const database = await persistence.getDatabaseConnection();
+  if (!database) throw new Error("it has no connection");
+  return database;
+}
+
 /** The merge turn that production code uses. */
 export function createMergeTurn(persistence: PersistenceProvider | undefined): MergeTurn {
   const checkDeps = combinationCheckDeps(systemClock);
   return new MergeTurn({
     clock: systemClock,
     queue: processQueue,
-    database: async () => {
-      if (!isSqlCapable(persistence)) return undefined;
-      return (await persistence.getDatabaseConnection()) ?? undefined;
-    },
+    database: () => openLockDatabase(persistence),
     check: (request) => checkCombination(request, checkDeps),
     write: writeRecord,
     restartIsDue: isRestartDue,

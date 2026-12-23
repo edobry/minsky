@@ -1,7 +1,7 @@
 /** Selects the checks for a combination, runs them and works out what is wrong with it. */
 import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { CheckResult } from "@minsky/domain/session/merge-turn/combination-check";
 import { listTypecheckProjects } from "../../src/utils/typecheck-projects";
 import { checkFormat, checkTypes, lint, NO_END, planTestRuns, runTests } from "./checks";
@@ -35,6 +35,15 @@ async function typeCheckJobs(exec: Exec, root: string): Promise<(() => Promise<O
       () =>
         checkTypes(exec, root, tsconfig)
   );
+}
+
+/** Projects with packages of their own, such as `infra`, are not checked. Says so if it matters. */
+async function noteSkippedProjects(root: string, sides: Sides): Promise<string[]> {
+  const { skipped } = await listTypecheckProjects(root);
+  const changed = [...sides.pullRequest, ...sides.base];
+  return skipped
+    .filter(({ project }) => changed.some((file) => file.startsWith(`${dirname(project)}/`)))
+    .map(({ project }) => `the types of ${project} were not checked: it needs its own packages`);
 }
 
 export interface Commits {
@@ -153,7 +162,7 @@ export async function checkCombinedTree(
   findings.push(...installed.findings);
   say(`first run: ${findings.length + suspects.length} files with a fault`);
 
-  const notes: string[] = [];
+  const notes = await noteSkippedProjects(root, sides);
   if (suspects.length > 0) {
     const suspected = [...new Set(suspects.map(({ file }) => file))];
     const failedAgain = await repeatAlone(exec, root, suspected);

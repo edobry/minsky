@@ -18,7 +18,9 @@ Nothing was merged in any of these cases, and the turn goes to the next merge at
 | `has no result`                                                | The check could not run or took too long. That is not a pass.                                                                                      | Try again. If it stays, bring `main` into the branch: a branch that has all of `main` needs no check. If no merge gets through, a person can switch the check off (below). |
 | `the turn of this one did not come within 10 minutes`          | Other merges were in front. The message names the first.                                                                                           | Ask for the merge again.                                                                                                                                                   |
 | `The Minsky server restarts for new code`                      | The server waits for its running calls and takes no more merges that would have to wait.                                                           | Ask again in about a minute.                                                                                                                                               |
-| `got new commits during both checks`                           | Somebody merges without taking turns: in GitHub's web page, with `gh`, or with an older Minsky.                                                    | Ask for the merge again.                                                                                                                                                   |
+| `got a new commit after this merge was asked for`              | Somebody pushed to the pull request. The review and the checks are about the older commit, and only that one may be merged.                        | Ask for the merge again when the new commit has its review and its checks.                                                                                                 |
+| `goes into ... now`                                            | The base branch of the pull request was changed meanwhile.                                                                                         | Ask for the merge again.                                                                                                                                                   |
+| `main got new commits during both checks`                      | Somebody merges without taking turns: in GitHub's web page, with `gh`, or with an older Minsky.                                                    | Ask for the merge again.                                                                                                                                                   |
 | `The merge lock was lost` or `did not give out the merge lock` | The connection to the database broke.                                                                                                              | Ask for the merge again. If it stays, look at the database.                                                                                                                |
 
 A result can also carry notes that did not stop the merge: a test that failed once and passed when it
@@ -86,7 +88,8 @@ full path.
 
 `scripts/check-merge-combination.ts` runs what can only fail now that both sides are together:
 
-- **Types:** all projects. Together they take about ten seconds.
+- **Types:** all projects except `infra` and `deploy/minikube`, which need packages of their own. The
+  result has a note when either side touches one of these. Together they take about ten seconds.
 - **Lint and format:** the files that either side changed, or all files when a rule changed.
 - **Tests:** those that reach a change of both sides, through any number of imports or by naming a
   file. Also all tests that look at whole folders, such as `tests/architecture`, because no import
@@ -108,7 +111,12 @@ bun scripts/check-merge-combination.ts --base <commit of main> --head <commit of
 - A merge waits at most 10 minutes for its turn, and may hold the turn for 8 minutes with all checks.
 - Merges outside of this path do not take turns: GitHub's web page, `gh`, `gh api`, other tools.
   After a green check the base is read once more, and the check repeated when it moved. A merge in
-  the second after that is not noticed, because GitHub cannot tie a merge to a commit of the base.
+  the seconds after that is not noticed, because GitHub cannot tie a merge to a commit of the base.
+  They are few as a rule, and up to about 20 while GitHub works out whether the pull request can be
+  merged.
+- An installation that was set up without a database has turns within one process only. The result
+  and the record then say `lock: process-only`. When a database is set up and cannot be used, the
+  merge is refused.
 - The lock is in the database that Minsky uses. Servers and command lines on different databases do
   not see each other.
 

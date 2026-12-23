@@ -5,7 +5,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { CombinationCheckRequest, Verdict } from "./combination-check";
 import { LocalQueue } from "./local-queue";
-import { HOLD_LIMIT_MS, MergeTurn, WAIT_LIMIT_MS, type MergeTurnRequest } from "./merge-turn";
+import {
+  HOLD_LIMIT_MS,
+  MergeTurn,
+  openLockDatabase,
+  WAIT_LIMIT_MS,
+  type MergeTurnRequest,
+} from "./merge-turn";
+import type { PersistenceProvider } from "../../persistence/types";
+import { UnconfiguredPersistenceProvider } from "../../persistence/unconfigured-provider";
 import { MergeRefusedError } from "./patience";
 import type { MergeTurnRecord } from "./record";
 import { FakeLockServer, ManualClock, settle } from "./test-support";
@@ -14,6 +22,7 @@ const MINUTE = 60_000;
 /** A commit that somebody merged without taking a turn. */
 const FROM_ELSEWHERE = "main-from-elsewhere";
 const PASSED: Verdict = { outcome: "passed", notes: [] };
+const SWITCHED_OFF: Verdict = { outcome: "not-needed", why: "switched-off" };
 const FAILS = "combination-fails";
 const FAILED: Verdict = {
   outcome: "failed",
@@ -38,6 +47,8 @@ let main: string;
 let checks: CombinationCheckRequest[];
 let check: (request: CombinationCheckRequest) => Promise<Verdict>;
 let restartIsDue: boolean;
+/** The newest commit of each pull request, when it is not the one that passed the gates. */
+let pushed: Map<number, string>;
 
 beforeEach(() => {
   clock = new ManualClock();
@@ -48,12 +59,13 @@ beforeEach(() => {
   checks = [];
   check = async () => PASSED;
   restartIsDue = false;
+  pushed = new Map();
 });
 
 afterEach(() => expect(server.crashes).toBe(0));
 
 /** A process of its own: an MCP server, or the command line. */
-function startProcess(database: FakeLockServer | undefined = server): MergeTurn {
+function startProcess(database: FakeLockServer | "none" = server): MergeTurn {
   return new MergeTurn({
     clock,
     queue: new LocalQueue(clock),
@@ -75,7 +87,14 @@ function pullRequest(
   return {
     repository: "edobry/minsky",
     pullRequest: number,
-    readTarget: async () => ({ baseRef: "main", baseSha: main, headSha: `head-${number}` }),
+    target: {
+      gated: { baseRef: "main", headSha: `head-${number}` },
+      read: async () => ({
+        baseRef: "main",
+        baseSha: main,
+        headSha: pushed.get(number) ?? `head-${number}`,
+      }),
+    },
     source: { url: "https://example.com/minsky.git" },
     merge: async (headSha) => {
       events.push(`merge ${number} at ${headSha} into ${main}`);
@@ -130,27 +149,23 @@ describe("two merges at once", () => {
 
   test("in one process without a database, too", async () => {
     check = slowCheck();
-    const process = new MergeTurn({
-      clock,
-      queue: new LocalQueue(clock),
-      database: async () => undefined,
-      check: (request) => check(request),
-      write: () => {},
-      restartIsDue: () => false,
-      now: () => new Date(0),
-    });
+    const process = startProcess("none");
     const both = [process.run(pullRequest(1)), process.run(pullRequest(2))];
     await clock.advance(5 * MINUTE);
-    await Promise.all(both);
+    const [first] = await Promise.all(both);
     expect(events).toEqual(inOrder);
+    // Nothing holds other processes back then, and that must not go unnoticed.
+    expect(first?.report.lock).toBe("process-only");
+    expect(records.map(({ lock }) => lock)).toEqual(["process-only", "process-only"]);
   });
 
   test("into different branches: nobody waits", async () => {
     check = slowCheck();
-    const other = async () => ({ baseRef: "release", baseSha: "release-0", headSha: "head-2" });
+    const release = { baseRef: "release", baseSha: "release-0", headSha: "head-2" };
+    const other = { gated: release, read: async () => release };
     const both = [
       startProcess().run(pullRequest(1)),
-      startProcess().run(pullRequest(2, { readTarget: other })),
+      startProcess().run(pullRequest(2, { target: other })),
     ];
     await settle();
     expect(events).toHaveLength(2);
@@ -367,11 +382,12 @@ describe("the check", () => {
   test("switched off: merges as before, whatever the base does", async () => {
     check = async () => {
       main = FROM_ELSEWHERE;
-      return { outcome: "not-needed", why: "switched-off" };
+      return SWITCHED_OFF;
     };
-    await startProcess().run(pullRequest(1));
-    expect(events).toEqual([`merge 1 at undefined into ${FROM_ELSEWHERE}`]);
+    const { report } = await startProcess().run(pullRequest(1));
+    expect(events).toEqual([`merge 1 at head-1 into ${FROM_ELSEWHERE}`]);
     expect(records[0]?.check).toMatchObject({ outcome: "not-needed", why: "switched-off" });
+    expect(report).toMatchObject({ check: "not-needed", why: "switched-off", lock: "database" });
   });
 
   test("what it notes reaches the caller", async () => {
@@ -384,7 +400,7 @@ describe("the check", () => {
     const order: string[] = [];
     check = async ({ afterwards }) => {
       afterwards(async () => {
-        const next = await startProcess().run(pullRequest(2, { readTarget: undefined }));
+        const next = await startProcess().run(pullRequest(2, { target: undefined }));
         order.push(`removed after ${next.result}`);
       });
       return PASSED;
@@ -394,9 +410,81 @@ describe("the check", () => {
   });
 
   test("a backend that cannot name the commits gets the turn without a check", async () => {
-    await startProcess().run(pullRequest(1, { readTarget: undefined }));
+    await startProcess().run(pullRequest(1, { target: undefined }));
     expect(checks).toEqual([]);
     expect(events).toEqual(["merge 1 at undefined into main-0"]);
+  });
+});
+
+describe("only the head that passed the gates is merged", () => {
+  const CHANGED = "pull-request-changed";
+
+  test("a commit that is pushed during the wait: refused before any check", async () => {
+    check = slowCheck();
+    const first = startProcess().run(pullRequest(1));
+    await settle();
+    const second = refusalOf(startProcess().run(pullRequest(2)));
+    pushed.set(2, "head-2-new");
+    await clock.advance(5 * MINUTE);
+    await first;
+    const refusal = await second;
+    expect(refusal.kind).toBe(CHANGED);
+    expect(refusal.message).toContain("PR #2 got a new commit");
+    expect(refusal.message).not.toContain("taking turns");
+    expect(checks.map(({ target }) => target.headSha)).toEqual(["head-1"]);
+    expect(main).toBe("main-with-1");
+  });
+
+  test("a commit that is pushed during the check: refused without a second check", async () => {
+    check = async () => {
+      pushed.set(1, "head-1-new");
+      return PASSED;
+    };
+    expect(await refusalOf(startProcess().run(pullRequest(1)))).toMatchObject({ kind: CHANGED });
+    expect(checks).toHaveLength(1);
+    expect(events).toEqual([]);
+  });
+
+  test("the same with the check switched off", async () => {
+    check = async () => {
+      pushed.set(1, "head-1-new");
+      return SWITCHED_OFF;
+    };
+    expect(await refusalOf(startProcess().run(pullRequest(1)))).toMatchObject({ kind: CHANGED });
+    expect(events).toEqual([]);
+  });
+
+  test("another base branch: refused, because the turn is that of the old one", async () => {
+    const now = { baseRef: "main", baseSha: main, headSha: "head-1" };
+    const target = { gated: { ...now, baseRef: "task/other" }, read: async () => now };
+    const refusal = await refusalOf(startProcess().run(pullRequest(1, { target })));
+    expect(refusal.kind).toBe(CHANGED);
+    expect(refusal.message).toContain("goes into main now");
+    expect(events).toEqual([]);
+  });
+});
+
+describe("the database of a process", () => {
+  const refuses = async (persistence: PersistenceProvider | undefined): Promise<string> =>
+    openLockDatabase(persistence).then(
+      () => "not refused",
+      (error: Error) => error.message
+    );
+
+  test("that was set up without one: turns within the process, and it says so", async () => {
+    const none = new UnconfiguredPersistenceProvider("no Postgres connection configured");
+    expect(await openLockDatabase(none)).toBe("none");
+  });
+
+  test("whose database did not come up: refused, not merged without a lock", async () => {
+    const down = new UnconfiguredPersistenceProvider("no answer on port 1", true);
+    expect(await refuses(down)).toContain(down.reason);
+  });
+
+  test("without any provider, or without a connection: refused", async () => {
+    expect(await refuses(undefined)).toContain("no database that can lock");
+    const empty = { capabilities: { sql: true }, getDatabaseConnection: async () => null };
+    expect(await refuses(empty as unknown as PersistenceProvider)).toContain("no connection");
   });
 });
 
