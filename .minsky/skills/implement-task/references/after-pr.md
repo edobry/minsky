@@ -139,6 +139,7 @@ When §9/§10 touches shared/prod state, the claim-confidence rule's risk-and-ev
 - mem#287 — CoT leakage.
 - mem#288 — self-reversal.
 - `decision-defaults.mdc §User does not review PRs` — corpus rule.
+- `.minsky/rules/task-lifecycle-verification.mdc`: the verification surfaces (reviewer bot, `/verify-task`) and the three layers that protect `main`.
 
 ### 10. Post-merge deploy verification (when the task touches a deployed service)
 
