@@ -40,7 +40,6 @@ on:
       - "docker/aot.Dockerfile.dockerignore"
       - ".claude/hooks/**"
       - ".claude/skills/**"
-      - "types/**"
       - "scripts/build-aot.ts"
       - "scripts/build-copy-skills.ts"
       - "scripts/lib/**"

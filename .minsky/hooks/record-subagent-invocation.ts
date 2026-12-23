@@ -621,10 +621,10 @@ async function classifyAndRecord(params: {
     reason,
   });
 
-  // 2. Classify workspace outcome. The classifier uses taskId only to locate a
-  //    handoff file and to look up a PR by branch name; with the sentinel both
-  //    degrade to "not found" while the commit/handoff classification — the
-  //    part that matters — still works.
+  // 2. Classify workspace outcome. The classifier uses taskId only to look up
+  //    a PR by branch name; with the sentinel that degrades to "not found"
+  //    while the commit/handoff classification — the part that matters, and
+  //    one that reads the workspace's own files — still works.
   //
   //    mt#3894: only when the subagent HAD a workspace. See
   //    `resolveRecordedClassification` for why running the classifier against a
