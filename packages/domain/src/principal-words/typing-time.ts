@@ -113,8 +113,9 @@ export class MessageQueue {
   }
 
   /**
-   * The chat wrote. Once it answers a line that left the queue, no other line
-   * of that hand-over is still to come: not every message that leaves gets one.
+   * The chat wrote. Once it answers a line that left the queue, no further line
+   * of that hand-over is waited for: not every message that leaves gets one.
+   * That none comes later is assumed, not measured.
    */
   chatWrote(): void {
     if (this.lineCame) this.handingOver = 0;
@@ -141,6 +142,11 @@ export class MessageQueue {
 
     // A plain text with a record of its own takes no other. With none, a record
     // without a text may still be its own: seen once on 2026-12-23.
+    //
+    // One order of records gives a later time than the true one: a plain message
+    // whose own record has no text, followed by a second message with identical
+    // words queued before the first is handed over. The first line then takes
+    // the second's record.
     const withoutText =
       isMadeOfBlocks(line) || same.length === 0
         ? this.waiting.filter(

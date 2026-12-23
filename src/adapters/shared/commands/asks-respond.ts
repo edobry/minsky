@@ -67,7 +67,10 @@ export const TYPED_WORDS_HELP =
   "answer may be meant for every part, nothing is recorded. " +
   "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
   "never as the operator's, and opens no guard; from the chat that filed the ask for the " +
-  "operator it is refused and nothing is recorded.";
+  "operator it is refused and nothing is recorded. " +
+  "This refusal works only when Minsky stored which chat filed the ask. An ask without that, " +
+  "as one filed in a terminal, is not protected: a plain answer from the filing chat closes " +
+  "it under the agent's id.";
 
 /** The parameters of `asks.respond` that name an answer typed in a chat. */
 export const typedWordsParams = {

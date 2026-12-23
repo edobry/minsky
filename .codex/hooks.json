@@ -210,6 +210,17 @@
             "statusMessage": "Checking for generated file edit..."
           }
         ]
+      },
+      {
+        "matcher": "mcp__minsky__asks_create|mcp__minsky__asks_edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")/.codex/hooks/check-task-spec-read.ts\"",
+            "timeout": 10,
+            "statusMessage": "Checking the task spec was read before advancing/binding/recommending..."
+          }
+        ]
       }
     ],
     "PostToolUse": [

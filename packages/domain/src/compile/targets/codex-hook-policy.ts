@@ -8,7 +8,8 @@
  *
  * ADD AT THE END OF ITS EVENT. Codex stores the person's trust under the entry's position in the
  * file, so an entry put in the middle, taken out, or moved switches the later entries of that
- * event off until the person reviews them again.
+ * event off until the person reviews them again. So to widen an entry that is turned on, add a
+ * second one for the new tools at the end of its event and leave the first as it is.
  *
  * Timeout and status text are stored here instead of being copied from Claude's list at every
  * compile, because Codex's trust covers both: a reworded status line for Claude would otherwise
@@ -204,6 +205,17 @@ export const CODEX_TURNED_ON: readonly TurnedOnEntry[] = [
     timeout: 10,
     statusMessage: "Checking for generated file edit...",
     edits: "reads-path",
+  },
+  // The ask tools, which the entry for `check-task-spec-read` above leaves out. An entry of its
+  // own: a changed matcher on that one would switch its refusals off until it is reviewed again.
+  {
+    event: PRE,
+    script: "check-task-spec-read",
+    claudeMatcher:
+      "^(?:mcp__.+__tasks_status_set|mcp__.+__session_start|mcp__.+__tasks_dispatch|mcp__.+__asks_create|mcp__.+__asks_edit)$",
+    leaveOut: ["mcp__.+__tasks_status_set", "mcp__.+__session_start", "mcp__.+__tasks_dispatch"],
+    timeout: 10,
+    statusMessage: "Checking the task spec was read before advancing/binding/recommending...",
   },
   {
     event: POST,

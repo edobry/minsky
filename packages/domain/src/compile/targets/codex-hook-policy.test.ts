@@ -36,8 +36,29 @@ describe("the entries turned on for Codex, against Claude's real list", () => {
   });
 
   test("no entry is both turned on and left out, and none is listed twice", () => {
-    const all = [...CODEX_TURNED_ON, ...CODEX_LEFT_OUT].map(label);
-    expect(new Set(all).size).toBe(all.length);
+    // One Claude entry may be turned on in two steps, for different tools.
+    const turnedOnTools = CODEX_TURNED_ON.flatMap((e) => {
+      const matcher = toCodexMatcher(e.claudeMatcher, e.leaveOut).matcher ?? "";
+      return matcher.split("|").map((tool) => `${e.event} ${e.script} ${tool}`);
+    });
+    expect(new Set(turnedOnTools).size).toBe(turnedOnTools.length);
+    expect(new Set(CODEX_LEFT_OUT.map(label)).size).toBe(CODEX_LEFT_OUT.length);
+    const leftOut = new Set(CODEX_LEFT_OUT.map(label));
+    expect(CODEX_TURNED_ON.filter((e) => leftOut.has(label(e))).map(label)).toEqual([]);
+  });
+
+  test("the spec-read check covers the ask tools, without touching the entry trusted before", () => {
+    // Codex stores trust per entry: a changed matcher would switch the refusals off until
+    // the person reviews the entry again.
+    const matchers = CODEX_TURNED_ON.filter((e) => e.script === "check-task-spec-read").map(
+      (e) => toCodexMatcher(e.claudeMatcher, e.leaveOut).matcher
+    );
+    expect(matchers).toEqual([
+      "mcp__minsky__tasks_status_set|mcp__minsky__session_start|mcp__minsky__tasks_dispatch",
+      "mcp__minsky__asks_create|mcp__minsky__asks_edit",
+    ]);
+    const preToolUse = CODEX_TURNED_ON.filter((e) => e.event === "PreToolUse");
+    expect(preToolUse.at(-1)?.leaveOut).toContain("mcp__.+__session_start");
   });
 
   test("each has a script", () => {

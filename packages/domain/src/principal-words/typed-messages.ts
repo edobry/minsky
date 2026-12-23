@@ -107,8 +107,8 @@ export interface TypedMessage {
    */
   typingTimeKnown: boolean;
   /**
-   * True when the message waited and the chat wrote on before it was handed
-   * over. The chat may then take it for the answer to something he had not seen.
+   * True when the message waited and the chat went on before it was handed
+   * over (a tool call counts too). The chat may then take it for the answer to something he had not seen.
    */
   overtaken: boolean;
   /** His words, with the text the app adds taken out. */

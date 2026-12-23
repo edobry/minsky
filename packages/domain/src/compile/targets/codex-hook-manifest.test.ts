@@ -70,7 +70,13 @@ describe("over Claude's real list", () => {
     // No counts are pinned: the next hook added for Claude must not break a Codex test.
     const total = Object.values(real.counts).reduce((a, b) => a + b, 0);
     expect(total).toBe(claudeHookEntries(settings.hooks).length);
-    expect(real.counts.emitted).toBe(CODEX_TURNED_ON.length);
+    // Counted in Claude's entries: one of them may be turned on in two steps.
+    const claudeEntries = new Set(
+      CODEX_TURNED_ON.map((e) => `${e.event} ${e.claudeMatcher ?? "-"} ${e.script}`)
+    );
+    expect(real.counts.emitted).toBe(claudeEntries.size);
+    const narrower = real.withheld.split("## Narrower than Claude")[1]?.split("Not run,")[0];
+    expect(narrower).not.toContain("check-task-spec-read");
     expect(groups.map((g) => [g.event, g.hooks[0]?.command])).toEqual(
       CODEX_TURNED_ON.map((e) => [e.event, codexHookCommand(e.script)])
     );

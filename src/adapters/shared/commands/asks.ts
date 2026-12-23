@@ -87,9 +87,11 @@ import {
   runAsksWait,
   validateAsksWait,
 } from "./asks-wait";
+import * as served from "./asks-create-texts";
 import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import {
   backgroundWaitCommand,
+  backgroundWaitSteps,
   blockingWaitDigest,
   recoverBlockingAsk,
   waitForBlockingAsk,
@@ -670,15 +672,6 @@ const contextRefSchema = z.object({
 // "validate receives parsed params" pinning test in asks.test.ts (mt#3203
 // review R1) — rather than a hand-rolled duplicate parameter map that could
 // drift from the real one.
-// mt#6160: the tool list leaves `description` out, so these two sentences sit on the schema.
-const QUESTION_CHECKLIST =
-  "Lead with the decision, say what each option does, recommend one and say whose idea it is, " +
-  "link what it rests on, no internal jargon, about 120 words.";
-const SEVERITY_WHEN =
-  "Set it for a production incident (or other severity trigger) that only the user can end.";
-const SEVERITY_NOT_WHILE_ANSWERING =
-  "Leave it out while they are answering in this chat; tell them there it is an incident.";
-
 export const asksCreateParams = {
   waiterId: {
     schema: z.string().uuid(),
@@ -704,8 +697,8 @@ export const asksCreateParams = {
     required: true,
   },
   question: {
-    schema: z.string().min(1).describe(QUESTION_CHECKLIST),
-    description: `Full ask body — what the requestor needs resolved. Must be decidable from this text alone. ${QUESTION_CHECKLIST}`,
+    schema: z.string().min(1).describe(served.QUESTION_CHECKLIST),
+    description: `Full ask body — what the requestor needs resolved. Must be decidable from this text alone. ${served.QUESTION_CHECKLIST}`,
     required: true,
   },
   options: {
@@ -785,7 +778,7 @@ export const asksCreateParams = {
     schema: z
       .enum(["incident"] as const)
       .optional()
-      .describe(`${SEVERITY_WHEN} ${SEVERITY_NOT_WHILE_ANSWERING}`),
+      .describe(`${served.SEVERITY_WHEN} ${served.SEVERITY_NOT_WHILE_ANSWERING}`),
     description:
       `Set to 'incident' when a severity trigger fired AND remediation is operator-only ` +
       `(production incident, outage, security finding, blocked-past-threshold). On an ` +
@@ -793,7 +786,7 @@ export const asksCreateParams = {
       `pointing at this ask — you do not need to send a separate notification yourself. ` +
       `Both halves are required: an incident you can fix yourself does not warrant it, ` +
       `and an operator-only chore that is not a severity event belongs in the normal inbox. ${
-        SEVERITY_NOT_WHILE_ANSWERING
+        served.SEVERITY_NOT_WHILE_ANSWERING
       }`,
     required: false,
   },
@@ -1528,6 +1521,8 @@ export interface CreateAskWithFormLintResult {
   waiterId?: string;
   /** What a Claude chat runs in the background so that it can end its turn (mt#5980). */
   waitCommand?: string;
+  /** How to start it, and what to do when it stops (mt#6254). */
+  waitNext?: string;
   ask: RoutedAsk | SuspendedAsk | ElicitationClosedAsk;
   /** Advisory (warn-only) warning messages — NEVER blocks or alters creation. */
   formWarnings: string[];
@@ -1611,7 +1606,11 @@ export async function createAskWithFormLint(
   if (!params.blocking) {
     if (ask.routingTarget !== "operator") return created;
     const waitCommand = backgroundWaitCommand(ask.id, waiterId, params.callerActorId);
-    return { ...created, waiterId, ...(waitCommand ? { waitCommand } : {}) };
+    return {
+      ...created,
+      waiterId,
+      ...(waitCommand ? { waitCommand, waitNext: backgroundWaitSteps(waitCommand) } : {}),
+    };
   }
   const wait = await waitForBlockingAsk(ask.id, waiterId, {
     ...workflow,
@@ -2000,6 +1999,7 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
   wait?: BlockingWait;
   waiterId?: string;
   waitCommand?: string;
+  waitNext?: string;
 };
 
 /** What `asks.edit` returns: the edited ask, and the advisory form warnings on it. */
@@ -2377,6 +2377,7 @@ export function registerAsksCommands(
           formWarnings,
           waiterId,
           waitCommand,
+          waitNext,
           wait,
         } = await createAskWithFormLint(
           repo,
@@ -2497,6 +2498,7 @@ export function registerAsksCommands(
           packagingReminder: packagingReminderFor(result),
           ...(waiterId ? { waiterId } : {}),
           ...(waitCommand ? { waitCommand } : {}),
+          ...(waitNext ? { waitNext } : {}),
           ...(wait ? { wait } : {}),
         };
       },

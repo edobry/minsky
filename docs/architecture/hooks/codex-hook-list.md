@@ -29,7 +29,9 @@ An entry added to Claude's list does not reach Codex. The compile output and the
 1. Check that its script does its job with what Codex sends. A script that needs the edited file paths
    must read them through `.minsky/hooks/edited-file-paths.ts`, because Codex sends only the patch text.
    A SessionEnd script must finish within 3 seconds.
-2. Add it to `codex-hook-policy.ts`, at the end of its event.
+2. Add it to `codex-hook-policy.ts`, at the end of its event. To widen an entry that is already on,
+   add a second one for the new tools there and leave the first as it is: a changed entry is off
+   until it is reviewed again.
 3. Compile and commit. Then the person reviews it in Codex.
 
 When an entry that is turned on is no longer in Claude's list, or its matcher there has changed, the

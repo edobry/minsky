@@ -134,8 +134,15 @@ describe("codexHooksTarget — the hook list", () => {
   const WITHHELD = "/ws/.codex/hooks.withheld.md";
   const SCRIPT = "/ws/.codex/hooks/session-start.ts";
 
+  // One of Claude's entries may be turned on in two steps, so Claude's list holds it once.
+  const CLAUDE_ENTRIES = [
+    ...new Map(
+      CODEX_TURNED_ON.map((e) => [`${e.event} ${e.claudeMatcher} ${e.script}`, e])
+    ).values(),
+  ];
+
   /** Claude's list holding every turned-on entry, plus any extra ones. */
-  function claudeSettings(entries: readonly object[] = CODEX_TURNED_ON, extra: object[] = []) {
+  function claudeSettings(entries: readonly object[] = CLAUDE_ENTRIES, extra: object[] = []) {
     const hooks: Record<string, object[]> = {};
     for (const e of [...entries, ...extra] as (typeof CODEX_TURNED_ON)[number][]) {
       (hooks[e.event] ??= []).push({
@@ -170,7 +177,7 @@ describe("codexHooksTarget — the hook list", () => {
     expect(result.filesWritten).toEqual([SCRIPT, LIST, WITHHELD]);
     expect(Object.keys(fs.written).sort()).toEqual([SCRIPT, LIST, WITHHELD].sort());
     expect(result.skipReasons).toHaveLength(1);
-    expect(result.skipReasons?.[0]).toContain(`${CODEX_TURNED_ON.length} of`);
+    expect(result.skipReasons?.[0]).toContain(`${CLAUDE_ENTRIES.length} of`);
   });
 
   it("without a Claude list writes the scripts only, with one reason", async () => {
@@ -228,7 +235,7 @@ describe("codexHooksTarget — the hook list", () => {
     expect((await compile(makeFakeFs(onDisk), { check: true })).stale).toBe(false);
 
     const added = { event: "PreToolUse", script: "newcomer", claudeMatcher: "Bash" };
-    const changed = { ...onDisk, [SETTINGS]: claudeSettings(CODEX_TURNED_ON, [added]) };
+    const changed = { ...onDisk, [SETTINGS]: claudeSettings(CLAUDE_ENTRIES, [added]) };
     const result = await compile(makeFakeFs(changed), { check: true });
     expect(result.stale).toBe(true);
     // Codex's own list is unchanged: the new entry is reported, not turned on.

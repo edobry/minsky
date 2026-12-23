@@ -171,8 +171,17 @@ async function mayActOn(
   }
 }
 
-/** The fields a blocking-wait receipt is made over, by their `asks.edit` and `asks.repair` names. */
-const RECEIPT_FIELDS = new Set(["title", "question", "options", "contextRefs", "parentTaskId"]);
+/**
+ * The fields a blocking-wait receipt is made over, by their `asks.edit` and `asks.repair` names.
+ * A test compares this with what `blockingWaitDigest` reads.
+ */
+export const RECEIPT_FIELDS = new Set([
+  "title",
+  "question",
+  "options",
+  "contextRefs",
+  "parentTaskId",
+]);
 
 function editedSinceFiled(ask: Ask): boolean {
   const history = ask.metadata[EDIT_HISTORY_METADATA_KEY];

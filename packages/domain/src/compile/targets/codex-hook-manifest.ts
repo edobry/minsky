@@ -271,8 +271,27 @@ function entryLine(entry: ClaudeEntryKey): string {
   return `- ${entry.event}: \`${entry.script}\`${matcherLabel(entry)}`;
 }
 
+/**
+ * One item for each entry of Claude's list. Where it is turned on in several steps, a tool is
+ * left out only if every step leaves it out.
+ */
+function joinSteps(turnedOn: readonly TurnedOnEntry[]): TurnedOnEntry[] {
+  const joined: TurnedOnEntry[] = [];
+  for (const entry of turnedOn) {
+    const at = joined.findIndex((other) => sameEntry(other, entry));
+    const first = joined[at];
+    if (!first) {
+      joined.push(entry);
+      continue;
+    }
+    const leaveOut = (first.leaveOut ?? []).filter((name) => entry.leaveOut?.includes(name));
+    joined[at] = { ...first, leaveOut };
+  }
+  return joined;
+}
+
 function narrowerLines(turnedOn: readonly TurnedOnEntry[]): string[] {
-  return turnedOn.flatMap((entry) => {
+  return joinSteps(turnedOn).flatMap((entry) => {
     const notes: string[] = [];
     if (entry.leaveOut?.length) {
       notes.push(`not turned on for ${entry.leaveOut.map(toolLabel).join(", ")}`);
