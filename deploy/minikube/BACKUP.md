@@ -9,8 +9,8 @@ backup every day, restores that backup once to prove it, and only then removes o
 `watch` looks every 30 seconds and writes down any warning. Everything in that folder is
 encrypted before it is written. Nothing is installed on the Mac.
 
-**This is not running yet.** Starting it for the live database is part of the move to
-Minikube, and so is sending the warnings to a phone.
+It runs for the live database since the move to Minikube on 2026-12-22, and the
+[warnings go to a phone](BACKUP-ALARM.md).
 
 ## What to expect
 

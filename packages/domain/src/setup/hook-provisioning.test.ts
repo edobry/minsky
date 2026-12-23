@@ -218,13 +218,24 @@ describe("provisionObservabilityHooks", () => {
     expect(after2).toEqual(after1);
   });
 
-  test("an unparseable existing settings file does not fail init", async () => {
-    const fs = makeFs({ [SETTINGS]: "{ this is not json" });
-    await provision(fs);
-    // A well-formed file replaces the corrupt one rather than throwing.
-    const settings = readSettings(fs);
-    expect(Object.keys(settings["hooks"] as object).length).toBeGreaterThan(0);
-  });
+  // `init` reports the refusal as a warning and goes on (mt#3499).
+  for (const [name, content] of [
+    ["cannot be parsed", '{ "permissions": { "deny": ["Read"] },, }'],
+    ["holds no object", '["permissions"]'],
+  ] as const) {
+    test(`leaves a settings file that ${name} as it is, and names it`, async () => {
+      const fs = makeFs({ [SETTINGS]: content });
+
+      const refusal = await provision(fs).then(
+        () => "",
+        (error: unknown) => String(error)
+      );
+
+      expect(fs.files.get(SETTINGS)).toBe(content);
+      expect(refusal).toContain(SETTINGS);
+      expect(refusal).toContain("was not changed");
+    });
+  }
 
   test("registered commands point at the install dir, not the project", async () => {
     const fs = makeFs();
