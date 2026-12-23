@@ -171,6 +171,8 @@ export function checkRequests(input: {
    * refused once a direction is found.
    */
   briefs?: readonly string[] | null;
+  /** Refusals found before the judging: chats that were not read back to the first. */
+  chain?: readonly AuditRow[];
 }): AuditReport {
   const { messages, chats, facts, briefs } = input;
   const judgements = new Map(entriesOf(input.answers));
@@ -187,9 +189,12 @@ export function checkRequests(input: {
     unconfirmed: [],
     directions: [],
     unrecorded: [],
-    refused: [...judgements.keys()]
-      .filter((id) => !known.has(id))
-      .map((id) => ({ why: `no message has the id ${id}` })),
+    refused: [
+      ...(input.chain ?? []),
+      ...[...judgements.keys()]
+        .filter((id) => !known.has(id))
+        .map((id) => ({ why: `no message has the id ${id}` })),
+    ],
     unchecked: [],
     finished: false,
   };

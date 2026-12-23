@@ -172,7 +172,7 @@ describe("text that is not his", () => {
 
     expect(readChats([{ id: CHAT, lines: [output] }])).toEqual({
       messages: [],
-      chats: [{ id: CHAT, title: "", his: 0, leftOut: {} }],
+      chats: [{ id: CHAT, title: "", his: 0, leftOut: {}, files: 1, forkedFrom: [] }],
     });
   });
 
@@ -295,7 +295,7 @@ test("a chat carries the title it was last given", () => {
   ];
 
   expect(readChats([{ id: CHAT, lines }]).chats).toEqual([
-    { id: CHAT, title: "Garden", his: 1, leftOut: {} },
+    { id: CHAT, title: "Garden", his: 1, leftOut: {}, files: 1, forkedFrom: [] },
   ]);
 });
 
@@ -339,6 +339,13 @@ describe("Codex conversations", () => {
     },
   });
   const finalAnswer = (text: string) => codexSaid("final_answer", text);
+
+  test("the chat it was forked from is noted, so that it can be read too", () => {
+    const forked = { ...meta(), payload: { id: CHAT, forked_from_id: "earlier-chat" } };
+    const { chats } = readChats([{ id: CHAT, lines: [forked, his("Mow."), meta()], files: 2 }]);
+
+    expect(chats[0]).toMatchObject({ forkedFrom: ["earlier-chat"], files: 2 });
+  });
 
   test("what he typed is listed and what the app added is left out", () => {
     const added = codexUser([

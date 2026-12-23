@@ -7,7 +7,8 @@ import { zstdCompressSync } from "node:zlib";
 import { describe, expect, test } from "bun:test";
 
 import type { RecordFact } from "@minsky/domain/request-audit/check";
-import { answerText, runRequestAudit, transcriptText, type AuditIo } from "./request-audit";
+import { runRequestAudit, transcriptText, type AuditIo } from "./request-audit";
+import { answerText } from "./request-audit-lookup";
 
 const HOME = "/home/someone";
 const CLAUDE = `${HOME}/.claude/projects/-garden`;
@@ -70,18 +71,20 @@ async function extract(fake: Fake, ...chats: string[]) {
   expect(await runRequestAudit(["extract", ...chats], fake.io)).toBe(0);
   const path = [...fake.disk.keys()].find((name) => name.endsWith("/messages.json")) ?? "";
   const folder = path.replace(/\/messages\.json$/, "");
-  const listed = JSON.parse(fake.disk.get(path) ?? "{}").messages as Array<{
-    id: string;
-    from: string;
-    text: string;
-  }>;
+  const saved = JSON.parse(fake.disk.get(path) ?? "{}");
+  const listed = saved.messages as Array<{ id: string; from: string; text: string }>;
+  const chatIds = (saved.chats as Array<{ id: string }>).map((chat) => chat.id);
+  const origins = chatIds.map((id) => [id, { first: "he opened it himself" }]);
+  fake.disk.set(`${folder}/chats.json`, JSON.stringify(Object.fromEntries(origins)));
   return {
     folder,
     listed,
+    chatIds,
     idOf: (text: string) => listed.find((m) => m.text === text)?.id ?? "missing",
     judge: (answers: unknown, name = "answers.json") =>
       fake.disk.set(`${folder}/${name}`, JSON.stringify(answers)),
-    check: () => runRequestAudit(["check", folder], fake.io),
+    check: (...next: string[]) =>
+      runRequestAudit(["check", folder, ...(next.length > 0 ? next : ["--last"])], fake.io),
   };
 }
 
@@ -141,6 +144,25 @@ describe("extract", () => {
       "Paint."
     );
     expect(transcriptText("shed.jsonl", new TextEncoder().encode("Paint."))).toBe("Paint.");
+  });
+
+  test("reads the chat a Codex chat was forked from, without being told", async () => {
+    const earlier = "99999999-2222-4333-8444-555555555555";
+    const meta = (id: string, more = {}) => ({ type: "session_meta", payload: { id, ...more } });
+    const file = (id: string) =>
+      `${CODEX}/sessions/2026/12/01/rollout-2026-12-01T09-00-00-${id}.jsonl`;
+    const fake = fakeIo({
+      [file(earlier)]: jsonl(meta(earlier), codexTyped("m1", "Keep the hedge low.")),
+      [file(CODEX_CHAT)]: jsonl(
+        meta(CODEX_CHAT, { forked_from_id: earlier }),
+        codexTyped("m2", "Then the gate.")
+      ),
+    });
+
+    const { listed, chatIds } = await extract(fake, CODEX_CHAT);
+
+    expect(chatIds).toEqual([CODEX_CHAT, earlier]);
+    expect(listed.map((m) => m.text)).toEqual(["Then the gate.", "Keep the hedge low."]);
   });
 
   test("fails when it finds no message at all, instead of passing an empty list", async () => {
@@ -248,6 +270,76 @@ describe("check", () => {
   });
 });
 
+describe("a direction of his", () => {
+  const WORDS = "the orchard should give us apples until spring";
+  const said = `From now on ${WORDS}.`;
+  const spec = (section: string) => `## Summary\n\nBeans.\n\n## ${section}\n\nDec 1: "${WORDS}"\n`;
+  const task = (text: string): RecordFact => ({
+    kind: "task",
+    outcome: "found",
+    status: "TODO",
+    text,
+  });
+  const BRIEF = `${HOME}/brief.md`;
+
+  async function judged(facts: Record<string, RecordFact>, record?: string) {
+    const fake = fakeIo(
+      {
+        [`${CLAUDE}/shed.jsonl`]: jsonl(typed(said)),
+        [BRIEF]: `Start here. He said: "${WORDS}".`,
+        [`${HOME}/reworded.md`]: "Goal: more food in winter.",
+      },
+      facts
+    );
+    const audit = await extract(fake, "shed");
+    const item = { kind: "standing", request: "Food all winter", quote: WORDS, record };
+    audit.judge({ [audit.idOf(said)]: { requests: [item] } });
+    return { ...audit, fake };
+  }
+
+  test("keeps the chat open while no record holds his words", async () => {
+    const none = await judged({});
+    const onlyATask = await judged({ "mt#2": task(spec("Context")) }, "mt#2");
+
+    expect(await none.check()).toBe(1);
+    expect(await onlyATask.check()).toBe(1);
+    expect(onlyATask.fake.printed.join("\n")).toContain("1 directions without a record");
+  });
+
+  test("passes once a Direction section and the next chat's brief hold them", async () => {
+    const audit = await judged({ "mt#1": task(spec("Direction")) }, "mt#1");
+
+    expect(await audit.check("--brief", `${HOME}/reworded.md`)).toBe(1);
+    expect(await audit.check("--brief", BRIEF)).toBe(0);
+    expect(await audit.check("--brief", "mt#1")).toBe(0);
+    expect(await audit.check("--brief", "mt#404")).toBe(2);
+  });
+
+  test("gives him the list with his words in the private folder, not on the terminal", async () => {
+    const audit = await judged({ "mt#1": task(spec("Direction")) }, "mt#1");
+
+    await audit.check();
+
+    expect(audit.fake.disk.get(`${audit.folder}/directions.md`)).toContain(`"${WORDS}"`);
+    expect(audit.fake.printed.join("\n")).toContain(`${audit.folder}/directions.md`);
+    expect(audit.fake.printed.join("\n")).not.toContain(WORDS);
+  });
+});
+
+test("a chat that does not say where it came from is not finished", async () => {
+  const fake = fakeIo({ [`${CLAUDE}/shed.jsonl`]: jsonl(typed("Nice weather.")) });
+  const audit = await extract(fake, "shed");
+  audit.judge({ [audit.idOf("Nice weather.")]: { none: "a remark" } });
+  expect(await audit.check()).toBe(0);
+
+  fake.disk.delete(`${audit.folder}/chats.json`);
+  expect(await audit.check()).toBe(1);
+
+  fake.disk.set(`${audit.folder}/chats.json`, JSON.stringify({ shed: { after: ["greenhouse"] } }));
+  expect(await audit.check()).toBe(1);
+  expect(fake.printed.join("\n")).toContain("took over from greenhouse");
+});
+
 test("his answer to an ask is what he wrote, or the label of the option he picked", () => {
   const options = [
     { label: "Paint it green", value: "green" },
@@ -261,4 +353,9 @@ test("his answer to an ask is what he wrote, or the label of the option he picke
 test("anything else is a usage error", async () => {
   expect(await runRequestAudit([], fakeIo({}).io)).toBe(2);
   expect(await runRequestAudit(["check"], fakeIo({}).io)).toBe(2);
+  expect(await runRequestAudit(["check", "folder"], fakeIo({}).io)).toBe(2);
+  expect(await runRequestAudit(["check", "folder", "--brief"], fakeIo({}).io)).toBe(2);
+  expect(await runRequestAudit(["check", "folder", "--last", "--brief", "x"], fakeIo({}).io)).toBe(
+    2
+  );
 });

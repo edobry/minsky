@@ -4,18 +4,26 @@
  * record and an owner?
  *
  *   bun scripts/request-audit.ts extract [<chat id or transcript file> ...]
- *   bun scripts/request-audit.ts check <folder>
+ *   bun scripts/request-audit.ts check <folder> (--brief <mt#N or file> ... | --last)
  *
  * `extract` lists his messages in the named Claude and Codex chats, or in the
- * chat it runs in. An agent then splits them into requests and writes a verdict
- * for each. `check` reads the transcripts again, looks up every record the
- * verdicts name, and prints the counts and each gap. `/handoff` runs both.
+ * chat it runs in. An agent then splits them into requests and directions and
+ * writes a verdict for each. `check` reads the transcripts again, looks up
+ * every record the verdicts name, and prints the counts and each gap.
+ * `/handoff` runs both.
  *
- * Where his words go: into `messages.json`, in a folder below
- * `~/.local/share/minsky/request-audits` that only his user can open. The
- * terminal gets counts, chat titles and the one-line descriptions the agent
- * wrote, not his messages. The network gets the ids of the tasks, PRs and asks
- * to look up, sent to Minsky's database and GitHub. No model is called.
+ * A direction (a goal, a strategy, a principle, an approved proposal) is not
+ * settled by an answer or a merge. `check` reads the task or memory named for
+ * it and the brief the next chat starts from, and looks for his own words in
+ * both. Whether a message states a direction is the agent's judgement; he gets
+ * the list to say what is missing.
+ *
+ * Where his words go: into `messages.json` and `directions.md`, in a folder
+ * below `~/.local/share/minsky/request-audits` that only his user can open.
+ * The terminal gets counts, chat titles and the one-line descriptions the
+ * agent wrote, not his messages. The network gets the ids of the tasks, PRs,
+ * asks and memories to look up, sent to Minsky's database and GitHub. No model
+ * is called.
  *
  * It reads the apps' own transcript files instead of Minsky's stored turns,
  * because Codex chats are not stored and a message typed while the agent was
@@ -29,9 +37,12 @@ import { basename, dirname, join, resolve } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 
 import { parseRolloutName } from "@minsky/domain/capacity/local-sources";
+import { checkChain } from "@minsky/domain/request-audit/chain";
 import {
   checkRequests,
+  directionRecords,
   namedRecords,
+  renderDirections,
   renderReport,
   type RecordFact,
 } from "@minsky/domain/request-audit/check";
@@ -42,41 +53,19 @@ import {
 } from "@minsky/domain/request-audit/messages";
 import { parseJsonlLine } from "@minsky/domain/transcripts/transcript-line-fields";
 
+import { HOW_TO_JUDGE } from "./request-audit-instructions";
+import { lookUpRecords } from "./request-audit-lookup";
+
 const AUDITS = ".local/share/minsky/request-audits";
 const MESSAGES = "messages.json";
+const ORIGINS = "chats.json";
+const DIRECTIONS = "directions.md";
 const USAGE = `Usage:
   bun scripts/request-audit.ts extract [<chat id or transcript file> ...]
-  bun scripts/request-audit.ts check <folder>`;
+  bun scripts/request-audit.ts check <folder> --brief <mt#N or file> [--brief ...]
+  bun scripts/request-audit.ts check <folder> --last
 
-const HOW_TO_JUDGE = `Next, judge every message. Write answers.json in the same folder, with one entry per message id.
-A long list can be split over answers-1.json, answers-2.json and so on.
-
-"from": "him" is something he typed. "replyTo" is what the chat had just told him: a "yes" is a
-request for whatever stands there. If the chat asked or warned him there and he passed over it,
-add that as a request too. "from": "chat" is something a chat told him that he never answered.
-
-{
-  "<id>": { "none": "<why this message asks for nothing>" },
-  "<id>": { "requests": [
-    { "request": "<one thing he asked for>", "state": "merged", "record": "PR #12" },
-    { "request": "...", "state": "answered", "words": { "in": "<id of a later message of his in any of these chats, or ask#12>", "quote": "<his words there>" } },
-    { "request": "...", "state": "dropped", "words": { "in": "...", "quote": "..." } },
-    { "request": "...", "state": "open", "record": "mt#12", "owner": "<the chat that was told, or a work package>" },
-    { "request": "...", "state": "unconfirmed", "why": "<when it was done or answered>" },
-    { "request": "...", "state": "gap", "why": "<what is missing>" }
-  ] }
-}
-
-merged: the PR is merged, the task is finished, or the memory is saved if he wanted it remembered.
-answered: he got it in the chat, and a later message of his shows that. Moving on to something else
-  counts.
-dropped: he said so himself.
-open: an open task or ask holds it, and its owner has been told. The owner is not one of these chats.
-unconfirmed: done or answered in the chat, but he has not written there since. Still a gap: silence
-  is not a yes. One ask can cover many of these.
-gap: everything else.
-Open each record before you name it. It counts only if someone who never saw the chat could finish
-what he asked for from the record alone. A task that only touches the topic is a gap.`;
+--brief: what the next chat starts from, as a task or a file. --last: no chat follows.`;
 
 /** Everything the audit touches outside its own logic. */
 export interface AuditIo {
@@ -86,7 +75,8 @@ export interface AuditIo {
   list(dir: string): string[];
   /** Write a file only this user can read, in a folder only this user can open. */
   writePrivate(path: string, text: string): void;
-  lookUp(refs: string[]): Promise<ReadonlyMap<string, RecordFact>>;
+  /** Look records up. For those in `withText`, also read the spec or the memory's content. */
+  lookUp(refs: string[], withText: readonly string[]): Promise<ReadonlyMap<string, RecordFact>>;
   print(text: string): void;
   env: Record<string, string | undefined>;
   home: string;
@@ -159,7 +149,7 @@ function* openChats(sources: readonly string[], io: AuditIo) {
         .filter((line) => line.trim())
         .map(parseJsonlLine);
     });
-    yield { id, lines };
+    yield { id, lines, files: files.length };
   }
 }
 
@@ -181,7 +171,17 @@ function extract(chats: readonly string[], io: AuditIo): number {
   const named = chats.length === 0 && thisChat ? [thisChat] : chats;
   if (named.length === 0) throw new AuditInputError(USAGE);
   const sources = named.map((chat) => (isTranscript(chat) ? resolve(chat) : chat));
-  const found = readMessages(sources, io);
+  let found = readMessages(sources, io);
+  // A fork holds only what was copied into it, so the chat it came from is read as well.
+  for (;;) {
+    const read = new Set(found.chats.map((chat) => chat.id));
+    const earlier = found.chats
+      .flatMap((chat) => chat.forkedFrom)
+      .filter((id) => !read.has(id) && codexFiles(id, io).length > 0);
+    if (earlier.length === 0) break;
+    sources.push(...new Set(earlier));
+    found = readMessages(sources, io);
+  }
 
   const made = io.now().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
   const folder = join(io.home, AUDITS, `${made}-${found.chats[0]?.id.slice(0, 8)}`);
@@ -193,17 +193,19 @@ function extract(chats: readonly string[], io: AuditIo): number {
   }
   const his = found.messages.filter((message) => message.from === "him").length;
   const silent = found.chats.filter((chat) => chat.his === 0).map((chat) => chat.title || chat.id);
+  const files = found.chats.reduce((sum, chat) => sum + chat.files, 0);
   const counts = Object.entries(leftOut).map(([writer, count]) => `${count} ${writer}`);
   io.print(
     [
-      `${his} messages of his in ${found.chats.length} chats, and ${found.messages.length - his} messages to him that he has not answered.`,
+      `${his} messages of his in ${found.chats.length} chats (${files} files), and ${found.messages.length - his} messages to him that he has not answered.`,
       `Left out as not his words: ${counts.join(", ") || "nothing"}.`,
       ...(silent.length > 0 ? [`He typed nothing in: ${silent.join(", ")}.`] : []),
       `Listed in ${join(folder, MESSAGES)}`,
       "",
       HOW_TO_JUDGE,
       "",
-      `Then run: bun scripts/request-audit.ts check ${folder}`,
+      `Then run: bun scripts/request-audit.ts check ${folder} --brief <what the next chat starts from: mt#N or a file>`,
+      "If no chat follows these, give --last in place of --brief.",
     ].join("\n")
   );
   return 0;
@@ -228,25 +230,64 @@ function readAnswers(folder: string, io: AuditIo): Record<string, unknown> {
   return answers;
 }
 
-async function check(folder: string, io: AuditIo): Promise<number> {
+/** What the next chat starts from: nothing (`--last`), or the named tasks and files. */
+function parseBriefs(args: readonly string[]): string[] | null | undefined {
+  if (args.length === 1 && args[0] === "--last") return null;
+  const names = args.filter((_, index) => index % 2 === 1);
+  const flagged = args.every((arg, index) => index % 2 === 1 || arg === "--brief");
+  return flagged && names.length * 2 === args.length && names.length > 0 ? names : undefined;
+}
+
+const isRecord = (name: string): boolean => /^[a-z]+#\d+$/i.test(name);
+
+async function check(
+  folder: string,
+  briefNames: readonly string[] | null,
+  io: AuditIo
+): Promise<number> {
   const { sources } = readJson(join(folder, MESSAGES), io);
   if (!Array.isArray(sources)) throw new AuditInputError(`${folder} holds no request audit.`);
   const found = readMessages(sources.map(String), io);
   save(folder, sources, found, io);
 
   const answers = readAnswers(folder, io);
-  const facts = await io.lookUp(namedRecords(answers));
-  const report = checkRequests({ ...found, answers, facts });
+  const briefRefs = (briefNames ?? []).filter(isRecord);
+  const facts = await io.lookUp(
+    [...new Set([...namedRecords(answers), ...briefRefs])],
+    [...new Set([...directionRecords(answers), ...briefRefs])]
+  );
+  const briefs = briefNames?.map((name) => {
+    const text = isRecord(name) ? facts.get(name)?.text : io.read(name);
+    if (!text) throw new AuditInputError(`The brief ${name} cannot be read or is empty.`);
+    return text;
+  });
+  const origins = parseJsonlLine(io.read(join(folder, ORIGINS)) ?? "");
+  const report = checkRequests({
+    ...found,
+    answers,
+    facts,
+    briefs: briefs ?? null,
+    chain: checkChain(found.chats, origins),
+  });
+  io.writePrivate(join(folder, DIRECTIONS), renderDirections(report));
   io.print(renderReport(report));
+  if (report.directions.length > 0) {
+    io.print(
+      `\nHis words for each direction are in ${join(folder, DIRECTIONS)}. Show him that list in the chat, one line each, and ask what is missing. Quote it nowhere else.`
+    );
+  }
   return report.finished ? 0 : 1;
 }
 
 export async function runRequestAudit(argv: readonly string[], io: AuditIo): Promise<number> {
   const [command, ...rest] = argv;
-  const [folder] = rest;
+  const [folder, ...after] = rest;
+  const briefs = parseBriefs(after);
   try {
     if (command === "extract" && !rest.some((arg) => arg.startsWith("-"))) return extract(rest, io);
-    if (command === "check" && folder && rest.length === 1) return await check(folder, io);
+    if (command === "check" && folder && briefs !== undefined) {
+      return await check(folder, briefs, io);
+    }
   } catch (err) {
     if (!(err instanceof AuditInputError)) throw err;
     io.print(err.message);
@@ -254,63 +295,6 @@ export async function runRequestAudit(argv: readonly string[], io: AuditIo): Pro
   }
   io.print(USAGE);
   return 2;
-}
-
-/** All text in an ask's answer, plus the label of the option he picked. */
-export function answerText(
-  payload: unknown,
-  options: ReadonlyArray<{ label: string; value: unknown }>
-): string {
-  const texts: string[] = [];
-  const collect = (value: unknown): void => {
-    if (typeof value === "string") texts.push(value);
-    else if (value !== null && typeof value === "object") Object.values(value).forEach(collect);
-  };
-  collect(payload);
-  const picked = options.filter(({ value }) => texts.includes(String(value)));
-  return [...texts, ...picked.map(({ label }) => label)].join("\n");
-}
-
-/** Look the records up in Minsky's database and on GitHub. */
-async function lookUpRecords(refs: string[]): Promise<ReadonlyMap<string, RecordFact>> {
-  if (refs.length === 0) return new Map();
-  await import("reflect-metadata");
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { requireAskRepository } = await import("../src/adapters/shared/commands/asks");
-  const { buildProductionResolvers, classifyRef, resolveRefs } = await import(
-    "../src/adapters/shared/commands/refs"
-  );
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: resolve(import.meta.dir, ".."),
-  });
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const taskIds = refs.map(classifyRef).flatMap(({ kind, id }) => (kind === "task" ? [id] : []));
-  const tasks = container.get("taskService").getTasks(taskIds);
-  const hisAnswers = new Map<string, string>();
-  const results = await resolveRefs(refs, {
-    ...buildProductionResolvers(container, undefined),
-    async getTaskStatus(id) {
-      const task = (await tasks).find((candidate) => candidate.id === id);
-      return task ? { found: true, status: task.status, title: task.title } : { found: false };
-    },
-    async getAskState(id) {
-      // One at a time, as `refs status` does it: an audit names a handful of asks.
-      const ask = await (await requireAskRepository(container, "request-audit")).getById(id);
-      if (!ask) return { found: false };
-      if (ask.response?.responder === "operator") {
-        hisAnswers.set(id, answerText(ask.response.payload, ask.options ?? []));
-      }
-      return { found: true, status: ask.state };
-    },
-  });
-  return new Map(
-    results.map((result) => [result.ref, { ...result, hisAnswer: hisAnswers.get(result.id) }])
-  );
 }
 
 const realIo: AuditIo = {

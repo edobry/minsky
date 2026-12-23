@@ -45,15 +45,29 @@ export interface AuditChat {
   his: number;
   /** User-role text that is not listed, counted by who wrote it. */
   leftOut: Record<string, number>;
+  /** How many transcript files the chat was read from. A chat continued later has several. */
+  files: number;
+  /** The chats Codex says this one was forked from. Other handovers leave no such mark. */
+  forkedFrom: string[];
 }
 
 export interface ChatLines {
   id: string;
   /** Parsed transcript lines in file order; null for a line that is not valid JSON. */
   lines: readonly unknown[];
+  /** How many files the lines come from; one when unset. */
+  files?: number;
 }
 
 const asText = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/** The chats a Codex log names as the ones it was forked from. */
+function forkedFrom(lines: readonly unknown[]): string[] {
+  const ids = lines
+    .filter((line) => readField(line, "type") === "session_meta")
+    .map((line) => asText(readField(readField(line, "payload"), "forked_from_id")));
+  return [...new Set(ids.filter(Boolean))];
+}
 
 function questions(input: unknown): string {
   const list = readField(input, "questions");
@@ -168,8 +182,15 @@ export function readChats(chats: Iterable<ChatLines>): {
   const summaries: AuditChat[] = [];
   const seen = new Set<string>();
 
-  for (const { id: chat, lines } of chats) {
-    const summary: AuditChat = { id: chat, title: "", his: 0, leftOut: {} };
+  for (const { id: chat, lines, files = 1 } of chats) {
+    const summary: AuditChat = {
+      id: chat,
+      title: "",
+      his: 0,
+      leftOut: {},
+      files,
+      forkedFrom: forkedFrom(lines).filter((id) => id !== chat),
+    };
     const leaveOut = (writer: string) => {
       summary.leftOut[writer] = (summary.leftOut[writer] ?? 0) + 1;
     };
