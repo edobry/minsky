@@ -208,6 +208,13 @@ describe("words of others inside a message of his", () => {
     });
   });
 
+  test("what he typed beside such an answer is kept", () => {
+    const tag = "send_user_message_question_reply";
+    const answer = `<${tag}>[{"question":"Sell it?","answer":"No"}]</${tag}>\n\nPaint it.`;
+
+    expect(only(typed(answer)).own).toBe("No\nPaint it.");
+  });
+
   test("text for /compact is left out, however it was sent: an agent drafted it", () => {
     const command =
       "<command-name>/compact</command-name>\n<command-args>Keep the colour.</command-args>";

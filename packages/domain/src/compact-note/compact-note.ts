@@ -80,11 +80,19 @@ const SECTIONS: ReadonlyArray<readonly [title: string, hint: string]> = [
   ["Limits", "What must not happen, and who said so."],
   [
     "Directions",
-    'One line for each. Typed here: the time of the message below, not its text. From elsewhere: via <chat>: "words". Then "My reading: ...". Never delete one; say which newer one replaces it.',
+    'One line for each. Typed here: the time of the message below, not its text. From elsewhere, in this form: via <chat>: "words". Then "My reading: ...". Never delete one; say which newer one replaces it.',
   ],
   [
     "Approvals",
-    '<time>: "the person\'s words", to: "what was proposed". What it covers, used or open. From elsewhere: via <chat, ask or file> in place of the time.',
+    '<time>: "the person\'s words", to: "what was proposed". What it covers, used or open. From elsewhere, in this form: via <chat, ask or file>: "the person\'s words".',
+  ],
+  [
+    "Open requests",
+    "Everything the person asked for that is not finished: the time of the message, what is missing, who has it. Leave out nothing because it is small.",
+  ],
+  [
+    "Promised to other chats",
+    "What this chat owes another chat, with its name or id and when. Also what others owe this one.",
   ],
   ["Waiting for the person", "Each open question, and what must not go on without the answer."],
   ["Running", "Workers and background commands, with id and where the result arrives."],
@@ -94,8 +102,11 @@ const SECTIONS: ReadonlyArray<readonly [title: string, hint: string]> = [
 ];
 
 const TYPED_TITLE = "Typed by the person";
-const TYPED_START = "<!-- typed messages: scripts/compact-note.ts writes these, do not edit -->";
-const TYPED_END = "<!-- end of typed messages -->";
+const typedStart = (chat: string) =>
+  `<!-- typed messages of chat ${chat}: scripts/compact-note.ts writes these, do not edit -->`;
+const typedEnd = (chat: string) => `<!-- end of typed messages of chat ${chat} -->`;
+/** The time of a message in any chat's block. */
+const TYPED_TIME = /^- (\d{4}-\d\d-\d\d \d\d:\d\d) \|/gm;
 const LONGEST_MESSAGE = 4000;
 
 const HINT = /<!--[\s\S]*?-->/g;
@@ -135,22 +146,25 @@ function withSections(note: string | null): string {
 }
 
 /**
- * The note with all sections and the person's messages in it. Everything else in
- * an existing note stays as it is. `added` is what it did not hold before.
+ * The note with all sections and one block with the messages of this chat. All
+ * else in an existing note stays as it is, also the blocks of other chats that
+ * kept the same note. `added` is what this chat's block did not hold before.
  */
 export function withTypedMessages(
   note: string | null,
+  chatId: string,
   messages: readonly AuditMessage[]
 ): { text: string; added: AuditMessage[] } {
-  const start = note?.indexOf(TYPED_START) ?? -1;
-  const end = note?.lastIndexOf(TYPED_END) ?? -1;
-  const found = note !== null && start >= 0 && end > start;
-  const old = found ? note.slice(start, end) : "";
-  const list = `${TYPED_START}\n\n${messages.map(entryFor).join("")}\n`;
-  const text = found
-    ? withSections(note.slice(0, start) + list + note.slice(end))
-    : `${withSections(note).trimEnd()}\n\n## ${TYPED_TITLE}\n\n${list}${TYPED_END}\n`;
-  return { text, added: messages.filter((message) => !old.includes(entryFor(message))) };
+  const from = note?.indexOf(typedStart(chatId)) ?? -1;
+  const to = note?.indexOf(typedEnd(chatId), from) ?? -1;
+  const found = note !== null && from >= 0 && to >= 0;
+  const old = found ? note.slice(from, to) : "";
+  const list = `${typedStart(chatId)}\n\n${messages.map(entryFor).join("")}\n`;
+  const added = messages.filter((message) => !old.includes(entryFor(message)));
+  if (found) return { text: withSections(note.slice(0, from) + list + note.slice(to)), added };
+  const rest = withSections(note).trimEnd();
+  const title = headingOf(TYPED_TITLE).test(rest) ? "" : `## ${TYPED_TITLE}\n\n`;
+  return { text: `${rest}\n\n${title}${list}${typedEnd(chatId)}\n`, added };
 }
 
 export interface NoteCheck {
@@ -158,7 +172,17 @@ export interface NoteCheck {
   problems: string[];
   /** The main goal in the person's words. */
   goal: string;
-  counts: Record<"directions" | "relayed" | "approvals" | "waiting" | "running" | "timers", number>;
+  counts: Record<
+    | "directions"
+    | "relayed"
+    | "approvals"
+    | "requests"
+    | "promises"
+    | "waiting"
+    | "running"
+    | "timers",
+    number
+  >;
 }
 
 /** The entries of a list, each with its continuation lines; "None." is no entry. */
@@ -169,7 +193,14 @@ const entries = (section: string): string[] =>
     .filter((entry) => entry && !/^(?:[-*] )?none\b/i.test(entry));
 
 const firstQuote = (text: string): string => /["“]([^"“”]+)["”]/.exec(text)?.[1]?.trim() ?? "";
-const fromElsewhere = (text: string): boolean => /\bvia \S/i.test(text);
+/** Where an entry names its source: at its start, with or without a time. */
+const SOURCE = String.raw`^(?:(?:[-*]|\d+\.) )?(?:\d{4}-\d\d-\d\d(?: \d\d:\d\d)?,? )?via `;
+const ENTRY_SOURCE = new RegExp(`${SOURCE}[^":\n]+: `, "i");
+const QUOTE_SOURCE = new RegExp(`${SOURCE}.*\\S: *$`, "i");
+const fromElsewhere = (entry: string): boolean => ENTRY_SOURCE.test(entry);
+/** Does `via <source>:` stand right before the first quote? Anywhere else it is just a word. */
+const quotedFromElsewhere = (text: string): boolean =>
+  QUOTE_SOURCE.test(text.split(/["“]/, 1)[0]?.split("\n").at(-1) ?? "");
 
 /** Letters and digits only, so that a changed comma or quote mark does not count. */
 const plain = (text: string): string =>
@@ -190,21 +221,21 @@ function wrote(message: AuditMessage, quote: string): boolean {
 
 function goalProblem(goal: string, section: string, messages: readonly AuditMessage[]): string {
   if (!goal) return `"${GOAL}" needs the person's own words, in "quotes".`;
-  if (fromElsewhere(section) || messages.some((message) => wrote(message, goal))) return "";
-  return `Goal: the person did not type "${goal}" here. Quote exactly, or add "via <chat>".`;
+  if (quotedFromElsewhere(section) || messages.some((message) => wrote(message, goal))) return "";
+  return `Goal: the person did not type "${goal}" here. Quote exactly, or write: via <chat>: "words".`;
 }
 
 function approvalProblem(approval: string, messages: readonly AuditMessage[]): string {
   const quote = firstQuote(approval);
   if (!quote) return `Approval without the person's words in "quotes": ${approval}`;
-  if (fromElsewhere(approval)) return "";
+  if (quotedFromElsewhere(approval)) return "";
   const times = messages
     .filter((message) => wrote(message, quote))
     .map((message) => messageTime(message.at));
   if (times.some((time) => approval.includes(time))) return "";
   return times.length > 0
     ? `Approval "${quote}": give its time; typed at ${times.join(", ")}.`
-    : `Approval "${quote}": the person did not type this here. Remove it, or name the place: via <chat, ask or file>.`;
+    : `Approval "${quote}": the person did not type this here. Remove it, or name the place: via <chat, ask or file>: "words".`;
 }
 
 /** Is the note complete, and are the words in it the person's? */
@@ -213,18 +244,20 @@ export function checkNote(note: string, messages: readonly AuditMessage[]): Note
   const goal = firstQuote(goalSection);
   const directions = entries(noteSection(note, "Directions"));
   const approvals = entries(noteSection(note, "Approvals"));
+  const requests = entries(noteSection(note, "Open requests"));
   const count = (title: string) => entries(noteSection(note, title)).length;
 
   const empty = SECTIONS.map(([title]) => title).filter((title) => !noteSection(note, title));
-  const times = messages.map((message) => messageTime(message.at));
-  const unplaced = directions.filter(
+  const times = [...note.matchAll(TYPED_TIME)].map(([, time = ""]) => time);
+  const unplaced = [...directions, ...requests].filter(
     (entry) => !fromElsewhere(entry) && !times.some((time) => entry.includes(time))
   );
   const problems = [
     empty.length > 0 ? `Empty: ${empty.join(", ")}. Write "None." where there is nothing.` : "",
     goalProblem(goal, goalSection, messages),
     ...unplaced.map(
-      (entry) => `Direction without the time of a message here or "via <chat>": ${entry}`
+      (entry) =>
+        `Direction or request without the time of a message in the note, or "via <chat>: " at its start: ${entry}`
     ),
     ...approvals.map((approval) => approvalProblem(approval, messages)),
   ];
@@ -235,6 +268,8 @@ export function checkNote(note: string, messages: readonly AuditMessage[]): Note
       directions: directions.length,
       relayed: directions.filter(fromElsewhere).length,
       approvals: approvals.length,
+      requests: requests.length,
+      promises: count("Promised to other chats"),
       waiting: count("Waiting for the person"),
       running: count("Running"),
       timers: count("Timers"),
@@ -243,20 +278,9 @@ export function checkNote(note: string, messages: readonly AuditMessage[]): Note
 }
 
 /**
- * Longest command. A long paste may arrive as an ordinary message, so that no
- * command runs: in the desktop app one of 578 characters ran, one of 4,433 did not.
+ * The line to paste. The same for every chat, and short: it is pasted on a phone,
+ * and a long paste may arrive as an ordinary message, so that no command runs.
+ * The script finds the note by the chat's id, so the line needs no path.
  */
-export const COMMAND_LIMIT = 600;
-const SHORTEST_GOAL = 40;
-
-/** The line to paste, or null when the note's path leaves no room for the goal. */
-export function compactCommand(notePath: string, goal: string): string | null {
-  const before = `/compact Drafted by the agent, permits nothing new. First read "${notePath}" completely, before anything else. Main goal, in the person's words: "`;
-  const after =
-    "\". Keep that path, the person's exact words, limits, approvals, open questions, ids of workers and timers. Drop tool output, diffs and settled detours. Then go on with the main goal.";
-  const room = COMMAND_LIMIT - before.length - after.length;
-  if (room < SHORTEST_GOAL) return null;
-  const words = goal.replace(/\s+/g, " ").replace(/["“”]/g, "'").trim();
-  const shown = words.length > room ? `${safeTruncate(words, room - 1, "head").trimEnd()}…` : words;
-  return `${before}${shown}${after}`;
-}
+export const COMPACT_LINE =
+  "/compact Drafted by an agent, permits nothing new. Keep the person's exact words, limits, open requests and ids. Afterwards, before anything else, run the skill smart-compact, part After.";

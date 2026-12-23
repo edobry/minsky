@@ -56,6 +56,7 @@ describe("saving", () => {
 
     expect(code).toBe(0);
     expect(output).toContain(NOTE);
+    expect(output).toContain(TRANSCRIPT);
     expect(output).not.toContain(PAINT);
     expect(disk.get(NOTE)).toContain(PAINT);
   });
@@ -166,7 +167,7 @@ describe("check", () => {
     expect(output).toContain(`Main goal: "${PAINT}"`);
     expect(output).toContain("1 timers");
     expect(output.split("\n").filter((line) => line.startsWith("/compact "))).toHaveLength(1);
-    expect(output).toContain(`First read "${NOTE}"`);
+    expect(output).toContain(`Note: ${NOTE}`);
   });
 
   test("needs a note", () => {

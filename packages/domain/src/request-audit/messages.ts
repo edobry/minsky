@@ -181,11 +181,15 @@ const bodyOf = (tag: string, text: string): string | undefined =>
 
 /** His answers to questions the agent sent him outside a card, as the app records them. */
 function sentAnswers(raw: string): HisWords | null {
-  const body = bodyOf("send_user_message_question_reply", raw);
+  const tag = "send_user_message_question_reply";
+  const body = bodyOf(tag, raw);
   if (body === undefined) return null;
   try {
     const pairs: unknown = JSON.parse(body);
-    return Array.isArray(pairs) ? answered(pairs) : null;
+    const answers = Array.isArray(pairs) ? answered(pairs) : null;
+    const rest = raw.replace(new RegExp(tagBlockSource(tag), "i"), "").trim();
+    if (!answers || !rest) return answers;
+    return { ...answers, text: `${answers.text}\n${rest}`, own: `${answers.own}\n${rest}` };
   } catch {
     return null; // intentional-swallow: an unknown form is listed as it stands
   }

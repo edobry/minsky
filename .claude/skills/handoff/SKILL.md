@@ -213,7 +213,7 @@ Order by impact, not by task ID. The first item should be the one you'd start wi
 
 State explicitly: **resume in same conversation OR new session.** Apply this rule:
 
-- **Resume in new session if** any of: conversation has 4+ PRs merged, 2+ MCP disconnects, 2+ retrospectives, compaction warnings, or fresh task scope (different concern from current work)
+- **Resume in new session if** any of: conversation has 4+ PRs merged, 2+ MCP disconnects, 2+ retrospectives, or fresh task scope (different concern from current work)
 - **Continue same session if** none of the above AND there's a specific cheap continuation (one more commit on an open PR, one merge)
 
 When in doubt, recommend new session. Cost of fresh-context restart is low; cost of context-collapse mid-action is high.

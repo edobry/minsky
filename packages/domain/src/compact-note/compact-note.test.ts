@@ -2,9 +2,8 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  COMMAND_LIMIT,
+  COMPACT_LINE,
   checkNote,
-  compactCommand,
   compactNoteEntry,
   findCompactNote,
   messageTime,
@@ -87,7 +86,7 @@ describe("what the person typed", () => {
   });
 
   test("a new note opens with the goal, and holds each message with its time", () => {
-    const { text, added } = withTypedMessages(null, MESSAGES);
+    const { text, added } = withTypedMessages(null, CHAT, MESSAGES);
 
     expect(text.match(/^## .*/m)?.[0]).toBe("## Goal and current priority");
     expect(text).toContain(`- ${SAID_FIRST} | typed | ${PAINT}\n`);
@@ -95,21 +94,21 @@ describe("what the person typed", () => {
   });
 
   test("an existing note keeps every word the agent wrote and gets only what is new", () => {
-    const first = withTypedMessages(null, MESSAGES.slice(0, 1)).text;
+    const first = withTypedMessages(null, CHAT, MESSAGES.slice(0, 1)).text;
     const edited = first.replace("## Learned\n", "## Learned\n\n- Two coats are needed.\n");
 
-    const { text, added } = withTypedMessages(edited, MESSAGES);
+    const { text, added } = withTypedMessages(edited, CHAT, MESSAGES);
 
     expect(added.map((message) => message.at)).toEqual(["2026-12-01T09:10:00.000Z"]);
     expect(text).toContain("- Two coats are needed.");
     expect(text.split(PAINT)).toHaveLength(2);
-    expect(withTypedMessages(text, MESSAGES)).toEqual({ text, added: [] });
+    expect(withTypedMessages(text, CHAT, MESSAGES)).toEqual({ text, added: [] });
   });
 
   test("a note of the chat's own gets the missing sections, the goal at the top", () => {
     const own = "# Shed\n\nStarted in May.\n\n## Limits\n\n- No red.\n";
 
-    const { text } = withTypedMessages(own, MESSAGES);
+    const { text } = withTypedMessages(own, CHAT, MESSAGES);
 
     expect(text.indexOf("## Goal")).toBeLessThan(text.indexOf("## Limits"));
     expect(text.match(/^## Limits/gm)).toHaveLength(1);
@@ -117,10 +116,23 @@ describe("what the person typed", () => {
     expect(noteSection(text, "Timers")).toBe("");
   });
 
+  test("two chats that keep one note never delete each other's messages", () => {
+    const others = typedMessages("chat-2", line("2026-12-01T08:00:00.000Z", "Water at night."));
+    const first = withTypedMessages(null, "chat-2", others).text;
+
+    const both = withTypedMessages(first, CHAT, MESSAGES);
+    const again = withTypedMessages(both.text, "chat-2", others);
+
+    expect(both.added).toHaveLength(2);
+    expect(both.text).toContain("Water at night.");
+    expect(both.text.match(/^## Typed by/gm)).toHaveLength(1);
+    expect(again).toEqual({ text: both.text, added: [] });
+  });
+
   test("a heading inside a message does not become a section of the note", () => {
     const message = typedMessages(CHAT, line(LONG_AGO, "Plan:\n## Limits\nNo red."));
 
-    const { text } = withTypedMessages(null, message);
+    const { text } = withTypedMessages(null, CHAT, message);
 
     expect(text).toContain("Plan:\n  ## Limits\n  No red.\n");
     expect(noteSection(text, "Limits")).toBe("");
@@ -129,7 +141,7 @@ describe("what the person typed", () => {
   test("an oversized message says what is missing and how to read it", () => {
     const log = typedMessages(CHAT, line(LONG_AGO, "x".repeat(5000)));
 
-    const { text } = withTypedMessages(null, log);
+    const { text } = withTypedMessages(null, CHAT, log);
 
     expect(text).toContain(`[1000 more characters: --since "${messageTime(LONG_AGO)}"]`);
   });
@@ -143,6 +155,8 @@ describe("the check before the command is handed over", () => {
       Limits: "- No red paint.",
       Directions: `- ${SAID_FIRST}: My reading: no other colour.\n- via Garden: "Water at night."`,
       Approvals: `- ${SAID_LAST}: "yes those 14", to: "Delete the 14 old plans?"`,
+      "Open requests": `- ${SAID_FIRST}: the door is not painted yet, worker a1 has it`,
+      "Promised to other chats": "- Garden: the ladder back by noon",
       "Waiting for the person": "None.",
       Running: "- Worker a1: sands the door",
       Timers: "- 18:00: close the shed",
@@ -152,7 +166,7 @@ describe("the check before the command is handed over", () => {
     };
     return Object.entries(bodies).reduce(
       (text, [title, body]) => text.replace(`## ${title}\n`, () => `## ${title}\n\n${body}\n`),
-      withTypedMessages(null, MESSAGES).text
+      withTypedMessages(null, CHAT, MESSAGES).text
     );
   };
   const problems = (changes: Record<string, string>) =>
@@ -162,7 +176,16 @@ describe("the check before the command is handed over", () => {
     expect(checkNote(filled(), MESSAGES)).toEqual({
       problems: [],
       goal: PAINT,
-      counts: { directions: 2, relayed: 1, approvals: 1, waiting: 0, running: 1, timers: 1 },
+      counts: {
+        directions: 2,
+        relayed: 1,
+        approvals: 1,
+        requests: 1,
+        promises: 1,
+        waiting: 0,
+        running: 1,
+        timers: 1,
+      },
     });
   });
 
@@ -189,31 +212,29 @@ describe("the check before the command is handed over", () => {
     expect(problems({ Approvals: '- via ask#12: "Yes, sell it"' })).toBe("");
   });
 
+  test("the word via elsewhere in the text does not switch a check off", () => {
+    const sell = `- ${SAID_LAST}: "Yes, sell it", to: "send the offer via email: now"`;
+
+    expect(problems({ Approvals: sell })).toContain("Yes, sell it");
+    expect(problems({ [GOAL]: '"Sell it."\nFirst the offer, via Garden: "now".' })).toContain(
+      "Goal"
+    );
+    expect(problems({ Directions: "- Send it via CI: always" })).toContain("via CI");
+    expect(problems({ [GOAL]: 'via Garden: "Sell it."' })).toBe("");
+  });
+
+  test("an open request needs the time of a message, or the chat it came through", () => {
+    expect(problems({ "Open requests": "- Paint the gate." })).toContain("Paint the gate");
+    expect(problems({ "Open requests": "- via Garden: paint the gate" })).toBe("");
+  });
+
   test("a direction needs the time of a message, or the chat it came through", () => {
     expect(problems({ Directions: "- The person likes green." })).toContain("likes green");
   });
 });
 
-describe("the command", () => {
-  test("is one line that names the note and quotes the goal", () => {
-    const command = compactCommand(ELSEWHERE, 'Paint\nthe "old" shed.');
-
-    expect(command).toStartWith("/compact ");
-    expect(command).toContain(`"${ELSEWHERE}"`);
-    expect(command).toContain("\"Paint the 'old' shed.\"");
-    expect(command).not.toContain("\n");
-  });
-
-  test("stays within the limit by shortening the goal, never the path", () => {
-    const path = `/${"n".repeat(180)}.md`;
-    const command = compactCommand(path, "green ".repeat(200)) ?? "";
-
-    expect(command.length).toBeLessThanOrEqual(COMMAND_LIMIT);
-    expect(command).toContain(path);
-    expect(command).toContain('…"');
-  });
-
-  test("is not given when the path leaves no room for the goal", () => {
-    expect(compactCommand(`/${"n".repeat(500)}.md`, PAINT)).toBeNull();
-  });
+test("the line to paste is one short line", () => {
+  expect(COMPACT_LINE).toStartWith("/compact ");
+  expect(COMPACT_LINE).not.toContain("\n");
+  expect(COMPACT_LINE.length).toBeLessThanOrEqual(200);
 });

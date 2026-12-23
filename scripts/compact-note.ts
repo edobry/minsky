@@ -22,14 +22,21 @@
  *
  * Exit codes: 0 done, 1 the note needs a correction, 2 it could not run.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import {
+  COMPACT_LINE,
   checkNote,
-  compactCommand,
   compactNoteEntry,
   findCompactNote,
   messageTime,
@@ -74,7 +81,10 @@ export function sinceTime(value: string): number {
   );
 }
 
-function readTyped(chat: string, io: CompactNoteIo): AuditMessage[] {
+function readTyped(
+  chat: string,
+  io: CompactNoteIo
+): { messages: AuditMessage[]; transcripts: string[] } {
   const projects = join(io.env["CLAUDE_CONFIG_DIR"] ?? join(io.home, ".claude"), "projects");
   const files = io
     .list(projects)
@@ -82,7 +92,7 @@ function readTyped(chat: string, io: CompactNoteIo): AuditMessage[] {
     .filter(io.exists);
   if (files.length === 0) throw new InputError(`No transcript of chat ${chat} below ${projects}.`);
   const messages = typedMessages(chat, files.map(io.read).join("\n"));
-  if (messages.length > 0) return messages;
+  if (messages.length > 0) return { messages, transcripts: files };
   throw new InputError(`Found nothing the person typed in ${files.join(", ")}.`);
 }
 
@@ -115,32 +125,35 @@ interface Saved {
   path: string;
   text: string;
   messages: AuditMessage[];
+  /** The files that hold everything said in the chat, also before a compaction. */
+  transcripts: string[];
   /** The messages the note did not hold before. */
   added: AuditMessage[];
   isNew: boolean;
 }
 
 function save(chat: string, io: CompactNoteIo): Saved {
-  const messages = readTyped(chat, io);
+  const { messages, transcripts } = readTyped(chat, io);
   const note = findCompactNote(chat, io);
   if (note.kind === "unreadable") {
     throw new InputError(`Cannot read this chat's note ${note.path}: ${note.reason}`);
   }
   const before = note.kind === "note" ? note.text : null;
-  const { text, added } = withTypedMessages(before, messages);
+  const { text, added } = withTypedMessages(before, chat, messages);
   if (text !== before) io.writePrivate(note.path, text);
-  return { path: note.path, text, messages, added, isNew: before === null };
+  return { path: note.path, text, messages, transcripts, added, isNew: before === null };
 }
 
 function update(chat: string, since: string | undefined, io: CompactNoteIo): number {
   const from = since === undefined ? undefined : sinceTime(since);
-  const { path, messages, added, isNew } = save(chat, io);
+  const { path, messages, transcripts, added, isNew } = save(chat, io);
   // The agent reads a new note anyway, so its messages are not printed as well.
   let shown = isNew ? [] : added;
   if (from !== undefined) shown = messages.filter((message) => Date.parse(message.at) >= from);
   io.print(
     [
       `Note: ${path}${isNew ? " (new, fill in its sections)" : ""}`,
+      `Whole chat, to search and not to read: ${transcripts.join(", ")}`,
       `${messages.length} messages typed by the person, ${added.length} of them new in the note.`,
       ...(from === undefined ? [] : [`${shown.length} since ${since}:`]),
       ...shown.map((message) => `- ${messageTime(message.at)} | ${message.text}`),
@@ -155,8 +168,6 @@ function check(chat: string, io: CompactNoteIo): number {
   }
   const { path, text, messages, added } = save(chat, io);
   const { problems, goal, counts } = checkNote(text, messages);
-  const command = compactCommand(path, goal);
-  if (command === null) problems.push(`The path of the note is too long for the command: ${path}`);
   if (problems.length > 0) {
     io.print([`Correct in ${path}:`, ...problems.map((problem) => `- ${problem}`)].join("\n"));
     return 1;
@@ -166,11 +177,11 @@ function check(chat: string, io: CompactNoteIo): number {
     [
       ...late,
       `Main goal: "${goal}"`,
-      `Kept: ${messages.length} typed messages, ${counts.directions} directions (${counts.relayed} through other chats), ${counts.approvals} approvals, ${counts.waiting} open questions, ${counts.running} running, ${counts.timers} timers.`,
+      `Kept: ${messages.length} typed messages, ${counts.directions} directions (${counts.relayed} through other chats), ${counts.approvals} approvals, ${counts.requests} open requests, ${counts.promises} promises between chats, ${counts.waiting} open questions, ${counts.running} running, ${counts.timers} timers.`,
       `Note: ${path}`,
       "",
       "```text",
-      command,
+      COMPACT_LINE,
       "```",
     ].join("\n")
   );
@@ -221,6 +232,7 @@ const realIo: CompactNoteIo = {
   writePrivate(path, text) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, text, { mode: 0o600 });
+    chmodSync(path, 0o600); // the mode above counts only for a new file
   },
   print: (text) => console.log(text),
   env: process.env,
