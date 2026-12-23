@@ -93,7 +93,12 @@ describe("PreCommitHook.run()", () => {
     /** Every step stubbed to pass except ESLint, which runs against a fake report. */
     function lintReporting(errorCount: number, warningCount: number) {
       const report = JSON.stringify([{ errorCount, warningCount }]);
-      const exec = (async () => ({ stdout: report, stderr: "" })) as unknown as Exec;
+      // ESLint exits non-zero when it finds errors, so the report arrives on a rejection.
+      const exec = (async () => {
+        const output = { stdout: report, stderr: "" };
+        if (errorCount > 0) throw Object.assign(new Error("eslint exited 1"), output);
+        return output;
+      }) as unknown as Exec;
       return runWith(async (name, fn) => (name === LINT_STEP ? fn() : PASS), repoRoot, exec);
     }
 
