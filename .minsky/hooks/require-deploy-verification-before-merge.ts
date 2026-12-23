@@ -713,15 +713,15 @@ if (import.meta.main) {
     fireLogContext
   );
 
-  // Operator override: skip with an audit line on stdout (non-JSON — Claude Code's
-  // hook-output parser logs it as "Ignoring non-JSON line", matching the sibling
-  // override-audit convention). Mutually exclusive with the deny path below.
-  // Reviewer R1 BLOCKING #2: does NOT echo the raw env value — hook stdout is
+  // Operator override: skip with an audit line on stderr. Never stdout: Claude Code drops a
+  // hook's whole output, a refusal included, when stdout holds anything besides one JSON
+  // object (mt#3625, mt#6007). Mutually exclusive with the deny path below.
+  // Reviewer R1 BLOCKING #2: does NOT echo the raw env value — hook output is
   // persisted to transcripts and ingested (CLAUDE.md "Secret handling in shell
   // commands"); presence/name only, matching `require-growth-justification-
   // before-merge.ts` / `block-subagent-merge-without-grant.ts`.
   if (isOverrideSet()) {
-    process.stdout.write(
+    process.stderr.write(
       `[deploy-verification] override active: ${OVERRIDE_ENV_VAR} set at ` +
         `${new Date().toISOString()} — deploy-verification gate skipped (value not echoed)\n`
     );
@@ -818,7 +818,7 @@ if (import.meta.main) {
   if (isUsabilityClaimOverrideSet()) {
     // Reviewer R1 BLOCKING #2: value not echoed — see the rationale on the
     // MINSKY_SKIP_DEPLOY_VERIFY override audit line above.
-    process.stdout.write(
+    process.stderr.write(
       `[usability-claim] override active: ${USABILITY_CLAIM_OVERRIDE_ENV_VAR} set ` +
         `at ${new Date().toISOString()} — usability-claim gate skipped (value not echoed)\n`
     );

@@ -241,9 +241,8 @@ nothing lost.
 
 ## Scope: every turn, not only report boundaries (mt#3985)
 
-The report shapes below describe artifacts, but the norm is not artifact-scoped: it governs any
-turn touching a dependency, blocker, or adjacent concern — including a direct conversational
-answer, not only a turn-end report. State what **this thread** needs from it and stop; its
+The report shapes below describe artifacts, but the norm governs any turn touching a dependency,
+blocker, or adjacent concern, a direct conversational answer included. State what **this thread** needs from it and stop; its
 substance belongs to whoever owns it (R6, mem#664).
 
 ## A message about how you are communicating authorizes nothing (mt#4531)
@@ -325,7 +324,8 @@ is not enough. Once written out there, it counts as asked. Repeat it only when t
 change, or they return after three or more reports, once each time. After a partial answer, name the
 rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them); number several.
 
-Give each judgment call, request and number its reason in one clause. Explain or drop coined names.
+Give each judgment call, request and number its reason in one clause. Explain or drop coined names. Title, notification or end-of-reply box: say what you need
+("I need …", "Please …") or ask; no orders.
 
 ## Altitude register
 
@@ -347,8 +347,8 @@ Routine progress compresses at the standing register everywhere else. Reporting 
 decoupled from action authority: raising or lowering the register never changes what an agent may
 do — merge gates, asks, and authorization boundaries are unaffected.
 
-**Transport binding, not just reporting (mt#3436; mechanized mt#3595).** Severity is not only a
-reporting-altitude concern. When a fired trigger's remediation is **operator-only** — the agent
+**Transport binding, not just reporting (mt#3436; mechanized mt#3595).**
+When a fired trigger's remediation is **operator-only** — the agent
 cannot resolve it; only the principal can act — the trigger ALSO escalates the ask's TRANSPORT.
 
 **What you do: one thing.** Create the ask with **`severity: "incident"`**. The substrate then
@@ -393,7 +393,7 @@ Full cross-reference index: `docs/rules-rationale/communication-contract.md §Cr
 
 # Compact Instructions
 
-When compacting, preserve: current task ID and the workspace session path (the `session_start` clone dir), file paths being edited, architectural decisions made in this conversation and the warrant each rests on (`claim-confidence.mdc`), test failure details, causes ruled out and what ruled them out, and the current plan. Drop: full tool outputs (keep summaries), debugging steps whose conclusion is now recorded outside the conversation, verbose error messages already fixed.
+When compacting, preserve: current task ID and the workspace session path (the `session_start` clone dir), file paths being edited, architectural decisions made in this conversation and the warrant each rests on (`claim-confidence.mdc`), test failure details, causes ruled out and what ruled them out, and the current plan. Keep word for word, with date, what the person typed about goals, directions, limits and approvals, and keep the path of the chat's note (`/smart-compact`) and what waits for the person. Drop: full tool outputs (keep summaries), debugging steps whose conclusion is now recorded outside the conversation, verbose error messages already fixed.
 
 # Decision Defaults
 

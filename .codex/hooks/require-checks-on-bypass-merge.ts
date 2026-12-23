@@ -60,7 +60,7 @@
 // ## Override
 //
 // `MINSKY_SKIP_REQUIRED_CHECKS=1` (already registered in `HOOK_ONLY_ENV_VARS` for
-// layer 1) bypasses this hook with a stdout audit-log line. Same env var, same
+// layer 1) bypasses this hook with a stderr audit-log line. Same env var, same
 // shape as layer 1 — no new mechanism to remember.
 //
 // @see mt#1951 — tracking task
@@ -324,7 +324,7 @@ function buildDenial(reason: string): string {
  *   - { kind: "skip" } — hook does nothing (wrong tool, subagent context,
  *     non-matching command). Entry point exits 0 without writeOutput.
  *   - { kind: "override", auditLine } — operator opted in via env var.
- *     Entry point writes auditLine to stdout and exits 0.
+ *     Entry point writes auditLine to stderr and exits 0.
  *   - { kind: "deny", reason } — bypass should be denied. Entry point
  *     writes a deny decision with reason to stdout via writeOutput.
  */
@@ -483,7 +483,7 @@ if (import.meta.main) {
   });
 
   if (checkRunsViaFallback) {
-    process.stdout.write(
+    process.stderr.write(
       `[require-checks-on-bypass-merge] gh check-runs transport failure — used minsky forge check_runs_list fallback ` +
         `(${new Date().toISOString()})\n`
     );
@@ -495,7 +495,7 @@ if (import.meta.main) {
     recordAndExit("allow", undefined, result.exercisedCheck ? "decided" : undefined);
   }
   if (result.kind === "override") {
-    process.stdout.write(result.auditLine);
+    process.stderr.write(result.auditLine);
     // mt#3084: dispatchBypassCheck's "override" outcome comes from TWO
     // distinct channels (the REQUIRED_CHECKS_OVERRIDE_ENV env var, checked
     // near the top of the function; or the mt#2658 D8 grant store, checked

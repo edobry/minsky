@@ -4,8 +4,8 @@ description: >-
   Produce a structured end-of-conversation handoff summary so the next agent (or
   future-you) can resume cleanly. Use when the user asks for "a summary,"
   "handoff," "what we did," "where do we resume." Auto-trigger when the
-  conversation has shipped 3+ PRs, hit multiple MCP disconnects, run multiple
-  retrospectives, or compaction is approaching.
+  conversation has shipped 3+ PRs, hit multiple MCP disconnects, or run multiple
+  retrospectives. Before a compaction, use /smart-compact.
 user-invocable: true
 ---
 
@@ -30,13 +30,11 @@ Optional: a hint about what to focus on (e.g., "for next agent," "summarize the 
   - Conversation has shipped **3+ PRs** in this session
   - Conversation has run **2+ retrospectives**
   - Conversation has hit **2+ MCP disconnects** (operational friction signal)
-  - Compaction warning fires or context-density indicators surface — but NOT on a reading marked
-    `ESTIMATED`, which means the gauge could not identify the model's context window and is
-    measuring against an assumed one that may be several times too small (mt#4968). Such a
-    reading is not evidence of anything; re-read it against Claude Code's own status line
-    (`context_window.used_percentage`) before treating it as a trigger, and never relay the
-    figure to the principal as fact.
   - User signals end-of-session intent ("stopping here," "let's pick this up later," "I need to step away")
+- **Not a trigger**: an approaching compaction or a context-density indicator. The same chat goes on
+  afterwards, so save its state with `/smart-compact`. A reading marked `ESTIMATED` measures against
+  an assumed context window that may be several times too small (mt#4968): compare it with Claude
+  Code's own status line (`context_window.used_percentage`) first, and never relay it as fact.
 - **Skip** if the conversation is short and single-purpose (one PR shipped, one task done) — a normal end-of-turn summary suffices, not a full handoff.
 
 ## Process
@@ -214,7 +212,7 @@ Order by impact, not by task ID. The first item should be the one you'd start wi
 
 State explicitly: **resume in same conversation OR new session.** Apply this rule:
 
-- **Resume in new session if** any of: conversation has 4+ PRs merged, 2+ MCP disconnects, 2+ retrospectives, compaction warnings, or fresh task scope (different concern from current work)
+- **Resume in new session if** any of: conversation has 4+ PRs merged, 2+ MCP disconnects, 2+ retrospectives, or fresh task scope (different concern from current work)
 - **Continue same session if** none of the above AND there's a specific cheap continuation (one more commit on an open PR, one merge)
 
 When in doubt, recommend new session. Cost of fresh-context restart is low; cost of context-collapse mid-action is high.

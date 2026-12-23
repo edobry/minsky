@@ -43,8 +43,8 @@ an unsound one did not exist).
    `check-task-spec-read.ts`), not expired
    (`now < Date.parse(issuedAt) + ttlMs`), and matching `agentScope`
    (`"any"` or the exact `agent_id`).
-5. Match found → allow (audit line to stdout naming the matched grant — non-JSON,
-   so the hook-output parser ignores it, per the sibling-hook audit convention). No
+5. Match found → allow (audit line to stdout naming the matched grant. It is
+   alone there: the guard exits right after, so no refusal can get lost behind it). No
    match → deny with a structured message naming the resolved task id and
    the issuance command to run instead.
 
@@ -116,8 +116,9 @@ the authorization; auditability comes from the grant record's
   documented forward-compatibility slot, not a live behavior.
 - A call without a resolvable task id is denied, also with a valid grant: a
   `sessionId` whose workspace cannot be read, a `task` and a `sessionId` that
-  are not known to match, or a call that names nothing from a branch that does
-  not follow the `task/mt-<id>` convention. This is intentional default-deny
+  are not known to match, a `repo` that is not the repository the pull request
+  is judged in, or a call that names nothing from a branch that does not follow
+  the `task/mt-<id>` convention. This is intentional default-deny
   behavior, not a bug.
 - No dispatcher/registry integration yet — this guard is registered as a standalone
   `.claude/settings.json` entry rather than on the ADR-028 guard dispatcher, per the ADR's

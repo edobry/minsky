@@ -159,6 +159,13 @@ describe("decidePrincipalPage", () => {
 });
 
 describe("buildPageMessage", () => {
+  it("says what is needed in the first person, and gives no order (mt#6145)", () => {
+    const m = buildPageMessage(makeAsk({ severity: "incident" }));
+    expect(m.title).toBe("I need you to act on an incident");
+    expect(m.message).toContain("Please reply here: [ask#6575]");
+    expect(m.message).not.toContain("Respond:");
+  });
+
   it("carries the short-id label with the uuid as the link target", () => {
     // cockpit-deeplinks.mdc: short ids are a LABEL form; the uuid is the sole
     // deeplink target, so a link built on the short id would not resolve.

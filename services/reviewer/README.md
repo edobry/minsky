@@ -2,16 +2,14 @@
 
 Standalone webhook service that posts adversarial PR reviews as a separate GitHub App identity. Implements the Chinese-wall review architecture described in the [Structural Review position paper](https://www.notion.so/34a937f03cb481b38babf9b676f2f168).
 
-> **Where it runs now:** since 2026-12-15 the live reviewer runs on the operator's Mac, supervised by
-> the cockpit tray app as its **Reviewer daemon** entry. The tray runs `scripts/local-start.ts`, and GitHub reaches it through a
-> Tailscale Funnel URL; see [Local development](#local-development). `deploy.config.ts` declares this
-> as a `local` target, so `deployment_wait-for-latest` reports whether the running process includes a
-> given commit. A merged change is live only after that process restarts from an updated checkout.
-> It does that by itself once the checkout holds the change and no review is in flight; the tray menu
-> (**Reviewer daemon → Restart**) forces it. Do not start a second copy by hand; see
-> [Running it under the tray app](#running-it-under-the-tray-app).
-> The Railway deployment described below is
-> paused, and its configuration is kept for a return to it.
+> **Where it runs now:** since 2026-12-22 the live reviewer runs on the operator's Mac, in the local
+> Minikube cluster, and GitHub reaches it through a Tailscale Funnel URL. `deploy.config.ts` declares
+> this as a `local` target. **A merged change does not arrive by itself.** GitHub builds an image
+> after the merge, and only `deploy/minikube/deploy.ts --service reviewer` brings it into the cluster
+> ([how](../../deploy/minikube/DEPLOY.md)). The Local production chat runs that command, so tell it
+> after you merge a reviewer change. Until then `deployment_wait-for-latest` answers that the deploy
+> is pending. The tray app and the Railway deployment described below are ways back, and neither runs
+> the reviewer now.
 
 ## Architecture
 
@@ -82,8 +80,9 @@ bun scripts/local-start.ts              # resolve DB + creds, start server on PO
 bun scripts/local-start.ts --funnel     # same, and expose PORT via Tailscale Funnel
 ```
 
-Run it this way only when the tray app is not supervising the reviewer (see
-[Running it under the tray app](#running-it-under-the-tray-app)); otherwise the two collide on `PORT`.
+Run it this way only when neither the cluster nor the tray app runs the reviewer (see
+[Running it under the tray app](#running-it-under-the-tray-app)). Beside the tray app's one the two
+collide on `PORT`; beside the cluster's one it is a second reviewer on the same database.
 
 `local-start.ts` takes the database URL from the Minsky config (the reviewer keeps its own tables
 and migration ledger there, as it does on the hosted database) and resolves the App id,
@@ -484,7 +483,12 @@ native tray's current stop sequence differs as described below.
 
 ### Running it under the tray app
 
-The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray runs
+> **Not in use now.** The live reviewer is in the Minikube cluster (see the top of this page). This
+> section describes the way back, which stays until 2027-01-05
+> ([how to go back](../../deploy/minikube/MOVE.md)). Do not start or restart the native reviewer
+> while the cluster's one runs.
+
+When the tray runs it, it is the cockpit tray app's **Reviewer daemon** entry. The tray runs
 `bun scripts/local-start.ts` from this directory and respawns it whenever it exits. Its output goes to
 `~/.local/state/minsky/logs/reviewer-stdout.log` and `reviewer-stderr.log`.
 
