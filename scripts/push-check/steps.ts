@@ -2,8 +2,8 @@
  * The two steps of the quick check.
  *
  * Step 1 gives a first verdict within seconds: the tests that load a changed file whenever they
- * run, in every zone, beside the type checks, lint and format. Step 2 runs every other test of
- * the selection.
+ * run, in the first zone, beside the type checks, lint and format. Step 2 runs every other test of
+ * the selection, and all of them in the second zone.
  * Both together are exactly the tests that the check ran when it had one step, in every zone:
  * nothing is dropped, the work is only put in order.
  */
@@ -20,13 +20,15 @@ export interface FirstStep {
 /**
  * Decided by what was measured on 15 merged commits (docs/push-check.md, "The first verdict").
  *
- * The second zone is in: with it the first verdict of the middle commit took as long as without,
- * since the type checks take longer than these tests, and it would have run 5 of 32 tests that
- * failed in CI where step 1 in one zone would have run none. The tests of whole folders stay in
- * step 2: with them the first verdict of the middle commit came after 22 seconds and not after 9,
- * and they were none of the 32.
+ * The second zone stays in step 2. It would cost no time in the middle case, but step 1 then runs
+ * the same test files in the same order in both zones at the same moment, and a test that uses a
+ * fixed path outside its own folder fails beside its twin: one did, in every run of the commit
+ * that reaches it. The first verdict is not repeated alone, so that is a wrong "fail".
+ *
+ * The tests of whole folders stay in step 2 as well: with them the first verdict of the middle
+ * commit came after 22 seconds and not after 9, and of 32 tests that failed in CI they were none.
  */
-export const FIRST_STEP: FirstStep = { folderTests: false, secondZone: true };
+export const FIRST_STEP: FirstStep = { folderTests: false, secondZone: false };
 
 export interface Steps {
   /** The test files of step 1 by zone. In each, the nearest to the change first. */

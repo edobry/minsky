@@ -22,6 +22,8 @@ function firstFound({ verdict, failed, problem }: FirstVerdict): string {
   return `fail: ${named}`;
 }
 
+const files = (count: number): string => `${count} test ${count === 1 ? "file" : "files"}`;
+
 /** One line for something that happened while the check runs. */
 export function sayEvent(event: CheckEvent): string {
   if (event.kind === "failure") {
@@ -29,7 +31,7 @@ export function sayEvent(event: CheckEvent): string {
     return `failed in step ${step} after ${seconds(ms)} (${zone}): ${file}: ${test}`;
   }
   const { first, left, everything } = event;
-  const from = `${first.testFiles} test files of step 1, types, lint, format`;
+  const from = `${files(first.testFiles)} of step 1, types, lint, format`;
   const doubt =
     everything.length > 0
       ? " Every test runs, so the selection is in doubt and this says little."
@@ -39,7 +41,9 @@ export function sayEvent(event: CheckEvent): string {
       ? " A failing test runs again alone, and what fails is compared with the base."
       : "";
   const then =
-    left > 0 ? ` ${left} test files run now for the final verdict.` : " Nothing ran after it.";
+    left > 0
+      ? ` ${files(left)} ${left === 1 ? "runs" : "run"} now for the final verdict.`
+      : " Nothing ran after it.";
   return `first verdict after ${seconds(first.ms)}: ${firstFound(first)} (${from}).${doubt}${unsure}${then}`;
 }
 

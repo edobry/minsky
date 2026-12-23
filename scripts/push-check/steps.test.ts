@@ -119,14 +119,14 @@ describe("the split of the selected tests into two steps", () => {
     expect(select([CORE]).first).toEqual([DIRECT, WEB, DISTANT]);
   });
 
-  test("when nobody says otherwise: in both zones, and without the tests of whole folders", () => {
-    expect(FIRST_STEP).toEqual({ folderTests: false, secondZone: true });
+  test("when nobody says otherwise: the first zone, and without the tests of whole folders", () => {
+    expect(FIRST_STEP).toEqual({ folderTests: false, secondZone: false });
     const { first, second } = splitSteps(select([CORE]), ZONES, testsIn);
     expect(first.UTC).toEqual([DIRECT, WEB, DISTANT]);
-    expect(first["Far/Away"]).toEqual([DIRECT, DISTANT]);
+    // No test file runs in both zones at the same moment: step 1 has none of the second zone.
+    expect(first["Far/Away"]).toEqual([]);
     // The test behind an import() and the one of whole folders wait for step 2 in every zone.
     for (const zone of ZONES) {
-      expect(first[zone]).not.toContain(LAZY);
       expect(second[zone]).toContain(LAZY);
       expect(second[zone]).toContain(FOLDERS);
     }

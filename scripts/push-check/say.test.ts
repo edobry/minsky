@@ -45,6 +45,14 @@ test("the line of the first verdict has its seconds, and what runs after it", ()
   );
 });
 
+test("one test file is one test file", () => {
+  const first = { ...PASSED, testFiles: 1 };
+  expect(sayEvent({ kind: "first", first, left: 1, everything: [] })).toBe(
+    "first verdict after 12.3 s: pass (1 test file of step 1, types, lint, format). " +
+      "1 test file runs now for the final verdict."
+  );
+});
+
 test("a failing first verdict names what failed, and says that it is not the last word", () => {
   const line = sayEvent({ kind: "first", first: FAILED, left: 10, everything: [] });
   expect(line).toContain("first verdict after 9.9 s: fail: tests src/a.test.ts, types src/a.ts");

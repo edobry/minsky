@@ -53,30 +53,34 @@ or 1, because the other tests did not run: 3 when the first verdict is a pass, 4
 2 when there is no result.
 
 A failing test has a line at the moment it fails, the first verdict has one when it is there, and
-the output ends with the final verdict and the time of each part. A run on a commit of `main`, in
-which a test failed among the others and passed alone (the names are shortened here):
+the output ends with the final verdict and the time of each part. A run on a commit of `main`:
 
 ```text
-failed in step 1 after 1.4 s (UTC): .minsky/hooks/dispatch-userpromptsubmit.phase2b-parity.test.ts: Phase 2b parity: ...
-failed in step 1 after 1.4 s (Pacific/Kiritimati): .minsky/hooks/dispatch-userpromptsubmit.phase2b-parity.test.ts: Phase 2b parity: ...
-first verdict after 11.9 s: fail: tests .minsky/hooks/dispatch-userpromptsubmit.phase2b-parity.test.ts (272 test files of step 1, types, lint, format). A failing test runs again alone, and what fails is compared with the base. 523 test files run now for the final verdict.
-pass for 68457ff3c after 72.8 s
-  note: .minsky/hooks/dispatch-userpromptsubmit.phase2b-parity.test.ts failed once and passed alone (Pacific/Kiritimati)
-  note: .minsky/hooks/dispatch-userpromptsubmit.phase2b-parity.test.ts failed once and passed alone (UTC)
-  first verdict: fail after 11.9 s
+first verdict after 11.1 s: pass (136 test files of step 1, types, lint, format). 659 test files run now for the final verdict.
+pass for 68457ff3c after 80.5 s
+  first verdict: pass after 11.1 s
   414 test files: 373 reach the change, 41 run always; lint 24, format 28 files
-     0.6 s  fetch
-     0.2 s  files
-     0.3 s  packages
+     0.3 s  fetch
+     0.3 s  files
+     0.4 s  packages
      0.1 s  selection
-    10.3 s  first tests UTC (3 programs, 18.5 s together)
-    10.5 s  first tests Pacific/Kiritimati (3 programs, 18.7 s together)
-     3.3 s  lint
-     1.4 s  format
-     6.3 s  types (8 programs, 16.7 s together)
-    49.7 s  tests UTC (6 programs, 145.5 s together)
-    58.6 s  tests Pacific/Kiritimati (3 programs, 121.5 s together)
-     1.2 s  failing tests again
+    10.0 s  first tests UTC (3 programs, 21.5 s together)
+     2.1 s  lint
+     1.1 s  format
+     6.6 s  types (8 programs, 14.9 s together)
+    44.6 s  tests UTC (6 programs, 136.1 s together)
+    69.4 s  tests Pacific/Kiritimati (3 programs, 123.4 s together)
+```
+
+And the lines of a branch whose first verdict was a pass and whose final verdict was a fail, from
+tests that reach the change by a file name in quotes (the names are shortened here):
+
+```text
+first verdict after 21.4 s: pass (261 test files of step 1, types, lint, format). 1244 test files run now for the final verdict.
+failed in step 2 after 33.9 s (UTC): tests/architecture/service-restart-rule.test.ts: a merge that changes only files ...
+fail for 4b37bf23e after 111.4 s
+  tests tests/architecture/service-restart-rule.test.ts: a merge that changes only files ... (found in step 2 only)
+  first verdict: pass after 21.4 s
 ```
 
 ## What it runs
@@ -115,20 +119,19 @@ shall wait for it, 2 otherwise. Its time and its findings then appear like the o
 The check works in two steps, and no test is left out between them.
 
 - **Step 1** is the tests that load a changed file whenever they run: a chain of `import ... from`
-  lines leads from the test to the file, with no other kind of edge on it. They run in both zones,
-  the nearest to the change first. The type checks, lint and format run beside them.
+  lines leads from the test to the file, with no other kind of edge on it. They run in `UTC`, the
+  nearest to the change first. The type checks, lint and format run beside them.
 - **Step 2** is every other selected test: those that reach the change over an `import()` or a
   `require()`, by a file name in quotes or through a known computed import, and the tests that look
-  at whole folders.
+  at whole folders. Everything that runs in the second zone is in step 2 as well.
 
 When step 1 is done, the check prints the first verdict with the seconds since its start, and goes
 on with step 2. The final verdict covers what it covered when the check had one step.
 
 The first verdict is raw. A failing test has not run again alone yet, and nothing was looked for on
-the base. So it can be a fail where the final verdict is a pass. That happened for one of the 15
-commits measured below: a test of the hooks failed among the others and passed alone. It can also
-be a pass where the final verdict is a fail, when only a test of step 2 fails. The records of the
-trial count both cases.
+the base. So it can be a fail where the final verdict is a pass, for a test that fails among others
+and passes alone, or that fails on the base too. It can also be a pass where the final verdict is a
+fail, when only a test of step 2 fails. The records of the trial count both cases.
 
 It says little in two cases, and says so in its line:
 
@@ -147,21 +150,28 @@ ran alone, with `nice`, on a Mac with 16 cores that other work kept busy: its lo
 between 7 and 34 when a run began. On a quiet machine these are upper bounds. Every test ran for 2
 of the 15 commits. With `--newest 3b9d49c62` the command begins at the same commit again.
 
-| Step 1                                            | Test files, middle case | First verdict, middle case | Slowest tenth from |
-| ------------------------------------------------- | ----------------------- | -------------------------- | ------------------ |
-| The tests that load a changed file, in `UTC`      | 33                      | 9.3 s                      | 57.6 s             |
-| The same in both zones (what step 1 is)           | 66                      | 7.3 s                      | 78.0 s             |
-| In `UTC`, with the tests of whole folders         | 84                      | 22.0 s                     | 59.9 s             |
-| With the tests of whole folders and in both zones | 164                     | 26.1 s                     | 86.4 s             |
+| Step 1                                                        | Test files, middle case | First verdict, middle case | Slowest tenth from |
+| ------------------------------------------------------------- | ----------------------- | -------------------------- | ------------------ |
+| The tests that load a changed file, in `UTC` (what step 1 is) | 33                      | 9.3 s                      | 57.6 s             |
+| The same in both zones                                        | 66                      | 7.3 s                      | 78.0 s             |
+| In `UTC`, with the tests of whole folders                     | 84                      | 22.0 s                     | 59.9 s             |
+| With the tests of whole folders and in both zones             | 164                     | 26.1 s                     | 86.4 s             |
 
-The second zone is in step 1: it did not make the first verdict of the middle commit later. The
-two zones run side by side. The 9.3 and the 7.3 seconds are from two passes under different load,
-so the difference between them says nothing.
+The second zone stays in step 2, though it costs no time in the middle case: the 9.3 and the 7.3
+seconds are from two passes under different load, and the difference between them says nothing.
+The reason is another one. With both zones in step 1, the same test files run in the same order
+in both zones at the same moment, and a test that uses a fixed path outside its own folder then
+fails beside its twin. One test of the hooks does: started twice at the same moment by hand, its
+file failed 3 of 3 times, and alone 0 of 3 times. On the one commit of the 15 that reaches it, the
+first verdict was a fail in all 4 runs with both zones in step 1, and in none of the 4 runs with
+one zone. The first verdict is not repeated alone, so each of those was a wrong "fail".
 
-The tests of whole folders stay in step 2. With them the first verdict of the middle commit came
-after 22 seconds and not after 9, and of the tests that failed in CI (next section) they were none.
-`FIRST_STEP` in `scripts/push-check/steps.ts` is the place to change that, and `--first-with` tries
-another choice for one run.
+The tests of whole folders stay in step 2 too. With them the first verdict of the middle commit
+came after 22 seconds and not after 9, and of the tests that failed in CI (next section) they were
+none.
+
+`FIRST_STEP` in `scripts/push-check/steps.ts` is the place to change either, and `--first-with`
+tries another choice for one run.
 
 ### What it would have run of the tests that failed in CI
 
@@ -176,24 +186,24 @@ out, which left 12 runs on 11 branches with 32 failing tests in 11 test files. S
 the same tests on two pushes of one branch. Another six are two tests that failed on three branches
 within 16 minutes, which suggests that their cause was not in those branches.
 
-Step 1 would have run 5 of the 32: tests that load a changed file and failed in the second zone
-alone. They are from 2 of the 12 runs. It would not have run 27:
+Step 1 would have run none of the 32:
 
-| Why step 1 would not have run it                                                    | Tests |
-| ----------------------------------------------------------------------------------- | ----- |
-| A file name in quotes is on the way from the test to the change. Step 2 runs it.    | 15    |
-| An `import()` or a `require()` is on that way. Step 2 runs it.                      | 2     |
-| Every test ran, and the map shows no way from this test to the change. Step 2 runs. | 1     |
-| The quick check does not run the test for that change at all, in either step.       | 9     |
+| Why step 1 would not have run it                                                       | Tests |
+| -------------------------------------------------------------------------------------- | ----- |
+| A file name in quotes is on the way from the test to the change. Step 2 runs it.       | 15    |
+| An `import()` or a `require()` is on that way. Step 2 runs it.                         | 2     |
+| Every test ran, and the map shows no way from this test to the change. Step 2 runs it. | 1     |
+| It loads a changed file, and failed in the second zone alone. Step 2 runs it there.    | 5     |
+| The quick check does not run the test for that change at all, in either step.          | 9     |
 
-With step 1 in `UTC` alone it would have run none of the 32, and the tests of whole folders were
-none of them. This look back selects and does not run: whether a test would have failed here as it
-did in CI is not known from it.
+With both zones in step 1 it would have run the 5 of the fourth line, from 2 of the 12 runs. The
+tests of whole folders were none of the 32. This look back selects and does not run: whether a
+test would have failed here as it did in CI is not known from it.
 
-So the first verdict is fast, and for 10 of these 12 runs it would have come from tests of which
-none failed in CI. What it adds over waiting for the final verdict is the type checks, lint and
-format within seconds, and the tests nearest to the change. How often it is the final verdict on
-real pushes is what the trial is to show: its report counts that.
+So the first verdict is fast, and for these 12 runs it would have come from tests of which none
+failed in CI. What it adds over waiting for the final verdict is the type checks, lint and format
+within seconds, and the tests nearest to the change. How often it is the final verdict on real
+pushes is what the trial is to show: its report counts that.
 
 ## When it runs every test
 
@@ -382,21 +392,19 @@ So the check gives a first verdict from the tests of the first kind, and runs th
 see [The first verdict](#the-first-verdict). What both take was measured by running the check, with
 `bun scripts/push-check-lookback.ts times --count 15`, on the 15 newest commits of `main` on
 2026-12-23, each against the commit before it, one run for each. The Mac has 16 cores, the check
-ran with `nice`, and the load average was between 9 and 20 when a check began, so on a quiet
-machine these are upper bounds. It was to be the 50 newest; 15 took 19 minutes on a machine that
+ran with `nice`, and the load average was between 8 and 19 when a check began, so on a quiet
+machine these are upper bounds. It was to be the 50 newest; 15 took 20 minutes on a machine that
 other work needed, so it stayed at 15. The same command with `--count 50` measures the rest.
 
 |                      | Middle case | Slowest tenth from |
 | -------------------- | ----------- | ------------------ |
-| To the first verdict | 8.0 s       | 61.5 s             |
-| The whole check      | 60.5 s      | 199.2 s            |
+| To the first verdict | 8.0 s       | 59.0 s             |
+| The whole check      | 54.3 s      | 201.6 s            |
 
-In the middle case step 1 had 66 test files, counted in both zones, and the whole check 378.
-Every test ran for 2 of the 15 commits. For those the first verdict came after 5 and after 80
-seconds: step 1 is then the tests that the map says load a changed file, none for the one and 414
-for the other.
+In the middle case step 1 had 33 test files and the whole check 378. Every test ran for 2 of the
+15 commits. For those the first verdict came after 5 and after 75 seconds: step 1 is then the tests
+that the map says load a changed file, none for the one and 210 for the other.
 
-The first verdict was the final one for 14 of the 15. For one it was a fail and the final verdict a
-pass: a test failed among the others and passed alone. None of the 15 had a failure at the end, so
-these commits say nothing about how often a pass comes first and a fail after it. The look back at
-the tests that failed in CI, in [The first verdict](#the-first-verdict), is about that.
+The first verdict was the final one for all 15, and all 15 passed. So these commits say nothing
+about how often a pass comes first and a fail after it. The look back at the tests that failed in
+CI, in [The first verdict](#the-first-verdict), is about that.
