@@ -7,13 +7,18 @@ import { execFileSync } from "child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
+import { execAsync } from "@minsky/shared/exec";
+import { DEFAULT_COMMIT_PHASE_TIMEOUT_MS } from "@minsky/domain/session/session-commands";
 import { PreCommitHook } from "./pre-commit";
+import { TYPECHECK_TIMEOUT_MS } from "./pre-commit-subprocess-failure";
+import { POLL_MS, takeMachineSlot, type SlotClock } from "../utils/machine-slots";
 import {
   isTypecheckInput,
   OWN_FOLDERS,
   runTypecheckTargets,
   selectTypecheckTargets,
   TYPECHECK_CONCURRENCY,
+  TYPECHECK_PLACE_WAIT_MS,
   type TypecheckTarget,
 } from "./pre-commit-typecheck";
 
@@ -196,5 +201,124 @@ describe("runTypecheckTargets", () => {
       expect.stringContaining("(d) was killed by SIGKILL"),
     ]);
     expect(failures[0]?.output).toContain("scripts/x.ts(1,7): error TS2322");
+  });
+});
+
+describe("runTypecheckTargets with the places of the whole machine", () => {
+  /** A checker that always passes: the real `exec` starts a real process with the real limit. */
+  const PASSES = "true";
+  const one = [{ label: "root" }];
+
+  /** A clock that only sleeping moves. */
+  function fakeClock(onSleep?: (now: number) => void): SlotClock {
+    let at = 0;
+    return {
+      now: () => at,
+      sleep: async (ms) => {
+        at += ms;
+        onSleep?.(at);
+      },
+    };
+  }
+
+  async function withPlaces<T>(run: (dir: string) => Promise<T>): Promise<T> {
+    const dir = mkdtempSync(join(tmpdir(), "mt6167-"));
+    try {
+      return await run(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("a check that waits longer than its own time limit is not reported as timed out", async () => {
+    await withPlaces(async (dir) => {
+      const places = { dir, defaultLimit: 1 };
+      const other = await takeMachineSlot({ ...places, waitUntil: 0 });
+      expect(other.held).toBe(true);
+      const waitMs = TYPECHECK_TIMEOUT_MS + 30_000;
+      const clock = fakeClock((now) => {
+        if (now === waitMs) other.release();
+      });
+      const lines: string[] = [];
+      const limits: unknown[] = [];
+      const exec = ((command: string, options?: { timeout?: number }) => {
+        limits.push(options?.timeout);
+        return execAsync(command, options);
+      }) as Exec;
+
+      const failures = await runTypecheckTargets(one, PASSES, dir, exec, {
+        places,
+        waitMs: waitMs + POLL_MS,
+        clock,
+        report: (line) => lines.push(line),
+      });
+
+      expect(failures).toEqual([]);
+      // The whole limit, although the wait alone was longer than it.
+      expect(limits).toEqual([TYPECHECK_TIMEOUT_MS]);
+      expect(lines).toEqual([
+        "   root: waited 90.0s for a place (at most 1 type checks run at once on this machine)",
+      ]);
+    });
+  });
+
+  test("after the time limit for waiting the check runs without a place and says so", async () => {
+    await withPlaces(async (dir) => {
+      const places = { dir, defaultLimit: 1 };
+      const other = await takeMachineSlot({ ...places, waitUntil: 0 });
+      const ran: string[] = [];
+      const exec = (async (command: string) => {
+        ran.push(command);
+        return { stdout: "", stderr: "" };
+      }) as unknown as Exec;
+      const lines: string[] = [];
+
+      try {
+        const failures = await runTypecheckTargets(one, "tsgo", dir, exec, {
+          places,
+          clock: fakeClock(),
+          report: (line) => lines.push(line),
+        });
+
+        expect(failures).toEqual([]);
+        expect(ran).toEqual(["tsgo --noEmit"]);
+        expect(lines).toEqual([
+          "   root: no place after waiting 120.0s (at most 1 type checks run at once on this " +
+            "machine), checking anyway",
+        ]);
+      } finally {
+        other.release();
+      }
+    });
+  });
+
+  test("each checker process takes a place, not each commit", async () => {
+    await withPlaces(async (dir) => {
+      let running = 0;
+      let peak = 0;
+      const exec = (async () => {
+        peak = Math.max(peak, ++running);
+        await Promise.resolve();
+        running--;
+        return { stdout: "", stderr: "" };
+      }) as unknown as Exec;
+      const five = ["a", "b", "c", "d", "e"].map((label) => ({ label }));
+
+      const failures = await runTypecheckTargets(five, "tsgo", dir, exec, {
+        places: { dir, defaultLimit: 2 },
+        clock: fakeClock(),
+        report: () => {},
+      });
+
+      expect(failures).toEqual([]);
+      expect(peak).toBe(2);
+    });
+  });
+
+  test("the commit phase of session_commit has room for the wait", () => {
+    // Ten minutes were the bound before the checks waited for places.
+    expect(DEFAULT_COMMIT_PHASE_TIMEOUT_MS).toBeGreaterThanOrEqual(
+      10 * 60 * 1000 + TYPECHECK_PLACE_WAIT_MS
+    );
   });
 });
