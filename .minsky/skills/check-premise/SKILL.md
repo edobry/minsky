@@ -49,7 +49,7 @@ to that family.)
 
 ## Additional trigger cues (Tier-3 residual slice — mt#2698)
 
-Ten narrow per-surface cues, filed as cheap Tier-3 residual-slice
+Sixteen narrow per-surface cues, filed as cheap Tier-3 residual-slice
 amendments to the "When to invoke" list above — not a new containment
 strategy. Per the `mt#2485` strategic partition (family record `b0b294ab`):
 the broad-detector tier is demoted; per-surface prose-tier cues like these
@@ -436,6 +436,36 @@ category prior did. The refutation was in always-loaded context the entire time
 ("the conversation the operator is sitting in") and never triggered
 reconciliation, because a frame is never diffed against context; only registered
 claims are.
+
+### (l) A negative that will be written down, or that will decide something
+
+Trigger: about to write "impossible", "blocked", "unavailable" or "does not exist" into a task, a memory, a PR or a prompt for a worker; or about to scope something out, retire a candidate, or tell the principal that a capability does not exist.
+
+Falsifier: "I verified mechanism M is unavailable" is not "the capability is unavailable". Checking one channel bounds the finding to that channel: `verified-1a` for M, `inferred` for the capability. Write "verified unavailable via `<channel>`", never a bare "blocked". Before the negative goes into a durable artifact or a dispatch prompt, run one search for the CAPABILITY itself, not the mechanism you already ruled out. For a negative that will license a DECISION, use two or more channels of DIFFERENT KINDS (the rendered artifact, the primary source, a derived artifact, third-party prose, a person with direct access), or say in the same sentence why one sufficed. Three text searches are one kind, not three channels.
+
+### (m) A silent log, or output you filtered
+
+Trigger: about to conclude something from a missing log line or from a grep over program output: that a code path did not run, or that two matching lines belong together.
+
+Falsifier: program output is a derived view, and a grep you ran over it is one you BUILT: a filter drops what ties a line to its context, so two matching lines may come from different blocks. A missing log line is a claim about the LOGGER, not the code path: `tests/setup.ts` silences winston's Console under the in-process harness, and that the code uses the real logger proves nothing, because that logger is the one silenced. Ask what the view CANNOT show before treating its silence as data. Falsifiers: for a filtered log, the unfiltered one; for a silenced logger, another output (the HTTP response body); the full log is silent too.
+
+### (n) A value read through an accessor
+
+Trigger: about to say that a field is empty, null or missing after reading it with `jq '{field}'`, `.get(k)`, `obj?.field`, a DataFrame column, or any projection that returns a falsy value for a missing key instead of raising.
+
+Falsifier: an accessor is not a filter, it is a constructor: `jq '{startedAt}'` prints `null` for a key that is not there. List the real keys (`jq keys`, `has()`, `in`) BEFORE asserting anything about a field's VALUE. A null read through a projection is not evidence that the field exists and is empty.
+
+### (o) What your own script sends out
+
+Trigger: about to write "emits", "only", "never" or "no X leaves" in the header or docs of a script or tool you wrote; or writing a script that reads operator data.
+
+Falsifier: such a word usually holds only for the channel you had in mind. Enumerate the egress channels first (stdout/stderr, files written, network calls, subprocess argv, anything handed to a third-party SDK), and either name the channel or cover them all. A third-party SDK call is an egress even when its purpose reads as computation: `generateEmbeddings(text)` is a data flow, `cosineSimilarity(a, b)` is not. For a script that reads operator data, GATE the transmission rather than describing it.
+
+### (p) "Who decided that?"
+
+Trigger: the principal asks where a rule, a threshold, a term or a spec line came from; or you are about to cite one of our own rules, memories, ADRs, hook docs or task specs as evidence.
+
+Falsifier: those texts are prose an agent wrote. Before citing one as EVIDENCE (as distinct from a POLICY you are obeying), classify what it is doing. Recording something external (an incident that occurred, a decision the principal made, a code behavior verified by running it, a vendor doc actually read) is legitimate evidence for that thing. Asserting something it originated (a coined term, a chosen framing, a threshold an agent picked) carries no independent warrant: it is `inferred` at most, and repetition across files does not upgrade it. "Per `<rule>.mdc`" answers WHEN a claim was written, never WHETHER it is true. On a provenance challenge, answer with `git_log` / `git_blame` on the file and say plainly if the answer is "an agent did"; a file path is not an answer.
 
 ## Artifact-content and identity claims (mt#2534)
 

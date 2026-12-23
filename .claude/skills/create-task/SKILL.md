@@ -341,6 +341,10 @@ Write a spec with ALL required sections:
 - **Acceptance Tests:** Each test is an action+assertion pair. Include happy path AND edge cases.
 - **Context:** Link to related tasks, PRs, or code paths. Include grep patterns that should return zero/non-zero results after completion.
 
+**A spec that introduces a recovery layer** (sweeper, retry, fallback, alert, dead-letter queue, periodic sync, health check, circuit breaker, or any mechanism meant to recover from a class of failure) MUST contain BOTH `### Covers` (the failure modes it recovers from, enumerated) and `### Does NOT cover` (the failure modes outside its reach, each with the task that owns it, or "no current owner — must be filed"). The reviewer checks the diff's actual behavior against the second list; a code comment is not evidence, and a later Success Criterion or Acceptance Test wins on conflict. Trigger words: "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" beside a recovery mechanism.
+
+**A spec that introduces an event-driven or polling mechanism** (webhook handler, scheduled job, cron, sweeper, watcher, poller) MUST name the concrete invocation path: what starts it, what calls it, how it is wired in. These fail silently in three shapes. Nothing calls it, or only a stub does. It runs, but a dependency inside it is dead and the failure became the same value as an empty result: never swallow a dependency failure into a "nothing to do" value, log the actual error. The change REMOVES the signal a consumer depended on (a process exit, an emitted event, a closed connection, a state file): enumerate what CONSUMED it before calling the design complete. Trigger words: "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler".
+
 ### 4. Create the task
 
 Call `mcp__minsky__tasks_create` with:
