@@ -162,7 +162,7 @@ Don't fall back to raw hex (e.g., `bg-yellow-500`) — that bypasses the dark-mo
 
 ### Sessions
 
-**Words on the page (ADR-022).** Label a surface "workspace" when it shows branch, liveness, commits or PR state, and "conversation" when it shows a readable chat transcript. A surface that bridges both labels each section by the sense it shows and does not blend the words. Bare "session" is not a Minsky word for any sense: do not use it in new UI copy. Where the name is foreign or frozen it stays: `terminology-workspace-conversation`.
+**Words on the page (ADR-022).** Label a surface "workspace" when it shows branch, liveness, commits or PR state, and "conversation" when it shows a readable chat transcript. A surface bridging both should label each section per the sense it shows, not blend the words. Bare "session" is not a Minsky word for any sense: do not use it in new UI copy. Where the name is foreign or frozen it stays: `terminology-workspace-conversation`. Older examples in this skill that still say 'session' predate this convention; new copy follows this paragraph.
 
 A session is the agent's workspace for a task. Has:
 

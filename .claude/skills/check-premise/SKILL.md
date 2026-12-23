@@ -38,6 +38,10 @@ Before any of:
 - "X is blocked/unsafe because Z" claims about system behavior.
 - Any explanation that attributes causality to a mechanism that hasn't been
   directly observed this turn.
+- Saying or writing that something is impossible, blocked, unavailable or does not exist (cue (l)).
+- Concluding from a missing log line, filtered output, or an empty or null field (cues (m), (n)).
+- Writing "emits", "only" or "never" about your own script (cue (o)).
+- Citing our own rules, memories or specs as evidence (cue (p)).
 - A factual claim about what a CURRENT artifact (spec / doc / config / rule
   file) "says", "requires", or "contradicts".
 - Changing behavior to conform to a REMEMBERED criterion, rather than the
@@ -51,9 +55,10 @@ to that family.)
 
 ## Additional trigger cues (Tier-3 residual slice — mt#2698)
 
-Sixteen narrow per-surface cues, filed as cheap Tier-3 residual-slice
-amendments to the "When to invoke" list above — not a new containment
-strategy. Per the `mt#2485` strategic partition (family record `b0b294ab`):
+Sixteen narrow per-surface cues. (a) to (k) were filed as cheap Tier-3 residual-slice
+amendments to the "When to invoke" list above; (l) to (p) carry text moved from the
+always-loaded rules. Not a new containment strategy.
+Per the `mt#2485` strategic partition (family record `b0b294ab`):
 the broad-detector tier is demoted; per-surface prose-tier cues like these
 are the accepted residual, with the primary containment staying Tier-1
 (`mt#2488`, tool-boundary evidence gates) and Tier-2 (`mt#2486`,
@@ -441,9 +446,9 @@ claims are.
 
 ### (l) A negative that will be written down, or that will decide something
 
-Trigger: about to write "impossible", "blocked", "unavailable" or "does not exist" into a task, a memory, a PR or a prompt for a worker; or about to scope something out, retire a candidate, or tell the principal that a capability does not exist.
+Trigger: about to say or write "impossible", "blocked", "unavailable" or "does not exist", above all into a task, a memory, a PR or a prompt for a worker; or about to scope something out, retire a candidate, or tell the principal that a capability does not exist.
 
-Falsifier: "I verified mechanism M is unavailable" is not "the capability is unavailable". Checking one channel bounds the finding to that channel: `verified-1a` for M, `inferred` for the capability. Write "verified unavailable via `<channel>`", never a bare "blocked". Before the negative goes into a durable artifact or a dispatch prompt, run one search for the CAPABILITY itself, not the mechanism you already ruled out. For a negative that will license a DECISION, use two or more channels of DIFFERENT KINDS (the rendered artifact, the primary source, a derived artifact, third-party prose, a person with direct access), or say in the same sentence why one sufficed. Three text searches are one kind, not three channels.
+Falsifier: "I verified mechanism M is unavailable" is not "the capability is unavailable". Checking one channel bounds the finding to that channel: `verified-1a` for M, `inferred` for the capability. Write "verified unavailable via `<channel>`", never a bare "blocked". Before the negative goes into a durable artifact or a dispatch prompt, run one search for the CAPABILITY itself, not the mechanism you already ruled out. For a negative that will license a DECISION, use two or more channels of DIFFERENT KINDS (the rendered artifact, the primary source, a derived artifact, third-party prose, a person with direct access), or say in the same sentence why one sufficed. Three text searches are one kind, not three channels. A prohibition you hand to another agent MUST carry its basis plus an explicit licence to falsify it ("...if that basis doesn't hold, say so and proceed"): bare, it strips the recipient of standing to correct you.
 
 ### (m) A silent log, or output you filtered
 
@@ -467,7 +472,7 @@ Falsifier: such a word usually holds only for the channel you had in mind. Enume
 
 Trigger: the principal asks where a rule, a threshold, a term or a spec line came from; or you are about to cite one of our own rules, memories, ADRs, hook docs or task specs as evidence.
 
-Falsifier: those texts are prose an agent wrote. Before citing one as EVIDENCE (as distinct from a POLICY you are obeying), classify what it is doing. Recording something external (an incident that occurred, a decision the principal made, a code behavior verified by running it, a vendor doc actually read) is legitimate evidence for that thing. Asserting something it originated (a coined term, a chosen framing, a threshold an agent picked) carries no independent warrant: it is `inferred` at most, and repetition across files does not upgrade it. "Per `<rule>.mdc`" answers WHEN a claim was written, never WHETHER it is true. On a provenance challenge, answer with `git_log` / `git_blame` on the file and say plainly if the answer is "an agent did"; a file path is not an answer.
+Falsifier: those texts are prose an agent wrote. Before citing one as EVIDENCE (as distinct from a POLICY you are obeying), classify what it is doing. Recording something external (an incident that occurred, a decision the principal made, a code behavior verified by running it, a vendor doc actually read) is legitimate evidence for that thing. Asserting something it originated (a coined term, a chosen framing, a threshold an agent picked, a taxonomy imposed on a problem) carries no independent warrant: it is `inferred` at most, and repetition across files does not upgrade it. "Per `<rule>.mdc`" answers WHEN a claim was written, never WHETHER it is true. On a provenance challenge, answer with `git_log` / `git_blame` on the file and say plainly if the answer is "an agent did"; a file path is not an answer.
 
 ## Artifact-content and identity claims (mt#2534)
 
@@ -633,8 +638,7 @@ unverified premises, say "unverified — need to check X."
 - `feedback_confabulated_strategic_frame_to_justify_tactical_preference`
   (memory `88d92439`) — sibling family (strategic framing vs mechanism claims).
 - Memory `b0b294ab` — family record for the "assertion frozen as fact without
-  verification" pattern (R6–R17); R11–R17 are the origin of the ten cues
-  above. `mt#2485` — the strategic partition (Tier-1 `mt#2488`, Tier-2
+  verification" pattern (R6–R17); R11–R17 are the origin of cues (a) to (j). `mt#2485` — the strategic partition (Tier-1 `mt#2488`, Tier-2
   `mt#2486`, Tier-3 residual = these per-surface cues). `mt#2698` — cues
   (a)–(c)'s task; `mt#3055` — cue (d)'s task; `mt#3126` — cues (e)/(f)'s task;
   `mt#3152` — cues (g)/(h)'s task; `mt#3216` — cue (i)'s task; `mt#3314` —
