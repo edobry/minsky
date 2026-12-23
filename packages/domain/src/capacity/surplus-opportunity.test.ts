@@ -27,6 +27,7 @@ const REVIEW = "review-5693";
 const OPUS = "opus";
 const CLAIM_A = "clm_aaaaaaaaaaaaaaaa";
 const INSUFFICIENT = "insufficient-surplus";
+const NO_CLAIM = "no-active-claim-for-this-supervisor";
 
 type Overrides = {
   shared?: Partial<SurplusInput["pools"][number]>;
@@ -246,9 +247,7 @@ describe("claims: two supervisors cannot spend the same surplus", () => {
   test("release is the claimer's only; a released or expired claim reserves nothing", () => {
     const first = claimOf([], SUP_A, scenario(), CLAIM_A);
     const events: SurplusEvent[] = first.kind === "claimed" ? [first.event] : [];
-    expect(planRelease(events, { claimId: CLAIM_A, supervisor: SUP_B, now: NOW })).toBe(
-      "no-active-claim-for-this-supervisor"
-    );
+    expect(planRelease(events, { claimId: CLAIM_A, supervisor: SUP_B, now: NOW })).toBe(NO_CLAIM);
     const released = planRelease(events, {
       claimId: CLAIM_A,
       supervisor: SUP_A,
@@ -452,3 +451,92 @@ function advisedFrom(advice: ReturnType<typeof assess>, at = NOW): SurplusEvent 
     at,
   };
 }
+
+describe("claims, delivery and pools: second look", () => {
+  test("a claim still counts against a reading older than its expiry", () => {
+    const first = planClaim([], scenario(), { supervisor: SUP_A, now: NOW, claimId: CLAIM_A });
+    const events = first.kind === "claimed" ? [first.event] : [];
+    const expiry = CAPTURED + 15 * MIN;
+    const older = scenario({
+      job: { id: "review-other" },
+      shared: { capturedAt: CAPTURED + MIN, validForMinutes: 25 },
+    });
+    const advice = assessSurplus(older, {
+      supervisor: SUP_B,
+      now: expiry + MIN,
+      claims: foldClaims(events),
+    });
+    expect(advice.pools[0]?.reservedBySuggestions).toBe(4);
+  });
+
+  test("advice renewed after the told expiry is delivered again", () => {
+    const told = advisedFrom(assess(scenario()));
+    const expiry = CAPTURED + 15 * MIN;
+    const renewed = assess(scenario({ shared: { capturedAt: expiry } }), expiry);
+    expect(planAdviceDelivery([told], renewed)).toEqual({ deliver: true, reason: "changed" });
+  });
+
+  test("a suggestion withdrawn for lack of a job is delivered when the job returns", () => {
+    const advice = assess(scenario());
+    const told = advisedFrom(advice);
+    const gone = advisedFrom(assess(scenario({ job: null }), NOW + MIN), NOW + MIN);
+    const back = assess(scenario(), NOW + 2 * MIN);
+    expect(planAdviceDelivery([told, gone], back)).toEqual({ deliver: true, reason: "changed" });
+  });
+
+  test("a pool the job names but the input does not list for it refuses the suggestion", () => {
+    for (const pool of ["weekly-opus", "fable"]) {
+      const advice = assess(
+        scenario({
+          job: { incremental: { shared: { low: 2, high: 4 }, [pool]: { low: 1, high: 2 } } },
+        })
+      );
+      expect(advice.status).toBe("abstain");
+      expect(advice.reasons).toContain("unlisted-pool");
+    }
+    // A pool the job says it draws nothing from contradicts nothing.
+    const none = assess(
+      scenario({
+        job: { incremental: { shared: { low: 2, high: 4 }, fable: { low: 0, high: 0 } } },
+      })
+    );
+    expect(none.status).toBe("suggest");
+  });
+});
+
+describe("claims that have expired", () => {
+  const expiry = CAPTURED + 15 * MIN;
+  const older = scenario({
+    job: { id: "review-other" },
+    shared: { capturedAt: CAPTURED + MIN, validForMinutes: 45 },
+  });
+  const first = planClaim([], scenario(), { supervisor: SUP_A, now: NOW, claimId: CLAIM_A });
+  const events: SurplusEvent[] = first.kind === "claimed" ? [first.event] : [];
+
+  test("a job claimed again after its claim expired is reserved once", () => {
+    const again = planClaim(events, scenario({ shared: { capturedAt: expiry } }), {
+      supervisor: SUP_A,
+      now: expiry + MIN,
+      claimId: "clm_bbbbbbbbbbbbbbbb",
+    });
+    expect(again.kind).toBe("claimed");
+    const both = again.kind === "claimed" ? [...events, again.event] : events;
+    const advice = assessSurplus(older, {
+      supervisor: SUP_B,
+      now: expiry + 2 * MIN,
+      claims: foldClaims(both),
+    });
+    expect(advice.pools[0]?.reservedBySuggestions).toBe(4);
+  });
+
+  test("its owner can still release it, once, and nobody else can", () => {
+    const at = expiry + MIN;
+    expect(planRelease(events, { claimId: CLAIM_A, supervisor: SUP_B, now: at })).toBe(NO_CLAIM);
+    const released = planRelease(events, { claimId: CLAIM_A, supervisor: SUP_A, now: at });
+    expect(typeof released).toBe("object");
+    const after = [...events, released as SurplusEvent];
+    const advice = assessSurplus(older, { supervisor: SUP_B, now: at, claims: foldClaims(after) });
+    expect(advice.pools[0]?.reservedBySuggestions).toBe(0);
+    expect(planRelease(after, { claimId: CLAIM_A, supervisor: SUP_A, now: at })).toBe(NO_CLAIM);
+  });
+});

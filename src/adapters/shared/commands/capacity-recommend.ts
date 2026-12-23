@@ -56,6 +56,7 @@ import {
 } from "@minsky/domain/capacity/transcript-usage-files";
 import {
   readRecentReadings,
+  readWeeklyReadings,
   withRecentHistory,
   type RecentReading,
 } from "@minsky/domain/capacity/recent-history";
@@ -78,6 +79,7 @@ import {
   type PromotionsView,
 } from "@minsky/domain/capacity/promotions";
 import {
+  countingSince,
   explainResetBacked,
   resetStrategy,
   type ResetStrategy,
@@ -112,6 +114,15 @@ export interface RecommendCommandDeps {
     provider: Provider,
     nativeAccountId: string,
     now: number
+  ) => Promise<readonly RecentReading[] | null>;
+  /**
+   * Stored weekly readings of the same account since a reset was last confirmed, read only while a
+   * recorded reset counts. Optional: a missing or failing source leaves its use unknown.
+   */
+  readonly weekly?: (
+    provider: Provider,
+    nativeAccountId: string,
+    range: { readonly sinceMs: number; readonly untilMs: number }
   ) => Promise<readonly RecentReading[] | null>;
   /** The models the local Codex client offers now, or null when that cannot be read. */
   readonly codexModels: () => Promise<readonly string[] | null>;
@@ -203,7 +214,8 @@ const params = {
     schema: z.array(z.string().max(32)).max(16),
     description:
       'Consider only these models, e.g. sonnet,opus or ["sonnet","opus"]: Claude names or slugs from ' +
-      "the local Codex model list. A name no model has is refused. Default: every known model.",
+      "the local Codex model list. A name no model has is refused; when the Codex model list " +
+      "cannot be read, a name shaped like a Codex slug is accepted. Default: every known model.",
     required: false,
   },
   pin: {
@@ -411,22 +423,43 @@ const promotionBlock = ({ accountBinding, view }: AccountPromotions): object =>
     ? { accountBinding, status: "unavailable" }
     : { accountBinding, status: "read", ...view };
 
+/** The stored readings that can show a used reset (mt#6106); null when none counts or it fails. */
+async function readingsSinceConfirmed(
+  deps: RecommendCommandDeps,
+  provider: Provider,
+  nativeAccountId: string,
+  { grants }: PromotionsView,
+  untilMs: number
+): Promise<readonly RecentReading[] | null> {
+  const sinceMs = countingSince(grants);
+  if (deps.weekly === undefined || sinceMs === null) return null;
+  try {
+    return await deps.weekly(provider, nativeAccountId, { sinceMs, untilMs });
+  } catch {
+    // intentional-swallow: store errors can carry connection details; the use is just unknown
+    return null;
+  }
+}
+
 /** The Fable reset strategy for the Claude account (mt#5589); null when there is nothing to say. */
-function claudeResetStrategy(
-  gathered: readonly { handle: string; value: Gathered }[],
+async function claudeResetStrategy(
+  deps: RecommendCommandDeps,
+  gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
   promotions: Record<string, AccountPromotions> | undefined,
   recentPace: Readonly<Record<string, number>>,
   assessedAt: number,
   hard: boolean
-): ResetStrategy | null {
+): Promise<ResetStrategy | null> {
   const claude = gathered.find((g) => g.handle === CLAUDE);
   const view = promotions?.[CLAUDE]?.view;
   if (claude === undefined || view === undefined || view === null) return null;
+  const { accountRef, readings } = claude.value.snapshot;
   const own = `${CLAUDE}|`;
   return resetStrategy({
     now: assessedAt,
     grants: view.grants,
-    readings: claude.value.snapshot.readings,
+    readings,
+    history: await readingsSinceConfirmed(deps, claude.provider, accountRef, view, assessedAt),
     pacePerHour: Object.fromEntries(
       Object.entries(recentPace)
         .filter(([key]) => key.startsWith(own))
@@ -687,11 +720,18 @@ async function adviseFromLocal(
   });
   const promotions = await readPromotionViews(deps, gathered, assessedAt);
   const hard = input.difficulty === "hard";
-  const strategy = claudeResetStrategy(gathered, promotions, recentPace, assessedAt, hard);
+  const strategy = await claudeResetStrategy(
+    deps,
+    gathered,
+    promotions,
+    recentPace,
+    assessedAt,
+    hard
+  );
   const resetBacked = hard
     ? (strategy?.backs ?? []).map((model) => ({ account: CLAUDE, model }))
     : [];
-  const built = buildRecommendation({
+  const request = {
     eligibility,
     ...(input.workers === undefined ? {} : { workers: input.workers }),
     ...(input.durationMinutes === undefined ? {} : { durationMinutes: input.durationMinutes }),
@@ -699,15 +739,16 @@ async function adviseFromLocal(
     ...(input.demand === undefined ? {} : { demand: specsOf(input.demand) }),
     recentPace,
     unassessed,
-    ...(resetBacked.length === 0 ? {} : { resetBacked }),
-  });
+  };
+  const usual = buildRecommendation(request);
+  const built = resetBacked.length === 0 ? usual : buildRecommendation({ ...request, resetBacked });
   const blocks =
     promotions &&
     Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
   const withPromotions = <T extends object>(r: T) =>
     blocks === undefined ? r : { ...r, promotions: blocks };
   if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
-  const result = explainResetBacked(built);
+  const result = explainResetBacked(built, usual);
   const detail = input.detail === true;
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
@@ -731,25 +772,36 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     codexModels: () => readCodexModels(process.env, homedir()),
     recent: (provider, nativeId, now) =>
       withRecentHistory((sql) => readRecentReadings(sql, provider, nativeId, now)),
+    weekly: (provider, nativeId, range) =>
+      withRecentHistory((sql) => readWeeklyReadings(sql, provider, nativeId, range)),
     now: () => Date.now(),
     capture: liveCaptureDeps(),
     promotions: (accountBinding) =>
       createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
-    runningWork: async () =>
-      summarizeRunningWork(
-        await readRecentTranscripts(
-          nodeTranscriptFs,
-          join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"),
-          Date.now() - RUNNING_WINDOW_MS,
-          TRANSCRIPT_READ_LIMIT_MS
-        )
-      ),
   };
 };
 
+/**
+ * The command's own deps. Reading the running work is added here, not above: the delegation offer
+ * script shares the deps above and prints none of it, so it would only wait for the read.
+ */
+const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
+  ...base,
+  runningWork: async () =>
+    summarizeRunningWork(
+      await readRecentTranscripts(
+        nodeTranscriptFs,
+        join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"),
+        Date.now() - RUNNING_WINDOW_MS,
+        TRANSCRIPT_READ_LIMIT_MS
+      )
+    ),
+});
+
 export function registerCapacityRecommendCommand(
   registry: SharedCommandRegistry = sharedCommandRegistry,
-  buildDeps: () => RecommendCommandDeps = liveRecommendDeps
+  buildDeps?: () => RecommendCommandDeps,
+  baseDeps: () => RecommendCommandDeps = liveRecommendDeps
 ): void {
   registry.registerCommand({
     id: CAPACITY_RECOMMEND_COMMAND_ID,
@@ -763,7 +815,7 @@ export function registerCapacityRecommendCommand(
     requiresSetup: false,
     parameters: params,
     async execute(given, context) {
-      const deps = buildDeps();
+      const deps = buildDeps?.() ?? liveCommandDeps(baseDeps());
       const caller = resolveCallerTrust(context.interface, deps.transports(), deps.env());
       return recommendFromLocal(given, deps, caller);
     },

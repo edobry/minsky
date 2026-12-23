@@ -36,8 +36,10 @@ What comes out is one of three things:
 - **A dated boost.** The page says until when Claude offers the boost, in the viewer's time zone,
   and that a chat can be told whether the account has it. `capacity promotions` returns it under
   `notice`, with a complete record and the commands for both answers.
-- **Wording only.** No single entry with exact times was found. The page quotes what Claude Code
-  shows and asks for nothing. A date that appears only in that text is never used.
+- **Wording only.** No single entry with exact times was found, or the boost has not started. The
+  page quotes what Claude Code shows and asks for nothing. For a boost with a known later start,
+  `capacity promotions` also says when it starts, and says nothing once the account has decided on
+  it. A date that appears only in that text is never used.
 - **Nothing.** This means that no notice was seen, never that there is no promotion.
 
 ### Answering
@@ -49,6 +51,9 @@ they only preview; add `--execute` to apply each one.
 - **No, it does not:** `record`, then `withdraw`. Do not use `confirm --availability not-shown` for
   this: calibration would still leave out every reading taken during the boost. Withdrawing puts
   those readings back.
+
+For an extension of a decided boost, `ifNo` records the added time alone, under its own id, and
+withdraws that record. The boost already decided stays as it was.
 
 A boost counts as decided once its current version is confirmed or withdrawn, and is then not
 raised again. A record that is neither is raised until it is completed. A boost entered by hand
@@ -92,8 +97,10 @@ Look again when the usage figures gain such a field or Claude Code documents one
 
 ## Fable resets and hard work
 
-A recorded Fable reset makes `capacity recommend --difficulty hard` put Fable first, and makes every
-answer for the account say when a reset is worth using. How that works is described in
+A recorded Fable reset makes `capacity recommend --difficulty hard` put Fable first. That reset, or a
+whole-week one, makes every answer for the account say when a reset is worth using. A whole-week reset
+alone moves no work to Fable, because it gives back the work of every model alike. How that works is
+described in
 [conductor-recommend.md](conductor-recommend.md#hard-work-and-a-recorded-fable-reset).
 
 A grant counts for this when all of these hold:
@@ -103,10 +110,18 @@ A grant counts for this when all of these hold:
 - its `resetScope` contains `model:fable`, or `all` for a whole-week reset;
 - its `models` are `null` or contain `fable`.
 
-This is wider than `usable` in two ways. A confirmation still counts after a weekly renewal, because
-unused resets are kept across it, so nobody has to confirm again every week. `models: null` is
-accepted, because the scope already says what the reset clears. `usable` itself is unchanged, and
-advice about surplus still needs a current confirmation.
+Compared with `usable`:
+
+- **Wider:** a confirmation still counts after a weekly renewal, because unused resets are kept across
+  it, so nobody has to confirm again every week.
+- **Narrower:** the scope must include Fable, and `models`, when given, must name it. `usable` asks only
+  that a scope is known and never looks at `models`.
+- **The same:** `models: null` is accepted, because the scope already says what the reset clears.
+- **`surfaces` is ignored by both.** A grant recorded for the web app only still moves hard work in the
+  CLI to Fable: a reset clears the account's allowance, wherever that was used.
+
+`usable` itself is unchanged. [Advice about surplus](#contract-for-surplus-guidance) needs it, and also a
+match on the models and surfaces in `usableOnlyOn`, where unknown is not a match.
 
 ### Recording Fable resets
 
@@ -125,8 +140,10 @@ A whole-week reset is a separate record with `"resetScope":["all"]`, as in the w
 
 ### After a reset was used
 
-Conductor does not notice a use, so record it. When some are left, record the same `id` again with the
-lower `count` and confirm it. The new version does not count until it is confirmed:
+`capacity recommend` usually [notices a use](conductor-recommend.md#noticing-a-used-reset) in the stored
+readings and asks for it to be recorded, but it never changes the record. When some are left, record the
+same `id` again with the lower `count` and confirm it. The new version does not count until it is
+confirmed:
 
 ```bash
 RESETS=$(jq -c '.terms.count = 2' <<< "$RESETS")
@@ -141,8 +158,22 @@ When none is left, withdraw it:
 minsky observability capacity promotion withdraw --account-binding "$B" --id fable-resets
 ```
 
-Then take a new reading, and compare the shared week with the number that was expected. That a Fable
-reset gives back shared points is the offer's stated term and has not been measured yet.
+Only falls after the last confirmation are counted, so confirming also clears the notice. If no reset was
+used, confirm the unchanged record again.
+
+Record a use before you change the record of another reset. When Fable did nearly all the work, or its
+share of the shared week is unknown, the readings do not show whether a Fable or a whole-week reset was
+used. Such a use is taken as recorded once any reset is recorded again and confirmed after it, so changing
+the other record drops the notice, and the used reset counts again. A reset recorded for the first time does
+not do this, and confirming one of the two again only moves the notice to the other.
+
+When the notice says that the used reset does not match a recorded one, no reset of that kind was recorded.
+If it was one of the recorded resets after all, record its use as above; otherwise confirm the records
+again.
+
+Take a new reading before you confirm. The notice then shows the shared points that came back beside the
+number that was expected. That a Fable reset gives back shared points is the offer's stated term and has
+not been measured yet.
 
 ## Three things a popup mixes together
 
@@ -313,7 +344,14 @@ unmarked. With no promotion history at all, nothing is marked and nothing is wit
 
 - marked readings, for any boost still recorded (expired included);
 - readings inside a boost window that predate when that boost was entered, for the whole
-  provider, since stored readings do not carry the native account and could not have been marked.
+  provider, since stored readings do not carry the native account and could not have been marked;
+- in the same way, unmarked readings inside a window that were imported after the fact (they have
+  no receipt time), or were observed while the version of the record then in force did not cover
+  them when they were observed, or had been replaced or withdrawn by the time they were received.
+
+A boost with no stated start is taken to run from the earliest time any version of its record
+shows it: the observation, or `start.notAfter` when that is earlier. Re-recording a boost with a
+narrower window releases the marks outside it.
 
 Withdrawing a boost releases both. Candidates are isolated too: an unknown effect is still a
 possible effect. The calibration report states `promotional.status` (`applied` with an `isolated`

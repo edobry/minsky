@@ -28,27 +28,25 @@ does that cost" concern. Two consolidation levels:
    parsed or denied. Per-merge-attempt calls for review-gate: 4 (PR
    ref+base = 1, reviews = 1, check-runs = 1, branch-protection = 1).
 2. **Across gates that resolve PR metadata by task:**
-   execution-evidence and deploy-verification would otherwise each do
-   `resolvePrNumber` (1-2 calls) + a SEPARATE `fetchPrMeta` (1 call) = up to
+   execution-evidence and deploy-verification would otherwise each resolve
+   the PR number (1-2 calls) + a SEPARATE `fetchPrMeta` (1 call) = up to
    3 calls. `fetchPrContext` collapses PR-number resolution and metadata
-   fetch into ONE `gh` call per attempt (`resolvePrMetaForTask`).
+   fetch into ONE `gh` call by head branch (`resolvePrMetaForTask`). There is
+   no lookup by the folder in `cwd`: it can be another task's workspace.
 
 **Repo and base-branch derivation:** review-gate derives the repo via
-`deriveRepoFromGit(cwd)` (same git-remote-derivation helper the other three gates use), and
+`deriveRepoFromGit(repoDir)` (same git-remote-derivation helper the other gates use, with the folder
+that `merge-gate-task-resolution.md` describes), and
 uses the PR's actual base branch (for the branch-protection fetch), resolved dynamically as
 part of the same `resolvePrRefByBranch` call that resolves the PR number and head SHA, rather
 than a hardcoded `main`. `block-out-of-band-merge.ts` also uses dynamic repo derivation via the
 shared module; its own call count is 1 call per code path.
 
-**Back-compat re-exports:** `parseGitHubRemoteUrl`, `deriveRepoFromGit`,
-`resolvePrNumber`, `makeProdPrDeps`, `PrFile`, `ExecFn`, `PrDeps`,
-`FetchPrFilesResult` are re-exported verbatim from
+**Back-compat re-exports:** `parseGitHubRemoteUrl`, `deriveRepoFromGit`, `makeProdPrDeps`,
+`PrFile`, `ExecFn`, `PrDeps`, `FetchPrFilesResult` are re-exported verbatim from
 `require-execution-evidence-before-merge.ts` so downstream consumers
 (`deploy-surface-detector.ts`, `deploy-verification-after-merge.ts`) and
-each gate's own test suite import unchanged. `resolvePrNumber`'s raw-stdout
-parsing contract (`gh pr view --json number --jq .number` returning a bare
-numeric string) is directly unit-tested and is kept byte-identical rather
-than rewritten in terms of the newer JSON-object-returning meta functions.
+each gate's own test suite import unchanged.
 
 **Timeout policy:** ONE default (`DEFAULT_GH_TIMEOUT_MS`, 10s) for every
 call issued through this module. No retries: none of the four
@@ -68,11 +66,10 @@ outside this module's scope.
 ## Git-binary resolution robustness + crash-safe spawn
 
 Without it, all four gates can crash with `ENOENT: posix_spawn 'git'` from
-`deriveRepoFromGit` -> `execWithPath` -> `Bun.spawnSync(["git", ...])`. Because every gate's
-`deriveRepoFromGit(cwd)` failure path is designed to fail-open, an uncaught crash before that
-path could even run is indistinguishable to the harness from a clean allow — the merges go
-through with zero gate enforcement, and the only trace is a raw uncaught-exception stack
-instead of a diagnosable warning.
+`deriveRepoFromGit` -> `execWithPath` -> `Bun.spawnSync(["git", ...])`. The harness cannot
+tell an uncaught crash from a clean allow. So the merge goes through with zero gate enforcement,
+even past the review gate, which refuses when it can handle a `deriveRepoFromGit(repoDir)` failure
+itself. The only trace is a raw uncaught-exception stack instead of a warning or a refusal.
 
 Two independent failure causes, handled once in the shared `types.ts` exec layer (not
 per-gate):
@@ -87,9 +84,8 @@ per-gate):
    `ExecResult` (so it fails open exactly like a normal non-zero exit,
    which `deriveRepoFromGit` and every downstream caller already handles)
    and emits a loud `console.error("[hook-exec] DEGRADED: ...")` naming the
-   exact command that failed to spawn — visible even for a caller (like
-   `require-review-before-merge.ts`) with no fail-open warning
-   of its own for this branch.
+   exact command that failed to spawn, whatever the calling gate itself
+   reports.
 2. **Why the hook spawn env can lack PATH.**
    `execWithPath`'s PATH augmentation
    (`/opt/homebrew/bin:/usr/local/bin:${process.env.PATH ?? ""}`) is a fixed
@@ -123,10 +119,10 @@ per-caller changes. `record-subagent-invocation.ts`'s one raw
 left as-is — it is wrapped in its own try/catch, so it doesn't
 share this crash class.
 
-`require-review-before-merge.ts` emits the same
-`⚠️ [require-review-before-merge] Could not derive owner/repo...` shape the other three
-gates use on a `deriveRepoFromGit` failure, so a genuine repo-derivation failure is never
-invisible regardless of which gate hits it.
+When `deriveRepoFromGit` fails, `require-review-before-merge.ts` refuses the merge and the fire log
+records `deny` with `crashed`. The other gates let the merge pass and write a warning. So a failure
+to read the repository always leaves a trace. The refusal is described in
+[`merge-gate-task-resolution.md`](./merge-gate-task-resolution.md#when-the-target-has-no-pull-request).
 
 ## Forge-CLI fallback on gh transport-class failure
 
