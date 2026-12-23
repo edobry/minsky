@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { prBackgroundWait } from "./pr-background-wait";
+import { backgroundWaitAfterPush, prBackgroundWait } from "./pr-background-wait";
 
 const CHAT = "com.anthropic.claude-code:conv:00000000-0000-0000-0000-000000000000";
 
@@ -27,5 +27,24 @@ describe("prBackgroundWait", () => {
 
   test("gives nothing when a value could break out of its quotes", () => {
     expect(prBackgroundWait({ task: "mt#1'; ls", callerActorId: CHAT })).toBeUndefined();
+  });
+});
+
+describe("backgroundWaitAfterPush", () => {
+  const open = async () => ({ taskId: "mt#1", pullRequest: { state: "open" } });
+  const base = { pushed: true, sessionId: "s-1", callerActorId: CHAT, getSession: open };
+
+  test("hands out the command after a push to a branch with an open pull request", async () => {
+    expect((await backgroundWaitAfterPush(base))?.waitCommand).toContain("--task 'mt#1'");
+  });
+
+  test("gives nothing without a push, an open pull request or a readable record", async () => {
+    expect(await backgroundWaitAfterPush({ ...base, pushed: false })).toBeUndefined();
+    const none = async () => ({ taskId: "mt#1" });
+    expect(await backgroundWaitAfterPush({ ...base, getSession: none })).toBeUndefined();
+    const broken = async () => {
+      throw new Error("unreadable");
+    };
+    expect(await backgroundWaitAfterPush({ ...base, getSession: broken })).toBeUndefined();
   });
 });

@@ -5,6 +5,8 @@
  * the chat. Modelled on `backgroundWaitCommand` in `../ask/blocking-wait.ts`.
  */
 import { clientFromAgentId } from "../runtime/harness-detection";
+import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /** `session.pr.drive`'s declared maximum: the command must outlast a slow review. */
 export const BACKGROUND_REVIEW_TIMEOUT_SECONDS = 1800;
@@ -45,4 +47,33 @@ export function prBackgroundWait(input: PrBackgroundWaitInput): PrBackgroundWait
       "output. Stopped by a time limit: start it again. A worker does not start it: put " +
       "waitCommand in your hand-back.",
   };
+}
+
+export interface AfterPushInput {
+  pushed: boolean | undefined;
+  sessionId: string | undefined;
+  callerActorId?: string;
+  getSession: (
+    sessionId: string
+  ) => Promise<{ taskId?: string; pullRequest?: { state?: string } } | null | undefined>;
+}
+
+/** The wait for a `session.commit` result: only a push to an open pull request starts a review. */
+export async function backgroundWaitAfterPush(
+  input: AfterPushInput
+): Promise<PrBackgroundWait | undefined> {
+  if (!input.pushed || !input.sessionId || !input.callerActorId) return undefined;
+  try {
+    const record = await input.getSession(input.sessionId);
+    if (record?.pullRequest?.state !== "open") return undefined;
+    return prBackgroundWait({
+      task: record.taskId,
+      sessionId: input.sessionId,
+      callerActorId: input.callerActorId,
+    });
+  } catch (error) {
+    // The commit and push stand; only the convenience field is left out.
+    log.debug(`No background review wait: ${getLoggableErrorSummary(error)}`);
+    return undefined;
+  }
 }
