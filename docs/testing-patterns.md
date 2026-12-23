@@ -678,11 +678,14 @@ The check parses job and step `if:` conditions and classifies each into three ve
 crediting a job that does not run is the same failure this invariant exists to catch, one level up:
 
 - **`runs-on-pr`** — no condition, `always()`, `success()`, `!cancelled()` (what `ci.yml`'s steps
-  use — identical to `always()` on a run that is not cancelled), or
-  `github.event_name != 'schedule'` (which is TRUE on a pull_request). Counted as coverage.
+  use — identical to `always()` on a run that is not cancelled),
+  `github.event_name != 'schedule'` (which is TRUE on a pull_request), `strategy.job-index == 0`
+  (every matrix has a first job), or `matrix.<key> == '<value>'` where the job's matrix lists that
+  value on one line. Counted as coverage.
 - **`never-on-pr`** — an expression requiring some other event and never naming `pull_request`,
-  like the docker suite's `github.event_name == 'schedule' || (workflow_dispatch && ...)`.
-  Contributes nothing.
+  like the docker suite's `github.event_name == 'schedule' || (workflow_dispatch && ...)`;
+  `github.event_name != 'pull_request'`; or `matrix.<key> == '<value>'` for a value the listed
+  matrix does not have. Contributes nothing.
 - **`conditional`** — anything undecidable statically: a secret probe, a `needs.*` output, an
   input. **Fails closed.** Such a suite is real coverage sometimes and none other times, so it
   never satisfies the invariant alone; a file reached only this way is reported under

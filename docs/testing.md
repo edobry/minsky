@@ -122,9 +122,10 @@ written down here rather than left to be inferred from `package.json`.
 
 **Command**: `bun run test:all`
 
-- **Purpose**: Runs both unit and integration tests
-- **Use case**: Full validation before major releases
-- **Note**: Requires all integration test prerequisites
+- **Purpose**: The same gated runner as the pre-push hook. It runs the main-list tests that the
+  branch's diff selects, not every test.
+- **Whole main list**: `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all`
+- **Not included**: integration, component, hook and Reviewer tests, which have their own scripts.
 
 ## Test Architecture
 
@@ -203,7 +204,7 @@ bun scripts/run-tests-gated.ts  # Broad run: what the branch's diff selects
 bun run test:watch         # Watch mode for TDD
 
 # Before major releases
-bun run test:all           # Pre-push gate: only what the branch's diff selects
+MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all  # The whole main list
 
 # Debugging specific issues
 bun run test:integration   # Just the integration tests
@@ -212,13 +213,19 @@ bun test path/to/specific.test.ts  # Single test file
 
 ## Tests may not reach a live database
 
-Under `bun test`, module state and configuration are shared across every file in one
-process. Once _any_ test initializes configuration, the cockpit's production database
-resolution path returns the real configured connection — which in this repo is
-**production**. That is not theoretical: it wrote 31 rows into production tables across
-four test runs before it was caught.
+A test run that loads `tests/setup.ts` is cut off from this machine's settings. It gets an empty
+home folder, and the preload removes the variables that lead to a configuration, a database,
+transcripts or a provider key, along with everything that a `.env` file defines. So a test does not
+find the database that this machine is configured for. A run that needs a database names it in
+`INTEGRATION_POSTGRES_URL`, `SUPABASE_INTEGRATION_BRANCH_URL` or `TEST_DATABASE_URL`, which are
+kept.
 
-So `createCachedSqlDbGetter` (`src/cockpit/db-providers.ts`) refuses to resolve a database
+This matters because module state and configuration are shared across every file in one `bun test`
+process. Before the isolation, a test that initialized configuration could reach the production
+database, and one did: it wrote 31 rows into production tables across four test runs before it was
+caught.
+
+As a second line, `createCachedSqlDbGetter` (`src/cockpit/db-providers.ts`) refuses to resolve a database
 when **all** of these hold:
 
 - the getter was built **without** a `getProvider` seam (i.e. it resolves the real provider), and
@@ -251,7 +258,7 @@ path is not covered by it — hermeticity there is still the test author's respo
 - For the Morph edit test, check that the process can listen on `127.0.0.1` and that the edit
   preserves the existing method and adds the new one. Local Morph credentials have no effect.
 - For the two offline GitHub suites, check the synthetic responses and the failed assertion.
-- For live-provider tests, check the provider credentials, network connection and API rate limits.
+- A test run has no provider keys, because the preload removes them.
 
 ### "Unit tests slow"
 
