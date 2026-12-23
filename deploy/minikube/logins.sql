@@ -11,7 +11,7 @@
 -- | minsky_mcp                             | Minsky server                   | the same, plus its own OAuth tables         |
 -- | minsky_cockpit                         | Cockpit                         | the same, plus passkeys and browser sign-ins |
 -- | minsky_native_ops                      | Ops on the Mac                  | reads the same, writes what its jobs change |
--- | minsky_ops                             | package lifecycle in Minikube   | reads the four tables its dry run needs     |
+-- | minsky_ops                             | Ops in Minikube                 | reads what its two jobs need, files tasks   |
 -- | minsky_native_reviewer, minsky_reviewer | Reviewer on the Mac, in Minikube | its own tables, and the shared ones it uses |
 -- | minsky_migrate                         | persistence migrate             | owns every table, so it can change them     |
 -- | minsky_backup                          | physical backup                 | replication and server settings, no table   |
@@ -132,6 +132,19 @@ WHERE subscription_id IS NOT NULL
   AND observed_at_ms >= (extract(epoch FROM now()) * 1000)::bigint - 6 * 3600 * 1000;
 ALTER VIEW public.recent_plan_readings OWNER TO minsky_migrate;
 
+-- Ops in Minikube files tasks and must not change one. A task's text is written with ON
+-- CONFLICT DO UPDATE (minskyTaskBackend.ts), and for that Postgres asks for UPDATE even when
+-- there is no conflict. So minsky_ops gets the right below, and this trigger refuses every
+-- row that it would really change.
+CREATE OR REPLACE FUNCTION public.refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION '% may not change a row of %', current_user, TG_TABLE_NAME
+    USING ERRCODE = 'insufficient_privilege';
+END $$;
+ALTER FUNCTION public.refuse_change() OWNER TO minsky_migrate;
+CREATE OR REPLACE TRIGGER refuse_change_by_ops BEFORE UPDATE ON public.task_specs
+  FOR EACH ROW WHEN (current_user = 'minsky_ops') EXECUTE FUNCTION public.refuse_change();
+
 -- Start from nothing, so that a right that was removed here is also gone there.
 DO $$
 DECLARE
@@ -235,10 +248,15 @@ GRANT DELETE ON public.pr_watches TO minsky_reviewer, minsky_native_reviewer;
 -- Only on the Mac does the Reviewer remove a merged workspace, with its record and claims.
 GRANT DELETE ON public.sessions, public.presence_claims TO minsky_native_reviewer;
 
--- The job in Minikube only plans (PACKAGE_LIFECYCLE_EXECUTE=false), so it reads.
-GRANT SELECT ON public.presence_claims, public.projects, public.tasks,
-  public.work_package_members
+-- The two jobs of Ops in Minikube. package-lifecycle only plans (PACKAGE_LIFECYCLE_EXECUTE
+-- =false), so it reads. table-writes reads the statistics, which every login may, and the
+-- open tasks, and files one: a row in tasks and one in task_specs, with an id that no
+-- deleted task had. The UPDATE is stopped by the trigger above.
+GRANT SELECT ON public.deleted_task_ids, public.presence_claims, public.projects,
+  public.task_specs, public.tasks, public.work_package_members
   TO minsky_ops;
+GRANT INSERT ON public.task_specs, public.tasks TO minsky_ops;
+GRANT UPDATE ON public.task_specs TO minsky_ops;
 
 -- A table that a later migration creates works at once for the programs on the Mac and
 -- the Reviewer. The next run of this file narrows its rights to the lists above.

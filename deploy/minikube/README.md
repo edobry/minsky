@@ -227,8 +227,9 @@ check_reviewer
   Confirm /ready returns 503 while draining and /health still identifies the service.
   For optional local inspection use `lab port-forward --address 127.0.0.1 service/reviewer 13000:3000`
   on a free port. Stop the tunnel and reopen after replacement.
-- Ops must report minsky-ops and host minsky-ops-daemon. Only package-lifecycle may be
-  enabled and scheduled, dry-run at 900000 ms. Confirm a planned closure in logs and
+- Ops must report minsky-ops and host minsky-ops-daemon. Two jobs are enabled and scheduled:
+  package-lifecycle, dry-run at 900000 ms, and table-writes, live, once a day. The latter only
+  keeps a reading on its first run, and later files a task for what it finds. Confirm a planned closure in logs and
   unchanged READY/DONE rows with `lab exec deployment/db -- psql -X -c 'SELECT id,status FROM tasks'`.
   HTTP success alone can hide tick failures. No hosted timer or Conductor enrollment.
 - Ops uses `--local-daemon --state-file /state/ops/loops.json`, distinct from the default

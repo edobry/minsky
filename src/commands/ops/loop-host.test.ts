@@ -1331,13 +1331,15 @@ describe("exclusive file store", () => {
 });
 
 describe("required package lifecycle state", () => {
-  test("where Ops runs one job only, every other default job is switched off", async () => {
+  // The transfer runs one job only. The cluster since runs more, and says for each job what it
+  // does, so that a new default job does not start there unnoticed.
+  test("a transfer switches every other default job off, and the chart sets each", async () => {
     const chartFile = `${import.meta.dir}/../../../deploy/minikube/chart.ts`;
     const chart = await Bun.file(chartFile).text();
     const instructions = await Bun.file(`${import.meta.dir}/README.md`).text();
     for (const prefix of LOCAL_DEFAULT_ENABLED_PREFIXES) {
       if (prefix === LIFECYCLE_PREFIX) continue;
-      expect(chart).toContain(`${prefix}_ENABLED: "false"`);
+      expect(chart).toMatch(new RegExp(`${prefix}_ENABLED: "(true|false)"`));
       expect(instructions).toContain(`${prefix}_ENABLED=false`);
     }
   });
