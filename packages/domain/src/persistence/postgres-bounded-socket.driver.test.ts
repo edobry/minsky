@@ -17,7 +17,7 @@
  * loopback target and explicit TLS inputs.
  */
 import "reflect-metadata";
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import net from "node:net";
 import tls from "node:tls";
 import postgres from "postgres";
@@ -91,7 +91,13 @@ afterEach(async () => {
 
 async function start(
   mode: Mode,
-  options: { max: number; idleTimeout: number; server?: Identity }
+  options: {
+    max: number;
+    idleTimeout: number;
+    server?: Identity;
+    /** TLS from `sslmode=verify-full` in the URL alone, without the certificate directory. */
+    sslmodeOnly?: boolean;
+  }
 ): Promise<Stack> {
   const front = await startFront(options.server ?? serverIdentity, BACKEND);
   const relay = await startRelay(front.port);
@@ -107,9 +113,8 @@ async function start(
       idleTimeout: options.idleTimeout,
     },
     postgres,
-    { warn: () => {} },
-    // An empty env for plaintext, so an ambient TLS directory can never apply.
-    mode === "tls" ? material(clientIdentity) : { env: {} }
+    // An empty env otherwise, so an ambient TLS directory can never apply.
+    mode === "tls" && !options.sslmodeOnly ? material(clientIdentity) : { env: {} }
   );
   const stack = { front, relay, sql };
   stacks.push(stack);
@@ -322,5 +327,45 @@ describe("what a socket still shows once it is wrapped in TLS (mt#3603)", () => 
       serverSide?.destroy();
       await new Promise<void>((resolve) => listener.close(() => resolve()));
     }
+  });
+});
+
+describe("sslmode=verify-full by server name alone, with the bounded socket (mt#3603)", () => {
+  // Without the certificate directory, postgres-js checks the certificate against
+  // the runtime's default authorities and takes the name to check from
+  // `socket.host`, which the bounded socket has to carry. The test authority is
+  // added to the defaults for this block only.
+  // The runtime has `setDefaultCACertificates`; the installed type definitions do not yet.
+  const setDefaultAuthorities = (certificates: string[]): void =>
+    (
+      tls as unknown as { setDefaultCACertificates: (certificates: string[]) => void }
+    ).setDefaultCACertificates(certificates);
+  let defaults: string[] = [];
+  beforeAll(() => {
+    defaults = tls.getCACertificates("default");
+    setDefaultAuthorities([...defaults, ca.pem]);
+  });
+  afterAll(() => {
+    setDefaultAuthorities(defaults);
+  });
+
+  async function attempt(server: Identity): Promise<{ state: string; asked: unknown[] }> {
+    const { sql, front } = await start("tls", {
+      max: 1,
+      idleTimeout: 1,
+      server,
+      sslmodeOnly: true,
+    });
+    const result = await outcome(sql.unsafe("select 1"), CAP_MS);
+    return { state: result.state, asked: front.servernames };
+  }
+
+  test("a trusted certificate for the name in the URL is accepted, and that name is asked for", async () => {
+    expect(await attempt(serverIdentity)).toEqual({ state: "resolved", asked: ["localhost"] });
+  });
+
+  test("a trusted certificate for another name is refused", async () => {
+    const other = await identity(ca, "other.example", true);
+    expect(await attempt(other)).toEqual({ state: "rejected", asked: [] });
   });
 });

@@ -1195,22 +1195,18 @@ describe("buildPostgresClient socket wiring (mt#3592)", () => {
     }
   });
 
-  test("the bound is installed whatever sslmode says, and nothing is warned (mt#3603)", () => {
+  test("the bound is installed whatever sslmode says (mt#3603)", () => {
     // Until mt#3603 the factory was left out under TLS, with a warning: it was
     // unmeasured whether the wrapped socket's byte counters keep moving. They
     // do in one direction, and createBoundedSocket now reads only that one.
-    const warnCalls: string[] = [];
-    const logSink = { warn: (message: string) => warnCalls.push(message) };
     for (const sslmode of ["require", "verify-full", "disable"]) {
       const { factory, getCapturedArgs } = makeMockPostgresFactory();
       buildPostgresClient(
         { connectionString: `postgresql://user:pass@host/db?sslmode=${sslmode}` },
-        factory as any,
-        logSink
+        factory as any
       );
       expect(typeof getCapturedArgs()?.[1].socket).toBe("function");
     }
-    expect(warnCalls).toEqual([]);
   });
 
   test("records the endpoint on the socket, as postgres-js's own connect does (mt#3603)", async () => {
@@ -1300,16 +1296,10 @@ describe("verified TLS opt-in (mt#5605)", () => {
     }) as never;
     return { calls, factory };
   }
-  const silent = { warn: () => {} };
 
   test("the pooled client gets one explicit options object with a verified ssl block and no socket factory", () => {
     const { calls, factory } = recordingFactory();
-    buildPostgresClient(
-      { connectionString: POOL_DSN, maxConnections: 6 },
-      factory,
-      silent,
-      tlsDeps
-    );
+    buildPostgresClient({ connectionString: POOL_DSN, maxConnections: 6 }, factory, tlsDeps);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toHaveLength(1);
     const options = calls[0]?.[0] as Record<string, unknown>;
@@ -1327,16 +1317,9 @@ describe("verified TLS opt-in (mt#5605)", () => {
     expect(typeof options.socket).toBe("function");
   });
 
-  test("the pooled client no longer warns: the TLS path has its inactivity bound (mt#3603)", () => {
+  test("the pooled client carries the inactivity bound on the verified-TLS path (mt#3603)", () => {
     const { calls, factory } = recordingFactory();
-    const warnings: string[] = [];
-    buildPostgresClient(
-      { connectionString: POOL_DSN },
-      factory,
-      { warn: (m) => warnings.push(m) },
-      tlsDeps
-    );
-    expect(warnings).toEqual([]);
+    buildPostgresClient({ connectionString: POOL_DSN }, factory, tlsDeps);
     expect(typeof (calls[0]?.[0] as Record<string, unknown>).socket).toBe("function");
   });
 
@@ -1347,7 +1330,6 @@ describe("verified TLS opt-in (mt#5605)", () => {
       buildPostgresClient(
         { connectionString: "postgresql://pool_role:pool-pw@localhost/minsky" },
         factory,
-        silent,
         tlsDeps
       );
     } catch (error) {
@@ -1361,7 +1343,7 @@ describe("verified TLS opt-in (mt#5605)", () => {
   test("without the opt-in the client is built exactly as before", () => {
     const { calls, factory } = recordingFactory();
     const plainDsn = "postgresql://pool_role:pool-pw@localhost:51282/minsky";
-    buildPostgresClient({ connectionString: plainDsn }, factory, silent, { env: {} });
+    buildPostgresClient({ connectionString: plainDsn }, factory, { env: {} });
     expect(calls[0]?.[0]).toBe(plainDsn);
     expect(typeof (calls[0]?.[1] as Record<string, unknown>).socket).toBe("function");
   });
@@ -1371,7 +1353,7 @@ describe("verified TLS opt-in (mt#5605)", () => {
     const sessionDsn =
       "postgresql://pool_role:listen-pw@localhost:51283/minsky?sslmode=verify-full";
     const config = { connectionString: POOL_DSN, sessionConnectionString: sessionDsn };
-    buildPostgresClient(config, factory, silent, tlsDeps);
+    buildPostgresClient(config, factory, tlsDeps);
     buildListenPostgresClient(config, factory, tlsDeps);
     const [pool, listen] = calls.map((c) => c[0] as Record<string, unknown>);
     expect(pool?.username).toBe("pool_role");

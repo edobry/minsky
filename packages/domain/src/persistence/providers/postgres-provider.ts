@@ -412,9 +412,13 @@ export interface SocketConnectOptions {
  * unanswered query on it was written at most one `idle_timeout` after the last
  * byte received, and it still gets a full `idle_timeout` of silence. A frozen
  * TLS connection is therefore given up after two `idle_timeout`s, not one.
- * One difference remains: without TLS every further query written to the same
- * connection restarts the clock (postgres-js pipelines onto busy connections
- * when the pool is full); under TLS only an answer does.
+ * Two differences remain, both because bytes sent are invisible under TLS:
+ * 1. Without TLS every further query written to the same connection restarts
+ *    the clock (postgres-js pipelines onto busy connections when the pool is
+ *    full); under TLS only an answer does.
+ * 2. A single statement that keeps SENDING for longer than the bound while the
+ *    server sends nothing back (a large COPY or bulk insert) is cut under TLS.
+ *    Without TLS the bytes it sends keep the connection alive.
  *
  * `removeAllListeners()` in `secure()` also drops the listeners installed here.
  * Both are spent or replaceable by then: 'connect' has fired, and the interval
@@ -440,8 +444,10 @@ export function createBoundedSocket(
     lastActivityAt = performance.now();
   });
 
-  // Detection lands in [boundMs, boundMs + checkMs]. A quarter of the bound
-  // keeps that overshoot proportional without polling hot on a small bound.
+  // Counted from the last byte, detection lands in [boundMs, boundMs + 2 * checkMs):
+  // up to one interval until a check notices that byte and starts the clock, and
+  // one more when the check a full bound later fires a moment early. A quarter of
+  // the bound keeps that overshoot proportional without polling hot on a small bound.
   const checkMs = Math.max(MIN_ACTIVITY_CHECK_MS, Math.floor(boundMs / 4));
   const activityCheck = setInterval(() => {
     if (socket.destroyed) {
@@ -526,20 +532,9 @@ function connectSocket(socket: net.Socket, options: SocketConnectOptions): void 
  * SELECT-1-validated client to the provider for reuse instead of each opening a
  * separate remote TLS handshake to the pooler.
  */
-/** Injectable warn sink for buildPostgresClient (mt#3628). */
-export interface BuildPostgresClientLogSink {
-  warn: (message: string) => void;
-}
-
 export function buildPostgresClient(
   pgConfig: NonNullable<PersistenceConfig["postgres"]>,
   factory: typeof postgres = postgres,
-  /**
-   * Injectable warn sink (mt#3628). Nothing is warned about any more: the
-   * warning it carried said that the TLS path had no inactivity bound, and it
-   * has one now (mt#3603). Kept so that callers passing four arguments compile.
-   */
-  _logSink?: BuildPostgresClientLogSink,
   /** Injectable env/filesystem reads for the verified-TLS opt-in (mt#5605). */
   tlsDeps?: PostgresTlsDeps
 ): ReturnType<typeof postgres> {

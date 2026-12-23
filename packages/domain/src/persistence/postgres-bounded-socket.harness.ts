@@ -164,6 +164,8 @@ export interface Front {
   port: number;
   /** Connections that completed a TLS handshake. */
   secured: number;
+  /** The server name each of them asked for (SNI), `false` when it sent none. */
+  servernames: Array<string | false>;
   close: () => Promise<void>;
 }
 
@@ -184,6 +186,7 @@ function closer(server: net.Server, sockets: Set<net.Socket>): () => Promise<voi
 export async function startFront(server: Identity, backend: Backend): Promise<Front> {
   const sockets = new Set<net.Socket>();
   const state = { secured: 0 };
+  const servernames: Array<string | false> = [];
   const serve = (stream: Duplex, first?: Buffer): void =>
     backend.kind === "postgres"
       ? serveRealPostgres(stream, first, backend.port)
@@ -203,6 +206,9 @@ export async function startFront(server: Identity, backend: Backend): Promise<Fr
       secure.on("error", () => {});
       secure.once("secure", () => {
         state.secured += 1;
+        // Set by the runtime once the handshake is done; not in the type definitions.
+        const asked: unknown = Reflect.get(secure, "servername");
+        servernames.push(typeof asked === "string" ? asked : false);
       });
       serve(secure);
     });
@@ -213,6 +219,7 @@ export async function startFront(server: Identity, backend: Backend): Promise<Fr
     get secured() {
       return state.secured;
     },
+    servernames,
     close: closer(listener, sockets),
   };
 }

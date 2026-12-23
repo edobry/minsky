@@ -482,8 +482,10 @@ By **sampling the socket's byte counters** on an interval — not with `socket.s
 meaning is runtime-specific. Node refreshes that timer on socket activity; **Bun 1.2.21 does not.**
 Measured: a socket receiving data every 40 ms with `setTimeout(200, …)` armed fired its
 timeout at 202 ms. Building on it would have severed every healthy pooled connection one
-`idle_timeout` after it opened, mid-query. Detection therefore lands in
-`[bound, bound + bound/4]`, with the sampling interval floored at 250 ms.
+`idle_timeout` after it opened, mid-query. The check runs every quarter of the bound (at least every
+250 ms). Counted from the last byte, a silent socket is destroyed after between one bound and about
+one and a half: up to one interval passes before a check notices that byte and starts the clock,
+and when the check a full bound later fires a moment early, the next one does it.
 
 ### Consequence worth knowing
 
@@ -526,13 +528,19 @@ without TLS: a connection that the non-TLS rule would keep has seen a byte withi
 
 Consequences:
 
-- A frozen TLS connection is given up after 120 to 150 s at the default, not 60 to 75 s.
+- A frozen TLS connection is given up between 120 s and about 180 s after the last byte received,
+  at the default. Without TLS it is 60 s to about 90 s. The 120 s are the bound; the rest is the
+  check, which runs every 30 s there: up to 30 s until a check notices the last byte, and 30 s
+  more when the check a full bound later fires a moment early.
 - A silent query is cut after one to two `idleTimeout`s, depending on how long the connection had
   idled before. Without TLS it is cut after exactly one.
 - Without TLS, each further query written to the same connection restarts the clock (postgres-js
   sends queries to busy connections when the pool is full). Under TLS only an answer does. A query
   that is silent for more than one `idleTimeout` and survives without TLS only because other
   queries were queued behind it can be cut under TLS.
+- A single statement that keeps sending for longer than the bound while the server sends nothing
+  back, such as a large `COPY` or bulk insert, is cut under TLS, because the bytes it sends are
+  not seen. Without TLS those bytes keep the connection alive.
 - An idle connection behaves the same with and without TLS: postgres-js closes it after one
   `idleTimeout`, before either bound applies, and the next query opens a new one.
 
