@@ -71,11 +71,12 @@
  * Deliveries with any other action are recorded too and
  * have no review to recover; they are marked `skipped`. A review-triggering
  * delivery is also skipped when the pull request is closed, when its head has
- * moved, or when that head has been reviewed since the delivery arrived. `issue_comment` (/review, /resolve) command
- * recovery is out of scope for mt#2799 (see its spec's Scope section) —
- * those commands are operator-triggered and re-issuing them is cheap; the
- * durability gap this task closes is specifically "a GitHub-delivered PR
- * event's review vanishes on redeploy," which is the primary/automatic path.
+ * moved, or when that head has been reviewed since the delivery arrived.
+ *
+ * A review asked for by name is recovered from the `HELD_REQUEST_ACTION` row
+ * that server.ts stores: every `/review` (mt#6129), and a `/retrigger` made
+ * during a hold (mt#6029). `issue_comment` rows themselves are not read, and
+ * `/resolve` is not recovered.
  */
 
 import { and, desc, eq, gt, inArray, sql, ne } from "drizzle-orm";
@@ -96,6 +97,7 @@ import { createOctokit, getAppIdentity, reviewedCommit } from "./github-client";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { sleep } from "@minsky/shared/sleep";
 import { IntelligentRetryService } from "@minsky/domain/ai/intelligent-retry-service";
 
 // ---------------------------------------------------------------------------
@@ -159,9 +161,9 @@ export const REVIEW_TRIGGER_ACTIONS = [
 ] as const;
 
 /**
- * The `action` of a review that was asked for by name, with `/review` or at `/retrigger`, while a
- * restart was due. There is no GitHub event for such a request, so server.ts records one that
- * looks like it. GitHub has no action with this name.
+ * The `action` of a stored review request: every `/review` (mt#6129), and a `/retrigger` made
+ * while a restart was due. There is no GitHub event for such a request, so server.ts records one
+ * that looks like it. GitHub has no action with this name.
  */
 export const HELD_REQUEST_ACTION = "minsky:held_request";
 
@@ -191,7 +193,14 @@ export function retryPullRequestRead<T>(
     maxDelay: PR_READ_RETRY_MAX_MS,
     jitterMaxMs: baseDelayMs,
   });
-  return retries.execute(read, (err) => keepTrying() && !isNotFoundError(err));
+  return retries.execute(
+    async () => {
+      // Asked again after each pause: the process may have begun to close during it.
+      if (!keepTrying()) throw new Error("Reviewer is closing; pull request not read");
+      return read();
+    },
+    (err) => keepTrying() && !isNotFoundError(err)
+  );
 }
 
 /** The stored event's `action`, or undefined when the body carries none. */
@@ -364,11 +373,22 @@ export function recoverySkipReason(
 }
 
 /** The production lookup: the pull request and the reviewer's own reviews, from GitHub. */
-export function createGithubPullRequestLookup(config: ReviewerConfig): PullRequestLookup {
-  let shared: Promise<{ octokit: Awaited<ReturnType<typeof createOctokit>>; login: string }>;
+export function createGithubPullRequestLookup(
+  config: ReviewerConfig,
+  // Injected only by tests.
+  setup = { createOctokit, getAppIdentity }
+): PullRequestLookup {
+  let shared:
+    | Promise<{ octokit: Awaited<ReturnType<typeof createOctokit>>; login: string }>
+    | undefined;
   const client = () => {
-    shared ??= Promise.all([createOctokit(config), getAppIdentity(config)]).then(
-      ([octokit, identity]) => ({ octokit, login: identity.login })
+    // A setup that failed is not kept, so that the next read sets up again.
+    shared ??= Promise.all([setup.createOctokit(config), setup.getAppIdentity(config)]).then(
+      ([octokit, identity]) => ({ octokit, login: identity.login }),
+      (err: unknown) => {
+        shared = undefined;
+        throw err;
+      }
     );
     return shared;
   };
@@ -620,28 +640,52 @@ export async function recoverPendingReviews(
 
   // Each pull request has an independent timeout. chooseRecovery handles
   // missing snapshots, including the stricter policy for readiness events.
+  const readSnapshot = (candidate: RecoveryCandidate): Promise<PullRequestSnapshot> | null => {
+    const lookup = checks.lookupPullRequest;
+    if (!lookup) return null;
+    return withTimeout("boot_recovery.lookup", config.githubTimeoutMs, (signal) =>
+      lookup(candidate.target, signal)
+    );
+  };
+
+  const lookupFailed = (candidate: RecoveryCandidate, err: unknown): null => {
+    log.warn("boot_recovery.lookup_failed", {
+      event: "boot_recovery.lookup_failed",
+      pr: candidate.target.prNumber,
+      error: getLoggableErrorSummary(err),
+    });
+    return null;
+  };
+
   const snapshotFor = async (
     candidates: RecoveryCandidate[]
   ): Promise<PullRequestSnapshot | null> => {
-    const lookup = checks.lookupPullRequest;
     const first = candidates[0];
-    if (!lookup || !first) return null;
-    const read = () =>
-      withTimeout("boot_recovery.lookup", config.githubTimeoutMs, (signal) =>
-        lookup(first.target, signal)
-      );
+    if (!first) return null;
     try {
-      // Without the pull request, a request with no head cannot be reviewed at all.
-      return candidates.some(({ target }) => target.headSha === HEAD_NOT_READ)
-        ? await retryPullRequestRead(read, checks.readRetryBaseMs)
-        : await read();
+      return await readSnapshot(first);
     } catch (err: unknown) {
-      log.warn("boot_recovery.lookup_failed", {
-        event: "boot_recovery.lookup_failed",
-        pr: first.target.prNumber,
-        error: getLoggableErrorSummary(err),
-      });
-      return null;
+      return lookupFailed(first, err);
+    }
+  };
+
+  // A request with no head cannot be reviewed without the pull request, so its read is tried
+  // again (mt#6129), for as long as this process starts reviews.
+  const retriedSnapshotFor = async (
+    first: RecoveryCandidate
+  ): Promise<PullRequestSnapshot | null> => {
+    const keepTrying = () => checks.work?.startsReviews ?? true;
+    const baseMs = checks.readRetryBaseMs ?? PR_READ_RETRY_BASE_MS;
+    if (!checks.lookupPullRequest || !keepTrying()) return null;
+    try {
+      await sleep(baseMs);
+      return await retryPullRequestRead(
+        async () => (await readSnapshot(first)) as PullRequestSnapshot,
+        baseMs,
+        keepTrying
+      );
+    } catch (err: unknown) {
+      return lookupFailed(first, err);
     }
   };
 
@@ -761,9 +805,22 @@ export async function recoverPendingReviews(
 
   await Promise.all(
     [...byPullRequest.values()].map(async (candidates) => {
-      const { review, skips } = chooseRecovery(candidates, await snapshotFor(candidates));
-      for (const [candidate, reason] of skips) skip(candidate.row, reason, candidate.target);
-      if (review !== null) dispatch(review);
+      const recover = (group: RecoveryCandidate[], snapshot: PullRequestSnapshot | null) => {
+        const { review, skips } = chooseRecovery(group, snapshot);
+        for (const [candidate, reason] of skips) skip(candidate.row, reason, candidate.target);
+        if (review !== null) dispatch(review);
+      };
+
+      const snapshot = await snapshotFor(candidates);
+      const unread = candidates.filter(({ target }) => target.headSha === HEAD_NOT_READ);
+      const first = unread[0];
+      if (snapshot !== null || first === undefined) return recover(candidates, snapshot);
+      // A known head goes now; only the request without one waits for further reads.
+      recover(
+        candidates.filter((candidate) => !unread.includes(candidate)),
+        null
+      );
+      recover(unread, await retriedSnapshotFor(first));
     })
   );
 

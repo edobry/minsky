@@ -4,7 +4,8 @@
 
 import { describe, test, expect } from "bun:test";
 import { createHmac } from "crypto";
-import { createApp } from "./server";
+import { createApp, type RunReviewFn } from "./server";
+import { extractPrCoordinates } from "./failure-alert";
 import type { ReviewerConfig } from "./config";
 import type { createOctokit } from "./github-client";
 
@@ -35,12 +36,22 @@ function httpError(status: number): Error {
   return Object.assign(new Error(`HTTP ${status} (injected)`), { status });
 }
 
+/** The delivery id that an `eq(deliveryId, id)` condition names. */
+function addressedId(condition: unknown): string {
+  const { queryChunks } = condition as { queryChunks: Array<object | undefined> };
+  const param = queryChunks.find((chunk) => chunk?.constructor.name === "Param");
+  return String((param as { value?: unknown } | undefined)?.value);
+}
+
+type Result = Awaited<ReturnType<RunReviewFn>>;
+
+const REVIEWED: Result = { status: "reviewed", reason: "", tier: 3, scope: "normal" };
+
 /** An app whose reads of the pull request fail with `failures`, one each, then succeed. */
-function appWith(failures: Error[]) {
+function appWith(failures: Error[], review: () => Promise<Result>, pullRequest = PULL_REQUEST) {
   const reviews: string[] = [];
   const rows = new Map<string, { body: unknown; outcome: string }>();
   let reads = 0;
-  let updating = "";
   const db = {
     insert: () => ({
       values: (row: { deliveryId: string; body: unknown; outcome: string }) => ({
@@ -49,11 +60,11 @@ function appWith(failures: Error[]) {
         },
       }),
     }),
-    // The fake cannot read the `where` clause, so it keeps each written outcome in turn.
     update: () => ({
       set: ({ outcome }: { outcome: string }) => ({
-        where: async () => {
-          updating = outcome;
+        where: async (condition: unknown) => {
+          const row = rows.get(addressedId(condition));
+          if (row) row.outcome = outcome;
         },
       }),
     }),
@@ -64,7 +75,7 @@ function appWith(failures: Error[]) {
         reads++;
         const failure = failures.shift();
         if (failure) throw failure;
-        return PULL_REQUEST;
+        return pullRequest;
       },
     },
   };
@@ -72,7 +83,7 @@ function appWith(failures: Error[]) {
     CONFIG,
     async (_config, _owner, _repo, _pr, _author, _delivery, headSha) => {
       reviews.push(headSha ?? "");
-      return { status: "reviewed", reason: "", tier: 3, scope: "normal" };
+      return review();
     },
     db as unknown as Parameters<typeof createApp>[2],
     undefined,
@@ -104,7 +115,7 @@ function appWith(failures: Error[]) {
       body,
     });
   };
-  return { ...app, comment, reviews, rows, reads: () => reads, lastOutcome: () => updating };
+  return { ...app, comment, reviews, rows, reads: () => reads };
 }
 
 /** Long enough for every retry at a 1 ms base delay. */
@@ -112,7 +123,7 @@ const settle = () => Bun.sleep(400);
 
 describe("/review when the pull request cannot be read", () => {
   async function run(failures: Error[], command = "/review") {
-    const app = appWith(failures);
+    const app = appWith(failures, async () => REVIEWED);
     try {
       const res = await app.comment(command);
       await settle();
@@ -152,5 +163,60 @@ describe("/review when the pull request cannot be read", () => {
   test("/resolve stores no request and starts no review", async () => {
     const result = await run([httpError(502)], "/resolve");
     expect(result).toMatchObject({ reviews: [], reads: 1, requests: [] });
+  });
+});
+
+describe("the stored request of a /review", () => {
+  async function outcomes(
+    review: () => Promise<Result> = async () => REVIEWED,
+    failures: Error[] = [],
+    pullRequest = PULL_REQUEST
+  ) {
+    const app = appWith(failures, review, pullRequest);
+    try {
+      await app.comment("/review");
+      await settle();
+      const rows = [...app.rows.entries()];
+      return {
+        request: app.rows.get("held-delivery-1")?.outcome,
+        // What `failure-alert.ts` counts: failed rows that name a pull request.
+        failures: rows.filter(
+          ([, row]) => row.outcome === "failed_at_reviewer" && extractPrCoordinates(row.body)
+        ).length,
+      };
+    } finally {
+      await app.gracefulShutdown();
+    }
+  }
+
+  test("ends as submitted after a review", async () => {
+    expect(await outcomes()).toEqual({ request: "review_submitted", failures: 0 });
+  });
+
+  test("ends as skipped for a pull request that does not exist, and for a draft", async () => {
+    const draft = { data: { ...PULL_REQUEST.data, draft: true } };
+    expect((await outcomes(undefined, [httpError(404)])).request).toBe("skipped");
+    expect((await outcomes(undefined, [], draft)).request).toBe("skipped");
+  });
+
+  test("one review that throws is counted as one failure", async () => {
+    const result = await outcomes(async () => {
+      throw new Error("provider failed (injected)");
+    });
+    expect(result).toEqual({ request: "skipped", failures: 1 });
+  });
+
+  test("one review that ends in an error is counted as one failure", async () => {
+    const result = await outcomes(async () => ({ ...REVIEWED, status: "error" }));
+    expect(result).toEqual({ request: "skipped", failures: 1 });
+  });
+
+  test("stays open while another process reviews the same head", async () => {
+    const result = await outcomes(async () => ({
+      ...REVIEWED,
+      status: "skipped",
+      reason: "concurrent_inflight",
+    }));
+    expect(result.request).toBe("reviewer_called");
   });
 });

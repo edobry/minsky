@@ -633,14 +633,12 @@ export function createApp(
         });
 
         const durationMs = Date.now() - reviewStartMs;
-        settleRequest(
-          requestRow,
-          result.status === "reviewed"
-            ? "review_submitted"
-            : result.status === "skipped"
-              ? "skipped"
-              : "failed_at_reviewer"
-        );
+        // The request row never ends as failed: `failure-alert.ts` would count one failure
+        // twice. It stays open while another process reviews this head, which may end without a
+        // result; boot recovery then looks whether the head has a review.
+        if (result.reason !== "concurrent_inflight") {
+          settleRequest(requestRow, result.status === "reviewed" ? "review_submitted" : "skipped");
+        }
         if (result.status === "reviewed") {
           work.follow(
             updateStatusCommentSafe(owner, repo, prNumber, buildCompletedBody(result, durationMs))
@@ -695,7 +693,7 @@ export function createApp(
         const stack = err instanceof Error ? err.stack?.slice(0, 500) : undefined;
 
         work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(message)));
-        settleRequest(requestRow, "failed_at_reviewer");
+        settleRequest(requestRow, "skipped");
 
         log.error("review_error", {
           event: "review_error",
@@ -756,7 +754,10 @@ export function createApp(
     work.follow(promise);
   }
 
-  /** Move the stored row of a `/review` request along (mt#6129). */
+  /**
+   * Move the stored row of a `/review` request along (mt#6129). A failed review ends it as
+   * `skipped`: the failure is recorded on the delivery's own row, and boot recovery reads neither.
+   */
   function settleRequest(requestRow: string | undefined, outcome: WebhookOutcome): void {
     if (db !== undefined && requestRow !== undefined) {
       work.follow(updateOutcome(db, requestRow, outcome));

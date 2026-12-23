@@ -905,7 +905,7 @@ export interface IncrementalDiffResult {
  *
  * Used to give a re-review round (R>=2) only the delta pushed since the last
  * posted review, instead of re-sending the entire PR diff every round. `baseSha`
- * is the prior review's `commit_id` — resolving by SHA rather than by commit
+ * is the commit the prior review read (`reviewedCommit`) — resolving by SHA rather than by commit
  * date means a rebase that rewrites author/committer dates cannot silently
  * produce a wrong scope: an unreachable base yields a clean 404, which routes
  * to the caller's full-diff fallback.

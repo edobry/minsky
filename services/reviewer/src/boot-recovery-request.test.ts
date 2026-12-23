@@ -4,12 +4,14 @@
 
 import { describe, test, expect } from "bun:test";
 import {
+  createGithubPullRequestLookup,
   HELD_REQUEST_ACTION,
   recoverPendingReviews,
   type PullRequestLookup,
 } from "./boot-recovery";
 import type { ReviewerConfig } from "./config";
 import type { ReviewerDb } from "./db/client";
+import { ReviewDrain } from "./review-drain";
 
 const HEAD = "b".repeat(40);
 const RECEIVED = new Date();
@@ -27,15 +29,22 @@ const ROW = {
   },
 };
 
-/** A database that returns `ROW` to the query for held requests and nothing to the other one. */
-function dbWithRequest() {
+/** An interrupted push of the same pull request, whose head is known. */
+const PUSH = {
+  ...ROW,
+  deliveryId: "push-1",
+  body: { ...ROW.body, action: "synchronize", pull_request: { number: 7, head: { sha: HEAD } } },
+};
+
+/** A database that returns `ROW` to the query for held requests and `others` to the other one. */
+function dbWithRequest(others: unknown[]) {
   const outcomes: string[] = [];
   const db = {
     select: () => ({
       from: () => ({
         where: () => ({
           orderBy: () =>
-            Object.assign(Promise.resolve([ROW]), { limit: () => Promise.resolve([]) }),
+            Object.assign(Promise.resolve([ROW]), { limit: () => Promise.resolve(others) }),
         }),
       }),
     }),
@@ -50,23 +59,29 @@ function dbWithRequest() {
   return { db: db as unknown as ReviewerDb, outcomes };
 }
 
-async function recover(lookup: PullRequestLookup) {
+function startRecovery(lookup: PullRequestLookup, others: unknown[] = [], work?: ReviewDrain) {
   const reviewed: string[] = [];
-  const { db, outcomes } = dbWithRequest();
-  await recoverPendingReviews(
+  const { db, outcomes } = dbWithRequest(others);
+  const done = recoverPendingReviews(
     db,
     { githubTimeoutMs: 1000 } as ReviewerConfig,
     { enabled: true, maxAgeMs: 60_000, maxRows: 20 },
-    async (_config, _owner, _repo, _pr, _author, _delivery, headSha) => {
-      reviewed.push(headSha ?? "");
+    async (_config, _owner, _repo, _pr, _author, delivery, headSha) => {
+      reviewed.push(`${delivery} ${headSha}`);
       return { status: "reviewed", reason: "", tier: 3, scope: "normal" };
     },
     {},
     undefined,
-    { lookupPullRequest: lookup, readRetryBaseMs: 1 }
+    { lookupPullRequest: lookup, readRetryBaseMs: 1, ...(work ? { work } : {}) }
   );
+  return { done, reviewed, outcomes };
+}
+
+async function recover(lookup: PullRequestLookup, others: unknown[] = [], work?: ReviewDrain) {
+  const run = startRecovery(lookup, others, work);
+  await run.done;
   await Bun.sleep(20);
-  return { reviewed, outcomes };
+  return { reviewed: run.reviewed, outcomes: run.outcomes };
 }
 
 const open = (lastOwnReviewAtHead: Date | null) => ({
@@ -83,7 +98,7 @@ describe("boot recovery of a request whose pull request was never read", () => {
       if (++reads === 1) throw new Error("HTTP 502 (injected)");
       return open(null);
     });
-    expect(result.reviewed).toEqual([HEAD]);
+    expect(result.reviewed).toEqual([`recovered-held-delivery-1 ${HEAD}`]);
   });
 
   test("starts nothing when the head was reviewed since the request", async () => {
@@ -96,5 +111,59 @@ describe("boot recovery of a request whose pull request was never read", () => {
       throw new Error("HTTP 503 (injected)");
     });
     expect(result).toEqual({ reviewed: [], outcomes: [] });
+  });
+});
+
+describe("boot recovery while GitHub does not answer", () => {
+  test("starts a review whose head is known without waiting for the retries", async () => {
+    const answer = Promise.withResolvers<void>();
+    let reads = 0;
+    const run = startRecovery(async () => {
+      if (++reads > 1) await answer.promise;
+      throw new Error("HTTP 502 (injected)");
+    }, [PUSH]);
+    await Bun.sleep(30);
+    const beforeAnswer = [...run.reviewed];
+    answer.resolve();
+    await run.done;
+    expect(beforeAnswer).toEqual([`recovered-push-1 ${HEAD}`]);
+  });
+
+  test("stops reading when the process starts no more reviews", async () => {
+    const work = new ReviewDrain();
+    let reads = 0;
+    const result = await recover(
+      async () => {
+        reads++;
+        work.hold();
+        throw new Error("HTTP 502 (injected)");
+      },
+      [],
+      work
+    );
+    expect({ reads, ...result }).toEqual({ reads: 1, reviewed: [], outcomes: [] });
+  });
+});
+
+describe("the GitHub lookup of boot recovery", () => {
+  test("sets its client up again after a setup that failed", async () => {
+    let setups = 0;
+    const octokit = {
+      rest: {
+        pulls: {
+          get: async () => ({ data: { state: "closed", draft: false, head: { sha: HEAD } } }),
+        },
+      },
+    };
+    const lookup = createGithubPullRequestLookup({} as ReviewerConfig, {
+      createOctokit: async () => octokit as never,
+      getAppIdentity: async () => {
+        if (++setups === 1) throw new Error("HTTP 502 (injected)");
+        return { login: "minsky-reviewer[bot]" } as never;
+      },
+    });
+    const pullRequest = { owner: "o", repo: "r", prNumber: 7 };
+    await expect(lookup(pullRequest)).rejects.toThrow("502");
+    await expect(lookup(pullRequest)).resolves.toMatchObject({ state: "closed" });
   });
 });

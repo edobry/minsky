@@ -690,9 +690,9 @@ hosted default otherwise) and its auth token from `mcp.auth.token` (env override
 On pull requests to `main` of `edobry/minsky`, every submitted review starts with a marker that
 names the commit the reviewer read (`<!-- minsky-reviewed-head:... -->`). GitHub moves a review's
 `commit_id` to a newer commit when a push leaves the diff unchanged, so the marker is what counts.
-The approval check accepts an approval only for the commit its marker names. The sweeper takes a
-review with a marker as a review of that commit only, and reviews a head that no review names. A
-review without a marker counts by `commit_id`. The skip and error notices carry no marker.
+The approval check accepts an approval only for the commit its marker names. The sweeper, boot
+recovery and the summary of earlier reviews that goes into the next review take a review with a
+marker as a review of that commit only. A review without a marker counts by `commit_id`. The skip and error notices carry no marker.
 
 ## PR status comment
 
@@ -740,10 +740,10 @@ A restart leaves reviews unfinished. Two mechanisms start them again, both as so
 process is up, and both start everything they find at once:
 
 - **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last hour that
-  have no outcome yet. It also reads every `/review` and `/retrigger` request that was made while
-  the Reviewer was on hold before a restart. The row limit (`REVIEWER_BOOT_RECOVERY_MAX_ROWS`, 20
+  have no outcome yet. It also reads the unfinished stored requests: every `/review`, and a
+  `/retrigger` that was made while the Reviewer was on hold. The row limit (`REVIEWER_BOOT_RECOVERY_MAX_ROWS`, 20
   by default) applies to the other rows only. The age limit (`REVIEWER_BOOT_RECOVERY_MAX_AGE_MS`,
-  one hour by default) applies to held requests too. A request that cannot be stored during a hold is
+  one hour by default) applies to stored requests too. A request that cannot be stored during a hold is
   reviewed at once by the process on hold.
 - **The sweeper** (`src/sweeper.ts`, on with `SWEEPER_ENABLED=true`) looks for open pull requests
   whose head has no review, at boot and every `SWEEPER_INTERVAL_MS`. It finds the ones that no
@@ -1102,7 +1102,7 @@ The service keeps no state on local disk that it needs back in API-key mode (the
   (R>=2), show the model only the commits pushed since the last posted review instead of the whole
   PR diff again. The prior review's findings stay in the prompt and the file-reading tools still
   resolve at HEAD, so the round can still verify its own earlier BLOCKING findings. The base is the
-  prior review's `commit_id`, so a force-push that orphans it produces a 404 rather than a
+  commit the prior review read (its marker, else GitHub's `commit_id`), so a force-push that orphans it produces a 404 rather than a
   silently-wrong range; that and any truncated or 5xx comparison fall back to the full diff
   (`reviewer.incremental_diff_fallback_full`). Turning it off sends the full diff on every round.
 - `REVIEWER_DIFF_SCOPE_BOUNDED_ENABLED` (**off**) — separate and quality-affecting:
