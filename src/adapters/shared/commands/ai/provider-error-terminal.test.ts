@@ -323,8 +323,29 @@ describe("a refresh that fails for a local reason", () => {
   }
 });
 
+describe("a time limit on Anthropic's listing", () => {
+  const ended = probe({ kind: "refresh-single", provider: "anthropic", abortListing: true });
+  test("is named to callers", async () => {
+    const { result, markers } = await ended();
+
+    expect(markers).toBe(0);
+    expect(result.message).toBe("Failed to refresh provider anthropic: the request timed out");
+  });
+});
+
+describe("the cache service's own bulk refresh", () => {
+  const ended = probe({ kind: "cache-all", message: FREE_TEXT, errorCode: "ENOSPC" });
+  test("logs the local reason, with no provider text", async () => {
+    const { markers, output } = await ended();
+
+    expect(markers).toBe(0);
+    expect(output).toContain("a model cache file operation failed (ENOSPC)");
+  });
+});
+
 describe("the CLI's database heading", () => {
   for (const [kind, heading] of [
+    ["postgres-deep", "Database error (23505): Failed to save the task"],
     ["postgres", "Database error (23505): duplicate key value"],
     ["postgres-wrapped", "Database error (23505): Failed to save the task"],
     ["drizzle-unreachable", "Database error (ECONNREFUSED)"],

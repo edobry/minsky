@@ -11,6 +11,7 @@ export { getErrorMessage } from "../errors/index";
 
 import { getErrorMessage } from "../errors/index";
 import {
+  CACHE_FILE_CODES,
   formatModelFetchDiagnostics,
   getHttpErrorStatus,
   getModelFetchDiagnostics,
@@ -24,9 +25,6 @@ const AUTHORED_CACHE_CODES = ["CONNECTION_FAILED", "NO_FETCHER"];
 function isAuthoredCacheError(error: unknown): error is ModelCacheError {
   return error instanceof ModelCacheError && AUTHORED_CACHE_CODES.includes(error.code ?? "");
 }
-
-/** Codes from reading or writing the model cache's files. */
-const CACHE_FILE_CODES = ["EACCES", "ENOENT", "ENOSPC", "EPERM", "EROFS"];
 
 /** The reason for a failure on this machine, in words written here. */
 function localReason({ errorType, code }: ModelFetchDiagnostics): string | undefined {
@@ -44,7 +42,7 @@ function localReason({ errorType, code }: ModelFetchDiagnostics): string | undef
 }
 
 /** What a refresh failure may say: a local reason when one is known, else its bounded fields. */
-function describeRefreshFailure(error: unknown): string {
+export function describeRefreshFailure(error: unknown): string {
   // The cache service's wrapper carries the diagnostics of the failure it wraps.
   const wrapped =
     error instanceof ModelCacheError && error.code === "REFRESH_FAILED"

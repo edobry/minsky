@@ -24,6 +24,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { DefaultAICompletionService } from "@minsky/domain/ai/completion-service";
 import { DefaultAIConfigurationService } from "@minsky/domain/ai/config-service";
 import { DefaultModelCacheService } from "@minsky/domain/ai/model-cache/cache-service";
+import { AnthropicModelFetcher } from "@minsky/domain/ai/model-cache/fetchers/anthropic-fetcher";
 import { MorphModelFetcher } from "@minsky/domain/ai/model-cache/fetchers/morph-fetcher";
 import { refreshSingleProvider, refreshAllProviders } from "@minsky/domain/ai/provider-operations";
 import { handleCliError } from "../../../../cli/utils/error-handler";
@@ -37,7 +38,17 @@ export const MARKERS = {
 export const RESULT_PREFIX = "@@RESULT ";
 
 export interface ProbeScenario {
-  kind: "refresh-single" | "refresh-all" | "thrown" | "stream" | "complete" | "cli-error";
+  /** `cache-all` is the cache service's own bulk refresh, with the thrown failure. */
+  kind:
+    | "refresh-single"
+    | "refresh-all"
+    | "thrown"
+    | "cache-all"
+    | "stream"
+    | "complete"
+    | "cli-error";
+  /** The listing request is aborted, as its time limit would abort it. */
+  abortListing?: boolean;
   /** Listing response status for the refresh kinds. */
   status?: number;
   statusText?: string;
@@ -65,6 +76,7 @@ export type CliErrorKind =
   | "socket"
   | "postgres"
   | "postgres-wrapped"
+  | "postgres-deep"
   | "drizzle-unreachable"
   | "driver-connection"
   | "sqlite";
@@ -92,6 +104,10 @@ async function cliFailure(kind: CliErrorKind): Promise<unknown> {
       return serverError();
     case "postgres-wrapped":
       return new Error("Failed to save the task", { cause: serverError() });
+    case "postgres-deep":
+      return new Error("Failed to save the task", {
+        cause: new Error("the repository failed", { cause: serverError() }),
+      });
     case "driver-connection":
       return Object.assign(new Error("write CONNECT_TIMEOUT"), { code: "CONNECT_TIMEOUT" });
     case "drizzle-unreachable": {
@@ -141,10 +157,16 @@ async function run(scenario: ProbeScenario): Promise<void> {
   }
   // A wrong or ignored base URL would send the request to the real provider. Refuse instead.
   const realFetch = globalThis.fetch;
+  let sent = 0;
   globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.hostname !== "127.0.0.1") {
       return Promise.reject(new Error("probe refused a request outside loopback"));
+    }
+    // The connection check goes through; the listing after it is cut off.
+    sent += 1;
+    if (scenario.abortListing && sent === 2) {
+      return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
     }
     return realFetch(input, init);
   }) as typeof fetch;
@@ -185,11 +207,12 @@ async function run(scenario: ProbeScenario): Promise<void> {
     cacheDir: join(home, ".cache", "minsky", "models"),
   });
   cacheService.registerFetcher(new MorphModelFetcher());
+  cacheService.registerFetcher(new AnthropicModelFetcher());
   if (scenario.blockCacheDir) {
     await mkdir(home, { recursive: true });
     await writeFile(join(home, ".cache"), "");
   }
-  if (scenario.kind === "thrown") {
+  if (scenario.kind === "thrown" || scenario.kind === "cache-all") {
     cacheService.registerFetcher({
       provider,
       validateConnection: async () => true,
@@ -221,6 +244,8 @@ async function run(scenario: ProbeScenario): Promise<void> {
       const completion = new DefaultAICompletionService(configuration);
       // Drained: the failure is what matters.
       await Array.fromAsync(completion.stream({ provider, prompt: "synthetic prompt" }));
+    } else if (scenario.kind === "cache-all") {
+      await cacheService.refreshAllProviders({ [provider]: { apiKey: MARKERS.key } });
     } else if (scenario.kind === "refresh-all") {
       await refreshAllProviders(
         configService,

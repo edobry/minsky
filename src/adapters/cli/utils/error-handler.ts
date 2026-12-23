@@ -139,6 +139,8 @@ export function handleCliError(error: unknown): never {
       log.cliError(`Command: ${error.command}`);
     }
   } else if (isDatabaseError(error)) {
+    // The driver's error can sit further down the chain than the fields read below.
+    const driverCode = causeChain(error).find((link) => typeof link.code === "string")?.code;
     // Access postgres driver error properties which are not in standard TypeScript types
     // These properties (code, severity, schema, table, detail, hint, constraint) are
     // specific to the postgres/pg driver error objects.
@@ -146,7 +148,7 @@ export function handleCliError(error: unknown): never {
       originalError?: Record<string, unknown>;
       cause?: Record<string, unknown>;
     };
-    const code = anyErr?.code || anyErr?.originalError?.code || anyErr?.cause?.code;
+    const code = anyErr?.code || anyErr?.originalError?.code || anyErr?.cause?.code || driverCode;
     const rawMessage =
       anyErr?.message || anyErr?.originalError?.message || String(normalizedError.message);
     const detail = anyErr?.detail || anyErr?.originalError?.detail || anyErr?.cause?.detail;
@@ -243,30 +245,36 @@ const DRIVER_CONNECTION_CODES = [
   "CONNECTION_ENDED",
 ];
 
+/** The error and everything it wraps, outermost first. */
+function causeChain(error: unknown): Record<string, unknown>[] {
+  const chain = new Set<Record<string, unknown>>();
+  const pending: unknown[] = [error];
+  while (pending.length > 0) {
+    const current = pending.shift();
+    if (typeof current !== "object" || current === null) continue;
+    const link = current as Record<string, unknown>;
+    if (chain.has(link)) continue;
+    chain.add(link);
+    pending.push(link.cause, link.originalError);
+  }
+  return [...chain];
+}
+
 /**
  * Whether the error, or one it wraps, certainly came from a database: a driver's or the query
  * builder's own class, or a code only the driver uses. A `code` alone says nothing, since AI
  * providers, the file system and sockets set one too.
  */
 function isDatabaseError(error: unknown): boolean {
-  const seen = new Set<unknown>();
-  const pending: unknown[] = [error];
-  while (pending.length > 0) {
-    const current = pending.pop();
-    if (typeof current !== "object" || current === null || seen.has(current)) continue;
-    seen.add(current);
-    const { code, cause, originalError } = current as Record<string, unknown>;
-    if (
-      current instanceof postgres.PostgresError ||
-      current instanceof DrizzleQueryError ||
-      current instanceof SQLiteError ||
-      DRIVER_CONNECTION_CODES.includes(code as string)
-    ) {
-      return true;
-    }
-    pending.push(cause, originalError);
-  }
-  return false;
+  return causeChain(error).some((link) => {
+    const value: unknown = link;
+    return (
+      value instanceof postgres.PostgresError ||
+      value instanceof DrizzleQueryError ||
+      value instanceof SQLiteError ||
+      DRIVER_CONNECTION_CODES.includes(link.code as string)
+    );
+  });
 }
 
 /**

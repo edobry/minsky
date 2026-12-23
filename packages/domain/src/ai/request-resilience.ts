@@ -88,7 +88,10 @@ export function isProviderHealthSignal(error: unknown): boolean {
 
   // Message-shape fallback for input errors raised outside the provider
   // services (or by an older code path that predates ProviderInputError).
-  const msg = String((error as Error)?.message || "");
+  // A transformed completion error's message carries no provider text (mt#6146), so read the
+  // provider's own words from the error it kept. They are only matched here, never printed.
+  const original = (error as { details?: { originalError?: Error } })?.details?.originalError;
+  const msg = `${(error as Error)?.message || ""}\n${original?.message || ""}`;
   return !/invalid_request_error|maximum input length|maximum context length|reduce the length/i.test(
     msg
   );

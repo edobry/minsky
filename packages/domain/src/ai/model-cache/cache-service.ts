@@ -24,6 +24,7 @@ import {
   formatModelFetchDiagnostics,
   getModelFetchDiagnostics,
 } from "./fetchers/validate-bearer-connection";
+import { describeRefreshFailure } from "../error-utils";
 
 /**
  * Default cache configuration
@@ -267,9 +268,7 @@ export class DefaultModelCacheService implements ModelCacheService {
           return Promise.resolve();
         }
         return this.refreshProvider(provider, config).catch((error) => {
-          log.error(
-            `Failed to refresh provider ${provider}: ${formatModelFetchDiagnostics(error)}`
-          );
+          log.error(`Failed to refresh provider ${provider}: ${describeRefreshFailure(error)}`);
           // Continue with other providers even if one fails
         });
       });
