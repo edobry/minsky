@@ -413,26 +413,10 @@ export function collectDescendantPids(
   return descendants;
 }
 
-/**
- * `process.kill` is on the real `NodeJS.Process` type and present at runtime in
- * both Node and Bun, but this repo's legacy ambient `process` shim
- * (`src/types/node.d.ts`) omits it — the same gap `src/mcp/orphan-exit.ts`
- * documents for `process.ppid`, and the same cast it establishes.
- */
-function rawKill(pid: number, signal: NodeJS.Signals | 0): void {
-  // Intersection cast, not `as unknown as` — the narrower form the repo already
-  // uses at `orphan-exit.ts:93` for the same shim gap, and the one
-  // `custom/no-excessive-as-unknown` accepts.
-  (process as typeof process & { kill(pid: number, signal: NodeJS.Signals | 0): void }).kill(
-    pid,
-    signal
-  );
-}
-
 /** Whether `pid` still exists. Signal 0 checks liveness without delivering. */
 function isProcessAlive(pid: number): boolean {
   try {
-    rawKill(pid, 0);
+    process.kill(pid, 0);
     return true;
   } catch {
     return false;
@@ -442,7 +426,7 @@ function isProcessAlive(pid: number): boolean {
 /** Signal `pid`, swallowing the race where it already exited. */
 function signalPid(pid: number, signal: NodeJS.Signals): boolean {
   try {
-    rawKill(pid, signal);
+    process.kill(pid, signal);
     return true;
   } catch {
     // ESRCH: already gone — the outcome we wanted. EPERM: not ours to kill,

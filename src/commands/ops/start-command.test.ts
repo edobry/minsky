@@ -639,11 +639,6 @@ describe("adoptionSweeperTick", () => {
 // Unit tests: mt#3351 — container-compatible callsite check (GitHub API)
 // ---------------------------------------------------------------------------
 
-// Built with plain `Uint8Array` rather than `Buffer.alloc`/`Buffer.concat`:
-// `src/types/node.d.ts` (a legacy fallback ambient declaration scoped to the
-// root tsconfig project this test file compiles under) only declares
-// `Buffer.from(...)`, not the static `alloc`/`concat` helpers — a
-// pre-existing gap, not something to "fix" as part of this task.
 const textEncoder = new TextEncoder();
 
 /** Write `text`'s ASCII/UTF-8 bytes into `target` at `offset`, truncating at `target`'s end. */

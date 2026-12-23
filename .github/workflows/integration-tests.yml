@@ -60,6 +60,8 @@ on:
       # The migration guard suite below runs the Reviewer's own migration code.
       - "services/reviewer/src/db/**"
       - "services/reviewer/migrations/**"
+      # A step below runs this script, and `scripts/**` is not listed.
+      - "scripts/verify-transcript-attachment-ingest.ts"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/integration-tests.yml"
@@ -247,22 +249,22 @@ jobs:
             tests/integration/transcript-check.integration.test.ts \
             tests/integration/postgres-client-bounded-socket.integration.test.ts \
             tests/integration/engprod-ledger-suppression-verdict.integration.test.ts \
-            tests/integration/transcript-divergence-verdict-update.integration.test.ts
+            tests/integration/transcript-divergence-verdict-update.integration.test.ts \
+            tests/integration/transcript-attachment-parent-row.integration.test.ts
 
-        # HELD OUT until mt#3509 lands (mt#3482 / PR #2503 R1):
-        #
-        #   tests/integration/transcript-attachment-parent-row.integration.test.ts
-        #   bun scripts/verify-transcript-attachment-ingest.ts
-        #
-        # Both need `agent_transcript_attachments`, and the migrate step above
-        # does not create it: on a fresh database `persistence migrate --execute`
-        # plans 83 pending, reports "Applied 34", exits 0, and leaves that table
-        # (migration 0039) absent — reproduced locally and by this very job on
-        # PR #2503. Wiring them in now would make this job red for a reason that
-        # has nothing to do with what they assert. Re-wire them as part of
-        # mt#3509 — that task's acceptance tests include the fresh-migrate check
-        # these two depend on. Until then both remain runnable locally against a
-        # database that has the table; see the mt#3482 PR body for their output.
+      # The whole first ingest of a conversation with an attachment (mt#3482).
+      # The script skips with exit 0 when it gets no address, so the step also
+      # asks for the line that only a finished, passing run prints.
+      - name: Attachment ingest against real Postgres (Postgres suites)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        env:
+          VERIFY_POSTGRES_URL: ${{ env.INTEGRATION_POSTGRES_URL }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/attachment-ingest.log"
+          bun scripts/verify-transcript-attachment-ingest.ts 2>&1 | tee "$log"
+          grep -q '^RESULT: PASS' "$log"
 
       # Starts its own two servers, from the image the step above pulled.
       - name: Integration (unmerged-migration guard)
