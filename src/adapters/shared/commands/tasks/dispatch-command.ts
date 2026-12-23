@@ -21,9 +21,15 @@
  * and would otherwise never see the internal status-set/session-start calls this command makes
  * in-process. See that hook's `resolveTargetTaskId` for the DISPATCH_TOOL branch.
  *
- * Crash-safety (mt#2695): a dispatch that fails mid-pipeline — after the status walk +
+ * Title mode (mt#6105): the call creates its own task, so it walks it to READY like an
+ * existing one, and if anything after the creation throws it CLOSES that task and names it in
+ * the error (`dispatch-minted-task.ts`). It does not leave it for a resume: the caller never
+ * had its id. A session already started is named too and left in place.
+ *
+ * Crash-safety (mt#2695): a `taskId` dispatch that fails mid-pipeline — after the status walk +
  * session_start but before prompt generation completes — is made re-dispatchable by RESUME,
- * not rollback. A repeat `tasks_dispatch taskId:...` call detects the stranded state (task
+ * not rollback. (A title-mode call whose process dies runs no cleanup; a `taskId` call for the
+ * task it left takes this path.) A repeat `tasks_dispatch taskId:...` call detects the stranded state (task
  * IN-PROGRESS + a session with `SessionStatus.CREATED`, i.e. no commits yet) and completes the
  * remaining step (prompt generation) against the existing session instead of refusing or
  * rolling back the status/session. Resume was chosen deliberately over rollback: it is
@@ -61,12 +67,18 @@ import {
   ENFORCEMENT_ENABLED as BARE_PROHIBITION_ENFORCEMENT_ENABLED,
 } from "@minsky/domain/validation/negative-constraint";
 import { sessionStartCallerDir } from "../session/session-start-caller-dir";
+import { closingMintedTask, walkTaskToReady } from "./dispatch-minted-task";
+import type { MintedTask } from "./dispatch-minted-task";
+import { startDispatchSession } from "./dispatch-session-start";
+import type { DispatchSessionStarter } from "./dispatch-session-start";
 
 const tasksDispatchParams = {
   title: {
     schema: z.string().optional(),
     description:
-      "Title for a new subtask. Required unless `taskId` is provided (existing-task mode).",
+      "Title for a new subtask. Required unless `taskId` is provided (existing-task mode). " +
+      "The new task is walked to READY and dispatched; if anything fails after it is created, " +
+      "it is closed and the error names it.",
     required: false,
   },
   taskId: {
@@ -348,9 +360,15 @@ export function createTasksDispatchCommand(
    * or warming-up tracker degrades to "skip the write" — same as the
    * pre-mt#3017 behavior — well before it could stall Step 5.
    */
-  getTracker?: () => Promise<SubagentDispatchTracker | null>
+  getTracker?: () => Promise<SubagentDispatchTracker | null>,
+  startSession: DispatchSessionStarter = startDispatchSession
 ) {
-  return {
+  const taskDeps = () => ({
+    persistenceProvider: getPersistenceProvider(),
+    taskService: getTaskService(),
+  });
+
+  const command = {
     id: "tasks.dispatch",
     name: "dispatch",
     description:
@@ -358,7 +376,9 @@ export function createTasksDispatchCommand(
     parameters: tasksDispatchParams,
     execute: async (
       params: InferParams<typeof tasksDispatchParams>,
-      context?: { interface?: string }
+      context?: { interface?: string },
+      // Filled as title mode creates things, so the wrapper below knows what to close.
+      minted: MintedTask = {}
     ) => {
       const p = params;
 
@@ -449,37 +469,10 @@ export function createTasksDispatchCommand(
         taskId = normalizeTaskIdInput(p.taskId);
         log.debug("[tasks.dispatch] Existing-task mode", { taskId });
 
-        const { getTaskStatusFromParams, setTaskStatusFromParams } = await import(
-          "@minsky/domain/tasks"
-        );
         const { TASK_STATUS } = await import("@minsky/domain/tasks/taskConstants");
-        // mt#3010: the walk's shape (TODO -> PLANNING -> READY) is now derived
-        // from the "implementation" workflow's transition graph in the
-        // registry instead of hand-chained `if (status === TODO) ...` /
-        // `if (status === PLANNING) ...` branches — same registry
-        // BIND_ADVANCE_SEAM_STATUS the spec-read guard keys on.
-        const { computeStatusWalkPath, BIND_ADVANCE_SEAM_STATUS } = await import(
-          "@minsky/domain/tasks/workflows"
-        );
-        const persistenceProvider = getPersistenceProvider();
-        const taskService = getTaskService();
 
-        let status = await getTaskStatusFromParams(
-          { taskId },
-          { persistenceProvider, taskService }
-        );
-
-        const walkPath = status
-          ? (computeStatusWalkPath(status, BIND_ADVANCE_SEAM_STATUS) ?? [])
-          : [];
-        for (const nextStatus of walkPath) {
-          await setTaskStatusFromParams(
-            { taskId, status: nextStatus },
-            { persistenceProvider, taskService }
-          );
-          statusWalk.push(nextStatus);
-          status = nextStatus;
-        }
+        const { status, walked } = await walkTaskToReady(taskId, taskDeps());
+        statusWalk.push(...walked);
 
         if (status !== TASK_STATUS.READY) {
           // Crash-safety (mt#2695): RESUME, not rollback. Chosen deliberately — see module
@@ -550,6 +543,10 @@ export function createTasksDispatchCommand(
       } else {
         // New-task mode: create the task, optionally wire a parent edge.
         log.debug("[tasks.dispatch] Creating task", { title: p.title, parent: p.parentTaskId });
+        // A prose scope is refused here: past this point the call has created a task.
+        const { parseScopeFileList } = await import("@minsky/domain/session/prompt-generation");
+        parseScopeFileList(p.scope, "/");
+
         const { createTaskFromTitleAndSpec } = await import("@minsky/domain/tasks");
         const taskResult = await createTaskFromTitleAndSpec(
           {
@@ -563,6 +560,8 @@ export function createTasksDispatchCommand(
         );
 
         taskId = taskResult.id;
+        minted.taskId = taskId;
+        minted.spec = p.description || p.instructions;
         log.debug("[tasks.dispatch] Task created", { taskId });
 
         if (p.parentTaskId) {
@@ -574,6 +573,9 @@ export function createTasksDispatchCommand(
             log.warn(`[tasks.dispatch] Failed to set parent: ${err}`);
           }
         }
+
+        // mt#6105: a new task is TODO, where no session may start.
+        statusWalk.push(...(await walkTaskToReady(taskId, taskDeps())).walked);
       }
 
       // Step 3: Start a session for the task — SKIPPED when resuming a stranded dispatch
@@ -592,48 +594,26 @@ export function createTasksDispatchCommand(
         });
       } else {
         log.debug("[tasks.dispatch] Starting session", { taskId });
-        const { SessionService } = await import("@minsky/domain/session/session-service");
-        const { createGitService } = await import("@minsky/domain/git");
-        const { createWorkspaceUtils } = await import("@minsky/domain/workspace");
-        const { getRepositoryBackendFromConfig } = await import(
-          "@minsky/domain/session/repository-backend-detection"
-        );
-        const { getCurrentSession } = await import("@minsky/domain/workspace");
-        const { execAsync } = await import("@minsky/shared/exec");
-        const gitService = createGitService();
-        const taskService = getTaskService();
-
-        const service = new SessionService({
-          sessionProvider: dispatchSessionProvider,
-          gitService,
-          taskService,
-          workspaceUtils: createWorkspaceUtils(dispatchSessionProvider),
-          getCurrentSession: async (repoPath: string) =>
-            (await getCurrentSession(repoPath, execAsync, dispatchSessionProvider)) ?? null,
-          getRepositoryBackend: getRepositoryBackendFromConfig,
-        });
-
-        const sessionResult = await service.start({
-          task: taskId,
-          quiet: true,
-          skipInstall: false,
-          noStatusUpdate: false,
+        const sessionResult = await startSession({
+          taskId,
           // mt#5417: CLI-only caller location; see sessionStartCallerDir.
           callerDir: sessionStartCallerDir(context),
+          sessionProvider: dispatchSessionProvider,
+          taskService: getTaskService(),
         });
 
         if (!sessionResult?.sessionId) {
+          if (!isExistingTaskMode) throw new Error("session start returned no session");
           return {
             success: false,
-            error: isExistingTaskMode
-              ? `Session start failed for task ${taskId}`
-              : `Task ${taskId} created but session start failed`,
+            error: `Session start failed for task ${taskId}`,
             taskId,
             harness,
           };
         }
 
         sessionId = sessionResult.sessionId;
+        minted.sessionId = sessionId;
         log.debug("[tasks.dispatch] Session started", { sessionId });
       }
 
@@ -796,7 +776,7 @@ export function createTasksDispatchCommand(
         mode: isExistingTaskMode ? "existing" : "created",
         taskId,
         parentTaskId: isExistingTaskMode ? undefined : p.parentTaskId,
-        statusWalk: isExistingTaskMode ? statusWalk : undefined,
+        statusWalk,
         // mt#2695: true when this dispatch resumed a stranded session left by a prior dispatch
         // that crashed after session creation but before prompt generation, rather than
         // creating a new session.
@@ -814,4 +794,6 @@ export function createTasksDispatchCommand(
       };
     },
   };
+
+  return { ...command, execute: closingMintedTask(taskDeps, command.execute) };
 }

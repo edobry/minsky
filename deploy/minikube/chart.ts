@@ -250,8 +250,7 @@ export function workload(
   app: Workload,
   image: string,
   target?: Database,
-  clientTls = false,
-  protectedProfile = false
+  clientTls = false
 ) {
   const db = app === "db";
   const uid = db ? 999 : 10001;
@@ -296,9 +295,6 @@ export function workload(
         ...container.env,
         { name: "MINSKY_PERSISTENCE_POSTGRES_TLS_DIR", value: tlsPath },
         ...(app === "reviewer" ? [{ name: "MINSKY_REVIEWER_MIGRATIONS", value: "verify" }] : []),
-        ...(protectedProfile
-          ? [{ name: "MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT", value: "true" }]
-          : []),
       ]
     : container.env;
   const pod = {
