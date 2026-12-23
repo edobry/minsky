@@ -19,7 +19,6 @@ import { existsSync } from "node:fs";
 import { directoryRemains, removeDirectory } from "../utils/directory-jobs";
 import { getSessionsDir } from "@minsky/shared/paths";
 import type { GitServiceInterface } from "../git/types";
-import { taskIdToBranchName } from "../tasks/task-id";
 import type { PersistenceProvider } from "../persistence/types";
 import { checkWorkspaceGitStateForDelete } from "./session-workspace-git-state-guard";
 import {
@@ -123,8 +122,9 @@ export interface DeleteSessionResult {
  * Using proper dependency injection for better testability
  *
  * Returns a structured result so callers can surface error messages.
- * Also removes the session's workspace directory from the filesystem and
- * deletes the remote git branch if one exists.
+ * Also removes the session's workspace directory from the filesystem. The
+ * session's branch on the remote is left alone: it can be the only copy of
+ * somebody's work (mt#6040).
  */
 export async function deleteSessionImpl(
   params: SessionDeleteParams,
@@ -181,14 +181,14 @@ export async function deleteSessionImpl(
   // Retrieve the session record so we can determine the branch name
   const sessionRecord = await deps.sessionDB.getSession(resolvedSessionId);
 
-  // Compute the workspace dir once — used for both remote branch deletion and directory removal
+  // Compute the workspace dir once — used by the guard below and by directory removal
   const sessionWorkspaceDir = `${getSessionsDir()}/${resolvedSessionId}`;
 
   // mt#3021 SC2: MERGE_HEAD/uncommitted-changes guard — runs INSIDE this
   // function (not only at the `session cleanup` command layer, which is the
   // ONLY existing safety check and which this incident's actual deletion
   // path bypassed entirely by calling deleteSessionImpl directly). Gates
-  // BOTH the remote-branch deletion below AND the local removal — unconditional
+  // the local removal below — unconditionally
   // with respect to any caller-supplied `force`: an agent that has already
   // reasoned itself into "safe to force" is exactly the failure mode this
   // guard exists to stop (see the mt#3021 spec's design decision). Only the
@@ -303,37 +303,6 @@ export async function deleteSessionImpl(
         relatedSessionId: resolvedSessionId,
         relatedTaskId: sessionRecord?.taskId,
       });
-    }
-  }
-
-  // Delete the remote git branch if a git service is available
-  if (deps.gitService && sessionRecord) {
-    // Prefer the stored branch name (persisted since mt#782), fall back to
-    // computing from taskId for sessions created before that change.
-    const branchName =
-      sessionRecord.branch ||
-      (sessionRecord.taskId ? taskIdToBranchName(sessionRecord.taskId) : resolvedSessionId);
-
-    if (fsOps.existsSync(sessionWorkspaceDir)) {
-      try {
-        log.debug(`Deleting remote branch '${branchName}' for session '${resolvedSessionId}'`);
-        await deps.gitService.execInRepository(
-          sessionWorkspaceDir,
-          `push origin --delete ${branchName}`
-        );
-        log.debug(`Successfully deleted remote branch '${branchName}'`);
-      } catch (error) {
-        const msg = getErrorMessage(error);
-        // Remote branch not existing is not an error — git exits with non-zero in that case.
-        // Log at debug level; the deletion continues regardless.
-        log.debug(
-          `Remote branch '${branchName}' does not exist or could not be deleted (non-fatal): ${msg}`
-        );
-      }
-    } else {
-      log.debug(
-        `Session workspace directory does not exist, skipping remote branch deletion: ${sessionWorkspaceDir}`
-      );
     }
   }
 

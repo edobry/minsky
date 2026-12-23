@@ -213,7 +213,10 @@ describe("ConflictDetectionService", () => {
      * - the second execAsync call (the merge itself) throws to simulate a conflict
      * - the third execAsync call (git status --porcelain after merge fails) returns statusOutput
      */
-    function makeServiceWithStatusOutput(statusOutput: string): ConflictDetectionService {
+    function makeServiceWithStatusOutput(
+      statusOutput: string,
+      mergeError: Error = new Error("merge failed: conflicts")
+    ): ConflictDetectionService {
       let callIndex = 0;
       const mockExecAsync = mock((_cmd: string) => {
         callIndex++;
@@ -223,7 +226,7 @@ describe("ConflictDetectionService", () => {
         }
         if (callIndex === 2) {
           // git merge <branch> — simulate conflict by throwing
-          return Promise.reject(new Error("merge failed: conflicts"));
+          return Promise.reject(mergeError);
         }
         if (callIndex === 3) {
           // git status --porcelain
@@ -242,6 +245,17 @@ describe("ConflictDetectionService", () => {
 
       return new ConflictDetectionService(mockDeps);
     }
+
+    test("a failed merge with no unmerged path rethrows the merge error (mt#5745)", async () => {
+      const mergeError = new Error("merge refused");
+      const service = makeServiceWithStatusOutput(" M src/dirty.ts\n", mergeError);
+
+      await expect(
+        service.mergeWithConflictPrevention(testRepoPath, "origin/main", sessionBranch, {
+          skipConflictCheck: true,
+        })
+      ).rejects.toBe(mergeError);
+    });
 
     test("AU status code surfaces as hasConflicts=true with correct file path", async () => {
       const service = makeServiceWithStatusOutput("AU src/added-by-us.ts\n");

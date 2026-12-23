@@ -364,7 +364,9 @@ function makeProductionExecDeps(): ExecDeps {
     bunBuild({ cwd, bundlePath, sourcePath }): number {
       return buildAside(bundlePath, (outDir, entryName) => {
         const args = bunBuildArgs({ outDir, entryName, sourceEntry: sourcePath });
-        return spawnSync("bun", args, { cwd, stdio: "inherit" }).status ?? 1;
+        // Stdout belongs to the command that runs next (`--json`, MCP stdio), so whatever the
+        // build prints goes to stderr.
+        return spawnSync("bun", args, { cwd, stdio: ["inherit", 2, "inherit"] }).status ?? 1;
       });
     },
   };

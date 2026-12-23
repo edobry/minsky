@@ -143,8 +143,12 @@ export class MassDeletionGuardError extends MinskyError {
  * sum while still firing an order of magnitude faster than the 1800s (30m)
  * MCP-transport abort this class replaces, so a genuinely stuck commit is
  * diagnosable within the same call instead of only after the client gives up.
+ *
+ * Two more minutes since the type checks of a commit wait for a place among those of the whole
+ * machine: at most 120 s (`TYPECHECK_PLACE_WAIT_MS`, `src/hooks/pre-commit-typecheck.ts`, which
+ * has the sums). The bound grew by exactly that wait, so the other steps have the room they had.
  */
-export const DEFAULT_COMMIT_PHASE_TIMEOUT_MS = 10 * 60 * 1000;
+export const DEFAULT_COMMIT_PHASE_TIMEOUT_MS = 12 * 60 * 1000;
 
 /**
  * Default wall-clock bound for the PUSH phase — mt#3049, raised from 2 to 10

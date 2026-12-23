@@ -138,6 +138,8 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "capacity.promotions": "reads",
   // Reads the local sign-ins and returns plan names only (mt#5961).
   "capacity.plans": "reads",
+  // Reads two local files until capacity is back; writes nothing and refuses over MCP.
+  "capacity.wait": "reads",
 
   // --- changesets ---------------------------------------------------------
   "changeset.get": "reads",
@@ -369,6 +371,9 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.pointings.list": "reads",
   "tasks.pointings.candidates": "reads",
   "tasks.expire-remainder": "mutates",
+  "tasks.main-goal.set": "mutates",
+  "tasks.main-goal.clear": "mutates",
+  "tasks.main-goal.list": "reads",
   // mt#5132: the package-lifecycle sweep (close + release; dry-run default)
   // and the SessionEnd hook's conversation-scoped release.
   "tasks.packages.sweep": "mutates",

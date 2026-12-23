@@ -105,6 +105,8 @@ is placed by cost, following common practice for large suites:
   stages a file of theirs. A change in `src/` that breaks a script or a hook is
   not caught at commit time; CI catches it, as it does `services/`, `infra` and
   `deploy`.
+  Each checker process first takes one of the places for type checks that the
+  whole machine shares, see "Type checks share the machine" below.
 - **Pre-push** (`.husky/pre-push` → `scripts/run-tests-gated.ts`) — the local test
   gate, run less often (before code is shared). Runs tests from the list CI runs
   (`scripts/run-tests-main.ts`) and judges the run **fail-closed** by its own report, so
@@ -424,13 +426,47 @@ The pre-commit hooks are optimized for fast execution:
 **Typical execution times**:
 
 - Code formatting: < 1 second
-- TypeScript type check: a few seconds
+- TypeScript type check: a few seconds, plus up to two minutes of waiting for a
+  place when other workspaces check at the same time
 - ESLint validation: a few seconds
 - ESLint rule tests: < 1 second
 - Secret scanning: < 1 second
 - Full unit suite: NOT run here — pre-push runs a change-scoped selection, CI runs it whole
 
-**Total pre-commit time**: seconds, not minutes (the full suite no longer runs at commit time)
+**Total pre-commit time**: seconds, not minutes, on a machine that is otherwise
+idle (the full suite no longer runs at commit time). On a machine where many
+workspaces commit at once the type check can wait up to two minutes for a place.
+
+### Type checks share the machine
+
+A type check takes 1 to 2 GB of memory. So at most two checker processes run at
+the same time on one machine, over all workspaces: those of the commit hook and
+those of `validate typecheck`. The merge check is outside this limit, because
+every merge waits for it. On CI (`CI=true` or `CI=1`) nothing is limited.
+
+- **Waiting.** The checks of one commit wait up to 120 seconds together, those of
+  one `validate typecheck` call up to 300 seconds. After that a check runs anyway
+  and says so (`no place after waiting ..., checking anyway`). The hook prints how
+  long a check waited when it was a second or more; `validate typecheck` returns
+  `waitedForPlaceMs` and `ranWithoutPlace`. The time limit of a check itself (60
+  seconds in the hook) starts after the wait.
+- **The number of places.** The default is two. To change it for a machine, write
+  the number into the file `~/.local/state/minsky/machine-slots/typecheck/limit`
+  (`0` turns the limit off):
+
+  ```bash
+  mkdir -p ~/.local/state/minsky/machine-slots/typecheck
+  echo 3 > ~/.local/state/minsky/machine-slots/typecheck/limit
+  ```
+
+  The folder is under the home folder that the system's user database names, not
+  under `$HOME`, so a process with an isolated `HOME` shares the same places.
+
+- **A process that died** holds no place: the places are locks of the operating
+  system on the `place-<n>.db` files in that folder. The files can be deleted
+  while no check runs.
+- **`session commit`** allows its commit phase 12 minutes by default
+  (`commitTimeoutMs`), which includes the wait.
 
 ## Configuration Files
 

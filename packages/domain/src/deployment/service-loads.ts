@@ -113,6 +113,10 @@ export const COMPUTED_LOADS: Readonly<Record<string, ComputedLoad>> = {
     data: ["services/*/deploy.config.ts"],
     why: "imports the deploy.config.ts of a service it is asked about, and keeps it",
   },
+  "packages/domain/src/persistence/migration-rule.ts": {
+    places: 1,
+    why: "the file of an npm package (Postgres' parser), which only an install or a build changes",
+  },
   "packages/domain/src/persistence/postgres-migration-operations.ts": {
     places: 2,
     data: [DOMAIN_MIGRATIONS],

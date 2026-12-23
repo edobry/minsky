@@ -843,6 +843,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "compose-step",
+    {
+      interventions: [injectAgent, recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on a count of tool calls and on who started the turn, never on prose. The end-of-turn half only records: it compares the closing message with the tool's answer and writes one of four outcomes.",
+    },
+  ],
+  [
     "record-connector-call",
     {
       interventions: [recordFramework],
