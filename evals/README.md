@@ -76,7 +76,9 @@ A row is `verified` or `differs` when the loads can be compared with the rules' 
 nested `CLAUDE.md` files.
 `failed` means the hooks fired but the root file did not load, or the export sat somewhere that
 cannot be measured. `unmeasured` means a control hook or the intended read did not happen. Neither
-of the last two means that no rules loaded. The results hold paths, reasons, sizes, counts and
+of the last two means that no rules loaded. `aborted` means the client timed out, could not be
+started or returned unreadable output; such a row holds no comparison and no `effect`. `--repeat`
+stops before any run if a planned row is not stored. The results hold paths, reasons, sizes, counts and
 hashes, and no prompt, reply or personal instruction text. This probe is for macOS.
 
 Not handled yet: editing an existing file without reading it first (the client completes no such

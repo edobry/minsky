@@ -342,12 +342,20 @@ def session(text, args, env, cwd):
                 models=sorted(report.get('modelUsage', {}))), None
 
 
+def target_path(tool, path):
+    """The file a run is about: the creating tools get a name that does not exist yet."""
+    if tool in ('Write', 'Edit-new'):
+        return str(Path(path).with_name('9999_measure_probe.sql'))
+    return path
+
+
 def run_case(case, path, checkouts, rules, events, model, home, tool=None):
     cwd_checkout, file_checkout, add_dir, subagent = CASES.get(case, CASES['checkout'])
     checkout = checkouts[file_checkout]
-    if tool in ('Write', 'Edit-new'):
-        path = str(Path(path).with_name('9999_measure_probe.sql'))
+    path = target_path(tool, path)
     target = checkout/path
+    # Runs share the checkouts, so each leaves the target as it found it.
+    original = target.read_bytes() if target.is_file() else None
     if tool in ('Edit', 'Grep', 'bash-sed'):
         target.write_text(target.read_text() + f'\n-- {OLD_MARK}\n')
     tools, allowed, extra = (tool_flags(tool) if tool else
@@ -367,10 +375,19 @@ def run_case(case, path, checkouts, rules, events, model, home, tool=None):
     row = assess(read_events(events), checkouts=checkouts, home=home, cwd_checkout=cwd_checkout,
                  target=target, expected=expected, rules=universe, subagent=subagent,
                  use=uses(tool or 'Read', target, checkout))
-    if tool in ('Edit', 'bash-sed'):
+    if failure:
+        # The client did not finish, so what arrived is not the whole run.
+        for key in ('expected', 'observed', 'observed_from', 'missing', 'unexpected'):
+            row.pop(key, None)
+        row.update(status='aborted', reason=f'client error {failure}')
+    elif tool in ('Edit', 'bash-sed'):
         row['effect'] = NEW_MARK in target.read_text()
     elif tool in ('Write', 'Edit-new'):
         row['effect'] = target.is_file()
+    if original is None:
+        target.unlink(missing_ok=True)
+    else:
+        target.write_bytes(original)
     flags = dict(tools=tools, add_dir=add_dir, subagent_model=model if subagent else None)
     return dict(case=case, cwd=cwd_checkout, file_in=file_checkout, target=path,
                 flags=flags, run=usage, **(dict(client_error=failure) if failure else {}), **row)
@@ -395,9 +412,31 @@ def startup_from_transcript(lines):
     return dict(first_request_input_tokens=total, usage=usage, skills=skills)
 
 
+def client_name(checkout):
+    return re.sub(r'[^A-Za-z0-9]', '-', str(checkout))
+
+
 def client_folder(name, checkout):
     """Whether `name` is the folder the client keeps for this checkout under its projects folder."""
-    return name == re.sub(r'[^A-Za-z0-9]', '-', str(checkout))
+    return name == client_name(checkout)
+
+
+def remove_client_folder(events, checkout, home):
+    """Remove the folder the client made for a disposable checkout, and only such a folder.
+
+    It is looked for by name too, since a client can fail before any hook reports a transcript.
+    """
+    found = {home/'.claude/projects'/client_name(checkout)}
+    for file in Path(events).glob('event.*'):
+        try:
+            transcript = json.loads(file.read_text()).get('transcript_path')
+        except ValueError:
+            continue  # intentional-swallow: read_events raises on it; cleanup must still finish
+        if transcript:
+            found.add(Path(transcript).parent)
+    for folder in found:
+        if client_folder(folder.name, checkout) and folder.is_dir():
+            shutil.rmtree(folder)
 
 
 def instructions_sent(lines, checkout):
@@ -435,16 +474,16 @@ def run_startup(variant, checkout, events, model, home):
         agents.unlink(missing_ok=True)
     flags = [flag for flag in FLAGS if flag != '--no-session-persistence']
     args = ['--model', model, *flags, '--tools', 'default', '--allowedTools', 'Read']
-    usage, failure = session(prompt(checkout/'package.json', False, None), args,
-                             clean_env(events), checkout)
-    seen = read_events(events)
-    transcripts = {Path(e['transcript_path']) for e in seen if e.get('transcript_path')}
-    lines = [json.loads(line) for path in transcripts if path.is_file()
-             for line in path.read_text().splitlines()]
-    for path in transcripts:
-        # The client made this folder for the disposable checkout; remove only such a folder.
-        if client_folder(path.parent.name, checkout) and path.parent.is_dir():
-            shutil.rmtree(path.parent)
+    try:
+        usage, failure = session(prompt(checkout/'package.json', False, None), args,
+                                 clean_env(events), checkout)
+        seen = read_events(events)
+        transcripts = {Path(e['transcript_path']) for e in seen if e.get('transcript_path')}
+        lines = [json.loads(line) for path in transcripts if path.is_file()
+                 for line in path.read_text().splitlines()]
+    finally:
+        # A client error stops the measurement from inside `session`.
+        remove_client_folder(events, checkout, home)
     status, reason = assess_startup(variant, seen, root)
     if failure:
         status, reason = 'unmeasured', f'client error {failure}'
@@ -463,7 +502,8 @@ def run_startup(variant, checkout, events, model, home):
 def repeat_entry(stored, row, model):
     return dict(case=row['case'], target=row['target'], model=model, status=row['status'],
                 run=row['run'], loads=row['loads'],
-                difference=compare_loads(stored['loads'], row['loads']))
+                difference=None if row['status'] == 'aborted'
+                else compare_loads(stored['loads'], row['loads']))
 
 
 def merge(previous, header, rows):
@@ -519,6 +559,20 @@ def main():
             events.mkdir()
             return events
 
+        if args.tool:
+            plan = [(f'tool-{tool}', 'migration', tool) for tool in args.tool]
+        else:
+            plan = [(case, label, None) for case in args.case or []
+                    for label in args.target or CORE_TARGETS]
+        if args.repeat and not args.startup:
+            # Every planned row, before the first run is paid for.
+            earlier = {(r['case'], r['target']): r for r in previous['runs']
+                       if r['status'] != 'aborted'}
+            keys = [(case, target_path(tool, TARGETS[label])) for case, label, tool in plan]
+            if absent := [f'{case} {target}' for case, target in keys
+                          if (case, target) not in earlier]:
+                raise SystemExit('no stored row to repeat: ' + ', '.join(absent))
+
         if args.startup:
             for variant in args.variant or VARIANTS:
                 # A fresh export each time: a variant edits the files it is named for.
@@ -533,18 +587,11 @@ def main():
                 if row['status'] == 'failed':
                     raise SystemExit(f'stopped: {row["reason"]}')
             return 0
-        if args.tool:
-            plan = [(f'tool-{tool}', 'migration', tool) for tool in args.tool]
-        else:
-            plan = [(case, label, None) for case in args.case
-                    for label in args.target or CORE_TARGETS]
         for case, label, tool in plan:
             row = run_case(case, TARGETS[label], checkouts, rules, events_for(f'{case}-{label}'),
                            args.model, home, tool)
             if args.repeat:
-                stored = next(r for r in previous['runs']
-                              if (r['case'], r['target']) == (row['case'], row['target']))
-                entry = repeat_entry(stored, row, args.model)
+                entry = repeat_entry(earlier[row['case'], row['target']], row, args.model)
                 previous = dict(previous, model_runs=previous['model_runs'] + 1,
                                 repeats=previous.get('repeats', []) + [entry])
                 print(json.dumps({key: entry[key] for key in (
