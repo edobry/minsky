@@ -58,6 +58,8 @@ import {
   transcriptChangedMs,
   transcriptLines,
 } from "../packages/domain/src/watch/hourly-watch-readers";
+import { lookAtStandingGoals } from "../packages/domain/src/watch/standing-goals-look";
+import { realLookDeps } from "../packages/domain/src/watch/standing-goals-store";
 
 const MINUTE_MS = 60_000;
 /** A failed check is repeated once after this long, then reported. */
@@ -98,7 +100,35 @@ async function saveState(options: WatchOptions, state: WatchState): Promise<void
   await rename(`${path}.tmp`, path);
 }
 
-async function logLook(options: WatchOptions, result: LookResult, nowMs: number): Promise<void> {
+/** What the look at the main goals did, for the log of looks. */
+export type GoalsLook =
+  | { state: "looked"; told: string[]; onTheList: string[]; messages: string }
+  | { state: "could-not-look"; reason: string };
+
+/**
+ * The fourth check (mt#6195): the look the Cockpit runs every hour, called here too, so that a
+ * night without a Cockpit is looked at. It is the same function with the same record of who
+ * was told, so no chat is told twice. Its findings go to the list in the Cockpit, not into the
+ * report for the coordinating chat.
+ */
+async function lookAtGoals(): Promise<GoalsLook> {
+  const { list, sent } = await lookAtStandingGoals(realLookDeps());
+  if (list.state === "could-not-look")
+    return { state: "could-not-look", reason: list.reason ?? "no reason given" };
+  return {
+    state: "looked",
+    told: sent.map((message) => message.goalId),
+    onTheList: list.lines.map((line) => `${line.goalId}:${line.kind}`),
+    messages: list.messages,
+  };
+}
+
+async function logLook(
+  options: WatchOptions,
+  result: LookResult,
+  nowMs: number,
+  goals: GoalsLook
+): Promise<void> {
   const row = {
     at: new Date(nowMs).toISOString(),
     coordinatorId: options.coordinatorId,
@@ -106,6 +136,7 @@ async function logLook(options: WatchOptions, result: LookResult, nowMs: number)
     quiet: result.quiet,
     messages: result.messages.map(({ n, name, key }) => ({ n, name, key })),
     ask: result.ask !== null,
+    mainGoals: goals,
   };
   await mkdir(options.dir, { recursive: true });
   await appendFile(join(options.dir, "looks.jsonl"), `${JSON.stringify(row)}\n`);
@@ -121,7 +152,14 @@ export interface WatchDeps {
   usage: (options: WatchOptions, state: WatchState) => ReturnType<typeof readNightUsage>;
   load: (options: WatchOptions) => Promise<WatchState | null>;
   save: (options: WatchOptions, state: WatchState) => Promise<void>;
-  log: (options: WatchOptions, result: LookResult, nowMs: number) => Promise<void>;
+  log: (
+    options: WatchOptions,
+    result: LookResult,
+    nowMs: number,
+    goals: GoalsLook
+  ) => Promise<void>;
+  /** The look at the main goals. It tells chats itself and never throws. */
+  goals: () => Promise<GoalsLook>;
 }
 
 /** Reads the transcript, tens of megabytes, only when it has changed since the last time. */
@@ -159,6 +197,7 @@ export const DEFAULT_WATCH_DEPS: WatchDeps = {
   load: loadState,
   save: saveState,
   log: logLook,
+  goals: lookAtGoals,
 };
 
 /** One look. A check that could not look is repeated once after five minutes. */
@@ -221,7 +260,14 @@ export async function runWatch(
     if ((await deps.load(options))?.runMs !== runMs)
       return "The hourly watch was started a second time, and that run goes on. Do nothing.";
     const { result, nowMs } = await look(options, state, deps);
-    await deps.log(options, result, nowMs);
+    // A failure here is written down as "could not look" and must not end the watch.
+    const goals = await deps.goals().catch(
+      (error: unknown): GoalsLook => ({
+        state: "could-not-look",
+        reason: getLoggableErrorSummary(error),
+      })
+    );
+    await deps.log(options, result, nowMs, goals);
     await deps.save(options, result.state);
     if (result.report) return renderReport(result, state, options.restartCommand);
     state = result.state;

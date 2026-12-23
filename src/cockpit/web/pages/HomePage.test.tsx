@@ -267,6 +267,20 @@ function stubHome({
       return json({ state: "ok", payload: { totalPending } });
     }
     if (url.includes("/api/asks")) return json({ asks: [] });
+    if (url.includes("/api/standing-goals"))
+      return json({
+        list: {
+          lookedAtMs: 1,
+          state: "looked",
+          goals: 0,
+          toldWaiting: 0,
+          messages: "on",
+          lines: [],
+          notes: [],
+        },
+        now: 2,
+        staleAfterMs: 5_400_000,
+      });
     if (url.includes("/api/widget/agents/data"))
       return json(ok({ agents: [{ liveness: "healthy" }, { liveness: "idle" }] }));
     if (url.includes("/api/widget/mcp-server-status/data"))

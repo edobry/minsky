@@ -9,11 +9,18 @@
  *       --mark 'mt#1=<conversation id>' [--mark ...] [--quiet]
  *                                                 one look per hour of a past day, with the
  *                                                 marks given here, and the counts at the end
+ *   bun scripts/standing-goals.ts --speak         what the hourly look would do now: the
+ *                                                 messages to chats and the principal's list
+ *   bun scripts/standing-goals.ts --speak --only 'mt#1' --still-minutes 5 --reaction-minutes 5
+ *                                                 the same for one throwaway task, with short
+ *                                                 times; add --execute to really write
  *
  * Exit code: 0 if every marked goal was read, 1 if a look failed as a whole, 2 if a look worked
  * but a goal in it could not be read (it is named).
  *
- * It changes nothing and sends nothing. What leaves this process: stdout (task ids and titles,
+ * Without --execute it changes nothing and sends nothing. With --speak --execute it writes what
+ * the hourly look in the Cockpit writes: one message row per chat that is told, and the file of
+ * the last look. What leaves this process otherwise: stdout (task ids and titles,
  * chat names, never a chat's text) and reads of the database, of the list of running chats and,
  * for running chats that marked a goal, of their transcripts.
  *
@@ -35,7 +42,15 @@ import {
   type GoalVerdict,
   type StandingGoalsLook,
 } from "../packages/domain/src/watch/standing-goals";
-import { readGoals, type Mark } from "../packages/domain/src/watch/standing-goals-readers";
+import {
+  lookAtStandingGoals,
+  type LookOutcome,
+} from "../packages/domain/src/watch/standing-goals-look";
+import {
+  DEFAULT_GOALS_SOURCES,
+  readGoals,
+  type Mark,
+} from "../packages/domain/src/watch/standing-goals-readers";
 import {
   countLook,
   exitCodeOfLook,
@@ -44,6 +59,9 @@ import {
   unreadGoals,
   type ReplayCount,
 } from "../packages/domain/src/watch/standing-goals-replay";
+import { DEFAULT_SPEAK_CONFIG } from "../packages/domain/src/watch/standing-goals-speak";
+import { MESSAGES_SETTING, realLookDeps } from "../packages/domain/src/watch/standing-goals-store";
+import { DEFAULT_STANDING_GOALS_CONFIG } from "../packages/domain/src/watch/standing-goals";
 
 const HOUR_MS = 3_600_000;
 /** How long a chat has to react before its goal would show on the principal's list. */
@@ -151,6 +169,79 @@ async function replay(
   return count;
 }
 
+/** The list as the card in the Cockpit shows it, and the messages, as text. */
+export function renderSpeak(outcome: LookOutcome, executed: boolean): string {
+  const { list, sent, wouldSend } = outcome;
+  const out: string[] = [];
+  const switched = {
+    on: "on",
+    off: `OFF (${MESSAGES_SETTING} is false): no chat is told`,
+    unknown: "COULD NOT BE READ: no chat is told",
+  }[list.messages];
+  out.push(`Looked at ${stamp(list.lookedAtMs)}. Messages to chats: ${switched}.`);
+  for (const message of executed ? sent : wouldSend)
+    out.push(
+      `\n${executed ? "TOLD" : "WOULD TELL"} "${message.chat}" (${message.conversationId}), key ${message.key}:\n  ${message.text}`
+    );
+  out.push("\nThe principal's list:");
+  if (list.state === "could-not-look") out.push(`  COULD NOT LOOK: ${list.reason}`);
+  else if (list.lines.length === 0)
+    out.push(
+      `  Nothing stands still. ${list.goals} marked goals looked at, ${list.toldWaiting} told and waiting for their chat.`
+    );
+  for (const line of list.lines) {
+    out.push(`  ${line.goalId} ${line.title}  [${line.chat}]\n    ${line.text}`);
+    for (const step of line.steps) out.push(`    - ${step.id} ${step.title}`);
+  }
+  for (const note of list.notes) out.push(`  note: ${note.text}`);
+  return out.join("\n");
+}
+
+function minutesOption(value: string | undefined, name: string): number | null {
+  if (value === undefined) return null;
+  const parsed = Number(value);
+  if (!(parsed > 0)) throw new Error(`--${name} needs a number of minutes above 0`);
+  return parsed * 60_000;
+}
+
+/** What the hourly look would do, or with --execute does. */
+async function speak(values: {
+  execute: boolean;
+  json: boolean;
+  only: string[];
+  "still-minutes"?: string;
+  "reaction-minutes"?: string;
+}): Promise<number> {
+  const stillMs = minutesOption(values["still-minutes"], "still-minutes");
+  const reactionMs = minutesOption(values["reaction-minutes"], "reaction-minutes");
+  // Short times are for one throwaway task. On every marked goal they would tell real chats.
+  if (values.execute && (stillMs !== null || reactionMs !== null) && values.only.length === 0)
+    throw new Error("--execute with shortened times needs --only <task>, the throwaway task");
+  const only = new Set(values.only);
+  const sources =
+    only.size === 0
+      ? DEFAULT_GOALS_SOURCES
+      : {
+          ...DEFAULT_GOALS_SOURCES,
+          marks: async () =>
+            (await DEFAULT_GOALS_SOURCES.marks()).filter((mark) => only.has(mark.taskId)),
+        };
+  const deps = realLookDeps(sources);
+  const outcome = await lookAtStandingGoals(
+    // A try with one task must not move the record of the real hourly looks.
+    only.size === 0 ? deps : { ...deps, loadMemory: async () => null, saveMemory: async () => {} },
+    {
+      dryRun: !values.execute,
+      goals: { ...DEFAULT_STANDING_GOALS_CONFIG, ...(stillMs === null ? {} : { stillMs }) },
+      speak: { ...DEFAULT_SPEAK_CONFIG, ...(reactionMs === null ? {} : { reactionMs }) },
+    }
+  );
+  console.log(
+    values.json ? JSON.stringify(outcome, null, 2) : renderSpeak(outcome, values.execute)
+  );
+  return outcome.list.state === "could-not-look" ? 1 : 0;
+}
+
 async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
@@ -159,9 +250,17 @@ async function main(): Promise<number> {
       from: { type: "string" },
       to: { type: "string" },
       mark: { type: "string", multiple: true },
+      speak: { type: "boolean", default: false },
+      execute: { type: "boolean", default: false },
+      only: { type: "string", multiple: true, default: [] },
+      "still-minutes": { type: "string" },
+      "reaction-minutes": { type: "string" },
     },
   });
   await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
+
+  if (values.speak) return speak(values);
+  if (values.execute) throw new Error("--execute goes with --speak");
 
   if (values.from !== undefined) {
     const fromMs = Date.parse(values.from);

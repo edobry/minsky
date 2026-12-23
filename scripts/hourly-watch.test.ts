@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { WatchReadings, WatchState } from "../packages/domain/src/watch/hourly-watch";
 import { DEFAULT_WATCH_CONFIG } from "../packages/domain/src/watch/stalled-chats";
-import { runWatch, type WatchDeps, type WatchOptions } from "./hourly-watch";
+import { runWatch, type GoalsLook, type WatchDeps, type WatchOptions } from "./hourly-watch";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -52,6 +52,7 @@ function night(
       stored = state;
     },
     log: async () => {},
+    goals: async () => ({ state: "looked", told: [], onTheList: [], messages: "on" }),
     ...overrides,
   };
   return { deps, lookedAt, state: () => stored, advance: (ms: number) => (nowMs += ms) };
@@ -63,6 +64,40 @@ describe("the hourly watch", () => {
     expect(await runWatch(options, true, deps)).toContain("Eugene is back");
     expect(lookedAt).toEqual([60, 120, 180]);
     expect(state()?.endedMs).toBe(START + 200 * MINUTE);
+  });
+
+  test("looks at the main goals at every look, and writes down what that look did", async () => {
+    const logged: GoalsLook[] = [];
+    let calls = 0;
+    const { deps, lookedAt } = night(() => quiet, 200, {
+      goals: async () => {
+        calls++;
+        return { state: "looked", told: ["mt#10"], onTheList: [], messages: "on" };
+      },
+      log: async (_options, _result, _nowMs, goals) => {
+        logged.push(goals);
+      },
+    });
+    await runWatch(options, true, deps);
+    expect(calls).toBe(lookedAt.length);
+    expect(logged).toHaveLength(3);
+    expect(logged[0]).toEqual({ state: "looked", told: ["mt#10"], onTheList: [], messages: "on" });
+  });
+
+  test("a look at the main goals that fails is 'could not look', and the watch goes on", async () => {
+    const logged: GoalsLook[] = [];
+    const { deps, lookedAt } = night(() => quiet, 200, {
+      goals: async () => {
+        throw new Error("no database");
+      },
+      log: async (_options, _result, _nowMs, goals) => {
+        logged.push(goals);
+      },
+    });
+    expect(await runWatch(options, true, deps)).toContain("Eugene is back");
+    expect(lookedAt).toEqual([60, 120, 180]);
+    expect(logged.every((entry) => entry.state === "could-not-look")).toBe(true);
+    expect(logged[0]).toMatchObject({ reason: expect.stringContaining("no database") });
   });
 
   test("ends with a report, and goes on with the same rhythm when started again", async () => {
