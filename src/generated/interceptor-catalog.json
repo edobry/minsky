@@ -3658,7 +3658,7 @@
       "coverageGaps": ["canary"],
       "canaryDisposition": {
         "disposition": "canary-pending",
-        "reason": "One of the two entities in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a `GuardRegistration` with no `canary`, so the registry canary path applies directly and no extraction is needed.",
+        "reason": "The one entity left in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a `GuardRegistration` with no `canary`, so the registry canary path applies directly and no extraction is needed.",
         "owner": "mt#5080",
         "source": "entity"
       },
@@ -3958,7 +3958,7 @@
     },
     {
       "guardName": "retrospective-completeness-detector",
-      "description": "Records whether a retrospective that FIRED is complete — the sections its declared triage level requires, and in-turn status reads for the fix-tasks it cites. Log-only.",
+      "description": "Tells the agent once when a retrospective that FIRED lacks the parts its triage level requires, counting a file, task or memory the closing message links; records unread fix-task ids without sending them.",
       "failureClasses": ["unrecorded-learning"],
       "provenance": [
         ".minsky/hooks/retrospective-completeness-detector.ts",
@@ -3967,12 +3967,10 @@
       "stratum": "registry",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["attentionCost", "canary"],
+      "coverageGaps": [],
       "canaryDisposition": {
-        "disposition": "canary-pending",
-        "reason": "The other entity in the runner's MISSING set — registered with no `canary`, so the registry canary path applies directly.",
-        "owner": "mt#5080",
-        "source": "entity"
+        "disposition": "canary-declared",
+        "source": "derived"
       },
       "registered": true,
       "undescribed": false,
@@ -3981,14 +3979,18 @@
       "trajectory": null,
       "interventions": [
         {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
           "type": "record",
           "audience": "review"
         }
       ],
-      "mechanism": "structural",
+      "mechanism": "lexical",
       "role": "judge",
       "coordinateGaps": [],
-      "families": ["detector"],
+      "families": ["detector", "injector"],
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "retrospective-completeness-detector"

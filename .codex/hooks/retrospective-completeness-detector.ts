@@ -7,8 +7,15 @@
 // declared triage level are actually present — and that every cited structural-fix
 // task had its status read in-turn (the skill's Step 5 liveness check).
 //
-// LOG-ONLY (mt#3601). Writes a calibration record; never injects, never blocks.
-// Graduation to injection is a separate decision once the FP rate is measured.
+// It SPEAKS since mt#6093: when required parts are missing, the agent gets one
+// note naming them with its next prompt, at most once per retrospective. It
+// never blocks. Until then (mt#3601) it only wrote a calibration record, and a
+// third recurrence was again noticed by the principal while the record sat in a
+// log. The unread-task-id finding stays log-only: it was never measured.
+//
+// A retrospective may stand in a file, a task or a memory written in the same
+// turn; it counts when the closing message links it (`retrospective-artifacts.ts`).
+// An unlinked one is found too, and the note then asks for the link.
 //
 // Why this exists: the skill's output format is prose the agent is trusted to
 // produce, and nothing verifies it. A retrospective missing `### Verification`,
@@ -46,8 +53,13 @@
 
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { escapeRegExp } from "@minsky/shared/escape-regexp";
+import { safeTruncate } from "@minsky/shared/safe-truncate";
 import type { ClaudeHookInput } from "./types";
-import { extractLastAssistantTurn, extractAssistantText } from "./transcript";
+import {
+  extractAssistantText,
+  findRealPromptIndices,
+  resolveCompletedTurnWithAnchor,
+} from "./transcript";
 import type { TranscriptLine } from "./transcript";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
@@ -55,9 +67,21 @@ import {
   RETRO_INVOCATION_LOOKBACK_TURNS,
 } from "./retrospective-trigger-scanner";
 import { analyzeDischarge, type DischargeFinding } from "./retrospective-discharge";
-import { readFlagged, writeFlagged } from "./turn-end-scan-store";
+import { clearFlagged, readFlagged, turnKeyFor, writeFlagged } from "./turn-end-scan-store";
+import { collectWrittenArtifacts, isLinked, type WrittenArtifact } from "./retrospective-artifacts";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_RETRO_COMPLETENESS";
+
+/**
+ * Whether a finding about missing parts is SENT to the agent or only recorded.
+ *
+ * Set by measurement, not by preference (mt#6093): the recorded cases were
+ * sorted by hand and replayed, and the note may be live only while at most one
+ * in five of the notes it would have sent is wrong. The counts are in the
+ * hook's page. Turn this off, rather than loosening a matcher, if a later
+ * review finds it worse.
+ */
+export const NOTE_LIVE = true;
 
 // ---------------------------------------------------------------------------
 // Triage levels + their required section sets
@@ -103,20 +127,61 @@ export const RETRO_SHAPE_PATTERNS: RegExp[] = [
   /^#{2,3}\s+Failure mode\b/im,
 ];
 
-/**
- * Heading depth accepted for a section, used by BOTH `hasSection` and
- * `TRIAGE_SECTION` (PR #2564 R1).
- *
- * These two must agree. They did not: `hasSection` accepted `#{2,4}` while the
- * triage parse required exactly `#{3}`, so a retrospective writing `## Triage`
- * was simultaneously "has a Triage section" (not reported missing) and
- * "declared no triage level" (silently escalated to the full required set).
- * That combination is the worst of both — the agent is told nothing is missing
- * while being graded against the strictest bar.
- */
-const HEADING_DEPTH = "#{2,4}";
+/** Heading depth accepted for a part: `##` to `####`. */
+const HEADING_LINE = /^#{2,4}[ \t]+(.+)$/gm;
 
-const TRIAGE_SECTION = new RegExp(`^${HEADING_DEPTH}\\s+Triage\\b([\\s\\S]{0,400})`, "im");
+/**
+ * A bold span that opens a line (after an optional list marker) or follows the
+ * end of a sentence: `**Incident.** ...`, `- **Fix** — ...`, and the second
+ * label in `**Agent error —** X. **Structural gap —** Y`.
+ *
+ * Accepted because that is how most retrospectives are actually written: of the
+ * 46 recorded findings that named a part, 11 named parts that stood right there
+ * as bold lead-ins. A bold span in the MIDDLE of a sentence is emphasis, not a
+ * label, and is not matched.
+ */
+const BOLD_LABEL =
+  /(?:^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?|[.;:!?)][ \t]+)\*\*([^*\n]{2,80})\*\*/gm;
+
+/**
+ * What a label has to START with to count as each part.
+ *
+ * The alternatives are the skill's own wording for the same part, not a
+ * synonym list to grow: "structural gap" is what `### Failure mode:` names, the
+ * Verification part answers "would this fix have prevented it", and an
+ * Escalation part is the written result of the recurrence check. "Verification
+ * Error" and "verification gap" are an error TYPE and a gap CATEGORY, so they
+ * are excluded from the Verification part by name.
+ */
+const PART_LABELS: Record<string, RegExp> = {
+  Triage: /^triage\b/i,
+  Incident: /^(?:incident\b|what (?:went wrong|happened|broke|failed)\b)/i,
+  "Agent error": /^(?:agent error|cognitive error)\b/i,
+  "Failure mode": /^(?:failure mode|structural gap)\b/i,
+  "Root cause": /^root cause\b/i,
+  "Recurrence check": /^(?:recurrence|escalation)\b/i,
+  Fixes: /^fix(?:es)?\b/i,
+  Verification:
+    /^(?:verification\b(?!\s+(?:error|gap))|would (?:this|it|that|each fix|the fix(?:es)?) have (?:prevented|caught)\b)/i,
+  Escalation: /^escalation\b/i,
+};
+
+/** Every label in `text`: heading texts (split on " / ") and bold lead-ins. */
+function labelsOf(text: string): string[] {
+  const labels: string[] = [];
+  for (const m of text.matchAll(HEADING_LINE)) {
+    for (const part of (m[1] ?? "").split(/\s+\/\s+/)) labels.push(part);
+  }
+  for (const m of text.matchAll(BOLD_LABEL)) labels.push(m[1] ?? "");
+  return labels.map((label) => label.trim().replace(/^the\s+/i, ""));
+}
+
+/** How far past the word "triage" its level is looked for. */
+const TRIAGE_REACH_CHARS = 300;
+const TRIAGE_STATEMENT = new RegExp(`\\btriage\\b([\\s\\S]{0,${TRIAGE_REACH_CHARS}})`, "gi");
+
+/** The skill's compressed form opens with this label; it IS the minor level. */
+const COMPRESSED_FORM = /(?:^|\n)[ \t]*(?:\*\*)?Correction noted\b/i;
 
 /**
  * A family recurrence count stated in prose, e.g. "Recurrence count: 5" or
@@ -141,15 +206,22 @@ export function hasRetrospectiveShape(text: string): boolean {
 }
 
 export function parseTriageLevel(text: string): TriageLevel {
-  const m = TRIAGE_SECTION.exec(text);
-  if (!m) return "unknown";
-  const body = (m[1] ?? "").toLowerCase();
-  // Order matters: "repeated" is checked first because a Repeated-failure
-  // triage line commonly also contains the words "process failure".
-  if (body.includes("repeated failure")) return "repeated";
-  if (body.includes("process failure")) return "process";
-  if (body.includes("minor correction")) return "minor";
-  return "unknown";
+  // The level is read wherever it is STATED — under a heading, on a bold line,
+  // or inline ("triage: process failure") — not only under `### Triage`. Three
+  // recorded findings named Triage as missing while the level stood in the
+  // retrospective's first line.
+  for (const m of text.matchAll(TRIAGE_STATEMENT)) {
+    const body = (m[1] ?? "").toLowerCase();
+    // Order matters: "repeated" is checked first because a Repeated-failure
+    // triage line commonly also contains the words "process failure".
+    if (body.includes("repeated failure")) return "repeated";
+    if (body.includes("process failure")) return "process";
+    if (body.includes("minor correction")) return "minor";
+  }
+  // No level stated: the compressed form is itself the statement. A level
+  // stated above wins, so "Repeated failure" written in the compressed form is
+  // still held to the full set.
+  return COMPRESSED_FORM.test(text) ? "minor" : "unknown";
 }
 
 /** Highest family-recurrence count stated anywhere in the output, or 0. */
@@ -165,10 +237,15 @@ export function statedFamilyCount(text: string): number {
   return max;
 }
 
-/** A `### <Name>` heading is present (matched on the heading, not a prose mention). */
+/**
+ * The part is present under a label — a heading or a bold lead-in — never by a
+ * mention of the word in a sentence. Triage also counts when its level is
+ * stated, since the statement is what the part consists of.
+ */
 export function hasSection(text: string, name: string): boolean {
-  const escaped = escapeRegExp(name);
-  return new RegExp(`^${HEADING_DEPTH}\\s+${escaped}\\b`, "im").test(text);
+  const pattern = PART_LABELS[name] ?? new RegExp(`^${escapeRegExp(name)}\\b`, "i");
+  if (labelsOf(text).some((label) => pattern.test(label))) return true;
+  return name === "Triage" && parseTriageLevel(text) !== "unknown";
 }
 
 export function requiredSectionsFor(level: TriageLevel, familyCount: number): string[] {
@@ -254,6 +331,265 @@ export function analyze(text: string, turnLines: TranscriptLine[]): Completeness
   const unverifiedTaskIds = citedTaskIds(text).filter((id) => !readIds.has(id));
 
   return { triage, familyCount, missingSections, unverifiedTaskIds };
+}
+
+// ---------------------------------------------------------------------------
+// The whole retrospective: chat plus what the turn wrote (mt#6093)
+// ---------------------------------------------------------------------------
+
+const ALL_PARTS = [...ALWAYS_REQUIRED, ...FULL_REQUIRED, ...ESCALATION_REQUIRED];
+
+/**
+ * Parts a written text must hold before it is taken for THE retrospective
+ * rather than for something the retrospective produced. A new fix-task's spec
+ * or a recurrence entry on a memory often carries one such heading
+ * ("## Root cause"); three is what none of the 31 recorded turns that wrote to
+ * a task or memory reached, and what the one real retrospective file did.
+ */
+const RETROSPECTIVE_BEARING_MIN_PARTS = 3;
+
+function holdsRetrospective(text: string): boolean {
+  return (
+    ALL_PARTS.filter((name) => hasSection(text, name)).length >= RETROSPECTIVE_BEARING_MIN_PARTS
+  );
+}
+
+export interface Assessment {
+  triage: TriageLevel;
+  familyCount: number;
+  /** Required parts absent from the chat and from everything the closing message links. */
+  missingSections: string[];
+  /** Written texts that hold the retrospective and that the closing message does not link. */
+  unlinkedRefs: string[];
+  /** What would still be absent if those were linked. Meaningful only with `unlinkedRefs`. */
+  missingIfLinked: string[];
+  /** Linked texts that hold the retrospective and were read, for the record. */
+  linkedRefs: string[];
+}
+
+function missingIn(
+  text: string,
+  fixRecorded: boolean
+): Omit<Assessment, "unlinkedRefs" | "missingIfLinked" | "linkedRefs"> {
+  const triage = parseTriageLevel(text);
+  const familyCount = statedFamilyCount(text);
+  const missingSections = requiredSectionsFor(triage, familyCount).filter(
+    (name) => !hasSection(text, name) && !(name === "Fixes" && fixRecorded)
+  );
+  return { triage, familyCount, missingSections };
+}
+
+/**
+ * Judge a retrospective over the chat AND what the turn wrote.
+ *
+ * @param chatText    the retrospective's assistant text
+ * @param closingText the text a reader is told things in — where a link must stand
+ * @param artifacts   files, task specs and memories the turn wrote
+ */
+export function assess(
+  chatText: string,
+  closingText: string,
+  artifacts: WrittenArtifact[]
+): Assessment {
+  // Only a text that HOLDS the retrospective is read for its parts, linked or
+  // not. A fix-task's spec or a recurrence entry on a memory is something the
+  // retrospective produced; in the first replay such texts lent a stray
+  // "Recurrence" or "Incident" heading to 6 retrospectives that had none.
+  const holding = artifacts.filter((a) => holdsRetrospective(a.text));
+  const linked = holding.filter((a) => isLinked(a, closingText));
+  const join = (extra: WrittenArtifact[]) => [chatText, ...extra.map((a) => a.text)].join("\n\n");
+
+  // The Fixes part is held to STATE, like the liveness check: a task or memory
+  // written during the retrospective IS the record of what was changed. In the
+  // second replay, 6 of the 7 wrong notes named Fixes for a retrospective that
+  // had recorded its fix and reported it under a label of its own ("Filed:",
+  // "Bridge", "What changed"). Chasing those labels would never end; the write
+  // is the same fact in every one of them.
+  const fixRecorded = artifacts.some((a) => a.kind === "task" || a.kind === "memory");
+
+  const base = missingIn(join(linked), fixRecorded);
+  const linkedRefs = linked.map((a) => a.ref);
+  if (base.missingSections.length === 0) {
+    return { ...base, unlinkedRefs: [], missingIfLinked: [], linkedRefs };
+  }
+
+  const unlinked = holding.filter((a) => !linked.includes(a));
+  if (unlinked.length === 0) return { ...base, unlinkedRefs: [], missingIfLinked: [], linkedRefs };
+
+  const full = missingIn(join(holding), fixRecorded);
+  // An unlinked text that supplies nothing is not where "the full version" is.
+  if (full.missingSections.length >= base.missingSections.length) {
+    return { ...base, unlinkedRefs: [], missingIfLinked: [], linkedRefs };
+  }
+  return {
+    ...base,
+    unlinkedRefs: unlinked.map((a) => a.ref),
+    missingIfLinked: full.missingSections,
+    linkedRefs,
+  };
+}
+
+const NOTE_TAG = "[retrospective-completeness]";
+
+/** Bounds on the one variable-length piece of the note, so its size has a ceiling. */
+const MAX_REFS_NAMED = 1;
+const MAX_REF_CHARS = 160;
+
+/** A path keeps its END: the file name is what the agent has to pass on. */
+const shortRef = (ref: string): string =>
+  ref.length <= MAX_REF_CHARS ? ref : `…${safeTruncate(ref, MAX_REF_CHARS - 1, "tail")}`;
+
+/** The one note for an incomplete retrospective, or null when nothing is missing. */
+export function buildNote(a: Assessment): string | null {
+  if (a.missingSections.length === 0) return null;
+  const once = "Sent once per retrospective.";
+
+  if (a.unlinkedRefs.length > 0) {
+    const where = a.unlinkedRefs.slice(0, MAX_REFS_NAMED).map(shortRef).join(", ");
+    const still =
+      a.missingIfLinked.length > 0
+        ? ` Even there, these parts are absent: ${a.missingIfLinked.join(", ")}. Add them.`
+        : "";
+    return `${NOTE_TAG} Your retrospective's parts stand in ${where}, but your closing message does not link it. Tell the user where the full version is.${still} ${once}`;
+  }
+
+  const level = a.triage === "unknown" ? "no triage level stated" : `triage: ${a.triage}`;
+  return `${NOTE_TAG} The retrospective you just closed (${level}) is missing required parts: ${a.missingSections.join(", ")}. Add them in the chat, or in a file, task or memory your message links. For a one-off, say "Minor correction" and use the compressed form. ${once}`;
+}
+
+// ---------------------------------------------------------------------------
+// One note per retrospective
+// ---------------------------------------------------------------------------
+
+/**
+ * The note store is a file of its OWN beside the trigger-scan store, not keys
+ * inside it: `retrospective-discharge.ts` reads every key in that store as a
+ * flagged turn, so a note marker there would be taken for an undischarged
+ * trigger.
+ */
+const noteStoreId = (sessionId: string): string => `${sessionId}.completeness-note`;
+
+/** Forget which retrospectives of a session were noted (canary and test hygiene). */
+export function clearNoteStore(sessionId: string, storeDir?: string): void {
+  clearFlagged(noteStoreId(sessionId), storeDir);
+}
+
+type Block = Record<string, unknown>;
+
+function blocksOf(line: TranscriptLine): Block[] {
+  const content = line.message?.content;
+  return Array.isArray(content)
+    ? (content as Array<Block | null>).filter((b): b is Block => !!b)
+    : [];
+}
+
+const isRetrospectiveSkillCall = (block: Block): boolean =>
+  block["type"] === "tool_use" &&
+  block["name"] === "Skill" &&
+  (block["input"] as Block | undefined)?.["skill"] === "retrospective";
+
+/** Ids of the retrospective Skill calls in `lines`, in order. */
+function skillCallIds(lines: TranscriptLine[]): string[] {
+  const ids: string[] = [];
+  for (const line of lines) {
+    for (const block of blocksOf(line)) {
+      if (isRetrospectiveSkillCall(block) && typeof block["id"] === "string") ids.push(block["id"]);
+    }
+  }
+  return ids;
+}
+
+/** The turn from its LAST retrospective Skill call on; the whole turn when there is none. */
+function retrospectiveScope(turnLines: TranscriptLine[]): TranscriptLine[] {
+  for (let i = turnLines.length - 1; i >= 0; i--) {
+    const line = turnLines[i];
+    if (line && blocksOf(line).some(isRetrospectiveSkillCall)) return turnLines.slice(i);
+  }
+  return turnLines;
+}
+
+/**
+ * The turn is still being worked on: its last assistant block is a tool call,
+ * not text. A prompt can arrive between two steps of one long turn (a message
+ * from another agent, a queued prompt), and a retrospective whose report is not
+ * written yet must not be told its report is incomplete.
+ */
+function stillInProgress(turnLines: TranscriptLine[]): boolean {
+  for (let i = turnLines.length - 1; i >= 0; i--) {
+    const line = turnLines[i];
+    if (line?.type !== "assistant") continue;
+    const blocks = blocksOf(line).filter((b) => b["type"] === "text" || b["type"] === "tool_use");
+    const last = blocks[blocks.length - 1];
+    if (last) return last["type"] === "tool_use";
+  }
+  return false;
+}
+
+interface NoteKeys {
+  /** Keys that identify THIS retrospective; all are marked once a note is sent. */
+  own: string[];
+  /** Keys of recent turns; a retrospective-shaped turn with no Skill call continues one of them. */
+  recent: string[];
+}
+
+function noteKeys(
+  lines: TranscriptLine[],
+  turnLines: TranscriptLine[],
+  openingPromptIndex: number | undefined
+): NoteKeys {
+  const turnKey = `turn:${turnKeyFor(openingPromptIndex === undefined ? undefined : lines[openingPromptIndex])}`;
+  const skills = skillCallIds(turnLines).map((id) => `skill:${id}`);
+  // A Skill call names the retrospective exactly, and survives the same turn
+  // being judged again at a later prompt (12 of the recorded findings were
+  // such repeats). Without one, the turn itself is the identity.
+  if (skills.length > 0) return { own: [...skills, turnKey], recent: [] };
+
+  if (openingPromptIndex === undefined) return { own: [turnKey], recent: [] };
+  const prompts = findRealPromptIndices(lines).filter((i) => i < openingPromptIndex);
+  const lookback = prompts.slice(-RETRO_INVOCATION_LOOKBACK_TURNS);
+  const from = lookback[0] ?? openingPromptIndex;
+  return {
+    own: [turnKey],
+    recent: [
+      ...lookback.map((i) => `turn:${turnKeyFor(lines[i])}`),
+      ...skillCallIds(lines.slice(from, openingPromptIndex)).map((id) => `skill:${id}`),
+    ],
+  };
+}
+
+export type NoteStatus = "sent" | "already-sent" | "withheld-in-progress" | "no-session" | "off";
+
+/**
+ * Decide whether the note goes out, and mark the retrospective when it does.
+ * Never throws: the store fails open on read and logs on a failed write, and a
+ * note that could not be marked is still sent — the cost is a possible repeat,
+ * never a lost note.
+ */
+function decideNote(
+  sessionId: string | undefined,
+  keys: NoteKeys,
+  inProgress: boolean,
+  storeDir?: string
+): NoteStatus {
+  if (!NOTE_LIVE) return "off";
+  // Without a session id there is nowhere to remember that the note was sent,
+  // and an unremembered note repeats at every prompt.
+  if (!sessionId) return "no-session";
+  if (inProgress) return "withheld-in-progress";
+
+  const sent = readFlagged(noteStoreId(sessionId), storeDir);
+  const skillKeys = keys.own.filter((k) => k.startsWith("skill:"));
+  // With Skill calls, the retrospective is new while ANY of them is unmarked: a
+  // second retrospective later in one long turn shares the turn key.
+  const seen =
+    skillKeys.length > 0
+      ? skillKeys.every((k) => sent.has(k))
+      : [...keys.own, ...keys.recent].some((k) => sent.has(k));
+  if (seen) return "already-sent";
+
+  for (const key of keys.own) sent.add(key);
+  writeFlagged(noteStoreId(sessionId), sent, storeDir);
+  return "sent";
 }
 
 // ---------------------------------------------------------------------------
@@ -366,34 +702,64 @@ export async function run(
     // the shape this whole task is about.
     if (lines.length === 0) return dischargeOnly();
 
-    const turnLines = extractLastAssistantTurn(lines, ctx.recordedAnchor);
+    const { turnLines, openingPromptIndex } = resolveCompletedTurnWithAnchor(
+      lines,
+      ctx.recordedAnchor
+    );
     if (turnLines.length === 0) return dischargeOnly();
-
-    const text = extractAssistantText(turnLines);
 
     // Trigger: the Skill was invoked, OR the output is retrospective-shaped.
     // The tool-call signal is primary — it keys on STATE, not on wording, so a
     // retrospective that produced almost no prose still counts.
     const skillInvoked = hasRetrospectiveSkillInvocation(turnLines);
+    // What is judged is the retrospective, not the turn around it: a long turn
+    // carries other work before the Skill call.
+    const scope = skillInvoked ? retrospectiveScope(turnLines) : turnLines;
+    const text = extractAssistantText(scope);
     if (!skillInvoked && !hasRetrospectiveShape(text)) return dischargeOnly();
 
-    const finding = analyze(text, turnLines);
-    if (finding.missingSections.length === 0 && finding.unverifiedTaskIds.length === 0) {
+    const assessment = assess(text, text, collectWrittenArtifacts(scope));
+    const readIds = taskIdsWithStatusRead(turnLines);
+    const unverifiedTaskIds = citedTaskIds(text).filter((id) => !readIds.has(id));
+    if (assessment.missingSections.length === 0 && unverifiedTaskIds.length === 0) {
       return dischargeOnly();
     }
 
-    // LOG-ONLY: calibration record, no `additionalContext`. The FP rate has to
-    // be measured before this is allowed to spend the agent's attention.
+    // The note is about missing PARTS only. Unread task ids are recorded and
+    // never sent: that list names every `mt#` id in the text, fix target or
+    // not, and was not measured.
+    const note = buildNote(assessment);
+    const status: NoteStatus | "none" =
+      note === null
+        ? "none"
+        : decideNote(
+            input.session_id,
+            noteKeys(lines, turnLines, openingPromptIndex),
+            stillInProgress(turnLines),
+            storeDir
+          );
+
     return {
+      ...(note !== null && status === "sent" ? { additionalContext: note } : {}),
       calibration: {
         source: "live",
         timestamp: new Date().toISOString(),
         session_id: input.session_id,
         triggered_by: skillInvoked ? "skill-invocation" : "output-shape",
-        triage: finding.triage,
-        family_count: finding.familyCount,
-        missing_sections: finding.missingSections,
-        unverified_task_ids: finding.unverifiedTaskIds,
+        triage: assessment.triage,
+        family_count: assessment.familyCount,
+        missing_sections: assessment.missingSections,
+        unverified_task_ids: unverifiedTaskIds,
+        note: status,
+        ...(assessment.linkedRefs.length > 0
+          ? { linked_artifacts: assessment.linkedRefs.length }
+          : {}),
+        ...(assessment.unlinkedRefs.length > 0
+          ? {
+              unlinked_artifacts: assessment.unlinkedRefs.length,
+              missing_if_linked: assessment.missingIfLinked,
+            }
+          : {}),
         ...dischargeFields,
       },
     };
