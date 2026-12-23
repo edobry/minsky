@@ -271,12 +271,9 @@ export type ProcessLiveness = "alive" | "dead" | "unknown";
 
 export function processLiveness(pid: number): ProcessLiveness {
   if (!Number.isInteger(pid) || pid <= 0) return "unknown";
-  // This repo's ambient `process` shim (`src/types/node.d.ts`) omits `kill`,
-  // the same omission `ownParentPid` below casts around for `ppid`.
-  const kill = (process as typeof process & { kill?: (pid: number, signal: number) => void }).kill;
-  if (typeof kill !== "function") return "unknown";
+  if (typeof process.kill !== "function") return "unknown";
   try {
-    kill(pid, 0);
+    process.kill(pid, 0);
     return "alive";
   } catch (err) {
     const code = (err as { code?: string } | null)?.code;
@@ -311,12 +308,8 @@ export function readProcessStartTime(pid: number): string | null {
  * Both the SessionStart writer and the proxy reader MUST use this same
  * function; that shared use is the whole point of putting it here.
  */
-/**
- * This repo's ambient `process` shim (`src/types/node.d.ts`) omits `ppid`.
- * Same cast `src/mcp/server.ts` uses for the same reason.
- */
 function ownParentPid(): number {
-  return (process as typeof process & { ppid?: number }).ppid ?? 0;
+  return process.ppid ?? 0;
 }
 
 export function resolveHarnessPid(

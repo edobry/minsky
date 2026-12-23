@@ -98,9 +98,8 @@ function basename(p: string): string {
  *    exists so an unrecognized host shape degrades to today's behavior rather
  *    than throwing at spawn time.
  *
- * Reads the executable from `argv[0]` rather than `process.execPath`: this
- * project's ambient `process` type is a narrowed shim that does not declare
- * `execPath`, and `argv[0]` carries the same value.
+ * Reads the executable from `argv[0]`, so that one injected array supplies both
+ * the executable and the entry script.
  *
  * The parameter is injectable for tests; production passes nothing.
  */
@@ -192,13 +191,7 @@ export interface OperatorMcpServers {
 export function readOperatorMcpServers(sourcePath: string): OperatorMcpServers {
   let raw: string;
   try {
-    // `String(...)` rather than relying on the encoding argument to narrow:
-    // this project ships a narrowed ambient `node:fs` (`src/types/node.d.ts:25`)
-    // declaring ONE overload that returns `string | Buffer` regardless of
-    // options, so no argument makes it a `string`. Same class of narrowing as
-    // the `process.execPath` note above. Matches the house idiom in
-    // `src/utils/test-utils/command-source-scan.ts` and `src/utils/tsgo-binary.ts`.
-    raw = String(readFileSync(sourcePath, "utf-8"));
+    raw = readFileSync(sourcePath, "utf-8");
   } catch (err: unknown) {
     return {
       servers: {},

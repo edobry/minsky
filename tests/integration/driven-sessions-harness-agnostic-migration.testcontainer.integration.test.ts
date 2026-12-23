@@ -172,12 +172,7 @@ async function bringUpIsolatedPreMigrationTable(
 }
 
 function readMigrationSql(): string {
-  // `String(...)` rather than relying on the encoding argument to narrow:
-  // this project ships a narrowed ambient `node:fs` (`src/types/node.d.ts:25`)
-  // declaring one overload that returns `string | Buffer` regardless of
-  // options, so no argument makes it a `string` (same idiom as
-  // driven-session-mcp-config.ts's `readOperatorMcpServers`).
-  return String(readFileSync(MIGRATION_PATH, "utf-8"));
+  return readFileSync(MIGRATION_PATH, "utf-8");
 }
 
 async function seedRow(

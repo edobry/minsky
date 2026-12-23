@@ -2647,9 +2647,7 @@ export class MinskyMCPServer {
     // hosted-HTTP transport; process.ppid there is not a meaningful "who is
     // attached" signal, but recording it is still harmless (host/ccConversationId
     // remain the primary identifying context for that path).
-    // (Cast mirrors diagnostic-capture.ts's ExtendedProcess — this repo's
-    // legacy ambient `process` shim, src/types/node.d.ts, omits `ppid`.)
-    const ppid = (process as typeof process & { ppid?: number }).ppid;
+    const ppid = process.ppid;
     const pid = typeof ppid === "number" ? ppid : undefined;
 
     try {
@@ -2802,18 +2800,7 @@ export class MinskyMCPServer {
     if (MinskyMCPServer.signalHandlersInstalled) return;
     MinskyMCPServer.signalHandlersInstalled = true;
 
-    // The project's narrowed `process` type omits EventEmitter methods.
-    // Cast to a Node-shaped surface for the signal-handling APIs we need —
-    // intentional escape from the narrow type to access on/removeListener/kill.
     type ProcSignal = "SIGTERM" | "SIGINT" | "SIGHUP";
-    // eslint-disable-next-line custom/no-excessive-as-unknown
-    const proc = process as unknown as {
-      pid: number;
-      on(event: ProcSignal, listener: () => void): void;
-      removeListener(event: ProcSignal, listener: () => void): void;
-      listenerCount(event: ProcSignal): number;
-      kill(pid: number, signal: ProcSignal): void;
-    };
 
     const tracker = this.disconnectTracker;
     const listeners: Record<ProcSignal, () => void> = {
@@ -2838,7 +2825,7 @@ export class MinskyMCPServer {
       // Remove our own listener so we don't re-enter on the kernel-default
       // re-emit below, and so the post-removal listenerCount reflects only
       // OTHER registered handlers.
-      proc.removeListener(signal, listeners[signal]);
+      process.removeListener(signal, listeners[signal]);
 
       // mt#1987: only re-emit when there are no other listeners. When
       // `start-command.ts` (or any other module) has registered a graceful-
@@ -2850,13 +2837,13 @@ export class MinskyMCPServer {
       // usages (tests that construct an MCPServer without a cleanup handler)
       // still get the kernel-default termination because the listenerCount
       // is 0 after our removal.
-      if (proc.listenerCount(signal) > 0) return;
-      proc.kill(proc.pid, signal);
+      if (process.listenerCount(signal) > 0) return;
+      process.kill(process.pid, signal);
     };
 
-    proc.on("SIGTERM", listeners.SIGTERM);
-    proc.on("SIGINT", listeners.SIGINT);
-    proc.on("SIGHUP", listeners.SIGHUP);
+    process.on("SIGTERM", listeners.SIGTERM);
+    process.on("SIGINT", listeners.SIGINT);
+    process.on("SIGHUP", listeners.SIGHUP);
   }
 
   /**
