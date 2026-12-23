@@ -205,12 +205,11 @@ describe("an unrecognized tier ends the period it follows", () => {
   const timeline = (...plans: (PlanType | null)[]) =>
     planTimeline(plans.map((planType, i) => ({ at: (i + 1) * 1_000, planType })));
 
-  test("it is a plan change, and two of them are never one plan", () => {
+  test("it is a plan change, and a run of them names no plan", () => {
     const { runs } = timeline("ultra", "other", "other", "ultra");
-    expect(runs).toEqual([0, 1, 2, 3]);
+    expect(runs).toEqual([0, 1, 1, 2]);
     const between = placeInPlanTimeline(timeline("other", "other"), 1_500);
     expect(between).toMatchObject({ plan: null });
-    expect(between.key).toStartWith("gap");
     // At an unrecognized observation no plan is known.
     expect(placeInPlanTimeline(timeline("ultra", "other"), 2_000).plan).toBeNull();
   });

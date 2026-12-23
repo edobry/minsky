@@ -20,7 +20,7 @@ const SCANNED = /\.(?:sh|bash|zsh|ts|tsx|js|mjs|cjs|py|md|mdc|json|ya?ml|toml)$|
 
 /** Whole files or directories that may name the tools, each with its reason. */
 const EXEMPT: Record<string, string> = {
-  "deploy/minikube/": "the recovery tools there are moved off native servers by mt#5741",
+  "deploy/minikube/": "its database files and runbooks describe servers that run in containers",
   "scripts/lib/ci-native-postgres.ts": "the Linux CI runner path; it throws on any other platform",
   "scripts/lib/ci-native-postgres.test.ts": "asserts the Linux-only refusal of that path",
   "tests/architecture/no-native-postgres-start.test.ts": "this check",
@@ -76,6 +76,6 @@ describe("native PostgreSQL server starts", () => {
 
   test("allows lookalikes and the exempt paths", () => {
     expect(findNativeStarts("x.ts", "/docker-entrypoint-initdb.d")).toEqual([]);
-    expect(findNativeStarts("deploy/minikube/recovery-smoke.py", "pg_ctl stop")).toEqual([]);
+    expect(findNativeStarts("deploy/minikube/backup.ts", "pg_ctl stop")).toEqual([]);
   });
 });
