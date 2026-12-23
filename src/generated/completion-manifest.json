@@ -5957,7 +5957,7 @@
                 },
                 {
                   "flags": ["--option"],
-                  "description": "With `chat` and `quote`: the value of the option his message picks. Needed when the ask has options, and refused without those two. An approving option needs a message that clearly agrees, with no refusal, condition or question; any other option must be named by his message (its label, its number or a word only it has).",
+                  "description": "With `chat` and `quote`: the value of the option his message picks. Needed when the ask has options, and refused without those two. An approving option needs a message in which every word is known to be harmless: words of agreement, the option's or the title's own words and a few fillers, and no question. A declining option takes a bare no when the ask has at most two options and one of them declines. Any other option must be named by his message (its label, its number or a word only it has).",
                   "takesValue": true
                 },
                 {

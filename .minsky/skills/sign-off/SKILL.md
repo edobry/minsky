@@ -67,9 +67,10 @@ Never list one question twice (two asks, or a chat's repeat). Write and link as
   typed in), `quote` (some of his exact words, in whole words) and, when the ask has options,
   `option`. Minsky finds the message in that chat's file, reads all of it, and records the answer as
   his. He gives no second yes on the ask.
-- **It says nothing was recorded:** the ask is still open. An approval needs a message that clearly
-  agrees, without a no, a condition or a question; a choice needs the option named by its label,
-  its number or a word only it has. If the reason is one of these, ask him once more, in one line.
+- **It says nothing was recorded:** the ask is still open. An approval needs a message of
+  agreement and nothing else: one word Minsky does not know there, and it is refused, and the
+  reason names the word. A choice needs the option named by its label, its number or a word only
+  it has. If the reason is one of these, ask him once more, in one line.
   If the words were not found, quote him exactly. Do not record it without `chat` and `quote`
   instead: that closes the ask under your name and opens nothing.
 - **A partial answer:** not `asks_respond`, which closes it. `asks_edit` the `question` (his

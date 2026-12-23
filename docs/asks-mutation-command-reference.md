@@ -109,12 +109,20 @@ answers the ask is read from the whole message:
 
 - A message that asks something answers nothing: a question mark, or a sentence such as "can we
   proceed".
-- An approval (`authorization.approve`), and any option that says yes, needs a message that clearly
-  agrees and holds no refusal ("no", "don't", "not yet", "wait") and no condition ("but", "if",
-  "only", "after"). A "no" is never stored as an approval. A bare "yes" picks the approving option
-  only when the ask has at most two options and one of them allows something.
+- An approval (`authorization.approve`), and any option that says yes, counts only if every word of
+  his message is known to be harmless there: a word of agreement ("yes", "ok", "go ahead", "do it",
+  "approved"), a word of the chosen option's label or of the ask's title, or one of a short list of
+  fillers ("please", "thanks", "then", "it", "as you recommended"). One word that is on no list, as
+  in "ok, shelve it", and nothing is stored; the reason names the word. Words that say no, later or
+  only-if ("no", "not", "later", "stop", "if", "after") stop it also when the title or the label
+  holds them. Punctuation other than a question mark changes nothing. A bare "yes" picks the
+  approving option only when the ask has at most two options and one of them allows something.
+- A declining option takes a bare "no" when the ask has at most two options and one of them
+  declines.
 - Any other option must be named by his message: its label, its number ("2", "the second one") or a
-  word that only this option has. A message that names another option is refused.
+  word that only this option has. A message that names another option is refused. Such a choice
+  holds no permission, and its rule is looser: "red, shelve that" is stored as "red", because the
+  list of refusals it checks is not complete.
 - An approval without options is stored as `{ approved: true }` on a clear yes, the form the merge
   check, the command bridge and a blocking wait read. Anything else is refused.
 

@@ -8,9 +8,13 @@
  * wrong yes opens a guard he never opened.
  *
  * - A message that asks something answers nothing.
- * - An option that allows something (an approval, a yes) needs a message that
- *   clearly agrees and holds no refusal and no condition. A "no" can never be
- *   read as one.
+ * - An answer that allows something (an approval, an option that says yes)
+ *   counts only if EVERY word of the message is known to be harmless there: a
+ *   word of agreement, a word of the chosen option's label or of the ask's
+ *   title, or one of a short list of fillers. One word that is on no list and
+ *   nothing is stored. A longer list of refusals would not do: there is always
+ *   another way to say no. Words that say no, later or only-if stop it also
+ *   when the title or the label holds them.
  * - Any other option must be named by the message: its label, its number or a
  *   word only it has. A message that names another option is refused.
  */
@@ -76,6 +80,87 @@ const IFS = set(
   "but if unless only except however though although until once after before when provided " +
     "assuming depends maybe perhaps unsure first partly partially part later tomorrow otherwise"
 );
+/**
+ * Words that take an answer back or put it off. Where an answer allows
+ * something they always stop it, also when the ask's title or the option's
+ * label holds them. The list is closed and need not be complete: there, a word
+ * that is on no list stops the answer as well.
+ */
+const TAKES_BACK = set(
+  "leave drop forget scrap disagree refuse refused against none nothing off back undo revert " +
+    "keep think doubt doubts actually soon eventually someday minute moment sec"
+);
+const blocks = (word: string): boolean =>
+  NO_WORDS.has(word) ||
+  NO_STARTS.has(word) ||
+  IFS.has(word) ||
+  TAKES_BACK.has(word) ||
+  word.endsWith("n't");
+
+/** Words beside a yes that change nothing about it. Short on purpose. */
+const HARMLESS = set(
+  "please thanks then the it that this them and so just now i oh ah alright with one ones " +
+    "good great do go ahead"
+);
+const HARMLESS_PHRASES = [
+  "for me",
+  "thank you",
+  "as recommended",
+  "as you recommended",
+  "as suggested",
+  "as you suggested",
+  "as proposed",
+  "as you proposed",
+];
+/** The longest first, so "as you recommended" is taken before any shorter phrase. */
+const KNOWN_PHRASES = [...YES_PHRASES, ...HARMLESS_PHRASES].sort((a, b) => b.length - a.length);
+
+/** Is this single word, standing alone, known where an answer allows something? */
+export const isKnownBesideAYes = (word: string): boolean =>
+  !blocks(word) && (YES_WORDS.has(word) || HARMLESS.has(word));
+
+/** Does the message hold a word or a phrase of agreement? */
+function holdsAYes(words: string[]): boolean {
+  const text = ` ${words.join(" ")} `;
+  return (
+    words.some((word) => YES_WORDS.has(word)) ||
+    YES_PHRASES.some((phrase) => text.includes(` ${phrase} `))
+  );
+}
+
+/**
+ * The first word that keeps a message from allowing something, or undefined
+ * when every word of it is known to be harmless there.
+ *
+ * @param words the words of the message
+ * @param own words that are known for this ask: those of its title and of the chosen option
+ * @param named the words of an option's label that the message used to name it
+ */
+function wordInTheWay(
+  words: string[],
+  own: ReadonlySet<string>,
+  named: string[] = []
+): { word: string; saysNo: boolean } | undefined {
+  const no = [...named, ...words].find(blocks);
+  if (no !== undefined) return { word: no, saysNo: true };
+  let text = ` ${words.join(" ")} `;
+  for (const phrase of KNOWN_PHRASES) text = text.split(` ${phrase} `).join("  ");
+  const unknown = text
+    .split(" ")
+    .find((word) => word && !YES_WORDS.has(word) && !HARMLESS.has(word) && !own.has(word));
+  return unknown === undefined ? undefined : { word: unknown, saysNo: false };
+}
+
+const inTheWay = (stop: { word: string; saysNo: boolean }): Reading =>
+  refuse(
+    "words-are-no-clear-yes",
+    stop.saysNo
+      ? `His message holds "${stop.word}", a word that says no, later or only if, and this ` +
+          "answer would allow something."
+      : `His message holds "${stop.word}", which is not known to be harmless beside a yes, and ` +
+          "this answer would allow something."
+  );
+
 /** Words that agree without saying to what. */
 const AGREEING = new Set([
   ...YES_WORDS,
@@ -193,6 +278,8 @@ interface Naming {
   named: Set<number>;
   /** The sentence's other words, with what named an option taken out. */
   rest: string[];
+  /** The words of the labels and values that named an option here. */
+  labelWords: string[];
 }
 
 /** A label without what stands in brackets: "(recommended)" is a remark, not the option's name. */
@@ -231,6 +318,7 @@ const TAKEN = "\u0000";
 /** Which options a sentence names: by label or value, by number, or by a word only it has. */
 function namesIn(options: readonly AskOption[], sentence: string): Naming {
   const named = new Set<number>();
+  const labelWords: string[] = [];
   let text = ` ${wordsOf(sentence).join(" ")} `;
   const phrases = options
     .flatMap((option, place) => phrasesOf(option).map((phrase) => ({ phrase, place })))
@@ -239,6 +327,7 @@ function namesIn(options: readonly AskOption[], sentence: string): Naming {
   for (const { phrase, place } of phrases) {
     while (text.includes(` ${phrase} `)) {
       named.add(place);
+      labelWords.push(...phrase.split(" "));
       text = text.replace(` ${phrase} `, ` ${TAKEN} `);
     }
   }
@@ -255,7 +344,7 @@ function namesIn(options: readonly AskOption[], sentence: string): Naming {
     const own = ownWords(options, place);
     if (rest.some((word) => own.has(word))) named.add(place);
   });
-  return { named, rest };
+  return { named, rest, labelWords };
 }
 
 /**
@@ -276,12 +365,12 @@ export function readTheMessage(ask: Ask, option: AskOption | undefined, text: st
   if (!option || options.length === 0) {
     const all = wordsOf(text);
     if (ask.kind === "authorization.approve") {
-      if (agrees && !refuses(all) && !depends(all))
-        return { ok: true, payload: { approved: true } };
+      const stop = wordInTheWay(all, new Set(wordsOf(ask.title)));
+      if (stop) return inTheWay(stop);
+      if (holdsAYes(all)) return { ok: true, payload: { approved: true } };
       return refuse(
         "words-are-no-clear-yes",
-        "This ask is a yes-or-no approval, and his message is not a clear yes without a no, " +
-          "a condition or a question."
+        "This ask is a yes-or-no approval, and his message holds no word of agreement."
       );
     }
     if (all.length === 0 || all.every((word) => AGREEING.has(word) || NO_STARTS.has(word))) {
@@ -312,19 +401,23 @@ export function readTheMessage(ask: Ask, option: AskOption | undefined, text: st
   const label = `"${option.label}"`;
 
   if (allows(ask, option)) {
-    if (refuses(rest) || depends(rest)) {
-      return refuse(
-        "words-are-no-clear-yes",
-        `${label} allows something, and his message holds a no or a condition.`
-      );
-    }
+    // Turned around: not "no word is known to be bad" but "every word is known to be harmless".
+    const own = new Set([
+      ...wordsOf(ask.title),
+      ...wordsOf(nameOf(option.label)),
+      ...wordsOf(String(option.value)),
+    ]);
+    const stop = wordInTheWay(
+      rest,
+      own,
+      readings.flatMap((reading) => reading.labelWords)
+    );
+    if (stop) return inTheWay(stop);
+    const yes = holdsAYes(wordsOf(text));
     const theOnlyYes =
       options.length <= 2 && options.filter((each) => allows(ask, each)).length === 1;
-    if (agrees && (named.has(chosen) || theOnlyYes)) return accepted;
-    const own = new Set([...wordsOf(nameOf(option.label)), ...wordsOf(String(option.value))]);
-    const justNamesIt = wordsOf(text).every((word) => own.has(word) || POINTING.has(word));
-    if (!agrees && named.has(chosen) && justNamesIt) return accepted;
-    return agrees
+    if (named.has(chosen) || (yes && theOnlyYes)) return accepted;
+    return yes
       ? refuse(
           "words-pick-no-option",
           `His message agrees without naming one of the ${options.length} options.`
