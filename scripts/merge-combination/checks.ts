@@ -37,7 +37,14 @@ function byFile(check: Finding["check"], found: Iterable<[string, Detail]>): Fin
 // Type check, lint, format
 // ---------------------------------------------------------------------------
 
-/** `tsconfig` relative to the root; without one the root's own project. */
+/**
+ * `tsconfig` relative to the root; without one the root's own project.
+ *
+ * Takes none of the machine's places for type checks (`src/utils/machine-slots`), on purpose. All
+ * merges of all chats wait for this check, so it must not stand behind commits. And it needs no
+ * limit from there: one merge is checked at a time, and `MOST_PROCESSES` in `./run` bounds what
+ * that one starts.
+ */
 export async function checkTypes(run: Exec, root: string, tsconfig?: string): Promise<Outcome> {
   const project = tsconfig ? ["-p", tsconfig] : [];
   const command = ["node_modules/.bin/tsgo", "--noEmit", "--pretty", "false", ...project];

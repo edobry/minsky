@@ -295,7 +295,7 @@ export const sessionCommitCommandParams = composeParams(
     commitTimeoutMs: {
       schema: z.number().int().positive(),
       description:
-        "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 10 minutes.",
+        "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 12 minutes.",
       required: false,
     },
     pushTimeoutMs: {

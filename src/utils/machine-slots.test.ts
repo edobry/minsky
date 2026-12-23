@@ -1,0 +1,209 @@
+/**
+ * The places that all processes of this machine share.
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- the subject is a lock of the operating system on real files, between real processes. Each test has its own mkdtemp folder, so no fixed path is shared. */
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir, userInfo } from "os";
+import { join } from "path";
+import {
+  describeSlotWait,
+  machineTypecheckPlaces,
+  POLL_MS,
+  takeMachineSlot,
+  type SlotClock,
+  type SlotHold,
+} from "./machine-slots";
+
+const HOLDER = join(import.meta.dir, "machine-slots-holder.fixture.ts");
+
+const folders: string[] = [];
+const holds: SlotHold[] = [];
+const started: Holder[] = [];
+
+function folder(): string {
+  const dir = mkdtempSync(join(tmpdir(), "machine-slots-"));
+  folders.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  for (const hold of holds.splice(0)) hold.release();
+  for (const holder of started.splice(0)) {
+    holder.process.kill("SIGKILL");
+    await holder.process.exited;
+  }
+  for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+interface HolderEvent {
+  event: "waiting" | "start" | "end";
+  held?: boolean;
+  waitedMs?: number;
+}
+
+/** A real process that wants a place, and its events as they come. */
+class Holder {
+  readonly process: Bun.Subprocess<"pipe", "pipe", "inherit">;
+  private readonly lines: ReadableStreamDefaultReader<Uint8Array>;
+  private text = "";
+
+  constructor(dir: string, limit: number) {
+    this.process = Bun.spawn(["bun", HOLDER, dir, String(limit)], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    this.lines = this.process.stdout.getReader();
+    started.push(this);
+  }
+
+  /** The next event. Waits for the event itself, however long the process takes. */
+  async next(): Promise<HolderEvent> {
+    while (!this.text.includes("\n")) {
+      const { done, value } = await this.lines.read();
+      if (done) throw new Error(`the holder ended without another event: ${this.text}`);
+      this.text += new TextDecoder().decode(value);
+    }
+    const end = this.text.indexOf("\n");
+    const line = this.text.slice(0, end);
+    this.text = this.text.slice(end + 1);
+    return JSON.parse(line) as HolderEvent;
+  }
+
+  async end(): Promise<void> {
+    this.process.stdin.write("end\n");
+    await this.process.stdin.end();
+    expect(await this.next()).toEqual({ event: "end" });
+    await this.process.exited;
+  }
+}
+
+/** A clock that only sleeping moves. */
+function fakeClock(onSleep?: (now: number) => void): SlotClock & { at: number } {
+  const clock = {
+    at: 0,
+    now: () => clock.at,
+    sleep: async (ms: number) => {
+      clock.at += ms;
+      onSleep?.(clock.at);
+    },
+  };
+  return clock;
+}
+
+async function take(dir: string, defaultLimit: number, clock?: SlotClock): Promise<SlotHold> {
+  const hold = await takeMachineSlot({ dir, defaultLimit, waitUntil: 5000, clock });
+  holds.push(hold);
+  return hold;
+}
+
+describe("between real processes", () => {
+  test("three want a place of two: two run, the third starts when one ends", async () => {
+    const dir = folder();
+    const all = [new Holder(dir, 2), new Holder(dir, 2), new Holder(dir, 2)];
+
+    const first = await Promise.all(all.map((holder) => holder.next()));
+    const running = all.filter((_, i) => first[i]?.event === "start");
+    const [waiting] = all.filter((_, i) => first[i]?.event === "waiting");
+    expect(first.map(({ event }) => event).sort()).toEqual(["start", "start", "waiting"]);
+    expect(first.filter(({ event }) => event === "start").every(({ held }) => held)).toBe(true);
+
+    await running[0]?.end();
+
+    const then = await waiting?.next();
+    expect(then).toMatchObject({ event: "start", held: true });
+    expect(then?.waitedMs).toBeGreaterThan(0);
+  });
+
+  test("a holder that is killed leaves its place free", async () => {
+    const dir = folder();
+    const holder = new Holder(dir, 1);
+    expect(await holder.next()).toMatchObject({ event: "start", held: true });
+    const next = new Holder(dir, 1);
+    expect(await next.next()).toEqual({ event: "waiting" });
+
+    holder.process.kill("SIGKILL");
+
+    expect(await next.next()).toMatchObject({ event: "start", held: true });
+  });
+});
+
+describe("takeMachineSlot", () => {
+  test("one process takes a place for each of its checks", async () => {
+    const dir = folder();
+    const clock = fakeClock();
+
+    expect((await take(dir, 2, clock)).held).toBe(true);
+    expect((await take(dir, 2, clock)).held).toBe(true);
+    expect(await take(dir, 2, clock)).toMatchObject({ held: false, without: "wait-limit" });
+  });
+
+  test("after the time limit for waiting the work runs without a place, and says so", async () => {
+    const dir = folder();
+    await take(dir, 1);
+    const clock = fakeClock();
+
+    const late = await take(dir, 1, clock);
+
+    expect(late).toMatchObject({ held: false, without: "wait-limit", waitedMs: 5000, limit: 1 });
+    expect(describeSlotWait(late)).toBe(
+      "no place after waiting 5.0s (at most 1 type checks run at once on this machine), checking anyway"
+    );
+  });
+
+  test("a place that is given back goes to the one that waits, with the time it waited", async () => {
+    const dir = folder();
+    const holder = await take(dir, 1);
+    const clock = fakeClock((now) => {
+      if (now === 8 * POLL_MS) holder.release();
+    });
+
+    const next = await take(dir, 1, clock);
+
+    expect(next).toMatchObject({ held: true, waitedMs: 8 * POLL_MS });
+    expect(describeSlotWait(next)).toStartWith("waited 2.0s for a place");
+  });
+
+  test("a place that was free at once is not worth a line", async () => {
+    expect(describeSlotWait(await take(folder(), 2, fakeClock()))).toBeUndefined();
+  });
+
+  test("the limit file of the machine wins over the default, and 0 means no limit", async () => {
+    const one = folder();
+    writeFileSync(join(one, "limit"), "1\n");
+    const clock = fakeClock();
+    expect((await take(one, 2, clock)).held).toBe(true);
+    expect((await take(one, 2, clock)).without).toBe("wait-limit");
+
+    const none = folder();
+    writeFileSync(join(none, "limit"), "0");
+    expect(await take(none, 2, clock)).toMatchObject({ held: false, without: "not-limited" });
+  });
+
+  test("without a folder for the places nobody waits", async () => {
+    const file = join(folder(), "a-file");
+    writeFileSync(file, "");
+    const clock = fakeClock();
+
+    const hold = await take(join(file, "places"), 2, clock);
+
+    expect(hold).toMatchObject({ held: false, without: "no-folder", waitedMs: 0 });
+    expect(describeSlotWait(hold)).toBeUndefined();
+  });
+});
+
+describe("machineTypecheckPlaces", () => {
+  test("is under the home folder of the user database, whatever HOME says", () => {
+    const home = userInfo().homedir;
+    const places = machineTypecheckPlaces({ HOME: "/an/isolated/home", TMPDIR: "/its/own/tmp" });
+
+    expect(places?.dir).toBe(join(home, ".local/state/minsky/machine-slots/typecheck"));
+    expect(places?.defaultLimit).toBe(2);
+  });
+
+  test("limits nothing on CI", () => {
+    expect(machineTypecheckPlaces({ CI: "true" })).toBeUndefined();
+    expect(machineTypecheckPlaces({ CI: "1" })).toBeUndefined();
+  });
+});
