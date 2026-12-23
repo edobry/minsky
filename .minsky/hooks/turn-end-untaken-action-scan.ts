@@ -37,6 +37,7 @@ import {
   overlapTurnKey,
   readFlagged,
   sha1Short,
+  turnKeyFor,
   writeFlagged,
 } from "./turn-end-scan-store";
 import { cappedEvidenceLines } from "./guard-feedback-format";
@@ -1389,10 +1390,18 @@ export function run(
   ctx: DispatchContext,
   storeDir?: string
 ): GuardOutcome | null {
-  const phraseSide = runPhraseAndStateArms(input, ctx, storeDir);
-  // The ack switches the whole guard off, this arm included.
-  if (isTruthyEnvValue(process.env[OVERRIDE_ENV_VAR])) return phraseSide;
-  return withPermissionQuestionArm(phraseSide, input, ctx, storeDir);
+  // The ack switches the whole guard off, the permission-question arm included.
+  if (isTruthyEnvValue(process.env[OVERRIDE_ENV_VAR])) {
+    return runPhraseAndStateArms(input, ctx, storeDir);
+  }
+  // The arm is judged FIRST, so the phrase side knows whether its note will go
+  // out. A turn gets one note: when the question is sent back, the phrase side
+  // records that it was replaced instead of recording a note nobody saw.
+  const arm = judgePermissionQuestionArm(input, ctx, storeDir);
+  const phraseSide = runPhraseAndStateArms(input, ctx, storeDir, arm.sendBack);
+  // Marked as answered only now, when the note is really going out.
+  if (arm.sendBack) arm.markAnswered();
+  return withPermissionQuestionArm(phraseSide, arm, input);
 }
 
 /**
@@ -1407,6 +1416,13 @@ export const SUPPRESSION_PERMISSION_REAL_QUESTION = "permission-question-real";
  * sent back once per turn, so a second permission question is only recorded.
  */
 export const SUPPRESSION_PERMISSION_ALREADY_CONTINUED = "permission-question-already-continued";
+
+/**
+ * Suppression reason on the PHRASE side's record: it would have spoken, and the
+ * permission note went out in its place. A turn gets one note, so the phrase
+ * side's own note did not reach the agent and must not count as injected.
+ */
+export const SUPPRESSION_REPLACED_BY_PERMISSION_QUESTION = "replaced-by-permission-question";
 
 /**
  * The permission-question arm (mt#6190): a turn that ends by asking leave for
@@ -1434,9 +1450,28 @@ export const SUPPRESSION_PERMISSION_ALREADY_CONTINUED = "permission-question-alr
  * ## One note per turn
  *
  * `stop_hook_active` marks a turn a Stop hook already continued; the arm then
- * only records. The dedup store covers the same text reaching Stop twice. When
- * the phrase side fires on the same text, the permission note replaces its
- * note: one closing sentence, one instruction.
+ * only records. The dedup store covers the same text reaching Stop twice in
+ * ONE turn: its key holds the turn (the prompt that opened it) and the text,
+ * so the same question at the end of a later turn is read again. When the
+ * phrase side would speak in the same turn, the permission note goes out in
+ * its place, also when the phrase side matched another text than the question
+ * (the closing text, while the question sits in the wrap-up tool's field).
+ *
+ * ## Each side writes its own record
+ *
+ * The two sides reach their outcomes independently: one may speak while the
+ * other passes. So each writes its own calibration record with its own
+ * `suppressionReasons`, and the reader of the log never has to guess which
+ * side a reason belongs to:
+ *
+ *  - the arm's record: `[]` for a question sent back,
+ *    `permission-question-real` for a pass,
+ *    `permission-question-already-continued` for a turn already continued;
+ *  - the phrase side's record: what it always was, plus
+ *    `replaced-by-permission-question` when its note gave way to the arm's.
+ *
+ * The arm's record is the outcome's `calibration` when the phrase side has
+ * none, and goes into `extraCalibration` otherwise.
  *
  * ## An error sends nothing
  *
@@ -1448,31 +1483,49 @@ export const SUPPRESSION_PERMISSION_ALREADY_CONTINUED = "permission-question-alr
  * scanned turn for the phrase side, and a second record shape in it would
  * break the counts the calibration sweep reads from it.
  */
-function withPermissionQuestionArm(
-  phraseSide: GuardOutcome | null,
+interface PermissionArmDecision {
+  /** Null: no permission question, a repeat within the turn, or the check failed. */
+  result: PermissionArmResult | null;
+  /** The permission note goes out for this turn end. */
+  sendBack: boolean;
+  logOnly: boolean;
+  /** Set when the check failed; written to stderr by the dispatcher. */
+  auditLine?: string;
+  /** Record that this text was answered in this turn. Called once the note is going out. */
+  markAnswered: () => void;
+}
+
+const NO_PERMISSION_QUESTION: PermissionArmDecision = {
+  result: null,
+  sendBack: false,
+  logOnly: false,
+  markAnswered: () => {},
+};
+
+function judgePermissionQuestionArm(
   input: StopHookInput,
   ctx: DispatchContext,
   storeDir?: string
-): GuardOutcome | null {
-  const failed = (message: string): GuardOutcome => ({
-    ...(phraseSide ?? {}),
-    auditLines: [
-      ...(phraseSide?.auditLines ?? []),
-      `[turn-end-${PERMISSION_QUESTION_FAMILY}] check failed, nothing sent: ${message}\n`,
-    ],
+): PermissionArmDecision {
+  const failed = (message: string): PermissionArmDecision => ({
+    ...NO_PERMISSION_QUESTION,
+    auditLine: `[turn-end-${PERMISSION_QUESTION_FAMILY}] check failed, nothing sent: ${message}\n`,
   });
   try {
-    const finalMessage = input.last_assistant_message ?? "";
-    const { turnLines, openingPrompt } = extractFinalTurn(ctx.transcriptLines ?? []);
+    const chatLines = ctx.transcriptLines ?? [];
+    const { turnLines, openingPrompt } = extractFinalTurn(chatLines);
     const sessionId = input.session_id ?? "unknown";
-    const flagged = readFlagged(sessionId, storeDir);
+    // The turn AND the text: the same question in a later turn is a new one.
+    // With no transcript the turn part is a constant and the text decides.
+    const turnKey = turnKeyFor(openingPrompt);
     const keyFor = (text: string, phrase: string): string =>
-      flagKey(turnKeyForMessage(text), PERMISSION_QUESTION_FAMILY, phrase);
+      flagKey(`${turnKey}:${turnKeyForMessage(text)}`, PERMISSION_QUESTION_FAMILY, phrase);
+    const flagged = readFlagged(sessionId, storeDir);
 
     const arm = evaluatePermissionArm({
-      finalMessage,
+      finalMessage: input.last_assistant_message ?? "",
       turnLines,
-      openingPromptText: extractPromptText(openingPrompt),
+      chatLines,
       stopHookActive: input.stop_hook_active === true,
       isFlagged: (text, phrase) => flagged.has(keyFor(text, phrase)),
       extraPassReasons: (text) => [
@@ -1480,18 +1533,23 @@ function withPermissionQuestionArm(
         ...(detectDestructiveNamedAction(text).length > 0 ? ["a destructive step"] : []),
       ],
     });
-    if (arm === null) return phraseSide;
+    if (arm === null) return NO_PERMISSION_QUESTION;
     if ("error" in arm) return failed(arm.error);
-    // The same text at Stop again: already answered, and already recorded.
-    if (arm.disposition === "repeat") return phraseSide;
+    // The same text at Stop again in this turn: already answered, already recorded.
+    if (arm.disposition === "repeat") return NO_PERMISSION_QUESTION;
 
     const logOnly = LOG_ONLY_FAMILIES.has(PERMISSION_QUESTION_FAMILY);
-    const sendBack = arm.disposition === "sent-back" && !logOnly;
-    if (arm.disposition === "sent-back") {
-      flagged.add(keyFor(arm.judgedText, arm.verdict.phrase));
-      writeFlagged(sessionId, flagged, storeDir);
-    }
-    return mergePermissionArm(phraseSide, arm, input, { sendBack, logOnly });
+    return {
+      result: arm,
+      sendBack: arm.disposition === "sent-back" && !logOnly,
+      logOnly,
+      markAnswered: () => {
+        // Read again: the phrase side wrote its own flags in between.
+        const current = readFlagged(sessionId, storeDir);
+        current.add(keyFor(arm.judgedText, arm.verdict.phrase));
+        writeFlagged(sessionId, current, storeDir);
+      },
+    };
   } catch (err) {
     return failed(err instanceof Error ? err.message : String(err));
   }
@@ -1500,68 +1558,83 @@ function withPermissionQuestionArm(
 /** Longest question kept in the calibration record. */
 const MAX_RECORDED_QUESTION_CHARS = 300;
 
-function mergePermissionArm(
-  phraseSide: GuardOutcome | null,
+/** The arm's own calibration record: one question, one outcome, its own reasons. */
+function permissionArmRecord(
   arm: PermissionArmResult,
   input: StopHookInput,
   mode: { sendBack: boolean; logOnly: boolean }
-): GuardOutcome {
-  const armMatch = {
-    family: PERMISSION_QUESTION_FAMILY,
-    phrase: arm.verdict.phrase,
-    ...(mode.logOnly ? { logOnly: true as const } : {}),
-  };
-  const armRecord = {
-    source: arm.verdict.source,
-    phrase: arm.verdict.phrase,
-    question: arm.verdict.question.slice(0, MAX_RECORDED_QUESTION_CHARS),
-    passReasons: arm.verdict.passReasons,
-    aboutPullRequest: arm.verdict.aboutPullRequest,
-    disposition: arm.disposition,
-    sentBack: mode.sendBack,
-  };
+): Record<string, unknown> {
   const ownReasons =
     arm.disposition === "real-question"
       ? [SUPPRESSION_PERMISSION_REAL_QUESTION]
       : arm.disposition === "already-continued"
         ? [SUPPRESSION_PERMISSION_ALREADY_CONTINUED]
         : [];
-
-  const base = phraseSide?.calibration;
-  const calibration: Record<string, unknown> = base
-    ? {
-        ...base,
-        matches: [...((base["matches"] as unknown[] | undefined) ?? []), armMatch],
-        permissionQuestionArm: armRecord,
-      }
-    : {
-        source: "live",
-        channel: "stop",
-        timestamp: new Date().toISOString(),
-        session_id: input.session_id,
-        stop_hook_active: input.stop_hook_active === true,
-        matches: [armMatch],
-        final_message_tail: arm.judgedText.slice(-TAIL_WINDOW_CHARS),
-        deferralOverlap: false,
-        suppressionReasons: ownReasons,
-        permissionQuestionArm: armRecord,
-      };
-
-  if (!mode.sendBack) return { ...(phraseSide ?? {}), calibration };
   return {
-    ...(phraseSide ?? {}),
-    calibration,
-    // Replaces the phrase side's note when both fired: the more specific
-    // instruction wins, and the turn gets one note.
-    additionalContext: arm.reminder,
+    source: "live",
+    channel: "stop",
+    timestamp: new Date().toISOString(),
+    session_id: input.session_id,
+    stop_hook_active: input.stop_hook_active === true,
+    matches: [
+      {
+        family: PERMISSION_QUESTION_FAMILY,
+        phrase: arm.verdict.phrase,
+        ...(mode.logOnly ? { logOnly: true as const } : {}),
+      },
+    ],
+    final_message_tail: arm.judgedText.slice(-TAIL_WINDOW_CHARS),
+    deferralOverlap: false,
+    suppressionReasons: ownReasons,
+    permissionQuestionArm: {
+      source: arm.verdict.source,
+      phrase: arm.verdict.phrase,
+      question: arm.verdict.question.slice(0, MAX_RECORDED_QUESTION_CHARS),
+      passReasons: arm.verdict.passReasons,
+      aboutPullRequest: arm.verdict.aboutPullRequest,
+      disposition: arm.disposition,
+      sentBack: mode.sendBack,
+    },
+  };
+}
+
+function withPermissionQuestionArm(
+  phraseSide: GuardOutcome | null,
+  arm: PermissionArmDecision,
+  input: StopHookInput
+): GuardOutcome | null {
+  if (arm.auditLine !== undefined) {
+    return {
+      ...(phraseSide ?? {}),
+      auditLines: [...(phraseSide?.auditLines ?? []), arm.auditLine],
+    };
+  }
+  if (arm.result === null) return phraseSide;
+
+  const record = permissionArmRecord(arm.result, input, arm);
+  // The phrase side keeps its record untouched. The arm's goes beside it.
+  const outcome: GuardOutcome = phraseSide?.calibration
+    ? { ...phraseSide, extraCalibration: [...(phraseSide.extraCalibration ?? []), record] }
+    : { ...(phraseSide ?? {}), calibration: record };
+  if (!arm.sendBack) return outcome;
+  return {
+    ...outcome,
+    // The turn's one note. The phrase side was told beforehand and sent none.
+    additionalContext: arm.result.reminder,
     contextPriority: ACTION_REQUEST_PRIORITY,
   };
 }
 
+/**
+ * `noteReplaced`: the permission-question arm sends its note for this turn
+ * end, so a note of this side would not reach the agent. This side then
+ * records its fire as suppressed, with the reason that says why.
+ */
 function runPhraseAndStateArms(
   input: StopHookInput,
   ctx: DispatchContext,
-  storeDir?: string
+  storeDir?: string,
+  noteReplaced = false
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
   const isOverride = isTruthyEnvValue(overrideVal);
@@ -1823,6 +1896,21 @@ function runPhraseAndStateArms(
       flagged.add(flagKey(overlapKey, STOP_INJECTED_OVERLAP_FAMILY, m.matchedPhrase));
     }
     writeFlagged(sessionId, flagged, storeDir);
+  }
+
+  // mt#6190: this side would speak, and the permission-question arm sends its
+  // note for the same turn end. A turn gets one note, so this one stays unsent,
+  // and the record says so under its own reason: counted as suppressed, never
+  // as a note the agent saw. The overlap flag above is written all the same,
+  // because a Stop guard does speak about this closing text and the prompt-time
+  // sibling must stay quiet. With nothing to inject (log-only arms alone) there
+  // is no note to replace, and the ordinary record below stands.
+  if (noteReplaced && injectable.length > 0) {
+    return suppressed(
+      SUPPRESSION_REPLACED_BY_PERMISSION_QUESTION,
+      "replacedByPermissionQuestion",
+      injectable.map((m) => m.matchedPhrase)
+    );
   }
 
   // mt#4117: the un-suppressed path — the raw matcher signal reaches here

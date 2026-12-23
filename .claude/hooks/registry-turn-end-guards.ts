@@ -209,18 +209,13 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
     // once per dispatch, and the sibling `turn-end-unwalked-task-scan` already
     // requests it on this same Stop event.
     needsTranscript: true,
-    // 450 -> 850 with mt#6190. The phrase side still renders at most 443 (the
-    // worstCaseCanary below). The permission-question arm's note is longer: it
-    // has to carry the three-part test, the list of what still needs a
-    // question, the sentence on merging and the sentence on a block by auto
-    // mode, and measures 809 in its longest form (`renderProbe`). The two never
-    // add up: when both fire, the arm's note replaces the phrase side's.
-    attentionCost: { denialMessageSizeChars: 850, optionCount: 2 },
-    // The arm's longest render: wrap-up source, a capped phrase, the
-    // pull-request sentence. A probe rather than a second worst-case canary,
-    // because a registration carries one and the phrase side keeps it.
-    renderProbe: () =>
-      import("./permission-question").then((m) => m.renderWorstCasePermissionReminder()),
+    // One number for both sides. The phrase side renders at most 443 (the
+    // worstCaseCanary below); the permission-question arm's note (mt#6190)
+    // renders at most 448 and is a fixed text. The two never add up: a turn
+    // gets one note. The arm's longest form is compared with this number in
+    // permission-question.test.ts. It is not a `renderProbe`: that field marks
+    // a guard that renders without injecting, and this arm injects.
+    attentionCost: { denialMessageSizeChars: 450, optionCount: 2 },
     canary: {
       input: {
         session_id: "mt3179-untaken-action-canary",
