@@ -282,3 +282,4 @@ The `minsky-reviewer[bot]` fires automatically on every push to a PR branch. The
 - **Read before retriggering.** §7b: `session_pr_get(reviews: true)` is the mandatory diagnostic step before `reviewer_retrigger` — a defective-looking verdict usually still has real diagnostic prose in the body; retriggering blind discards it.
 - **Bot-authored PRs merge the normal way.** Never attempt to APPROVE a PR from the same App identity that opened it.
 - **The docs/gate gap is structurally prevented.** The merge gate checks spec verification and documentation impact via tool-call provenance inspection; the agent's role is to drive the cycle, not to re-implement the checks.
+- `.minsky/rules/task-lifecycle-verification.mdc`: the verification surfaces (reviewer bot, `/verify-task`) and the three layers that protect `main`.
