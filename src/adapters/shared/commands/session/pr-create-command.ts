@@ -2,6 +2,7 @@
  * Session PR Create Command
  */
 
+import { prBackgroundWait } from "@minsky/domain/session/pr-background-wait";
 import {
   CommandCategory,
   type CommandDefinition,
@@ -467,7 +468,15 @@ export async function executeSessionPrCreate(
 
     const { prBranch: _prBranch, ...rest } = result as Record<string, unknown>;
     // The reviewer skips drafts, so a draft has nothing to be driven to.
-    return { success: true, ...rest, ...(params.draft ? {} : { next: DRIVE_TO_APPROVAL }) };
+    if (params.draft) return { success: true, ...rest };
+    // The session the command resolved, so a call that named neither id still gets the wait.
+    const resolved = rest["session"] as { taskId?: string; sessionId?: string } | undefined;
+    const reviewWait = prBackgroundWait({
+      task: resolved?.taskId ?? params.task,
+      sessionId: resolved?.sessionId ?? params.sessionId,
+      callerActorId: params.callerActorId,
+    });
+    return { success: true, ...rest, next: DRIVE_TO_APPROVAL, ...reviewWait };
   } catch (error) {
     throw handlePrError(error, params);
   }

@@ -2,7 +2,7 @@
 
 # Claude hook entries that Codex does not run
 
-`.claude/settings.json` has 83 hook entries. `.codex/hooks.json` has 33 of them.
+`.claude/settings.json` has 84 hook entries. `.codex/hooks.json` has 33 of them.
 The rest are below. Codex does not read this file.
 
 To turn an entry on for Codex, add it to
@@ -82,6 +82,7 @@ runs on Codex.
 - SessionEnd: `release-work-package-claims-on-session-end`
 - PostToolUse: `handoff-at-work-boundary` on `session_pr_merge`, `mcp__github__merge_pull_request`, `session_pr_create`, `tasks_status_set`
 - PostToolUse: `verify-subagent-model` on `Agent`, `Task` (whether its matcher fires on Codex is not known)
+- PostToolUse: `pr-wait-by-timer` on `Bash`, `session_pr_drive`, `session_pr_wait-for-review`, `session_pr_wait_for_review`
 - PostToolUse: `record-agent-launch` on `Agent`, `Task` (whether its matcher fires on Codex is not known)
 - PostToolUse: `warn-main-workspace-mutation` on `Bash`
 - PostToolUse: `warn-stale-forward-reference` on `session_pr_merge`, `mcp__github__merge_pull_request`

@@ -212,6 +212,7 @@ const CALIBRATION_STREAMS: GuardEventStreamSource[] = [
   { stream: "new-surface-design-pass", guardName: "new-surface-design-pass" },
   { stream: "nonexistent-search-path", guardName: "nonexistent-search-path" },
   { stream: "own-work", guardName: "turn-end-own-work-check" },
+  { stream: "pr-wait-by-timer", guardName: "pr-wait-by-timer" },
   { stream: "secret-request-in-chat", guardName: "secret-request-in-chat-detector" },
   { stream: "spec-criterion-claim", guardName: "spec-criterion-claim-detector" },
   { stream: "spec-scope-execution", guardName: "spec-scope-execution-check" },

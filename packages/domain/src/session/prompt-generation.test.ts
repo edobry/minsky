@@ -306,3 +306,13 @@ describe("generateSubagentPrompt — a worker starts in the workspace (mt#6159)"
     expect(startsFor(scope)).toEqual([WORKSPACE]);
   });
 });
+
+describe("generateSubagentPrompt — waiting for a review (mt#6293)", () => {
+  test("a worker is asked to hand back waitCommand and is not told to wait for the review", () => {
+    const { prompt } = generateSubagentPrompt({ ...BASE_PARAMS, type: "implementation" });
+
+    expect(prompt).toContain("When a result carries `waitCommand`, include it in your report.");
+    expect(prompt).not.toContain("To wait for a pull request review");
+    expect(prompt).not.toContain("session_pr_wait-for-review");
+  });
+});

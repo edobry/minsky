@@ -49,6 +49,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Silent-stretch": ["silent-stretch-detector"],
   "Context-fill gauge": ["context-fill-gauge"],
   "Handoff-at-work-boundary": ["handoff-at-work-boundary"],
+  "Timer wait on a pull request": ["pr-wait-by-timer"],
   "Chained-verification-commands": ["chained-verification-commands"],
   "Nonexistent-search-path": ["nonexistent-search-path"],
   "Truncated-outcome-read": ["truncated-outcome-read"],

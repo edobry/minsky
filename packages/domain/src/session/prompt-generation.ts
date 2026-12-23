@@ -495,6 +495,8 @@ After committing, create a PR using:
 - Tool: \`mcp__minsky__session_pr_create\`
 - Parameters: \`task: "${displayId}"\`
 
+When a result carries \`waitCommand\`, include it in your report.
+
 Do NOT merge the PR.`;
 }
 

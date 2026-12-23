@@ -414,6 +414,23 @@ function toolUsesOf(line: DispatchContext["transcriptLines"][number]): Normalize
   return uses;
 }
 
+/**
+ * The background review wait (`waitCommand`, mt#6293): no MCP tool can stand in for it, because an
+ * MCP call holds the turn. Exactly that command, run in the background; anything else is judged.
+ */
+const BACKGROUND_REVIEW_WAIT =
+  /^minsky session pr drive (?:--task|--session-id) '?[A-Za-z0-9#_.:-]+'? --review-timeout-seconds \d+ --checks-timeout-seconds \d+$/;
+
+export function isBackgroundReviewWait(toolInput: unknown): boolean {
+  const input = (toolInput ?? {}) as Record<string, unknown>;
+  const command = input["command"];
+  return (
+    input["run_in_background"] === true &&
+    typeof command === "string" &&
+    BACKGROUND_REVIEW_WAIT.test(command.trim())
+  );
+}
+
 /** True when this tool_use is itself a Minsky-CLI call with a registered MCP equivalent. */
 function isSubstitutionToolUse(
   name: string,
@@ -424,6 +441,7 @@ function isSubstitutionToolUse(
   if (!COMMAND_TOOL_NAME_SET.has(name)) return false;
   const command = (input as Record<string, unknown> | undefined)?.["command"];
   if (typeof command !== "string" || command === "") return false;
+  if (isBackgroundReviewWait(input)) return false;
   return scanCommand(command, manifest).matched;
 }
 
@@ -553,6 +571,7 @@ export async function run(
   const toolInput = input.tool_input ?? {};
   const command = typeof toolInput["command"] === "string" ? (toolInput["command"] as string) : "";
   if (!command) return null;
+  if (isBackgroundReviewWait(toolInput)) return null;
 
   const manifest = readManifest();
   if (!manifest) return null;

@@ -3449,6 +3449,42 @@
       "sourceFile": "post-session-start"
     },
     {
+      "guardName": "pr-wait-by-timer",
+      "description": "Records, and tells the agent once per turn, when a pull request is waited for with a timer: a Bash sleep of 60 seconds or more around a pull request step by the conversation or its workers, or a review wait whose timeout under 60 seconds ran out. Never refuses. Does not see a worker that runs as a separate chat.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/pr-wait-by-timer.ts", ".minsky/rules/hook-observers.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "pr-wait-by-timer"
+    },
+    {
       "guardName": "pre-narration-detector",
       "description": "Records a turn that states a tool outcome — created, merged, tests pass — before that result is in hand. Log-only.",
       "failureClasses": ["unfounded-claim"],

@@ -759,6 +759,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
       "mt#3161 run-state writer; explicitly an observer per its own settings.json annotations, fail-open on every event",
   },
   {
+    configPath: ".claude/hooks/pr-wait-by-timer.ts",
+    reason:
+      "mt#6293 timer-wait observer: a PostToolUse advisory and record when a pull request wait is done with a sleep or a tiny timeout; no permission decision, fail-open (hook-observers.mdc)",
+  },
+  {
     configPath: ".claude/hooks/verify-subagent-model.ts",
     reason:
       "mt#3257 subagent model-tier verification — PostToolUse observer that warns on requested-vs-resolved mismatch; no permission decision, fail-open (hook-observers.mdc)",

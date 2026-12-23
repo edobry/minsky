@@ -35,6 +35,7 @@ import { DrizzleAskRepository, type AskRepository } from "@minsky/domain/ask/rep
 import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { shapeCommitResultForTransport } from "./commit-result-transport";
+import { backgroundWaitAfterPush } from "@minsky/domain/session/pr-background-wait";
 
 // mt#2635: bumped from 800 -> 2000. At 800 chars, a real ESLint-warning-
 // threshold failure (mt#2637 R1 diagnosis: 10 warnings) or a TypeScript
@@ -360,6 +361,13 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
             persistenceProvider
           );
 
+          const reviewWait = await backgroundWaitAfterPush({
+            pushed: result.pushed,
+            sessionId: resolvedSessionId,
+            callerActorId: params.callerActorId as string | undefined,
+            getSession: (id) => deps.sessionProvider.getSession(id),
+          });
+
           // mt#4417: the object below is the CLI's payload. `shapeCommitResultForTransport`
           // trims it for MCP only — the harness pastes an MCP result verbatim into a
           // `<task-notification>` turn, so `message` (which is the caller's own input on
@@ -433,6 +441,7 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               resumedPush: result.resumedPush,
               oneline: params.oneline === true,
               noFiles: params.noFiles === true,
+              ...reviewWait,
             },
             params.message,
             context?.interface

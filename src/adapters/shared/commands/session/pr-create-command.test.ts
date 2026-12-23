@@ -349,6 +349,21 @@ describe("title and task of the session (mt#5897)", () => {
     });
   }
 
+  test("carries the background review wait for a Claude Code caller (mt#6293)", async () => {
+    const { createPr, logger } = recorder();
+
+    const result = await executeSessionPrCreate(
+      depsWithSession(ofTask1),
+      { ...params("foo"), callerActorId: "com.anthropic.claude-code:conv:made-up" },
+      mcpContext,
+      createPr,
+      logger
+    );
+
+    expect(result["waitCommand"]).toContain("minsky session pr drive --");
+    expect(result["waitNext"]).toContain("run_in_background:true");
+  });
+
   test("builds the title without a task and logs why when the session cannot be resolved", async () => {
     const { titles, warnings, createPr, logger } = recorder();
     const deps = depsWithSession(async () => {
