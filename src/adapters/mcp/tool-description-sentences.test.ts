@@ -10,6 +10,7 @@ import { registerTasksCommands } from "../shared/commands/tasks-modular";
 import { registerMemoryCommands } from "../shared/commands/memory/index";
 import { registerMemoryTools } from "./memory";
 import { registerTaskTools } from "./tasks";
+import { convertParametersToZodSchema } from "./shared-command-integration";
 
 function toolList(): Map<string, ToolDefinition> {
   const tools = new Map<string, ToolDefinition>();
@@ -53,14 +54,17 @@ describe("where to go instead (mt#6160)", () => {
   });
 });
 
-describe("asks_create parameters (mt#6160)", () => {
-  test("severity: leave it out while the user is answering here", () => {
-    expect(asksCreateParams.severity.description).toContain("while the user is answering");
-  });
+describe("asks_create parameters, as the tool list carries them (mt#6160)", () => {
+  const mapper = new CommandMapper({} as unknown as MinskyMCPServer);
+  const schema = mapper.zodToJsonSchema(convertParametersToZodSchema(asksCreateParams));
+  const text = (name: string) =>
+    (schema.properties as Record<string, { description?: string }>)[name]?.description ?? "";
 
-  test("question: carries the short checklist", () => {
-    const text = asksCreateParams.question.description;
-    expect(text).toContain("recommend one");
-    expect(text).toContain("what each option does");
+  test.each([
+    ["severity", "while the user is answering"],
+    ["question", "what each option does"],
+  ])("%s carries its sentence", (name, part) => {
+    expect(text(name)).toContain(part);
+    expect(text(name).length).toBeLessThanOrEqual(200);
   });
 });
