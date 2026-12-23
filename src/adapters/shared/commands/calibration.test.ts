@@ -317,12 +317,7 @@ function writeWatermarks(workspace: string, store: Record<string, unknown>): voi
 }
 
 function readWatermarks(workspace: string): Record<string, LogWatermark> {
-  // `as string`: src/types/node.d.ts declares readFileSync as returning
-  // `string | Buffer` regardless of encoding, so no overload narrows it. Every
-  // other call site in src/ casts the same way.
-  const raw = readFileSync(watermarksPath(workspace), {
-    encoding: "utf-8",
-  }) as string;
+  const raw = readFileSync(watermarksPath(workspace), { encoding: "utf-8" });
   return JSON.parse(raw) as Record<string, LogWatermark>;
 }
 
@@ -635,10 +630,7 @@ describe("observability.calibration-review — server-injected caller identity (
     // mt#4880: through the shared resolver, like the watermark fixture above.
     const path = calibrationReviewStorePath(CLAIM_STORE_FILENAME, workspace);
     if (!existsSync(path)) return {};
-    // `as string` for the same reason `readWatermarks` above casts: this repo's
-    // src/types/node.d.ts declares readFileSync as `string | Buffer` regardless
-    // of encoding, so no overload narrows it.
-    const raw = readFileSync(path, { encoding: "utf-8" }) as string;
+    const raw = readFileSync(path, { encoding: "utf-8" });
     return JSON.parse(raw) as Record<string, { actorId: string }>;
   }
 

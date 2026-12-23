@@ -2,14 +2,16 @@
  * `minsky-ops` job `table-writes` (mt#5950): once a day, names the tables whose rows are
  * written again and again while hardly any are added.
  *
- * It reads one Postgres statistics view and keeps the last reading in the Minsky state
- * folder. In dry-run a finding is a warning in the log. Live, it also becomes a task,
+ * It reads one Postgres statistics view and keeps the last reading beside the daemon's state
+ * file, with the name of the database it came from (mt#6136). In dry-run a finding is a warning in the log. Live, it also becomes a task,
  * unless one is open already. When nothing is wrong it says nothing.
  *
  * Registered in `start-command.ts`, documented in `./README.md`.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { sql } from "drizzle-orm";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
 import { describePersistenceUnavailability } from "@minsky/domain/persistence/unconfigured-provider";
@@ -25,8 +27,11 @@ import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import { log } from "@minsky/shared/logger";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 
+/** A reading and the database it came from. Readings stored before mt#6136 name none. */
+export type StoredReading = TableWriteReading & { database?: string };
+
 export interface TableWritesDeps {
-  read(): Promise<TableWriteReading>;
+  read(): Promise<StoredReading>;
   /** The reading of the last run, as text. Null when there is none. */
   load(): string | null;
   save(text: string): void;
@@ -59,7 +64,12 @@ export async function checkTableWrites(
     return "first-reading";
   }
 
-  const comparison = compareReadings(before, reading);
+  // The counters of two databases have nothing to do with each other: start again.
+  const from = stored === null ? undefined : (JSON.parse(stored) as StoredReading).database;
+  const comparison =
+    from !== undefined && from !== reading.database
+      ? ({ status: "restarted" } as const)
+      : compareReadings(before, reading);
   if (comparison.status === "too-early") return "too-early";
   if (comparison.status === "restarted") {
     keep();
@@ -96,7 +106,21 @@ export async function checkTableWrites(
   return outcome;
 }
 
-const readingFile = () => join(getMinskyStateDir(), "ops-table-writes.json");
+/** Beside `--state-file` when the daemon has one, else in the Minsky state folder. */
+export const readingFile = (stateFile: string | null) =>
+  join(stateFile ? dirname(stateFile) : getMinskyStateDir(), "ops-table-writes.json");
+
+/** Which server cluster and which database in it. A restore into a new one changes this. */
+async function databaseName(db: Pick<PostgresJsDatabase, "execute">): Promise<string> {
+  const rows = await db.execute<{ database: string }>(sql`
+    select system_identifier || '/' ||
+      (select oid from pg_database where datname = current_database()) as database
+    from pg_control_system()
+  `);
+  const [row] = Array.from(rows);
+  if (!row) throw new Error("table_writes: Postgres did not say which database this is");
+  return row.database;
+}
 
 function loadFile(path: string): string | null {
   try {
@@ -116,17 +140,21 @@ function saveFile(path: string, text: string): void {
 
 export async function tableWritesOpsTick(
   container: AppContainerInterface,
-  execute: boolean
+  execute: boolean,
+  stateFile: string | null
 ): Promise<void> {
   const persistence = container.get("persistence");
   const db = isSqlCapable(persistence) ? await persistence.getDatabaseConnection() : null;
   if (!db) {
     throw new Error(`table_writes: ${describePersistenceUnavailability(persistence)}`);
   }
-  const path = readingFile();
+  const path = readingFile(stateFile);
   const outcome = await checkTableWrites(
     {
-      read: () => readTableWrites(db, new Date()),
+      read: async () => ({
+        ...(await readTableWrites(db, new Date())),
+        database: await databaseName(db),
+      }),
       load: () => loadFile(path),
       save: (text) => saveFile(path, text),
       tasks: container.get("taskService"),

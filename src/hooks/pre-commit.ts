@@ -97,6 +97,7 @@ import {
   FORMATTER_TIMEOUT_MS,
 } from "./pre-commit-subprocess-failure";
 import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typecheck";
+import { machineTypecheckPlaces, type MachinePlaces } from "../utils/machine-slots";
 import { allTargetsUpToDate, commitCanChangeOutputs } from "./compile-check-scope";
 
 /**
@@ -278,6 +279,12 @@ export class PreCommitHook {
      * on that step into "checker missing" and assert nothing about the shape under test.
      */
     private resolveChecker: typeof resolveTsgoBinary = resolveTsgoBinary,
+    /**
+     * The places for type checks that this machine shares over all workspaces. Absent in tests
+     * and on CI, where only the limit within one commit holds; the entry point passes the real
+     * ones.
+     */
+    private typecheckPlaces?: MachinePlaces,
     /** Test seam: every step of `run()` goes through this, by name, so a test can pick outcomes. */
     private runStep: typeof runInstrumentedStep = runInstrumentedStep
   ) {}
@@ -1941,7 +1948,8 @@ export class PreCommitHook {
       targets,
       resolution.binaryPath,
       this.projectRoot,
-      this.exec
+      this.exec,
+      this.typecheckPlaces && { places: this.typecheckPlaces }
     );
 
     for (const { label, output } of failures) {
@@ -2928,7 +2936,12 @@ export function classifyCompileCheckError(
 
 // CLI entry point
 if (import.meta.main) {
-  const hook = new PreCommitHook();
+  const hook = new PreCommitHook(
+    process.cwd(),
+    execAsync,
+    resolveTsgoBinary,
+    machineTypecheckPlaces()
+  );
   hook
     .run()
     .then((result) => {

@@ -28,7 +28,7 @@ async function runWith(verdict: RunStep, root = "/nonexistent", exec?: Exec) {
     asked.push(name);
     return verdict(name, fn, overrideEnvVar);
   };
-  const hook = new PreCommitHook(root, exec, undefined, runStep);
+  const hook = new PreCommitHook(root, exec, undefined, undefined, runStep);
   return { result: await hook.run(), asked };
 }
 
