@@ -82,7 +82,7 @@ export async function closeDispatch(input: {
   sessionId?: string;
   closer: DispatchCloser;
   now: Date;
-  tracker: Pick<SubagentDispatchTracker, "getInvocationChainForTask" | "closeInvocations"> | null;
+  tracker: Pick<SubagentDispatchTracker, "readInvocationChainForTask" | "closeInvocations"> | null;
 }): Promise<DispatchClosedResult | DispatchNotClosedResult> {
   const { taskId, closer, tracker } = input;
   const notClosed = (
@@ -90,7 +90,9 @@ export async function closeDispatch(input: {
     error: string
   ): DispatchNotClosedResult => ({ success: false, status: "not-closed", taskId, cause, error });
 
-  if (!tracker) {
+  // No tracker and a failed read are the same answer: the records are unknown.
+  const chain = tracker ? await tracker.readInvocationChainForTask(taskId) : null;
+  if (!tracker || !chain) {
     return notClosed(
       "records-unavailable",
       "The dispatch records could not be reached, so nothing was closed. Try again shortly."
@@ -98,7 +100,7 @@ export async function closeDispatch(input: {
   }
 
   const decision = decideDispatchClose({
-    chain: await tracker.getInvocationChainForTask(taskId),
+    chain,
     closer,
     sessionId: input.sessionId,
   });

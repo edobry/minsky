@@ -339,7 +339,8 @@ export class SubagentDispatchTracker {
    *     passes: first, the most recent row with `endedAt IS NULL` (an OPEN row — a
    *     Stop-time update should land on whichever attempt is STILL RUNNING); if no
    *     row is open, fall back to the most recent row overall (a replayed/duplicate
-   *     Stop event for an already-fully-closed chain). This narrows, but does not
+   *     Stop event for an already-fully-closed chain). A dispatch-time write
+   *     (`pending`, no `endedAt`) takes no ended row: it INSERTs (mt#6055). This narrows, but does not
    *     eliminate, the misattribution window the strong-binding path closes — see
    *     `subagent-dispatch-tracker.test.ts`'s "deterministic attribution" describe
    *     block for the specific late-Stop-event scenario this two-pass selection does
@@ -408,8 +409,17 @@ export class SubagentDispatchTracker {
         );
       }
 
+      // mt#6055: a dispatch-time write starts new work. It may join the open row
+      // of its workspace, but not an ended one: that would keep the old
+      // `ended_at`, and the watchdog reads open rows only.
+      let workspaceTaskId: string | undefined;
       if (!targetRow && input.subagentSessionId != null) {
-        targetRow = await this._selectHeuristicUpsertTarget(input.subagentSessionId);
+        const found = await this._selectHeuristicUpsertTarget(input.subagentSessionId);
+        if (found && !found.isOpen && input.outcome === "pending" && input.endedAt == null) {
+          workspaceTaskId = found.row.taskId;
+        } else {
+          targetRow = found?.row;
+        }
       }
 
       if (targetRow) {
@@ -428,10 +438,15 @@ export class SubagentDispatchTracker {
           .where(eq(subagentInvocationsTable.id, targetRow.id));
         persistedId = targetRow.id;
       } else {
-        // INSERT new row.
+        // INSERT new row. A workspace belongs to one task, so a writer that
+        // cannot name it takes it from the workspace's last row.
         const [inserted] = await this.db
           .insert(subagentInvocationsTable)
-          .values(input)
+          .values(
+            input.taskId === UNKNOWN_TASK_ID && workspaceTaskId
+              ? { ...input, taskId: workspaceTaskId }
+              : input
+          )
           .returning({ id: subagentInvocationsTable.id });
         persistedId = inserted?.id ?? null;
       }
@@ -559,7 +574,7 @@ export class SubagentDispatchTracker {
 
   private async _selectHeuristicUpsertTarget(
     subagentSessionId: string
-  ): Promise<UpsertTargetRow | undefined> {
+  ): Promise<{ row: UpsertTargetRow; isOpen: boolean } | undefined> {
     const open = await this.db
       .select({
         id: subagentInvocationsTable.id,
@@ -576,7 +591,7 @@ export class SubagentDispatchTracker {
       )
       .orderBy(desc(subagentInvocationsTable.startedAt))
       .limit(1);
-    if (open[0]) return open[0];
+    if (open[0]) return { row: open[0], isOpen: true };
 
     const any = await this.db
       .select({
@@ -589,7 +604,7 @@ export class SubagentDispatchTracker {
       .where(eq(subagentInvocationsTable.subagentSessionId, subagentSessionId))
       .orderBy(desc(subagentInvocationsTable.startedAt))
       .limit(1);
-    return any[0];
+    return any[0] ? { row: any[0], isOpen: false } : undefined;
   }
 
   /**
@@ -748,6 +763,14 @@ export class SubagentDispatchTracker {
    * this as a list to render, not a single optional record.
    */
   async getInvocationChainForTask(taskId: string): Promise<SubagentInvocationRecord[]> {
+    return (await this.readInvocationChainForTask(taskId)) ?? [];
+  }
+
+  /**
+   * {@link getInvocationChainForTask} for a caller that must tell a failed read
+   * (null) from a task with no rows (mt#6055).
+   */
+  async readInvocationChainForTask(taskId: string): Promise<SubagentInvocationRecord[] | null> {
     try {
       return await this.db
         .select()
@@ -759,7 +782,7 @@ export class SubagentDispatchTracker {
         taskId,
         error: getLoggableErrorSummary(err),
       });
-      return [];
+      return null;
     }
   }
 
