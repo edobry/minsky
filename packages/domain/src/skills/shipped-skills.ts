@@ -16,25 +16,21 @@
  *
  * ## Pack
  *
- * Every entry carries {@link SHIPPED_PACK}. Nothing reads the value yet. It is
- * here so that sorting what ships by relevance later is a change to this one
- * constant and these entries, not a new field threaded through every consumer.
+ * Not said here. Which pack a shipped skill belongs to is said in one place,
+ * the table of shipped items in `../packs/shipped-items.ts`; a test there
+ * fails when an entry of this list has no row in it.
  */
 
 import type { RuleTier } from "../definitions/types";
 import { findSkillReferences } from "./skill-references";
 
-/** The one pack value in use. Rename here. */
-export const SHIPPED_PACK = "core";
-
 export interface ShippedSkill {
   /** Folder name under `.minsky/skills/`, and the slash command. */
   readonly name: string;
   readonly tier: RuleTier;
-  readonly pack: string;
 }
 
-const skill = (name: string, tier: RuleTier): ShippedSkill => ({ name, tier, pack: SHIPPED_PACK });
+const skill = (name: string, tier: RuleTier): ShippedSkill => ({ name, tier });
 
 export const SHIPPED_SKILLS: readonly ShippedSkill[] = [
   skill("classify-before-deferring", "base"),
