@@ -270,6 +270,7 @@ describe("Session PR Create Command - Task Parameter Bug Fix", () => {
 // refusal and built the title again without the task.
 describe("title and task of the session (mt#5897)", () => {
   const SESSION_ID = "title-test-session";
+  const LOOKUP_FAILURE = "database unavailable";
   const mcpContext = { interface: "mcp" } as CommandExecutionContext;
   const cliContext = { interface: "cli" } as CommandExecutionContext;
 
@@ -351,14 +352,38 @@ describe("title and task of the session (mt#5897)", () => {
   test("builds the title without a task and logs why when the session cannot be resolved", async () => {
     const { titles, warnings, createPr, logger } = recorder();
     const deps = depsWithSession(async () => {
-      throw new Error("database unavailable");
+      throw new Error(LOOKUP_FAILURE);
     });
 
     await executeSessionPrCreate(deps, params("foo"), cliContext, createPr, logger);
 
     expect(titles).toEqual(["feat: foo"]);
     expect(warnings).toHaveLength(1);
-    expect(JSON.stringify(warnings[0])).toContain("database unavailable");
+    expect(JSON.stringify(warnings[0])).toContain(LOOKUP_FAILURE);
+  });
+
+  const unreachable = () =>
+    depsWithSession(async () => {
+      throw new Error(LOOKUP_FAILURE);
+    });
+
+  test("keeps the caller's task when the session cannot be resolved (mt#6055)", async () => {
+    const { titles, createPr, logger } = recorder();
+    const withTask = { ...params("foo"), task: "mt#1" };
+
+    await executeSessionPrCreate(unreachable(), withTask, cliContext, createPr, logger);
+
+    expect(titles).toEqual(["feat(mt#1): foo"]);
+  });
+
+  test("still refuses another task's prefix when the lookup fails (mt#6055)", async () => {
+    const { titles, createPr, logger } = recorder();
+    const withTask = { ...params("md#409: foo"), task: "mt#1" };
+
+    const run = executeSessionPrCreate(unreachable(), withTask, cliContext, createPr, logger);
+
+    await expect(run).rejects.toBeInstanceOf(ValidationError);
+    expect(titles).toEqual([]);
   });
 
   test("builds the title without a task and logs why when the session has no task", async () => {
