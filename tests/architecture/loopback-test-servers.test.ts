@@ -8,7 +8,10 @@
  * the test reads a stranger's answer. Bound to 127.0.0.1 itself, the listener
  * never gets a held port. `scripts/verify-loopback-port-collision.ts` shows both.
  *
- * This reads every tracked test file and fails on a wildcard listener.
+ * This reads every tracked test file and `*.test-helpers.ts` file and fails on a
+ * wildcard listener written as `listen(0, ...)`, `listen({ port: 0 })` or
+ * `Bun.serve({ port: 0 })`. It does not see a port held in a variable, a
+ * `listen()` with no arguments, or a listener in any other kind of helper file.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is the tracked tree itself */
 import { describe, expect, test } from "bun:test";
@@ -17,7 +20,8 @@ import { join } from "node:path";
 
 const REPO = join(import.meta.dir, "..", "..");
 
-const TEST_FILE = /\.(?:test|spec)\.tsx?$/;
+/** Test files, and the `*.test-helpers.ts` files that hold listeners several of them share. */
+const TEST_FILE = /\.(?:test|spec)\.tsx?$|\.test-helpers\.ts$/;
 
 /** Files that may hold the pattern, each with its reason. */
 const EXEMPT: Record<string, string> = {
@@ -56,8 +60,29 @@ function topLevelArguments(call: string): string[] {
   return out;
 }
 
-/** A string literal, or a name that says it is a host or an address. */
-const NAMES_A_HOST = /^["'`]|host|addr|loopback/i;
+/**
+ * What is written at the bracketed text's own level: everything inside a nested
+ * bracket is dropped, so a word in a callback body is not read as a property.
+ */
+function ownLevel(bracketed: string): string {
+  let depth = 0;
+  let out = "";
+  for (const ch of bracketed.slice(1, -1)) {
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    else if (depth === 0) out += ch;
+  }
+  return out;
+}
+
+/**
+ * A whole argument that is a host: a string literal, or a plain name (dots
+ * allowed) that says it is a host or an address. A callback is neither, whatever
+ * its body mentions.
+ */
+const IS_A_HOST = /^(?:["'`][^]*["'`]|[\w$.]*(?:host|addr|loopback)[\w$.]*)$/i;
+
+const PORT_ZERO = /\bport\s*:\s*0\b/;
 
 export function findWildcardListeners(path: string, text: string): string[] {
   if (path in EXEMPT) return [];
@@ -70,16 +95,22 @@ export function findWildcardListeners(path: string, text: string): string[] {
 
   for (const match of text.matchAll(/\.listen\(\s*0\s*[,)]/g)) {
     const open = match.index + ".listen".length;
-    const args = topLevelArguments(span(text, open));
-    const second = args[1];
-    if (second === undefined || !NAMES_A_HOST.test(second)) {
+    const second = topLevelArguments(span(text, open))[1];
+    if (second === undefined || !IS_A_HOST.test(second)) {
       found.push(`${path}:${lineOf(match.index)}: listen(0) with no host`);
     }
   }
 
+  for (const match of text.matchAll(/\.listen\(\s*\{/g)) {
+    const options = ownLevel(span(text, match.index + match[0].length - 1));
+    if (PORT_ZERO.test(options) && !/\bhost(?:name)?\b/.test(options)) {
+      found.push(`${path}:${lineOf(match.index)}: listen({ port: 0 }) with no host`);
+    }
+  }
+
   for (const match of text.matchAll(/Bun\.serve(?:<[^>(]*>)?\(\s*\{/g)) {
-    const options = span(text, match.index + match[0].length - 1);
-    if (/\bport:\s*0\b/.test(options) && !/\bhostname\b/.test(options)) {
+    const options = ownLevel(span(text, match.index + match[0].length - 1));
+    if (PORT_ZERO.test(options) && !/\bhostname\b/.test(options)) {
       found.push(`${path}:${lineOf(match.index)}: Bun.serve({ port: 0 }) with no hostname`);
     }
   }
@@ -120,6 +151,14 @@ describe("test servers on a kernel-chosen port", () => {
     ["server.listen(\n  0,\n  async () => {\n    done();\n  }\n);"],
     ['const s = Bun.serve({ port: 0, fetch: () => new Response("ok") });'],
     ["Bun.serve({\n  port: 0,\n  fetch() {\n    return new Response();\n  },\n});"],
+    // A callback that only mentions an address or a host names no host.
+    ["server.listen(0, () => {\n  const addr = server.address();\n  resolve(addr);\n});"],
+    ["server.listen(0, () => resolve(hostOf(server)));"],
+    ["Bun.serve({ port: 0, fetch: (req) => new Response(new URL(req.url).hostname) });"],
+    [
+      "Bun.serve({\n  port: 0,\n  fetch(req) {\n    const { hostname } = new URL(req.url);\n    return new Response(hostname);\n  },\n});",
+    ],
+    ["server.listen({ port: 0 }, resolve);"],
   ])("flags %s", (source) => {
     expect(findWildcardListeners("x.test.ts", source)).toHaveLength(1);
   });
@@ -133,8 +172,23 @@ describe("test servers on a kernel-chosen port", () => {
     ['Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });'],
     ["Bun.serve({ port, fetch });"],
     ["Bun.listen({ hostname: LOOPBACK, port: 0, socket: {} });"],
+    ["Bun.serve({ hostname, port: 0, fetch });"],
+    ["server.listen(0, options.host, resolve);"],
+    ['server.listen({ port: 0, host: "127.0.0.1" }, resolve);'],
+    [
+      "Bun.serve({ port: 0, unix: socketPath, fetch: () => inner({ port: 0 }) });".replace(
+        "unix: socketPath",
+        "hostname: LOOPBACK"
+      ),
+    ],
   ])("allows %s", (source) => {
     expect(findWildcardListeners("x.test.ts", source)).toEqual([]);
+  });
+
+  test("reads shared test helpers as well as test files", () => {
+    expect(TEST_FILE.test("a/b.test-helpers.ts")).toBe(true);
+    expect(TEST_FILE.test("a/b.test.tsx")).toBe(true);
+    expect(TEST_FILE.test("a/b.ts")).toBe(false);
   });
 
   test("reports the line of each listener", () => {

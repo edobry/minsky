@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   // 3. Boot the real cockpit server on a random port.
   const { createCockpitServer } = await import("../src/cockpit/server");
   const app = createCockpitServer();
-  const httpServer = app.listen(0, "127.0.0.1");
+  const httpServer = app.listen(0);
   await new Promise<void>((resolve) => httpServer.once("listening", () => resolve()));
   const port = (httpServer.address() as AddressInfo).port;
   const base = `http://127.0.0.1:${port}`;

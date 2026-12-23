@@ -776,8 +776,12 @@ Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
 ```
 
 A listener bound to 127.0.0.1 is never handed a held port.
-`tests/architecture/loopback-test-servers.test.ts` fails on a test file that
-leaves the host out, and `bun scripts/verify-loopback-port-collision.ts` shows
+`tests/architecture/loopback-test-servers.test.ts` fails on a test file or a
+`*.test-helpers.ts` file that leaves the host out of `listen(0, ...)`,
+`listen({ port: 0 })` or `Bun.serve({ port: 0 })`. It does not see a port held
+in a variable, a `listen()` with no arguments, or a listener in another kind of
+helper file, so those are for the author to check. Scripts that are not tests
+are not read either. Also, `bun scripts/verify-loopback-port-collision.ts` shows
 both behaviours on the machine it runs on.
 
 When a response that must be JSON is not, say what answered (the address the

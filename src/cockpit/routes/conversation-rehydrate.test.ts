@@ -80,8 +80,10 @@ async function listen(app: express.Express): Promise<AddressInfo> {
 }
 
 /**
- * Parse a response as JSON, and when it is not JSON say what answered: the
- * route only ever sends JSON, so anything else came from another listener.
+ * Parse a response as JSON, and when it is not JSON report what answered. The
+ * route itself only sends JSON, so anything else is either Express's own page
+ * (an unmatched path, an error before the route) or another listener's answer.
+ * The headers and first bytes tell the two apart.
  */
 async function readJson(
   res: Response,
@@ -94,7 +96,8 @@ async function readJson(
   } catch {
     const headers = [...res.headers].map(([k, v]) => `${k}: ${v}`).join("; ");
     throw new Error(
-      `${url} did not answer with JSON, so the test server did not answer it. ` +
+      `${url} did not answer with JSON, which the route never does: ` +
+        `Express's own page or another listener answered. ` +
         `Test server bound ${bound.address} port ${bound.port} (${bound.family}). ` +
         `Got status ${res.status}, headers [${headers}], ` +
         `first bytes ${JSON.stringify(safeTruncate(text, 120, "head"))}.`
