@@ -1,7 +1,8 @@
 """Credential and tool failures of the harness (mt#5815). No model, Docker, network or real login.
 
-The outside is replaced by shell scripts in a temporary PATH and by a temporary HOME, so nothing here
-reads the operator's own credentials. A stand-in for a client writes a line to `sessions` when a model
+The outside is replaced by shell scripts in a temporary PATH and by a temporary HOME, and the rest of
+the operator's environment is cleared, so nothing here reads the operator's own credentials or writes
+where an exported setting points. A stand-in for a client writes a line to `sessions` when a model
 session would have started, which is how a test shows that a bad login stops before the model does.
 """
 import json, os, shutil, subprocess as sp, tempfile, unittest
@@ -29,7 +30,7 @@ class Sandbox(unittest.TestCase):
         self.home.mkdir()
         self.sessions = self.tmp/'sessions.log'
         self.env = dict(HOME=str(self.home), PATH=f'{self.bin}:/bin')
-        for patch in (mock.patch.dict(os.environ, self.env), mock.patch.dict(client.RECORD, clear=True)):
+        for patch in (mock.patch.dict(os.environ, self.env, clear=True), mock.patch.dict(client.RECORD, clear=True)):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -175,6 +176,41 @@ class CodexCredentials(Sandbox):
             self.setup_codex()
 
 
+class CodexTrial(Sandbox):
+    """client.codex() is the path that would launch the model, so a bad login is tried through it too."""
+
+    def setUp(self):
+        super().setUp()
+        (self.home/'.codex').mkdir()
+        (self.home/'.codex/hooks.json').write_text('{}')
+        (self.home/'.codex/auth.json').write_text(json.dumps(dict(auth_mode='chatgpt')))
+        for name, value in (('LEVEL', 'luna'), ('MODEL', 'gpt-6-luna')):
+            patch = mock.patch.object(client, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.d = self.tmp/'trial/sessions/task'
+        self.d.mkdir(parents=True)
+
+    def codex(self, login_code):
+        self.tool('codex', f'''case "$1" in
+  login) echo "Logged in using ChatGPT"; exit {login_code};;
+  --version) echo "codex 9.9.9";;
+  *) echo "$1" >> "{self.sessions}";;
+esac
+''')
+        return client.codex(self.d, False, dict(self.env), self.tmp/'trial/agent', 'prompt')
+
+    def test_good_login_launches_and_an_unmetered_session_is_not_scored(self):
+        with self.assertRaisesRegex(client.HarnessInvalid, 'subscription-only'):
+            self.codex(0)
+        self.assertEqual(self.sessions.read_text(), 'exec\n')
+
+    def test_expired_login_stops_before_the_model(self):
+        with self.assertRaises(AssertionError):
+            self.codex(1)
+        self.assertFalse(self.sessions.exists(), 'a model session was started')
+
+
 class AbsentOrFailingTools(Sandbox):
     def test_client_version_is_unavailable_not_empty(self):
         self.assertEqual(client.version(['claude', '--version']), client.acct.UNAVAILABLE)
@@ -207,7 +243,8 @@ class AbsentOrFailingTools(Sandbox):
         self.assertEqual([p.name for p in dest.iterdir()], ['clean.jsonl'])
 
     def test_server_that_exits_with_an_error_is_a_failed_check(self):
-        s = self.tool('server', 'echo "cannot open database" >&2\nexit 3\n')
+        # It reads all four requests before it exits, so the check is never still writing to a closed pipe.
+        s = self.tool('server', 'for n in 1 2 3 4; do read -r line; done\necho "cannot open database" >&2\nexit 3\n')
         r = hp.mcp_check([str(s)], self.tmp, timeout=2)
         self.assertEqual(r['status'], 'failed')
         self.assertIn('no tools listed', r['detail'])
