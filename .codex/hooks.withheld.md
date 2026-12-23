@@ -44,7 +44,7 @@ Codex rejects these events as unknown configuration fields.
 
 The matcher names only tools that Codex is not known to have.
 
-- PreToolUse: `dispatch-pretooluse` on `Read`
+None.
 
 ## Not turned on
 
@@ -64,6 +64,7 @@ runs on Codex.
 - PreToolUse: `dispatch-pretooluse` on `tasks_create`
 - PreToolUse: `warn-peer-task-activity` on `tasks_spec_patch`
 - PreToolUse: `dispatch-pretooluse` on `tasks_spec_patch`, `tasks_edit`, `tasks_spec_search_replace`
+- PreToolUse: `dispatch-pretooluse` on `Read`, `Grep`, `session_read_file`, `session_grep_search`, `repo_read_file`, `repo_search`
 - PreToolUse: `warn-peer-task-activity` on `tasks_status_set`
 - PreToolUse: `warn-stale-forward-reference` on `tasks_status_set`
 - PreToolUse: `dispatch-pretooluse` on `session_commit`, `session_pr_create`, `session_pr_edit`
