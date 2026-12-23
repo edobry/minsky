@@ -141,6 +141,35 @@ describe("runCostReport", () => {
     expect(json.notes[0]).toBe(warning);
   });
 
+  test("damaged lines are counted in the warning, a line still being written is not", async () => {
+    const damaged = { ...chat(6), unreadableLines: 3 };
+    // A running chat's last line is often half written.
+    const running = { ...chat(0), id: "b", unreadableLines: 1, cutOff: true };
+    const { json } = await report([], {
+      transcripts: async () => ({
+        sources: [damaged, running],
+        unreadableFiles: 1,
+        skippedOldFiles: 0,
+      }),
+    });
+    const warning =
+      "1 transcript file or folder and 3 damaged lines could not be read. Their tokens are " +
+      "missing, so points per token may be too high.";
+    expect(json.notes[0]).toBe(warning);
+    expect(json.allowances[0].periods[0].cost.warning).toBe(warning);
+  });
+
+  test("damaged lines alone are warned about", async () => {
+    const { json } = await report([], {
+      transcripts: async () => ({
+        sources: [{ ...chat(6), unreadableLines: 1 }],
+        unreadableFiles: 0,
+        skippedOldFiles: 0,
+      }),
+    });
+    expect(json.notes[0]).toStartWith("1 damaged line could not be read.");
+  });
+
   test("with everything read there is no warning", async () => {
     const { text, json } = await report();
     expect(json.allowances[0].periods[0].cost.warning).toBeUndefined();

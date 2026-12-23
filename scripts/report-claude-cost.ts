@@ -186,11 +186,19 @@ function evidence({ figure, missingWindows }: CostPeriod): string {
 }
 
 /** Missing tokens shrink the divisor, so every ratio built on them reads high. */
-const unreadableWarning = (count: number): string | null =>
-  count === 0
-    ? null
-    : `${count} transcript files or folders could not be read. Their tokens are missing, so ` +
-      "points per token may be too high.";
+function unreadableWarning(files: number, lines: number): string | null {
+  const parts = [
+    ...(files === 0
+      ? []
+      : [`${files} transcript ${files === 1 ? "file or folder" : "files or folders"}`]),
+    ...(lines === 0 ? [] : [`${lines} damaged ${lines === 1 ? "line" : "lines"}`]),
+  ];
+  if (parts.length === 0) return null;
+  return (
+    `${parts.join(" and ")} could not be read. Their tokens are missing, so points per token ` +
+    "may be too high."
+  );
+}
 
 function showPeriod(p: CostPeriod, summary: boolean, warning: string | null) {
   const { figure, listPriceCheck: check } = p;
@@ -277,7 +285,9 @@ async function buildReport(args: readonly string[], deps: CostReportDeps): Promi
   }
   const { sources, unreadableFiles, skippedOldFiles } = await deps.transcripts(range.sinceMs);
   const messages = dedupeMessages(sources);
-  const warning = unreadableWarning(unreadableFiles);
+  // A file's cut-off last line is most often one still being written, so it is not damage.
+  const damagedLines = sources.reduce((n, s) => n + s.unreadableLines - (s.cutOff ? 1 : 0), 0);
+  const warning = unreadableWarning(unreadableFiles, damagedLines);
   const estimates = SCOPES.map((scope) =>
     estimateClaudeCost({ scope, range, readings, messages, boosts })
   );

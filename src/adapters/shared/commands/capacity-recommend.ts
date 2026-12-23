@@ -785,8 +785,8 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
  * The command's own deps. Reading the running work is added here, not above: the delegation offer
  * script shares the deps above and prints none of it, so it would only wait for the read.
  */
-const liveCommandDeps = (): RecommendCommandDeps => ({
-  ...liveRecommendDeps(),
+const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
+  ...base,
   runningWork: async () =>
     summarizeRunningWork(
       await readRecentTranscripts(
@@ -800,7 +800,8 @@ const liveCommandDeps = (): RecommendCommandDeps => ({
 
 export function registerCapacityRecommendCommand(
   registry: SharedCommandRegistry = sharedCommandRegistry,
-  buildDeps: () => RecommendCommandDeps = liveCommandDeps
+  buildDeps?: () => RecommendCommandDeps,
+  baseDeps: () => RecommendCommandDeps = liveRecommendDeps
 ): void {
   registry.registerCommand({
     id: CAPACITY_RECOMMEND_COMMAND_ID,
@@ -814,7 +815,7 @@ export function registerCapacityRecommendCommand(
     requiresSetup: false,
     parameters: params,
     async execute(given, context) {
-      const deps = buildDeps();
+      const deps = buildDeps?.() ?? liveCommandDeps(baseDeps());
       const caller = resolveCallerTrust(context.interface, deps.transports(), deps.env());
       return recommendFromLocal(given, deps, caller);
     },

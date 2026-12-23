@@ -112,7 +112,7 @@ function setup(overrides: Partial<RecommendCommandDeps> = {}) {
   registerCapacityRecommendCommand(registry, () => deps);
   const command = registry.getCommand(CAPACITY_RECOMMEND_COMMAND_ID);
   if (command === undefined) throw new Error("capacity.recommend not registered");
-  return { command, requests };
+  return { command, requests, deps };
 }
 
 const DEMAND = { "all/300": { low: 2, high: 5 }, "all/10080": 3 };
@@ -784,6 +784,26 @@ describe("capacity.recommend running work (mt#5588)", () => {
     )) as Answer;
   // 20% used now against 10% half an hour ago: 20 points an hour.
   const paced = { recent: async () => [history(10, 30)] };
+
+  test("the command's own deps add the running-work read", async () => {
+    const registry = createSharedCommandRegistry();
+    // The real registration, with only the shared deps replaced by ones that read nothing.
+    registerCapacityRecommendCommand(registry, undefined, () => setup().deps);
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    // No such folder, so the real reader reads no transcript and says it could not.
+    process.env.CLAUDE_CONFIG_DIR = "/nonexistent/claude-config";
+    try {
+      const answer = (await registry
+        .getCommand(CAPACITY_RECOMMEND_COMMAND_ID)
+        ?.execute({ demand: DEMAND }, { interface: "cli" })) as Answer;
+      expect(answer.runningWork?.claude.summary).toStartWith(
+        "Running work unknown: the local transcripts could not be read"
+      );
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
+    }
+  });
 
   test("the answer shows the count and the shared draw over the stated duration", async () => {
     const { runningWork } = await ask({ ...paced, runningWork: async () => FIVE });

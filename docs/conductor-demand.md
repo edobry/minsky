@@ -535,8 +535,9 @@ bun test --preload ./tests/setup.ts packages/domain/src/capacity/claude-cost.tes
   read, but every local transcript is counted, and this is not checked: transcripts name no
   account. The truth is near the low end only if all use on this machine in the range drew on the
   signed-in account, not on another one or on an API key.
-- **Unreadable transcripts push the figure up.** Their tokens are missing. The report then carries a
-  warning first among its notes and beside each figure.
+- **Unreadable transcripts and damaged lines push the figure up.** Their tokens are missing. The
+  report then carries a warning first among its notes and beside each figure. A file's half-written
+  last line is not counted as damage.
 - **The overall figure can lie outside its range** when one window holds far more tokens than the
   others.
 - **`flatPointsPerHour`** measures the same windows by the clock, for comparison only. When many

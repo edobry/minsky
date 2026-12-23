@@ -248,8 +248,10 @@ without it, and nothing is subtracted from headroom. Weigh the shared draw yours
   the whole account, so the draw includes use from other devices and claude.ai. The sentence picks
   the allowance that would have the fewest points left after the draw and the stated demand. Without
   a duration it gives the points an hour. Without a recent pace it ends with "recent pace unknown".
-  When an allowance renews before the job ends, its draw stops at the renewal and the sentence says
-  so. What the job draws after the renewal is not counted.
+  When an allowance renews before the job ends, its draw stops at the renewal, and only the share of
+  the stated demand that falls before it is charged, assuming the job uses it evenly. The sentence
+  says so. What is drawn after the renewal is not counted. The decision and its fit still set the
+  whole stated demand against the headroom now, so they can be stricter than this sentence.
 - **A worker counts as running** when its transcript was written to in the last 15 minutes, its last
   turn has not ended and its side file does not say finished. A transcript cut off partway counts as
   running. **A main chat counts as active** when its transcript was written to in the same time,
