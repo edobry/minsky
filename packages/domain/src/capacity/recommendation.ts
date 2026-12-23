@@ -22,6 +22,12 @@
  *   `resetBacked` ranks right after a preference, and its tight fit ranks with the fits. It
  *   changes the order only: no fit, balance or headroom, and an exceeding option stays out.
  * - **Nothing identity-derived leaves.** Output names assignments by the caller's handle.
+ * - **An older reading can be planned with.** With `lastReading`, a reading past its freshness
+ *   horizon is used up to a limit: the balance planned with is the reading plus the use since at
+ *   the recent pace (`planning-balance.ts`). Never a reading from before a renewal.
+ * - **No estimate, ranked by room.** With `roomOnly`, an allowance with no stated demand is judged
+ *   by how much is left, and the order of models inside a class follows `ROOM_MODEL_ORDER`.
+ * - Without those two request fields every answer is as it was before they existed.
  */
 import { z } from "zod";
 import type { Confidence, RiskBand } from "./advice";
@@ -37,7 +43,18 @@ import type {
   RejectReason,
   Selector,
 } from "./eligibility";
+import {
+  planningBalance,
+  roomModelRank,
+  span,
+  type Difficulty,
+  type LastReadingLimits,
+  type PlanningRefusal,
+} from "./planning-balance";
+import { agedNote, plainSummary } from "./recommendation-summary";
 import type { Provider } from "./types";
+
+export { span } from "./planning-balance";
 
 const MAX_WORKERS = 64;
 const MAX_DURATION_MINUTES = 525_600;
@@ -105,6 +122,17 @@ const requestSchema = z.strictObject({
     .array(z.strictObject({ account: z.string().regex(HANDLE), model: z.string().regex(MODEL) }))
     .max(MAX_RESET_BACKED)
     .optional(),
+  lastReading: z
+    .strictObject({
+      maxAgeMs: z.number().finite().nonnegative(),
+      unknownPacePerHour: z.number().finite().nonnegative(),
+    })
+    .optional(),
+  roomOnly: z
+    .strictObject({ nearlyFullPoints: z.number().finite().nonnegative().max(FULL_PERCENT) })
+    .optional(),
+  difficulty: z.enum(["hard", "routine"]).optional(),
+  timeZone: z.string().min(1).max(64).optional(),
 });
 
 export interface RecommendationRequest {
@@ -130,6 +158,20 @@ export interface RecommendationRequest {
    * caller decides when that applies (see `reset-strategy.ts`); a name with no option is ignored.
    */
   readonly resetBacked?: readonly { readonly account: string; readonly model: string }[];
+  /**
+   * Plan with a reading past its freshness horizon, up to `maxAgeMs` old. Absent: such a reading
+   * is `evidence-stale`, as before.
+   */
+  readonly lastReading?: LastReadingLimits;
+  /**
+   * Judge an allowance with no stated demand by its room. Absent: it is `demand-missing` or
+   * `demand-unknown`, as before.
+   */
+  readonly roomOnly?: { readonly nearlyFullPoints: number };
+  /** Orders options ranked by room (`ROOM_MODEL_ORDER`) and words the answer. Default routine. */
+  readonly difficulty?: Difficulty;
+  /** IANA zone for times in the sentences this module adds. Absent: ISO in UTC. */
+  readonly timeZone?: string;
 }
 
 export interface Unassessed {
@@ -152,6 +194,10 @@ export type ReasonCode =
   | "demand-missing"
   | "demand-unknown"
   | "evidence-stale"
+  | "evidence-aged"
+  | "pace-unknown"
+  | "room-only"
+  | "nearly-full"
   | "evidence-unknown"
   | "evidence-conflict"
   | "model-scope-unknown"
@@ -183,7 +229,15 @@ export interface WindowFit {
   };
   readonly verdict: WindowVerdict;
   readonly reasons: readonly ReasonCode[];
+  /** The reading as taken. */
   readonly usedPercent: number | null;
+  /**
+   * The balance every figure below is computed from: the reading when it is fresh, the reading
+   * plus the use since when an older one is planned with, null when the evidence is not usable.
+   */
+  readonly plannedUsedPercent: number | null;
+  /** How a reading past its freshness horizon was treated; null when `lastReading` did not apply. */
+  readonly lastReading: LastReadingUse | null;
   readonly headroomPercent: number | null;
   /** Total demand of all workers; null when none is stated. */
   readonly demandPercent: Triple | null;
@@ -206,6 +260,22 @@ export interface WindowFit {
     readonly freshness: EligibleWindow["freshness"];
   };
 }
+
+export type LastReadingUse =
+  | {
+      readonly used: true;
+      readonly ageMs: number;
+      /** Points added to the reading for the time since it was taken. */
+      readonly addedPercent: number;
+      readonly ratePerHour: number;
+      readonly paceKnown: boolean;
+    }
+  | {
+      readonly used: false;
+      readonly ageMs: number | null;
+      /** `blocked`: other evidence rules (conflict, unreported, from the future) refuse it. */
+      readonly why: PlanningRefusal | "blocked";
+    };
 
 export interface RankedOption {
   readonly rank: number;
@@ -264,6 +334,10 @@ export interface Recommendation {
     /** The earliest expiry among the decision option's windows; null when unknown. */
     readonly validUntil: number | null;
     readonly valid: boolean;
+    /** `last-reading` when a reading past its freshness horizon was planned with. */
+    readonly basis: "current" | "last-reading";
+    /** Age of the oldest reading behind the answer at `assessedAt`; null when there is none. */
+    readonly ageMs: number | null;
   };
   readonly nextCheck: { readonly at: number | null; readonly reason: NextCheckReason };
   readonly options: readonly RankedOption[];
@@ -329,6 +403,8 @@ interface Context {
   readonly workers: number;
   readonly bound: DemandBound;
   readonly durationMinutes: number | null;
+  readonly lastReading: LastReadingLimits | undefined;
+  readonly nearlyFullPoints: number | undefined;
 }
 
 function evaluateWindow(
@@ -338,19 +414,54 @@ function evaluateWindow(
   ctx: Context
 ): WindowFit {
   const reasons: ReasonCode[] = [];
-  if (w.freshness === "stale") reasons.push("evidence-stale");
-  else if (w.freshness !== "fresh") reasons.push("evidence-unknown");
+  const blocked: ReasonCode[] = [];
+  if (w.freshness !== "fresh" && w.freshness !== "stale") blocked.push("evidence-unknown");
   if (w.usedPercent === null || w.gaps.includes("future-evidence"))
-    reasons.push("evidence-unknown");
-  if (w.gaps.includes("conflicting-evidence")) reasons.push("evidence-conflict");
+    blocked.push("evidence-unknown");
+  if (w.gaps.includes("conflicting-evidence")) blocked.push("evidence-conflict");
   // An allowance the latest answer omitted is not evidence that it still applies.
-  if (!w.reported) reasons.push("window-unreported");
-  const evidenceOk = reasons.length === 0;
+  if (!w.reported) blocked.push("window-unreported");
+
+  // A reading past its horizon: planned with when every rule allows it, else stale as before.
+  let last: LastReadingUse | null = null;
+  let used = w.usedPercent;
+  let expiresAt = w.expiresAt;
+  if (w.freshness === "stale") {
+    const limits = ctx.lastReading;
+    const plan =
+      limits === undefined ? null : planningBalance(w, recent ?? null, ctx.assessedAt, limits);
+    if (
+      limits !== undefined &&
+      plan?.kind === "planned" &&
+      blocked.length === 0 &&
+      w.observedAt !== null
+    ) {
+      const { ageMs, addedPercent, ratePerHour, paceKnown } = plan;
+      last = { used: true, ageMs, addedPercent, ratePerHour, paceKnown };
+      used = plan.plannedUsedPercent;
+      expiresAt = Math.min(w.observedAt + limits.maxAgeMs, w.resetAt ?? Infinity);
+      reasons.push("evidence-aged");
+      if (!paceKnown) reasons.push("pace-unknown");
+    } else {
+      blocked.push("evidence-stale");
+      if (plan !== null) {
+        last =
+          plan.kind === "refused"
+            ? { used: false, ageMs: plan.ageMs, why: plan.why }
+            : { used: false, ageMs: plan.ageMs, why: "blocked" };
+      }
+    }
+  }
+  reasons.push(...blocked);
+  const evidenceOk = blocked.length === 0;
+  const planned = evidenceOk ? used : null;
   if (w.applicability === "uncertain") reasons.push("model-scope-unknown");
-  if (spec === undefined) reasons.push("demand-missing");
+  const byRoom = ctx.nearlyFullPoints !== undefined && spec?.kind !== "range";
+  if (byRoom) reasons.push("room-only");
+  else if (spec === undefined) reasons.push("demand-missing");
   else if (spec.kind === "unknown") reasons.push("demand-unknown");
 
-  const headroom = w.usedPercent === null ? null : Math.max(0, FULL_PERCENT - w.usedPercent);
+  const headroom = used === null ? null : Math.max(0, FULL_PERCENT - used);
   const remainingMs = w.resetAt === null ? null : w.resetAt - ctx.assessedAt;
   const sustainable =
     headroom !== null && remainingMs !== null && remainingMs > 0
@@ -368,6 +479,7 @@ function evaluateWindow(
   let coverage: number | null = null;
   let riskBand: RiskBand | null = null;
   let verdict: WindowVerdict = "unknown";
+  const definite = evidenceOk && w.applicability === "applies";
   if (spec?.kind === "range") {
     const median = spec.median ?? (spec.low + spec.high) / 2;
     demand = {
@@ -375,8 +487,8 @@ function evaluateWindow(
       median: median * ctx.workers,
       high: spec.high * ctx.workers,
     };
-    if (w.usedPercent !== null) {
-      projected = { low: w.usedPercent + demand.low, high: w.usedPercent + demand.high };
+    if (used !== null) {
+      projected = { low: used + demand.low, high: used + demand.high };
       if (projected.low <= FULL_PERCENT && projected.high > FULL_PERCENT) {
         reasons.push("range-straddles-limit");
       }
@@ -384,15 +496,23 @@ function evaluateWindow(
       const ratio = headroom === 0 ? (need === 0 ? 0 : Infinity) : need / (headroom as number);
       coverage = Number.isFinite(ratio) ? ratio : null;
       riskBand = bandOf(ratio);
-      const definite = evidenceOk && w.applicability === "applies";
       if (definite) {
-        const exceeds = w.usedPercent + need > FULL_PERCENT;
+        const exceeds = used + need > FULL_PERCENT;
         const pressed = riskBand === "high" || recentVsSustainable === "above";
         verdict = exceeds ? "exceeds" : pressed ? "tight" : "fits";
         if (!exceeds && recentVsSustainable === "above")
           reasons.push("recent-pace-above-sustainable");
       }
     }
+  } else if (byRoom && definite && headroom !== null) {
+    // No estimate: the room left decides, and the pace says whether it lasts to the renewal.
+    if (headroom < (ctx.nearlyFullPoints as number)) {
+      verdict = "exceeds";
+      reasons.push("nearly-full");
+    } else if (recentVsSustainable === "above") {
+      verdict = "tight";
+      reasons.push("recent-pace-above-sustainable");
+    } else verdict = "fits";
   }
   return {
     allowance: {
@@ -403,6 +523,8 @@ function evaluateWindow(
     verdict,
     reasons: unique(reasons).sort(),
     usedPercent: w.usedPercent,
+    plannedUsedPercent: planned,
+    lastReading: last,
     headroomPercent: headroom,
     demandPercent: demand,
     demandBasis: spec?.kind === "range" ? spec.basis : null,
@@ -420,7 +542,7 @@ function evaluateWindow(
           ? demand[ctx.bound] / (ctx.durationMinutes / 60)
           : null,
     },
-    evidence: { observedAt: w.observedAt, expiresAt: w.expiresAt, freshness: w.freshness },
+    evidence: { observedAt: w.observedAt, expiresAt, freshness: w.freshness },
   };
 }
 
@@ -447,11 +569,17 @@ function confidenceOf(
       score = Math.min(score, DEMAND_SCORE[spec.confidence]);
     }
   }
+  // An older reading or a judgement by room alone is never more than medium.
+  const has = (code: ReasonCode) => windows.some((w) => w.reasons.includes(code));
+  if (has("evidence-aged") || has("room-only")) score = Math.min(score, 2);
+  if (has("pace-unknown")) score = Math.min(score, 1);
   return SCORE[score] as Confidence;
 }
 
 function supportedWorkersOf(windows: readonly WindowFit[], ctx: Context): number | null {
   if (windows.length === 0 || windows.some((w) => w.verdict === "unknown")) return null;
+  // Judged by room alone: no demand says how many workers the room carries.
+  if (windows.every((w) => w.demandPercent === null)) return null;
   let best = MAX_WORKERS;
   for (const w of windows) {
     const perWorker = (w.demandPercent?.[ctx.bound] ?? 0) / ctx.workers;
@@ -472,6 +600,21 @@ function bindingOf(windows: readonly WindowFit[]): WindowFit | null {
       best === null ||
       c > b ||
       (c === b && w.allowance.durationMinutes < best.allowance.durationMinutes)
+    ) {
+      best = w;
+    }
+  }
+  if (best !== null) return best;
+  // No coverage anywhere: among allowances judged by room, the one that limits most binds: the
+  // worst verdict, then the least room.
+  const worse = (w: WindowFit) => (w.verdict === "exceeds" ? 2 : w.verdict === "tight" ? 1 : 0);
+  for (const w of windows) {
+    if (!w.reasons.includes("room-only") || w.headroomPercent === null) continue;
+    const least = best?.headroomPercent ?? Infinity;
+    const order = best === null ? 1 : worse(w) - worse(best) || least - w.headroomPercent;
+    if (
+      order > 0 ||
+      (order === 0 && best !== null && w.allowance.durationMinutes < best.allowance.durationMinutes)
     ) {
       best = w;
     }
@@ -562,8 +705,18 @@ function rankClassOf(options: readonly Unranked[]): (o: Unranked) => number {
   return (o) => CLASS[raise && isBacked(o) ? "fits" : o.fit];
 }
 
+/** True when at least one of the option's allowances was judged by room, with no estimate. */
+const byRoom = (o: Unranked): boolean => o.windows.some((w) => w.reasons.includes("room-only"));
+
+/** Position in `ROOM_MODEL_ORDER`; 0 for an option with a stated estimate, which keeps its order. */
+const roomRankOf =
+  (difficulty: Difficulty | undefined) =>
+  (o: Unranked): number =>
+    byRoom(o) ? roomModelRank(o.model, difficulty) : 0;
+
 function compare(
   classOf: (o: Unranked) => number,
+  roomRank: (o: Unranked) => number,
   a: { o: Unranked; i: number },
   b: { o: Unranked; i: number }
 ): number {
@@ -572,6 +725,7 @@ function compare(
     classOf(a.o) - classOf(b.o) ||
     Number(b.o.preferred) - Number(a.o.preferred) ||
     Number(isBacked(b.o)) - Number(isBacked(a.o)) ||
+    roomRank(a.o) - roomRank(b.o) ||
     at(a.o.renewalAt) - at(b.o.renewalAt) ||
     at(a.o.binding?.coverage ?? null) - at(b.o.binding?.coverage ?? null) ||
     a.i - b.i
@@ -579,15 +733,6 @@ function compare(
 }
 
 const ISO = (ms: number) => new Date(ms).toISOString();
-
-/** A length of time such as `2d3h`, `1h5m` or `12m`. */
-export function span(ms: number): string {
-  const minutes = Math.max(0, Math.round(ms / 60_000));
-  const days = Math.floor(minutes / 1_440);
-  const hours = Math.floor((minutes % 1_440) / 60);
-  if (days > 0) return `${days}d${hours}h`;
-  return hours > 0 ? `${hours}h${minutes % 60}m` : `${minutes}m`;
-}
 
 const label = (w: WindowFit) =>
   `${w.allowance.scope} ${w.allowance.durationMinutes}-minute allowance`;
@@ -668,13 +813,16 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
     workers: request.workers ?? 1,
     bound,
     durationMinutes: request.durationMinutes ?? null,
+    lastReading: request.lastReading,
+    nearlyFullPoints: request.roomOnly?.nearlyFullPoints,
   };
   const pin = eligibility.pin;
   const unranked = eligibility.eligible.map((a) =>
     optionOf(a, request, ctx, pin !== null && pin.account === a.account && pin.model === a.model)
   );
   const classOf = rankClassOf(unranked);
-  const built = unranked.map((o, i) => ({ o, i })).sort((a, b) => compare(classOf, a, b));
+  const roomRank = roomRankOf(request.difficulty);
+  const built = unranked.map((o, i) => ({ o, i })).sort((a, b) => compare(classOf, roomRank, a, b));
   const options: RankedOption[] = built.map(({ o }, index) => ({ ...o, rank: index + 1 }));
   const first = options[0];
   // The renewal decided the order when a peer equal in every earlier key renews later.
@@ -687,6 +835,7 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
         classOf(o) === classOf(first) &&
         o.preferred === first.preferred &&
         isBacked(o) === isBacked(first) &&
+        roomRank(o) === roomRank(first) &&
         (o.renewalAt === null || o.renewalAt > (first.renewalAt as number))
     )
   ) {
@@ -757,7 +906,7 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
   } else {
     decision = { kind: "needs-evidence" };
     reasons.push(...options.filter((o) => o.fit === "unknown").flatMap((o) => o.reasons));
-    const evidence = reasons.some((c) => c.startsWith("evidence-"));
+    const evidence = reasons.some((c) => c.startsWith("evidence-") && c !== "evidence-aged");
     nextCheck = evidence
       ? { at: hint ?? eligibility.assessedAt, reason: "refresh-evidence" }
       : { at: null, reason: "supply-demand" };
@@ -767,6 +916,7 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
     .map((w) => w.evidence.observedAt)
     .filter((n): n is number => n !== null);
   const validUntil = validUntilOf(basis);
+  const aged = (basis?.windows ?? []).some((w) => w.lastReading?.used === true);
   const body: Omit<Recommendation, "summary"> = {
     kind: "recommendation",
     assessedAt: eligibility.assessedAt,
@@ -784,6 +934,8 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
       oldestObservedAt: observed.length === 0 ? null : Math.min(...observed),
       validUntil,
       valid: validUntil !== null && eligibility.assessedAt < validUntil,
+      basis: aged ? "last-reading" : "current",
+      ageMs: observed.length === 0 ? null : eligibility.assessedAt - Math.min(...observed),
     },
     nextCheck,
     options,
@@ -793,5 +945,14 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
     pin,
     expiredPreferences: eligibility.expiredPreferences,
   };
-  return { ...body, summary: summaryOf(body) };
+  const plain =
+    request.lastReading === undefined && request.roomOnly === undefined
+      ? null
+      : plainSummary(body, {
+          difficulty: request.difficulty,
+          timeZone: request.timeZone,
+          maxAgeMs: request.lastReading?.maxAgeMs,
+          nearlyFullPoints: request.roomOnly?.nearlyFullPoints,
+        });
+  return { ...body, summary: plain ?? `${summaryOf(body)}${agedNote(body)}` };
 }
