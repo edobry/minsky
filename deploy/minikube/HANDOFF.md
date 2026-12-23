@@ -158,7 +158,7 @@ a shared root or use a privileged helper.
   on empty, missing, interrupted, stale or mixed records. Check the 900000 ms deadline
   against the source. The guard cannot prove freshness by inspecting one file.
   OPS_EXCLUSIVE_STATE=true uses the adjacent loops.json.owner.sqlite. No blank start,
-  PID-only ownership, host-bound job or execution mode is supported.
+  PID-only ownership, host-bound job or execution mode is supported in the transfer.
 
 ### Cold transfer and subsequent recovery
 
@@ -171,17 +171,10 @@ the package's synthetic fixtures. These checks read no active state or runtime U
 bun test ./preflight.test.ts
 ```
 
-Every launch hashes the exact Ops bytes just read and exports OPS_REQUIRED_STATE_SHA256
-to that process only. Never pin a digest in the Deployment. The startup wrapper
-rejects malformed or blank projections and passes plausible interruptions to the
-locked validator. It cannot authorize a tick. Require the mt#5581 application to
-acquire SQLite ownership, match the digest against the bytes consumed, require
-successful settlement for cold transfer and validate its private loops.json.handoff
-receipt for recovery of its own later interrupted work. A missing or changed snapshot
-must prevent startup. Keep receipt and schedule together during steady operation.
-Never manufacture or delete a receipt to override a failure. This contract is absent
-from disposable staging. Verify loss, replacement, PID reuse and recovery controls
-with the integrated app before any handoff.
+The first transfer is done (2026-12-22), and Ops in the cluster runs more than one job.
+So the start of the pod only checks the database address and waits for it. It no longer
+hashes the schedule or exports OPS_REQUIRED_STATE_SHA256, which admits `package-lifecycle` alone. A
+`loops.json.handoff` receipt that is still on the volume is not read.
 
 ## Enrollment contract for the runtime supervisor
 
@@ -235,8 +228,9 @@ Keep both at zero until all gates pass. Hand off one service at a time with the 
 opt-out verified across restart. Require at most one eligible writer. Reviewer is
 reached through a [port on the Mac's loopback address](../../docs/reviewer-address.md). Verify /health identity,
 /ready admission and invalid/valid synthetic ping 401/200 before accepting traffic.
-Ops uses loopback 48767 inside its pod. Require minsky-ops, minsky-ops-daemon, only
-package-lifecycle dry-run, unchanged due time before eligibility and no task mutations.
+Ops uses loopback 48767 inside its pod. Require minsky-ops, minsky-ops-daemon,
+package-lifecycle in dry-run with an unchanged due time before eligibility, table-writes live
+and no other job. Only table-writes writes tasks: it files one for what it finds.
 Check replacements and contention independently. Stop limits are 2080 s within
 2100 s for Reviewer and 90000 ms within 120 s for Ops.
 

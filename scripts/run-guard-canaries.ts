@@ -44,8 +44,9 @@
  *   bun scripts/run-guard-canaries.ts --json      # structured JSON report
  *   bun scripts/run-guard-canaries.ts --no-persist  # skip the DB write (tests/dev)
  *
- * Exit code: 0 = every declared canary passed; 1 = at least one canary
- * failed (a broken guard was detected) or a moduleLoader/import errored.
+ * Exit code: 0 = every declared canary passed and cleaned up; 1 = at least one
+ * canary failed (a broken guard was detected), a canary's `cleanup` threw, or a
+ * moduleLoader/import errored.
  * Guards with NO declared canary are reported separately (MISSING) and do
  * NOT affect the exit code — this script itself is agnostic to whether
  * full coverage has been reached; the mt#2889 PR body cites full-coverage
@@ -244,13 +245,15 @@ async function main(): Promise<void> {
     }
     console.log("");
     console.log(
-      `Total: ${report.total}  Passed: ${report.passed}  Failed: ${report.failed}  Missing: ${report.missing}`
+      `Total: ${report.total}  Passed: ${report.passed}  Failed: ${report.failed}  Missing: ${report.missing}  Cleanup failed: ${report.cleanupFailed}`
     );
-    console.log(
-      report.allPassed
-        ? "PASS — every declared canary fired as expected."
-        : "FAIL — at least one canary did not fire as expected (see FAIL lines above)."
-    );
+    if (report.allPassed) console.log("PASS — every declared canary fired as expected.");
+    if (report.failed > 0) {
+      console.log("FAIL — at least one canary did not fire as expected (see FAIL lines above).");
+    }
+    if (report.cleanupFailed > 0) {
+      console.log("FAIL — at least one canary could not clean up (see the lines above).");
+    }
   }
 
   // mt#4007: persist AFTER stdout is fully written, so a slow/failing DB

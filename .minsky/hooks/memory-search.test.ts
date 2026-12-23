@@ -23,7 +23,7 @@ import {
   type MemorySearchResultLite,
 } from "./memory-search";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- mt#3004: the canary stub seam's contract IS a real fixture file read by the hook's own readFileSync; mirrors canary-runner.test.ts's exemption
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- mt#3004: per-test mkdtemp fixture dirs, same rationale as above
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -992,7 +992,16 @@ describe("canary stub seam (mt#3004)", () => {
     process.env[CANARY_MODE_ENV] = "1";
   });
 
+  const folders: string[] = [];
+  const fixtureDir = (prefix: string) => {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    folders.push(dir);
+    return dir;
+  };
+
   afterEach(() => {
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- mt#5859: removes the folders made here
+    for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true });
     if (prevStub === undefined) delete process.env[CANARY_STUB_ENV];
     else process.env[CANARY_STUB_ENV] = prevStub;
     if (prevMode === undefined) delete process.env[CANARY_MODE_ENV];
@@ -1000,7 +1009,7 @@ describe("canary stub seam (mt#3004)", () => {
   });
 
   it("returns the fixture through the real parse path without invoking the CLI", () => {
-    const dir = mkdtempSync(join(tmpdir(), "mt3004-memory-search-stub-test-"));
+    const dir = fixtureDir("mt3004-memory-search-stub-test-");
     const fixturePath = join(dir, "fixture.json");
     // eslint-disable-next-line custom/no-real-fs-in-tests -- mt#3004: writing the real fixture file the seam reads
     writeFileSync(
@@ -1040,7 +1049,7 @@ describe("canary stub seam (mt#3004)", () => {
   });
 
   it("unparseable stub content degrades to canary-stub-unparseable", () => {
-    const dir = mkdtempSync(join(tmpdir(), "mt3004-memory-search-stub-garbage-"));
+    const dir = fixtureDir("mt3004-memory-search-stub-garbage-");
     const fixturePath = join(dir, "garbage.txt");
     // eslint-disable-next-line custom/no-real-fs-in-tests -- mt#3004: writing the real fixture file the seam reads
     writeFileSync(fixturePath, "definitely not json and no braces either");
