@@ -60,6 +60,56 @@ export const queued = (text: string, minute: number, outer: Line, inner: Line = 
   },
 });
 
+/** The record a message leaves when it is sent and has to wait. Without a text when it was made of blocks. */
+export const enqueued = (text: string | undefined, minute: number): Line => ({
+  type: "queue-operation",
+  operation: "enqueue",
+  timestamp: minuteAt(minute),
+  sessionId: "chat",
+  ...(text === undefined ? {} : { content: text }),
+});
+
+/** The record of a message that leaves the queue at the end of a turn; its line follows. */
+export const dequeued = (minute: number): Line => ({
+  type: "queue-operation",
+  operation: "dequeue",
+  timestamp: minuteAt(minute),
+  sessionId: "chat",
+});
+
+/** The record of a message that leaves the queue in the middle of a turn; its line follows. */
+export const takenMidTurn = (text: string, minute: number): Line => ({
+  type: "queue-operation",
+  operation: "remove",
+  reason: "absorbed_mid_turn",
+  timestamp: minuteAt(minute),
+  sessionId: "chat",
+  content: text,
+});
+
+/** Typed at `typed` and handed over at `handed` in the middle of a turn: the lines of its hand-over. */
+export const overMidTurn = (text: string, typed: number, handed: number): Line[] => [
+  takenMidTurn(text, handed),
+  typedWhileBusy(text, typed),
+];
+
+/** Typed earlier and handed over at `handed` at the end of a turn: the lines of its hand-over. */
+export const overAtTheEnd = (text: string, handed: number, promptSource = "queued"): Line[] => [
+  dequeued(handed),
+  fromApp(text, handed, { promptSource }),
+];
+
+/** The chat calls a tool and says nothing. */
+export const chatWorks = (minute: number): Line => ({
+  ...base(minute),
+  type: "assistant",
+  message: {
+    role: "assistant",
+    stop_reason: "tool_use",
+    content: [{ type: "tool_use", id: "t", name: "Bash", input: {} }],
+  },
+});
+
 const OTHER_CHAT_MARKS = { fromConnector: true, textNotTyped: true };
 
 /** What the chat said to him at the end of a turn. */

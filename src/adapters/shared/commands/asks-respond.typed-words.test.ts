@@ -10,6 +10,9 @@ import {
   fromApp,
   fromTerminal,
   typedWhileBusy,
+  chatWorks,
+  enqueued,
+  overAtTheEnd,
 } from "@minsky/domain/principal-words/fixtures";
 import { evaluateAskRows } from "../../../../.minsky/hooks/ask-verification";
 import { createAskWithFormLint } from "./asks";
@@ -35,6 +38,8 @@ const secondsAfter = (ask: Ask, seconds: number, line: Line): Line => ({
 });
 
 const APPROVAL = "authorization.approve";
+const DOOR_TITLE = "Merge the door change";
+const STILL_OPEN = "Nothing was recorded and the ask is still open.";
 const CAN_WE = "Okay, can we proceed?";
 const A_QUESTION = "words-are-a-question";
 const NO_CLEAR_YES = "words-are-no-clear-yes";
@@ -57,7 +62,7 @@ async function waitingAsk(
   const { ask } = await createAskWithFormLint(
     repo,
     {
-      title: approval ? "Merge the door change" : "Which colour for the door",
+      title: approval ? DOOR_TITLE : "Which colour for the door",
       kind,
       question: approval ? "Merge it?" : "Paint the door red or keep it green?",
       options: !withOptions
@@ -115,13 +120,13 @@ async function expectStillOpen(repo: FakeAskRepository, ask: Ask) {
 
 describe("a yes the operator typed in a chat", () => {
   test.each([
-    ["in the app", fromApp(WORDS, 0)],
-    ["in a terminal", fromTerminal(WORDS, 0)],
-    ["while the chat was busy", typedWhileBusy(WORDS, 0)],
-  ])("typed %s is accepted, whichever chat records it", async (_how, line) => {
+    ["in the app", [fromApp(WORDS, 0)]],
+    ["in a terminal", [fromTerminal(WORDS, 0)]],
+    ["while the chat was busy", [enqueued(WORDS, 0), typedWhileBusy(WORDS, 0)]],
+  ])("typed %s is accepted, whichever chat records it", async (_how, lines) => {
     for (const recordedBy of [ASKING_CHAT, OTHER_CHAT]) {
       const { repo, ask } = await waitingAsk(APPROVAL);
-      const deps = chatWith(secondsAfter(ask, 60, line));
+      const deps = chatWith(...lines.map((line) => secondsAfter(ask, 60, line)));
       const result = await answer(repo, ask, deps, { recordedBy });
       expect(result.recorded).toBeUndefined();
       expect(result.ask.state).toBe("closed");
@@ -134,7 +139,7 @@ describe("a yes the operator typed in a chat", () => {
           quote: WORDS,
           message: WORDS,
           recordedBy,
-          title: "Merge the door change",
+          title: DOOR_TITLE,
           question: "Merge it?",
           option: "approve",
         },
@@ -164,10 +169,26 @@ describe("a yes the operator typed in a chat", () => {
       const deps = chatWith(secondsAfter(ask, 60, make(WORDS, 0)));
       const result = await answer(repo, ask, deps);
       expect(result).toMatchObject({ recorded: false, refusal: "words-by-other-writer" });
-      expect(result.notice).toContain("Nothing was recorded and the ask is still open.");
+      expect(result.notice).toContain(STILL_OPEN);
       await expectStillOpen(repo, ask);
     }
   );
+
+  test("a yes that waited is no answer to a question the chat asked while it waited", async () => {
+    const { repo, ask } = await waitingAsk(APPROVAL);
+    const asked = chatSaid(`Merge it? (${ask.shortId})`, 0);
+    // Typed at 10, asked at 40, handed over at 50.
+    const deps = chatWith(
+      secondsAfter(ask, 10, enqueued(WORDS, 0)),
+      secondsAfter(ask, 20, chatWorks(0)),
+      secondsAfter(ask, 40, asked),
+      ...overAtTheEnd(WORDS, 0).map((line) => secondsAfter(ask, 50, line))
+    );
+    const result = await answer(repo, ask, deps);
+    expect(result).toMatchObject({ recorded: false, refusal: "question-not-shown-when-typed" });
+    expect(result.notice).toContain(STILL_OPEN);
+    await expectStillOpen(repo, ask);
+  });
 
   test("the first message of a chat is not accepted", async () => {
     const { repo, ask } = await waitingAsk(APPROVAL);
@@ -224,7 +245,7 @@ describe("a yes the operator typed in a chat", () => {
     const deps = chatWith(secondsAfter(ask, 60, fromApp(typed, 0)));
     const result = await answer(repo, ask, deps, { quote });
     expect(result).toMatchObject({ recorded: false, refusal });
-    expect(result.notice).toContain("Nothing was recorded and the ask is still open.");
+    expect(result.notice).toContain(STILL_OPEN);
     await expectStillOpen(repo, ask);
     const stored = await repo.getById(ask.id);
     expect(evaluateAskRows(stored ? [stored] : [], ask.id).verdict).toBe("not-approved");
@@ -417,5 +438,203 @@ describe("a yes the operator typed in a chat", () => {
     const deps = chatWith(secondsAfter(ask, 60, fromApp(WORDS, 0)));
     await answer(repo, ask, deps);
     await expect(answer(repo, ask, deps)).rejects.toThrow('"closed" state');
+  });
+});
+
+describe("a numbered reply the operator typed in a chat", () => {
+  const REPLY = "1. yes\n2. no\n3. the second one";
+  const MERGE = [
+    { label: "Merge", value: "approve" },
+    { label: "Do not merge", value: "decline" },
+  ];
+
+  /** Three open asks in one store, and the chat's message that asks about them by number. */
+  async function threeAsks() {
+    const repo = new FakeAskRepository();
+    let time = 0;
+    const clock = {
+      now: () => time,
+      sleep: async (ms: number) => {
+        time += ms;
+      },
+    };
+    const file = async (
+      kind: typeof APPROVAL | typeof DIRECTION,
+      title: string,
+      question: string,
+      options: { label: string; value: string }[]
+    ) => {
+      const filed = await createAskWithFormLint(
+        repo,
+        {
+          title,
+          kind,
+          question,
+          options,
+          blocking: true,
+          waiterId: crypto.randomUUID(),
+          callerActorId: ASKING_CHAT,
+        },
+        { workspaceRoot: "/__nonexistent_test_dir_for_asks_create__" },
+        clock
+      );
+      return filed.ask;
+    };
+    const door = await file(APPROVAL, DOOR_TITLE, "Merge it?", MERGE);
+    const windowAsk = await file(APPROVAL, "Merge the window change", "Merge it?", MERGE);
+    const colour = await file(
+      DIRECTION,
+      "Which colour for the door",
+      "Paint the door red or keep it green?",
+      [
+        { label: "Red", value: "red" },
+        { label: "Keep green", value: "green" },
+      ]
+    );
+    // Each question names its ask by its short number. The store of this test gives ids that
+    // are no UUIDs, so a link to an ask is covered where asks are made by hand (typed-answer.test.ts).
+    const questions = [
+      "Three things to decide:",
+      "",
+      `1. Merge the door change? (${door.shortId})`,
+      `2. Merge the window change? (${windowAsk.shortId})`,
+      `3. Red or green for the door? (${colour.shortId})`,
+    ].join("\n");
+    return { repo, door, windowAsk, colour, questions, file };
+  }
+
+  /** The chat asks, says what stands in `between`, and he replies. All after the newest ask. */
+  const chatOf = (newest: Ask, questions: string, reply: string, ...between: Line[]) =>
+    chatWith(
+      secondsAfter(newest, 30, chatSaid(questions, 0)),
+      ...between.map((line) => secondsAfter(newest, 40, line)),
+      secondsAfter(newest, 60, fromApp(reply, 0))
+    );
+  const record = (repo: FakeAskRepository, ask: Ask, option: string, deps: TypedAnswerDeps) =>
+    respondWithTypedWords(
+      repo,
+      { id: ask.id, chat: CHAT, quote: "yes", option, recordedBy: ASKING_CHAT },
+      deps
+    );
+
+  test("each part is stored on the ask its question names: a yes, a no and the second option", async () => {
+    const { repo, door, windowAsk, colour, questions } = await threeAsks();
+    const deps = chatOf(colour, questions, REPLY);
+
+    const first = await record(repo, door, "approve", deps);
+    expect(first.recorded).toBeUndefined();
+    expect(first.ask.response).toMatchObject({
+      responder: OPERATOR,
+      answeredVia: "chat",
+      payload: { option: "approve", chosen: "approve" },
+      inChat: { message: REPLY, part: { number: 1, text: "yes" } },
+    });
+    expect(first.notice).toContain("part 1 of his numbered reply");
+    expect(evaluateAskRows([first.ask], door.id).verdict).toBe("approved");
+
+    // The second part says no: it opens nothing, and it is stored as the decline.
+    const asApproval = await record(repo, windowAsk, "approve", deps);
+    expect(asApproval).toMatchObject({ recorded: false, refusal: NO_CLEAR_YES });
+    await expectStillOpen(repo, windowAsk);
+    const second = await record(repo, windowAsk, "decline", deps);
+    expect(second.ask.response).toMatchObject({
+      responder: OPERATOR,
+      payload: { option: "decline", chosen: "decline" },
+      inChat: { message: REPLY, part: { number: 2, text: "no" } },
+    });
+    expect(evaluateAskRows([second.ask], windowAsk.id).verdict).not.toBe("approved");
+
+    const third = await record(repo, colour, "green", deps);
+    expect(third.ask.response).toMatchObject({
+      responder: OPERATOR,
+      payload: { option: "green", chosen: "green" },
+      inChat: { message: REPLY, part: { number: 3, text: "the second one" } },
+    });
+
+    // An ask that is answered is not answered again.
+    await expect(record(repo, door, "approve", deps)).rejects.toThrow('"closed" state');
+  });
+
+  test("with another numbered list of the chat in between, nothing is stored on any ask", async () => {
+    const { repo, door, windowAsk, colour, questions } = await threeAsks();
+    const steps = chatSaid("Next steps:\n1. Build it\n2. Ship it", 0);
+    const deps = chatOf(colour, questions, REPLY, steps);
+    for (const [ask, option] of [
+      [door, "approve"],
+      [windowAsk, "decline"],
+      [colour, "green"],
+    ] as const) {
+      const result = await record(repo, ask, option, deps);
+      expect(result).toMatchObject({ recorded: false, refusal: "two-numbered-lists" });
+      expect(result.notice).toContain(STILL_OPEN);
+      await expectStillOpen(repo, ask);
+    }
+  });
+
+  test("with a later list of the chat numbered in another style, no approval is stored", async () => {
+    const { repo, door, windowAsk, colour, questions } = await threeAsks();
+    const later = chatSaid("(1) Delete the old branch? (2) Drop the log table?", 0);
+    const deps = chatOf(colour, questions, REPLY, later);
+    for (const [ask, option] of [
+      [door, "approve"],
+      [windowAsk, "decline"],
+      [colour, "green"],
+    ] as const) {
+      const result = await record(repo, ask, option, deps);
+      expect(result).toMatchObject({ recorded: false, refusal: "later-message-may-be-meant" });
+      expect(result.notice).toContain(STILL_OPEN);
+      await expectStillOpen(repo, ask);
+    }
+  });
+
+  test('"1. yes, unless it costs something" stores nothing', async () => {
+    const { repo, door, colour } = await threeAsks();
+    const question = `1. Merge the door change? (${door.shortId})`;
+    const deps = chatOf(colour, question, "1. yes, unless it costs something");
+    const result = await record(repo, door, "approve", deps);
+    expect(result).toMatchObject({ recorded: false, refusal: NO_CLEAR_YES });
+    await expectStillOpen(repo, door);
+    const stored = await repo.getById(door.id);
+    expect(evaluateAskRows(stored ? [stored] : [], door.id).verdict).toBe("not-approved");
+  });
+
+  test("a question that names its ask by title alone is read against the other open asks", async () => {
+    const { repo, door, colour, file } = await threeAsks();
+    const longer = await file(APPROVAL, `${DOOR_TITLE} to production`, "Merge it?", MERGE);
+    const second = `2. Red or green for the door? (${colour.shortId})`;
+    const reply = "1. yes\n2. the second one";
+    // The question holds the longer title, and the shorter title stands in it as a whole.
+    const byTitle = chatOf(longer, `1. ${DOOR_TITLE} to production?\n${second}`, reply);
+    for (const ask of [door, longer]) {
+      expect(await record(repo, ask, "approve", byTitle)).toMatchObject({
+        recorded: false,
+        refusal: "question-names-more-asks",
+      });
+      await expectStillOpen(repo, ask);
+    }
+    // Named by its short number, the longer one is tied for certain.
+    const byNumber = chatOf(
+      longer,
+      `1. ${DOOR_TITLE} to production? (${longer.shortId})\n${second}`,
+      reply
+    );
+    expect((await record(repo, longer, "approve", byNumber)).ask.state).toBe("closed");
+    await expectStillOpen(repo, door);
+    // With no other open ask whose title is like it, a title alone names its ask.
+    const alone = chatOf(longer, `1. ${DOOR_TITLE}?\n${second}`, reply);
+    expect((await record(repo, door, "approve", alone)).ask.state).toBe("closed");
+  });
+
+  test("words after the last answer stop every part; the last part's ask is read from the store", async () => {
+    const { repo, door, colour, questions } = await threeAsks();
+    const late = chatOf(colour, questions, "1. yes\n2. no\n3. keep green, but not this week");
+    expect(await record(repo, door, "approve", late)).toMatchObject({
+      recorded: false,
+      refusal: "words-around-the-parts",
+    });
+    await expectStillOpen(repo, door);
+    // "keep green" is no bare yes or no: only the stored ask shows that it names an option.
+    const named = chatOf(colour, questions, "1. yes\n2. no\n3. keep green");
+    expect((await record(repo, door, "approve", named)).ask.state).toBe("closed");
   });
 });

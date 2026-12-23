@@ -14,10 +14,14 @@ export {
   type ChatFileIo,
 } from "./chat-file";
 export {
+  NUMBERED_KEPT,
   REPLIES_KEPT,
   findTypedWords,
+  holdsNumberedItems,
   normalizeWords,
+  numberMarksOf,
   readTypedMessages,
+  type NumberMark,
   type TypedMessage,
   type WordsSearch,
 } from "./typed-messages";

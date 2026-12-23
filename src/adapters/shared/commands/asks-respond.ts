@@ -19,7 +19,8 @@
  *   the whole message, and only when that clearly answers the ask records it as
  *   `operator`, path `chat`, with the proof beside it. In every other case
  *   nothing is recorded and the ask stays open. It never falls back to another
- *   name.
+ *   name. Of a message with numbered parts, only the part tied to the ask is
+ *   read, and the ask its last part answers is read from the store first.
  *
  * This ends mistaken attribution, not forgery: a program on the operator's
  * machine can clear the variables, use the local Cockpit or write into a
@@ -28,7 +29,10 @@
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
 import { EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
 import { respondAndCloseAsk, type AskRepository } from "@minsky/domain/ask/repository";
+import { OPEN_ASK_STATES } from "@minsky/domain/ask/state-machine";
 import {
+  askOfTheLastPart,
+  hasNumberedParts,
   checkTheRequest,
   judgeTypedAnswer,
   type TypedAnswerRefusal,
@@ -52,6 +56,11 @@ export const TYPED_WORDS_HELP =
   "(not found, a question, a no or a condition on an approval, a part of the message that " +
   "is not known, no option named) nothing is recorded, the ask stays open and the result " +
   "says why; then ask him once more, in one line. " +
+  'A reply with numbered parts ("1. Yes. 2. No.") is split at its numbers: record each ask ' +
+  "with a call of its own. Only the part whose number is that of the chat's numbered question " +
+  "naming this ask (by a link, its short number or its exact title) is read, alone and by the " +
+  "same rules. If that tie is not certain, or words before the first number or after the last " +
+  "answer may be meant for every part, nothing is recorded. " +
   "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
   "never as the operator's, and opens no guard.";
 
@@ -127,8 +136,9 @@ export function describeAgentAnswer(ask: Ask, source: AnswerSource): string | un
   return (
     `Recorded as an answer from ${source.responder}, not from the operator. ` +
     "This ask is now closed and the operator can no longer answer it. It opens no guard, and a " +
-    "blocking wait on it ends without a decision. If the operator's decision is needed, " +
-    "file a new ask and leave it for the Cockpit."
+    "blocking wait on it ends without a decision. Do not file the question again. Read the " +
+    "closed ask by its id only to report what happened, do not act on it, and go on with the " +
+    "gated work only when the operator confirms separately."
   );
 }
 
@@ -332,14 +342,31 @@ const asItStood = (ask: Ask): string =>
     ask.metadata?.[EDIT_HISTORY_METADATA_KEY] ?? null,
   ]);
 
-function lookUp(
+/**
+ * Every ask that still waits, for any target and in any project. One query for each state an
+ * ask can rest in before its end: their number is fixed, whatever the number of asks.
+ */
+async function openAsks(repo: AskRepository): Promise<Ask[]> {
+  const byState = await Promise.all(OPEN_ASK_STATES.map((state) => repo.listByState(state)));
+  return byState.flat();
+}
+
+async function lookUp(
+  repo: AskRepository,
   ask: Ask,
   request: TypedAnswerRequest,
   recordedBy: string,
   deps: TypedAnswerDeps
-): TypedAnswerVerdict {
+): Promise<TypedAnswerVerdict> {
   try {
-    return judgeTypedAnswer(ask, request, deps.readChat(request.chat), recordedBy);
+    const files = deps.readChat(request.chat);
+    // No part of a numbered reply is stored before its last part is read against the ask that
+    // part answers: words after the last answer may be meant for every part.
+    // A numbered question names its ask for certain only when no other open ask could be meant.
+    const others = hasNumberedParts(ask, request, files) ? await openAsks(repo) : undefined;
+    const last = askOfTheLastPart(ask, request, files, others);
+    const lastPartAsk = last === undefined ? null : await repo.getById(last);
+    return judgeTypedAnswer(ask, request, files, recordedBy, lastPartAsk ?? undefined, others);
   } catch (err) {
     // Whatever went wrong, the answer is not recorded: a failed lookup proves nothing.
     const message = err instanceof Error ? err.message : String(err);
@@ -384,7 +411,7 @@ export async function respondWithTypedWords(
 
   const everyMs = deps.everyMs ?? LOOK_EVERY_MS;
   let waited = 0;
-  let verdict = lookUp(ask, request, params.recordedBy, deps);
+  let verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
   while (
     !verdict.accepted &&
     MAY_STILL_ARRIVE.includes(verdict.refusal) &&
@@ -392,7 +419,7 @@ export async function respondWithTypedWords(
   ) {
     await deps.sleep(everyMs);
     waited += everyMs;
-    verdict = lookUp(ask, request, params.recordedBy, deps);
+    verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
   }
   if (!verdict.accepted) return open(verdict);
 
@@ -424,10 +451,12 @@ export async function respondWithTypedWords(
     ? ""
     : ' Marked "question not shown just before": the chat had not named this ask to him ' +
       "in its last replies.";
+  const { part } = verdict.inChat;
+  const asPart = part ? `, as part ${part.number} of his numbered reply` : "";
   return {
     ask: closed,
     notice:
-      `Counted as the operator's answer, given in chat ${request.chat} at ${verdict.inChat.at}. ` +
+      `Counted as the operator's answer, given in chat ${request.chat} at ${verdict.inChat.at}${asPart}. ` +
       `It covers the question as it stood and nothing mentioned beside it.${shown}`,
   };
 }
