@@ -1048,6 +1048,17 @@ describe("runChunkedReview — parts at the same time", () => {
     expect(provider.mostRunning()).toBe(3);
   });
 
+  test.each([[0], [-1], [1.5], [Number.NaN]])(
+    "limit %p: the review fails and no part starts, instead of ending with no findings",
+    async (limit) => {
+      const provider = controlledProvider();
+
+      await expect(review(3, limit, provider)).rejects.toThrow(RangeError);
+
+      expect(provider.started).toEqual([]);
+    }
+  );
+
   test("limit 1: a part starts only after the one before it has ended", async () => {
     const provider = controlledProvider();
     const result = review(3, 1, provider);

@@ -12,6 +12,11 @@ export async function mapBounded<T, R>(
   run: (item: T) => Promise<R>,
   onLaterFailure: (err: unknown, item: T) => void
 ): Promise<R[]> {
+  // A limit below 1 would start nothing and return no results, which a caller could take
+  // for work that was done and found nothing.
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError(`mapBounded: the limit must be a whole number above 0, got ${limit}`);
+  }
   const results: R[] = [];
   const pending = items.entries();
   let failure: { error: unknown } | undefined;
