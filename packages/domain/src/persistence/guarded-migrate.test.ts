@@ -1,0 +1,117 @@
+/**
+ * The parts of `guarded-migrate.ts` that decide without a database. What needs a
+ * real server (lock, limits, the operator's yes) is in
+ * `tests/integration/guarded-migrate.integration.test.ts`.
+ */
+import { describe, expect, test } from "bun:test";
+import {
+  formatApprovalMetadata,
+  formatJudgedMigrations,
+  formatLedgerComparison,
+  MIGRATION_LIMITS,
+  planMigrations,
+  type MigrationFile,
+} from "./guarded-migrate";
+
+const file = (tag: string, folderMillis: number): MigrationFile => ({
+  tag,
+  hash: `hash-of-${tag}`,
+  folderMillis,
+  statements: [],
+  text: "",
+});
+const row = (tag: string, createdAt: number | string) => ({
+  hash: `hash-of-${tag}`,
+  created_at: createdAt,
+});
+const tags = (files: MigrationFile[]) => files.map((entry) => entry.tag);
+
+describe("planMigrations", () => {
+  const files = [file("0000", 100), file("0001", 200), file("0002", 300)];
+
+  test("an empty ledger leaves everything pending", () => {
+    const plan = planMigrations(files, []);
+    expect(tags(plan.pending)).toEqual(["0000", "0001", "0002"]);
+    expect(plan.skipped).toEqual([]);
+  });
+
+  test("pending is what is dated after the newest ledger row, as drizzle decides it", () => {
+    const plan = planMigrations(files, [row("0000", "100"), row("0001", "200")]);
+    expect(tags(plan.pending)).toEqual(["0002"]);
+    expect(plan.skipped).toEqual([]);
+    expect(plan.newerInLedger).toBe(0);
+  });
+
+  test("a file that is not in the ledger but dated before its newest row would be skipped", () => {
+    const plan = planMigrations(files, [row("0000", 100), row("0002", 300)]);
+    expect(plan.pending).toEqual([]);
+    expect(tags(plan.skipped)).toEqual(["0001"]);
+  });
+
+  test("a file whose date is in the ledger with another hash was applied and then edited", () => {
+    const plan = planMigrations(files, [row("0000", 100), row("other", 200), row("0002", 300)]);
+    expect(tags(plan.edited)).toEqual(["0001"]);
+    expect(plan.skipped).toEqual([]);
+    expect(plan.newerInLedger).toBe(0);
+  });
+
+  test("going back: ledger rows that this version does not know are neither pending nor skipped", () => {
+    const older = files.slice(0, 2);
+    const plan = planMigrations(older, [row("0000", 100), row("0001", 200), row("0002", 300)]);
+    expect(plan).toEqual({ pending: [], skipped: [], edited: [], newerInLedger: 1 });
+    expect(
+      formatLedgerComparison(older, [row("0000", 100), row("0001", 200), row("0002", 300)], "l")
+    ).toBe(
+      "Ledger and files agree: l has all 2 migration(s). It also has 1 newer one(s) that " +
+        "this version does not know, from a newer version of Minsky. That is fine."
+    );
+  });
+});
+
+describe("what the operator reads", () => {
+  test("the comparison names what the ledger lacks", () => {
+    expect(formatLedgerComparison([file("0000", 100)], [], "l")).toBe(
+      "Ledger and files DIFFER: l lacks 0000."
+    );
+  });
+
+  test("the metadata for the ask names each migration by tag and hash", () => {
+    expect(JSON.parse(formatApprovalMetadata([file("0007_x", 1)]))).toEqual({
+      migrationApproval: { migrations: [{ tag: "0007_x", hash: "hash-of-0007_x" }] },
+    });
+  });
+
+  test("each pending migration is listed with its verdict, the reason and the statement", () => {
+    const lines = formatJudgedMigrations([
+      { file: file("0001", 1), judgment: { needsApproval: false, reasons: [] } },
+      {
+        file: file("0002", 2),
+        judgment: {
+          needsApproval: true,
+          reasons: [
+            {
+              kind: "touches-data",
+              reason: "drops the column b",
+              statement: "ALTER TABLE t DROP COLUMN b",
+            },
+          ],
+        },
+      },
+    ]);
+    expect(lines).toEqual([
+      "  - 0001.sql: goes in by itself",
+      "  - 0002.sql: needs the operator's yes",
+      "      because it drops the column b:",
+      "        ALTER TABLE t DROP COLUMN b",
+    ]);
+  });
+
+  test("the limits are 5 seconds for a table, three tries, and 60 seconds in total", () => {
+    expect(MIGRATION_LIMITS).toMatchObject({
+      tableWaitMs: 5_000,
+      tableWaitTries: 3,
+      totalMs: 60_000,
+    });
+    expect(MIGRATION_LIMITS.runLockMarginMs).toBeGreaterThan(0);
+  });
+});
