@@ -22,6 +22,9 @@ APPROVE, so don't fire one speculatively).
    `mcp__minsky__forge_check_runs_list` or `mcp__minsky__forge_ci_run_list branch:<branch>`.
    Confirm the SHA you're investigating is truly the current HEAD (a stale mental model of "the
    latest push" is a common self-inflicted error mid-iteration).
+   `forge_check_runs_list` also lists a workflow run that is waiting but has no job yet, as
+   `<workflow> (workflow run)` and in `pendingWorkflowRuns`. Such a run was dispatched, so it is
+   not this class.
 2. **Check `mergeable_state` before concluding "webhook miss."** `dirty` (real conflict) or
    `behind`/`unknown` means GitHub cannot form the PR's merge ref and therefore never dispatches
    `pull_request`-triggered workflows at all — this looks identical to a webhook miss (zero
