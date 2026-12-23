@@ -1,12 +1,14 @@
 import { describe, test, expect, beforeEach } from "bun:test";
 import {
   deriveSmokeStatus,
+  fetchSmokeChecks,
   triggerDeploySmokeSweep,
   resetDeploySmokeSweepStateForTests,
   BUNDLE_BOOT_SMOKE_CHECK_NAME,
   type CheckRunLike,
   type DeploySmokeSweepDeps,
 } from "./deploy-smoke-sweep";
+import { fakeChecksOctokit } from "./testing/fake-checks-octokit";
 
 function checkRun(overrides: Partial<CheckRunLike> = {}): CheckRunLike {
   return {
@@ -19,33 +21,39 @@ function checkRun(overrides: Partial<CheckRunLike> = {}): CheckRunLike {
 
 describe("deriveSmokeStatus", () => {
   test("returns 'success' when bundle-boot-smoke completed with conclusion success", () => {
-    expect(deriveSmokeStatus([checkRun()])).toBe("success");
+    expect(deriveSmokeStatus({ checks: [checkRun()] })).toBe("success");
   });
 
   test("returns 'failure' when bundle-boot-smoke completed with conclusion failure", () => {
-    expect(deriveSmokeStatus([checkRun({ conclusion: "failure" })])).toBe("failure");
+    expect(deriveSmokeStatus({ checks: [checkRun({ conclusion: "failure" })] })).toBe("failure");
   });
 
   test("returns 'failure' for other terminal conclusions (cancelled, timed_out, etc.)", () => {
-    expect(deriveSmokeStatus([checkRun({ conclusion: "cancelled" })])).toBe("failure");
-    expect(deriveSmokeStatus([checkRun({ conclusion: "timed_out" })])).toBe("failure");
-    expect(deriveSmokeStatus([checkRun({ conclusion: "action_required" })])).toBe("failure");
+    expect(deriveSmokeStatus({ checks: [checkRun({ conclusion: "cancelled" })] })).toBe("failure");
+    expect(deriveSmokeStatus({ checks: [checkRun({ conclusion: "timed_out" })] })).toBe("failure");
+    expect(deriveSmokeStatus({ checks: [checkRun({ conclusion: "action_required" })] })).toBe(
+      "failure"
+    );
   });
 
   test("returns null when the check-run is still in progress", () => {
-    expect(deriveSmokeStatus([checkRun({ status: "in_progress", conclusion: null })])).toBeNull();
+    expect(
+      deriveSmokeStatus({ checks: [checkRun({ status: "in_progress", conclusion: null })] })
+    ).toBeNull();
   });
 
   test("returns null when the check-run is queued", () => {
-    expect(deriveSmokeStatus([checkRun({ status: "queued", conclusion: null })])).toBeNull();
+    expect(
+      deriveSmokeStatus({ checks: [checkRun({ status: "queued", conclusion: null })] })
+    ).toBeNull();
   });
 
   test("returns null when bundle-boot-smoke is not present at all", () => {
-    expect(deriveSmokeStatus([checkRun({ name: "some-other-check" })])).toBeNull();
+    expect(deriveSmokeStatus({ checks: [checkRun({ name: "some-other-check" })] })).toBeNull();
   });
 
   test("returns null for an empty check-run list", () => {
-    expect(deriveSmokeStatus([])).toBeNull();
+    expect(deriveSmokeStatus({ checks: [] })).toBeNull();
   });
 
   test("finds bundle-boot-smoke among other unrelated checks", () => {
@@ -54,7 +62,7 @@ describe("deriveSmokeStatus", () => {
       checkRun({ name: "typecheck", conclusion: "success" }),
       checkRun({ conclusion: "success" }),
     ];
-    expect(deriveSmokeStatus(checks)).toBe("success");
+    expect(deriveSmokeStatus({ checks })).toBe("success");
   });
 });
 
@@ -66,7 +74,7 @@ describe("triggerDeploySmokeSweep", () => {
   function fakeDeps(overrides: Partial<DeploySmokeSweepDeps> = {}): DeploySmokeSweepDeps {
     return {
       getCommitSha: () => "abc123",
-      fetchChecksForSha: async () => [checkRun()],
+      fetchChecksForSha: async () => ({ checks: [checkRun()] }),
       ...overrides,
     };
   }
@@ -87,7 +95,7 @@ describe("triggerDeploySmokeSweep", () => {
       getCommitSha: () => null,
       fetchChecksForSha: async () => {
         fetchCalled = true;
-        return [checkRun()];
+        return { checks: [checkRun()] };
       },
     });
     await triggerDeploySmokeSweep(undefined, deps);
@@ -116,7 +124,7 @@ describe("triggerDeploySmokeSweep", () => {
     const deps = fakeDeps({
       fetchChecksForSha: async () => {
         fetchCount++;
-        return [checkRun()];
+        return { checks: [checkRun()] };
       },
     });
     const provider = fakeSuccessfulProvider();
@@ -131,7 +139,7 @@ describe("triggerDeploySmokeSweep", () => {
     const deps = fakeDeps({
       fetchChecksForSha: async () => {
         fetchCount++;
-        return [checkRun()];
+        return { checks: [checkRun()] };
       },
     });
     // Tick 1: undefined provider → emit is a no-op → dedup must NOT advance.
@@ -153,7 +161,7 @@ describe("triggerDeploySmokeSweep", () => {
     const deps = fakeDeps({
       fetchChecksForSha: async () => {
         fetchCount++;
-        return [checkRun({ status: "in_progress", conclusion: null })];
+        return { checks: [checkRun({ status: "in_progress", conclusion: null })] };
       },
     });
     await triggerDeploySmokeSweep(undefined, deps);
@@ -168,7 +176,7 @@ describe("triggerDeploySmokeSweep", () => {
       getCommitSha: () => sha,
       fetchChecksForSha: async (s) => {
         seenShas.push(s);
-        return [checkRun()];
+        return { checks: [checkRun()] };
       },
     });
     const provider = fakeSuccessfulProvider();
@@ -217,5 +225,62 @@ describe("triggerDeploySmokeSweep", () => {
     await expect(
       triggerDeploySmokeSweep(undefined, undefined, capableButNothingToDo)
     ).resolves.toBe(true);
+  });
+});
+
+// The sweep's real fetch, through the shared reader, over a fake GitHub (mt#5852).
+describe("deploy.smoke and the job's workflow run (mt#5852)", () => {
+  const REPO = { owner: "edobry", repo: "minsky" };
+  const smoke = (conclusion: string | null, status = "completed") => ({
+    name: BUNDLE_BOOT_SMOKE_CHECK_NAME,
+    status,
+    conclusion,
+  });
+  const statusFor = async (opts: Parameters<typeof fakeChecksOctokit>[0]) =>
+    deriveSmokeStatus(await fetchSmokeChecks(REPO, "abc123", fakeChecksOctokit(opts)));
+  const run = (status: string, conclusion: string | null) => ({
+    name: "Bundle Boot Smoke",
+    status,
+    conclusion,
+  });
+
+  test("the workflow name is the one in the workflow file", async () => {
+    const yml = await Bun.file(".github/workflows/bundle-boot-smoke.yml").text();
+    expect(yml).toContain("name: Bundle Boot Smoke\n");
+  });
+
+  test.each(["queued", "waiting", "pending", "in_progress"])(
+    "a passed job whose run is %s again is not reported",
+    async (status) => {
+      expect(await statusFor({ jobs: [smoke("success")], runs: [run(status, null)] })).toBeNull();
+    }
+  );
+
+  test.each(["failure", "timed_out", "cancelled", "startup_failure"])(
+    "a passed job in a run that ended as %s is a failure",
+    async (conclusion) => {
+      const opts = { jobs: [smoke("success")], runs: [run("completed", conclusion)] };
+      expect(await statusFor(opts)).toBe("failure");
+    }
+  );
+
+  test("another workflow that waits or failed does not change the answer", async () => {
+    const runs = [run("completed", "success"), { ...run("waiting", null), name: "CI" }];
+    expect(await statusFor({ jobs: [smoke("success")], runs })).toBe("success");
+  });
+
+  test("unreadable runs report no success, and the tick says it did not do its work", async () => {
+    const octokit = fakeChecksOctokit({
+      jobs: [smoke("success")],
+      runsError: new Error("Forbidden"),
+    });
+    resetDeploySmokeSweepStateForTests();
+    const outcome = await triggerDeploySmokeSweep(undefined, {
+      getCommitSha: () => "abc123",
+      fetchChecksForSha: (sha) => fetchSmokeChecks(REPO, sha, octokit),
+    });
+
+    expect(outcome).toBe(false);
+    expect(deriveSmokeStatus(await fetchSmokeChecks(REPO, "abc123", octokit))).toBeNull();
   });
 });

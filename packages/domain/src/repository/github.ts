@@ -790,11 +790,7 @@ Repository: https://github.com/${this.owner}/${this.repo}
             pull_number: prNumber,
           });
 
-          // mt#5791: a PR's readiness also depends on workflow runs that have
-          // no check runs yet. `getChecksForRef` deliberately stays check-only.
-          return await getCheckRunsForRef(gh, pr.head.sha, octokit, {
-            includeWorkflowRuns: true,
-          });
+          return await getCheckRunsForRef(gh, pr.head.sha, octokit);
         } catch (error) {
           handleOctokitError(error, {
             operation: "fetch check runs",
