@@ -479,6 +479,81 @@ describe("regenerateStagedClaudeHooks orchestration (mt#2977 AT#1-3)", () => {
   });
 });
 
+describe("regenerateStagedClaudeHooks — the Codex hook list (mt#4431)", () => {
+  const LIST = ".codex/hooks.json";
+  const WITHHELD = ".codex/hooks.withheld.md";
+  const SETTINGS = ".claude/settings.json";
+  const listWith = (timeout: number) =>
+    JSON.stringify({
+      hooks: { Stop: [{ hooks: [{ command: '"/x/.codex/hooks/closing.ts"', timeout }] }] },
+    });
+
+  function makeDeps(staged: string, opts: { codex?: boolean; head?: string; index?: string } = {}) {
+    const calls = { targets: [] as string[], added: [] as string[], logs: [] as string[] };
+    const deps = {
+      projectRoot: "/repo",
+      exists: () => opts.codex ?? true,
+      logLine: (l: string) => calls.logs.push(l),
+      runGit: async (args: string[]): Promise<string> => {
+        if (args.includes("--cached")) return staged;
+        if (args[0] === "add") {
+          calls.added.push(...args.slice(args.indexOf("--") + 1));
+          return "";
+        }
+        if (args[0] === "show") {
+          if (args[1] === `:${LIST}`) return opts.index ?? listWith(5);
+          if (opts.head === undefined) throw new Error("path does not exist in HEAD");
+          return opts.head;
+        }
+        // The two files must be in the pathspec, or git would never report them.
+        return [LIST, WITHHELD]
+          .filter((f) => args.includes(f))
+          .map((f) => ` M ${f}`)
+          .join("\n");
+      },
+      exec: async (command: string): Promise<unknown> => {
+        calls.targets.push(command.split(" ").at(-1) ?? "");
+        return {
+          stdout: JSON.stringify({ filesWritten: [`/repo/${LIST}`, `/repo/${WITHHELD}`] }),
+        };
+      },
+    };
+    return { deps, calls };
+  }
+
+  test("a staged Claude list regenerates and restages both files, and only for Codex", async () => {
+    const { deps, calls } = makeDeps(SETTINGS, { head: listWith(5) });
+    expect((await regenerateStagedClaudeHooks(deps)).success).toBe(true);
+    expect(calls.targets).toEqual(["codex-hooks"]);
+    expect(calls.added).toEqual([LIST, WITHHELD]);
+  });
+
+  test("so does each file the list is made from", async () => {
+    for (const name of ["contract", "policy", "manifest"]) {
+      const { deps, calls } = makeDeps(`packages/domain/src/compile/targets/codex-hook-${name}.ts`);
+      await regenerateStagedClaudeHooks(deps);
+      expect([name, calls.targets]).toEqual([name, ["codex-hooks"]]);
+    }
+  });
+
+  test("without a .codex folder a staged Claude list costs nothing", async () => {
+    const { deps, calls } = makeDeps(SETTINGS, { codex: false });
+    expect((await regenerateStagedClaudeHooks(deps)).message).toContain("skipping regen");
+    expect(calls.targets).toEqual([]);
+  });
+
+  test("a changed entry prints the trust notice; an unchanged list prints none", async () => {
+    const notice = (logs: string[]) => logs.filter((l) => l.includes("off in Codex"));
+    const changed = makeDeps(SETTINGS, { head: listWith(5), index: listWith(30) });
+    await regenerateStagedClaudeHooks(changed.deps);
+    expect(notice(changed.calls.logs)).toHaveLength(1);
+
+    const same = makeDeps(SETTINGS, { head: listWith(5), index: listWith(5) });
+    await regenerateStagedClaudeHooks(same.deps);
+    expect(notice(same.calls.logs)).toEqual([]);
+  });
+});
+
 // ─── mt#573 SC8: the two mirrored mappings, pinned against each other ────────
 //
 // `compileCheckTargetsWithGateReport` (this file's subject) and

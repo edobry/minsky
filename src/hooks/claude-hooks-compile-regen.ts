@@ -17,6 +17,7 @@
 import { existsSync } from "fs";
 import { join } from "path";
 import type { HookResult } from "./pre-commit";
+import { codexHookTrustNotice } from "./codex-hook-trust-notice";
 
 /**
  * True iff any staged file lives under the claude-hooks source tree
@@ -29,6 +30,34 @@ import type { HookResult } from "./pre-commit";
  */
 export function claudeHooksCompileAffected(stagedFiles: string[]): boolean {
   return stagedFiles.some((f) => f.startsWith(".minsky/hooks/"));
+}
+
+const CODEX_HOOK_LIST = ".codex/hooks.json";
+const CODEX_HOOK_LIST_OUTPUTS = [CODEX_HOOK_LIST, ".codex/hooks.withheld.md"];
+
+/** What the Codex hook list is made from, besides the scripts it names. */
+const CODEX_HOOK_LIST_SOURCES = [
+  ".claude/settings.json",
+  "packages/domain/src/compile/targets/codex-hook-contract.ts",
+  "packages/domain/src/compile/targets/codex-hook-policy.ts",
+  "packages/domain/src/compile/targets/codex-hook-manifest.ts",
+];
+
+/**
+ * Log which Codex entries this commit switches off. Advisory: a git or parse
+ * failure is logged and never fails the commit.
+ */
+async function logCodexTrustNotice({ runGit, logLine }: ClaudeHooksRegenDeps): Promise<void> {
+  try {
+    const committed = await runGit(["show", `HEAD:${CODEX_HOOK_LIST}`]).catch(
+      () => null // intentional-swallow: the list is not in HEAD yet, so every entry is new
+    );
+    const notice = codexHookTrustNotice(committed, await runGit(["show", `:${CODEX_HOOK_LIST}`]));
+    if (notice) logLine(notice);
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : String(error);
+    logLine(`ℹ️ Could not tell which Codex hook entries changed: ${errMsg}`);
+  }
 }
 
 /**
@@ -69,6 +98,8 @@ export interface ClaudeHooksRegenDeps {
   logLine: (line: string) => void;
   /** Run a shell command (execAsync) — injected so the orchestration is unit-testable. */
   exec: (command: string, options: { cwd: string; timeout: number }) => Promise<unknown>;
+  /** Whether a path exists. */
+  exists?: (path: string) => boolean;
 }
 
 /**
@@ -137,13 +168,8 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
     };
   }
 
-  if (!claudeHooksCompileAffected(stagedFiles)) {
-    return {
-      success: true,
-      message: "No claude-hooks sources staged — skipping regen",
-      exitCode: 0,
-    };
-  }
+  const scriptsAffected = claudeHooksCompileAffected(stagedFiles);
+  const listAffected = stagedFiles.some((f) => CODEX_HOOK_LIST_SOURCES.includes(f));
 
   // mt#3854: `.codex/hooks/**` is a compile output of the SAME sources, so it
   // must be regenerated and re-staged in the same step — otherwise a hooks
@@ -154,9 +180,19 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
   // Gated on `.codex/` existing, matching `minskyCompileTargetsFromPresence`:
   // a clone that never adopted Codex neither pays the compile cost nor gets a
   // harness config it did not ask for.
-  const hookTargets = ["claude-hooks"];
-  if (existsSync(join(projectRoot, ".codex"))) {
+  const hookTargets = scriptsAffected ? ["claude-hooks"] : [];
+  if (
+    (scriptsAffected || listAffected) &&
+    (deps.exists ?? existsSync)(join(projectRoot, ".codex"))
+  ) {
     hookTargets.push("codex-hooks");
+  }
+  if (hookTargets.length === 0) {
+    return {
+      success: true,
+      message: "No claude-hooks sources staged — skipping regen",
+      exitCode: 0,
+    };
   }
 
   // Every path the compile reports writing. Only these are restaged: a file the
@@ -201,7 +237,9 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
       // would regenerate `.codex/hooks/` above and then leave it unstaged —
       // worse than not regenerating it, because the commit would then carry a
       // dirty worktree the operator did not make.
-      ...hookTargets.map((t) => (t === "codex-hooks" ? ".codex/hooks/" : ".claude/hooks/")),
+      ...hookTargets.flatMap((t) =>
+        t === "codex-hooks" ? [".codex/hooks/", ...CODEX_HOOK_LIST_OUTPUTS] : [".claude/hooks/"]
+      ),
     ]);
     const dirty = porcelain
       .split("\n")
@@ -228,6 +266,8 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
   }
 
   if (changedFiles.length === 0) {
+    // The list may have been regenerated and staged by hand, so the notice is still due.
+    if (hookTargets.includes("codex-hooks")) await logCodexTrustNotice(deps);
     return { success: true, message: "claude-hooks output up-to-date", exitCode: 0 };
   }
 
@@ -246,5 +286,6 @@ export async function regenerateStagedClaudeHooks(deps: ClaudeHooksRegenDeps): P
   logLine(
     `✅ claude-hooks output regenerated and staged (was out of date): ${changedFiles.join(", ")}`
   );
+  if (hookTargets.includes("codex-hooks")) await logCodexTrustNotice(deps);
   return { success: true, message: "claude-hooks output regenerated and staged", exitCode: 0 };
 }
