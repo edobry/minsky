@@ -9,22 +9,16 @@
  * Nothing here may make a read or an edit fail: `deliver` never throws.
  */
 
-import { createHash } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import matter from "gray-matter";
-import { readTextFileSync } from "@minsky/shared/fs";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
-import { parseAgentId } from "../agent-identity/format";
+import { conversationIdFromAgentId, parseAgentId } from "../agent-identity/format";
 import { parseGlobsField } from "../rules/glob-matcher";
+import { createRenewalSignals, type RenewedAt } from "./scoped-rule-renewal";
+import { createFileShownStore } from "./scoped-rule-shown-store";
+
+export { createFileShownStore, createMemoryShownStore } from "./scoped-rule-shown-store";
 import { defaultScopedRuleLoader, toWorkspacePath, type ScopedRuleLoader } from "./scoped-rules";
 
 /** The tools whose answers carry rules. Registered names, as the server matches them. */
@@ -58,11 +52,19 @@ export const SCOPED_RULES_FIELD = "scopedRules";
 export const SCOPED_RULE_CHAR_LIMIT = 8_000;
 
 /**
- * How long a shown rule is remembered for a known conversation. The server
- * cannot see that a conversation was condensed, and a worker reports its
- * parent's id, so the memory has to end by itself.
+ * How long a shown rule is remembered for a known conversation, when nothing
+ * says earlier that it was lost. Two things do say so, and end the memory at
+ * once: the conversation was condensed (`scoped-rule-renewal.ts`), and a
+ * prompt for a worker was generated for the workspace (`workerStarting`).
+ *
+ * A worker cannot be told apart by the call: it reports its parent's
+ * conversation id, and the only other thing Claude Code sends is an id per
+ * call. So the time limit is for what the two signals do not cover: a worker
+ * launched with a hand-written prompt, a worker's own context being condensed,
+ * and a client without the hook. One hour, so that such an agent is without a
+ * rule for an hour at most; before, at four hours, it was most of a task.
  */
-export const SCOPED_RULE_CONVERSATION_TTL_MS = 4 * 60 * 60 * 1000;
+export const SCOPED_RULE_CONVERSATION_TTL_MS = 60 * 60 * 1000;
 /** Without a conversation id: once per workspace and hour. */
 export const SCOPED_RULE_UNKNOWN_CALLER_TTL_MS = 60 * 60 * 1000;
 
@@ -70,14 +72,13 @@ export const SCOPED_RULE_UNKNOWN_CALLER_TTL_MS = 60 * 60 * 1000;
 export const SCOPED_RULE_SWITCH_FILE = "scoped-rule-delivery.off";
 
 const RULES_DIR = ".claude/rules";
-const SHOWN_DIR = "scoped-rules-shown";
 const RULE_CACHE_MS = 5_000;
 const SENTENCE_MAX_CHARS = 200;
-const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 const BLOCK_NOTE =
   "Project rules for files matching the listed paths. Shown once per conversation and " +
-  "workspace. They are not part of any file: follow them, do not copy them into a file.";
+  "workspace, and again after the conversation was condensed or a worker was started. " +
+  "They are not part of any file: follow them, do not copy them into a file.";
 const OMITTED_NOTE =
   "Not shown in full. Read it with session_read_file at this path before changing a matching file.";
 
@@ -114,6 +115,11 @@ export interface ScopedRuleRequest {
   caller: string | undefined;
   /** `full` for a read or a write; `pointer` for a search. */
   mode: ShownLevel;
+  /**
+   * How many characters of rule text this answer has room for. A rule that
+   * does not fit arrives as a pointer now and whole with a later answer.
+   */
+  roomChars?: number;
 }
 
 export interface ScopedRuleDeliveryDeps {
@@ -121,11 +127,18 @@ export interface ScopedRuleDeliveryDeps {
   store: ShownStore;
   now: () => number;
   disabled: () => boolean;
+  /** When the conversation was last condensed; 0 when unknown. */
+  renewedAt?: RenewedAt;
 }
 
 export interface ScopedRuleDelivery {
   /** The rules to add to this answer, or `null`. Never throws. */
   deliver(request: ScopedRuleRequest): ScopedRulesBlock | null;
+  /**
+   * A worker is about to start in this workspace: whatever was shown there is
+   * shown again, to whoever touches a matching file next. Never throws.
+   */
+  workerStarting(sessionDir: string): void;
 }
 
 interface LoadedRule {
@@ -154,16 +167,53 @@ export function firstSentence(body: string): string {
  * The memory key and its lifetime. Any id that names a conversation counts as
  * known; a process hash or no id falls back to the workspace alone.
  */
-function memoryOf(caller: string | undefined, sessionDir: string): { key: string; ttl: number } {
+function memoryOf(
+  caller: string | undefined,
+  sessionDir: string
+): { key: string; ttl: number; conversation: string | null } {
   const parsed = caller ? parseAgentId(caller) : null;
   if (caller && parsed?.scope === "conv") {
-    return { key: `${caller}|${sessionDir}`, ttl: SCOPED_RULE_CONVERSATION_TTL_MS };
+    return {
+      key: `${caller}|${sessionDir}`,
+      ttl: SCOPED_RULE_CONVERSATION_TTL_MS,
+      conversation: conversationIdFromAgentId(caller),
+    };
   }
-  return { key: `workspace|${sessionDir}`, ttl: SCOPED_RULE_UNKNOWN_CALLER_TTL_MS };
+  return {
+    key: `workspace|${sessionDir}`,
+    ttl: SCOPED_RULE_UNKNOWN_CALLER_TTL_MS,
+    conversation: null,
+  };
 }
+
+/** Removes the entries of a time-stamped cache that are older than `maxAgeMs`. */
+export function dropExpired(
+  cache: Map<string, { at: number }>,
+  now: number,
+  maxAgeMs: number
+): void {
+  for (const [key, entry] of cache) {
+    if (now - entry.at >= maxAgeMs) cache.delete(key);
+  }
+}
+
+const WORKER_START_ENTRY = "start";
+const workerStartKey = (sessionDir: string) => `worker-start|${sessionDir}`;
 
 export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRuleDelivery {
   const cache = new Map<string, { at: number; rules: LoadedRule[] }>();
+
+  /** The latest moment after which nothing shown before still counts. */
+  function renewedAt(sessionDir: string, conversation: string | null): number {
+    const workerStart = deps.store.get(workerStartKey(sessionDir))[WORKER_START_ENTRY]?.at ?? 0;
+    let signal = 0;
+    try {
+      signal = conversation && deps.renewedAt ? deps.renewedAt(conversation) : 0;
+    } catch {
+      // intentional-swallow: without the signal the time limit still ends the memory
+    }
+    return Math.max(workerStart, Number.isFinite(signal) ? signal : 0);
+  }
 
   function loadRules(sessionDir: string): LoadedRule[] {
     const cached = cache.get(sessionDir);
@@ -187,45 +237,58 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
         // intentional-swallow: one unreadable rule must not cost the others, or the read
       }
     }
+    // A workspace's rules are of use for five seconds: without this a server that
+    // runs for weeks would keep the rule texts of every workspace it ever served.
+    dropExpired(cache, deps.now(), RULE_CACHE_MS);
     cache.set(sessionDir, { at: deps.now(), rules });
     return rules;
   }
 
   function deliverUnguarded(request: ScopedRuleRequest): ScopedRulesBlock | null {
     if (deps.disabled()) return null;
+    const sessionDir = resolve(request.sessionDir);
     const files = request.files
-      .map((file) => toWorkspacePath(request.sessionDir, file))
+      .map((file) => toWorkspacePath(sessionDir, file))
       .filter((file): file is string => file !== null);
     if (files.length === 0) return null;
 
-    const matching = loadRules(request.sessionDir).filter((rule) =>
+    const matching = loadRules(sessionDir).filter((rule) =>
       files.some((file) => rule.globs.some((glob) => glob.match(file)))
     );
     if (matching.length === 0) return null;
 
-    const { key, ttl } = memoryOf(request.caller, request.sessionDir);
+    const { key, ttl, conversation } = memoryOf(request.caller, sessionDir);
     const now = deps.now();
+    const shown = Object.entries(deps.store.get(key));
+    // Asked only when something was shown: a first read costs no extra lookup.
+    const renewed = shown.length === 0 ? 0 : renewedAt(sessionDir, conversation);
     const live: ShownEntries = {};
-    for (const [name, entry] of Object.entries(deps.store.get(key))) {
-      if (now - entry.at <= ttl) live[name] = entry;
+    for (const [name, entry] of shown) {
+      if (now - entry.at <= ttl && entry.at > renewed) live[name] = entry;
     }
 
+    let room = request.roomChars ?? Number.POSITIVE_INFINITY;
     const delivered: DeliveredRule[] = [];
     for (const rule of matching) {
       const seen = live[rule.name]?.level;
-      if (seen === "full" || (seen === "pointer" && request.mode === "pointer")) continue;
+      if (seen === "full") continue;
       const base = {
         name: rule.name,
         path: `${RULES_DIR}/${rule.file}`,
         appliesTo: rule.patterns,
       };
-      const whole = request.mode === "full" && rule.body.length <= SCOPED_RULE_CHAR_LIMIT;
+      const short = rule.body.length <= SCOPED_RULE_CHAR_LIMIT;
+      const whole = request.mode === "full" && short && rule.body.length <= room;
+      // A pointer is final only for a rule that never arrives whole.
+      const final = request.mode === "full" && (whole || !short);
+      if (!final && seen === "pointer") continue;
       delivered.push(
         whole
           ? { ...base, content: rule.body }
           : { ...base, summary: firstSentence(rule.body), omitted: OMITTED_NOTE }
       );
-      live[rule.name] = { at: now, level: request.mode };
+      if (whole) room -= rule.body.length;
+      live[rule.name] = { at: now, level: final ? "full" : "pointer" };
     }
     if (delivered.length === 0) return null;
 
@@ -244,58 +307,16 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
         return null;
       }
     },
-  };
-}
-
-export function createMemoryShownStore(): ShownStore {
-  const entries = new Map<string, ShownEntries>();
-  return {
-    get: (key) => ({ ...(entries.get(key) ?? {}) }),
-    put: (key, value) => void entries.set(key, { ...value }),
-  };
-}
-
-/**
- * One small JSON file per conversation and workspace under the state folder, so
- * a server restart does not show everything again. No database is involved.
- * Files not written for a day are removed.
- */
-export function createFileShownStore(
-  dir: string = join(getMinskyStateDirWithOverride(), SHOWN_DIR),
-  now: () => number = Date.now
-): ShownStore {
-  const maxAgeMs = 6 * SCOPED_RULE_CONVERSATION_TTL_MS;
-  let lastSweep = 0;
-  const fileOf = (key: string) =>
-    join(dir, `${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`);
-
-  function sweep(): void {
-    if (now() - lastSweep < SWEEP_INTERVAL_MS) return;
-    lastSweep = now();
-    for (const name of readdirSync(dir)) {
-      const path = join(dir, name);
+    workerStarting(sessionDir) {
       try {
-        if (now() - statSync(path).mtimeMs > maxAgeMs) unlinkSync(path);
+        if (deps.disabled()) return;
+        deps.store.put(workerStartKey(resolve(sessionDir)), {
+          [WORKER_START_ENTRY]: { at: deps.now(), level: "full" },
+        });
       } catch {
-        // intentional-swallow: another process may have removed it first
+        // intentional-swallow: the prompt for the worker must not fail over this; the
+        // time limit still ends the memory
       }
-    }
-  }
-
-  return {
-    get(key) {
-      const path = fileOf(key);
-      if (!existsSync(path)) return {};
-      const parsed: unknown = JSON.parse(readTextFileSync(path));
-      return parsed !== null && typeof parsed === "object" ? (parsed as ShownEntries) : {};
-    },
-    put(key, entries) {
-      mkdirSync(dir, { recursive: true });
-      const path = fileOf(key);
-      const temp = `${path}.${process.pid}.tmp`;
-      writeFileSync(temp, JSON.stringify(entries));
-      renameSync(temp, path);
-      sweep();
     },
   };
 }
@@ -316,6 +337,7 @@ export function defaultScopedRuleDelivery(): ScopedRuleDelivery {
     store: createFileShownStore(),
     now: Date.now,
     disabled: () => scopedRuleDeliveryDisabled(),
+    renewedAt: createRenewalSignals(),
   });
   return shared;
 }

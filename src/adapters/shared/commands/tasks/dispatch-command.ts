@@ -49,6 +49,7 @@ import {
   resolveAgentHarness,
 } from "@minsky/domain/runtime/harness-detection";
 import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
+import { defaultScopedRuleDelivery } from "@minsky/domain/session/scoped-rule-delivery";
 import { log } from "@minsky/shared/logger";
 import {
   conversationIdFromAgentId,
@@ -633,6 +634,10 @@ export function createTasksDispatchCommand(
       // mt#1279: shared with session.generate_prompt — one split, one prose
       // rejection, one session-dir prefixing rule.
       const scope = parseScopeFileList(p.scope, sessionDir);
+
+      // mt#6159: as in session.generate_prompt, the worker gets the workspace's
+      // path-scoped rules again, whatever its parent was shown. Never throws.
+      defaultScopedRuleDelivery().workerStarting(sessionDir);
 
       const promptResult = generateSubagentPrompt({
         sessionDir,

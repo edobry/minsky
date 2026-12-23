@@ -127,5 +127,8 @@ read is named as unread. Rule text is never copied into the prompt.
 in scope. For any other file, it checks `.claude/rules/` itself.
 
 **The tools' answers carry rules too.** The workspace file tools add the matching rules to their
-answers, for every client: `docs/architecture/scoped-rules-in-file-tool-answers.md`. Rules above
-its size limit and nested `CLAUDE.md` files still reach a worker only through this section.
+answers, for every client: `docs/architecture/scoped-rules-in-file-tool-answers.md`. A prompt
+made with `session_generate_prompt` or `tasks_dispatch` makes them arrive again for its worker,
+whatever the parent was shown. Rules above its size limit, nested `CLAUDE.md` files, and for up
+to an hour the rules of a worker launched with a hand-written prompt after its parent touched a
+matching file, still reach a worker only through this section.

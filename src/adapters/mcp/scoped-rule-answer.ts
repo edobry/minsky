@@ -26,11 +26,21 @@ export type ScopedRuleMapper = Pick<CommandMapper, "addCommand">;
 
 const SCOPED_TOOLS: ReadonlySet<string> = new Set(SCOPED_RULE_TOOL_NAMES);
 /**
- * Above this many characters of text an answer gets no rules: the server spools
- * a response over 2 MiB instead of sending it, and the rules must not be what
- * pushes a large read over that bound. They arrive with the next answer.
+ * How many characters of text an answer and its rules may have together.
+ *
+ * The bound that matters is the client's, not the server's 2 MiB: Claude Code
+ * saves an MCP text result of more than 50,000 characters to a file and shows
+ * the model only that file's path (its documentation, "MCP output limits and
+ * warnings"; its other limit, 25,000 tokens, is reached later for text like
+ * this). Rules that pushed a read over that line would take the file's content
+ * out of the agent's sight. The answer travels as JSON, where a line break or a
+ * quote takes two characters, and a rule that does not fit still costs a
+ * pointer of a few hundred, so a fifth of the 50,000 is kept free.
+ *
+ * A rule that does not fit arrives as a pointer and whole with the next answer
+ * that has room. An answer that is itself above the budget gets nothing added.
  */
-export const SCOPED_RULE_MAX_ANSWER_CHARS = 400_000;
+export const SCOPED_RULE_ANSWER_CHAR_BUDGET = 40_000;
 const FILE_LINE = /^(?:File: )?(?:file:\/\/)?(\/.+)$/;
 
 /** The files a search answer names: `File: file://<path>` headers, or bare paths. */
@@ -74,13 +84,15 @@ function withRules(
         : typeof path === "string"
           ? [path]
           : [];
-      if (files.length === 0 || textChars(answer) > SCOPED_RULE_MAX_ANSWER_CHARS) return answer;
+      const roomChars = SCOPED_RULE_ANSWER_CHAR_BUDGET - textChars(answer);
+      if (files.length === 0 || roomChars < 0) return answer;
 
       const block = delivery().deliver({
         sessionDir: await workspaceOf(sessionId),
         files,
         caller: typeof caller === "string" ? caller : undefined,
         mode: search ? "pointer" : "full",
+        roomChars,
       });
       return block ? { ...answer, [SCOPED_RULES_FIELD]: block } : answer;
     } catch (error) {

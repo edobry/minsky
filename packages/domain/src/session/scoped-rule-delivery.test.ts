@@ -5,6 +5,7 @@ import {
   SCOPED_RULE_CONVERSATION_TTL_MS,
   createMemoryShownStore,
   createScopedRuleDelivery,
+  dropExpired,
   firstSentence,
   type ScopedRuleDeliveryDeps,
 } from "./scoped-rule-delivery";
@@ -20,6 +21,7 @@ const DB_RULE = `${DB_NAME}.md`;
 const DB_BODY =
   "# Efficient database queries\n\nNever do database I/O in a loop. Use a bulk query.";
 const BIG_RULE = "hook-observers.md";
+const CONSTANTS_NAME = "constants-management";
 
 function rule(paths: string[], body: string): string {
   return `---\npaths: [${paths.map((p) => `'${p}'`).join(", ")}]\n---\n${body}\n`;
@@ -27,7 +29,7 @@ function rule(paths: string[], body: string): string {
 
 const FILES: Record<string, string> = {
   [DB_RULE]: rule(["packages/domain/src/**"], DB_BODY),
-  "constants-management.md": rule(["**/*.ts"], "# Constants\n\nExtract repeated strings."),
+  [`${CONSTANTS_NAME}.md`]: rule(["**/*.ts"], "# Constants\n\nExtract repeated strings."),
   [BIG_RULE]: rule(
     [".minsky/hooks/**"],
     `# Hook Observers\n\nNon-blocking hooks are indexed here. More text.\n${"x".repeat(SCOPED_RULE_CHAR_LIMIT)}`
@@ -70,7 +72,7 @@ describe("scoped rule delivery", () => {
     const { delivery } = setup();
 
     const first = delivery.deliver(read(DOMAIN_FILE));
-    expect(first?.rules.map((r) => r.name)).toEqual(["constants-management", DB_NAME]);
+    expect(first?.rules.map((r) => r.name)).toEqual([CONSTANTS_NAME, DB_NAME]);
     const db = first?.rules.find((r) => r.name === DB_NAME);
     expect(db?.content).toBe(DB_BODY);
     expect(db?.path).toBe(`.claude/rules/${DB_RULE}`);
@@ -170,9 +172,7 @@ describe("scoped rule delivery", () => {
         },
       },
     });
-    expect(delivery.deliver(read(DOMAIN_FILE))?.rules.map((r) => r.name)).toEqual([
-      "constants-management",
-    ]);
+    expect(delivery.deliver(read(DOMAIN_FILE))?.rules.map((r) => r.name)).toEqual([CONSTANTS_NAME]);
   });
 
   test("a failing store or loader never throws", () => {
@@ -197,6 +197,101 @@ describe("scoped rule delivery", () => {
       },
     });
     expect(noList.delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+  });
+});
+
+describe("when a rule comes again (mt#6159 review)", () => {
+  const CONVERSATION = "11111111-1111-4111-8111-111111111111";
+
+  test("after the conversation was condensed, the rule comes again, once", () => {
+    const renewed = new Map<string, number>();
+    const { delivery, clock } = setup({ renewedAt: (id) => renewed.get(id) ?? 0 });
+    expect(delivery.deliver(read(DOMAIN_FILE))?.rules).toHaveLength(2);
+
+    // A condensing that happened before the rule was shown changes nothing.
+    renewed.set(CONVERSATION, clock.now - 1);
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+
+    clock.now += 20 * 60 * 1000;
+    renewed.set(CONVERSATION, clock.now - 1000);
+    expect(delivery.deliver(read(SECOND_DOMAIN_FILE))?.rules).toHaveLength(2);
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+    // Another conversation's condensing is not this one's.
+    renewed.set("22222222-2222-4222-8222-222222222222", clock.now + 1);
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+  });
+
+  test("a parent reads, a worker is started, and the worker's first read carries the rule", () => {
+    const { delivery, clock } = setup();
+    expect(delivery.deliver(read(DOMAIN_FILE))?.rules).toHaveLength(2);
+    delivery.deliver(read(DOMAIN_FILE, CHAT, "/ws/two"));
+
+    clock.now += 60_000;
+    delivery.workerStarting(WORKSPACE);
+    clock.now += 5_000;
+    // The worker reports its parent's conversation id.
+    expect(delivery.deliver(read(SECOND_DOMAIN_FILE))?.rules).toHaveLength(2);
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+    // The start of a worker in one workspace does not repeat anything in another.
+    expect(delivery.deliver(read(DOMAIN_FILE, CHAT, "/ws/two"))).toBeNull();
+
+    // A second worker for the same workspace gets them too.
+    clock.now += 60_000;
+    delivery.workerStarting(`${WORKSPACE}/`);
+    expect(delivery.deliver(read(DOMAIN_FILE))?.rules).toHaveLength(2);
+  });
+
+  test("the start of a worker also renews a workspace whose caller names no conversation", () => {
+    const { delivery, clock } = setup();
+    delivery.deliver(read(DOMAIN_FILE, undefined));
+    clock.now += 1_000;
+    delivery.workerStarting(WORKSPACE);
+    expect(delivery.deliver(read(DOMAIN_FILE, undefined))?.rules).toHaveLength(2);
+  });
+
+  test("a failing signal or store never throws, and nothing is repeated because of it", () => {
+    const { delivery } = setup({
+      renewedAt: () => {
+        throw new Error("EIO");
+      },
+    });
+    expect(delivery.deliver(read(DOMAIN_FILE))?.rules).toHaveLength(2);
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+
+    const broken = setup({
+      store: {
+        get: () => ({}),
+        put: () => {
+          throw new Error("disk");
+        },
+      },
+    });
+    expect(() => broken.delivery.workerStarting(WORKSPACE)).not.toThrow();
+  });
+
+  test("a rule that does not fit the answer arrives as a pointer, and whole with the next one", () => {
+    const { delivery } = setup();
+    const tight = delivery.deliver({ ...read(DOMAIN_FILE), roomChars: DB_BODY.length - 1 });
+    const pointed = tight?.rules.find((r) => r.name === DB_NAME);
+    expect(pointed?.content).toBeUndefined();
+    expect(pointed?.summary).toBe("Never do database I/O in a loop.");
+    // The short rule fitted and is not repeated; the pointer is not repeated either.
+    expect(tight?.rules.find((r) => r.name === CONSTANTS_NAME)?.content).toBeDefined();
+    expect(delivery.deliver({ ...read(DOMAIN_FILE), roomChars: 10 })).toBeNull();
+
+    const roomy = delivery.deliver({ ...read(DOMAIN_FILE), roomChars: 50_000 });
+    expect(roomy?.rules.map((r) => r.name)).toEqual([DB_NAME]);
+    expect(roomy?.rules[0]?.content).toBe(DB_BODY);
+    expect(delivery.deliver(read(DOMAIN_FILE))).toBeNull();
+  });
+
+  test("the rules kept per workspace are dropped once they are too old to be used", () => {
+    const cache = new Map([
+      ["/ws/old", { at: 1_000 }],
+      ["/ws/fresh", { at: 9_000 }],
+    ]);
+    dropExpired(cache, 10_000, 5_000);
+    expect([...cache.keys()]).toEqual(["/ws/fresh"]);
   });
 });
 

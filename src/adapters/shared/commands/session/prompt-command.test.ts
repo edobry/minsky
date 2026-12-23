@@ -153,6 +153,21 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
     expect(row?.agentType).toBe(result.agentType ?? "implementation");
   });
 
+  test("tells the rule delivery that a worker starts in the session's workspace (mt#6159)", async () => {
+    const sessionDB = new FakeSessionProvider({ initialSessions: [buildSessionRecord()] });
+    const started: string[] = [];
+    const command = createSessionGeneratePromptCommand(buildGetDeps(sessionDB), (sessionDir) =>
+      started.push(sessionDir)
+    );
+
+    await command.execute(
+      { task: TASK_ID, type: "implementation", instructions: "do the thing" },
+      {}
+    );
+
+    expect(started).toEqual([await sessionDB.getRepoPath(buildSessionRecord())]);
+  });
+
   test("R1 BLOCKING fix: writes the resolved session's own taskId, not a re-derived value from the raw task input", async () => {
     // The session record's own taskId is "md#2796" (what validateQualifiedTaskId
     // produces for a bare-numeric input — also what FakeSessionProvider.

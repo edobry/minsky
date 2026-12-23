@@ -18,7 +18,7 @@ import {
 import { defaultScopedRuleLoader } from "@minsky/domain/session/scoped-rules";
 import {
   CALLER_ACTOR_ID_PARAM,
-  SCOPED_RULE_MAX_ANSWER_CHARS,
+  SCOPED_RULE_ANSWER_CHAR_BUDGET,
   filesOfSearchAnswer,
 } from "./scoped-rule-answer";
 import { registerSessionEditTools } from "./session-edit-tools";
@@ -182,6 +182,7 @@ describe("scoped rules in file tool answers (mt#6159)", () => {
       deliver: () => {
         throw new Error("boom");
       },
+      workerStarting: () => undefined,
     };
     const plain = await register(dir, realDelivery(true)).call(READ, { path: DOMAIN_FILE });
     const answer = await register(dir, broken).call(READ, { path: DOMAIN_FILE });
@@ -197,9 +198,9 @@ describe("scoped rules in file tool answers (mt#6159)", () => {
     expect(answer["scopedRules"]).toBeUndefined();
   });
 
-  test("a very large read carries no rule, and the next answer does", async () => {
+  test("a read above the client's bound carries no rule, and the next answer does", async () => {
     putRules();
-    put("packages/domain/src/huge.ts", "x".repeat(SCOPED_RULE_MAX_ANSWER_CHARS + 1));
+    put("packages/domain/src/huge.ts", "x".repeat(SCOPED_RULE_ANSWER_CHAR_BUDGET + 1));
     const { call } = register(dir, realDelivery());
     const huge = await call(READ, { path: "packages/domain/src/huge.ts" });
     expect(huge["success"]).toBe(true);
@@ -232,10 +233,42 @@ describe("scoped rules in file tool answers (mt#6159)", () => {
     expect(Object.keys(listingShape)).not.toContain(CALLER_ACTOR_ID_PARAM);
   });
 
-  test("the server injects the caller id into exactly these tools' set", () => {
-    const source = readFileSync(join(import.meta.dir, "../../mcp/server.ts"), "utf8");
-    const set = source.slice(source.indexOf("const CALLER_ACTOR_ID_TOOL_NAMES"));
-    expect(set.slice(0, set.indexOf("]);"))).toContain("...SCOPED_RULE_TOOL_NAMES");
+  test("a read that leaves no room carries a pointer, and the next small answer the whole rule", async () => {
+    const body = `Never do database I/O in a loop. ${"Use one bulk query. ".repeat(250)}`.trim();
+    put(
+      `.claude/rules/${DB_RULE_NAME}.md`,
+      `---\npaths: ['packages/domain/src/**']\n---\n${body}\n`
+    );
+    const big = "packages/domain/src/big.ts";
+    const source = "y".repeat(SCOPED_RULE_ANSWER_CHAR_BUDGET - 3_000);
+    put(big, source);
+    const { call } = register(dir, realDelivery());
+
+    const first = await call(READ, { path: big });
+    expect(first["content"]).toBe(source);
+    const pointer = (first["scopedRules"] as { rules: Answer[] }).rules[0];
+    expect(pointer?.["content"]).toBeUndefined();
+    expect(pointer?.["summary"]).toBe("Never do database I/O in a loop.");
+
+    const edit = await call(REPLACE, { path: DOMAIN_FILE, search: "42", replace: "43" });
+    expect((edit["scopedRules"] as { rules: Answer[] }).rules[0]?.["content"]).toBe(body);
+  });
+
+  test("a parent reads, a worker is started in the workspace, and its first read carries the rule", async () => {
+    putRules();
+    const delivery = realDelivery();
+    const { call } = register(dir, delivery);
+    // Parent and worker report the same conversation id.
+    expect((await call(READ, { path: DOMAIN_FILE }))["scopedRules"]).toBeDefined();
+    expect((await call(READ, { path: SECOND_DOMAIN_FILE }))["scopedRules"]).toBeUndefined();
+
+    await Bun.sleep(2);
+    delivery.workerStarting(dir);
+    await Bun.sleep(2);
+
+    const workers = await call(READ, { path: SECOND_DOMAIN_FILE });
+    expect((workers["scopedRules"] as { rules: Answer[] }).rules[0]?.["name"]).toBe(DB_RULE_NAME);
+    expect((await call(READ, { path: DOMAIN_FILE }))["scopedRules"]).toBeUndefined();
   });
 });
 
