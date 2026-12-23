@@ -45,6 +45,9 @@ export interface MergeSyncFields {
   taskUpdateError?: string;
   sessionUpdateError?: string;
   partialFailure?: boolean;
+  /** Boxes of the task that were open when the merge set it to DONE. */
+  openBoxes?: Array<{ id: string; text: string }>;
+  openBoxesNoteError?: string;
 }
 
 export interface MergeSyncReport {
@@ -97,6 +100,17 @@ export function buildMergeSyncReport(result: PostMergeStateSyncResult): MergeSyn
       break;
   }
 
+  if (result.openBoxes?.length) {
+    const n = result.openBoxes.length;
+    lines.push(
+      `ℹ️  ${n === 1 ? "1 box of the task is" : `${n} boxes of the task are`} open and not accounted for:`
+    );
+    for (const box of result.openBoxes) lines.push(`   ${box.id}  ${box.text}`);
+    if (result.openBoxesNoteError !== undefined) {
+      lines.push(`   (not noted in the task: ${result.openBoxesNoteError})`);
+    }
+  }
+
   if (result.sessionUpdateError !== undefined) {
     lines.push(`⚠️  Session record NOT updated: ${result.sessionUpdateError}`);
   }
@@ -121,6 +135,10 @@ export function buildMergeSyncReport(result: PostMergeStateSyncResult): MergeSyn
       taskUpdateError: result.taskUpdateError,
       sessionUpdateError: result.sessionUpdateError,
       partialFailure: result.partialFailure,
+      ...(result.openBoxes ? { openBoxes: result.openBoxes } : {}),
+      ...(result.openBoxesNoteError !== undefined
+        ? { openBoxesNoteError: result.openBoxesNoteError }
+        : {}),
     },
   };
 }

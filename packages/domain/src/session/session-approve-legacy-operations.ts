@@ -36,6 +36,7 @@ import { type GitServiceInterface } from "../git";
 import { createGitService } from "../git";
 import { TASK_STATUS } from "../tasks";
 import type { Task, StatusWriteOutcome } from "../tasks/types";
+import { noteOpenBoxesAtMerge, type TaskTextAccess } from "../tasks/closing-gate";
 import { execAsync } from "@minsky/shared/exec";
 import { type WorkspaceUtilsInterface, getCurrentSession } from "../workspace";
 import * as WorkspaceUtils from "../workspace";
@@ -325,6 +326,15 @@ The task exists but has no associated session to approve.
         if (currentStatus !== TASK_STATUS.DONE) {
           log.debug(`Updating task ${taskId} status from ${currentStatus} to DONE`);
           await deps.taskService.setTaskStatus(taskId, TASK_STATUS.DONE);
+          // Open boxes are noted in the task; this never throws and never
+          // changes the outcome of the approval.
+          const note = await noteOpenBoxesAtMerge({
+            taskId,
+            taskService: deps.taskService as TaskTextAccess,
+          });
+          if (note.openBoxes.length > 0 && !params.json) {
+            log.cli(`ℹ️  ${note.openBoxes.length} open boxes of the task are not accounted for`);
+          }
           // Do not perform git commits here; persistence is handled by the task backend
           if (!params.json) {
             log.cli("✅ Task status updated (handled by task backend)");

@@ -240,6 +240,42 @@ describe("a block on top that replaces the older criteria (tasks.spec.patch)", (
     expect(s.state.spec).toBe(BAKERY);
   });
 
+  test("its dry run says that the real call would be refused, and saves nothing", async () => {
+    const s = buildSetup();
+    const reply = await s.patch({ content, dryRun: true });
+
+    expect(reply.success).toBe(true);
+    expect(reply.dryRun).toBe(true);
+    expect(String(reply.wouldBeRefused)).toContain("Current scope");
+    expect(s.state.spec).toBe(BAKERY);
+  });
+
+  test("its dry run says nothing of the kind for an ordinary patch", async () => {
+    const s = buildSetup();
+    const reply = await s.patch({
+      content: "// ... existing code ...\n## Notes\n\nSeen on Monday.\n",
+      dryRun: true,
+    });
+
+    expect(reply.success).toBe(true);
+    expect(reply.wouldBeRefused).toBeUndefined();
+  });
+
+  test("the date of an entry is the local date of the machine, not the UTC date", async () => {
+    // Restored by name: an unset TZ cannot be put back by assigning undefined.
+    const savedZone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    // 12:00 UTC on the 10th is 02:00 on the 11th on Kiritimati.
+    process.env.TZ = "Pacific/Kiritimati";
+    try {
+      const s = buildSetup();
+      const id = idFor(await s.patch({ content }), "Current scope");
+      await s.patch({ content, accounting: { [id]: "kept" } });
+      expect(s.state.spec).toContain(`[${id}] kept, 2026-03-11`);
+    } finally {
+      process.env.TZ = savedZone;
+    }
+  });
+
   test("passes with an entry for the block, which stands in the saved text", async () => {
     const s = buildSetup();
     const id = idFor(await s.patch({ content }), "Current scope");

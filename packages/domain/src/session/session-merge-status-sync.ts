@@ -12,6 +12,7 @@
 import { log } from "@minsky/shared/logger";
 import { type SessionProviderInterface } from "./types";
 import type { TaskServiceInterface } from "../tasks/taskService";
+import { noteOpenBoxesAtMerge } from "../tasks/closing-gate";
 import { TASK_STATUS } from "../tasks/taskConstants";
 import { getErrorMessage, getLoggableErrorSummary } from "../errors";
 import { SessionStatus } from "./types";
@@ -112,6 +113,18 @@ export interface PostMergeStateSyncResult {
    * (PR #1121 R1 BLOCKING #3).
    */
   partialFailure: boolean;
+  /**
+   * Boxes of the task that were open when this merge set it to DONE. Shown to
+   * whoever merges; a merge is never refused for them. Absent when the task
+   * was already DONE (a repeated sync) or has none.
+   */
+  openBoxes?: Array<{ id: string; text: string }>;
+  /**
+   * Why the one line about open boxes could not be written into the task. For
+   * information only: it is NOT part of `partialFailure`, and the merge and the
+   * status change stand.
+   */
+  openBoxesNoteError?: string;
   /**
    * Why cleanup did or did not run (mt#5650) — who asked, what intent was
    * persisted, what was decided. Distinct from task-closed state so an
@@ -291,6 +304,22 @@ export async function applyPostMergeStateSync(
         });
         await taskService.setTaskStatus(taskId, targetStatus);
         result.taskStatusUpdated = true;
+
+        // The task is DONE now, whatever follows. Open boxes are shown and
+        // noted in the task; `noteOpenBoxesAtMerge` reports a failure and
+        // never throws, so nothing here can undo or fail the merge.
+        const note = await noteOpenBoxesAtMerge({ taskId, taskService });
+        if (note.openBoxes.length > 0) result.openBoxes = note.openBoxes;
+        if (note.noteError !== undefined) {
+          result.openBoxesNoteError = note.noteError;
+          log.warn("apply_post_merge_state_sync.open_boxes_note_failed", {
+            event: "apply_post_merge_state_sync.open_boxes_note_failed",
+            sessionId,
+            taskId,
+            trigger,
+            error: note.noteError,
+          });
+        }
       }
     } catch (error) {
       // Non-fatal: log and continue so remaining effects still apply.

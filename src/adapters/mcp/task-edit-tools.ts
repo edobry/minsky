@@ -493,11 +493,36 @@ export function registerTaskEditTools(
               newLines: finalContent.split("\n").length,
             };
 
+            // The preview must not show as fine a patch that the real call
+            // refuses: the gate is asked, with nothing saved.
+            let wouldBeRefused: string | undefined;
+            try {
+              await updateTaskSpecFromParams(
+                {
+                  taskId: typedArgs.taskId,
+                  spec: finalContent,
+                  accounting: typedArgs.accounting,
+                  dryRun: true,
+                  repo: typedArgs.repo,
+                  workspace: typedArgs.workspace,
+                  session: typedArgs.session,
+                  backend: typedArgs.backend,
+                },
+                { ...getTaskDeps(container), now: options?.now }
+              );
+            } catch (error) {
+              if (!(error instanceof Error) || error.name !== "PlanLossError") throw error;
+              wouldBeRefused = error.message;
+            }
+
             // PR #1103 R1 BLOCKING: use the standardized response envelope.
             return createSuccessResponse({
               dryRun: true,
               taskId: typedArgs.taskId,
-              message: `Dry-run: Would update task ${typedArgs.taskId} specification`,
+              message: wouldBeRefused
+                ? `Dry-run: the real call would be refused for task ${typedArgs.taskId}`
+                : `Dry-run: Would update task ${typedArgs.taskId} specification`,
+              ...(wouldBeRefused ? { wouldBeRefused } : {}),
               changes: {
                 linesAdded: Math.max(0, stats.newLines - stats.originalLines),
                 linesRemoved: Math.max(0, stats.originalLines - stats.newLines),
