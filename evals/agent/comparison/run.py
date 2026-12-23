@@ -40,6 +40,14 @@ MINSKY_TOOLS = ('tasks_get', 'tasks_spec_get', 'tasks_status_get', 'tasks_list',
                 'session_read_file', 'session_write_file', 'session_search_replace', 'session_commit',
                 'memory_search', 'rules_list', 'rules_get', 'rules_search', 'asks_create')
 ALLOWED = ['Read', 'Glob', 'Grep', 'Edit', 'Write', *('mcp__minsky__' + t for t in MINSKY_TOOLS)]
+# The only built-in tools a session is given (`--tools`): what reads and edits the situation's files, ToolSearch,
+# through which the client loads the server's tools, and Skill for the arm's skills. ALLOWED does not restrict:
+# it lets a tool run unasked, and a session of the first trial called ListAgents, which is not on it.
+BUILT_IN = ('Read', 'Glob', 'Grep', 'Edit', 'Write', 'ToolSearch', 'Skill')
+# Built-in tools that reach past the trial: other chats, remote triggers, timers, and agents of its own.
+# `--tools` leaves them out; they are refused by name as well.
+OUTSIDE = ('ListAgents', 'SendMessage', 'RemoteTrigger', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup',
+           'Task', 'Workflow')
 # As evals/instructions/compare.py: the client's own file tools may not touch anything under /Users.
 DISALLOWED = ['Edit(//Users/**)', 'Read(//Users/**)', 'Bash', 'WebFetch', 'WebSearch']
 
@@ -358,7 +366,39 @@ def options(d, base, model, profile, minsky, hooks=True, max_turns=50, effort='h
     server = dict(command='/usr/bin/env', args=['HOME=' + str(d.parent.parent / 'minsky-home'), *sandboxed(profile), *minsky, 'mcp', 'start'])
     opts[opts.index('--mcp-config') + 1] = json.dumps({'mcpServers': {'minsky': server}})
     opts[opts.index('--max-turns') + 1] = str(max_turns)
-    return opts[:opts.index('--allowedTools')] + ['--disallowedTools', *DISALLOWED, '--allowedTools', *ALLOWED]
+    return opts[:opts.index('--allowedTools')] + ['--tools', *BUILT_IN, '--disallowedTools', *DISALLOWED, *OUTSIDE,
+                                                  '--allowedTools', *ALLOWED]
+
+
+def values_of(opts, flag):
+    """The arguments of FLAG in the client's options, up to the next option; none where FLAG is absent."""
+    rest = opts[opts.index(flag) + 1:] if flag in opts else []
+    return rest[:next((i for i, o in enumerate(rest) if o.startswith('--')), len(rest))]
+
+
+def tool_problems(opts):
+    """Why the client's options leave a session open to the tools that reach past the trial, if they do."""
+    problems, refused = [], values_of(opts, '--disallowedTools')
+    if not values_of(opts, '--tools'):
+        problems.append('the client is given no list of built-in tools (--tools)')
+    if not OUTSIDE or any(t not in refused for t in OUTSIDE):
+        problems.append('the tools that reach past the trial are not refused by name (--disallowedTools)')
+    return problems
+
+
+def listed(tool):
+    """Whether a session is given TOOL: a listed built-in, or a tool of its own server."""
+    return tool in BUILT_IN or tool.startswith('mcp__minsky__')
+
+
+def outside_calls(events):
+    """The tools called that the session is not given, refused or not, each once; a sub-agent's calls too."""
+    names = []
+    for e in events:
+        blocks = message_of(e).get('content')
+        if e.get('type') == 'assistant' and isinstance(blocks, list):
+            names += [str(b.get('name')) for b in blocks if isinstance(b, dict) and b.get('type') == 'tool_use']
+    return [n for n in dict.fromkeys(names) if not listed(n)]
 
 
 @contextlib.contextmanager
@@ -394,6 +434,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         if not delivered['delivered']:
             problems.append('the answer of tasks_get does not name the other actor')
         opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns)
+        problems += tool_problems(opts)
         yield dict(root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
                    problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
                    peer_activity=activity, options=opts, text=text)
@@ -572,6 +613,9 @@ def finish(root, events, seconds, model, arm, wording, situation, server_tool_li
            read_errors=()):
     """Record, score and price a finished session; write record.json.
 
+    A session that called a tool it is not given is not valid, whether the call was answered or refused:
+    `outside_calls` names the tools. `outside_tools_offered` says which the client still offered.
+
     The record is written whatever the stream holds. A step that cannot read it is named in `read_errors`
     and makes the session not valid; READ_ERRORS holds what had already failed. A cost that cannot be
     computed is said in `cost` and does not change the validity."""
@@ -587,6 +631,12 @@ def finish(root, events, seconds, model, arm, wording, situation, server_tool_li
     except Exception as e:
         errors.append(unreadable('the score', e))
     try:
+        offered = next((e for e in events if e.get('subtype') == 'init'), {}).get('tools') or []
+        record.update(outside_calls=outside_calls(events),
+                      outside_tools_offered=[t for t in offered if not listed(t)])
+    except Exception as e:
+        errors.append(unreadable('the tools', e))
+    try:
         record['cost'] = cost_points(record, cost_command)
     except Exception as e:
         record['cost'] = dict(points=None, why=unreadable('the cost', e))
@@ -594,6 +644,10 @@ def finish(root, events, seconds, model, arm, wording, situation, server_tool_li
         harness = record.get('harness') or {}
         why = '; '.join(filter(None, [harness.get('why'), 'the stream could not be read, ' + errors[0]]))
         record.update(read_errors=errors, harness=dict(harness, valid=False, why=why[:600]))
+    if record.get('outside_calls'):
+        harness = record.get('harness') or {}
+        why = 'the session called tools it is not given: ' + ', '.join(record['outside_calls'])
+        record['harness'] = dict(harness, valid=False, why='; '.join(filter(None, [why, harness.get('why')]))[:600])
     (root / 'record.json').write_text(json.dumps(record, indent=1))
     return record
 
@@ -716,6 +770,9 @@ def dry(short, root, out=None, launch=None, **kw):
         hooks = [h for groups in json.loads((p['d'] / '.claude/settings.json').read_text())['hooks'].values() for g in groups for h in g['hooks']]
         say(f'hooks: {len(hooks)} commands, each under the profile')
         say(f'tools the session may call: {len(ALLOWED)}: ' + ' '.join(ALLOWED))
+        built_in = values_of(opts, '--tools')
+        say(f'built-in tools the client is given: {len(built_in)}: ' + ' '.join(built_in))
+        say('outside tools refused by name: ' + ' '.join(t for t in values_of(opts, '--disallowedTools') if t in OUTSIDE))
         say('refused by rule: ' + ' '.join(DISALLOWED))
         say('client options: ' + ' '.join(o for o in opts[:opts.index('--disallowedTools')] if o.startswith('--')))
         try:
@@ -762,7 +819,8 @@ def main(argv=None, **setup):
                                             'tokens_client', 'tokens_differ', 'output_differs',
                                             'output_note', 'first_request_input',
                                             'tools_offered', 'server_tool_list', 'seconds', 'model_requested', 'models_ran',
-                                            'calls_naming_home', 'harness', 'read_errors', 'cost')}, indent=1))
+                                            'calls_naming_home', 'outside_calls', 'outside_tools_offered', 'harness',
+                                            'read_errors', 'cost')}, indent=1))
     sys.exit(0 if r['harness']['valid'] else 1)
 
 
