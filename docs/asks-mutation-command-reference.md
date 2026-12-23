@@ -109,16 +109,25 @@ answers the ask is read from the whole message:
 
 - A message that asks something answers nothing: a question mark, or a sentence such as "can we
   proceed".
-- An approval (`authorization.approve`), and any option that says yes, counts only if every word of
-  his message is known to be harmless there: a word of agreement ("yes", "ok", "go ahead", "do it",
-  "approved"), a word of the chosen option's label or of the ask's title, or one of a short list of
-  fillers ("please", "thanks", "then", "it", "as you recommended"). One word that is on no list, as
-  in "ok, shelve it", and nothing is stored; the reason names the word. Words that say no, later or
-  only-if ("no", "not", "later", "stop", "if", "after") stop it also when the title or the label
-  holds them. Punctuation other than a question mark changes nothing. A bare "yes" picks the
-  approving option only when the ask has at most two options and one of them allows something.
-- A declining option takes a bare "no" when the ask has at most two options and one of them
-  declines.
+- Nothing is taken out of his message before it is read. Text in a code block, in quote marks or in
+  a quoted passage is read like the rest of it.
+- An approval (`authorization.approve`), and on any ask every option whose value or label says yes,
+  counts only if every part of his message is known to be harmless there: a word of agreement
+  ("yes", "ok", "go ahead", "do it", "approved"), a word of the chosen option's label or of the
+  ask's title, one of a short list of fillers ("please", "thanks", "then", "it", "as you
+  recommended"), or a plain mark between words (full stops, exclamation marks, one comma, colon or
+  semicolon, a dash). One part that is on no list and nothing is stored; the reason names it. That
+  is a word, as in "ok, shelve it", and also an emoji (a thumbs-up as much as a thumbs-down), a
+  symbol, a bracket, a quote mark, and the marks of a code block or of a quoted passage. Words that
+  say no, later or only-if ("no", "not", "later", "stop", "if", "after") stop it also when the
+  title or the label holds them. A bare "yes" picks the approving option only when the ask has at
+  most two options and one of them allows something.
+- An option says yes when its value or its label does, also when the other one starts like a
+  refusal. The value `approve` under the label "No objection, merge" is an approving option: a
+  typed "no" never picks it, and a plain "yes" picks it under the rule above.
+- A declining option, one about which nothing says yes, takes a bare "no" when the ask has at most
+  two options and one of them declines. On an approval that message, too, must hold nothing
+  unknown: "no" and "not yet" are stored, "No objection" and a no beside an emoji are not.
 - Any other option must be named by his message: its label, its number ("2", "the second one") or a
   word that only this option has. A message that names another option is refused. Such a choice
   holds no permission, and its rule is looser: "red, shelve that" is stored as "red", because the

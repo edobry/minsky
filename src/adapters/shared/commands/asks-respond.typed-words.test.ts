@@ -40,7 +40,11 @@ const A_QUESTION = "words-are-a-question";
 const NO_CLEAR_YES = "words-are-no-clear-yes";
 const DIRECTION = "direction.decide";
 
-async function waitingAsk(kind: typeof APPROVAL | typeof DIRECTION, withOptions = true) {
+async function waitingAsk(
+  kind: typeof APPROVAL | typeof DIRECTION,
+  withOptions = true,
+  ownOptions?: { label: string; value: string }[]
+) {
   const repo = new FakeAskRepository();
   let time = 0;
   const clock = {
@@ -58,15 +62,16 @@ async function waitingAsk(kind: typeof APPROVAL | typeof DIRECTION, withOptions 
       question: approval ? "Merge it?" : "Paint the door red or keep it green?",
       options: !withOptions
         ? undefined
-        : approval
-          ? [
-              { label: "Merge", value: "approve" },
-              { label: "Do not merge", value: "decline" },
-            ]
-          : [
-              { label: "Red", value: "red" },
-              { label: "Keep green", value: "green" },
-            ],
+        : (ownOptions ??
+          (approval
+            ? [
+                { label: "Merge", value: "approve" },
+                { label: "Do not merge", value: "decline" },
+              ]
+            : [
+                { label: "Red", value: "red" },
+                { label: "Keep green", value: "green" },
+              ])),
       blocking: true,
       waiterId: WAITER,
       callerActorId: ASKING_CHAT,
@@ -224,6 +229,39 @@ describe("a yes the operator typed in a chat", () => {
     const stored = await repo.getById(ask.id);
     expect(evaluateAskRows(stored ? [stored] : [], ask.id).verdict).toBe("not-approved");
   });
+
+  // Nothing of a message is left out before it is read, so a part that is no plain word stops it.
+  test.each([
+    ["a code block", "yes\n```\nnot until the tests pass\n```", "yes"],
+    ["a code block of harmless words", "ok\n```\nthanks\n```", "ok"],
+    ["an emoji", "ok \u{1F44E}", "ok"],
+    ["quoted text", "> thanks\n\nyes", "yes"],
+  ])("a yes beside %s stores no approval", async (_what, typed, quote) => {
+    for (const withOptions of [true, false]) {
+      const { repo, ask } = await waitingAsk(APPROVAL, withOptions);
+      const deps = chatWith(secondsAfter(ask, 60, fromApp(typed, 0)));
+      const option = withOptions ? "approve" : undefined;
+      const result = await answer(repo, ask, deps, { quote, option });
+      expect(result).toMatchObject({ recorded: false, refusal: NO_CLEAR_YES });
+      await expectStillOpen(repo, ask);
+    }
+  });
+
+  test.each(["No objection, merge", "Don't wait for CI, merge now"])(
+    'a typed no is not stored as the approving option labelled "%s"',
+    async (label) => {
+      const { repo, ask } = await waitingAsk(APPROVAL, true, [
+        { label, value: "approve" },
+        { label: "Hold", value: "hold" },
+      ]);
+      const deps = chatWith(secondsAfter(ask, 60, fromApp("No.", 0)));
+      const result = await answer(repo, ask, deps, { quote: "No." });
+      expect(result).toMatchObject({ recorded: false, refusal: NO_CLEAR_YES });
+      await expectStillOpen(repo, ask);
+      const stored = await repo.getById(ask.id);
+      expect(evaluateAskRows(stored ? [stored] : [], ask.id).verdict).toBe("not-approved");
+    }
+  );
 
   test("a yes on an approval without options opens the merge check and the wait", async () => {
     const { repo, ask, wait } = await waitingAsk(APPROVAL, false);

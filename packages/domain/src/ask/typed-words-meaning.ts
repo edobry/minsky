@@ -7,14 +7,24 @@
  * built to refuse when unsure. A refused answer costs one more line to him. A
  * wrong yes opens a guard he never opened.
  *
+ * - Nothing is taken out of a message before it is read. Text in a code block
+ *   or in quote marks is read like the rest of it.
  * - A message that asks something answers nothing.
- * - An answer that allows something (an approval, an option that says yes)
- *   counts only if EVERY word of the message is known to be harmless there: a
- *   word of agreement, a word of the chosen option's label or of the ask's
- *   title, or one of a short list of fillers. One word that is on no list and
- *   nothing is stored. A longer list of refusals would not do: there is always
- *   another way to say no. Words that say no, later or only-if stop it also
- *   when the title or the label holds them.
+ * - An answer that allows something counts only if EVERY part of the message
+ *   is known to be harmless there: a word of agreement, a word of the chosen
+ *   option's label or of the ask's title, one of a short list of fillers, or a
+ *   plain mark between words. One part that is on no list and nothing is
+ *   stored: a word, an emoji, a symbol, a quote mark, the marks of a code
+ *   block. A longer list of refusals would not do: there is always another way
+ *   to say no. Words that say no, later or only-if stop it also when the title
+ *   or the label holds them.
+ * - That rule holds for one set of answers, read by one function
+ *   (`partInTheWay`): an approval without options, every option of an approval
+ *   that is not a no, and on any ask every option whose value OR label says
+ *   yes. A yes in either wins over a label or a value that starts like a
+ *   refusal, because a guard reads the value and he reads the label.
+ * - On an approval, the option that says no is stored only from a message in
+ *   which every part is known beside a no.
  * - Any other option must be named by the message: its label, its number or a
  *   word only it has. A message that names another option is refused.
  */
@@ -128,38 +138,89 @@ function holdsAYes(words: string[]): boolean {
   );
 }
 
+/** A word: letters and digits, with an apostrophe inside it kept. */
+const WORD = /[\p{L}\p{N}]+(?:'\p{L}+)*/gu;
+
+/** The words of a text. */
+const wordsOf = (text: string): string[] => normalizeWords(text).match(WORD) ?? [];
+
 /**
- * The first word that keeps a message from allowing something, or undefined
- * when every word of it is known to be harmless there.
+ * Marks between words that change nothing: full stops, exclamation marks, one
+ * comma, colon or semicolon, a dash. Closed on purpose. A bracket, a quote
+ * mark, a question mark that ended no sentence and marks put together into a
+ * face (":(", ";-;") are not in it.
+ */
+const PLAIN_MARK = /^(?:[.!]+|\u2026|[,;:]|-{1,2}|[\u2013\u2014])$/;
+
+/**
+ * What a message holds besides words and plain marks: an emoji, a symbol, a
+ * quote mark, the marks of a code block or of a quoted passage. Nobody has
+ * read such a part, so it counts like a word that is on no list.
+ */
+function partsNotRead(text: string): string[] {
+  return normalizeWords(text)
+    .replace(WORD, " ")
+    .split(" ")
+    .filter((part) => part && !PLAIN_MARK.test(part));
+}
+
+/**
+ * The first part that keeps a message from allowing something, or undefined
+ * when every part of it is known to be harmless there. The one reader for
+ * every answer that allows something.
  *
- * @param words the words of the message
+ * @param text the whole message, with nothing taken out
+ * @param words its words, without those that named an option
  * @param own words that are known for this ask: those of its title and of the chosen option
  * @param named the words of an option's label that the message used to name it
  */
-function wordInTheWay(
+function partInTheWay(
+  text: string,
   words: string[],
   own: ReadonlySet<string>,
   named: string[] = []
-): { word: string; saysNo: boolean } | undefined {
+): { part: string; saysNo: boolean } | undefined {
   const no = [...named, ...words].find(blocks);
-  if (no !== undefined) return { word: no, saysNo: true };
-  let text = ` ${words.join(" ")} `;
-  for (const phrase of KNOWN_PHRASES) text = text.split(` ${phrase} `).join("  ");
-  const unknown = text
+  if (no !== undefined) return { part: no, saysNo: true };
+  const mark = partsNotRead(text)[0];
+  if (mark !== undefined) return { part: mark, saysNo: false };
+  let rest = ` ${words.join(" ")} `;
+  for (const phrase of KNOWN_PHRASES) rest = rest.split(` ${phrase} `).join("  ");
+  const unknown = rest
     .split(" ")
     .find((word) => word && !YES_WORDS.has(word) && !HARMLESS.has(word) && !own.has(word));
-  return unknown === undefined ? undefined : { word: unknown, saysNo: false };
+  return unknown === undefined ? undefined : { part: unknown, saysNo: false };
 }
 
-const inTheWay = (stop: { word: string; saysNo: boolean }): Reading =>
+const inTheWay = (stop: { part: string; saysNo: boolean }): Reading =>
   refuse(
     "words-are-no-clear-yes",
     stop.saysNo
-      ? `His message holds "${stop.word}", a word that says no, later or only if, and this ` +
+      ? `His message holds "${stop.part}", a word that says no, later or only if, and this ` +
           "answer would allow something."
-      : `His message holds "${stop.word}", which is not known to be harmless beside a yes, and ` +
+      : `His message holds "${stop.part}", which is not known to be harmless beside a yes, and ` +
           "this answer would allow something."
   );
+
+/** Words beside a no that change nothing about it. Short on purpose. */
+const BESIDE_A_NO = set(
+  "please thanks thank you it that this them the and so just now i oh ah well do yet off on"
+);
+
+/** The first part of a message that is not known beside a no, or undefined. */
+function partNotKnownBesideANo(
+  text: string,
+  words: string[],
+  own: ReadonlySet<string>
+): string | undefined {
+  const known = (word: string): boolean =>
+    NO_WORDS.has(word) ||
+    NO_STARTS.has(word) ||
+    word.endsWith("n't") ||
+    BESIDE_A_NO.has(word) ||
+    own.has(word);
+  return partsNotRead(text)[0] ?? words.find((word) => !known(word));
+}
 
 /** Words that agree without saying to what. */
 const AGREEING = new Set([
@@ -169,13 +230,9 @@ const AGREEING = new Set([
 const POINTING = set("it this that the them now go ahead do please then and so just");
 const COMMON = set("the a an it its this that to of for in on at with by from as be is are or one");
 
-/** The words of a text: letters and digits, with an apostrophe inside a word kept. */
-const wordsOf = (text: string): string[] =>
-  normalizeWords(text).match(/[\p{L}\p{N}]+(?:'\p{L}+)*/gu) ?? [];
-
+/** The sentences of a message. All of it: a code block is read line by line like the rest. */
 const sentencesOf = (text: string): string[] =>
   text
-    .replace(/```[\s\S]*?```/g, " ")
     .split(/(?<=[.!?])\s+|\n+|;\s*/)
     .map((sentence) => sentence.trim())
     .filter(Boolean);
@@ -199,7 +256,8 @@ const ASKS_OF: Record<string, Set<string>> = {
 const ASKING_WORDS = set("what why how where which who whose whom");
 
 function asks(sentence: string): boolean {
-  if (endsOnQuestion(sentence) || /\?["'\u201d\u2019]?$/.test(sentence)) return true;
+  // A question mark anywhere: "ok?!" ends on "!" and still asks.
+  if (endsOnQuestion(sentence) || sentence.includes("?")) return true;
   const words = wordsOf(sentence);
   if (ASKING_WORDS.has(words[0] ?? "")) return true;
   return words.some((word, at) => ASKS_OF[word]?.has(words[at + 1] ?? "") === true);
@@ -232,12 +290,7 @@ const START_OF_A_YES = /^(yes|approved?|ok|okay|proceed|go ahead|confirm(ed)?|al
 const START_OF_A_NO =
   /^(no|do not|don't|decline[ds]?|deny|denied|reject(ed)?|refuse[ds]?|block)\b/i;
 
-/** Is picking this option the same as saying no to the question? */
-function isANo(option: AskOption): boolean {
-  return START_OF_A_NO.test(String(option.value).trim()) || START_OF_A_NO.test(option.label.trim());
-}
-
-/** Is picking this option the same as saying yes to the question? */
+/** Does this option say yes to the question, in its value or in its label? */
 function isAYes(option: AskOption): boolean {
   const value = String(option.value).trim();
   return (
@@ -247,10 +300,23 @@ function isAYes(option: AskOption): boolean {
   );
 }
 
-/** Does picking this option allow something? On an approval, every option that is not a no does. */
+/**
+ * Is picking this option the same as saying no to the question? Only when
+ * nothing about it says yes. A guard reads the value, so the value "approve"
+ * under the label "No objection, merge" is a yes, and a typed "no" must never
+ * pick it.
+ */
+function isANo(option: AskOption): boolean {
+  if (isAYes(option)) return false;
+  return START_OF_A_NO.test(String(option.value).trim()) || START_OF_A_NO.test(option.label.trim());
+}
+
+/**
+ * Does picking this option allow something? Every option that says yes does,
+ * and on an approval every option that is not a no.
+ */
 function allows(ask: Ask, option: AskOption): boolean {
-  if (isANo(option)) return false;
-  return isAYes(option) || ask.kind === "authorization.approve";
+  return isAYes(option) || (ask.kind === "authorization.approve" && !isANo(option));
 }
 
 const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
@@ -365,7 +431,7 @@ export function readTheMessage(ask: Ask, option: AskOption | undefined, text: st
   if (!option || options.length === 0) {
     const all = wordsOf(text);
     if (ask.kind === "authorization.approve") {
-      const stop = wordInTheWay(all, new Set(wordsOf(ask.title)));
+      const stop = partInTheWay(text, all, new Set(wordsOf(ask.title)));
       if (stop) return inTheWay(stop);
       if (holdsAYes(all)) return { ok: true, payload: { approved: true } };
       return refuse(
@@ -399,15 +465,16 @@ export function readTheMessage(ask: Ask, option: AskOption | undefined, text: st
     payload: { option: String(option.value), chosen: String(option.value) },
   };
   const label = `"${option.label}"`;
+  const own = new Set([
+    ...wordsOf(ask.title),
+    ...wordsOf(nameOf(option.label)),
+    ...wordsOf(String(option.value)),
+  ]);
 
   if (allows(ask, option)) {
-    // Turned around: not "no word is known to be bad" but "every word is known to be harmless".
-    const own = new Set([
-      ...wordsOf(ask.title),
-      ...wordsOf(nameOf(option.label)),
-      ...wordsOf(String(option.value)),
-    ]);
-    const stop = wordInTheWay(
+    // Turned around: not "no part is known to be bad" but "every part is known to be harmless".
+    const stop = partInTheWay(
+      text,
       rest,
       own,
       readings.flatMap((reading) => reading.labelWords)
@@ -430,8 +497,18 @@ export function readTheMessage(ask: Ask, option: AskOption | undefined, text: st
 
   if (isANo(option)) {
     const theOnlyNo = options.length <= 2 && options.filter(isANo).length === 1;
-    if (!agrees && !depends(rest) && (named.has(chosen) || (saysNo && theOnlyNo))) return accepted;
-    return refuse("words-pick-no-option", `His message is not a clear pick of ${label}.`);
+    if (agrees || depends(rest) || !(named.has(chosen) || (saysNo && theOnlyNo))) {
+      return refuse("words-pick-no-option", `His message is not a clear pick of ${label}.`);
+    }
+    // On an approval nothing is stored from a message that holds an unknown part, a no included.
+    const unknown =
+      ask.kind === "authorization.approve" ? partNotKnownBesideANo(text, rest, own) : undefined;
+    if (unknown === undefined) return accepted;
+    return refuse(
+      "words-pick-no-option",
+      `His message holds "${unknown}", which is not known beside a no, so it is not a clear ` +
+        `pick of ${label}.`
+    );
   }
 
   if (!named.has(chosen)) {

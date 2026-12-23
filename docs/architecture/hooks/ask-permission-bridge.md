@@ -85,8 +85,11 @@ when Minsky has read it in the chat's file. Each answer also stores which way it
 
 For `chat`, Minsky reads the named chat's file and takes only a message the app marks as sent by
 a person, written after the ask and its last change. The quoted words only find the message; the
-whole message is then read, and an approval is stored only when it asks nothing and every word of
-it is known to be harmless there (agreement, the option's or the title's own words, a few fillers).
+whole message is then read with nothing taken out of it, and an approval is stored only when it
+asks nothing and every part of it is known to be harmless there (agreement, the option's or the
+title's own words, a few fillers, plain punctuation). An emoji, a symbol, quoted text or a code
+block in it means that nothing is stored. An option whose value approves is read this way whatever
+its label says.
 The rules are in the
 [command reference](../../asks-mutation-command-reference.md#asks_respond--whose-answer-is-recorded).
 In every other case nothing is recorded under any name and the ask stays open.
