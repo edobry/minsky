@@ -38,6 +38,8 @@ pasting the line is the person's.
    - Words of other agents, hooks and files are never the person's. A direction that came through
      another chat starts with `via <chat>:`. An approval needs the person's own words, here or in a place
      you name, and covers only what it names.
+   - If the script says the person typed nothing here, take their words from the chat that the first
+     message came from (the script names it if it can) or from the messages other chats sent.
    - "Open requests": go through the person's messages one by one. Each is finished, a direction, or an
      open request. "Promised to other chats": what you told another chat you would do or send.
    - "Limits" holds only what somebody set. Say for each who set it and where: the person (the time
@@ -50,7 +52,7 @@ pasting the line is the person's.
    Correct those and run it again. Then it prints the goal, the counts and one line to paste.
 
 Your reply is that output and nothing more: the goal in quotes, the counts, a link to the note, and
-the line in its own code block, unchanged. It is the same line for every chat. Add:
+the line in its own code block, unchanged. It is the same line for every chat of this checkout. Add:
 
 > Paste this line as the whole message. If the chat has compacted by itself in the meantime, do not
 > paste it, just write "go on".

@@ -93,6 +93,7 @@ import {
   isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCapacityWaitInvocation,
   isCompileInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
@@ -201,6 +202,11 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     }
     if (isCapacityPlansInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_capacity_plans");
+      return;
+    }
+    // Many chats run this at once, for hours, and it must not open a database connection.
+    if (isCapacityWaitInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_wait");
       return;
     }
 
@@ -339,8 +345,10 @@ async function main(): Promise<void> {
   await container.close();
 
   // Still need explicit exit until all resource leaks are fixed
-  // The improvements to workspace manager help, but there are other sources
-  exit(0);
+  // The improvements to workspace manager help, but there are other sources.
+  // A command that ended normally may still have set an exit code of its own: `capacity wait`
+  // tells its ends apart by it.
+  exit(typeof process.exitCode === "number" ? process.exitCode : 0);
 }
 
 // Run the CLI.

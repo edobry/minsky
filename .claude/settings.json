@@ -386,6 +386,17 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "_comment": "mt#6182 composing step \u2014 counts the tool calls of a turn and, at the 15th call of a turn the principal started with nothing composed yet, gives the agent one note to compose its closing message with principal.compose. matcher '*' because the count needs EVERY tool call; that is also why it is standalone: the PreToolUse dispatcher starts only for the tools a guard is registered on, and a match-all dispatcher entry would run every guard twice on those. One call appends a character to a small state file and reads it; no transcript read. No statusMessage, same per-call-noise reason as the run-state writer above. Never denies; exits 0 on every path. Off: MINSKY_HOOK_OVERRIDE=compose-step, read by the hook itself.",
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/compose-step.ts",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -422,6 +433,16 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6182 composing step \u2014 logs whether a due closing message was composed, changed, missed or failed. Writes nothing to stdout, so it cannot block or send the agent back. Standalone beside its PreToolUse half (see that entry): the three events share one state file and one off switch.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/compose-step.ts",
             "timeout": 5
           }
         ]
@@ -693,6 +714,16 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6182 composing step \u2014 a new turn: stores who started it and sets the tool-call count to 0. Standalone beside its PreToolUse half (see that entry).",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/compose-step.ts",
             "timeout": 5
           }
         ]

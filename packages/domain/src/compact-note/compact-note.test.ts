@@ -2,12 +2,13 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  COMPACT_LINE,
   checkNote,
+  compactLine,
   compactNoteEntry,
   findCompactNote,
   messageTime,
   noteSection,
+  openedBy,
   typedMessages,
   withTypedMessages,
 } from "./compact-note";
@@ -17,6 +18,7 @@ const CHAT = "chat-1";
 const ENTRY = "/state/compact-notes/chat-1.md";
 const ELSEWHERE = "/notes/my shed.md";
 const GOAL = "Goal and current priority";
+const TYPED = "Typed by the person";
 const PAINT = "Paint the shed green, that is the main thing.";
 const LONG_AGO = "2026-12-01T09:00:00.000Z";
 
@@ -102,7 +104,7 @@ describe("what the person typed", () => {
     expect(added.map((message) => message.at)).toEqual(["2026-12-01T09:10:00.000Z"]);
     expect(text).toContain("- Two coats are needed.");
     expect(text.split(PAINT)).toHaveLength(2);
-    expect(withTypedMessages(text, CHAT, MESSAGES)).toEqual({ text, added: [] });
+    expect(withTypedMessages(text, CHAT, MESSAGES)).toMatchObject({ text, added: [] });
   });
 
   test("a note of the chat's own gets the missing sections, the goal at the top", () => {
@@ -126,7 +128,7 @@ describe("what the person typed", () => {
     expect(both.added).toHaveLength(2);
     expect(both.text).toContain("Water at night.");
     expect(both.text.match(/^## Typed by/gm)).toHaveLength(1);
-    expect(again).toEqual({ text: both.text, added: [] });
+    expect(again).toMatchObject({ text: both.text, added: [] });
   });
 
   test("a heading inside a message does not become a section of the note", () => {
@@ -144,6 +146,103 @@ describe("what the person typed", () => {
     const { text } = withTypedMessages(null, CHAT, log);
 
     expect(text).toContain(`[1000 more characters: --since "${messageTime(LONG_AGO)}"]`);
+  });
+
+  test("without any message the note says so with the date, until there is one", () => {
+    const none = withTypedMessages(null, CHAT, [], new Date(LONG_AGO)).text;
+
+    const later = withTypedMessages(none, CHAT, MESSAGES);
+
+    expect(noteSection(none, TYPED)).toBe(`None found, last looked ${messageTime(LONG_AGO)}.`);
+    expect(later.added).toHaveLength(2);
+    expect(later.text).toContain(PAINT);
+    expect(later.text).not.toContain("None found");
+  });
+
+  test("messages already in the note stay when the chat's file no longer holds them", () => {
+    const { text } = withTypedMessages(null, CHAT, MESSAGES);
+    const next = typedMessages(CHAT, line("2026-12-01T09:20:00.000Z", "Now the door."));
+
+    const none = withTypedMessages(text, CHAT, []);
+    const later = withTypedMessages(text, CHAT, [...MESSAGES.slice(1), ...next]);
+
+    expect(none).toMatchObject({ text, added: [], onlyInNote: 2 });
+    expect(later).toMatchObject({ added: next, onlyInNote: 1 });
+    expect(later.text.match(/^- \d{4}.*/gm)).toHaveLength(3);
+    expect(later.text.indexOf(PAINT)).toBeLessThan(later.text.indexOf("Now the door."));
+    expect(withTypedMessages(later.text, CHAT, next).text).toBe(later.text);
+  });
+
+  test("a long or multi-line message that only the note holds is not changed by later runs", () => {
+    const long = typedMessages(CHAT, line(LONG_AGO, `Plan:\n\n- one\n## Two\n${"x".repeat(5000)}`));
+    const { text } = withTypedMessages(null, CHAT, long);
+
+    const again = withTypedMessages(text, CHAT, []);
+
+    expect(again.text).toBe(text);
+    expect(again.messages[0]?.text).toStartWith("Plan:\n\n- one\n## Two\nxxx");
+  });
+
+  test("the words of a message that only the note holds count, the agent's question does not", () => {
+    const card = {
+      toolUseResult: { answers: { "Sell the old plans?": "Yes, sell them" } },
+      message: { role: "user", content: [] },
+    };
+    const answer = typedMessages(CHAT, line(LONG_AGO, "", card));
+    const { text } = withTypedMessages(null, CHAT, [...MESSAGES, ...answer]);
+    const { messages } = withTypedMessages(text, CHAT, []);
+    const problems = (goal: string) =>
+      checkNote(
+        text.replace(`## ${GOAL}\n`, () => `## ${GOAL}\n\n"${goal}"\n`),
+        messages
+      ).problems;
+    const refused = expect.stringContaining("the person did not type");
+
+    expect(messages).toHaveLength(3);
+    for (const typed of [PAINT, "Yes, those 14", "Yes, sell them"]) {
+      expect(problems(typed)).not.toContainEqual(refused);
+    }
+    for (const asked of ["Delete the 14 old plans?", "Sell the old plans?"]) {
+      expect(problems(asked)).toContainEqual(refused);
+    }
+  });
+});
+
+describe("which chat opened this one", () => {
+  const launch = (via: string) =>
+    JSON.stringify({
+      type: "derived-from",
+      sessions: [{ type: "claude_code_session", id: "chat-0", via }],
+    });
+  const brief = line(LONG_AGO, "Look after the garden.", { origin: null, promptSource: "sdk" });
+  const from = (origin: Record<string, unknown>) =>
+    line(LONG_AGO, "Look after the garden.", { origin: { kind: "peer", ...origin }, isMeta: true });
+  const summary = line(LONG_AGO, "So far: a garden.", { origin: null, isCompactSummary: true });
+
+  test("a chat another one started names that one's id", () => {
+    expect(openedBy([launch("launch"), brief].join("\n"))).toBe("another chat: chat-0");
+  });
+
+  test("a first message sent through the app's connector says that the sender is not recorded", () => {
+    const sent = line(LONG_AGO, "Look after it.", { fromConnector: true, textNotTyped: true });
+
+    expect(openedBy(sent)).toBe("another chat, sender not recorded");
+  });
+
+  test("a first message from another chat names the sender, also after a summary", () => {
+    const garden = from({ from: "local_1", name: "Garden" });
+
+    const named = "another chat: Garden (local_1)";
+    expect(openedBy([garden, line(LONG_AGO, PAINT)].join("\n"))).toBe(named);
+    expect(openedBy([summary, garden].join("\n"))).toBe(named);
+  });
+
+  test.each([
+    ["the person", TRANSCRIPT],
+    ["a chat that was only cleared", [launch("clear"), brief].join("\n")],
+    ["a worker's report", from({ from: "a1", name: "implementer", senderTaskId: "a1" })],
+  ])("nobody is named for %s", (_, transcript) => {
+    expect(openedBy(transcript)).toBeNull();
   });
 });
 
@@ -233,8 +332,21 @@ describe("the check before the command is handed over", () => {
   });
 });
 
-test("the line to paste is one short line", () => {
-  expect(COMPACT_LINE).toStartWith("/compact ");
-  expect(COMPACT_LINE).not.toContain("\n");
-  expect(COMPACT_LINE.length).toBeLessThanOrEqual(200);
+test("the line to paste is one short line that names the script and the skill's file", () => {
+  const checkout = "/home/someone/projects/garden";
+
+  const line = compactLine(checkout);
+
+  expect(line).toStartWith("/compact ");
+  expect(line).not.toContain("\n");
+  expect(line.length).toBeLessThan(600);
+  expect(line).toContain(`bun ${checkout}/scripts/compact-note.ts `);
+  expect(line).toContain(`${checkout}/.claude/skills/smart-compact/SKILL.md`);
+});
+
+test("the line to paste quotes the paths of a checkout with a space in its path", () => {
+  const line = compactLine("/home/my projects/garden");
+
+  expect(line).toContain('run: bun "/home/my projects/garden/scripts/compact-note.ts" - ');
+  expect(line).toEndWith('in "/home/my projects/garden/.claude/skills/smart-compact/SKILL.md"');
 });

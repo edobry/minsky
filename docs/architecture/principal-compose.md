@@ -10,19 +10,25 @@ picked this one in each of the four cases they were shown.
 
 ## What is built
 
-The tool and the writer. An agent has to call the tool itself; nothing reminds it and nothing
-checks whether it did.
+The tool and the writer, and in Claude Code the hook that makes agents use them
+([`hooks/compose-step.md`](hooks/compose-step.md)): it counts the tool calls of a turn, gives the
+agent one note when a composed message is due, and logs at the end of the turn whether the message
+was composed, changed, missed or failed. The check only logs; it does not send the agent back.
 
 Not built yet:
 
-- the count of tool calls that says when the step is due, and the note to the agent
-- the check at the end of a turn that logs composed, changed, missed or failed
+- sending the agent back after a miss
 - showing the composed message first in the Cockpit
 - anything automatic under Codex, which runs none of the hooks
 
 ## The tool
 
 `principal.compose` (MCP: `principal_compose`, CLI: `minsky principal compose`).
+
+On the command line the first part is the argument and the others are options:
+`minsky principal compose --json --true-now=… --decisions=… -- "<asked>"`. Write each option as
+`--name=text` and put `--` before the argument, because a text that starts with `-` is otherwise
+read as an option.
 
 | Parameter        | Part of the sheet                                                                         |
 | ---------------- | ----------------------------------------------------------------------------------------- |
@@ -136,5 +142,6 @@ At the default level (info) they are not.
   in. Elsewhere every call answers `could-not-start` or `cli-failed`. The hosted server is such a
   place: its image has no `claude` CLI, and it still lists the tool.
 - The writer can only use what is on the sheet. What the agent leaves off the sheet is lost.
-- The agent may change the returned text before posting it. Nothing checks that yet.
+- The agent may change the returned text before posting it. In Claude Code the `compose-step` hook
+  logs that as `changed`; nothing prevents it.
 - If the server is down, there is no step.

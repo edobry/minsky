@@ -2,15 +2,19 @@
  * Reviewer migration runner.
  *
  * Applies pending migrations from services/reviewer/migrations/pg/ at
- * startup using drizzle-orm/postgres-js/migrator. Called before the webhook
- * server starts listening.
+ * startup, through `applyMigrationsGuarded` (packages/domain, guarded-migrate.ts):
+ * the same run lock, limits and rule as `minsky persistence migrate`. On a live
+ * database a pending migration that needs the operator's yes and has none is
+ * refused, and the service does not start its new version. See
+ * docs/local-migration-workflow.md. Called before the webhook server starts
+ * listening.
  *
  * Sealed: no imports from src/.
  *
  * ## Why a dedicated migrationsTable (mt#1967)
  *
- * drizzle's postgres-js migrator uses a TIMESTAMP comparison to decide
- * whether a migration is pending:
+ * A migration is pending by a TIMESTAMP comparison, in drizzle's migrator
+ * and in the guarded run that replaced it here:
  *
  *     if (!lastDbMigration || Number(lastDbMigration.created_at) < migration.folderMillis) { apply }
  *
@@ -31,7 +35,7 @@
  *
  * ## Self-check
  *
- * After migrate() returns, walk the reviewer's expected table set and
+ * After the migration run returns, walk the reviewer's expected table set and
  * verify each exists. Fail-fast if any are missing — that signals either
  * a new instance of the silent-skip class on a freshly-introduced
  * cross-service collision, or a manual DROP TABLE that bypassed the
@@ -39,9 +43,11 @@
  */
 
 import { join } from "node:path";
-import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { sql, type SQL } from "drizzle-orm";
+import { applyMigrationsGuarded } from "@minsky/domain/persistence/guarded-migrate";
+import type { StatementKind } from "@minsky/domain/persistence/migration-rule";
+import { log } from "@minsky/shared/logger";
 import {
   refuseUnmergedMigrationsAtStart,
   type MigrationTree,
@@ -123,18 +129,29 @@ export function buildExpectedTablesQuery(
  * non-zero (fail-fast semantics). An unmerged migration on a live database is
  * such an error, and nothing has been changed when it is thrown (mt#5911).
  *
+ * So is a migration that needs the operator's yes on a live database and has
+ * none: the same rule and the same code as for Minsky's own migrations
+ * (`docs/local-migration-workflow.md`). A pod that calls this at its start then
+ * does not start its new version, and the previous one keeps running.
+ *
  * @param db - Drizzle DB instance to run migrations against
  * @param migrationsFolder - Where the migrations are; injected by tests
+ * @param approvalFreeKinds - For tests of another rule; production never passes it
  */
 export async function applyMigrations(
   db: ReviewerDb,
-  migrationsFolder: string = MIGRATIONS_FOLDER
+  migrationsFolder: string = MIGRATIONS_FOLDER,
+  approvalFreeKinds?: readonly StatementKind[]
 ): Promise<void> {
   await refuseUnmergedMigrationsAtStart(db.$client, migrationsFolder, REVIEWER_MIGRATIONS);
-  await migrate(db, {
+  const { host, port, database } = db.$client.options;
+  await applyMigrationsGuarded(db.$client, {
     migrationsFolder,
-    migrationsTable: REVIEWER_MIGRATIONS_TABLE,
-    migrationsSchema: REVIEWER_MIGRATIONS_SCHEMA,
+    tree: REVIEWER_MIGRATIONS,
+    target: `${host[0]}:${port[0]}/${database}`,
+    // Error output, like the guard above: it is shown in a one-shot command and in a pod.
+    say: (line) => log.cliError(`[reviewer migrate] ${line}`),
+    approvalFreeKinds,
   });
 
   // SC#4 — Post-migration self-check.
@@ -303,11 +320,10 @@ export async function verifyExpectedTables(db: ReviewerDb): Promise<void> {
   if (missing.length > 0) {
     throw new Error(
       `Reviewer-service post-migration self-check FAILED: ${missing.length} expected ` +
-        `table(s) missing after migrate() returned: ${missing.join(", ")}. ` +
-        `This indicates either drizzle's silent-skip bug (the same class as mt#1967 — ` +
-        `latest row in ${REVIEWER_MIGRATIONS_SCHEMA}.${REVIEWER_MIGRATIONS_TABLE} has a ` +
-        `created_at greater than all expected migrations' folderMillis) or a manual ` +
-        `DROP TABLE that bypassed the tracking table. See services/reviewer/DEPLOY.md.`
+        `table(s) missing after the migrations were applied: ${missing.join(", ")}. ` +
+        `${REVIEWER_MIGRATIONS_SCHEMA}.${REVIEWER_MIGRATIONS_TABLE} says they were created, ` +
+        `so a table was dropped or the ledger was written without its migration running. ` +
+        `See services/reviewer/DEPLOY.md.`
     );
   }
 }

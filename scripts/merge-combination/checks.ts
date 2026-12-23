@@ -37,10 +37,31 @@ function byFile(check: Finding["check"], found: Iterable<[string, Detail]>): Fin
 // Type check, lint, format
 // ---------------------------------------------------------------------------
 
-/** `tsconfig` relative to the root; without one the root's own project. */
-export async function checkTypes(run: Exec, root: string, tsconfig?: string): Promise<Outcome> {
+/**
+ * `tsgo` is what CI runs. `bun` is Bun's own checker with saved results, which is faster and has
+ * not been compared with `tsgo` on every error: see docs/push-check.md.
+ */
+export type TypeChecker = "tsgo" | "bun";
+
+/**
+ * `tsconfig` relative to the root; without one the root's own project.
+ *
+ * Takes none of the machine's places for type checks (`src/utils/machine-slots`), on purpose. All
+ * merges of all chats wait for this check, so it must not stand behind commits. And it needs no
+ * limit from there: one merge is checked at a time, and `MOST_PROCESSES` in `./run` bounds what
+ * that one starts.
+ */
+export async function checkTypes(
+  run: Exec,
+  root: string,
+  tsconfig?: string,
+  checker: TypeChecker = "tsgo"
+): Promise<Outcome> {
   const project = tsconfig ? ["-p", tsconfig] : [];
-  const command = ["node_modules/.bin/tsgo", "--noEmit", "--pretty", "false", ...project];
+  const command =
+    checker === "tsgo"
+      ? ["node_modules/.bin/tsgo", "--noEmit", "--pretty", "false", ...project]
+      : ["bun", "check", "--incremental", "--no-pretty", "--all", "--no-script", ...project];
   const { exitCode, stdout, stderr } = await run(command, root);
   if (exitCode === 0) return { findings: [] };
   const errors = stdout.matchAll(/^(\S.*?)\((\d+),\d+\): error (TS\d+: .*)$/gm);
@@ -60,15 +81,23 @@ interface LintedFile {
 /** For the whole repository. Eight took 14 s where four took 23 s, on a Mac with 16 cores. */
 const LINT_PROCESSES = Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2)));
 
-/** `files` undefined: the whole repository. */
-export async function lint(run: Exec, root: string, files?: string[]): Promise<Outcome> {
+/**
+ * @param files Undefined: the whole repository.
+ * @param processes How many the linter may start for the whole repository.
+ */
+export async function lint(
+  run: Exec,
+  root: string,
+  files?: string[],
+  processes = LINT_PROCESSES
+): Promise<Outcome> {
   if (files?.length === 0) return { findings: [] };
   const { exitCode, stdout, stderr } = await run(
     [
       ...["node_modules/.bin/eslint", "--format", "json", "--no-warn-ignored"],
       // `checkFormat` does the same with a third of the work.
       ...["--rule", "prettier/prettier: off"],
-      ...(files ?? [".", "--concurrency", String(LINT_PROCESSES)]),
+      ...(files ?? [".", "--concurrency", String(processes)]),
     ],
     root
   );
