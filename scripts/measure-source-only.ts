@@ -4,9 +4,10 @@
  * Uses Bun.spawn for reliable subprocess control.
  */
 
-const PACKAGE_ROOT =
-  "/Users/edobry/.local/state/minsky/sessions/27e1c22c-11fc-4cde-805c-7467687f9c7d";
-const SOURCE_PATH = `${PACKAGE_ROOT}/src/cli.ts`;
+import { createIsolatedServices, MINSKY_CLI } from "../src/utils/test-utils/isolated-services";
+
+const services = createIsolatedServices();
+process.on("exit", () => services.removeFolder());
 const N = parseInt(process.env.MEASURE_ITERATIONS ?? "5");
 
 const INIT_REQUEST = `${JSON.stringify({
@@ -23,12 +24,11 @@ const INIT_REQUEST = `${JSON.stringify({
 async function measureOne(): Promise<Map<string, number> | null> {
   const checkpoints = new Map<string, number>();
 
-  const proc = Bun.spawn(["bun", "run", SOURCE_PATH, "mcp", "start"], {
-    cwd: PACKAGE_ROOT,
+  const proc = Bun.spawn(["bun", MINSKY_CLI, "mcp", "start"], {
+    ...services.place({ MINSKY_MCP_PROFILE: "1" }),
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, MINSKY_MCP_PROFILE: "1" },
   });
 
   // Send initialize request

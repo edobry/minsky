@@ -7,7 +7,8 @@
 **Dispatcher status:** runs on the ADR-028 guard-dispatcher framework, in-process via
 `dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry `calibration-review-cadence-detector`
 (the LAST entry, preserving this hook's position after the other dispatcher slot in the
-`settings.json` order). See `guard-dispatcher-framework.md`.
+`settings.json` order). Its note asks for an action, so in the merged block it is placed by
+`contextPriority`, ahead of the notes that only inform. See `guard-dispatcher-framework.md`.
 
 A `UserPromptSubmit` hook that warns when a hook-calibration JSONL log has
 crossed its review threshold, or has sat unreviewed for too long, so a

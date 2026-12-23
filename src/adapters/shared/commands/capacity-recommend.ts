@@ -75,7 +75,13 @@ import {
   evaluatePromotions,
   foldPromotions,
   type PromotionEvent,
+  type PromotionsView,
 } from "@minsky/domain/capacity/promotions";
+import {
+  explainResetBacked,
+  resetStrategy,
+  type ResetStrategy,
+} from "@minsky/domain/capacity/reset-strategy";
 import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
@@ -127,6 +133,8 @@ export interface RecommendCommandDeps {
   readonly runningWork?: () => Promise<RunningWork>;
 }
 
+const CLAUDE = "claude";
+
 /**
  * Handles are fixed and carry no identity: the recommendation names assignments by them. Claude's
  * models are the allowances its usage endpoint scopes; Codex's come from the client's own catalog
@@ -137,7 +145,7 @@ const LOCAL_CLIENTS: readonly {
   readonly handle: "claude" | "codex";
   readonly models: readonly string[] | null;
 }[] = [
-  { provider: "anthropic", handle: "claude", models: SCOPED_MODEL_KEYS },
+  { provider: "anthropic", handle: CLAUDE, models: SCOPED_MODEL_KEYS },
   { provider: "openai", handle: "codex", models: null },
 ];
 
@@ -168,6 +176,13 @@ const params = {
     schema: z.enum(["background", "normal", "high"]),
     description:
       "Workload priority, carried through; it never depends on who asked. Default normal.",
+    required: false,
+  },
+  difficulty: {
+    schema: z.enum(["hard", "routine"]),
+    description:
+      "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked " +
+      "first while it fits and a Fable reset is recorded. routine or absent changes nothing.",
     required: false,
   },
   demand: {
@@ -342,21 +357,27 @@ type AdviceResponse = object;
 
 const WEEK_MINUTES = 10_080;
 
+interface AccountPromotions {
+  readonly accountBinding: string;
+  /** Null when the history could not be read. */
+  readonly view: PromotionsView | null;
+}
+
 /**
- * Promotion context per assessed account (mt#5692). Advisory and additive: the ranking above is
- * computed from the provider meter as read and is never rescaled by a promotion, so an effective
- * balance that already includes a boost is not counted twice. Each account reads only its own
- * history, by its own derived binding; a failing read leaves that account's block unavailable and
- * the recommendation is still served.
+ * Promotions per assessed account (mt#5692), evaluated once for the `promotions` block and the
+ * reset strategy. Advisory: balances are the provider meter as read and are never rescaled by a
+ * promotion, so an effective balance that already includes a boost is not counted twice. Each
+ * account reads only its own history, by its own derived binding; a failing read leaves that
+ * account's block unavailable and the recommendation is still served.
  */
-async function promotionContext(
+async function readPromotionViews(
   deps: RecommendCommandDeps,
   gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
   assessedAt: number
-): Promise<Record<string, object> | undefined> {
+): Promise<Record<string, AccountPromotions> | undefined> {
   const read = deps.promotions;
   if (read === undefined) return undefined;
-  const out: Record<string, object> = {};
+  const out: Record<string, AccountPromotions> = {};
   for (const { handle, provider, value } of gathered) {
     const accountBinding = accountBindingFor(provider, value.snapshot.accountRef);
     const renewal = value.snapshot.readings.find(
@@ -373,19 +394,46 @@ async function promotionContext(
       // intentional-swallow: store errors can carry paths; this account's block is unavailable
       events = null;
     }
-    out[handle] =
+    const view =
       events === null
-        ? { accountBinding, status: "unavailable" }
-        : {
-            accountBinding,
-            status: "read",
-            ...evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= assessedAt)), {
-              now: assessedAt,
-              nextRenewalAt: renewal?.resetAt ?? null,
-            }),
-          };
+        ? null
+        : evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= assessedAt)), {
+            now: assessedAt,
+            nextRenewalAt: renewal?.resetAt ?? null,
+          });
+    out[handle] = { accountBinding, view };
   }
   return out;
+}
+
+const promotionBlock = ({ accountBinding, view }: AccountPromotions): object =>
+  view === null
+    ? { accountBinding, status: "unavailable" }
+    : { accountBinding, status: "read", ...view };
+
+/** The Fable reset strategy for the Claude account (mt#5589); null when there is nothing to say. */
+function claudeResetStrategy(
+  gathered: readonly { handle: string; value: Gathered }[],
+  promotions: Record<string, AccountPromotions> | undefined,
+  recentPace: Readonly<Record<string, number>>,
+  assessedAt: number,
+  hard: boolean
+): ResetStrategy | null {
+  const claude = gathered.find((g) => g.handle === CLAUDE);
+  const view = promotions?.[CLAUDE]?.view;
+  if (claude === undefined || view === undefined || view === null) return null;
+  const own = `${CLAUDE}|`;
+  return resetStrategy({
+    now: assessedAt,
+    grants: view.grants,
+    readings: claude.value.snapshot.readings,
+    pacePerHour: Object.fromEntries(
+      Object.entries(recentPace)
+        .filter(([key]) => key.startsWith(own))
+        .map(([key, pace]) => [key.slice(own.length), pace])
+    ),
+    hard,
+  });
 }
 
 /**
@@ -637,7 +685,13 @@ async function adviseFromLocal(
     ...(excluded.length === 0 ? {} : { exclusions: excluded }),
     ...(pin === undefined ? {} : { pin }),
   });
-  const result = buildRecommendation({
+  const promotions = await readPromotionViews(deps, gathered, assessedAt);
+  const hard = input.difficulty === "hard";
+  const strategy = claudeResetStrategy(gathered, promotions, recentPace, assessedAt, hard);
+  const resetBacked = hard
+    ? (strategy?.backs ?? []).map((model) => ({ account: CLAUDE, model }))
+    : [];
+  const built = buildRecommendation({
     eligibility,
     ...(input.workers === undefined ? {} : { workers: input.workers }),
     ...(input.durationMinutes === undefined ? {} : { durationMinutes: input.durationMinutes }),
@@ -645,16 +699,21 @@ async function adviseFromLocal(
     ...(input.demand === undefined ? {} : { demand: specsOf(input.demand) }),
     recentPace,
     unassessed,
+    ...(resetBacked.length === 0 ? {} : { resetBacked }),
   });
-  const promotions = await promotionContext(deps, gathered, assessedAt);
+  const blocks =
+    promotions &&
+    Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
   const withPromotions = <T extends object>(r: T) =>
-    promotions === undefined ? r : { ...r, promotions };
-  if (result.kind !== "recommendation") return { response: withPromotions(result), options: null };
+    blocks === undefined ? r : { ...r, promotions: blocks };
+  if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
+  const result = explainResetBacked(built);
   const detail = input.detail === true;
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
     response: {
       ...withPromotions(detail ? result : conciseRecommendation(result)),
+      ...(strategy === null ? {} : { resetStrategy: strategy }),
       ...(runningWork === undefined ? {} : { runningWork }),
     },
     options: result.options,

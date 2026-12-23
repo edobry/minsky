@@ -6,11 +6,13 @@ spends, redeems and switches nothing, and it changes no setting.
 
 Code: `packages/domain/src/capacity/recommendation.ts` (pure builder),
 `src/adapters/shared/commands/capacity-recommend.ts` (command and local collection),
-`packages/domain/src/capacity/running-workers.ts` (Claude work already running).
+`packages/domain/src/capacity/running-workers.ts` (Claude work already running),
+`packages/domain/src/capacity/reset-strategy.ts` (hard work and a recorded Fable reset).
 
 ```
 minsky observability capacity recommend --demand '{"all/300":{"low":2,"high":5},"all/10080":3}'
 minsky observability capacity recommend --demand '{...}' --workers 3 --duration-minutes 90
+minsky observability capacity recommend --demand '{...}' --difficulty hard
 minsky observability capacity recommend --demand '{...}' --pin '{"account":"claude","model":"opus"}'
 minsky observability capacity recommend --demand '{...}' --detail
 ```
@@ -18,6 +20,9 @@ minsky observability capacity recommend --demand '{...}' --detail
 The same tool is `capacity.recommend` over MCP. Like `capacity.assess` it serves only a local CLI
 or an MCP process serving stdio and nothing else. A process serving HTTP, including the shared
 daemon, refuses the call before any read and returns no balance.
+
+To ask which plan a program such as the PR reviewer uses, see
+[Which plan each program uses](conductor-capacity.md#which-plan-each-program-uses).
 
 ## What it answers
 
@@ -52,6 +57,10 @@ to renewal), the recent pace and the pace the stated duration would need.
   It takes `sonnet,opus` or `["sonnet","opus"]`; a name no model has is refused with the known names.
 - `--duration-minutes`: how long one worker is expected to run. It reports the pace the job needs and
   what [work already running](#claude-work-already-running) would draw meanwhile.
+- `--difficulty hard`: the work is design, an unclear bug, a risky change or a review of important
+  code. While a Fable reset is recorded, Fable is then ranked first; see
+  [below](#hard-work-and-a-recorded-fable-reset). `routine`, or leaving it out, changes nothing.
+  Difficulty is never guessed from the work.
 - `--priority`, `--detail`.
 
 ## How options are ranked
@@ -63,14 +72,107 @@ Not by percent alone. In order:
    fallback is offered as the answer only when every subscription option is known to exceed. A tight fit is coverage of 0.8 or more
    at the chosen bound, or a recent pace above the sustainable pace.
 2. A live preference.
-3. The sooner renewal of the longest window: headroom about to renew is the cheapest to spend.
-4. Lower coverage of the binding allowance.
-5. Input order (Claude before Codex, models in catalog order).
+3. For hard work only: Fable, while a Fable reset is recorded. A tight Fable fit then ranks with the
+   fits, unless the caller prefers another option that is tight.
+4. The sooner renewal of the longest window: headroom about to renew is the cheapest to spend.
+5. Lower coverage of the binding allowance.
+6. Input order (Claude before Codex, models in catalog order).
 
 A window counts only with fresh, applicable evidence and a stated demand. An allowance the latest
 answer omits is unknown (`window-unreported`) even if an older fresh row exists, so it is never a
 definite fit. A known exceed is still
 reported when another window has a gap, but a gap is never turned into a fit.
+
+## Hard work and a recorded Fable reset
+
+Fable has its own weekly allowance and also draws on the shared one. Using a Fable reset sets
+Fable's week to zero and gives back the shared points that Fable used. So while an unused reset is
+recorded, hard work is cheapest on Fable. A reset counts once it is
+[recorded and confirmed](conductor-promotions.md#fable-resets-and-hard-work); Conductor never
+assumes one.
+
+With `--difficulty hard` and a reset that counts:
+
+- a Fable option that fits, or is a tight fit, is ranked ahead of Opus and the rest. A tight fit is
+  included because the aim is to use Fable's week faster than its sustainable pace, and that alone
+  makes it tight. Its `fit` still says `tight`;
+- the option carries `resetBacked: true` and the reason `reset-backed`, and the summary ends with the
+  reason;
+- a job that exceeds Fable's week or the shared week still goes elsewhere or waits. What a reset
+  would give back is never counted as room.
+
+A pin, a `--models` filter and a preference work as before.
+
+### The `resetStrategy` block
+
+It is in every answer that assessed the Claude account while a reset counts, whether or not the work
+is hard. Without one it appears only for hard work. If the promotion history cannot be read, there is
+no block and the ranking is the usual one.
+
+| `state`                   | When                                              | What `text` says                                      |
+| ------------------------- | ------------------------------------------------- | ----------------------------------------------------- |
+| `prefer-fable`            | a reset counts and neither week is at 95%         | give hard work to Fable; what a reset would return    |
+| `use-reset-now`           | Fable's week is at 95% or more                    | time to use a reset, which one, what comes back       |
+| `shared-week-nearly-full` | the shared week is at 95% or more                 | what a reset gives back now, without a verdict        |
+| `renewal-comes-first`     | one is at 95%, but the week renews before it ends | when the week renews; keep the reset                  |
+| `no-reset-recorded`       | hard work, and no reset counts                    | hard work is ranked as usual; where to record a reset |
+
+- **`reset`** is the one to use first: the earliest use-by time. A whole-week reset clears Fable too,
+  so it counts as well. With the same use-by time the Fable reset goes first.
+- **`sharedPointsBack`** is Fable's used percent times Fable's share of the shared week, which each
+  reading carries, and at most what the shared week has used. For a whole-week reset it is all of
+  the shared use. It is null when the share is unknown, when a weekly reading is missing or already
+  renewed, or when the two weeks do not renew together. In the last three cases no reset is named
+  for use. `sharedPercentAfter` is what the shared week would then read.
+- **`ceiling`** appears when the shared week fills before Fable reaches 95%: how many more Fable
+  points it allows, where Fable stops, and what a reset would give back then.
+- **The renewal comes first** when the recent pace of the week that reached 95%, times the hours
+  left, is less than the points left, and the reset is still valid after the renewal. With no known
+  pace the text gives both times instead.
+
+Limits:
+
+- It is advice. Only the account owner can use a reset, on the signed-in usage page, and it cannot be
+  undone. Conductor uses none, switches no model and sends no message.
+- That the shared points come back is the offer's stated term. No use of a Fable reset has been
+  measured yet, so treat the number as an expectation and take a new reading afterwards.
+- A use is not noticed. Until it is
+  [recorded](conductor-promotions.md#after-a-reset-was-used), the reset still counts.
+- The recent pace covers the last few hours at most. After a quiet spell it is low, and the renewal
+  can seem to come first when it will not.
+- When the reading behind "use it now" is older than the 90-second horizon, the text says so and asks
+  for a new one first.
+
+To repeat it with invented readings, run this in the repository. It prints the text for three weeks:
+40% shared with Fable at 30%, 70% with 96%, and 96% with 36%.
+
+```bash
+bun -e '
+import { evaluatePromotions, foldPromotions, promotionChangeSchema } from "./packages/domain/src/capacity/promotions.ts";
+import { resetStrategy } from "./packages/domain/src/capacity/reset-strategy.ts";
+const now = Date.parse("2026-11-04T12:00:00-05:00");
+const record = { id: "fable-reset", provider: "anthropic", plan: null, source: "operator-observed",
+  observedAt: now, timezone: "America/New_York", start: { exact: now, notBefore: null, notAfter: null },
+  endsAt: "2026-12-31T23:59:00-05:00",
+  terms: { kind: "reset-grant", count: 1, resetScope: ["model:fable"], models: null, surfaces: null } };
+const events = [
+  { action: "record", record },
+  { action: "confirm", id: record.id, confirmedAt: now, availability: "shown" },
+].map((c, i) => ({ seq: i + 1, appliedAt: now, change: promotionChangeSchema.parse(c) }));
+const { grants } = evaluatePromotions(foldPromotions(events), { now, nextRenewalAt: null });
+const week = (scope, usedPercent, share) =>
+  ({ scope, durationMinutes: 10080, usedPercent, share, resetAt: now + 3 * 86400000, observedAt: now });
+for (const [shared, fable] of [[40, 30], [70, 96], [96, 36]]) {
+  const readings = [week("all", shared, null), week("model:fable", fable, 0.5)];
+  console.log(resetStrategy({ now, grants, readings, hard: true }).text);
+}'
+```
+
+```
+A Fable reset is recorded (1, use by 2026-12-31 23:59 EST, last confirmed 2026-11-04). Give hard work to Fable instead of Opus: a reset gives back the shared points Fable uses, 15 so far. Routine work stays on Sonnet.
+Fable is at 96%. Time to use the Fable reset: it sets Fable to 0 and gives back about 48 shared points. Only the account owner can use it, in Claude under Settings, Usage; it cannot be undone. The week renews 2026-11-07 12:00 EST; the reset is lost if unused after 2026-12-31 23:59 EST. Afterwards record the use (docs/conductor-promotions.md) and take a new reading.
+The shared week is at 96%. A Fable reset gives back about 18 shared points now. Only the account owner can use it, in Claude under Settings, Usage; it cannot be undone. The week renews 2026-11-07 12:00 EST; the reset is lost if unused after 2026-12-31 23:59 EST. Afterwards record the use (docs/conductor-promotions.md) and take a new reading.
+```
 
 ## Claude work already running
 
@@ -163,6 +265,7 @@ The advice can be offered to a supervisor with a runnable launch path and adopti
 
 ```
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/recommendation.test.ts
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/reset-strategy.test.ts
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/live-account.test.ts
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/running-workers.test.ts
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/transcript-usage-files.test.ts
@@ -179,6 +282,7 @@ or a provider.
 
 The local command's response carries a `promotions` block per assessed account:
 temporary usage boosts and expiring reset grants, why any uplift is excluded, and the account's
-binding token. The ranking itself is unchanged by it. See
+binding token. No balance or fit is changed by it. The one effect on the order is
+[hard work while a Fable reset is recorded](#hard-work-and-a-recorded-fable-reset). See
 [conductor-promotions.md](conductor-promotions.md) for recording, readback and the contract surplus
 guidance must follow.

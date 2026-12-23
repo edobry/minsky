@@ -490,6 +490,52 @@ describe("mt#5981 — neighbouring postgres addresses", () => {
     expect((JSON.parse(text) as string[])[0]).toBe(bare);
   });
 
+  const SEPARATORS = [
+    ",",
+    ";",
+    "|",
+    "<br>",
+    "\n",
+    " ",
+    `","`,
+    `"`,
+    "'",
+    ")(",
+    "\\n",
+    "\\r\\n",
+    "\\t",
+  ];
+  for (const port of ["", ":5432"]) {
+    test.each([...SEPARATORS, `","note":"text","url":"`])(
+      `an address without a password stays, and so does the text after it (port "${port}"): %j`,
+      (separator) => {
+        const start = `${PG_SCHEME}db.example.invalid${port}${separator}`;
+        const { text, redactions } = scrubText(`${start}${pgUrl("fakesecondpw", "h2")} end`);
+        expect(text).toBe(`${start}[REDACTED:${PG_SHAPE}:postgres…] end`);
+        expect(redactions).toHaveLength(1);
+
+        const masked = `${start}${pgUrl("***", "h2", "", "***")}`;
+        expect(checkForUnmaskedCredentials(masked).hasUnmaskedCredential).toBe(false);
+
+        const nameOnly = `${start}${PG_SCHEME}fakeuser@h2`;
+        expect(scrubText(nameOnly).text).toBe(nameOnly);
+      }
+    );
+  }
+
+  test.each(["postgres", "my-postgres", "app_postgres", "svc.postgres", "a%2Bpostgresql"])(
+    "removes a password that starts with two slashes, of the user %s",
+    (user) => {
+      const { text } = scrubText(`url=${pgUrl("//fakepw", "h", "/mydb", user)} done`);
+      expect(text).toBe(`url=[REDACTED:${PG_SHAPE}:postgres…]/mydb done`);
+    }
+  );
+
+  test("a password with a literal @ is removed up to the last @ before a slash", () => {
+    const { text } = scrubText(`url=${pgUrl("fake@pw@x/tail", "h", "/mydb")} done`);
+    expect(text).toBe(`url=[REDACTED:${PG_SHAPE}:postgres…]/tail@h/mydb done`);
+  });
+
   test("an email after an address is left alone and the JSON stays valid", () => {
     const input = JSON.stringify({ url: pgUrl("fakepw", "h"), email: "a@example.invalid" });
     const { text } = scrubText(input);
@@ -526,4 +572,59 @@ describe("mt#5981 — neighbouring values of every other shape", () => {
       expect(redactions.map((r) => r.shape)).toEqual([shape, shape]);
     });
   }
+});
+
+/**
+ * What the pre-commit secret scan reports: the matches of the rule in `.gitleaks.toml` that the
+ * rule's own allowlist does not excuse. gitleaks itself is not installed in CI. Its expressions
+ * have no lookaround, so JavaScript reads this one the same way. The file's general allowlist is
+ * left out: gitleaks holds it against the first group of a match, here only the scheme.
+ */
+async function secretScanFindings(text: string): Promise<string[]> {
+  type Rule = { id: string; regex: string; allowlists: { regexes: string[] }[] };
+  const file = Bun.file(`${import.meta.dir}/../../../../.gitleaks.toml`);
+  const config = Bun.TOML.parse(await file.text()) as { rules: Rule[] };
+  const rule = config.rules.find(({ id }) => id === "database-url-credentials");
+  if (!rule) throw new Error("the rule is gone from .gitleaks.toml");
+  const excused = rule.allowlists.flatMap((list) => list.regexes);
+  return [...text.matchAll(new RegExp(rule.regex, "g"))]
+    .map(([match]) => match)
+    .filter((match) => !excused.some((regex) => new RegExp(regex).test(match)));
+}
+
+describe("mt#6065 — the secret scan's rule for database addresses", () => {
+  const masked = pgUrl("***", "h1", "", "***");
+
+  test.each([
+    ",",
+    ";",
+    "|",
+    "&",
+    "<br>",
+    ">",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "'",
+    `"`,
+    "\\",
+    "`",
+    " ",
+  ])("reports a real address after a masked one: %j", async (separator) => {
+    const real = pgUrl("fakesecondpw", "db.example.invalid");
+    expect(await secretScanFindings(`${masked}${separator}${real}`)).toEqual([real]);
+  });
+
+  test("reports nothing for a masked address", async () => {
+    expect(await secretScanFindings(`url=${masked}/mydb`)).toEqual([]);
+  });
+
+  test("reports a real address whatever its host looks like", async () => {
+    for (const host of ["[::1]:5432", "${DB_HOST}", "<db-host>", ""]) {
+      expect(await secretScanFindings(pgUrl("fakepw", host, "/mydb"))).toHaveLength(1);
+    }
+  });
 });

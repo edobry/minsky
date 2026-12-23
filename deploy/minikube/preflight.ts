@@ -86,11 +86,31 @@ export function validatorProgram(role: Role) {
  } catch { fail() }`;
 }
 
+/**
+ * After a restart of the cluster everything starts at once, and the database last. Ops would
+ * fail its first job then and try again only a quarter of an hour later. The Service answers
+ * only once the database is ready. If it never is, the pod fails and Kubernetes starts it again.
+ */
+export function waitProgram(seconds = 120) {
+  return `
+ const until=Date.now()+${seconds * 1000};
+ const [,host,port]=Bun.argv;
+ const open=()=>new Promise((done)=>{
+   const socket=connect({host,port:Number(port),timeout:2000},()=>{socket.destroy();done(true)});
+   for (const event of ["error","timeout"]) socket.on(event,()=>{socket.destroy();done(false)});
+ });
+ while (!(await open())) {
+   if (Date.now()>until) {console.error("The database does not answer");process.exit(1)}
+   await Bun.sleep(1000);
+ }`;
+}
+
 export function guardedCommand(role: Role, db: Database, command: string[]) {
   // sh's $0 carries a fixed filesystem import and the validator. Recheck on
   // every container start, then replace the shell so Bun receives SIGTERM.
   const program = `
- import {lstatSync,readFileSync} from "node:fs";${validatorProgram(role)}`;
+ import {connect} from "node:net";
+ import {lstatSync,readFileSync} from "node:fs";${waitProgram()}${validatorProgram(role)}`;
   const reviewer = role === "reviewer";
   const check = `bun -e "$0" ${db.host} ${db.port} ${role}`;
   // Preserve a failed assignment's exit status. A combined export would mask

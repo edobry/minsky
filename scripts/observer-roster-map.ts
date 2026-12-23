@@ -27,6 +27,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Retrospective-completeness": ["retrospective-completeness-detector"],
   "Turn-end-untaken-action": ["turn-end-untaken-action-scan"],
   "Turn-end-unwalked-task": ["turn-end-unwalked-task-scan"],
+  "Turn-end-own-work": ["turn-end-own-work-check"],
   "Code-mechanism-assertion": ["code-mechanism-assertion-detector"],
   "Negative-existence-claim": ["negative-existence-claim-detector"],
   "Secret-request-in-chat": ["secret-request-in-chat-detector"],
@@ -77,6 +78,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
     "inject-prod-state",
     "inject-dispatch-watchdog",
   ],
+  "Turn-starter notes": ["inject-turn-starter"],
   "Memory-capture notice": ["inject-memory-capture"],
   "Answered-ask notice": ["inject-ask-responses"],
   "Ask-conversation stamp": ["stamp-ask-conversation"],
@@ -130,6 +132,8 @@ export const ROSTER_NO_CATALOG_PEER: Record<string, string> = {
 
 /** Non-blocking catalog entries deliberately absent from the roster, with the reason. */
 export const ROSTER_EXEMPT: Record<string, string> = {
+  "record-connector-call":
+    "writes the one-use record the connector dispatch check reads; surfaces nothing (mt#5989)",
   "claude-hooks-compile-regen":
     "pre-commit regeneration step \u2014 build machinery, documented in hook-files.mdc",
   "code-formatting": "pre-commit formatting step \u2014 documented in hook-files.mdc",

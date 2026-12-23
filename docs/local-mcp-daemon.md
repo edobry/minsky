@@ -166,7 +166,7 @@ field fails a test rather than surfacing later as a downstream misread. The fiel
 `startedAt` and `commit` are what deploy verification reads: `services/minsky-mcp/deploy.config.ts`
 targets this endpoint, and `deployment_wait-for-latest` counts a merge live when the daemon started
 after it from a commit that contains it. `commit` lags the checkout's HEAD after a merge that touched
-no server source, because the daemon restarts only when a source root changed. That lag is
+no file the server loads, because the daemon restarts only for those. That lag is
 correct: the code it serves did not change.
 
 `pid` is read by the same check for one purpose. When `deployment_wait-for-latest` runs inside the
@@ -282,13 +282,21 @@ Correct the launch entry of the app that started the daemon, then start the app 
 ### What a restart for new code does to running calls
 
 The daemon notices new code on a tool call, at most once a minute, after the checkout's HEAD has
-moved and a server source file changed. From then on:
+moved and a file the daemon loads has changed
+([Which files restart a local service](deployment-platforms.md#which-files-restart-a-local-service)).
+Working out what it loads takes a fraction of a second after that call. From then on:
 
 - **Calls that are already running** finish, and their callers get the real reply.
 - **Calls that start in the meantime** are answered from the old code, and the daemon waits for them
   too. Commits and pull request work (`session_commit`, `session_update`, `session_pr_*`) are
   accepted. Other commands that cannot be undone, such as deletes and migrations, are refused with
   an error that says nothing was done.
+- **Calls that only wait for a status** return early, with the last known state and a `notFinished`
+  text that asks to make the same call again: `session_pr_checks` with `wait`,
+  `session_pr_wait-for-review`, `session_pr_drive` (state `NOT_FINISHED`) and
+  `asks_wait-for-response`. New ones take one look and return. Without this, waits of many clients
+  overlap and the daemon is never free. A blocking `asks_create`, or a wait with a `waiterId`, returns
+  `pending`: `notFinished` says why, `next` says what to do, and the receipt stays valid.
 - **The daemon exits** at the first moment no call is running, and the tray starts it again on the
   new code. With one call after another there may be no such moment, so it exits after 31 minutes at
   the latest. That is the longest wait a tool accepts, plus a minute. If a call that was running at

@@ -60,6 +60,7 @@ const RECOMMENDATION_REASONS = [
   "pinned",
   "pin-ineligible",
   "preferred",
+  "reset-backed",
   "renews-sooner",
   "fits",
   "fits-tight",
@@ -225,7 +226,7 @@ function factsOf(advice: Advice, input: BuildOfferInput): OfferFacts {
   const model = assign && MODEL_FACT.test(decision?.model ?? "") ? (decision?.model ?? null) : null;
   const request = input.request ?? {};
   const others = Object.fromEntries(
-    (["workers", "priority", "models", "bound", "durationMinutes"] as const)
+    (["workers", "priority", "models", "bound", "durationMinutes", "difficulty"] as const)
       .filter((k) => request[k] !== undefined)
       .map((k) => [k, request[k]])
   );

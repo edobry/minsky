@@ -1,16 +1,27 @@
-import { loadEnvironmentConfiguration } from "./sources/environment";
+import {
+  HOOK_ONLY_ENV_VARS,
+  environmentMappings,
+  loadEnvironmentConfiguration,
+} from "./sources/environment";
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   LocalCliMaintenanceHoldError,
   LocalCliSelectionError,
   applyLocalCliSelection,
   applyLocalCliSelectionForHook,
+  applyLocalCliSelectionForProgram,
+  declareDatabaseService,
   isNativeServiceInvocation,
   resetLocalCliSelectionStateForTests,
   resolveLocalMigrationLogin,
   type LocalCliSelectionDeps,
   type LocalFileStat,
 } from "./local-cli-selection";
+import {
+  ALL_DATABASE_ADDRESS_VARIABLES,
+  DatabaseAddressError,
+  SESSION_ADDRESS_VARIABLES,
+} from "./database-address";
 import { shouldAutoMigrate } from "../persistence/providers/postgres-provider";
 import { resolvePostgresTlsConnection } from "../persistence/postgres-tls";
 
@@ -502,6 +513,8 @@ describe("an address given in the environment (mt#6014)", () => {
       expect(applyLocalCliSelection(deps)).toEqual({ status: "environment" });
       const { postgres } = loadEnvironmentConfiguration(deps.env).persistence ?? {};
       expect(postgres?.connectionString).toBe(TEST_URL);
+      // Set here, so that a LISTEN address in the config file cannot point elsewhere.
+      expect(postgres?.sessionConnectionString).toBe(TEST_URL);
       // Nothing that was inherited for the selected database may be left beside it.
       expect(JSON.stringify(deps.env)).not.toContain(":5433");
       expect(deps.env.MINSKY_PERSISTENCE_POSTGRES_TLS_DIR).toBeUndefined();
@@ -509,10 +522,27 @@ describe("an address given in the environment (mt#6014)", () => {
   }
 
   test("only the address counts: nothing else in the environment changes", () => {
-    const env = { HOME, MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL, OTHER: "kept" };
+    const env: Record<string, string> = {
+      HOME,
+      MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL,
+      OTHER: "kept",
+    };
     const deps = { ...fixture(goodSelection), env: { ...env } };
     expect(applyLocalCliSelection(deps)).toEqual({ status: "environment" });
-    expect(deps.env).toEqual(env);
+    expect(deps.env).toEqual({ ...env, MINSKY_POSTGRES_SESSION_URL: TEST_URL });
+  });
+
+  test("its own LISTEN address is kept, and a transaction pooler gets none", () => {
+    const session = TEST_URL.replace(":60000", ":60001");
+    const both = { MINSKY_POSTGRES_URL: TEST_URL, MINSKY_POSTGRES_SESSION_URL: session };
+    const own = { ...fixture(goodSelection), env: { HOME, ...both } };
+    applyLocalCliSelection(own);
+    expect(own.env).toEqual({ HOME, ...both });
+
+    const pooler = { HOME, MINSKY_POSTGRES_URL: TEST_URL.replace(":60000", ":6543") };
+    const pooled = { ...fixture(goodSelection), env: { ...pooler } };
+    applyLocalCliSelection(pooled);
+    expect(pooled.env).toEqual(pooler);
   });
 
   test("its own certificate directory stays with a verify-full address", () => {
@@ -570,7 +600,9 @@ describe("an address given in the environment (mt#6014)", () => {
       } catch (error) {
         message = String(error);
       }
-      expect(message).toContain("MINSKY_POSTGRES_URL in the environment is not a database address");
+      expect(message).toContain(
+        "MINSKY_POSTGRES_URL in the environment is not a complete database address"
+      );
       expect(message).not.toContain(SECRET);
       expect(deps.env).toEqual(before);
     });
@@ -583,10 +615,69 @@ describe("an address given in the environment (mt#6014)", () => {
     expect(JSON.stringify(deps.env)).not.toContain(":60000");
   });
 
-  test("a loaded configuration does not block it, because it came from the same address", () => {
-    const env = { MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL };
-    const deps = fixture(goodSelection, { env, initialized: true });
+  test("a loaded configuration is accepted only when it can hold no other address", () => {
+    const only = { HOME, MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL };
+    const deps = { ...fixture(goodSelection, { initialized: true }), env: { ...only } };
     expect(applyLocalCliSelection(deps)).toEqual({ status: "environment" });
+
+    // MINSKY_POSTGRES_URL wins over MINSKY_PERSISTENCE_POSTGRES_URL, so the loaded
+    // configuration is on the selected database although a test address was given.
+    const mixed = fixture(goodSelection, {
+      initialized: true,
+      env: { MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL },
+    });
+    expect(() => applyLocalCliSelection(mixed)).toThrow(LocalCliSelectionError);
+  });
+});
+
+describe("workspace scripts and other programs (mt#6014)", () => {
+  const plain = (selection: unknown, env: Record<string, string> = {}): LocalCliSelectionDeps => ({
+    ...fixture(selection),
+    argv: ["--execute"],
+    env: { HOME, ...env },
+  });
+
+  test("a script uses the selected database", () => {
+    const deps = plain(goodSelection);
+    expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "applied" });
+    const { postgres } = loadEnvironmentConfiguration(deps.env).persistence ?? {};
+    expect(postgres?.connectionString).toContain("minsky_cli@127.0.0.1:5433/");
+  });
+
+  test("a hold refuses a script, also one that inherited a service's login", () => {
+    const hold = { version: 1, mode: "hold" };
+    expect(() => applyLocalCliSelectionForProgram(plain(hold))).toThrow(
+      LocalCliMaintenanceHoldError
+    );
+    const child = fixture(hold);
+    expect(() => applyLocalCliSelectionForProgram(child)).toThrow(LocalCliMaintenanceHoldError);
+  });
+
+  test("a complete login that came from a service stays as it is", () => {
+    const deps = fixture(goodSelection);
+    const before = { ...deps.env };
+    expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "bypassed" });
+    expect(deps.env).toEqual(before);
+  });
+
+  test("a test address is used", () => {
+    const deps = plain(goodSelection, { MINSKY_POSTGRES_URL: TEST_URL });
+    expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "environment" });
+    expect(deps.env.MINSKY_POSTGRES_URL).toBe(TEST_URL);
+  });
+
+  test("a declared service and a native service start are never held", () => {
+    const hold = { version: 1, mode: "hold" };
+    const native = { ...plain(hold), argv: ["mcp", "start"] };
+    expect(applyLocalCliSelectionForProgram(native)).toEqual({ status: "bypassed" });
+    declareDatabaseService();
+    expect(applyLocalCliSelectionForProgram(plain(hold))).toEqual({ status: "bypassed" });
+  });
+
+  test("no selection file changes nothing", () => {
+    const deps = plain(undefined);
+    expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "absent" });
+    expect(deps.env).toEqual({ HOME });
   });
 });
 
@@ -637,6 +728,114 @@ describe("migration login (mt#5992)", () => {
     const deps = login({ ...goodSelection, migrate });
     const target = "postgres://minsky_mcp:x@localhost:5433/minsky";
     expect(resolveLocalMigrationLogin(target, deps)?.tlsDir).toBe(MIGRATE_TLS);
+  });
+
+  // Every variable that any part of Minsky reads or knows, from the lists that the code and
+  // the lint rule for unregistered names use, so that a new one is tried as well.
+  const knownVariables = new Set<string>([
+    ...Object.keys(environmentMappings),
+    ...HOOK_ONLY_ENV_VARS,
+    ...ALL_DATABASE_ADDRESS_VARIABLES,
+    ...SESSION_ADDRESS_VARIABLES,
+    "DATABASE_URL",
+    // Names that no list and no pattern holds.
+    "PG_URL",
+    "SOME_OTHER_PROGRAM_DB",
+  ]);
+  const migrationLogin = (target: string | undefined, env: Record<string, string>) => {
+    const deps = { ...login({ ...goodSelection, migrate }), env: { HOME, ...env } };
+    try {
+      return resolveLocalMigrationLogin(target, deps) === null ? "own login" : "minsky_migrate";
+    } catch (error) {
+      if (!(error instanceof LocalCliSelectionError)) throw error;
+      expect(String(error)).not.toContain("tester");
+      return "refused";
+    }
+  };
+
+  test("without a target, no variable with another database leads to the selected one", () => {
+    expect(knownVariables.size).toBeGreaterThan(200);
+    const named: ReadonlySet<string> = new Set(ALL_DATABASE_ADDRESS_VARIABLES);
+    for (const name of knownVariables) {
+      const expected = named.has(name) ? "own login" : "refused";
+      expect(`${name}: ${migrationLogin(undefined, { [name]: TEST_URL })}`).toBe(
+        `${name}: ${expected}`
+      );
+    }
+  });
+
+  // None of these says clearly which database it names, but somebody meant one.
+  for (const value of [
+    "postgres://tester@127.0.0.1:60000",
+    "postgres:///test?host=/tmp",
+    "postgres://tester@one,two/test",
+    "postgres://tester@127.0.0.1:5433/minsky?database=test",
+    "postgres:tester:x@127.0.0.1:60000/test",
+    "postgres: //tester@127.0.0.1:60000/test",
+    "postgres:tester:x:127.0.0.1:60000",
+    "postgresql:test",
+    "postgres:5432",
+    '"postgres://tester@127.0.0.1:60000/test"',
+    '{"connectionString":"postgresql://tester@127.0.0.1:60000/test"}',
+    "host=127.0.0.1 port=60000 dbname=test user=tester",
+  ]) {
+    test(`without a target, no variable with an unclear address is passed over: ${value}`, () => {
+      const named: ReadonlySet<string> = new Set(ALL_DATABASE_ADDRESS_VARIABLES);
+      for (const name of knownVariables) {
+        const attempt = () => `${name}: ${migrationLogin(undefined, { [name]: value })}`;
+        if (named.has(name)) expect(attempt).toThrow(DatabaseAddressError);
+        else expect(attempt()).toBe(`${name}: refused`);
+      }
+    });
+  }
+
+  test("without a target, a variable that is named like an address must hold one", () => {
+    for (const name of [
+      "DATABASE_URL",
+      "DATABASE_URI",
+      "POSTGRES_DSN",
+      "MINSKY_POSTGRES_SESSION_URL",
+    ]) {
+      const env = { [name]: "tester:x@127.0.0.1:60000/test" };
+      expect(`${name}: ${migrationLogin(undefined, env)}`).toBe(`${name}: refused`);
+    }
+  });
+
+  test("a variable that says nothing about another database changes nothing", () => {
+    const env = {
+      DATABASE_URL: "",
+      PATH: "/usr/bin",
+      MINSKY_POSTGRES_SESSION_URL: SERVICE_URL,
+    };
+    expect(migrationLogin(undefined, env)).toBe("minsky_migrate");
+  });
+
+  for (const tag of ["17", "17.2", "17-alpine", "latest", `17-alpine@sha256:${"0a".repeat(32)}`]) {
+    test(`a container image is no address: postgres:${tag}`, () => {
+      expect(migrationLogin(undefined, { POSTGRES_IMAGE: `postgres:${tag}` })).toBe(
+        "minsky_migrate"
+      );
+    });
+  }
+
+  test("a named target counts more than unread variables, but not than those that are read", () => {
+    expect(migrationLogin(SERVICE_URL, { DATABASE_URL: TEST_URL })).toBe("minsky_migrate");
+    for (const name of [...ALL_DATABASE_ADDRESS_VARIABLES, ...SESSION_ADDRESS_VARIABLES]) {
+      expect(`${name}: ${migrationLogin(SERVICE_URL, { [name]: TEST_URL })}`).toBe(
+        `${name}: refused`
+      );
+      expect(migrationLogin(TEST_URL, { [name]: SERVICE_URL })).toBe("own login");
+    }
+  });
+
+  test("without a target, two different databases in the environment are refused", () => {
+    const env = {
+      HOME,
+      MINSKY_POSTGRES_URL: SERVICE_URL,
+      MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL,
+    };
+    const deps = { ...login({ ...goodSelection, migrate }), env };
+    expect(() => resolveLocalMigrationLogin(undefined, deps)).toThrow(DatabaseAddressError);
   });
 
   test("without a target it serves the selected database", () => {

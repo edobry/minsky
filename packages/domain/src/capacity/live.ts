@@ -29,7 +29,9 @@ import {
 import {
   createClaudeConfigReader,
   createClaudeNoticeReader,
+  createClaudePlanReader,
   createCodexSessionReader,
+  type ClaudePlanSource,
   type DirEntry,
   type LocalFs,
 } from "./local-sources";
@@ -192,7 +194,7 @@ const claudeStateSource = ({ env, home, fs }: ClaudeStateOptions) => ({
 });
 
 /** Runs one read and gives up at the deadline, even when the read itself never returns. */
-function withinDeadline<T>(
+export function withinDeadline<T>(
   deadlineMs: number | undefined,
   read: (signal: AbortSignal) => Promise<T>
 ): Promise<T> {
@@ -212,6 +214,12 @@ export function readClaudeNoticeLive(
   options: ClaudeStateOptions = {}
 ): Promise<PromotionNoticeSource | null> {
   const reader = createClaudeNoticeReader(claudeStateSource(options));
+  return withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
+}
+
+/** The plan name in Claude Code's state file and when it was written (mt#5961). No request. */
+export function readClaudePlanLive(options: ClaudeStateOptions = {}): Promise<ClaudePlanSource> {
+  const reader = createClaudePlanReader(claudeStateSource(options));
   return withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
 }
 

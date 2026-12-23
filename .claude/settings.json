@@ -168,6 +168,17 @@
         ]
       },
       {
+        "matcher": "^(?:mcp__.+__tasks_dispatch|mcp__.+__tasks_dispatch-recover|mcp__.+__tasks_dispatch_recover)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-connector-call.ts",
+            "timeout": 10,
+            "statusMessage": "Recording a connector call..."
+          }
+        ]
+      },
+      {
         "matcher": "^(?:mcp__.+__session_start|mcp__.+__tasks_dispatch)$",
         "hooks": [
           {
@@ -234,6 +245,17 @@
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/loop-preflight-pr-merge-check.ts",
             "timeout": 15,
             "statusMessage": "Checking loop preflight (PR/task terminal state)..."
+          }
+        ]
+      },
+      {
+        "matcher": "^Read$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
+            "timeout": 10,
+            "statusMessage": "Checking for a read of a key file..."
           }
         ]
       },
@@ -389,7 +411,7 @@
             "_comment": "ADR-028 guard-dispatcher Stop entrypoint (mt#2357): the SOLE settings.json entry for every Stop-event guard registered in .minsky/hooks/registry.ts's GUARD_REGISTRY. Do not add new individual Stop hook commands here; register them in GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) from .minsky/hooks/dispatch-timeout-budget.ts's deriveDispatchTimeoutMs over the registered Stop guards' timeoutMs — see .minsky/hooks/registry.test.ts's dispatcher-parity block for the check that keeps this value honest; it replaces the hand-recomputed-comment convention that let this entry sit stale at 49 against a live 58s sum (mt#3536/mt#3593 pattern) until this task's negative control caught it. typecheck-on-stop.ts above stays deliberately standalone (predates the framework; emits its own block decisions on its own 60s budget).",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-stop.ts",
-            "timeout": 63,
+            "timeout": 66,
             "statusMessage": "Running guard dispatcher (Stop)..."
           }
         ]
@@ -660,7 +682,7 @@
             "_comment": "ADR-028 D1 guard-dispatcher UserPromptSubmit entrypoint: the SOLE settings.json entry for EVERY UserPromptSubmit guard registered in .minsky/hooks/registry.ts's GUARD_REGISTRY. Do not add new individual hook commands here; register them in GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) from .minsky/hooks/dispatch-timeout-budget.ts's deriveDispatchTimeoutMs over the registered UserPromptSubmit guards' timeoutMs — see .minsky/hooks/registry.test.ts's dispatcher-parity block, which fails naming this entry if a guard's budget changes without this value following. This replaces the hand-recomputed-comment convention (prior history: mem#746 found the comment's own prose disagreeing with its own arithmetic) with a checked derivation.",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts",
-            "timeout": 240,
+            "timeout": 245,
             "statusMessage": "Running guard dispatcher (UserPromptSubmit)..."
           }
         ]

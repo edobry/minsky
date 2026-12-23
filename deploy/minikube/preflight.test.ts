@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { handoff } from "./handoff";
-import { admit, guardedCommand, validatorProgram } from "./preflight";
+import { admit, guardedCommand, validatorProgram, waitProgram } from "./preflight";
 
 const db = "db.example.test";
 const dsn = "postgres://synthetic:fake@db.example.test:6543/example?sslmode=verify-full";
@@ -97,7 +97,9 @@ for (const role of ["reviewer", "ops"] as const)
     const launch = command.slice(4);
     expect(guardedCommand(role, database, launch)).toEqual(command);
     const body = validatorProgram(role);
-    expect(command[3]).toBe(`\n import {lstatSync,readFileSync} from "node:fs";${body}`);
+    expect(command[3]).toBe(
+      `\n import {connect} from "node:net";\n import {lstatSync,readFileSync} from "node:fs";${waitProgram()}${body}`
+    );
     const program = `${fixture}${body}`;
     expect(program).not.toBe(command[3]);
     const payload =
@@ -144,3 +146,25 @@ for (const role of ["reviewer", "ops"] as const)
       }
     }
   });
+
+test("a pod waits for its database, and gives up when it never comes", async () => {
+  const program = (seconds: number) => `import {connect} from "node:net";${waitProgram(seconds)}`;
+  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const { port } = probe;
+  probe.stop(true);
+  const start = (seconds: number) =>
+    Bun.spawn([process.execPath, "-e", program(seconds), "127.0.0.1", String(port)], {
+      stderr: "pipe",
+    });
+
+  const early = start(60);
+  await Bun.sleep(700);
+  expect(early.exitCode).toBeNull();
+  const database = Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } });
+  expect(await early.exited).toBe(0);
+  database.stop(true);
+
+  const never = start(0);
+  expect(await never.exited).toBe(1);
+  expect(await new Response(never.stderr).text()).toContain("The database does not answer");
+});

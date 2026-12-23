@@ -182,6 +182,7 @@ describe("parseMigrationsMode", () => {
 
   test("verify is recognized", () => {
     expect(parseMigrationsMode("verify")).toBe("verify");
+    expect(parseMigrationsMode("report")).toBe("report");
   });
 
   test("unknown and empty values are rejected", () => {
@@ -222,11 +223,20 @@ describe("verifyMigrations", () => {
     await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/pending/);
   });
 
-  test("rejects extra ledger rows not in the bundled journal", async () => {
+  test("an older version starts again after a newer one has added a migration", async () => {
     const { db } = recordingDb({
       ledger: [...LEDGER_OK, { hash: "hash-z", created_at: "3000" }],
     });
-    await expect(verifyMigrations(db, BUNDLED)).rejects.toThrow(/unexpected/);
+    expect(await verifyMigrations(db, BUNDLED)).toEqual({ pending: 0, newer: 1 });
+  });
+
+  test("a trial start accepts pending migrations, but not a ledger that differs", async () => {
+    const pending = recordingDb({ ledger: LEDGER_OK.slice(0, 1), tables: [] });
+    const found = await verifyMigrations(pending.db, BUNDLED, "accept");
+    expect(found).toEqual({ pending: 1, newer: 0 });
+    const other = [{ hash: "other", created_at: "1000" }];
+    const differing = recordingDb({ ledger: other });
+    await expect(verifyMigrations(differing.db, BUNDLED, "accept")).rejects.toThrow(/mismatch/);
   });
 
   test("rejects a hash mismatch at the same position", async () => {
@@ -304,6 +314,11 @@ describe("prepareReviewerDatabase", () => {
         },
         verifyMigrations: async () => {
           calls.push("verify");
+          return { pending: 0, newer: 0 };
+        },
+        reportMigrations: async () => {
+          calls.push("report");
+          return { pending: 2, newer: 0 };
         },
       },
     };
@@ -325,6 +340,15 @@ describe("prepareReviewerDatabase", () => {
     expect(calls).toEqual(["apply"]);
   });
 
+  test("report neither applies nor refuses", async () => {
+    const { calls, deps } = recordingDeps();
+    // Named as what it is, so that nobody takes a pending migration for a checked schema.
+    expect(await prepareReviewerDatabase({} as ReviewerDb, "report", deps)).toEqual({
+      ...{ mode: "report", pending: 2, newer: 0 },
+    });
+    expect(calls).toEqual(["report"]);
+  });
+
   test("verify only verifies and never applies", async () => {
     const { calls, deps } = recordingDeps();
     await prepareReviewerDatabase({} as ReviewerDb, "verify", deps);
@@ -342,7 +366,7 @@ describe("prepareReviewerDatabase", () => {
   test("failed verification propagates (caller exits before listening)", async () => {
     await expect(
       prepareReviewerDatabase({} as ReviewerDb, "verify", {
-        applyMigrations: async () => {},
+        ...recordingDeps().deps,
         verifyMigrations: async () => {
           throw new Error("drift");
         },

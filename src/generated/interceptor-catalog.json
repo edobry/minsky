@@ -2519,6 +2519,38 @@
       "sourceFile": "inject-success-criteria"
     },
     {
+      "guardName": "inject-turn-starter",
+      "description": "Tells the agent that its turn was not started by the principal, or that the principal is back, once at least three closing messages are waiting unread.",
+      "failureClasses": ["stale-context"],
+      "provenance": [".minsky/hooks/inject-turn-starter.ts"],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "feeder",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "inject-turn-starter"
+    },
+    {
       "guardName": "interceptor-catalog-regen",
       "description": "Regenerates the interceptor catalog the `/interceptors` route reads and re-stages it, so the corpus's own read surface never describes an older set of interceptors than the one being committed. Auto-fixes rather than blocking, because the catalog is mechanically derived from the authored data with zero editorial content.",
       "failureClasses": ["broken-main", "blind-enforcement"],
@@ -3512,6 +3544,39 @@
       "familyState": "out-of-model",
       "deliberatelyUnauthored": false,
       "sourceFile": "record-agent-launch"
+    },
+    {
+      "guardName": "record-connector-call",
+      "description": "Before a worker-starting call through a claude.ai connector, writes a short-lived record the local server uses once. Only a Claude Code chat runs it, which is how the server tells one from a web or phone chat that reports the same client name.",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": [".minsky/hooks/record-connector-call.ts"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "record-connector-call"
     },
     {
       "guardName": "record-conversation-run-state",
@@ -4659,6 +4724,41 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "turn-end-bare-ref-scan"
+    },
+    {
+      "guardName": "turn-end-own-work-check",
+      "description": "Records a chat that stops with nothing running while it owns startable tasks, or that leaves the principal a question with no ask filed. Log-only.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/turn-end-own-work-check.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "turn-end-own-work-check"
     },
     {
       "guardName": "turn-end-retro-scan",

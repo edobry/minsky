@@ -59,7 +59,7 @@ export interface ExtractedTurn {
  * Normalise a message's `content` field into an array of ContentBlock objects.
  * Claude Code stores content as either a plain string or an array of blocks.
  */
-function normalizeContent(content: unknown): ContentBlock[] {
+export function normalizeContent(content: unknown): ContentBlock[] {
   if (typeof content === "string") {
     return [{ type: "text", text: content }];
   }
@@ -128,7 +128,7 @@ const SYNTHETIC_INTERRUPT_MARKERS: ReadonlySet<string> = new Set([
 ]);
 
 /** True iff a `user` line's raw message content is EXACTLY one synthetic interrupt marker. */
-function isSyntheticInterruptLine(blocks: ContentBlock[]): boolean {
+export function isSyntheticInterruptLine(blocks: ContentBlock[]): boolean {
   if (blocks.length !== 1) return false;
   const block = blocks[0];
   return (

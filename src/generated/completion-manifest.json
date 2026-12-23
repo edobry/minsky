@@ -4106,7 +4106,7 @@
             },
             {
               "name": "drive",
-              "description": "Drive an in-review session PR through the convergence tail (review-wait -> checks-wait), returning a terminal state (READY_TO_MERGE / CHANGES_REQUESTED / COMMENT / CHECKS_FAILED / CHECKS_TIMEOUT / REVIEW_TIMEOUT). Never merges — call session.pr.merge yourself on READY_TO_MERGE so every merge-gate hook still fires. Pass postMerge: true to instead run the post-merge deploy-watch mode (call this AFTER your own merge succeeds).",
+              "description": "Drive an in-review session PR through the convergence tail (review-wait -> checks-wait), returning a terminal state (READY_TO_MERGE / CHANGES_REQUESTED / COMMENT / CHECKS_FAILED / CHECKS_TIMEOUT / REVIEW_TIMEOUT), or NOT_FINISHED when the server restarts first: make the same call again. Never merges — call session.pr.merge yourself on READY_TO_MERGE so every merge-gate hook still fires. Pass postMerge: true to instead run the post-merge deploy-watch mode (call this AFTER your own merge succeeds).",
               "options": [
                 {
                   "flags": ["--session-id"],
@@ -4670,30 +4670,6 @@
       "description": "RULES commands",
       "subcommands": [
         {
-          "name": "index-embeddings",
-          "description": "Generate and store embeddings for rules (rules_embeddings)",
-          "options": [
-            {
-              "flags": ["--limit"],
-              "description": "Limit number of rules to index (for debugging)",
-              "takesValue": true
-            },
-            {
-              "flags": ["--force"],
-              "description": "Force reindex even if content hash matches"
-            },
-            {
-              "flags": ["--json"],
-              "description": "Output in JSON format"
-            },
-            {
-              "flags": ["--debug"],
-              "description": "Enable debug output"
-            }
-          ],
-          "commandId": "rules.index-embeddings"
-        },
-        {
           "name": "list",
           "description": "List all rules in the workspace",
           "options": [
@@ -4730,7 +4706,7 @@
         },
         {
           "name": "search",
-          "description": "Search for rules by content or metadata",
+          "description": "Search for rules by name, description, tags and text",
           "options": [
             {
               "flags": ["--query"],
@@ -5969,16 +5945,16 @@
             },
             {
               "name": "create",
-              "description": "Create and route an Ask. When an operator answer gates all remaining work, generate a UUID waiterId before calling with blocking=true. Renew pending waits without ending the turn. Claim on ready.",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
               "options": [
                 {
                   "flags": ["--waiter-id"],
-                  "description": "Before a blocking create generate a fresh UUID and retain it to recover after a transport timeout. Required when blocking.",
+                  "description": "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--blocking"],
-                  "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work."
+                  "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand."
                 },
                 {
                   "flags": ["--title"],
@@ -5987,7 +5963,7 @@
                 },
                 {
                   "flags": ["--question"],
-                  "description": "Full ask body — what the requestor needs resolved",
+                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
                   "takesValue": true
                 },
                 {
@@ -6067,8 +6043,12 @@
             },
             {
               "name": "wait-for-response",
-              "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
+              "description": "Block until an Ask reaches responded/closed (returns the response payload), or a cancelled/expired terminal state, or the timeout elapses. Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). Caller-managed gating: does NOT mutate task status. A Claude chat does not hold its turn for this. It runs the waitCommand from asks.create in the background and is woken when that wait ends, even hours later. The wait ends with the app that started it, and pauses while the computer sleeps. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
               "options": [
+                {
+                  "flags": ["--until-answered"],
+                  "description": "Wait without a time limit, in a command that a chat started in the background before it ended its turn. Needs --waiter-id. Ends when the Ask is answered, cancelled, expired or edited, and says which. Never prints the answer."
+                },
                 {
                   "flags": ["--claim"],
                   "description": "Only after ready, claim the recorded operator decision once with its waiterId."
@@ -6109,7 +6089,7 @@
                 },
                 {
                   "flags": ["--question"],
-                  "description": "Replacement question body",
+                  "description": "Replacement question body. Must be decidable from this text alone.",
                   "takesValue": true
                 },
                 {
@@ -6681,6 +6661,12 @@
                   "values": ["background", "normal", "high"]
                 },
                 {
+                  "flags": ["--difficulty"],
+                  "description": "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked first while it fits and a Fable reset is recorded. routine or absent changes nothing.",
+                  "takesValue": true,
+                  "values": ["hard", "routine"]
+                },
+                {
                   "flags": ["--demand"],
                   "description": "Percentage points ONE worker draws per allowance, keyed \"<scope>/<durationMinutes>\", e.g. {\"all/300\":{\"low\":2,\"high\":5},\"all/10080\":3}. A number is a point estimate, an object a range, null states the demand is unknown. An allowance with no entry is reported as missing demand; nothing is inferred.",
                   "takesValue": true
@@ -6800,6 +6786,18 @@
                 }
               ],
               "commandId": "capacity.promotions"
+            },
+            {
+              "name": "plans",
+              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Reads the local sign-ins when asked; returns no login, account id or balance and makes no request. Local CLI or stdio MCP only.",
+              "arguments": [
+                {
+                  "name": "program",
+                  "required": false,
+                  "description": "Only this program: claude, codex, reviewer, benchmarks, embeddings, summaries. Default: all."
+                }
+              ],
+              "commandId": "capacity.plans"
             }
           ]
         }
@@ -8474,7 +8472,7 @@
       "subcommands": [
         {
           "name": "suggest-rules",
-          "description": "Get AI-powered rule suggestions for your current task",
+          "description": "Suggest rules for your current task",
           "options": [
             {
               "flags": ["--json"],
@@ -8487,16 +8485,12 @@
             },
             {
               "flags": ["--threshold"],
-              "description": "Maximum vector distance threshold (optional)",
+              "description": "Minimum match score from 0 to 1 (higher is closer)",
               "takesValue": true
             },
             {
-              "flags": ["--no-embeddings"],
-              "description": "Disable embeddings search and use keyword fallback only"
-            },
-            {
               "flags": ["--details"],
-              "description": "Show diagnostic details (top results, raw distances)"
+              "description": "Show diagnostic details"
             },
             {
               "flags": ["--workspace-path"],

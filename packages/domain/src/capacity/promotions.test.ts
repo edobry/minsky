@@ -208,6 +208,30 @@ describe("21 December Ultra replay", () => {
     expect(view.grants[0]?.availability).toBe("shown");
   });
 
+  test("the last shown confirmation stays readable after a renewal, for its own version only", () => {
+    const steps = dec21().map((e) => ({ now: e.appliedAt, raw: e.change as unknown }));
+    const grantAfter = (extra: { now: number; raw: unknown }[]) =>
+      evaluatePromotions(foldPromotions(replay([...steps, ...extra])), {
+        now: RENEWAL + 60 * 60_000,
+        nextRenewalAt: RENEWAL + WEEK,
+      }).grants[0];
+    const now = RENEWAL + 60_000;
+
+    expect(grantAfter([])).toMatchObject({
+      availability: NEEDS_RECONFIRMATION,
+      usable: false,
+      confirmedShownAt: OBSERVED,
+    });
+    const recount = { ...grantInput, terms: { ...grantInput.terms, count: 2 } };
+    for (const raw of [
+      { action: "confirm", id: GRANT_ID, confirmedAt: now, availability: "not-shown" },
+      { action: "unconfirm", id: GRANT_ID },
+      { action: "record", record: recount },
+    ]) {
+      expect(grantAfter([{ now, raw }])?.confirmedShownAt).toBeNull();
+    }
+  });
+
   test("an unknown renewal never keeps a grant confirmed", () => {
     const view = evaluatePromotions(foldPromotions(dec21()), {
       now: OBSERVED + 180_000,

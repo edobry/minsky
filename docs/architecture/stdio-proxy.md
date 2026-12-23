@@ -10,9 +10,8 @@ the user with an `/mcp` click to reconnect.
 Minsky's staleness-exit mechanism intentionally exits the inner server after
 detecting that its source tree has been updated since the server started. This is the
 correct design for keeping the agent's tool set coherent with the merged codebase, but
-it surfaces as a visible disconnect in Claude Code every time a PR touching one of the
-server's source roots — `src/` or any `packages/<pkg>/src/` (the root set is
-described in `docs/mcp-source-freshness.md §What counts as a source change`) — is merged.
+it surfaces as a visible disconnect in Claude Code every time a PR touching a file the server
+loads (`docs/mcp-source-freshness.md §What counts as a source change`) is merged.
 
 The root cause is structural: Claude Code's MCP reconnection logic
 (`useManageMCPConnections.ts:354–356` in the Claude Code source) does not have an
@@ -445,8 +444,8 @@ on the session at shutdown.
 topology rests on this process staying near the Bun runtime floor (~34MB shipped, vs. ~55MB
 for `minsky mcp proxy`, which imports the full CLI bundle). `scripts/cli-entry.ts` — the
 `minsky` bin script — intercepts `mcp shim` before any of the normal CLI's bundle-import
-logic runs, and imports a SEPARATE build artifact (`dist/mcp-shim.js`, built via the
-`build:mcp-shim` package.json script) instead. `src/mcp/shim/rss-budget.test.ts` is a
+logic runs, and imports a SEPARATE build artifact (`dist/mcp-shim.js`, built by
+`scripts/build.ts`) instead. `src/mcp/shim/rss-budget.test.ts` is a
 committed merge gate, not a decorative test, for exactly this reason.
 
 **Status:** built; not wired into the Claude Code config by default — that

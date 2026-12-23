@@ -18,6 +18,7 @@
 // hook waits for it and tries again. Whatever still fails is reported to the agent and the user
 // (mt#5840; it used to give up at once and report to stderr, which nobody sees).
 
+import { lastBuildProblem } from "../../packages/shared/src/last-build";
 import { execSync } from "./types";
 
 type GitResult = ReturnType<typeof execSync>;
@@ -68,6 +69,8 @@ export interface HookDeps {
   now?: () => number;
   sleep?: (ms: number) => void;
   writeStdout?: (text: string) => void;
+  /** What went wrong with the last background build, or null. */
+  buildProblem?: (cwd: string) => string | null;
 }
 
 /**
@@ -134,7 +137,11 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
       const script = `${cwd}/.claude/hooks/post-merge-pull.ts`;
       update = `run this hook again: \`CLAUDE_PROJECT_DIR=${cwd} ${script}\``;
     } else if (filesAhead && installed) {
-      update = `run \`git merge --ff-only ${installed}\` in ${cwd} first, then ${update}`;
+      // `block-git-gh-cli` refuses the merge to agents. The pull alone is enough unless a second
+      // update has changed the same files; then git refuses it and changes nothing (mt#6067).
+      update =
+        `run \`git merge --ff-only ${installed}\` and then \`git pull --ff-only origin main\` ` +
+        `in ${cwd} (agents: only \`mcp__minsky__git_pull\`; if it is refused, tell the user)`;
     }
     let why = "the pull failed";
     let next = `Fix the cause if you can, then ${update}. If you cannot, tell the user.`;
@@ -166,7 +173,7 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
     notices.push(
       "[post-merge-pull] The main checkout is updated, but the pull did not end cleanly.\n" +
         `  - ${reason(failed)}\n` +
-        "Git's post-merge hook may not have finished, so dependencies or the CLI bundle may be out " +
+        "Git's post-merge hook may not have finished, so dependencies or the build may be out " +
         `of date. To finish it, run \`sh .husky/post-merge\` in ${cwd}.`
     );
   };
@@ -181,10 +188,23 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
       notices.push(
         "[post-merge-pull] An earlier run left local edits in the stash list.\n" +
           `  - files: ${files}\n  - saved in: stash entry with commit ${sha}\n` +
-          `If those files are missing the edits, run \`git stash apply ${sha}\`. ` +
+          `If those files are missing the edits, run \`git stash apply ${sha}\` in ${cwd} (agents: tell the user, the git guard refuses it). ` +
           "If they already have them, leave the entry alone."
       );
     }
+  };
+
+  /** Nobody watches the build that runs after a merge, so a failed one is reported here. */
+  const reportBuildProblem = () => {
+    const problem = (deps.buildProblem ?? lastBuildProblem)(cwd);
+    if (!problem) return;
+    notices.push(
+      "[post-merge-pull] The last build in the main checkout did not succeed, so the CLI and the " +
+        `Cockpit page still run an older one.\n  - ${problem}\n` +
+        "This merge may have started a new build already. If you see this again after the next " +
+        `merge, fix the cause and run \`bun scripts/build-after-merge.ts\` in ${cwd}. If the ` +
+        "cause is not yours to fix, tell the user."
+    );
   };
 
   /** Step 2 in the file header. True if the checkout is on the fetched main afterwards. */
@@ -275,6 +295,8 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
   };
 
   nameOldEntries();
+  // Before the pull, which can start the next build.
+  reportBuildProblem();
   const before = head();
   const movedOnlyFiles = (failed: GitResult) => failed.stderr.includes(BRANCH_NOT_MOVED);
   const pull = patiently(

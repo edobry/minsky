@@ -37,7 +37,15 @@ export interface PrConvergenceReminderInput {
   toolName: string;
   /** Whether that call reported success. The binding decides what counts. */
   succeeded: boolean;
+  /** Whether a worker (subagent) made the call. A worker stops at the pull request. */
+  isWorker?: boolean;
 }
+
+/** What a worker is told instead: it may not merge, so nothing after the report is its own. */
+export const WORKER_STOP_REMINDER = [
+  "PR created successfully. Stop here and report: pull request URL and head commit.",
+  "Do not wait for the review and do not merge.",
+].join("\n");
 
 /**
  * The reminder injected into the agent's next context after `session_pr_create`
@@ -45,7 +53,7 @@ export interface PrConvergenceReminderInput {
  *
  *   1. Required next action (positive): `session_pr_wait-for-review` with
  *      `minsky-reviewer[bot]`. On webhook-miss: empty commit wake, re-wait,
- *      then bypass merge.
+ *      then leave the PR unmerged and report it.
  *   2. Forbidden behavior (negative): deferral language as turn-closing,
  *      and dispatching reviewer subagents.
  *   3. Reference to the corpus rules so the agent can re-read them on the
@@ -55,16 +63,19 @@ export const DRIVE_TO_CONVERGENCE_REMINDER = [
   "PR created successfully. Drive it to convergence per the §User-does-not-review-PRs",
   "rule in `decision-defaults.mdc` — the user is NOT the next actor.",
   "",
+  "First read `references/after-pr.md` in the `/implement-task` skill's folder.",
+  "",
   "**Required next action (do not end the turn here):**",
   "- Call `mcp__minsky__session_pr_wait-for-review` with `reviewer: 'minsky-reviewer[bot]'`",
-  "  to block until the reviewer bot posts (typical 30s–2min after push).",
+  "  and `expectedHeadSha` set to the returned `headSha`, to block until the",
+  "  reviewer bot posts (typical 30s–2min after push).",
   "- On silence or zero CI runs: read the PR's OWN merge state FIRST —",
   "  `mergeable === false` means conflicts, so GitHub never built the merge ref",
   "  and dispatched no `pull_request` workflow. Fix: `session_update` + resolve.",
   "  An empty-commit nudge does nothing there and invalidates the approval.",
   "- Only once merge state is clean: push an empty commit to wake the webhook",
   "  (`session_commit` with `noFiles: true, noStage: true`), then re-wait.",
-  "  If still silent after the second wait, proceed to bypass merge.",
+  "  If still silent, leave the pull request unmerged and report it.",
   "- On APPROVE: call `mcp__minsky__session_pr_merge`.",
   "- On CHANGES_REQUESTED: apply fixes per §7 Convergence Checklist (class-",
   "  not-instance + cascade-defense), push, re-wait.",
@@ -87,7 +98,7 @@ export const DRIVE_TO_CONVERGENCE_REMINDER = [
 ].join("\n");
 
 /**
- * The verdict: the reminder text, or `null` when the hook should stay silent.
+ * The verdict: the reminder text for this caller, or `null` when the hook should stay silent.
  *
  * Silent on a non-matching tool, and silent on a failed creation — the agent
  * already gets the failure surface from the call itself, and there is no PR to
@@ -100,5 +111,5 @@ export function decidePrConvergenceReminder(input: PrConvergenceReminderInput): 
   if (!input.succeeded) {
     return null;
   }
-  return DRIVE_TO_CONVERGENCE_REMINDER;
+  return input.isWorker ? WORKER_STOP_REMINDER : DRIVE_TO_CONVERGENCE_REMINDER;
 }

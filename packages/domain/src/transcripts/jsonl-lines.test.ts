@@ -4,7 +4,13 @@ import { appendFile, mkdtemp, rename, rm, truncate, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { readJsonlLines, TranscriptChangedDuringReadError } from "./jsonl-lines";
+import {
+  FilePositionLostError,
+  readJsonlLines,
+  readLastJsonlObjects,
+  TranscriptChangedDuringReadError,
+  type FilePosition,
+} from "./jsonl-lines";
 
 describe("readJsonlLines", () => {
   let dir: string;
@@ -21,7 +27,7 @@ describe("readJsonlLines", () => {
 
   const readAll = async (chunkBytes?: number): Promise<string[]> => {
     const lines: string[] = [];
-    for await (const line of readJsonlLines(file, chunkBytes)) lines.push(line);
+    for await (const line of readJsonlLines(file, { chunkBytes })) lines.push(line);
     return lines;
   };
 
@@ -49,7 +55,7 @@ describe("readJsonlLines", () => {
   test("lines appended during the read are left for the next read", async () => {
     await writeFile(file, "a\nb\nc\n");
     const seen: string[] = [];
-    for await (const line of readJsonlLines(file, 2)) {
+    for await (const line of readJsonlLines(file, { chunkBytes: 2 })) {
       if (seen.length === 0) await appendFile(file, "d\n");
       seen.push(line);
     }
@@ -61,7 +67,7 @@ describe("readJsonlLines", () => {
   /** Reads two bytes at a time and changes the file after the first line. */
   const readWhile = async (change: () => Promise<void>): Promise<string[]> => {
     const seen: string[] = [];
-    for await (const line of readJsonlLines(file, 2)) {
+    for await (const line of readJsonlLines(file, { chunkBytes: 2 })) {
       if (seen.length === 0) await change();
       seen.push(line);
     }
@@ -105,11 +111,75 @@ describe("readJsonlLines", () => {
     setImmediate(countTurn);
 
     const turnsAtLine: number[] = [];
-    for await (const _line of readJsonlLines(file, 4_096)) turnsAtLine.push(turns);
+    for await (const _line of readJsonlLines(file, { chunkBytes: 4_096 })) turnsAtLine.push(turns);
     reading = false;
 
     expect(turnsAtLine).toHaveLength(20_000);
     // Lines of one piece see the same turn, so each piece needs a turn of its own.
     expect(new Set(turnsAtLine).size).toBeGreaterThanOrEqual(Math.ceil((20_000 * 5) / 4_096));
+  });
+
+  /** Reads from a place on, and returns the lines and the place where the next read goes on. */
+  const readFrom = async (from?: FilePosition, chunkBytes?: number) => {
+    const lines: string[] = [];
+    const read = readJsonlLines(file, { from, chunkBytes });
+    for (;;) {
+      const { done, value } = await read.next();
+      if (done) return { lines, end: value };
+      lines.push(value);
+    }
+  };
+
+  test("goes on where an earlier read ended, whatever was written in which pieces", async () => {
+    const all = Array.from({ length: 40 }, (_, i) =>
+      JSON.stringify({ i, text: "\u{1F600}".repeat(i) })
+    );
+    const bytes = new TextEncoder().encode(`${all.join("\n")}\n`);
+    for (let piece = 1; piece < 900; piece += 37) {
+      await writeFile(file, "");
+      let end: FilePosition | undefined;
+      const seen: string[] = [];
+      for (let written = 0; written < bytes.length; written += piece) {
+        await appendFile(file, bytes.subarray(written, written + piece));
+        const read = await readFrom(end, 50);
+        // A half-written last line is seen, and seen again when it is complete.
+        const isHalf = bytes[Math.min(written + piece, bytes.length) - 1] !== 0x0a;
+        const complete = isHalf && read.end ? read.lines.slice(0, -1) : read.lines;
+        if (read.end) seen.push(...complete);
+        end = read.end ?? end;
+      }
+      expect(seen).toEqual(all);
+    }
+  });
+
+  test("a complete last line without its newline gives no place to go on", async () => {
+    await writeFile(file, '{"a":1}\n{"b":2}');
+    expect(await readFrom()).toEqual({ lines: ['{"a":1}', '{"b":2}'], end: undefined });
+    await writeFile(file, '{"a":1}\n{"b":');
+    expect((await readFrom()).end?.offset).toBe(8);
+  });
+
+  test("refuses to go on in a file that is not the same up to there", async () => {
+    const lines = ['{"uuid":"1"}', '{"uuid":"2"}', '{"uuid":"3"}'].map((line) => `${line}\n`);
+    await writeFile(file, lines.join(""));
+    const { end } = await readFrom();
+    await appendFile(file, '{"uuid":"4"}\n');
+    expect((await readFrom(end)).lines).toEqual(['{"uuid":"4"}']);
+
+    const refused = async () => expect(readFrom(end)).rejects.toThrow(FilePositionLostError);
+    await writeFile(file, lines.slice(0, 2).join(""));
+    await refused(); // shorter
+    await writeFile(file, [...lines.slice(0, 2), '{"uuid":"5"}\n', '{"uuid":"6"}\n'].join(""));
+    await refused(); // the same length, another line
+    const other = join(dir, "other");
+    await writeFile(other, lines.join(""));
+    await rename(other, file);
+    await refused(); // the same bytes, another file
+  });
+
+  test("reads only the end of a file for its last lines", async () => {
+    await writeFile(file, '{"a":1}\n{"b":2}\nno object\n{"c":3}\n{"d":');
+    expect(await readLastJsonlObjects(file, 30)).toEqual([{ c: 3 }]);
+    expect(await readLastJsonlObjects(file, 100)).toEqual([{ a: 1 }, { b: 2 }, { c: 3 }]);
   });
 });

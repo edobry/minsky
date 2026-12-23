@@ -586,6 +586,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["inject-git-state", constantFeeder],
   ["inject-memory-capture", conditionalFeeder],
   ["inject-prod-state", constantFeeder],
+  ["inject-turn-starter", conditionalFeeder],
   ["knowledge-acquisition-detector", lexicalRecorder],
   ["mcp-daemon-staleness-detector", structuralInjector],
   [
@@ -643,6 +644,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // lexical side. Same call as `turn-end-unescalated-incident-scan`, the
   // family's other hybrid.
   ["turn-end-stale-state-assertion-scan", lexicalRecorder],
+  ["turn-end-own-work-check", structuralRecorder],
   ["turn-end-unescalated-incident-scan", lexicalDetector],
   ["turn-end-untaken-action-scan", lexicalDetector],
   [
@@ -838,6 +840,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       mechanism: "structural",
       role: "infrastructure",
       note: "Between the two halves of the dispatch record: only the event AFTER an `Agent` launch names both the call and the worker. It writes a LOCAL file, because the stop hook needs the join before it opens a database connection, and closes the row itself for a foreground worker, whose stop event comes first.",
+    },
+  ],
+  [
+    "record-connector-call",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Writes a LOCAL one-use record that the server's connector check reads. It approves and denies nothing itself; the server refuses a call that has no record.",
     },
   ],
   [
@@ -1314,6 +1325,7 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "post-session-start",
   "record-agent-dispatch",
   "record-agent-launch",
+  "record-connector-call",
   "record-conversation-run-state",
   "record-subagent-invocation",
   "record-turn-anchor",

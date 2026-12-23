@@ -8,68 +8,143 @@
 import { promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 
+import { parseJsonlLine } from "./transcript-line-fields";
+
 const NEWLINE = 0x0a;
 const DEFAULT_CHUNK_BYTES = 256 * 1024;
-/** Enough bytes to tell a rewritten file from one that only grew. */
-const TAIL_BYTES = 64;
+/** Enough bytes to tell a rewritten file from one that only grew: they reach the last line's id. */
+const TAIL_BYTES = 1024;
+
+/** A place right behind a line of a file, and what a later read recognizes it by. */
+export interface FilePosition {
+  offset: number;
+  ino: number;
+  /** The bytes in front of the place. */
+  before: Uint8Array;
+}
 
 /**
  * Yields every line up to the size the file had when the read began, without the
  * newline. Lines that are appended meanwhile belong to the next read. A last line
  * without a newline is yielded as it is: it may be half-written.
  *
+ * Returns the place where the next read can go on, which is in front of a half-written
+ * line. There is none when the last line is complete but has no newline yet: its place
+ * would be read twice.
+ *
  * A file that cannot be opened has no lines. A file that is replaced, cut short or
  * rewritten during the read makes the read THROW, after its last line at the latest,
  * so a caller must not store anything before the loop has ended.
+ *
+ * @param from - Where an earlier read of the file ended. Throws {@link FilePositionLostError},
+ *   before the first line, when the file is not the same up to there.
  */
 export async function* readJsonlLines(
   path: string,
-  chunkBytes: number = DEFAULT_CHUNK_BYTES
-): AsyncGenerator<string, void, undefined> {
+  { chunkBytes = DEFAULT_CHUNK_BYTES, from }: { chunkBytes?: number; from?: FilePosition } = {}
+): AsyncGenerator<string, FilePosition | undefined, undefined> {
   let handle: FileHandle;
   try {
     handle = await fs.open(path, "r");
   } catch {
     // intentional-swallow: the file is gone or unreadable; the next event or sweep retries it
-    return;
+    return undefined;
   }
 
   try {
     const { size, ino } = await handle.stat();
-    const tail = await readTail(handle, size);
-    const chunk = new Uint8Array(Math.max(1, Math.min(chunkBytes, size)));
+    if (from) {
+      const isSame =
+        from.ino === ino &&
+        from.offset <= size &&
+        sameBytes(from.before, await readBefore(handle, from.offset));
+      if (!isSame) throw new FilePositionLostError(path);
+    }
+    const start = from?.offset ?? 0;
+    const tail = await readBefore(handle, size);
+    const chunk = new Uint8Array(Math.max(1, Math.min(chunkBytes, size - start)));
+    let lineEnd = start;
     /** The start of a line that goes on in the next piece. Copies, because `chunk` is reused. */
     let unfinished: Uint8Array[] = [];
 
-    for (let position = 0; position < size; ) {
+    for (let position = start; position < size; ) {
       // A read can be over before the event loop has turned, so ask for the turn (mt#6012).
-      if (position > 0) await new Promise<void>((resolve) => setImmediate(resolve));
+      if (position > start) await new Promise<void>((resolve) => setImmediate(resolve));
       const wanted = Math.min(chunk.length, size - position);
       const { bytesRead } = await handle.read(chunk, 0, wanted, position);
       if (bytesRead === 0) throw new TranscriptChangedDuringReadError(path);
-      position += bytesRead;
 
       const bytes = chunk.subarray(0, bytesRead);
-      let start = 0;
+      let lineStart = 0;
       for (;;) {
-        const end = bytes.indexOf(NEWLINE, start);
+        const end = bytes.indexOf(NEWLINE, lineStart);
         if (end === -1) break;
-        const parts = [...unfinished, bytes.subarray(start, end)];
+        const parts = [...unfinished, bytes.subarray(lineStart, end)];
         unfinished = [];
-        start = end + 1;
+        lineStart = end + 1;
+        lineEnd = position + lineStart;
         yield decode(parts);
       }
-      if (start < bytes.length) unfinished.push(bytes.slice(start));
+      if (lineStart < bytes.length) unfinished.push(bytes.slice(lineStart));
+      position += bytesRead;
     }
-    if (unfinished.length > 0) yield decode(unfinished);
+    const lastLine = unfinished.length > 0 ? decode(unfinished) : undefined;
+    if (lastLine !== undefined) yield lastLine;
 
     // Deleted is fine: the open file was complete. Another file, or other bytes, is not.
     const current = await fs.stat(path).catch(() => null);
     const replaced = current !== null && current.ino !== ino;
-    if (replaced || !sameBytes(tail, await readTail(handle, size)))
+    if (replaced || !sameBytes(tail, await readBefore(handle, size)))
       throw new TranscriptChangedDuringReadError(path);
+
+    if (lastLine !== undefined && isCompleteJson(lastLine)) return undefined;
+    return { offset: lineEnd, ino, before: await readBefore(handle, lineEnd) };
   } finally {
     await handle.close();
+  }
+}
+
+/** Like {@link readJsonlLines}, but yields the parsed objects and skips all other lines. */
+export async function* readJsonlObjects(
+  path: string,
+  from?: FilePosition
+): AsyncGenerator<Record<string, unknown>, FilePosition | undefined, undefined> {
+  let end: FilePosition | undefined;
+  const lines = (async function* () {
+    end = yield* readJsonlLines(path, { from });
+  })();
+  for await (const line of lines) {
+    const parsed = parseJsonlLine(line.trim());
+    if (parsed) yield parsed;
+  }
+  return end;
+}
+
+/** The parsed objects that lie completely within the last bytes of a file. */
+export async function readLastJsonlObjects(
+  path: string,
+  bytes: number
+): Promise<Array<Record<string, unknown>>> {
+  const handle = await fs.open(path, "r");
+  try {
+    const { size } = await handle.stat();
+    const start = Math.max(0, size - bytes);
+    const end = new Uint8Array(size - start);
+    const { bytesRead } = await handle.read(end, 0, end.length, start);
+    const lines = decode([end.subarray(0, bytesRead)]).split("\n");
+    return lines.slice(start === 0 ? 0 : 1).flatMap((line) => {
+      const parsed = parseJsonlLine(line.trim());
+      return parsed ? [parsed] : [];
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
+export class FilePositionLostError extends Error {
+  constructor(path: string) {
+    super(`${path} is not the file any more that was read before`);
+    this.name = "FilePositionLostError";
   }
 }
 
@@ -80,10 +155,20 @@ export class TranscriptChangedDuringReadError extends Error {
   }
 }
 
-async function readTail(handle: FileHandle, size: number): Promise<Uint8Array> {
-  const tail = new Uint8Array(Math.min(TAIL_BYTES, size));
-  const { bytesRead } = await handle.read(tail, 0, tail.length, size - tail.length);
-  return tail.subarray(0, bytesRead);
+async function readBefore(handle: FileHandle, offset: number): Promise<Uint8Array> {
+  const bytes = new Uint8Array(Math.min(TAIL_BYTES, offset));
+  const { bytesRead } = await handle.read(bytes, 0, bytes.length, offset - bytes.length);
+  return bytes.subarray(0, bytesRead);
+}
+
+function isCompleteJson(line: string): boolean {
+  try {
+    JSON.parse(line);
+    return true;
+  } catch {
+    // intentional-swallow: a half-written line is the expected case
+    return false;
+  }
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {

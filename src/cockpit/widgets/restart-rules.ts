@@ -7,31 +7,32 @@
  * The deploy-surface map answers a different question (which hosted service a
  * merge rebuilds) and is not the rule here.
  *
- * Root manifests: the MCP and cockpit daemons do not restart for them (see
- * `filesThatRestartTheMcpDaemon`; the cockpit's watcher covers source trees
- * only). The reviewer restarts for `package.json`, `bun.lock` and
- * `tsconfig.json`, and ops for `package.json` and `bun.lock`: both wait for an
- * idle moment first, so their own rules take the restart, and the cards follow.
+ * The MCP server, the reviewer and the ops daemon restart themselves for the
+ * files they load, and the cards use the same rule
+ * (`packages/domain/src/deployment/restart-rule.ts`).
  */
 
-import { filesThatStaleTheReviewer } from "@minsky/domain/deployment/reviewer-restart-rule";
-import { filesThatStaleTheOpsDaemon } from "../../commands/ops/staleness-exit";
-import { filesThatRestartTheMcpDaemon } from "../../mcp/staleness-detector";
+import {
+  filesThatRestartInSlices,
+  isSelfRestartingService,
+} from "@minsky/domain/deployment/restart-rule";
 
-export type RestartRule = (changedFiles: readonly string[]) => string[];
+export type RestartRule = (changedFiles: readonly string[]) => string[] | Promise<string[]>;
 
 // The cockpit daemon is restarted by the tray's source watcher, which is Rust
-// (`cockpit-tray/src-tauri/src/watcher_backend.rs`) and cannot be imported.
+// (`cockpit-tray/src-tauri/src/watcher_backend.rs`) and cannot be imported. It
+// does not follow imports, so it also restarts for source the daemon never loads.
 // These lists copy `BACKEND_WALK_EXCLUDES`, the `EXTS` / `TEST_EXTS` of
 // `is_backend_module_file` and `is_editor_temp_file` (`watcher_web.rs`);
 // `restart-rules.test.ts` reads those files and fails when they differ. The
-// watched roots, `cockpit_backend_roots`, are the MCP daemon's: `src/` and
-// every `packages/<pkg>/src/`.
+// watched roots, `cockpit_backend_roots`, are `src/` and every
+// `packages/<pkg>/src/`.
 //
 // One difference remains. The watcher takes its roots when the tray starts, so
 // a package added later is not watched until the tray restarts. This rule
 // still counts it: the daemon really is running the older code, and the card
 // says so. The cockpit declares no restart bound, so no anomaly follows.
+const COCKPIT_SOURCE_ROOT = /^(?:src|packages\/[^/]+\/src)\//;
 export const COCKPIT_EXCLUDED_DIRS: readonly string[] = [
   "web",
   "node_modules",
@@ -58,12 +59,9 @@ export const EDITOR_TEMP_PREFIXES: readonly string[] = [".", "#"];
 export const EDITOR_TEMP_SUFFIXES: readonly string[] = ["~", ".tmp", ".swp"];
 
 /** The changed files the tray's backend watcher restarts the cockpit daemon for. */
-export function filesThatRestartTheCockpitDaemon(
-  changedFiles: readonly string[],
-  sourceRoots: readonly string[]
-): string[] {
+export function filesThatRestartTheCockpitDaemon(changedFiles: readonly string[]): string[] {
   return changedFiles.filter((file) => {
-    const root = sourceRoots.find((candidate) => file.startsWith(candidate));
+    const root = COCKPIT_SOURCE_ROOT.exec(file)?.[0];
     if (root === undefined) return false;
     const segments = file.slice(root.length).split("/");
     if (segments.some((segment) => COCKPIT_EXCLUDED_DIRS.includes(segment))) return false;
@@ -79,23 +77,11 @@ export function filesThatRestartTheCockpitDaemon(
 
 /**
  * The restart rule of the locally run `service`, or undefined for a service
- * with no daemon of its own here. `sourceRoots` is read at each comparison, so
- * a workspace package added by a later commit is covered.
+ * with no daemon of its own here. `checkoutRoot` is the checkout it runs from,
+ * whose imports are followed anew at each comparison.
  */
-export function localRestartRule(
-  service: string,
-  sourceRoots: () => string[]
-): RestartRule | undefined {
-  switch (service) {
-    case "minsky-mcp":
-      return (files) => filesThatRestartTheMcpDaemon(files, sourceRoots());
-    case "cockpit":
-      return (files) => filesThatRestartTheCockpitDaemon(files, sourceRoots());
-    case "reviewer":
-      return filesThatStaleTheReviewer;
-    case "minsky-ops":
-      return filesThatStaleTheOpsDaemon;
-    default:
-      return undefined;
-  }
+export function localRestartRule(service: string, checkoutRoot: string): RestartRule | undefined {
+  if (service === "cockpit") return filesThatRestartTheCockpitDaemon;
+  if (!isSelfRestartingService(service)) return undefined;
+  return (files) => filesThatRestartInSlices(service, files, checkoutRoot);
 }

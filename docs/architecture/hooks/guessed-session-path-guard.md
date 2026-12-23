@@ -39,6 +39,8 @@ process that invokes it differs.
      start of the path is set aside before the path is checked. If what remains
      still looks like more than one local path (`A=/x;B=/y`, `--to=host:/x`),
      it is skipped.
+   - Absolute paths joined without a space (`cd /x;/x/run.sh`, `/x/bin:/x/lib`,
+     `/x/a,/x/b`) are checked one by one.
    - A plain `(` or a backtick is not set aside, so a path written right after
      one is skipped. Notes, specs and PR text often name finished workspaces
      that way. A path later inside a backtick command is still checked.

@@ -13,8 +13,12 @@ import { environmentMappings } from "@minsky/domain/configuration/sources/enviro
 
 type Variables = Record<string, string | undefined>;
 
-/** The `MINSKY_*` variables that steer a test run. Every other one is a setting of the machine. */
-const TEST_RUN_CONTROL = /^MINSKY_(TEST_|LOG_|STATE_DIR$|PREPUSH_FULL_SUITE$)/;
+/**
+ * The `MINSKY_*` variables that steer a test run. Every other one is a setting of the machine.
+ * `MINSKY_ALLOW_TEST_DB` names no database: it only stops `src/cockpit/db-providers.ts` from
+ * refusing the one that the run configures itself.
+ */
+const TEST_RUN_CONTROL = /^MINSKY_(TEST_|LOG_|STATE_DIR$|PREPUSH_FULL_SUITE$|ALLOW_TEST_DB$)/;
 
 /** Variables that hold a credential, whichever program they belong to. */
 const CREDENTIAL =

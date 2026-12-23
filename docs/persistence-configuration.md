@@ -817,8 +817,8 @@ lists the migrations and where the guard looked. It reads the checkout's own cop
 
 **Break-glass override.** Set `MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1` (or `true` / `yes`) to
 bypass the guard when a migration is intentionally applied ahead of merge. The override is
-audit-logged (env value + masked connection + timestamp), by the command to stdout and by a starting
-process to its log:
+audit-logged (env value + masked connection + timestamp). The command and a starting process both
+write it to the error output (stderr), at a terminal too and at every log level:
 
 ```bash
 MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1 minsky persistence migrate --execute
@@ -864,7 +864,8 @@ command throws with the full list of tried paths so the operator can diagnose th
 validates this resolver end-to-end on every PR: it builds the bundle, runs
 `minsky persistence migrate --execute` from a temp directory outside the repo, then asserts
 via `psql` that the `tasks` table was created AND that a follow-up dry-run reports 0 pending
-migrations. A successful run conclusively proves the bundled binary resolves its migrations
+migrations. The same check then runs `scripts/verify-bootstrap-schema.ts`, which compares the
+schema a new installation gets with the schema of a database that ran every migration. A successful run conclusively proves the bundled binary resolves its migrations
 from an arbitrary working directory.
 
 ### Pending-migration detection (per-migration hash, not row count)
@@ -884,8 +885,8 @@ from the ledger, full stop.
 (the specific migration tags, e.g. `["0060_slow_kang"]`); the dry-run plan additionally
 carries `plan.pendingFiles` (the same set, as filenames with `.sql`). A missing or
 unreadable migration file (partial checkout, in-flight rename, permissions issue) is
-never silently dropped — it is reported pending and logged as a warning, so the operator
-sees the read failure rather than an unexplained gap in the count.
+never silently dropped. A dry run reports it as pending and logs a warning. `--execute`
+stops with an error before it applies anything.
 
 **The pending list is informational, not a guaranteed preview of what `migrate()` will
 apply.** drizzle-orm's own `migrate()` does not decide what to run by hash-set
@@ -1096,7 +1097,8 @@ Refuse every connection, also to an address in the environment (maintenance hold
 
 Behavior:
 
-- Resolved at the CLI entry and the hook database bootstrap, before configuration loads. A hold,
+- Resolved at the CLI entry and the hook database bootstrap, before configuration loads. Every
+  other program, such as a script in `scripts/`, resolves it when it loads its configuration. A hold,
   a malformed file, a wrong role or host, missing key material, or loose modes fail
   before any database socket is opened. Hooks report this through their existing `ok: false`
   failure path. The TLS handshake verifies the certificate chain and server identity.
@@ -1113,7 +1115,8 @@ Behavior:
   cannot be read, or when only the LISTEN address (`MINSKY_POSTGRES_SESSION_URL`) names another
   database.
 - An address of the selected database is a login inherited from a Minsky service. It is removed,
-  and `minsky_cli` is used. `DATABASE_URL`, `MINSKY_SESSIONDB_*` and other names that the command
+  and `minsky_cli` is used. A script keeps such a login when it is complete, with its certificate
+  directory, because the Reviewer's starter and the capacity jobs hand it on. `DATABASE_URL`, `MINSKY_SESSIONDB_*` and other names that the command
   line does not read are removed too. The backend is set to postgres, the LISTEN connection
   follows the same route, and auto-migration is turned off. Unrelated tuning such as connect
   timeouts is kept.
@@ -1129,17 +1132,35 @@ Behavior:
   `bun services/reviewer/scripts/migrate.ts` connect as `minsky_migrate` when their target is the
   selected host, port and database. Every other login is refused when it changes a table. For
   another target, and for a dry run, the configured login is used.
+  The Reviewer's script, and `reconcile-schema.ts` beside it, count every variable that names a
+  database, `MINSKY_SESSIONDB_POSTGRES_URL` included. They stop when two of them name different
+  databases or one is not a complete address (`postgres://host:port/database`, without a
+  `?database=` that names another one). When none of them is set, any other variable that holds
+  the address of another database stops the migration too, for example `DATABASE_URL`. Name the
+  database in `MINSKY_PERSISTENCE_POSTGRES_URL` or unset the other variable.
+  `persistence migrate` checks these variables too. Each of the three programs gets the login of
+  `minsky_migrate` only while no database variable and no variable for the LISTEN connection names
+  another database than the selection, even if the target itself is right. The error names the
+  variable to unset.
 - Only the TLS client receives the password. Configuration shows a passwordless URL.
   The CLI does not export the selected
   connection string to children. A child running as the same user can still read the files.
 
-Create the file to activate the selection. Remove it to restore prior routing on the next command.
+`bun scripts/select-local-database.ts` writes this file and the tray's
+`local-service-database.json` from the folder of logins that the install command makes. `hold`,
+`use --clients <folder>` and `restore` show what they would do, and do it with `--execute`.
+`restore` puts back both files as they were before the first change.
 
-Limits: this does not block old binaries, other clients, or direct PostgreSQL tools. Database-side
-admission control and drained sessions remain necessary.
+Limits: this does not block older code, other clients, or direct PostgreSQL tools. During a
+switch the old database has to refuse them itself: by staying stopped, or with
+`ALTER DATABASE minsky ALLOW_CONNECTIONS false`, which also binds the superuser, followed by
+ending the open connections.
 
 The logins and their rights are in [logins.sql](../deploy/minikube/logins.sql). Run
 `bun scripts/verify-database-logins.ts` to check them, and the migration login, against a
-throwaway container.
+throwaway container. `bun scripts/verify-programs-on-own-logins.ts` starts all programs together,
+each with its own login, and then simulates the switch. A test in CI,
+`scripts/lib/login-rights.test.ts`, fails when a program's code uses a table in a way that its
+login may not.
 
 Run `bun scripts/verify-local-cli-routing.ts` to check the source CLI, bundle and hook with synthetic loopback endpoints.

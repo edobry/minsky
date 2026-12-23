@@ -90,6 +90,60 @@ lost when the plan is cancelled or downgraded.
 
 Look again when the usage figures gain such a field or Claude Code documents one.
 
+## Fable resets and hard work
+
+A recorded Fable reset makes `capacity recommend --difficulty hard` put Fable first, and makes every
+answer for the account say when a reset is worth using. How that works is described in
+[conductor-recommend.md](conductor-recommend.md#hard-work-and-a-recorded-fable-reset).
+
+A grant counts for this when all of these hold:
+
+- its status is `active`: started, not past its use-by time, not withdrawn;
+- its current version was confirmed `shown`, however long ago. The answer always gives that date;
+- its `resetScope` contains `model:fable`, or `all` for a whole-week reset;
+- its `models` are `null` or contain `fable`.
+
+This is wider than `usable` in two ways. A confirmation still counts after a weekly renewal, because
+unused resets are kept across it, so nobody has to confirm again every week. `models: null` is
+accepted, because the scope already says what the reset clears. `usable` itself is unchanged, and
+advice about surplus still needs a current confirmation.
+
+### Recording Fable resets
+
+Copy the number of unused resets and the use-by time from the usage page (Settings, Usage). Resets
+with the same use-by time are one record with a `count`. Each command previews until `--execute` is
+added. The numbers and dates here are invented:
+
+```bash
+RESETS='{"id":"fable-resets","provider":"anthropic","plan":null,"source":"operator-observed","observedAt":"2026-11-04T12:00:00-05:00","timezone":"America/New_York","start":{"exact":null,"notBefore":null,"notAfter":"2026-11-04T12:00:00-05:00"},"endsAt":"2026-12-31T23:59:00-05:00","terms":{"kind":"reset-grant","count":3,"resetScope":["model:fable"],"models":null,"surfaces":null}}'
+minsky observability capacity promotion record --account-binding "$B" --record "$RESETS"
+minsky observability capacity promotion confirm --account-binding "$B" --id fable-resets \
+  --confirmed-at 2026-11-04T12:00:00-05:00 --availability shown
+```
+
+A whole-week reset is a separate record with `"resetScope":["all"]`, as in the worked example below.
+
+### After a reset was used
+
+Conductor does not notice a use, so record it. When some are left, record the same `id` again with the
+lower `count` and confirm it. The new version does not count until it is confirmed:
+
+```bash
+RESETS=$(jq -c '.terms.count = 2' <<< "$RESETS")
+minsky observability capacity promotion record --account-binding "$B" --record "$RESETS"
+minsky observability capacity promotion confirm --account-binding "$B" --id fable-resets \
+  --confirmed-at 2026-11-20T09:00:00-05:00 --availability shown
+```
+
+When none is left, withdraw it:
+
+```bash
+minsky observability capacity promotion withdraw --account-binding "$B" --id fable-resets
+```
+
+Then take a new reading, and compare the shared week with the number that was expected. That a Fable
+reset gives back shared points is the offer's stated term and has not been measured yet.
+
 ## Three things a popup mixes together
 
 | Thing                                    | Where it lives         | Notes                                                                                |
@@ -184,7 +238,9 @@ factor: the meter already includes the boost, and the factor and peak exceptions
 
 After the natural renewal (02:00 EST Tue 22 Dec), the grant is still valid until 25 Dec but its
 availability reads `needs-reconfirmation`. Check the account and confirm again with the new
-instant if it is still shown, or with `--availability not-shown` if it is gone.
+instant if it is still shown, or with `--availability not-shown` if it is gone. Until then it does
+not count for surplus advice, but it still counts for
+[hard work](#fable-resets-and-hard-work).
 
 ### Reversing a change
 
@@ -240,6 +296,10 @@ a known `resetScope`. `beforeNextRenewal` says whether it lapses before the natu
 `--next-renewal-at` that has already passed is treated as unknown: the renewal it named has
 happened, so every grant needs reconfirmation and `beforeNextRenewal` is null.
 
+`confirmedShownAt` is when the grant's current version was last confirmed `shown`, whatever its age,
+or `null`. It feeds the [Fable reset advice](#fable-resets-and-hard-work) and never makes a grant
+`usable`.
+
 A grant carries its `models` and `surfaces`, and `usableOnlyOn` restates them: `usable` holds
 only on those models and surfaces, and `unknown` means the grant did not say.
 
@@ -266,7 +326,7 @@ Advice that targets pre-renewal surplus reads `promotions` from `capacity recomm
 `capacity promotions`) and must:
 
 - use a boost only through `usableFactor`, never `maxFactor` or `combinedUpTo`;
-- treat a grant as spendable only when `usable` is true, only on the models and surfaces in
+- treat a grant as spendable only when `usable` is true (not `confirmedShownAt`), only on the models and surfaces in
   `usableOnlyOn` (an `unknown` there is not a match), and never add it to the natural renewal's
   headroom;
 - use `expiresAt` / `beforeNextRenewal` as the use-by deadline for a grant, independent of the

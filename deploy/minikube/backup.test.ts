@@ -8,6 +8,10 @@ import {
   recoveryTarget,
   healthy,
   nextStep,
+  ownCluster,
+  reportOf,
+  backupsOf,
+  settle,
   type Backup,
   type Report,
   type Sample,
@@ -131,6 +135,28 @@ describe("what the backup does next", () => {
     expect(step({ backups, tests })).toEqual({ kind: "wait" });
   });
 
+  test("removes what has expired although the change stream is stopped at the disk limit", () => {
+    // At the limit nothing receives any more, so the slot is unused. Removal makes room.
+    const full = {
+      slot: { active: false, kept: 20 * SEGMENT },
+      backups: [backup("zero", 50), backup("one", 26), backup("two", 2)],
+      tests: { zero: passed(49), one: passed(25), two: passed(1) },
+      used: 100 * GIB,
+    };
+
+    expect(step(full)).toEqual({ kind: "remove", before: "one" });
+  });
+
+  test("removes what has expired when there is no room for the backup that is due", () => {
+    const due = {
+      backups: [backup("zero", 74), backup("one", 50), backup("two", 25)],
+      tests: { zero: passed(73), one: passed(49), two: passed(24) },
+      used: 96 * GIB,
+    };
+
+    expect(step(due)).toEqual({ kind: "remove", before: "one" });
+  });
+
   test("removes nothing while only one backup has passed its test", () => {
     const backups = [backup("zero", 50), ...view.backups];
 
@@ -218,6 +244,7 @@ test("only a complete backup from after the last attempt ends the waiting betwee
 
 const TICK = 30_000;
 const report: Report = {
+  system: SYSTEM,
   at: NOW,
   backups: view.backups,
   tests: view.tests,
@@ -378,10 +405,44 @@ describe("when Eugene is warned", () => {
     expect(observe(times(4, { database: null })).warnings[0]).toContain("cannot reach");
   });
 
+  test("a report about another database counts as no report", () => {
+    // A new cluster answers at the old address: the old cluster's backups cannot restore it.
+    const other = {
+      database: { system: "8", timeline: 1, end: 5, slot: { active: true, kept: 0 } },
+    };
+
+    expect(observe(times(4, other)).warnings[0]).toContain("no full backup");
+    expect(observe(times(4, other)).unprotected).toBeNull();
+  });
+
+  test("a new database that does not answer for a moment keeps its warning", () => {
+    const other = {
+      database: { system: "8", timeline: 1, end: 5, slot: { active: true, kept: 0 } },
+    };
+    let status = observe(times(4, other));
+    // The old cluster's report is still there. It must not speak for the new one now.
+    for (let look = 0; look < 3; look++) {
+      status = observe([{ database: null }], status);
+      expect(status.warnings[0]).toContain("no full backup");
+    }
+    expect(observe([other], status).warnings[0]).toContain("no full backup");
+  });
+
+  test("a backup that never passed a restore test warns after six hours of backups", () => {
+    const never = (hours: number) => ({
+      report: { ...report, backups: [backup("one", hours)], tests: {} },
+    });
+
+    expect(observe(times(70, never(5))).warnings).toEqual([]);
+    expect(observe(times(59, never(7))).warnings).toEqual([]);
+    expect(observe(times(60, never(7))).warnings[0]).toContain("passed a restore test yet");
+  });
+
   test("a different database starts from nothing", () => {
     const covered = observe([database(19 * SEGMENT + 5, 19 * SEGMENT), {}]);
     const other = {
       database: { system: "8", timeline: 1, end: 5, slot: { active: true, kept: 0 } },
+      report: { ...report, system: "8" },
     };
 
     expect(observe([other], covered).unprotected).toEqual({ bytes: 5, since: null });
@@ -409,4 +470,62 @@ test("the status counts as healthy only while it is fresh and has no warning", (
   expect(healthy(good, good.at + 120_000)).toBe(false);
   expect(healthy(observe(times(4, stopped)), NOW + 4 * TICK)).toBe(false);
   expect(healthy(undefined, NOW)).toBe(false);
+});
+
+describe("another cluster at the same address", () => {
+  const ended = new Error("ended");
+  const end = (): never => {
+    throw ended;
+  };
+
+  test("ends the process, so that the container starts again in the right folder", async () => {
+    let system = SYSTEM;
+    const look = ownCluster(SYSTEM, async () => ({ system }), end);
+
+    expect(await look()).toEqual({ system: SYSTEM });
+    system = "8";
+    await expect(look()).rejects.toBe(ended);
+  });
+
+  test("an unreachable database is not another one", async () => {
+    const unreachable = new Error("unreachable");
+    const look = ownCluster(SYSTEM, () => Promise.reject(unreachable), end);
+
+    await expect(look()).rejects.toBe(unreachable);
+  });
+
+  test("a backup made of the other cluster does not count, whenever it was made", () => {
+    // Identifiers are too long for a number: 7722243212422299663 would be read as ...300000.
+    const row = (name: string, system: string) =>
+      `{"backup_name":"${name}","system_identifier":${system},"start_time":"2026-01-10T11:00:00Z",` +
+      `"finish_time":"2026-01-10T11:01:00Z","finish_lsn":1,"compressed_size":2,"uncompressed_size":3}`;
+    const listed = `[${row("base_000000010000000000000002", "7722243212422299663")},
+      ${row("base_000000010000000000000004", "7722243212422299664")}]`;
+
+    expect(backupsOf(listed, "7722243212422299663").map((b) => b.name)).toEqual([
+      "base_000000010000000000000002",
+    ]);
+  });
+
+  test("takes over no tests or attempts of the one before", () => {
+    expect(reportOf(report, SYSTEM)).toBe(report);
+    expect(reportOf(report, "8")).toBeNull();
+    expect(reportOf(null, "8")).toBeNull();
+  });
+});
+
+describe("a restore test that never finished", () => {
+  const cut: Report = { ...report, tests: {}, trying: { name: "two", at: NOW - MINUTE } };
+
+  test("counts as failed, so it is not started again at once", () => {
+    const settled = settle(cut);
+
+    expect(settled.trying).toBeUndefined();
+    expect(settled.tests.two).toMatchObject({ ok: false, at: NOW - MINUTE });
+    expect(step({ tests: settled.tests })).toEqual({ kind: "wait" });
+  });
+
+  test("changes nothing where every test finished", () => {
+    expect(settle(report)).toEqual(report);
+  });
 });

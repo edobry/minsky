@@ -16,9 +16,17 @@
 /** What the pod does about one setting. */
 export type Setting =
   /** Set to this value. `differs` says why, where a documented setting has another value. */
-  | { value: string; differs?: string }
-  /** Read from the Secret `reviewer-env`, under the same name. The pod needs all of them to start. */
-  | { secret: string }
+  | {
+      value: string;
+      differs?: string;
+      /** Also reported when the Mac does not set it: this one exists only for a while. */
+      temporary?: true;
+    }
+  /**
+   * Read from the Secret `reviewer-env`, under the same name. The pod does not start without
+   * it, unless it is `optional`.
+   */
+  | { secret: string; optional?: true }
   /** Set by another part of the chart or by the image, named here. */
   | { elsewhere: string }
   /** Not set, for this reason. */
@@ -27,9 +35,6 @@ export type Setting =
 const each = (setting: Setting, ...names: string[]): Record<string, Setting> =>
   Object.fromEntries(names.map((name) => [name, setting]));
 
-const CLAUDE_NEXT =
-  "Reviews by Claude need the claude program and its own sign-in in the pod (mt#5993, second part).";
-
 export const REVIEWER_SETTINGS: Record<string, Setting> = {
   // Which reviews, by which model.
   REVIEWER_PROVIDER: { value: "openai" },
@@ -37,14 +42,21 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   REVIEWER_MODEL: { value: "gpt-6.2-sol" },
   // Without it, pull requests written together with an agent are skipped.
   MINSKY_REVIEWER_TIER2_ENABLED: { value: "true" },
-  REVIEWER_ROUTE_BY_AUTHOR: { value: "false", differs: CLAUDE_NEXT },
+  // Someone else's model reviews: ChatGPT what Claude wrote, and the other way round. When
+  // one plan is used up or its sign-in is refused, the other one reviews.
+  REVIEWER_ROUTE_BY_AUTHOR: { value: "true" },
+  REVIEWER_ANTHROPIC_AUTH: { value: "subscription" },
+  // Chosen by Eugene on 2026-12-22. Written out, so that a changed default changes nothing here.
+  REVIEWER_MODEL_ANTHROPIC: { value: "claude-opus-5-6" },
+  CLAUDE_CODE_OAUTH_TOKEN: {
+    secret: "Made with `claude setup-token`, valid for a year (CLAUDE-SIGN-IN.md)",
+    optional: true,
+  },
+  ANTHROPIC_AUTH_TOKEN: { unset: "A sign-in for a gateway. It would take the place of the plan." },
+  REVIEWER_MODEL_OPENAI: { unset: "REVIEWER_MODEL is ChatGPT's model already." },
+  REVIEWER_CLAUDE_EFFORT: { unset: "The built-in value, as in the documented local setup." },
   ...each(
-    { unset: CLAUDE_NEXT },
-    "REVIEWER_ANTHROPIC_AUTH",
-    "REVIEWER_MODEL_ANTHROPIC",
-    "REVIEWER_MODEL_OPENAI",
-    "REVIEWER_CLAUDE_EFFORT",
-    "CLAUDE_CODE_OAUTH_TOKEN",
+    { unset: "The claude program gets the pod's usual surroundings, in /tmp." },
     "CLAUDE_CONFIG_DIR",
     "LC_ALL"
   ),
@@ -59,7 +71,8 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
     "GOOGLE_GENERATIVE_AI_API_KEY"
   ),
 
-  // How a review works. The other flags of this family are experiments and are off.
+  // How a review works. The other flags of this family are experiments and are off, except the
+  // comparison of two models below.
   REVIEWER_COMPOSITION_CONVERGENCE_ENABLED: { value: "true" },
   REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED: { value: "true" },
   REVIEWER_INCREMENTAL_DIFF_ENABLED: { value: "true" },
@@ -67,9 +80,12 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
     { unset: "An experiment, off unless someone runs it." },
     "REVIEWER_DIFF_SCOPE_BOUNDED_ENABLED",
     "REVIEWER_MONOTONICITY_RECOVERY_ENABLED",
-    "REVIEWER_REFUTATION_RECOVERY_ENABLED",
-    "REVIEWER_EXPERIMENT_MODEL"
+    "REVIEWER_REFUTATION_RECOVERY_ENABLED"
   ),
+  // A running comparison: it reviews every second pull request that ChatGPT reviews. Owned by
+  // the Reviewer supervisor, ends with the report of mt#6069. Not `differs`: the Mac has the same
+  // value, and a change there has to show up in the comparison before the move.
+  REVIEWER_EXPERIMENT_MODEL: { value: "gpt-6.1-terra", temporary: true },
 
   // The switches of the background jobs are written out, so that a changed default in the
   // code cannot turn one off or on. REVIEWER_JOBS below says why each is on or off.
@@ -103,6 +119,7 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
 
   ...each(
     { elsewhere: "chart.ts" },
+    "PATH",
     "PORT",
     "XDG_CONFIG_HOME",
     "MINSKY_LOG_MODE",
@@ -224,23 +241,56 @@ export const REVIEWER_JOBS: Record<string, { runs: boolean; by?: string; note: s
   },
 };
 
-/** What the chart puts into the Reviewer's container from this file. */
-export function reviewerEnvironment(settings = REVIEWER_SETTINGS) {
+const CLAUDE_ONLY = [
+  "REVIEWER_ANTHROPIC_AUTH",
+  "REVIEWER_MODEL_ANTHROPIC",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+];
+
+/**
+ * What the chart puts into the Reviewer's container from this file. `withClaude` is false for
+ * the lab (README.md), which cannot fetch the claude program and has no sign-in.
+ */
+export function reviewerEnvironment(withClaude: boolean) {
   const values: Record<string, string> = {};
-  const secrets: string[] = [];
-  for (const [name, setting] of Object.entries(settings)) {
+  const secrets: { name: string; optional?: true }[] = [];
+  for (const [name, setting] of Object.entries(REVIEWER_SETTINGS)) {
+    if (!withClaude && CLAUDE_ONLY.includes(name)) continue;
     if ("value" in setting) values[name] = setting.value;
-    if ("secret" in setting) secrets.push(name);
+    if ("secret" in setting) secrets.push({ name, optional: setting.optional });
   }
+  if (!withClaude) values.REVIEWER_ROUTE_BY_AUTHOR = "false";
   return { values, secrets };
 }
 
-/** The settings in a dotenv file. */
+/** Says where a file could not be read as settings, never what stands there. */
+export class UnreadableSettings extends Error {}
+
+/**
+ * The settings in a dotenv file. The live file can hold keys, also over several lines, so a
+ * line that is not clearly a setting stops the reading. Taken for a name, part of a key
+ * would be printed.
+ */
 export function parseSettings(text: string): Map<string, string> {
   const found = new Map<string, string>();
-  for (const line of text.split("\n")) {
-    const match = /^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
-    if (match) found.set(match[1], match[2].replace(/^(["'])(.*)\1$/, "$2"));
+  const lines = text.split(/\r?\n/);
+  for (let at = 0; at < lines.length; at++) {
+    const line = lines[at].trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const first = at + 1;
+    const match = /^(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*([^=].*)?$/.exec(line);
+    if (!match) throw new UnreadableSettings(`Line ${first} is not a setting`);
+    let value = match[2] ?? "";
+    const quote = /^["'`]/.exec(value)?.[0];
+    if (quote) {
+      while (value.indexOf(quote, 1) < 0) {
+        if (++at >= lines.length)
+          throw new UnreadableSettings(`The quote that begins in line ${first} has no end`);
+        value += `\n${lines[at]}`;
+      }
+      value = value.slice(1, value.indexOf(quote, 1));
+    } else value = value.replace(/\s+#.*$/, "");
+    found.set(match[1], value);
   }
   return found;
 }
@@ -255,11 +305,31 @@ export interface Difference {
 
 /** Where a dotenv file and the pod differ. */
 export function differences(live: Map<string, string>, settings = REVIEWER_SETTINGS): Difference[] {
-  return [...live].flatMap(([name, value]): Difference[] => {
+  // Unset is how an experiment ends. The other values are written out here on purpose, also where
+  // the Mac relies on a default, so only a temporary one is missed.
+  const ended = Object.entries(settings).flatMap(([name, setting]): Difference[] =>
+    "value" in setting && setting.temporary && !live.get(name)
+      ? [{ name, open: true, text: "set in the pod, but no longer on the Mac" }]
+      : []
+  );
+  const compared = [...live].flatMap(([name, value]): Difference[] => {
     const setting = settings[name];
-    if (!setting) return [{ name, open: true, text: "the chart does not know this setting" }];
+    if (!setting) {
+      // The end of a key can have the form of a setting, such as "AB12=". A name is shown
+      // only when it can be nothing else.
+      const shown = value !== "" && /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/.test(name);
+      return [
+        {
+          name: shown ? name : "(name not shown)",
+          open: true,
+          text: "the chart does not know this setting",
+        },
+      ];
+    }
     if ("unset" in setting)
       return value === "" ? [] : [{ name, open: true, text: `not in the pod: ${setting.unset}` }];
+    if ("secret" in setting)
+      return [{ name, open: false, text: "from the Secret in the pod, not compared" }];
     if (!("value" in setting) || setting.value === value) return [];
     return [
       {
@@ -269,14 +339,34 @@ export function differences(live: Map<string, string>, settings = REVIEWER_SETTI
       },
     ];
   });
+  // Set to nothing is unset, and reported once.
+  return [...compared.filter(({ name }) => !ended.some((one) => one.name === name)), ...ended];
+}
+
+/** What the command prints and its exit code: 0 nothing open, 1 something open, 2 not compared. */
+export async function report(path: string | undefined): Promise<{ text: string; exit: number }> {
+  if (!path)
+    return { text: "Usage: bun reviewer-settings.ts <.env.local of the live Reviewer>", exit: 2 };
+  let content: string;
+  try {
+    content = await Bun.file(path).text();
+  } catch {
+    // intentional-swallow: only this fixed text leaves the program, never an error's own words.
+    return { text: "Cannot read the file. Nothing was compared.", exit: 2 };
+  }
+  try {
+    const found = differences(parseSettings(content));
+    const open = found.filter((entry) => entry.open).length;
+    const lines = found.map((e) => `${e.open ? "OPEN " : "known"} ${e.name}: ${e.text}`);
+    return { text: [...lines, `${open} open`].join("\n"), exit: open ? 1 : 0 };
+  } catch (error) {
+    const where = error instanceof UnreadableSettings ? error.message : "Unexpected error";
+    return { text: `${where}. Nothing was compared.`, exit: 2 };
+  }
 }
 
 if (import.meta.main) {
-  const path = Bun.argv[2];
-  if (!path) throw Error("Usage: bun reviewer-settings.ts <.env.local of the live Reviewer>");
-  const found = differences(parseSettings(await Bun.file(path).text()));
-  const open = found.filter((entry) => entry.open).length;
-  const lines = found.map(({ name, text, open }) => `${open ? "OPEN " : "known"} ${name}: ${text}`);
-  await Bun.write(Bun.stdout, `${[...lines, `${open} open`].join("\n")}\n`);
-  process.exit(open ? 1 : 0);
+  const { text, exit } = await report(Bun.argv[2]);
+  await Bun.write(Bun.stdout, `${text}\n`);
+  process.exit(exit);
 }

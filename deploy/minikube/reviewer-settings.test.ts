@@ -149,6 +149,21 @@ test("the pod has the documented settings of the live Reviewer, or says why not"
   }
 });
 
+test("a model comparison that runs on the Mac goes on in the pod, within one vendor", () => {
+  const name = "REVIEWER_EXPERIMENT_MODEL";
+  expect(environment.get(name)).toMatchObject({ value: "gpt-6.1-terra" });
+  // The Reviewer refuses a model of another company, and the comparison would not run.
+  expect(environment.get("REVIEWER_PROVIDER")).toMatchObject({ value: "openai" });
+  // Another model on the Mac must not pass as a known difference.
+  const [change] = differences(new Map([[name, "gpt-other"]]));
+  expect(change).toMatchObject({ name, open: true });
+  // Nor may an experiment that has ended there go on in the pod unnoticed.
+  for (const live of [new Map<string, string>(), new Map([[name, ""]])])
+    expect(differences(live)).toEqual([
+      { name, open: true, text: "set in the pod, but no longer on the Mac" },
+    ]);
+});
+
 test("what the local launcher adds is in the chart too", async () => {
   const launcher = await read("services/reviewer/scripts/local-start.ts");
   const added = [...launcher.matchAll(/env\["([A-Z][A-Z0-9_]+)"\] = /g)].map(([, name]) => name);
@@ -163,7 +178,9 @@ test("the pod gets exactly what the table says", () => {
     const entry = environment.get(name);
     if ("value" in setting) expect(entry).toEqual({ name, value: setting.value } as object);
     else if ("secret" in setting)
-      expect(entry?.valueFrom).toEqual({ secretKeyRef: { name: "reviewer-env", key: name } });
+      expect(entry?.valueFrom).toEqual({
+        secretKeyRef: { name: "reviewer-env", key: name, optional: setting.optional },
+      });
     else if ("unset" in setting) expect([name, entry]).toEqual([name, undefined]);
     else if (setting.elsewhere === "chart.ts") expect([name, !!entry]).toEqual([name, true]);
   }
@@ -177,6 +194,7 @@ test("a comparison with the live file names each difference and shows no value",
       "REVIEWER_PROVIDER=openai",
       'REVIEWER_MODEL="secret-model"',
       "export REVIEWER_ROUTE_BY_AUTHOR=true",
+      "REVIEWER_WORKSPACE_CLEANUP=true",
       "REVIEWER_MODEL_TIMEOUT_MS=987654",
       "SOMETHING_NEW=hidden",
       "MINSKY_REVIEWER_WEBHOOK_SECRET=hidden",
@@ -186,9 +204,71 @@ test("a comparison with the live file names each difference and shows no value",
   const found = differences(live);
   expect(found.map(({ name, open }) => [name, open])).toEqual([
     ["REVIEWER_MODEL", true],
-    ["REVIEWER_ROUTE_BY_AUTHOR", false],
+    ["REVIEWER_WORKSPACE_CLEANUP", false],
     ["REVIEWER_MODEL_TIMEOUT_MS", true],
     ["SOMETHING_NEW", true],
+    // Named, so that nobody takes the list for complete.
+    ["MINSKY_REVIEWER_WEBHOOK_SECRET", false],
+    // The file does not set it, so the comparison has ended there.
+    ["REVIEWER_EXPERIMENT_MODEL", true],
   ]);
   expect(JSON.stringify(found)).not.toMatch(/secret-model|987654|hidden/);
+});
+
+// The live file holds secrets, and whatever this prints ends up in a transcript.
+test("the comparison command never prints a value, whatever the file looks like", () => {
+  const program = join(import.meta.dir, "reviewer-settings.ts");
+  const run = (stdin: string, path = "/dev/stdin") => {
+    const child = Bun.spawnSync([process.execPath, program, path], {
+      stdin: Buffer.from(stdin),
+      timeout: 10_000,
+    });
+    return { exit: child.exitCode, text: `${child.stdout}${child.stderr}` };
+  };
+  const settings = "REVIEWER_PROVIDER=openai";
+  const key = ["-----BEGIN KEY-----", "HIDDENLINE==", "HIDDEN_NAME=hidden", "-----END KEY-----"];
+  const files: [string, number][] = [
+    ["REVIEWER_MODEL=hidden", 1],
+    ["UNKNOWN_SETTING=hidden", 1],
+    ["OPENAI_API_KEY=hidden", 1],
+    ["MINSKY_REVIEWER_PRIVATE_KEY=hidden", 0],
+    [settings, 0],
+    [`MINSKY_REVIEWER_PRIVATE_KEY="${key.join("\n")}"\n${settings}`, 0],
+    [`MINSKY_REVIEWER_PRIVATE_KEY='${key.join("\n")}'`, 0],
+    // A quote that never ends could hide settings, so nothing is reported as compared.
+    [`MINSKY_REVIEWER_PRIVATE_KEY="${key.join("\n")}`, 2],
+    ["hidden", 2],
+    ["HIDDENLINE==", 2],
+    ["\u0000\u0001hidden=hidden", 2],
+  ];
+  // With it every file is complete as far as the temporary comparison goes.
+  const running = "REVIEWER_EXPERIMENT_MODEL=gpt-6.1-terra";
+  for (const [file, exit] of files) {
+    const result = run(`${running}\n${file}`);
+    expect([file, result.exit]).toEqual([file, exit]);
+    expect(result.text).not.toMatch(/hidden/i);
+  }
+  // A made-up key over several lines, as it could stand in the file. Nothing of it may appear.
+  const parts = ["BEGIN", "MIIEow", "QUJDRA", "AB12"];
+  const lines = ["-----BEGIN KEY-----", "MIIEowIBAAKCAQEA", "QUJDRA1234567890", "AB12=="];
+  for (const [file, exit] of [
+    [`MINSKY_REVIEWER_PRIVATE_KEY="${lines.join("\n")}"\n${settings}`, 0],
+    [`MINSKY_REVIEWER_PRIVATE_KEY='${lines.join("\n")}'\n${settings}`, 0],
+    [`MINSKY_REVIEWER_PRIVATE_KEY=${lines.join("\n")}\n${settings}`, 2],
+    [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB12==`, 2],
+    // Lines that do have the form of a setting: counted, but not shown.
+    [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB12=`, 1],
+    [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB12=AB12`, 1],
+    [`${settings}\nMINSKY_REVIEWER_PRIVATE_KEY=x\nAB_12=`, 1],
+  ] as const) {
+    const result = run(`${running}\n${file}`);
+    expect([file, result.exit]).toEqual([file, exit]);
+    for (const part of [...parts, "AB_12"]) expect(result.text).not.toContain(part);
+  }
+  // An unknown name is worth showing when it can only be a setting.
+  expect(run("SOME_NEW_SETTING=hidden").text).toContain("SOME_NEW_SETTING");
+
+  const missingFile = run("", "/nowhere/hidden-file");
+  expect(missingFile.exit).toBe(2);
+  expect(missingFile.text).toContain("Cannot read the file");
 });
