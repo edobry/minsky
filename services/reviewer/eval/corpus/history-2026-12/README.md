@@ -19,7 +19,24 @@ narrowed.
 `scripts/draw-findings.py` drew once, with seed 6069, 100 blocking findings of the second look: 50
 from changes first reviewed by sol and 50 by terra. Never draw again.
 
+## Unpack first
+
+The data is in `data.tar.gz`. Before running any script, unpack it in this folder:
+
+```
+tar -xzf data.tar.gz
+```
+
+The archive is 2,195,901 bytes. Its sha256 is
+`30686d79376651bb22387f4c29ff6b57c58bf40409a35e8ea66945b4d86e89de`.
+
+It is an archive because the record is raw output that scripts read: as 879 text files it would be
+reviewed and scanned line by line as if it were source. The unpacked files are listed in
+`.gitignore`; do not commit them.
+
 ## Files
+
+`scripts/` is stored as it is. The other paths below are inside the archive.
 
 | Path                   | What it is                                                                 |
 | ---------------------- | -------------------------------------------------------------------------- |
@@ -50,7 +67,7 @@ became `(at)`. Every other data file is byte-identical to what the model returne
 
 ## Print the figures
 
-From this folder:
+From this folder, after unpacking:
 
 ```
 python3 -I scripts/evaluate.py
