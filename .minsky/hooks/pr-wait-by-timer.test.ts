@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { ToolHookInput } from "./types";
 import type { TranscriptLine } from "./transcript";
-import { longestSleepSeconds, run } from "./pr-wait-by-timer";
+import { longestSleep, run } from "./pr-wait-by-timer";
 
 const BACKGROUND_FLAG = "run_in_background";
+const DRIVE = "mcp__minsky__session_pr_drive";
 const PARENT = "/made-up/conversation.jsonl";
 const WORKER = "/made-up/conversation/subagents/agent-a1.jsonl";
 
@@ -91,7 +92,7 @@ function harness(parent: TranscriptLine[], worker: TranscriptLine[] = []) {
   };
 }
 
-describe("longestSleepSeconds", () => {
+describe("longestSleep", () => {
   test.each([
     ["sleep 420", 420],
     ["sleep 7m", 420],
@@ -100,11 +101,11 @@ describe("longestSleepSeconds", () => {
     ["until false; do sleep 70; done", 70],
     ["sleep 5\nsleep 65", 65],
   ])("%s", (command, seconds) => {
-    expect(longestSleepSeconds(command)).toBe(seconds);
+    expect(longestSleep(command)?.seconds).toBe(seconds);
   });
 
   test.each([["echo 'sleep 420'"], ["grep sleep notes.txt"], ["ls"]])("%s is no sleep", (c) => {
-    expect(longestSleepSeconds(c)).toBeUndefined();
+    expect(longestSleep(c)).toBeUndefined();
   });
 });
 
@@ -149,6 +150,30 @@ describe("a commit counts only when it pushed", () => {
   });
 });
 
+describe("what the advisory says", () => {
+  const afterPush = () => harness([prompt(), ...push()]);
+
+  test("quotes the sleep as written", () => {
+    expect(afterPush().go(bash("sleep 2m && echo done"))).toContain("`sleep 2m`");
+  });
+
+  test("names a wait for a review, for checks and for a deploy", () => {
+    const told = afterPush().go(bash("sleep 420"));
+    expect(told).toContain("session_pr_wait-for-review");
+    expect(told).toContain("`session_pr_checks` and `wait: true`");
+    expect(told).toContain("deployment_wait-for-latest");
+    expect(told).toContain("Use one wait, not two. Do not end the turn, unless you supervise");
+  });
+
+  test("gives a tiny timeout its own legitimate case", () => {
+    const told = harness([prompt()]).go(
+      wait(DRIVE, { reviewTimeoutSeconds: 5 }, { success: true, state: "REVIEW_TIMEOUT" })
+    );
+    expect(told).toContain("re-read the state before reporting reviewer silence stands");
+    expect(told).not.toContain("A sleep for something");
+  });
+});
+
 describe("a worker is not offered the background form", () => {
   test("its advisory says to wait with the tool or stop", () => {
     const h = harness([prompt()], [prompt(), ...push()]);
@@ -189,7 +214,7 @@ describe("a review wait too short to be a wait", () => {
 
   test("AT2: a drive with a 5 second review timeout that times out", () => {
     const h = harness([prompt()]);
-    const told = h.go(wait("mcp__minsky__session_pr_drive", { reviewTimeoutSeconds: 5 }, timeout));
+    const told = h.go(wait(DRIVE, { reviewTimeoutSeconds: 5 }, timeout));
     expect(told).toContain(BACKGROUND_FLAG);
     expect(h.records).toHaveLength(1);
     expect(h.records[0]).toMatchObject({ kind: "short-review-timeout", seconds: 5 });
@@ -212,7 +237,7 @@ describe("a review wait too short to be a wait", () => {
     ["no timeout given", {}, timeout],
   ])("not when %s", (_name, toolInput, result) => {
     const h = harness([prompt()]);
-    expect(h.go(wait("mcp__minsky__session_pr_drive", toolInput, result))).toBeNull();
+    expect(h.go(wait(DRIVE, toolInput, result))).toBeNull();
     expect(h.records).toHaveLength(0);
   });
 });

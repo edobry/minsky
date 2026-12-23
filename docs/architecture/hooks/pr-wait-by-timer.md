@@ -28,7 +28,9 @@ told to wait with the tool or stop, never to use the background form.
 
 `session_commit` (after a push to a branch with an open pull request) and `session_pr_create` return
 `waitCommand` to a Claude Code caller: `minsky session pr drive` with its review timeout at the
-declared maximum. A chat starts it once with `Bash` and `run_in_background: true` and ends its turn.
+declared maximum. It is for a chat that supervises other work and must stay free: it starts the
+command once with `Bash` and `run_in_background: true`, instead of a wait tool, and ends its turn.
+Any other chat waits with the tool and does not end its turn. One wait per review, never both.
 The `cli-mcp-substitution` detector does not warn about exactly that command run in the background.
 
 ## Not handled yet

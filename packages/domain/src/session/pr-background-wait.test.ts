@@ -48,3 +48,19 @@ describe("backgroundWaitAfterPush", () => {
     expect(await backgroundWaitAfterPush({ ...base, getSession: broken })).toBeUndefined();
   });
 });
+
+describe("waitNext", () => {
+  const next = prBackgroundWait({ task: "mt#1", callerActorId: CHAT })?.waitNext ?? "";
+
+  test("keeps ending the turn to a supervising chat, with one wait only", () => {
+    expect(next).toContain("never two");
+    expect(next).toContain("Only if you supervise other work");
+    expect(next).toContain("in the turn and does not end it");
+  });
+
+  test("bounds the restart and says where to go after it", () => {
+    expect(next).toContain("start it once more");
+    expect(next).toContain("reviewer-silence steps");
+    expect(next).not.toContain("start it again");
+  });
+});

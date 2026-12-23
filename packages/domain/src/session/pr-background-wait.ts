@@ -42,9 +42,13 @@ export function prBackgroundWait(input: PrBackgroundWaitInput): PrBackgroundWait
   return {
     waitCommand,
     waitNext:
-      "To wait for the review without holding your turn: start waitCommand once with Bash and " +
-      "run_in_background:true, then end your turn. It wakes you when the wait is over: read its " +
-      "output. Stopped by a time limit: start it again. A worker does not start it: put " +
+      "Use one wait for this review, never two. Only if you supervise other work and must not " +
+      "hold your turn: instead of a wait tool, start waitCommand once with Bash and " +
+      "run_in_background:true, end your turn, and read its output when it wakes you. Any other " +
+      "chat waits with session_pr_wait-for-review or session_pr_drive in the turn and does not " +
+      "end it. If a time limit stopped the command or it failed, start it once more; if that " +
+      "one stops or fails too, read the state once with session_pr_drive and follow the " +
+      "reviewer-silence steps of the merge-coordination skill. A worker does not start it: put " +
       "waitCommand in your hand-back.",
   };
 }

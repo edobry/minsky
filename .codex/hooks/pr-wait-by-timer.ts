@@ -50,9 +50,15 @@ const UNIT_SECONDS: Record<string, number> = { "": 1, s: 1, m: 60, h: 3600, d: 8
 /** Words that can stand before a command inside a loop, a conditional or a group. */
 const LEADING_WORD = /^(?:do|then|else|while|until|if|time|!|\{|\(|[A-Za-z_][A-Za-z0-9_]*=\S*)$/;
 
+export interface Sleep {
+  seconds: number;
+  /** The call as the command writes it, such as `sleep 2m`. */
+  written: string;
+}
+
 /** The longest single `sleep` the command runs, or undefined when it runs none. */
-export function longestSleepSeconds(command: string): number | undefined {
-  let longest: number | undefined;
+export function longestSleep(command: string): Sleep | undefined {
+  let longest: Sleep | undefined;
   for (const statement of splitStatements(command)) {
     for (const stage of splitPipeline(statement)) {
       const words = stage
@@ -62,13 +68,17 @@ export function longestSleepSeconds(command: string): number | undefined {
       while (words.length > 0 && LEADING_WORD.test(words[0] ?? "")) words.shift();
       if (words[0] !== "sleep" && words[0] !== "/bin/sleep") continue;
 
-      let total: number | undefined;
+      let seconds: number | undefined;
+      const written = [words[0]];
       for (const word of words.slice(1)) {
         const match = /^(\d+(?:\.\d+)?)([smhd]?)\)?$/.exec(word);
         if (!match) break;
-        total = (total ?? 0) + Number(match[1]) * (UNIT_SECONDS[match[2] ?? ""] ?? 1);
+        seconds = (seconds ?? 0) + Number(match[1]) * (UNIT_SECONDS[match[2] ?? ""] ?? 1);
+        written.push(word.replace(/\)$/, ""));
       }
-      if (total !== undefined) longest = Math.max(longest ?? 0, total);
+      if (seconds !== undefined && seconds >= (longest?.seconds ?? 0)) {
+        longest = { seconds, written: written.join(" ") };
+      }
     }
   }
   return longest;
@@ -179,21 +189,35 @@ function turnOf(lines: TranscriptLine[]): Turn {
   };
 }
 
+/** One directive and one legitimate case for each of the two shapes. */
+const SHAPES = {
+  "long-sleep": {
+    what: "waited on a pull request with a fixed sleep",
+    directive:
+      "Wait with the tool for what you are waiting on: a review with `session_pr_drive` or " +
+      "`session_pr_wait-for-review`, checks with `session_pr_checks` and `wait: true`, a " +
+      "deploy with `deployment_wait-for-latest`.",
+    stands: "A sleep for something that has no wait tool stands.",
+  },
+  "short-review-timeout": {
+    what: "polled for a review with a timeout too short to wait",
+    directive:
+      "Wait with `session_pr_drive` or `session_pr_wait-for-review` at its default timeout.",
+    stands: "One short call to re-read the state before reporting reviewer silence stands.",
+  },
+} as const;
+
 function advisory(finding: Finding, inWorker: boolean): string {
-  const what =
-    finding.kind === "long-sleep"
-      ? "waited on a pull request with a fixed sleep"
-      : "polled for a review with a timeout too short to wait";
+  const shape = SHAPES[finding.kind];
   // A worker that ends its turn ends its run, so it is never offered the background form.
   const otherwise = inWorker
     ? "If waiting is not your job, report the pull request and stop."
-    : "To keep your turn free, start `minsky session pr drive --task '<id>' " +
-      "--review-timeout-seconds 1800 --checks-timeout-seconds 1800` once with Bash and " +
-      "run_in_background:true, then end your turn.";
+    : "Use one wait, not two. Do not end the turn, unless you supervise other work and must " +
+      "stay free: then run `minsky session pr drive --task '<id>' --review-timeout-seconds " +
+      "1800 --checks-timeout-seconds 1800` with Bash run_in_background:true instead.";
   return (
-    `[${GUARD_NAME}] This turn ${what}: \`${finding.evidence}\`. Wait with the tool instead: ` +
-    "`session_pr_drive` or `session_pr_wait-for-review` with its default timeout. " +
-    `${otherwise} A sleep for something that has no wait tool stands.`
+    `[${GUARD_NAME}] This turn ${shape.what}: \`${finding.evidence}\`. ` +
+    `${shape.directive} ${otherwise} ${shape.stands}`
   );
 }
 
@@ -204,13 +228,13 @@ export function run(input: ToolHookInput, deps: RunDeps = {}): string | null {
   if (overrides.includes(GUARD_NAME) || overrides.includes("all")) return null;
 
   let finding = shortReviewTimeout(input);
-  let sleepSeconds: number | undefined;
+  let sleep: Sleep | undefined;
   if (!finding) {
     if (input.tool_name !== "Bash") return null;
     const command = input.tool_input?.["command"];
     if (typeof command !== "string") return null;
-    sleepSeconds = longestSleepSeconds(command);
-    if (sleepSeconds === undefined || sleepSeconds < WAIT_FLOOR_SECONDS) return null;
+    sleep = longestSleep(command);
+    if (!sleep || sleep.seconds < WAIT_FLOOR_SECONDS) return null;
   }
   if (!input.transcript_path) return null;
 
@@ -228,7 +252,7 @@ export function run(input: ToolHookInput, deps: RunDeps = {}): string | null {
   ).lines;
   const turn = turnOf(lines);
 
-  if (!finding && sleepSeconds !== undefined) {
+  if (!finding && sleep) {
     const workers = inWorker ? [] : candidates.filter((path) => path.includes("/subagents/"));
     const steps = [
       ...prStepsIn(lines, turn.since),
@@ -237,7 +261,7 @@ export function run(input: ToolHookInput, deps: RunDeps = {}): string | null {
     const latest = steps[steps.length - 1];
     // Nothing to wait for, or the last thing done was a merge: the sleep precedes a server check.
     if (!latest || latest.merged) return null;
-    finding = { kind: "long-sleep", seconds: sleepSeconds, evidence: `sleep ${sleepSeconds}` };
+    finding = { kind: "long-sleep", seconds: sleep.seconds, evidence: sleep.written };
   }
   if (!finding) return null;
 
