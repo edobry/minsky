@@ -5,7 +5,7 @@
  * Movement is a worker on a step, use of a step's workspace or a pull request opened for it.
  * An edit of a task, a claim on it, and workers or merges elsewhere are no movement, so they
  * are not asked for here. The reading is in `./standing-goals-readers`, the dry run in
- * `scripts/standing-goals.ts`. Nothing here sends a message.
+ * `scripts/standing-goals.ts`. Nothing here sends a message: that is `./standing-goals-speak`.
  */
 
 import { isFiledForLater, type Reading } from "./stalled-chats";
@@ -120,6 +120,8 @@ export interface StepReading {
   editedMs: number | null;
   /** Shown in the dry run under a step it names. Never counts as movement. */
   claimedMs: number | null;
+  /** When the task was filed. A step filed after its chat was told is the chat's answer. */
+  createdMs?: number;
   /**
    * The tasks between the goal and this step. What holds one of them holds the step too: a
    * step below a blocked umbrella cannot start, whatever its own status says.
@@ -139,6 +141,8 @@ export interface GoalReading {
   status: string;
   /** The chat that marked it, by the name it carries in the app. */
   chat: string;
+  /** The running conversation that carries the name, or null when Minsky cannot reach one. */
+  conversationId?: string | null;
   createdMs: number;
   /** Its open child tasks. */
   steps: StepReading[];

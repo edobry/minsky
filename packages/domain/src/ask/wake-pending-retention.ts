@@ -86,6 +86,13 @@
  * `parent_session_id` from an ask that already carried it, which required the session
  * to exist.
  *
+ * ## The one row kind with an age floor
+ *
+ * A message that a chat's main goal stands still has no ask behind it, so "its ask does not
+ * exist" is true of every such row and says nothing. Those rows are kept until they are
+ * picked up, and removed when nobody picked them up within the retention window: by then the
+ * chat that was to read it is gone. See {@link undeliverableRows}.
+ *
  * ## Invocation path
  *
  * `startWakePendingRetentionSweeper` (`src/cockpit/wake-pending-retention-sweeper.ts` —
@@ -99,7 +106,7 @@
  * @see mt#4541 — the delivery-model gap split out of this task
  */
 
-import { and, isNotNull, isNull, lt, notExists, or, sql } from "drizzle-orm";
+import { and, isNotNull, isNull, lt, notExists, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { wakePendingTable } from "../storage/schemas/wake-pending-schema";
@@ -112,6 +119,54 @@ import { asksTable } from "../storage/schemas/ask-schema";
  * not a round number. It was this ceiling DOUBLED until mt#4541 made the ceiling real.
  */
 export const WAKE_PENDING_DELIVERED_RETENTION_MS = 8 * 24 * 60 * 60 * 1000;
+
+/**
+ * Keys of rows that no ask stands behind (mt#6195): the message that a chat's main goal
+ * stands still. The key is `main-goal:<task>:<since>` and is written by
+ * `watch/standing-goals-store.ts`. Such a row is also the record that the chat was told, so it
+ * must not be removed for "its ask does not exist".
+ */
+export const ASKLESS_KEY_PATTERN = "main-goal:%";
+
+/**
+ * The undelivered rows a sweep removes: those whose session or ask is gone, and, for a row
+ * without an ask, those that nobody picked up within the retention window.
+ */
+export function undeliverableRows(db: Pick<PostgresJsDatabase, "select">, cutoff: Date): SQL {
+  const askless = sql`${wakePendingTable.askId} like ${ASKLESS_KEY_PATTERN}`;
+  // `${asksTable.id}::text`, not a cast of `ask_id` to uuid. `wake_pending.ask_id` is
+  // plain unconstrained text by design (ADR-029 records it as the sole such ref to an
+  // ask id), so it may hold a value that is not a uuid at all — one such row exists in
+  // production. Casting THAT side would raise `invalid input syntax for type uuid` and
+  // take the whole sweep down; casting the uuid side to text cannot fail. Same
+  // direction as the cockpit's own subquery in `ask-state-cache.ts`.
+  const where = and(
+    isNull(wakePendingTable.drainedAt),
+    or(
+      and(
+        isNotNull(wakePendingTable.parentSessionId),
+        notExists(
+          db
+            .select({ present: sql`1` })
+            .from(postgresSessions)
+            .where(sql`${postgresSessions.sessionId} = ${wakePendingTable.parentSessionId}`)
+        )
+      ),
+      and(
+        sql`not (${askless})`,
+        notExists(
+          db
+            .select({ present: sql`1` })
+            .from(asksTable)
+            .where(sql`${asksTable.id}::text = ${wakePendingTable.askId}`)
+        )
+      ),
+      and(askless, lt(wakePendingTable.emittedAt, cutoff))
+    )
+  );
+  if (!where) throw new Error("no condition for the undeliverable rows");
+  return where;
+}
 
 /** What one sweep pass removed, split by the predicate that removed it. */
 export interface WakePendingRetentionResult {
@@ -155,36 +210,9 @@ export async function runWakePendingRetentionSweep(
     .where(and(isNotNull(wakePendingTable.drainedAt), lt(wakePendingTable.drainedAt, cutoff)))
     .returning({ id: wakePendingTable.id });
 
-  // `${asksTable.id}::text`, not a cast of `ask_id` to uuid. `wake_pending.ask_id` is
-  // plain unconstrained text by design (ADR-029 records it as the sole such ref to an
-  // ask id), so it may hold a value that is not a uuid at all — one such row exists in
-  // production. Casting THAT side would raise `invalid input syntax for type uuid` and
-  // take the whole sweep down; casting the uuid side to text cannot fail. Same
-  // direction as the cockpit's own subquery in `ask-state-cache.ts`.
   const undeliverable = await db
     .delete(wakePendingTable)
-    .where(
-      and(
-        isNull(wakePendingTable.drainedAt),
-        or(
-          and(
-            isNotNull(wakePendingTable.parentSessionId),
-            notExists(
-              db
-                .select({ present: sql`1` })
-                .from(postgresSessions)
-                .where(sql`${postgresSessions.sessionId} = ${wakePendingTable.parentSessionId}`)
-            )
-          ),
-          notExists(
-            db
-              .select({ present: sql`1` })
-              .from(asksTable)
-              .where(sql`${asksTable.id}::text = ${wakePendingTable.askId}`)
-          )
-        )
-      )
-    )
+    .where(undeliverableRows(db, cutoff))
     .returning({ id: wakePendingTable.id });
 
   return {

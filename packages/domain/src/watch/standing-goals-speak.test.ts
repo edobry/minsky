@@ -1,0 +1,432 @@
+/**
+ * Main goals that stand still, part 2 (mt#6195): when a chat is told, when a goal reaches the
+ * principal's list, and what is shown when nobody could look. All data is made up.
+ */
+import { describe, expect, test } from "bun:test";
+import { MAX_WAKE_BODY_CHARS } from "../ask/wake-pending-repository";
+import type { Reading } from "./stalled-chats";
+import {
+  DEFAULT_STANDING_GOALS_CONFIG,
+  decideGoals,
+  type GoalReading,
+  type StepReading,
+} from "./standing-goals";
+import {
+  DEFAULT_SPEAK_CONFIG,
+  planSpeak,
+  standstillKey,
+  type GoalMessage,
+  type MessagesSwitch,
+  type ToldRecord,
+} from "./standing-goals-speak";
+import {
+  lookAtStandingGoals,
+  rememberLook,
+  type LookDeps,
+  type LookMemory,
+} from "./standing-goals-look";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/** The last work on the goal, 08:00 on the made-up day. */
+const START = Date.parse("2026-12-22T08:00:00Z");
+const at = (hour: number): number => START + (hour - 8) * HOUR;
+const CHAT = "Area supervisor";
+const ON: MessagesSwitch = { state: "on" };
+
+function step(overrides: Partial<StepReading> = {}): StepReading {
+  return {
+    id: "mt#11",
+    title: "A step",
+    status: "TODO",
+    kind: "implementation",
+    tags: "[]",
+    spec: "",
+    openDependencies: 0,
+    openAskIds: [],
+    workerRunning: false,
+    lastWorkMs: null,
+    pullRequestOpenedMs: null,
+    editedMs: null,
+    claimedMs: null,
+    createdMs: START - 48 * HOUR,
+    ...overrides,
+  };
+}
+
+function goal(overrides: Partial<GoalReading> = {}): GoalReading {
+  return {
+    id: "mt#10",
+    title: "Move the services",
+    status: "IN-PROGRESS",
+    chat: CHAT,
+    conversationId: "11111111-1111-4111-8111-111111111111",
+    createdMs: START - 24 * HOUR,
+    steps: [],
+    workerRunning: false,
+    lastWorkMs: START,
+    lastStepClosedMs: null,
+    chatRunning: true,
+    busyStretches: 12,
+    explained: new Map(),
+    ...overrides,
+  };
+}
+
+function plan(
+  goals: GoalReading[],
+  nowMs: number,
+  told: ToldRecord[] = [],
+  messages: MessagesSwitch = ON
+) {
+  const look = decideGoals({ ok: true, value: goals }, nowMs);
+  return planSpeak(look, new Map(told.map((record) => [record.key, record])), nowMs, messages);
+}
+
+/** A store and a clock in memory, for looks that follow each other. */
+function day(read: (nowMs: number) => Reading<GoalReading[]>, messages: MessagesSwitch = ON) {
+  const told = new Map<string, ToldRecord>();
+  const sent: Array<{ atMs: number; message: GoalMessage }> = [];
+  let memory: LookMemory | null = null;
+  let nowMs = START;
+  const deps: LookDeps = {
+    now: () => nowMs,
+    read: async (now) => read(now),
+    told: async () => told,
+    tell: async (message, now) => {
+      if (told.has(message.key)) return false;
+      told.set(message.key, { key: message.key, toldMs: now, pickedUpMs: null });
+      sent.push({ atMs: now, message });
+      return true;
+    },
+    messages: async () => messages,
+    loadMemory: async () => memory,
+    saveMemory: async (next) => {
+      memory = next;
+    },
+  };
+  return {
+    sent,
+    told,
+    lookAt: (hour: number) => {
+      nowMs = at(hour);
+      return lookAtStandingGoals(deps);
+    },
+    setMemory: (next: LookMemory | null) => {
+      memory = next;
+    },
+  };
+}
+
+describe("a day in the shape of 2026-12-22", () => {
+  /** One goal without an open child that last moved at 08:00, and one with a worker. */
+  const read = (nowMs: number): Reading<GoalReading[]> => ({
+    ok: true,
+    value: [
+      goal(),
+      goal({
+        id: "mt#20",
+        title: "Keep the tests green",
+        chat: "Tests supervisor",
+        conversationId: "22222222-2222-4222-8222-222222222222",
+        steps: [step({ id: "mt#21", workerRunning: true, lastWorkMs: nowMs })],
+      }),
+    ],
+  });
+
+  test("the chat is told at 11:00, once, and the goal is on the list at 13:00", async () => {
+    const run = day(read);
+    const lines = new Map<number, string[]>();
+    for (let hour = 8; hour <= 14; hour++) {
+      const { list } = await run.lookAt(hour);
+      lines.set(
+        hour,
+        list.lines.map((line) => `${line.goalId}:${line.kind}`)
+      );
+    }
+    expect(run.sent.map((entry) => [entry.atMs, entry.message.goalId])).toEqual([
+      [at(11), "mt#10"],
+    ]);
+    expect(lines.get(11)).toEqual([]);
+    expect(lines.get(12)).toEqual([]);
+    expect(lines.get(13)).toEqual(["mt#10:stands-still"]);
+    expect(lines.get(14)).toEqual(["mt#10:stands-still"]);
+  });
+
+  test("the goal that moves gives no message and no line", async () => {
+    const run = day(read);
+    for (let hour = 8; hour <= 14; hour++) {
+      const { list } = await run.lookAt(hour);
+      expect(list.lines.some((line) => line.goalId === "mt#20")).toBe(false);
+    }
+    expect(run.sent.some((entry) => entry.message.goalId === "mt#20")).toBe(false);
+  });
+
+  test("the line goes away when the goal moves", async () => {
+    let movedMs: number | null = null;
+    const run = day((nowMs) => ({
+      ok: true,
+      value: [goal({ lastWorkMs: movedMs !== null && movedMs <= nowMs ? movedMs : START })],
+    }));
+    for (const hour of [11, 13]) await run.lookAt(hour);
+    movedMs = at(13) + 30 * MINUTE;
+    expect((await run.lookAt(14)).list.lines).toEqual([]);
+  });
+});
+
+describe("one look", () => {
+  test("a second look in the same hour writes nothing", async () => {
+    const run = day(() => ({ ok: true, value: [goal()] }));
+    const first = await run.lookAt(11);
+    const second = await run.lookAt(11);
+    expect(first.sent).toHaveLength(1);
+    expect(second.sent).toEqual([]);
+    expect(run.told.size).toBe(1);
+  });
+
+  test("a failed read is 'could not look', and nobody is told", async () => {
+    const run = day(() => ({ ok: false, reason: "the goals and their steps: timeout" }));
+    const { list, sent } = await run.lookAt(12);
+    expect(list.state).toBe("could-not-look");
+    expect(list.reason).toContain("timeout");
+    expect(list.lines).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  test("when what was told cannot be read, nobody is told and the list says so", async () => {
+    const run = day(() => ({ ok: true, value: [goal()] }));
+    const deps: LookDeps = {
+      now: () => at(11),
+      read: async () => ({ ok: true, value: [goal()] }),
+      told: async () => {
+        throw new Error("connection refused");
+      },
+      tell: async () => {
+        throw new Error("must not be called");
+      },
+      messages: async () => ON,
+      loadMemory: async () => null,
+      saveMemory: async () => undefined,
+    };
+    const { list, sent } = await lookAtStandingGoals(deps);
+    expect(list.state).toBe("could-not-look");
+    expect(list.reason).toContain("connection refused");
+    expect(sent).toEqual([]);
+    expect(run.sent).toEqual([]);
+  });
+
+  test("a message that could not be written is named, and tried again at the next look", async () => {
+    let fail = true;
+    const told = new Map<string, ToldRecord>();
+    const deps: LookDeps = {
+      now: () => at(11),
+      read: async () => ({ ok: true, value: [goal()] }),
+      told: async () => told,
+      tell: async (message, now) => {
+        if (fail) throw new Error("disk full");
+        told.set(message.key, { key: message.key, toldMs: now, pickedUpMs: null });
+        return true;
+      },
+      messages: async () => ON,
+      loadMemory: async () => null,
+      saveMemory: async () => undefined,
+    };
+    const first = await lookAtStandingGoals(deps);
+    expect(first.sent).toEqual([]);
+    expect(first.list.notes.map((note) => note.kind)).toContain("could-not-tell");
+    fail = false;
+    expect((await lookAtStandingGoals(deps)).sent).toHaveLength(1);
+  });
+
+  test("a dry run says what it would send and writes nothing", async () => {
+    const run = day(() => ({ ok: true, value: [goal()] }));
+    const deps: LookDeps = {
+      now: () => at(11),
+      read: async () => ({ ok: true, value: [goal()] }),
+      told: async () => run.told,
+      tell: async () => {
+        throw new Error("a dry run must not write");
+      },
+      messages: async () => ON,
+      loadMemory: async () => null,
+      saveMemory: async () => {
+        throw new Error("a dry run must not write");
+      },
+    };
+    const result = await lookAtStandingGoals(deps, { dryRun: true });
+    expect(result.sent).toEqual([]);
+    expect(result.wouldSend.map((message) => message.goalId)).toEqual(["mt#10"]);
+  });
+});
+
+describe("what the chat is told", () => {
+  test("it names at most three steps and fits into one message", () => {
+    const steps = [1, 2, 3, 4, 5].map((n) =>
+      step({ id: `mt#3${n}`, title: `Step number ${n} `.repeat(12) })
+    );
+    const { messages } = plan([goal({ steps, title: "A goal ".repeat(30) })], at(11));
+    expect(messages).toHaveLength(1);
+    const text = messages[0]?.text ?? "";
+    expect(text.length).toBeLessThanOrEqual(MAX_WAKE_BODY_CHARS);
+    expect(text).toContain("mt#31");
+    expect(text).toContain("mt#33");
+    expect(text).not.toContain("mt#34");
+    expect(text).toContain("2 more");
+    expect(messages[0]?.key).toBe(standstillKey("mt#10", START));
+  });
+
+  test("a goal without an open child task is told to file its steps", () => {
+    const { messages } = plan([goal()], at(11));
+    expect(messages[0]?.text).toContain("no open child task");
+  });
+
+  test("a chat that was told is not told again for the same standstill", () => {
+    const told = [{ key: standstillKey("mt#10", START), toldMs: at(11), pickedUpMs: at(11) }];
+    expect(plan([goal()], at(12), told).messages).toEqual([]);
+  });
+
+  test("a new standstill after work is a new message", () => {
+    const told = [{ key: standstillKey("mt#10", START), toldMs: at(11), pickedUpMs: at(11) }];
+    const later = goal({ lastWorkMs: at(14) });
+    expect(plan([later], at(17), told).messages).toHaveLength(1);
+  });
+});
+
+describe("the principal's list", () => {
+  const told = (toldMs: number, pickedUpMs: number | null = toldMs): ToldRecord[] => [
+    { key: standstillKey("mt#10", START), toldMs, pickedUpMs },
+  ];
+
+  test("a child task filed after the message gives the chat two more hours", () => {
+    const filed = goal({ steps: [step({ createdMs: at(12) })] });
+    expect(plan([filed], at(13), told(at(11))).lines).toEqual([]);
+    expect(plan([filed], at(14), told(at(11))).lines.map((line) => line.kind)).toEqual([
+      "stands-still",
+    ]);
+  });
+
+  test("a stated reason keeps the goal off the list", () => {
+    const stated = goal({ explained: new Map([["mt#10", at(12)]]) });
+    expect(plan([stated], at(13), told(at(11))).lines).toEqual([]);
+  });
+
+  test("a message nobody picked up is said to be so", () => {
+    const [line] = plan([goal()], at(13), told(at(11), null)).lines;
+    expect(line?.text).toContain("not picked up");
+  });
+
+  test("a step that waits for an open question goes there at once, with the question", () => {
+    const waiting = goal({ steps: [step({ openAskIds: ["ask#7"] })], lastWorkMs: at(9) });
+    const [line] = plan([waiting], at(10)).lines;
+    expect(line).toMatchObject({ kind: "waits-for-answer", askIds: ["ask#7"] });
+  });
+
+  test("a goal whose chat is not running is listed as that, after five hours", () => {
+    const gone = goal({ chatRunning: false, busyStretches: null, conversationId: null });
+    expect(plan([gone], at(12)).lines).toEqual([]);
+    const { lines, messages } = plan([gone], at(13));
+    expect(messages).toEqual([]);
+    expect(lines.map((line) => line.kind)).toEqual(["cannot-reach"]);
+    expect(lines[0]?.text).toContain("cannot reach this chat");
+  });
+
+  test("a goal whose chat is idle is listed as that, and the chat is not told", () => {
+    const idle = goal({ busyStretches: 0 });
+    const { lines, messages } = plan([idle], at(13));
+    expect(messages).toEqual([]);
+    expect(lines.map((line) => line.kind)).toEqual(["chat-idle"]);
+  });
+
+  test("a goal that could not be read is on the list as that", () => {
+    const unread = goal({ unreadable: "300 tasks below it, too many to read in one look" });
+    const [line] = plan([unread], at(9)).lines;
+    expect(line).toMatchObject({ kind: "could-not-look" });
+    expect(line?.text).toContain("300 tasks");
+  });
+});
+
+describe("the switch", () => {
+  test("switched off, no chat is told, and the list says why the goal is there", () => {
+    const off: MessagesSwitch = { state: "off" };
+    expect(plan([goal()], at(11), [], off).messages).toEqual([]);
+    const { lines, messages } = plan([goal()], at(13), [], off);
+    expect(messages).toEqual([]);
+    expect(lines.map((line) => line.kind)).toEqual(["messages-off"]);
+  });
+
+  test("a setting that could not be read sends nothing", () => {
+    const unknown: MessagesSwitch = { state: "unknown", reason: "bad yaml" };
+    expect(plan([goal()], at(11), [], unknown).messages).toEqual([]);
+  });
+
+  test("the list carries the state of the switch", async () => {
+    const run = day(() => ({ ok: true, value: [goal()] }), { state: "off" });
+    const { list, sent } = await run.lookAt(11);
+    expect(list.messages).toBe("off");
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("what is remembered between looks", () => {
+  const marks = [{ chat: CHAT, taskId: "mt#10" }];
+
+  test("a look after a pause notes that nobody looked", () => {
+    const before = rememberLook(null, marks, at(8));
+    const after = rememberLook(before, marks, at(14));
+    expect(after.gaps).toEqual([{ fromMs: at(8), toMs: at(14) }]);
+    expect(rememberLook(before, marks, at(9)).gaps).toEqual([]);
+  });
+
+  test("a mark that was set, moved or taken off is noted, each once", () => {
+    const first = rememberLook(null, marks, at(8));
+    expect(first.markChanges).toEqual([]);
+    const moved = rememberLook(first, [{ chat: CHAT, taskId: "mt#40" }], at(9));
+    expect(moved.markChanges).toEqual([{ atMs: at(9), chat: CHAT, from: "mt#10", to: "mt#40" }]);
+    const added = rememberLook(
+      moved,
+      [
+        { chat: CHAT, taskId: "mt#40" },
+        { chat: "Tests supervisor", taskId: "mt#20" },
+      ],
+      at(10)
+    );
+    expect(added.markChanges.at(-1)).toEqual({
+      atMs: at(10),
+      chat: "Tests supervisor",
+      from: null,
+      to: "mt#20",
+    });
+    const cleared = rememberLook(added, [{ chat: CHAT, taskId: "mt#40" }], at(11));
+    expect(cleared.markChanges.at(-1)).toMatchObject({ from: "mt#20", to: null });
+    expect(cleared.markChanges).toHaveLength(3);
+  });
+
+  test("a look that failed keeps the marks it knew, and old notes are dropped", () => {
+    const first = rememberLook(null, marks, at(8));
+    const failed = rememberLook(first, null, at(9));
+    expect(failed.marks).toEqual({ [CHAT]: "mt#10" });
+    expect(failed.markChanges).toEqual([]);
+    const gap = rememberLook(first, marks, at(14));
+    const muchLater = rememberLook(gap, marks, at(14) + DEFAULT_SPEAK_CONFIG.noteMs + HOUR);
+    expect(muchLater.gaps.some((entry) => entry.toMs === at(14))).toBe(false);
+  });
+
+  test("the list shows the pause and the changed mark", async () => {
+    const run = day(() => ({ ok: true, value: [goal()] }));
+    run.setMemory({
+      lastLookMs: at(2),
+      marks: { [CHAT]: "mt#99" },
+      gaps: [],
+      markChanges: [],
+    });
+    const { list } = await run.lookAt(9);
+    expect(list.notes.map((note) => note.kind).sort()).toEqual(["did-not-look", "mark-changed"]);
+    expect(list.goals).toBe(1);
+    expect(list.lookedAtMs).toBe(at(9));
+  });
+});
+
+test("the times: three hours of standstill, two more for the chat", () => {
+  expect(DEFAULT_STANDING_GOALS_CONFIG.stillMs).toBe(3 * HOUR);
+  expect(DEFAULT_SPEAK_CONFIG.reactionMs).toBe(2 * HOUR);
+});

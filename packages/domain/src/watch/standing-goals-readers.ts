@@ -306,6 +306,7 @@ export function assembleGoals(
       nowMs
     ),
     editedMs: latestOf([task.updatedMs], nowMs),
+    createdMs: task.createdMs,
     claimedMs: latestOf(
       rows.claims.filter((claim) => claim.task === task.id).map((claim) => claim.atMs),
       nowMs
@@ -340,6 +341,7 @@ export function assembleGoals(
         title: task?.title ?? "",
         status: task?.status ?? "",
         chat: mark.chat,
+        conversationId: mark.conversationId,
         createdMs: task?.createdMs ?? nowMs,
         steps: [],
         workerRunning: false,
@@ -363,6 +365,7 @@ export function assembleGoals(
       title: task.title,
       status: task.status,
       chat: mark.chat,
+      conversationId: mark.conversationId,
       createdMs: task.createdMs,
       steps: steps.map(stepOf),
       workerRunning: own.some((entry) => entry.workerRunning),
@@ -543,16 +546,19 @@ async function queryRowsOf(
         case when event_type::text = 'pr.merged' or payload->>'newStatus' in (${closed})
           then id end ${limit}`);
     // One row per worker: merged per task, an old worker's last tool call hid a newer worker.
+    // A worker that names no task counts for the step whose workspace it was given (mt#6195).
     const workers = await read(sql`
-      select w.task_id as task, ${ms(sql`w.started_at`)} as started,
+      select case when w.task_id like '%#%' then w.task_id else s.task_id end as task,
+        ${ms(sql`w.started_at`)} as started,
         ${ms(sql`max(p."timestamp")`)} as active,
         case when w.ended_at <= ${now} then ${ms(sql`w.ended_at`)} end as ended,
         (w.ended_at is null and w.parent_agent_session_id is not null
           and w.started_at > ${now} - make_interval(hours => ${WORKER_HOURS}::int)) as running
       from subagent_invocations w left join agent_tool_call_projection p
         on p.agent_session_id = ${WORKER_CALLS_PREFIX} || w.agent_session_id and p."timestamp" <= ${now}
-      where ${inScope(sql`w.task_id`)} and w.started_at <= ${now}
-      group by w.id ${limit}`);
+        left join sessions s on s.session = w.subagent_session_id and w.task_id not like '%#%'
+      where (${inScope(sql`w.task_id`)} or ${inScope(sql`s.task_id`)}) and w.started_at <= ${now}
+      group by w.id, s.task_id ${limit}`);
     const workspaces = await read(sql`
       select task_id as task, ${ms(sql`max(last_activity_at::timestamptz)`)} as used from sessions
       where ${inScope(sql`task_id`)} and last_activity_at is not null and last_activity_at <> ''

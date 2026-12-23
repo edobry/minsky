@@ -31,7 +31,13 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { WAKE_PENDING_DELIVERED_RETENTION_MS } from "./wake-pending-retention";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { drizzle } from "drizzle-orm/postgres-js";
+import {
+  ASKLESS_KEY_PATTERN,
+  undeliverableRows,
+  WAKE_PENDING_DELIVERED_RETENTION_MS,
+} from "./wake-pending-retention";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -72,5 +78,27 @@ describe("WAKE_PENDING_DELIVERED_RETENTION_MS", () => {
     // ceiling doubled (14 days), kept only because the ceiling was unenforced. A revert
     // to it should be a deliberate act with a stated reason, not a silent regression.
     expect(WAKE_PENDING_DELIVERED_RETENTION_MS).toBeLessThan(2 * ATTRIBUTION_CEILING_MS);
+  });
+});
+
+describe("the undelivered rows a sweep removes (mt#6195)", () => {
+  // Builds the statement and never runs it: no connection is opened.
+  const query = new PgDialect().sqlToQuery(
+    undeliverableRows(drizzle.mock(), new Date("2026-12-22T00:00:00Z"))
+  );
+
+  test("a message without an ask behind it is not removed for 'its ask does not exist'", () => {
+    expect(query.sql).toMatch(/not \("wake_pending"\."ask_id" like \$\d+\) and not exists/);
+    expect(query.params).toContain(ASKLESS_KEY_PATTERN);
+  });
+
+  test("such a message goes when nobody picked it up within the retention window", () => {
+    expect(query.sql).toMatch(
+      /"wake_pending"\."ask_id" like \$\d+ and "wake_pending"\."emitted_at" < \$\d+/
+    );
+  });
+
+  test("only undelivered rows are touched", () => {
+    expect(query.sql).toMatch(/^\(?"wake_pending"\."drained_at" is null and/);
   });
 });

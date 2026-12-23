@@ -386,6 +386,9 @@ describe("a goal with too many tasks below it", () => {
   });
 });
 
+/** How the query for the workers begins. */
+const WORKERS_QUERY = "from subagent_invocations w";
+
 describe("the queries", () => {
   /** A database that records each query and answers the workers and events queries. */
   function fakeDatabase(answers: { workers?: unknown[]; events?: unknown[] }) {
@@ -395,7 +398,7 @@ describe("the queries", () => {
       execute: async (query: SQL) => {
         const text = dialect.sqlToQuery(query).sql.replace(/\s+/g, " ");
         texts.push(text);
-        if (text.includes("from subagent_invocations w")) return answers.workers ?? [];
+        if (text.includes(WORKERS_QUERY)) return answers.workers ?? [];
         if (text.includes("from system_events")) return answers.events ?? [];
         return [];
       },
@@ -423,6 +426,20 @@ describe("the queries", () => {
     expect(many.texts).toHaveLength(one.texts.length);
   });
 
+  test("a worker that names no task counts for the step whose workspace it was given", async () => {
+    const { db, texts } = fakeDatabase({
+      workers: [{ task: STEP, started: NOW - 20 * MINUTE, active: NOW - 5 * MINUTE, ended: null }],
+    });
+    const found = await queryGoalRows(db, [GOAL], [], NOW);
+    const text = find(texts, WORKERS_QUERY);
+    expect(text).toContain("case when w.task_id like '%#%' then w.task_id else s.task_id end");
+    expect(text).toContain(
+      "left join sessions s on s.session = w.subagent_session_id and w.task_id not like '%#%'"
+    );
+    expect(text).toContain("group by w.id, s.task_id");
+    expect(found.workers[0]?.task).toBe(STEP);
+  });
+
   test("workers come one row per worker, so each keeps its own last sign of work", async () => {
     const { db, texts } = fakeDatabase({
       workers: [
@@ -431,7 +448,7 @@ describe("the queries", () => {
       ],
     });
     const found = await queryGoalRows(db, [GOAL], [], NOW);
-    expect(find(texts, "from subagent_invocations w")).toContain("group by w.id");
+    expect(find(texts, WORKERS_QUERY)).toContain("group by w.id");
     expect(found.workers).toEqual([
       {
         task: STEP,
