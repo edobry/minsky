@@ -30,6 +30,10 @@ export class ServerRestart {
   private readonly pauses = new Set<() => void>();
   private readonly ended = new Set<object>();
 
+  get isDue(): boolean {
+    return this.due;
+  }
+
   /** How many calls ended their wait early. */
   get endedWaits(): number {
     return this.ended.size;
@@ -59,6 +63,11 @@ export class ServerRestart {
 }
 
 const hosting = new AsyncLocalStorage<{ restart: ServerRestart }>();
+
+/** Whether the server that runs this call waits for its calls to end, to restart after them. */
+export function isRestartDue(): boolean {
+  return hosting.getStore()?.restart.isDue ?? false;
+}
 
 /**
  * The pause between two looks of a wait. Resolves to true, at once, when the server has to restart:

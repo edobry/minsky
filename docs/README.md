@@ -43,6 +43,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 ### Git Workflows
 
 - [**PR Workflow**](./pr-workflow.md) — Pull request preparation and approval workflows
+- [**The check before a merge**](./merge-check.md) — why a merge was refused, what to do, and how to switch the check off
 
 ### Configuration
 
