@@ -308,9 +308,10 @@ import without triggering the stdin-blocking entry point. See
 - **Event**: PostToolUse (session_pr_merge, merge_pull_request)
 - **Input**: None used from stdin
 - **Env vars**: `CLAUDE_PROJECT_DIR`
-- **Output (stdout)**: Plain text warning if MCP server source changed. If the checkout could not be
-  updated, or there is something else to say about it, one JSON object instead (`systemMessage` +
-  `additionalContext`), which reaches the agent and the user and also carries the warning
+- **Output (stdout)**: Nothing, unless the checkout could not be updated or there is something else
+  to say about it. Then one JSON object (`systemMessage` + `additionalContext`), which reaches the
+  agent and the user. It says nothing about changed server code: the MCP server restarts itself,
+  and `mcp-daemon-staleness-detector` tells the agent
 - **Output (stderr)**: None, except the shared exec helper's warning if git cannot be started
 - **Exit code**: Always 0, the documented one for JSON output; a failed pull is reported in the JSON
 - **Timeout**: 20s; the hook stops its own pull at 17s and any other git command at 19s, so that it
@@ -323,7 +324,10 @@ applies, pops or drops one.
 
 If another git process holds a lock, any git command here waits and tries again, with pauses of 0.1s
 to 2s and no new attempt after 14s. The pull also tries again if another fetch moved the ref under
-it. No other failure is retried.
+it. If another fetch wrote `FETCH_HEAD` while the pull was using it (git then says "Cannot
+fast-forward to multiple branches" or "not something we can merge in"), it tries again within the
+same limits with `git fetch --no-write-fetch-head origin main` and `git merge --ff-only` of
+`origin/main`, which do not use that file. No other failure is retried.
 
 1. Names any `post-merge-pull: auto-stash` entry less than a day old, left by the version of this
    hook that stashed
@@ -331,7 +335,8 @@ it. No other failure is retried.
 3. Pulls: `git pull --ff-only origin main`, which goes around edits to files the update leaves alone
 4. If git refuses because the same files changed: merges the edits onto the new main as a tree
    object, moves the files straight to it, advances the branch, then runs the post-merge git hook.
-   If they conflict, or a file changes meanwhile, leaves everything as it was and says so
+   If they conflict, or a file changes meanwhile, leaves everything as it was and says so. If the
+   last step, unstaging the edits, fails, says that they are safe but staged, and how to unstage
 5. If the branch was locked, git has moved the files but not the branch. Finishes with
    `git merge --ff-only <that commit>` once the lock is gone
 6. If the pull failed in any other way, or step 5 did: says that the checkout is behind, why, and
@@ -341,8 +346,6 @@ it. No other failure is retried.
    them. If the checkout has the update although the pull
    failed, says that instead, and that the post-merge git hook may be unfinished. For a git command
    that `block-git-gh-cli` refuses, it says what agents do instead: use a tool, or tell the user
-7. Records HEAD after pull
-8. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
 
 ---
 

@@ -53,6 +53,7 @@ describe("buildPersistableOutcomes", () => {
       passed: 1,
       failed: 0,
       missing: 1,
+      cleanupFailed: 0,
       allPassed: true,
       results: [
         makeResult({ guardName: "has-canary", passed: true }),
@@ -69,6 +70,7 @@ describe("buildPersistableOutcomes", () => {
       passed: 1,
       failed: 1,
       missing: 0,
+      cleanupFailed: 0,
       allPassed: false,
       results: [
         makeResult({ guardName: "guard-pass", source: "registry", expects: "deny", passed: true }),
@@ -106,6 +108,7 @@ describe("buildPersistableOutcomes", () => {
       passed: 0,
       failed: 0,
       missing: 0,
+      cleanupFailed: 0,
       allPassed: true,
       results: [],
     };

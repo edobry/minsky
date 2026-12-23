@@ -51,8 +51,8 @@ export const HOOK_SUITE: FolderSuite = {
   dir: HOOKS_DIR,
   preloads: ["./tests/setup.ts"],
   runTogether: [
-    // Both run every guard's canary, and some canaries keep state under one fixed name in
-    // ~/.local/state/minsky/turn-end-scan and /tmp.
+    // Both run every guard's canary. They were grouped when some canaries kept state under one
+    // fixed name in ~/.local/state/minsky/turn-end-scan and /tmp, which they no longer do.
     ["canary-runner", "guard-feedback-shape"],
   ].map((names) => names.map((name) => `${HOOKS_DIR}/${name}.test.ts`)),
 };

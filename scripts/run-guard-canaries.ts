@@ -244,13 +244,15 @@ async function main(): Promise<void> {
     }
     console.log("");
     console.log(
-      `Total: ${report.total}  Passed: ${report.passed}  Failed: ${report.failed}  Missing: ${report.missing}`
+      `Total: ${report.total}  Passed: ${report.passed}  Failed: ${report.failed}  Missing: ${report.missing}  Cleanup failed: ${report.cleanupFailed}`
     );
-    console.log(
-      report.allPassed
-        ? "PASS — every declared canary fired as expected."
-        : "FAIL — at least one canary did not fire as expected (see FAIL lines above)."
-    );
+    if (report.allPassed) console.log("PASS — every declared canary fired as expected.");
+    if (report.failed > 0) {
+      console.log("FAIL — at least one canary did not fire as expected (see FAIL lines above).");
+    }
+    if (report.cleanupFailed > 0) {
+      console.log("FAIL — at least one canary could not clean up (see the lines above).");
+    }
   }
 
   // mt#4007: persist AFTER stdout is fully written, so a slow/failing DB
