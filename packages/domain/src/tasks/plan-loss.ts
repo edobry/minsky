@@ -14,9 +14,9 @@
  * What counts as a successor of a lost line:
  * - a criterion in the new text that shares about half of its words (a
  *   rewording: it passes and is reported), or
- * - a note that says what happened. A note covers ONE line: it is the only
- *   line put in the place of the only criterion lost there. Several lines are
- *   covered only by a note that quotes each of them. A plain sentence is a
+ * - a note that says what happened. A note covers ONE line: the only
+ *   criterion lost in that changed stretch. Where several are lost there, only
+ *   a note that quotes a line covers it. A plain sentence is a
  *   note when it has a word such as "moved" or "dropped"; a list item, which
  *   may be a new criterion, only when it also names a date, a task or a pull
  *   request. Every line excused this way is reported (`excused`).
@@ -400,10 +400,14 @@ function noteFor(criterion: Criterion, hunk: Hunk, unmatched: Criterion[]): stri
   // A note that quotes the line stands for it, however many lines it quotes.
   const naming = notes.find((l) => normalizeLine(l).includes(criterion.norm));
   if (naming) return naming;
-  // Otherwise one note stands for one line: nothing else was put there and
-  // nothing else was lost there.
+  // Otherwise one note stands for one line, so only where one line was lost.
   const lostHere = unmatched.filter((c) => c.line >= hunk.removed[0] && c.line < hunk.removed[1]);
-  return lostHere.length === 1 && added.length === 1 ? notes[0] : undefined;
+  if (lostHere.length !== 1) return undefined;
+  // A note with a date, a task or a pull request may stand among other new
+  // lines (a wrapped sentence, the criterion that replaces the old one). A
+  // bare word such as "dropped" counts only when nothing else was put there.
+  const dated = added.find((l) => MOVED_TO_TASK.test(l) || DATED_NOTE.test(l));
+  return dated ?? (added.length === 1 ? notes[0] : undefined);
 }
 
 /** Boxes that are neither ticked nor accounted for under "Removed from the plan". */

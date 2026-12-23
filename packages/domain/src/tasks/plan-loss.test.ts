@@ -58,6 +58,16 @@ describe("checkPlanEdit: nothing to ask", () => {
     expect(check.reworded).toEqual([{ from: RETRY.slice(6), to: next }]);
   });
 
+  test("a dated note among other new lines stands for the one line lost there", () => {
+    const note = "Narrowed on 2026-03-10 after the review: retries belong to the uploader.";
+    const check = checkPlanEdit(
+      BASE,
+      BASE.replace(RETRY, `${note}\n- [ ] The log names every file that was skipped.`)
+    );
+    expect(check.lost).toEqual([]);
+    expect(check.excused).toEqual([{ line: RETRY.slice(6), note }]);
+  });
+
   test("a note that names the lines it stands for covers them, and the result says so", () => {
     const after = BASE.replace(
       `- [ ] The export writes one file per day.\n${RETRY}`,
