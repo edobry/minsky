@@ -57,18 +57,29 @@ describe("mt#5015 SC2 — when init warns about a non-GitHub remote", () => {
   });
 });
 
-/** `readOriginRemote` against a fresh repository whose `origin` URL is `url`. */
+/**
+ * `readOriginRemote` against a fresh repository whose `origin` URL is `url`.
+ *
+ * `GIT_DIR` and its relatives override `-C`, and a git hook can leave them set.
+ * They are removed for the duration, so that neither the setup nor the read can
+ * reach the repository they name.
+ */
 function originReadFor(url: string): string | null {
+  const inherited = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG"].flatMap((name) => {
+    const value = process.env[name];
+    delete process.env[name];
+    return value === undefined ? [] : [[name, value] as const];
+  });
   const dir = mkdtempSync(join(tmpdir(), "minsky-origin-"));
+  const git = (args: string[]) =>
+    execFileSync("git", args, { env: { ...process.env }, stdio: "ignore", timeout: 5000 });
   try {
-    execFileSync("git", ["init", "--quiet", dir], { stdio: "ignore", timeout: 5000 });
-    execFileSync("git", ["-C", dir, "config", "remote.origin.url", url], {
-      stdio: "ignore",
-      timeout: 5000,
-    });
+    git(["init", "--quiet", dir]);
+    git(["-C", dir, "config", "remote.origin.url", url]);
     return readOriginRemote(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    for (const [name, value] of inherited) process.env[name] = value;
   }
 }
 
