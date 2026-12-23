@@ -2659,8 +2659,8 @@ if (import.meta.main) {
 
   // When permitting (not blocking), include any aggregated warnings in
   // hookSpecificOutput.additionalContext so host UIs that only surface
-  // hookSpecificOutput content (not stdout) still see them. stdout is kept
-  // for log-grep compatibility.
+  // hookSpecificOutput content still see them. The log lines above go to
+  // stderr; stdout carries this JSON object alone (mt#6007).
   if (result.warnings.length > 0) {
     writeOutput({
       hookSpecificOutput: {

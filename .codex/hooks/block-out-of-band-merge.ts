@@ -319,27 +319,30 @@ export function scanForTriggerPhrases(body: string): PhraseMatch[] {
 // ---------------------------------------------------------------------------
 
 /**
- * Extract a PR number from a `gh api PUT .../pulls/<N>/merge` command string.
+ * The merge a `gh api PUT .../pulls/<N>/merge` command string asks for: the first one in it.
  *
- * Matches the same `/pulls/<N>/merge` pattern as block-subagent-bypass-merge.ts.
- * Returns null if no PR number is found (the merge command isn't the bypass-merge
- * shape, or it uses an env-var URL where the PR number isn't visible at parse time).
+ * Matches the same `/pulls/<N>/merge` pattern as block-subagent-bypass-merge.ts. Returns null if
+ * no PR number is found (the merge command isn't the bypass-merge shape, or it uses an env-var
+ * URL where the PR number isn't visible at parse time).
+ *
+ * `repo` is the `owner/repo` named in that same path, or null when it names none: gh's own
+ * `{owner}/{repo}` placeholders and shell variables are not names, and the folder's repository
+ * stands for them. Both values come from ONE match, so that in a chained command the number of
+ * one call is never paired with the repository of another (mt#6007).
  */
-export function extractPrNumberFromGhApiCommand(command: string): number | null {
-  const m = /\/pulls\/(\d+)\/merge\b/.exec(command);
+export function extractMergeFromGhApiCommand(
+  command: string
+): { repo: string | null; prNumber: number } | null {
+  const m = /(?:\brepos\/([\w.-]+)\/([\w.-]+))?\/pulls\/(\d+)\/merge\b/.exec(command);
   if (!m) return null;
-  const n = parseInt(m[1] as string, 10);
-  return Number.isFinite(n) ? n : null;
+  const prNumber = parseInt(m[3] as string, 10);
+  if (!Number.isFinite(prNumber)) return null;
+  return { repo: m[1] && m[2] ? `${m[1]}/${m[2]}` : null, prNumber };
 }
 
-/**
- * The `owner/repo` a `gh api` merge command names in its path, or null when it names none:
- * gh's own `{owner}/{repo}` placeholders and shell variables are not names, and the folder's
- * repository stands for them.
- */
-export function extractRepoFromGhApiCommand(command: string): string | null {
-  const m = /\brepos\/([\w.-]+)\/([\w.-]+)\/pulls\/\d+\/merge\b/.exec(command);
-  return m ? `${m[1]}/${m[2]}` : null;
+/** The PR number of {@link extractMergeFromGhApiCommand}, or null. */
+export function extractPrNumberFromGhApiCommand(command: string): number | null {
+  return extractMergeFromGhApiCommand(command)?.prNumber ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -494,7 +497,8 @@ if (import.meta.main) {
   // mt#2617: otherwise derive owner/repo from the git remote instead of hardcoding
   // "edobry/minsky" (consistent with the other three merge gates — no gh
   // call was ever attempted before repo resolution, so this adds no calls).
-  const repo = extractRepoFromGhApiCommand(command) ?? deriveRepoFromGit(repoDir);
+  const named = extractMergeFromGhApiCommand(command);
+  const repo = named?.repo ?? deriveRepoFromGit(repoDir);
   if (!repo) {
     // mt#2617 R1 BLOCKING #1: fail-open WITH an audit signal, matching the
     // transport-error fail-open paths below, instead of a silent exit.
@@ -536,7 +540,7 @@ if (import.meta.main) {
     prNumber = resolved.prNumber;
     body = resolved.body;
   } else if (toolName === "Bash" || toolName === "mcp__minsky__session_exec") {
-    const extractedPrNumber = extractPrNumberFromGhApiCommand(command);
+    const extractedPrNumber = named?.prNumber ?? null;
     // If no PR-merge endpoint in the command, this isn't a merge — allow silently.
     if (extractedPrNumber === null) recordAndExit("allow");
     const resolved = fetchPrBody(repo, extractedPrNumber, { cwd: input.cwd, timeout: ghTimeoutMs });

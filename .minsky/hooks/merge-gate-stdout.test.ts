@@ -8,11 +8,11 @@
 
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- real subprocesses need real repositories and state folders
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification: a real OS temp dir
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { extractRepoFromGhApiCommand } from "./block-out-of-band-merge";
+import { extractMergeFromGhApiCommand } from "./block-out-of-band-merge";
 
 const FORGE = join(import.meta.dir, "../../tests/fixtures/merge-gate-forge.ts");
 const REVIEW_GATE = "require-review-before-merge";
@@ -21,6 +21,7 @@ const OOB_GATE = "block-out-of-band-merge";
 const BYPASS_CHECKS_GATE = "require-checks-on-bypass-merge";
 const LOOP_GATE = "loop-preflight-pr-merge-check";
 const PARALLEL_GATE = "parallel-work-guard";
+const FRESHNESS_GATE = "check-branch-fresh";
 const MERGE_TOOL = "mcp__minsky__session_pr_merge";
 const SKIP_SMOKE_CHECK = "MINSKY_SKIP_SMOKE_CHECK";
 const SKIP_REQUIRED_CHECKS = "MINSKY_SKIP_REQUIRED_CHECKS";
@@ -180,9 +181,19 @@ describe("an override line without a refusal stays visible", () => {
 describe("out-of-band check on a gh api merge", () => {
   test("a command that names no repository leaves it to the folder", () => {
     const placeholder = "gh api -X PUT repos/{owner}/{repo}/pulls/2/merge";
-    expect(extractRepoFromGhApiCommand(placeholder)).toBeNull();
-    expect(extractRepoFromGhApiCommand('gh api -X PUT "repos/$REPO/pulls/2/merge"')).toBeNull();
+    expect(extractMergeFromGhApiCommand(placeholder)).toEqual({ repo: null, prNumber: 2 });
+    expect(extractMergeFromGhApiCommand('gh api -X PUT "repos/$REPO/pulls/2/merge"')).toEqual({
+      repo: null,
+      prNumber: 2,
+    });
     const r = run(OOB_GATE, "Bash", { command: placeholder });
+    expectRefusal(r.stdout, "PR #2");
+  });
+
+  test("a chained command: number and repository come from the same call", () => {
+    const command =
+      "gh api -X PUT repos/{owner}/{repo}/pulls/2/merge && gh api -X PUT repos/example/other/pulls/3/merge";
+    const r = run(OOB_GATE, "Bash", { command });
     expectRefusal(r.stdout, "PR #2");
   });
 
@@ -191,4 +202,25 @@ describe("out-of-band check on a gh api merge", () => {
     const r = run(OOB_GATE, "Bash", { command }, {}, otherRepo);
     expectRefusal(r.stdout, "PR #2");
   });
+});
+
+test("the freshness check's note about a running merge is the only thing on stdout", () => {
+  const merging = initRepo("https://github.com/example/fixture.git");
+  try {
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- git's own marker of a running merge
+    writeFileSync(join(merging, ".git", "MERGE_HEAD"), `${"0".repeat(40)}\n`);
+    const { stdout, stderr } = run(
+      FRESHNESS_GATE,
+      "mcp__minsky__session_commit",
+      { message: "fix: a test commit" },
+      {},
+      merging
+    );
+    const answer = JSON.parse(stdout);
+    expect(answer.hookSpecificOutput.additionalContext).toContain("merge-in-progress");
+    expect(stderr).toContain("merge-in-progress");
+  } finally {
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the real dir created above
+    rmSync(merging, { recursive: true, force: true });
+  }
 });

@@ -76,8 +76,8 @@ core both this sweep and the duplicate-child matcher use), which checks, in orde
 Any active override is **logged to stderr** — the legacy env path keeps its
 original audit-line shape (`OVERRIDE active (MINSKY_FORCE_PARALLEL=1) — task=<id> ts=<iso>`);
 the unified-env and grant paths log `OVERRIDE active — task=<id> source=<env|grant>` with the
-grant's reason verbatim when present. The line is visible in the session transcript but is
-**not** written to a durable audit file — once the session log is rotated, the record is gone
+grant's reason verbatim when present. The line is hook log output: it does not reach
+the agent, and it is **not** written to a durable audit file — once that log is gone, so is the record
 (the grant FILE itself persists as the durable record for grant-sourced overrides). Use only
 when parallel work has been explicitly acknowledged — the grant's mandatory `--reason` is
 where the agent's overlap analysis (e.g. region-disjointness verified against the PR diff)
