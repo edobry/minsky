@@ -20,6 +20,28 @@ interface ProjectContextInputs {
   error?: string;
 }
 
+/** The current branch, or "unknown" when git cannot say. */
+export async function readCurrentBranch(
+  gitService: Pick<GitService, "getCurrentBranch" | "execInRepository">,
+  workspacePath: string
+): Promise<string> {
+  try {
+    return await gitService.getCurrentBranch(workspacePath);
+  } catch {
+    // intentional-swallow: the direct git command below is the fallback
+    try {
+      const out = await gitService.execInRepository(
+        workspacePath,
+        "git rev-parse --abbrev-ref HEAD"
+      );
+      return out.trim();
+    } catch {
+      // intentional-swallow: the context output shows "unknown"
+      return "unknown";
+    }
+  }
+}
+
 export const ProjectContextComponent: ContextComponent = {
   id: "project-context",
   name: "Project Context",
@@ -44,20 +66,7 @@ export const ProjectContextComponent: ContextComponent = {
         repositoryType = "git";
 
         // Get branch information separately
-        try {
-          branch = await gitService.getCurrentBranch(workspacePath);
-        } catch (branchError) {
-          // Fallback: try to get branch via execInRepository
-          try {
-            branch = await gitService.execInRepository(
-              workspacePath,
-              "rev-parse --abbrev-ref HEAD"
-            );
-            branch = branch.trim();
-          } catch {
-            branch = "unknown";
-          }
-        }
+        branch = await readCurrentBranch(gitService, workspacePath);
       } catch (gitError) {
         // Not a git repository or git not available
         hasGitRepo = false;
