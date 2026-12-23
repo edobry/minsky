@@ -19,6 +19,9 @@ import { emptyCounts, tallyTranscript } from "../../scripts/replay-compose-step"
 // All examples are made up. No text of a real chat belongs in this file.
 
 const CHAT = "chat-1";
+// Names of two result shapes, used by several tables.
+const KEY_VALUE = "key and value lines";
+const ALONE = "the message alone";
 const HELP_COMMAND = "minsky principal compose --help";
 const REQUEST = "Please fix the export.";
 const COMPOSE_TOOL = "mcp__minsky__principal_compose";
@@ -32,6 +35,8 @@ interface Fake extends ComposeStepDeps {
   noted: Set<string>;
   logs: Array<Record<string, unknown>>;
   transcript: string | Error;
+  /** The byte each read of the chat started at. */
+  reads: number[];
 }
 
 function fake(env: NodeJS.ProcessEnv = {}): Fake {
@@ -43,6 +48,7 @@ function fake(env: NodeJS.ProcessEnv = {}): Fake {
     noted,
     logs,
     transcript: "",
+    reads: [],
     env,
     now: () => NOW,
     io: {
@@ -57,9 +63,10 @@ function fake(env: NodeJS.ProcessEnv = {}): Fake {
         noted.add(id);
         return true;
       },
-      readTranscript() {
+      readTranscript(_path, fromByte = 0) {
         if (self.transcript instanceof Error) throw self.transcript;
-        return self.transcript;
+        self.reads.push(fromByte);
+        return Buffer.from(self.transcript).subarray(fromByte).toString("utf8");
       },
       appendLog: (record) => void logs.push(record),
     },
@@ -175,6 +182,8 @@ describe("isComposeDue", () => {
     calls: MIN_CALLS,
     composeCalls: 0,
     closed: false,
+    withheldTo: null,
+    noted: false,
   };
 
   test("a turn of Eugene's with 15 calls is due", () => {
@@ -205,6 +214,13 @@ describe("the state file", () => {
       calls: 3,
       composeCalls: 1,
       closed: false,
+      withheldTo: null,
+      noted: false,
+    });
+    expect(parseTurnState('{"starter":"eugene"}\nc\nw120\nc\nw300\nn\n')).toMatchObject({
+      calls: 2,
+      withheldTo: 300,
+      noted: true,
     });
     expect(parseTurnState('{"starter":"machine"}\nc\ns\n')).toMatchObject({
       startedAt: null,
@@ -530,19 +546,32 @@ describe("a compose run in the shell", () => {
     .join("\n");
 
   test.each([
-    ["key and value lines", keyValue],
+    [KEY_VALUE, keyValue],
     ["filtered output", filtered],
     ["JSON with its end cut off", cut],
-    ["the message alone", message],
+    [ALONE, message],
   ])("posted as returned, printed as %s, is composed", (_name, result) => {
     expect(classifyClosing(message, [result])).toBe("composed");
   });
 
   test.each([
-    ["key and value lines", keyValue],
-    ["the message alone", message],
+    [KEY_VALUE, keyValue],
+    [ALONE, message],
   ])("posted edited, printed as %s, is changed", (_name, result) => {
     expect(classifyClosing(edited, [result])).toBe("changed");
+  });
+
+  const short = "Done. Nothing is needed.";
+  test.each([
+    [KEY_VALUE, `composed: true\nmessage: ${short}\nmodel: m\nsuccess: true`],
+    [ALONE, `${short}\n`],
+    ["JSON with its end cut off", `{\n  "composed": true,\n  "message": "${short}",\n  "seco`],
+  ])("a short message posted as returned, printed as %s, is composed", (_name, result) => {
+    expect(classifyClosing(short, [result])).toBe("composed");
+  });
+
+  test("a short line that only occurs inside the printed text is not the message", () => {
+    expect(classifyClosing("Done.", ["composed: true\nmessage: Done. And more."])).toBe("changed");
   });
 
   test.each([
@@ -604,6 +633,65 @@ describe("a turn no person started", () => {
     deps.transcript = stored(startedBy("scheduled", 0, TIMER), queued(30, "human", REQUEST));
     run(prompt(REQUEST), deps);
     expect(atCall(deps)).toEqual([formatNote(15)]);
+  });
+
+  const events = (deps: Fake): unknown[] => deps.logs.map((l) => [l["event"], l["outcome"]]);
+  const withPath = { transcript_path: "/made-up/c.jsonl" };
+
+  /** A timer turn that reached its 15th call, so the note was withheld. */
+  function withheldTurn(): Fake {
+    const deps = fake();
+    deps.transcript = `${stored(startedBy("scheduled", 0, TIMER))}\n`;
+    run(prompt(TIMER), deps);
+    expect(atCall(deps)).toEqual([]);
+    return deps;
+  }
+
+  test("a message Eugene sends after the 15th call still brings the note, once", () => {
+    const deps = withheldTurn();
+    expect(calls(deps, 3, withPath)).toEqual([]);
+    deps.transcript += `${stored(queued(30, "human", REQUEST))}\n`;
+    expect(calls(deps, 3, withPath)).toEqual([formatNote(19)]);
+    run(stop("All checked."), deps);
+    expect(events(deps)).toEqual([
+      ["no-note", undefined],
+      ["note", undefined],
+      ["closing", "missed"],
+    ]);
+  });
+
+  test("a withheld turn reads only what was added since the last look", () => {
+    const deps = withheldTurn();
+    const length = Buffer.byteLength(String(deps.transcript));
+    calls(deps, 2, withPath);
+    expect(deps.reads).toEqual([0, length, length]);
+  });
+
+  test("a message after the last tool call leaves no missed line: no note was given", () => {
+    const deps = withheldTurn();
+    deps.transcript += `${stored(queued(30, "human", REQUEST))}\n`;
+    run(stop("All checked."), deps);
+    expect(events(deps)).toEqual([["no-note", undefined]]);
+  });
+
+  test.each([
+    ["typed just after it", -30, [typedAt(0, REQUEST)]],
+    ["long before this turn", -600, []],
+  ] as Array<[string, number, unknown[]]>)(
+    "an earlier timer turn does not count for Eugene's next one: %s",
+    (_name, seconds, rest) => {
+      const deps = fake();
+      deps.transcript = stored(startedBy("scheduled", seconds, TIMER), ...rest);
+      run(prompt(REQUEST), deps);
+      expect(atCall(deps)).toEqual([formatNote(15)]);
+    }
+  );
+
+  test("a prompt line stored a few seconds before the hook ran still counts", () => {
+    const deps = fake();
+    deps.transcript = stored(startedBy("scheduled", -5, TIMER));
+    run(prompt(TIMER), deps);
+    expect(atCall(deps)).toEqual([]);
   });
 
   test("an unreadable chat leaves the decision to the prompt, and says so", () => {
