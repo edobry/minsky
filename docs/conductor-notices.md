@@ -35,7 +35,9 @@ asks no provider anything.
    uses. The child never has the settings of that channel.
 
 The rules for using a reset are those of [`capacity recommend`](conductor-recommend.md#hard-work-and-a-recorded-fable-reset).
-A reset that [looks used](conductor-recommend.md#noticing-a-used-reset) is not named again.
+A reset that [looks used](conductor-recommend.md#noticing-a-used-reset) is not named again. To see
+that, the child asks the database only for the steps in which a week fell, and only while a week is
+at 95%, so a reset that stays recorded for months does not make the check larger.
 
 ## Why a message comes only once
 
@@ -44,7 +46,9 @@ A reset that [looks used](conductor-recommend.md#noticing-a-used-reset) is not n
 - A message is marked before it is handed over. If Ops ends in between, or the connection breaks
   after the request went out, it may have arrived, so it is not sent again. A missing message is
   better than a repeated one.
-- A waiting message takes the newest figures, and is dropped when it is no longer true.
+- A waiting message takes the newest figures, and is dropped when it is no longer true. One about a
+  nearly full week is dropped at the latest when that week renews or the named reset can no longer be
+  used, also when nothing could be read then.
 - What is already true when the loop first runs on a Mac is stored and not sent.
 - At most three messages in 24 hours, the ringing ones first, and one about stopped readings.
 - A message whose reading is more than a day old is not sent.
