@@ -473,13 +473,25 @@ simulated minutes of renewals and the local Cockpit response endpoint.
 ### 2.16 `capacity-notices` — the Ops loop that messages the principal about the Claude plan
 
 - **Class:** A (push), but pushed to the **principal's phone**, NOT agent context.
-- **Shape:** local Ops runs it every five minutes on a Mac enrolled for Conductor sampling
+- **Shape:** local Ops runs it every minute on a Mac enrolled for Conductor sampling
   (`src/commands/ops/conductor.ts`). A child process decides from stored readings and files each
   event once in a local file; Ops sends what is waiting with `notifyPrincipal`. No model and no
   provider request.
-- **What it tells:** a renewed week, stopped readings, a reset that is due, a shared week at 95%.
+- **What it tells:** a renewed week, stopped readings, a reset that is due, a shared week at 95%,
+  capacity that is back after a used reset.
+- **Database load:** the child reads the local tick file first and connects only after a newly
+  stored Claude reading, or every five minutes.
 - **Limits:** one message per event, at most three in 24 hours.
-- **Not covered:** Ops not running, or the Mac off or asleep. No chat is told.
+- **Not covered:** Ops not running, or the Mac off or asleep.
+- **Chats:** a chat that waits for capacity runs `minsky observability capacity wait` in the
+  background (Class B, a local file poll every 20 seconds, no model, no database, no provider). It
+  ends on the filed event and that wakes the chat. See
+  [the notices](conductor-notices.md#chats-that-wait-for-capacity).
+- **The checker near the limit:** while the local usage cache shows the shared week or Fable at 95%
+  or more, `capacity-claude-refresh` keeps its 10-minute spacing when no chat works, instead of 60
+  minutes. The limit of 150 checks a day holds; a whole day in that phase is 144. One usage command
+  killed at its deadline without any output is a failed check with the normal backoff; the third
+  in a row stops the checker.
 - **Details:** [conductor-notices.md](conductor-notices.md).
 - **Production status:** **wired.**
 

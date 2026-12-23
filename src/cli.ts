@@ -345,8 +345,10 @@ async function main(): Promise<void> {
   await container.close();
 
   // Still need explicit exit until all resource leaks are fixed
-  // The improvements to workspace manager help, but there are other sources
-  exit(0);
+  // The improvements to workspace manager help, but there are other sources.
+  // A command that ended normally may still have set an exit code of its own: `capacity wait`
+  // tells its ends apart by it.
+  exit(typeof process.exitCode === "number" ? process.exitCode : 0);
 }
 
 // Run the CLI.

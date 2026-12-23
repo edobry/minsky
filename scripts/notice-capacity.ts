@@ -11,7 +11,9 @@
  *
  * `--replay <dir>` runs the same code over the stored days as if it had run every minute, with
  * an outbox in that directory and every message counted as delivered. It prints when each notice
- * would have come; the texts, which hold real balances, go only to the directory.
+ * would have come; the texts, which hold real balances, go only to the directory. With a third
+ * argument it reads the tick file and the recorded resets from that folder, so it can run over
+ * copies and leave the real state folder alone.
  */
 import { Database } from "bun:sqlite";
 import { existsSync, writeFileSync } from "node:fs";
@@ -150,8 +152,11 @@ const grantsAt = (promotions: readonly PromotionEvent[], now: number) =>
   }).grants;
 
 /** `whole` = every stored tick and fall, for the replay. */
-async function readSources(now: number, whole: boolean): Promise<Sources> {
-  const stateDir = defaultCapacityStateDir();
+async function readSources(
+  now: number,
+  whole: boolean,
+  stateDir = defaultCapacityStateDir()
+): Promise<Sources> {
   const ticks = await orNull(() =>
     readTicks(stateDir, whole ? Number.MAX_SAFE_INTEGER : TICK_LIMIT)
   );
@@ -212,11 +217,11 @@ async function check(): Promise<number> {
   }
 }
 
-async function replay(dir: string): Promise<number> {
+async function replay(dir: string, from?: string): Promise<number> {
   if (resolve(dir) === defaultCapacityStateDir()) throw new Error("not into the real state folder");
   if (existsSync(join(dir, NOTICE_OUTBOX_FILE_NAME))) throw new Error("use an empty directory");
   const end = Date.now();
-  const sources = await readSources(end, true);
+  const sources = await readSources(end, true, from && resolve(from));
   const start = sources.weekly?.readings[0]?.observedAt;
   if (start === undefined) throw new Error("no stored readings");
   const outbox = await openNoticeOutbox(dir);
@@ -251,13 +256,13 @@ async function replay(dir: string): Promise<number> {
   return 0;
 }
 
-const [mode, dir] = process.argv.slice(2);
+const [mode, dir, from] = process.argv.slice(2);
 let run: () => Promise<number>;
-if (mode === "--replay" && dir) run = () => replay(dir);
+if (mode === "--replay" && dir) run = () => replay(dir, from);
 else if (mode === undefined && process.env.CAPACITY_OPS === "1") run = check;
 else {
   console.error(
-    "Ops runs this. By hand: bun scripts/notice-capacity.ts --replay <empty directory>"
+    "Ops runs this. By hand: bun scripts/notice-capacity.ts --replay <empty directory> [<copies>]"
   );
   process.exit(2);
 }
