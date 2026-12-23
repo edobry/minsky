@@ -391,8 +391,9 @@ export class AgentTranscriptIngestService {
     private readonly toolCallProjector: ToolCallProjector = new ToolCallProjectionPipeline(db),
     /**
      * Injectable warn sink (mt#3628), defaulting to the real shared logger's
-     * `warn`. Exists so the missing-genuine-model wiring test can observe the
-     * emission via a plain injected function instead of `spyOn(log)`.
+     * `warn`. Exists so tests can observe an emission (the missing-genuine-model,
+     * writer-divergence and key-collision warnings) via a plain injected function
+     * instead of `spyOn(log)`.
      */
     private readonly logWarn: (message: string, meta?: Record<string, unknown>) => void = log.warn,
     /**
@@ -698,7 +699,7 @@ export class AgentTranscriptIngestService {
     // strictly worse outcome than the substitution above, so it gets its own
     // line at `warn`. Expected to be permanently zero (PR #2373 R1).
     if (sanitizeKeyCollisions > 0) {
-      log.warn(
+      this.logWarn(
         `Sanitization collapsed ${sanitizeKeyCollisions} duplicate object key(s) for session ${agentSessionId}, dropping the later value`,
         { agentSessionId, keyCollisions: sanitizeKeyCollisions }
       );

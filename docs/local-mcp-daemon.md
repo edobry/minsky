@@ -353,6 +353,10 @@ How to read each state:
 
   No restart is needed. The daemon re-reads the ledger within about 30 seconds.
 
+  On a live database the command applies a migration only with the operator's yes. What it
+  checks, and how to get the yes, is in
+  [How a database change reaches the live database](local-migration-workflow.md).
+
 - **`unknown`** means the comparison was not made. It is not evidence the schema is current, and
   it is not evidence of pending migrations either, so do not apply migrations on it alone. Read
   `reason`: a daemon that just started has not finished its first read yet (ask again in a few

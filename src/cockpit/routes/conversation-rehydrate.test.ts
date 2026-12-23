@@ -8,9 +8,11 @@
  */
 import { describe, test, expect, afterEach } from "bun:test";
 import type { Server } from "http";
+import type { AddressInfo } from "net";
 import express from "express";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
+import { safeTruncate } from "@minsky/shared/safe-truncate";
 import type { RehydrationFs } from "@minsky/domain/transcripts/transcript-rehydration";
 
 import { mountConversationRehydrateRoutes } from "./conversation-rehydrate";
@@ -48,30 +50,73 @@ function makeFs(existing: Set<string>): RehydrationFs & { written: Map<string, s
   };
 }
 
+/**
+ * The one address this file listens on and requests.
+ *
+ * A listener with no host binds the wildcard address. On macOS the kernel can
+ * then hand it a port number that another program already holds on 127.0.0.1,
+ * and a request to `127.0.0.1:<port>` goes to that program, because its socket
+ * is the more specific one. This test once parsed a stranger's `not found` that
+ * way. Bound to 127.0.0.1 itself, the kernel never hands out a held port.
+ */
+const LOOPBACK = "127.0.0.1";
+
 let server: Server | undefined;
 afterEach(() => {
   server?.close();
   server = undefined;
 });
 
+async function listen(app: express.Express): Promise<AddressInfo> {
+  const listening = await new Promise<Server>((resolve) => {
+    const s = app.listen(0, LOOPBACK, () => resolve(s));
+  });
+  server = listening;
+  const addr = listening.address();
+  if (typeof addr !== "object" || addr === null) {
+    throw new Error(`the test server has no address: ${String(addr)}`);
+  }
+  return addr;
+}
+
+/**
+ * Parse a response as JSON, and when it is not JSON report what answered. The
+ * route itself only sends JSON, so anything else is either Express's own page
+ * (an unmatched path, an error before the route) or another listener's answer.
+ * The headers and first bytes tell the two apart.
+ */
+async function readJson(
+  res: Response,
+  url: string,
+  bound: AddressInfo
+): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    const headers = [...res.headers].map(([k, v]) => `${k}: ${v}`).join("; ");
+    throw new Error(
+      `${url} did not answer with JSON, which the route never does: ` +
+        `Express's own page or another listener answered. ` +
+        `Test server bound ${bound.address} port ${bound.port} (${bound.family}). ` +
+        `Got status ${res.status}, headers [${headers}], ` +
+        `first bytes ${JSON.stringify(safeTruncate(text, 120, "head"))}.`
+    );
+  }
+}
+
 async function request(
   db: PostgresJsDatabase,
   fs: RehydrationFs,
   id = CONVERSATION
-): Promise<{ status: number; body: Record<string, unknown> }> {
+): Promise<{ status: number; body: Record<string, unknown>; bound: AddressInfo }> {
   const app = express();
   mountConversationRehydrateRoutes(app, { getDb: () => Promise.resolve(db), fs, home: HOME });
-  const listening = await new Promise<Server>((resolve) => {
-    const s = app.listen(0, () => resolve(s));
-  });
-  server = listening;
-  const addr = listening.address();
-  const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+  const bound = await listen(app);
 
-  const res = await fetch(`http://127.0.0.1:${port}/api/conversations/${id}/rehydrate`, {
-    method: "POST",
-  });
-  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  const url = `http://${LOOPBACK}:${bound.port}/api/conversations/${id}/rehydrate`;
+  const res = await fetch(url, { method: "POST" });
+  return { status: res.status, body: await readJson(res, url, bound), bound };
 }
 
 describe("POST /api/conversations/:id/rehydrate (mt#4573)", () => {
@@ -132,5 +177,29 @@ describe("POST /api/conversations/:id/rehydrate (mt#4573)", () => {
     expect(status).toBe(422);
     expect(body).toEqual({ status: "nothing-captured" });
     expect(fs.written.size).toBe(0);
+  });
+
+  test("listens on 127.0.0.1 only, the address it requests", async () => {
+    // A wildcard listener shares its port number with any program that holds
+    // the same number on 127.0.0.1, and that program then gets the request.
+    const { bound } = await request(makeFakeDb([], []), makeFs(new Set()));
+
+    expect(bound.address).toBe(LOOPBACK);
+    expect(bound.family).toBe("IPv4");
+  });
+
+  test("names what answered when a response is not JSON", async () => {
+    const bound: AddressInfo = { address: LOOPBACK, family: "IPv4", port: 49152 };
+    const stranger = new Response("not found", { status: 404, headers: { server: "stranger" } });
+
+    const failure = await readJson(stranger, "http://127.0.0.1:49152/x", bound).then(
+      () => null,
+      (e: unknown) => (e instanceof Error ? e.message : String(e))
+    );
+
+    expect(failure).toContain("Test server bound 127.0.0.1 port 49152 (IPv4)");
+    expect(failure).toContain("status 404");
+    expect(failure).toContain("server: stranger");
+    expect(failure).toContain('first bytes "not found"');
   });
 });

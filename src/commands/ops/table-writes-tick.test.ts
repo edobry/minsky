@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { TableWriteReading } from "@minsky/domain/storage/table-writes";
-import { checkTableWrites, type TableWritesDeps } from "./table-writes-tick";
+import { getMinskyStateDir } from "@minsky/shared/paths";
+import { checkTableWrites, readingFile, type TableWritesDeps } from "./table-writes-tick";
 
 const TABLE = "agent_tool_call_projection";
 const FOUND = "found";
@@ -119,5 +120,36 @@ describe("table-writes job", () => {
     const job = setUp();
     job.deps.read = async () => ({ takenAt: "2026-12-22T14:00:00.000Z", tables: {} });
     await expect(checkTableWrites(job.deps, true)).rejects.toThrow("listed no tables");
+  });
+});
+
+describe("table-writes: whose reading is it (mt#6136)", () => {
+  const stored = (database?: string) => JSON.stringify({ ...reading(21, 0), database });
+
+  /** The job now reads database "ours". */
+  function onOurs(storedReading: string) {
+    const job = setUp({ stored: storedReading });
+    job.deps.read = async () => ({ ...reading(22, 900_000), database: "ours" });
+    return job;
+  }
+
+  test("a reading of another database is not compared, and is replaced", async () => {
+    const job = onOurs(stored("theirs"));
+    expect(await checkTableWrites(job.deps, true)).toBe("restarted");
+    expect(job.filed).toEqual([]);
+    expect(JSON.parse(job.state.file ?? "").database).toBe("ours");
+  });
+
+  test.each(["ours", undefined])(
+    "a reading of this database, or one that names none (%p), is compared",
+    async (database) => {
+      const job = onOurs(stored(database));
+      expect(await checkTableWrites(job.deps, true)).toBe("filed");
+    }
+  );
+
+  test("the file lies beside the state file, or in the Minsky state folder", () => {
+    expect(readingFile("/state/ops/loops.json")).toBe("/state/ops/ops-table-writes.json");
+    expect(readingFile(null)).toBe(`${getMinskyStateDir()}/ops-table-writes.json`);
   });
 });

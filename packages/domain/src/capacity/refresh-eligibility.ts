@@ -87,6 +87,11 @@ export interface NextCheckInput {
   readonly now: number;
   /** True only when the live cache was read and verified this assessment, not a saved fallback. */
   readonly liveEvidence: boolean;
+  /**
+   * True when the readings show the shared week or Fable nearly full: the checker then keeps its
+   * activity spacing without activity, and the heartbeat reported here must say the same.
+   */
+  readonly nearLimit?: boolean;
 }
 
 export function nextCheckOf(input: NextCheckInput): NextCheck {
@@ -110,7 +115,8 @@ export function nextCheckOf(input: NextCheckInput): NextCheck {
 
   const fetched = Math.max(state.observedAt, input.observedAt ?? 0);
   // No activity is assumed: scanning for it would be a read the assessment must not make.
-  const gate = decideRefresh(state, fetched, 0, now);
+  const nearLimit = input.nearLimit === true;
+  const gate = decideRefresh(state, fetched, 0, now, false, nearLimit);
   if (gate === "clock") return { kind: "unavailable", reason: "clock" };
   if (gate === "heartbeat") return { kind: "eligible", basis: "heartbeat" };
 
@@ -118,7 +124,7 @@ export function nextCheckOf(input: NextCheckInput): NextCheck {
     kind: "waiting",
     gate: gate === "cap" ? "cap" : "wait",
     earliestIfActiveAt: nextEligibleAt(state, fetched, "activity", now),
-    heartbeatAt: nextEligibleAt(state, fetched, "idle", now),
+    heartbeatAt: nextEligibleAt(state, fetched, "idle", now, nearLimit),
     failures: state.failures,
   };
 }
