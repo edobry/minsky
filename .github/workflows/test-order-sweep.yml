@@ -33,9 +33,10 @@ permissions:
 jobs:
   sweep:
     runs-on: ubuntu-latest
-    # About 3 minutes a seed for the three suites (the same suites take 1m30s to
-    # 2m in ci.yml, where two of them share the runner). 20 seeds need about an
-    # hour; the cap leaves room for a slow runner and stops a hung one.
+    # About 3 minutes a seed: the three sharded suites take 1m30s to 2m in
+    # ci.yml, where two of them share the runner, and the one-process suites
+    # after them add seconds. 20 seeds need about an hour; the cap leaves room
+    # for a slow runner and stops a hung one.
     timeout-minutes: 150
 
     steps:
@@ -70,8 +71,16 @@ jobs:
           done
 
       # The seeds reach the shell through the environment and are checked there,
-      # never pasted into the script. Each runner fails a process that did not
-      # print bun's own seed line, so a seed that passes here did shuffle.
+      # never pasted into the script. The three sharded runners fail a process
+      # that did not print bun's own seed line, so a seed that passes there did
+      # shuffle. The suites after them are single `bun test` commands of
+      # package.json: bun prints its seed line there too, and nothing checks it.
+      #
+      # Not in the list, so a green sweep says nothing about them: `test:ops`
+      # and the suites under tests/integration (most need PostgreSQL or
+      # Docker; integration-tests.yml runs those, in a random order as well),
+      # and the packages under services/ (no bunfig.toml there, so their
+      # order is not random).
       - name: Run the suites under each seed
         env:
           SEEDS: ${{ inputs.seeds }}
@@ -91,7 +100,9 @@ jobs:
           fi
           red=""
           for seed in $SEEDS; do
-            for suite in "test:sharded --ci-shards" "test:hooks --shards=2" "test:components --shards=2"; do
+            for suite in "test:sharded --ci-shards" "test:hooks --shards=2" "test:components --shards=2" \
+              "test:eslint-rules" "test:evals-vercel" "test:evals-vercel-hooks" \
+              "test:evals-vercel-harbor" "test:evals-scoped-rule"; do
               echo "::group::seed $seed: $suite"
               # shellcheck disable=SC2086 # the suite is a command with its arguments
               if ! bun run $suite --seed="$seed"; then
@@ -105,4 +116,4 @@ jobs:
             printf 'Red under these seeds (each run above names the command that repeats it):%b\n' "$red"
             exit 1
           fi
-          echo "Every suite passed under every seed: $SEEDS"
+          echo "The suites listed above passed under every seed: $SEEDS"

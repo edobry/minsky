@@ -8,6 +8,10 @@ import {
 } from "../../scripts/run-related-tests";
 import type { BunRunReport } from "../../scripts/run-tests-gated";
 import type { FsLike } from "../../scripts/find-related-tests";
+import packageJson from "../../package.json" with { type: "json" };
+
+/** The preload of the general setup, which is not a test file's own. */
+const SETUP_PRELOAD = "./tests/setup.ts";
 
 // mt#2932: these tests exercise the ORCHESTRATION logic (related-test lookup
 // -> partitions -> evaluateReportedRun gating) with
@@ -242,6 +246,23 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
       { files: ["./src/foo.test.ts"], preload: undefined },
       { files: [`./${evalsTest}`], preload: OWN_PRELOAD_TESTS[evalsTest] },
     ]);
+  });
+
+  test("the preloads of its own that the gate knows are the ones the package scripts name", () => {
+    // `OWN_PRELOAD_TESTS` repeats what `package.json` says. A preload renamed in one place only
+    // would stop every commit to that test file while CI, which runs the script, stays green.
+    const namedByScripts = Object.values(packageJson.scripts).flatMap((command) => {
+      const words = command.split(/\s+/);
+      const preload = words[words.indexOf("--preload") + 1];
+      const ownPreload =
+        command.startsWith("bun test ") && words.includes("--preload") && preload !== SETUP_PRELOAD;
+      return ownPreload
+        ? words
+            .filter((word) => word.startsWith("./") && word.includes(".test."))
+            .map((file) => [file.slice(2), preload])
+        : [];
+    });
+    expect(Object.fromEntries(namedByScripts)).toEqual({ ...OWN_PRELOAD_TESTS });
   });
 
   test("a related test under src/cockpit/web/ runs with the dom-setup preload (mt#2967)", async () => {

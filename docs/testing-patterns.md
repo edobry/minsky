@@ -275,10 +275,18 @@ did not touch it. Running the job again picks a new seed and usually passes, so 
 pull request is one repeated job. Do not stop there: the failed run names its seed, so repeat it,
 find the test, and repair it or report it. Otherwise it will fail somebody else's run later.
 
+**A test that starts `bun test` itself.** The run it starts is shuffled too, and without a seed bun
+draws a new one each time. If the test passes only when that run passes, start the run with a
+fixed `--seed=<N>` and check that bun printed it (`reportsSeed` in `scripts/test-order-seed.ts`),
+as `scripts/related-tests-git-env.test.ts` does. Otherwise the seed of the run around it does not
+repeat a failure of the test, and the repeat command reads as "random".
+
 **Many orders at once.** `.github/workflows/test-order-sweep.yml` runs the three sharded suites
-under a list of seeds, one after another in one job. It starts only by hand (`workflow_dispatch`),
-so it costs nothing until it is asked for. Use it around a Bun upgrade or a change to how the files
-are split over the processes.
+under a list of seeds, and after them the suites that are one `bun test` command and need nothing
+but the installed packages (`test:eslint-rules` and the `test:evals-*` scripts), one after another
+in one job. It does not run `test:ops`, the suites under `tests/integration` or the packages under
+`services/`. It starts only by hand (`workflow_dispatch`), so it costs nothing until it is asked
+for. Use it around a Bun upgrade or a change to how the files are split over the processes.
 
 **The bunfig key is the switch.** With `randomize = false` written in `bunfig.toml`, neither
 `--seed=<N>` nor `--randomize` on the command line shuffles anything (measured on Bun 1.5.0), and

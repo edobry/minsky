@@ -48,6 +48,11 @@
  *     cockpit-web incident, one exclusion pattern over). Running from the
  *     service directory sidesteps the root bunfig entirely (no bunfig.toml
  *     there) and resolves the service's own dependencies.
+ *   - A related test that only works with a preload of its own (the files in
+ *     `OWN_PRELOAD_TESTS`, which `test:evals-vercel` and
+ *     `test:evals-vercel-harbor` start) runs in a separate `bun test`
+ *     invocation with that preload, as its package script starts it. A test
+ *     checks the list against `package.json`.
  *
  * Wired into pre-commit via src/hooks/pre-commit.ts's `runFastRelatedTests`
  * step (spawns this script and gates the commit on its exit code).
