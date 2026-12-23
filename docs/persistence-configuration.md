@@ -127,7 +127,8 @@ A configured but invalid directory or incompatible URL blocks new connections.
 The driver reads material at client creation. Drain and recreate all clients
 after replacing it, including the notification connection. Verify a new
 authenticated read and a notification before withdrawing the previous trust
-root. The TLS path still lacks a socket inactivity timeout.
+root. The pooled TLS connections carry the socket inactivity bound
+(see [Under TLS](#under-tls)); the notification connection does not.
 Check reconnect behavior after a server restart and reconcile interrupted
 writes before retrying them.
 
@@ -448,8 +449,9 @@ bun scripts/verify-drizzle-pooler-bound.ts
 
 ## Socket Inactivity Bound
 
-Each non-TLS connection in the shared pool carries a bound on how long its socket may sit with **no bytes moving in
-either direction** before it is destroyed. Without it, a single half-open connection removes a pool
+Each connection in the shared pool carries a bound on how long its socket may sit silent before it
+is destroyed. Without TLS that means **no bytes moving in either direction** for one `idleTimeout`.
+With TLS it means **no bytes received** for two `idleTimeout`s; [Under TLS](#under-tls) says why. Without it, a single half-open connection removes a pool
 slot permanently, and after `maxConnections` of them the pool is dead: every DB-backed route hangs
 indefinitely while the process itself stays healthy.
 
@@ -491,17 +493,69 @@ default this is far above anything this codebase issues on the pooled client, bu
 this same client, so a long DDL statement is the case to watch. Raise `idleTimeout` if you need a
 longer ceiling.
 
+### Under TLS
+
+The bound is installed on TLS connections too, both for a plain `sslmode` in the connection string
+and for the client-certificate path. postgres-js still does the TLS part itself: it takes the
+socket the factory returns, sends the SSLRequest on it and wraps it with its own `tls.connect`
+(`connection.js:266-294`). The certificate checks are therefore the driver's, with the options
+configured for it, exactly as without the factory. The factory records the host on the socket the
+way the driver's own connect does, because `sslmode=verify-full` takes the server name to check
+from there.
+
+What differs is what can be measured. Once the socket is wrapped, only one of its two byte counters
+still moves. Measured on Bun 1.5.0, 1 KB every 100 ms for one second per row:
+
+| Traffic               | inner `bytesRead` | inner `bytesWritten` |
+| --------------------- | ----------------- | -------------------- |
+| client to server only | +0                | +0                   |
+| server to client only | +10910            | +0                   |
+| none                  | +0                | +0                   |
+| both directions       | +10460            | +0                   |
+
+Received ciphertext is counted; nothing written is, the handshake included, and nothing else on the
+inner socket records a write. Destroying the inner socket closes the TLS socket at once, so a
+pending query is still rejected that way.
+
+So under TLS the clock runs on **received bytes only**, and the bound is **two `idleTimeout`s**
+(120 s at the default). The doubling is what keeps a legitimate query safe. A query's own bytes
+cannot restart the clock, so with a single `idleTimeout` a query sent after 50 s of idling would be
+cut 10 s later. With two, a query still gets at least one full `idleTimeout` of silence, as it does
+without TLS: a connection that the non-TLS rule would keep has seen a byte within the last
+`idleTimeout`, and the query was written after that.
+
+Consequences:
+
+- A frozen TLS connection is given up after 120 to 150 s at the default, not 60 to 75 s.
+- A silent query is cut after one to two `idleTimeout`s, depending on how long the connection had
+  idled before. Without TLS it is cut after exactly one.
+- Without TLS, each further query written to the same connection restarts the clock (postgres-js
+  sends queries to busy connections when the pool is full). Under TLS only an answer does. A query
+  that is silent for more than one `idleTimeout` and survives without TLS only because other
+  queries were queued behind it can be cut under TLS.
+- An idle connection behaves the same with and without TLS: postgres-js closes it after one
+  `idleTimeout`, before either bound applies, and the next query opens a new one.
+
 ### Not covered
 
-**TLS.** When the connection string enables `sslmode`, the bound is **not installed at all**, and a
-`WARN` is logged saying so. postgres-js's `secure()` calls `socket.removeAllListeners()` before
-wrapping the socket in `tls.connect()` (`connection.js:290`), and it is unverified whether the byte
-counters this check samples still move once traffic runs through the wrapping TLS socket — a check
-that read a busy connection as idle would sever it, which is worse than having no bound.
-The client certificate path explicitly enables TLS. Shared pool startup
-and connection validation use an overall deadline across authentication
-retries. That deadline ends when the probe succeeds. It does not cover
-subsequent queries, idle LISTEN sessions or other direct clients.
+**Connections that are not built by `buildPostgresClient`.** Only the shared pool has the bound.
+These build their client another way and can still wait without end on a half-open connection:
+
+- The LISTEN/NOTIFY connection (`buildListenPostgresClient`). It is idle by design, so an inactivity
+  bound cannot tell a dead one from a healthy one.
+- The Reviewer service. It builds its own client in `services/reviewer/src/db/client.ts`.
+- `persistence migrate` and `persistence check`
+  (`postgres-migration-operations.ts`, `validation-operations.ts`) and project provisioning
+  (`project/provision.ts`), which open a client through `createPostgresClientWithOptionalTls` or
+  `createPostgresClientForTarget`.
+- The capacity code that calls `postgres(...)` directly: `capacity/local-history-store.ts`,
+  `capacity/recent-history.ts`, `capacity/subscription-binding.ts`, and the Cockpit's
+  `src/cockpit/conductor-codex-reading.ts`.
+- Scripts under `scripts/` and `services/reviewer/scripts/` that call `postgres(...)` directly.
+
+Shared pool startup and connection validation use an overall deadline across authentication
+retries. That deadline ends when the probe succeeds. It does not cover subsequent queries, idle
+LISTEN sessions or other direct clients.
 
 **Multi-host failover.** Supplying a custom socket factory means postgres-js skips the branch that
 rotates `hostIndex` across `options.host`, so the first host/port pair is used. Minsky points at a
