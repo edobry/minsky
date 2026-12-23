@@ -14,12 +14,18 @@ const MARK = `main-goal:${CHAT}`;
 const noProvider = () => undefined;
 
 /** A task service over a map of tags, which records every write. */
-function fakeService(tags: Record<string, string[]>) {
+function fakeService(
+  tags: Record<string, string[]>,
+  options: { statuses?: Record<string, string>; failOn?: string } = {}
+) {
   const writes: Array<{ id: string; tags: string[] }> = [];
   const service = {
     getTask: async (id: string) =>
-      id in tags ? { id, title: `Task ${id}`, tags: tags[id] } : null,
+      id in tags
+        ? { id, title: `Task ${id}`, status: options.statuses?.[id] ?? "TODO", tags: tags[id] }
+        : null,
     updateTask: async (id: string, updates: { tags?: string[] }) => {
+      if (id === options.failOn) throw new Error("the write was refused");
       writes.push({ id, tags: updates.tags ?? [] });
       return { id };
     },

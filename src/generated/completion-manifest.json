@@ -2926,18 +2926,16 @@
             {
               "name": "set",
               "description": "Mark a task as the main goal of a chat, by the name the chat carries in the app. A chat has one main goal: the task that carried its mark before loses it, and the answer names it.",
-              "options": [
-                {
-                  "flags": ["--chat"],
-                  "description": "The name of the chat whose main goal this is, e.g. \"Billing supervisor\"",
-                  "takesValue": true
-                }
-              ],
               "arguments": [
                 {
                   "name": "taskId",
                   "required": true,
-                  "description": "The task, e.g. \"mt#123\""
+                  "description": "ID of the task to mark (e.g. mt#123)"
+                },
+                {
+                  "name": "chat",
+                  "required": true,
+                  "description": "Name of the chat whose main goal this is, in quotes"
                 }
               ],
               "commandId": "tasks.main-goal.set"

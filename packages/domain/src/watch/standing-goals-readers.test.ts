@@ -209,7 +209,8 @@ describe("steps", () => {
     const merged = NOW + 2 * HOUR;
     const goal = only(
       rows({
-        tasks: [task(GOAL), task(STEP, { status: "DONE" })],
+        // The query leaves the later merge out; the task's last change shows it was closed later.
+        tasks: [task(GOAL), task(STEP, { status: "DONE", updatedMs: merged })],
         events: [
           { task: STEP, kind: "pr.merged", status: null, earliestMs: merged, latestMs: merged },
         ],

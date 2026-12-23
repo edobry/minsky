@@ -22,7 +22,7 @@ import {
   type GoalReading,
   type StepReading,
 } from "./standing-goals";
-import type { Reading } from "./stalled-chats";
+import { isContainerKind, type Reading } from "./stalled-chats";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -55,7 +55,10 @@ export interface TaskRow {
   updatedMs: number;
 }
 
-/** One kind of event of one task: when it first and last happened. */
+/**
+ * Events of one task. A status change and a merge come one row each, with both times the same.
+ * Starts of work come as one row per kind: when it first and last happened.
+ */
 export interface EventRow {
   task: string;
   kind: string;
@@ -66,14 +69,16 @@ export interface EventRow {
 }
 
 export interface GoalRows {
-  /** The goals, their child tasks and the tasks those depend on. */
+  /** The goals, the tasks below them at every depth, and the tasks those depend on. */
   tasks: TaskRow[];
+  /** Parent links at every depth below a goal: `goal` is the parent, `step` its child. */
   children: Array<{ goal: string; step: string }>;
   dependencies: Array<{ step: string; on: string }>;
   events: EventRow[];
   /**
-   * Workers by the task they were started for. `activeMs` is their last tool call, known once
-   * a worker has ended; start and end alone overstate a worker that was resumed much later.
+   * One row per worker, by the task it was started for. `activeMs` is its last tool call, known
+   * once it has ended; start and end alone overstate a worker that was resumed much later.
+   * A step's last sign of work is the latest over its workers, each judged by itself.
    */
   workers: Array<{
     task: string;
@@ -128,12 +133,34 @@ export function assembleGoals(
   const terminal = new Set(TERMINAL_TASK_STATUS_VALUES);
   const eventsOf = (id: string): EventRow[] => rows.events.filter((event) => event.task === id);
 
-  /** When a task was closed, or null while it is open. A task that is open today never was. */
+  /**
+   * Since when a task is closed, or null while it is open: the first closing after it was last
+   * reopened, as far as known at `nowMs`. A task that is open today counts as open all along;
+   * a time in which it was closed in between is not looked back at.
+   */
   const closedMs = (task: TaskRow): number | null => {
     if (!terminal.has(task.status)) return null;
-    const closings = eventsOf(task.id)
-      .filter((event) => event.kind === "pr.merged" || terminal.has(event.status ?? ""))
-      .map((event) => event.earliestMs);
+    const seen = eventsOf(task.id).flatMap((event) =>
+      [...new Set([event.earliestMs, event.latestMs])]
+        .filter((atMs) => atMs <= nowMs)
+        .map((atMs) => ({ atMs, event }))
+    );
+    const reopenedMs = Math.max(
+      -Infinity,
+      ...seen
+        .filter(
+          ({ event }) =>
+            event.kind === "task.status_changed" &&
+            event.status !== null &&
+            !terminal.has(event.status)
+        )
+        .map(({ atMs }) => atMs)
+    );
+    const closings = seen
+      .filter(({ event }) => event.kind === "pr.merged" || terminal.has(event.status ?? ""))
+      .map(({ atMs }) => atMs)
+      .filter((atMs) => atMs > reopenedMs);
+    // Closed today and no closing known at that moment: it was closed later, or without an event.
     return closings.length > 0 ? Math.min(...closings) : task.updatedMs;
   };
   const openAt = (task: TaskRow): boolean => {
@@ -157,6 +184,34 @@ export function assembleGoals(
       nowMs
     );
     return { workerRunning, lastWorkMs: workerRunning ? nowMs : lastWorkMs };
+  };
+
+  const childrenOf = (id: string): TaskRow[] =>
+    rows.children.filter((edge) => edge.goal === id).flatMap((edge) => tasks.get(edge.step) ?? []);
+  /**
+   * The tasks below a goal. A step is an open task that could be started itself. An umbrella, a
+   * work package and a task with an open child are never started themselves: their open child
+   * tasks are the steps, at every depth, and they are `between`.
+   */
+  const below = (goalId: string): { steps: TaskRow[]; between: TaskRow[]; all: TaskRow[] } => {
+    const found = { steps: [] as TaskRow[], between: [] as TaskRow[], all: [] as TaskRow[] };
+    const seen = new Set([goalId]);
+    const visit = (id: string): void => {
+      for (const child of childrenOf(id)) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        found.all.push(child);
+        if (!openAt(child)) continue;
+        if (isContainerKind(child.kind) || childrenOf(child.id).some(openAt)) {
+          found.between.push(child);
+          visit(child.id);
+        } else {
+          found.steps.push(child);
+        }
+      }
+    };
+    visit(goalId);
+    return found;
   };
 
   const stepOf = (task: TaskRow): StepReading => ({
@@ -208,18 +263,22 @@ export function assembleGoals(
     if (!task) throw new Error(`no task ${mark.taskId}`);
     // Looking back: a goal that was filed later, or closed before, was no goal at that moment.
     if (!openAt(task)) return [];
-    const children = rows.children
-      .filter((edge) => edge.goal === task.id)
-      .flatMap((edge) => tasks.get(edge.step) ?? []);
+    const { steps, between, all } = below(task.id);
+    // Work on a task between the goal and its steps counts for the goal itself.
+    const own = [task, ...between].map((entry) => work(entry.id));
     const reading: GoalReading = {
       id: task.id,
       title: task.title,
       status: task.status,
       chat: mark.chat,
       createdMs: task.createdMs,
-      steps: children.filter(openAt).map(stepOf),
-      ...work(task.id),
-      lastStepClosedMs: latestOf(children.map(closedMs), nowMs),
+      steps: steps.map(stepOf),
+      workerRunning: own.some((entry) => entry.workerRunning),
+      lastWorkMs: latestOf(
+        own.map((entry) => entry.lastWorkMs),
+        nowMs
+      ),
+      lastStepClosedMs: latestOf(all.map(closedMs), nowMs),
       chatRunning: mark.conversationId !== null,
       busyStretches: mark.conversationId === null ? null : busyStretches(mark.conversationId),
       explained: new Map(),
@@ -300,7 +359,7 @@ export async function queryMarkedTasks(db: PostgresJsDatabase): Promise<MarkedTa
 }
 
 /** Ten queries, whatever the number of goals, in a transaction that cannot write. */
-async function queryGoalRows(
+export async function queryGoalRows(
   db: PostgresJsDatabase,
   goalIds: string[],
   conversationIds: string[],
@@ -310,7 +369,13 @@ async function queryGoalRows(
   const conversations = valuesOf(conversationIds);
   const now = sql`to_timestamp(${nowMs}::double precision / 1000)`;
   const ms = (column: SQL): SQL => sql`(extract(epoch from ${column}) * 1000)::bigint`;
-  const steps = sql`select from_task_id from task_relationships where type = 'parent' and to_task_id in (${goals})`;
+  // Every task below a goal. `union` drops what was seen, so parent links in a circle end.
+  const steps = sql`with recursive below(id) as (
+      select from_task_id from task_relationships where type = 'parent' and to_task_id in (${goals})
+      union
+      select r.from_task_id from task_relationships r join below b on r.to_task_id = b.id
+      where r.type = 'parent')
+    select id from below`;
   const needed = sql`select to_task_id from task_relationships where type = 'depends' and from_task_id in (${steps})`;
   const inScope = (column: SQL): SQL =>
     sql`(${column} in (${goals}) or ${column} in (${steps}) or ${column} in (${needed}))`;
@@ -329,7 +394,7 @@ async function queryGoalRows(
       where ${inScope(sql`t.id`)} ${limit}`);
     const children = await read(sql`
       select to_task_id as goal, from_task_id as step from task_relationships
-      where type = 'parent' and to_task_id in (${goals}) ${limit}`);
+      where type = 'parent' and (to_task_id in (${goals}) or to_task_id in (${steps})) ${limit}`);
     const dependencies = await read(sql`
       select from_task_id as step, to_task_id as needs from task_relationships
       where type = 'depends' and from_task_id in (${steps}) ${limit}`);
@@ -339,17 +404,19 @@ async function queryGoalRows(
       from system_events
       where ${inScope(sql`related_task_id`)} and created_at <= ${now}
         and event_type::text in ('session.started', 'changeset.created', 'pr.merged', 'task.status_changed')
-      group by 1, 2, 3 ${limit}`);
+      group by 1, 2, 3,
+        case when event_type::text in ('task.status_changed', 'pr.merged') then id end ${limit}`);
+    // One row per worker: merged per task, an old worker's last tool call hid a newer worker.
     const workers = await read(sql`
-      select w.task_id as task, ${ms(sql`max(w.started_at)`)} as started,
+      select w.task_id as task, ${ms(sql`w.started_at`)} as started,
         ${ms(sql`max(p."timestamp")`)} as active,
-        ${ms(sql`max(w.ended_at) filter (where w.ended_at <= ${now})`)} as ended,
-        bool_or(w.ended_at is null and w.parent_agent_session_id is not null
+        case when w.ended_at <= ${now} then ${ms(sql`w.ended_at`)} end as ended,
+        (w.ended_at is null and w.parent_agent_session_id is not null
           and w.started_at > ${now} - make_interval(hours => ${WORKER_HOURS}::int)) as running
       from subagent_invocations w left join agent_tool_call_projection p
         on p.agent_session_id = ${WORKER_CALLS_PREFIX} || w.agent_session_id and p."timestamp" <= ${now}
       where ${inScope(sql`w.task_id`)} and w.started_at <= ${now}
-      group by 1 ${limit}`);
+      group by w.id ${limit}`);
     const workspaces = await read(sql`
       select task_id as task, max(last_activity_at) as used from sessions
       where ${inScope(sql`task_id`)} and last_activity_at is not null
