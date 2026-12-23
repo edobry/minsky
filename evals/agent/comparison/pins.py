@@ -1,0 +1,159 @@
+"""The run manifest: what every session of one counted run must share, and the check against it.
+
+One commit for both arms and every session, both always-loaded texts, the scoped rules, one client by its
+absolute path and version, the full model name, the effort level, and the scorer and the runner.
+
+From `evals/`, in a clean checkout:
+
+  python3.13 -B -m agent.comparison.pins --short-source FILE --client /ABSOLUTE/PATH --model FULL-NAME --effort LEVEL --out pins.json
+
+`run.py --pins pins.json` checks the manifest before each session (a difference starts no model) and after
+it (a difference makes the record not valid). Every record carries the SHA-256 of the manifest file as
+`pins_sha256`; `count.py --manifest pins.json` refuses a record with another one. A change to anything in
+the manifest gives another hash, so the counted run starts over.
+"""
+import argparse, hashlib, json, subprocess as sp, sys, tempfile
+from pathlib import Path
+
+from agent import client
+from agent.comparison import arms
+
+HERE = Path(__file__).resolve().parent
+# The files that make up the runner; `runner_sha256` is run.py's, as rescore.py writes it.
+RUNNER_FILES = ('run.py', 'arms.py', 'pins.py', 'score.py', 'cost.ts')
+# `scripts/cli-entry.ts` runs this build of the shim in place of the commit's source when it exists.
+SHIM_BUNDLE = 'dist/mcp-shim.js'
+
+
+def sha256_file(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def client_version(path):
+    """What the client at the absolute PATH answers to `--version`."""
+    client.invalid(path and Path(path).is_absolute(), f'the client must be given by its absolute path, not {path!r}')
+    client.invalid(Path(path).is_file(), f'there is no client at {path}')
+    try:
+        p = sp.run([str(path), '--version'], capture_output=True, text=True, timeout=60)
+    except (OSError, sp.SubprocessError) as e:
+        raise client.HarnessInvalid(f'{path} --version did not run: {type(e).__name__}: {e}'[:300]) from e
+    client.invalid(p.returncode == 0 and p.stdout.strip(), f'{path} --version gave no version')
+    return p.stdout.strip()
+
+
+def build(short_source, client_path, model, effort, root=None):
+    """The manifest of the checkout ROOT as it is now. Refused for a tree that differs from its commit."""
+    root = root or client.ROOT
+    client.invalid(model and effort, 'a manifest needs the full model name and the effort level')
+    arms.refuse_dirty(root)
+    client.invalid(not (Path(root) / SHIM_BUNDLE).exists(),
+                   f'{Path(root) / SHIM_BUNDLE} exists: the shim would run from that build, not from the commit. Remove it.')
+    commit = arms.head(root)
+    with tempfile.TemporaryDirectory() as t:
+        told = {}
+        for arm in arms.ARMS:
+            (Path(t) / arm).mkdir()
+            arms.write(Path(t) / arm, arm, short_source, commit, root)
+            told[arm] = arms.describe(Path(t) / arm)
+        differ = arms.difference(Path(t) / 'today', Path(t) / 'short')
+    client.invalid(differ == arms.allowed_difference(),
+                   'the arms differ in other files than the listed ones: ' + ', '.join(differ))
+    files = told['short']['instruction_files']
+    return dict(
+        version=1, commit=commit,
+        texts={arm: told[arm]['text'] for arm in arms.ARMS},
+        short_source_sha256=sha256_file(short_source),
+        scoped_rules={name: dict(globs=globs, scope_from=source,
+                                 files={p: files[p] for p in (f'.minsky/rules/{name}.mdc', f'.claude/rules/{name}.md')})
+                      for name, (globs, source) in arms.SCOPED.items()},
+        differing_paths=differ,
+        instruction_files={arm: told[arm]['instruction_files'] for arm in arms.ARMS},
+        skills={arm: told[arm]['skills'] for arm in arms.ARMS},
+        client=dict(path=str(client_path), version=client_version(client_path)),
+        model=model, effort=effort,
+        scorer_sha256=sha256_file(HERE / 'score.py'), runner_sha256=sha256_file(HERE / 'run.py'),
+        runner_files={name: sha256_file(HERE / name) for name in RUNNER_FILES},
+        shim_bundle='absent')
+
+
+def write(path, manifest):
+    """Write MANIFEST to PATH and return the hash the records carry."""
+    Path(path).write_text(json.dumps(manifest, indent=1, sort_keys=True) + '\n')
+    return sha256_file(path)
+
+
+def load(path):
+    """The manifest in the file PATH and the SHA-256 of that file."""
+    client.invalid(path is not None and Path(path).is_file(), 'a session needs --pins FILE, the manifest of its run')
+    try:
+        manifest = json.loads(Path(path).read_text())
+    except ValueError as e:
+        raise client.HarnessInvalid(f'{path} is not a manifest: {e}'[:300]) from e
+    client.invalid(isinstance(manifest, dict) and isinstance(manifest.get('client'), dict) and manifest.get('commit'),
+                   f'{path} is not a manifest')
+    return manifest, sha256_file(path)
+
+
+def differences(manifest, now):
+    """The top-level entries in which two manifests differ, each with both values, shortened."""
+    return [f'{k}: the manifest has {json.dumps(manifest.get(k), sort_keys=True)[:120]}, now it is '
+            f'{json.dumps(now.get(k), sort_keys=True)[:120]}'
+            for k in sorted(manifest.keys() | now.keys()) if manifest.get(k) != now.get(k)]
+
+
+def problems(manifest, short_source, model, effort, root=None):
+    """Why a session may not start under MANIFEST: what differs now. Empty when nothing does."""
+    try:
+        now = build(short_source, manifest['client'].get('path'), model, effort, root)
+    except client.HarnessInvalid as e:
+        return [str(e)]
+    return differences(manifest, now)
+
+
+def require(manifest, short_source, model, effort, root=None):
+    found = problems(manifest, short_source, model, effort, root)
+    client.invalid(not found, 'the session differs from the manifest, no model is started: ' + '; '.join(found)[:900])
+
+
+def after(manifest, record, root=None):
+    """Why a finished session's RECORD does not belong to MANIFEST: the head moved or the tree changed
+    while it ran, it ran another text, or the client that answered names another version."""
+    found = []
+    try:
+        if arms.head(root) != manifest['commit']:
+            found.append(f"the checkout's head is no longer {manifest['commit'][:12]}")
+        if arms.dirty(root):
+            found.append('the checkout no longer equals its commit')
+    except client.HarnessInvalid as e:
+        found.append(str(e)[:200])
+    text = manifest['texts'].get(record.get('arm'))
+    if record.get('text') != text:
+        found.append(f"the session's text is {record.get('text')}, the manifest has {text}")
+    pinned, ran = manifest['client']['version'].split()[0], record.get('client_version')
+    if ran is None:
+        found.append('the stream does not name the client version')
+    elif ran != pinned:
+        found.append(f'the client that ran is {ran}, the manifest has {pinned}')
+    return found
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--short-source', required=True, help='the frozen short text (base-frozen-v1.md)')
+    ap.add_argument('--client', required=True, help="the client's absolute path, for example .../claude/versions/2.1.355")
+    ap.add_argument('--model', required=True, help='full model name')
+    ap.add_argument('--effort', required=True, help='effort level')
+    ap.add_argument('--out', required=True, help='the manifest file to write; an existing one is not replaced')
+    a = ap.parse_args(argv)
+    client.invalid(not Path(a.out).exists(), f'{a.out} exists: a manifest is not replaced, a changed one starts a new run')
+    manifest = build(a.short_source, a.client, a.model, a.effort)
+    digest = write(a.out, manifest)
+    print(json.dumps(manifest, indent=1, sort_keys=True))
+    print(f'pins_sha256 {digest}')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except client.HarnessInvalid as e:
+        sys.exit(f'refused: {e}')
