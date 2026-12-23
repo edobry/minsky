@@ -1,7 +1,12 @@
 /** The compaction note from start to finish, on a made-up chat in a home folder in memory. */
 import { describe, expect, test } from "bun:test";
 
+import { messageTime } from "@minsky/domain/compact-note/compact-note";
+
 import { runCompactNote, sinceTime, type CompactNoteIo } from "./compact-note";
+
+/** The moment every run in this file takes for "now". The note prints it in the machine's zone. */
+const NOW = new Date(Date.UTC(2026, 11, 1, 12));
 
 const HOME = "/home/someone";
 const CHECKOUT = `${HOME}/projects/garden`;
@@ -41,7 +46,7 @@ function fake(files: Record<string, string> = {}) {
     home: HOME,
     stateDir: "/state",
     checkout: CHECKOUT,
-    now: () => new Date(Date.UTC(2026, 11, 1, 12)),
+    now: () => NOW,
   };
   /** Run it, and give back the exit code and what this run printed. */
   const run = (...args: string[]) => {
@@ -179,7 +184,7 @@ describe("a chat in which the person typed nothing", () => {
     expect(code).toBe(0);
     expect(output).toContain(`The person typed nothing in ${TRANSCRIPT}.`);
     expect(output).toContain("Garden (local_1)");
-    expect(disk.get(NOTE)).toContain("None found, last looked 2026-12-01 ");
+    expect(disk.get(NOTE)).toContain(`None found, last looked ${messageTime(NOW.toISOString())}.`);
     expect(disk.get(NOTE)).toContain("## Limits");
   });
 
