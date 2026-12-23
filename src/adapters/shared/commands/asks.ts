@@ -126,6 +126,7 @@ import {
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import {
   computeFormLintMatches,
+  computeFormWarnings,
   findSerializedParameterArtifact,
   type FormLintMatch,
 } from "@minsky/domain/ask/form-lint";
@@ -1033,7 +1034,10 @@ export function filterBlockingFormLintMatches(matches: FormLintMatch[]): FormLin
       // partial by construction (see its pattern's doc comment). Blocking on a
       // check that cannot see half its own class would reject the authors who
       // phrase it one way and wave through the ones who phrase it another.
-      m.check !== "meta-lede"
+      m.check !== "meta-lede" &&
+      // mt#6145: a warning only. A title that starts with one of those words can
+      // be a noun.
+      m.check !== "imperative-title"
   );
 }
 
@@ -1570,6 +1574,7 @@ export async function createAskWithFormLint(
     // for a non-incident create, which keeps that check silent.
     severity: params.severity,
     openIncidentAsks,
+    title: params.title,
   });
   const created = { ask, formWarnings: formLintMatches.map((m) => m.message), formLintMatches };
   await workflow.onCreated?.(created);
@@ -1967,6 +1972,9 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
   waiterId?: string;
   waitCommand?: string;
 };
+
+/** What `asks.edit` returns: the edited ask, and the advisory form warnings on it. */
+export type AsksEditResult = { ask: Ask; formWarnings: string[]; packagingReminder: string };
 
 /**
  * Returned with every filed or edited ask (mt#5923). It stands where a standing
@@ -2540,7 +2548,7 @@ export function registerAsksCommands(
           });
         }
       },
-      execute: async (params): Promise<{ ask: Ask; packagingReminder: string }> => {
+      execute: async (params): Promise<AsksEditResult> => {
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.edit"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
@@ -2588,7 +2596,19 @@ export function registerAsksCommands(
           metadata: params.metadata as Record<string, unknown> | undefined,
           editor: params.editor as string | undefined,
         });
-        return { ...edited, packagingReminder: PACKAGING_REMINDER };
+        return {
+          ...edited,
+          // mt#6145: the checks `asks.create` reports, on the ask as it now reads.
+          formWarnings: computeFormWarnings({
+            kind: edited.ask.kind,
+            question: edited.ask.question,
+            options: edited.ask.options,
+            forceImmediate: edited.ask.forceImmediate,
+            severity: edited.ask.severity,
+            title: edited.ask.title,
+          }),
+          packagingReminder: PACKAGING_REMINDER,
+        };
       },
     })
   );

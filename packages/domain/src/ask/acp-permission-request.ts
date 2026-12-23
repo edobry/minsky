@@ -95,18 +95,18 @@ export function buildAcpPermissionRequestAsk(
   const { harnessKind, toolCallId, toolTitle, options, parentTaskId } = input;
 
   const question = [
-    `**${harnessKind}** wants to run a tool call and is waiting for permission:`,
+    `I need permission to run this tool call (**${harnessKind}**):`,
     "",
     `> ${toolTitle}`,
     "",
-    "Choose one of the options below. The agent is blocked until you respond.",
+    "I can't go on until you choose one of the options below.",
   ].join("\n");
 
   const payload: AcpPermissionRequestPayload = { harnessKind, toolCallId, toolTitle };
 
   return {
     kind: ACP_PERMISSION_REQUEST_ASK_KIND,
-    title: `Permission requested: ${toolTitle}`,
+    title: `I need permission: ${toolTitle}`,
     question,
     options: options.map((o) => ({ label: o.name, value: o.optionId, description: o.kind })),
     ...(parentTaskId ? { parentTaskId } : {}),
