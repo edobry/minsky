@@ -45,6 +45,7 @@ export const TRIAL_SETTINGS: Record<ServiceName, Record<string, string>> = {
     "REMAINDER_EXPIRY_ENABLED",
     "TABLE_WRITES_ENABLED",
     "TOIL_MINER_ENABLED",
+    "TRANSCRIPT_CHECK_ENABLED",
     // The schedule belongs to the running Ops.
     "OPS_EXCLUSIVE_STATE",
     "MINSKY_AUTO_MIGRATE"

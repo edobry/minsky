@@ -1,0 +1,283 @@
+/**
+ * Noticing chats that are stored late or with lines missing (mt#6099), with real files, the
+ * real ingest and a real Postgres. The chats are made up.
+ *
+ * Skips without a database:
+ *
+ *   RUN_INTEGRATION_TESTS=1
+ *   INTEGRATION_POSTGRES_URL=<connection string of a throwaway database with all migrations>
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- the checks read real files, which is what this is about */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { appendFile, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sql } from "drizzle-orm";
+import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+
+import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
+import {
+  COMPARED_SINCE_MS,
+  readStoredChats,
+  snapshotChat,
+} from "@minsky/domain/transcripts/chat-file-comparison";
+import { listChatFiles } from "@minsky/domain/transcripts/chat-files";
+import {
+  LATE_AFTER_MS,
+  SaveDelayMeter,
+  type SaveDelayRound,
+} from "@minsky/domain/transcripts/save-delay";
+import { SingleFileTranscriptSource } from "@minsky/domain/transcripts/single-file-transcript-source";
+import { appendWaitingLines } from "@minsky/domain/transcripts/stored-transcript";
+
+import { realSaveDelayIo } from "../../src/cockpit/transcript-save-delay";
+import {
+  checkTranscripts,
+  type TranscriptCheckDeps,
+} from "../../src/commands/ops/transcript-check-tick";
+
+const DATABASE_URL = process.env.INTEGRATION_POSTGRES_URL;
+const GATED = process.env.RUN_INTEGRATION_TESTS === "1" && Boolean(DATABASE_URL);
+
+/** Lines are dated after the day from which the comparison counts. */
+const WRITTEN = Math.max(Date.now(), COMPARED_SINCE_MS + 3_600_000);
+const at = (seconds: number): string => new Date(WRITTEN + seconds * 1_000).toISOString();
+
+let ids = 0;
+const nextId = (what: string): string => `mt6099-${process.pid}-${what}-${ids++}`;
+
+const user = (text: string, seconds: number) => ({
+  type: "user",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  message: { role: "user", content: text },
+});
+const answer = (text: string, seconds: number) => ({
+  type: "assistant",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  message: { id: nextId("message"), content: [{ type: "text", text }] },
+});
+/** A line without `uuid` and without a time, as Claude Code writes several kinds. */
+const mode = () => ({ type: "permission-mode", permissionMode: "default" });
+
+const text = (lines: object[]): string => lines.map((line) => `${JSON.stringify(line)}\n`).join("");
+
+describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
+  let client: ReturnType<typeof postgres>;
+  let db: PostgresJsDatabase;
+  let dir: string;
+
+  beforeAll(async () => {
+    client = postgres(DATABASE_URL ?? "", { max: 2, onnotice: () => {} });
+    db = drizzle(client);
+    dir = await mkdtemp(join(tmpdir(), "mt6099-"));
+  });
+  afterAll(async () => {
+    // The rows stay: the database is a throwaway one, and every id is used once.
+    await client.end({ timeout: 5 });
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  /** A new chat file in its own folder, so that each test lists only its own. */
+  async function newChat(lines: object[]) {
+    const id = nextId("chat");
+    const folder = await mkdtemp(join(dir, "project-"));
+    const path = join(folder, `${id}.jsonl`);
+    await writeFile(path, text(lines));
+    return { id, path, folder };
+  }
+  /** Stores what the file holds, as the watcher does, and appends it to the readable chat. */
+  async function ingest(path: string, id: string) {
+    const source = new SingleFileTranscriptSource(path);
+    const result = await new AgentTranscriptIngestService(db, source).ingestSession(
+      await source.discovered()
+    );
+    expect(result.error).toBeUndefined();
+    await appendWaitingLines(db, id);
+  }
+  /** The daily job over one folder, two hours later, so that its chats count as quiet. */
+  function job(folder: string): TranscriptCheckDeps {
+    const now = Date.now() + 2 * 3_600_000;
+    return {
+      now: () => now,
+      loadJournal: () =>
+        JSON.stringify({
+          updatedAt: new Date(now).toISOString(),
+          roundMs: 5_000,
+          rounds: 10,
+          lateRounds: 0,
+          errorRounds: 0,
+          lateMinutes: [],
+        }),
+      loadState: () => null,
+      saveState: () => {},
+      listFiles: () => listChatFiles(folder),
+      snapshot: snapshotChat,
+      readStored: (snapshots) => readStoredChats(db, snapshots),
+      sleep: async () => {},
+      tasks: {
+        listTasks: async () => [],
+        createTaskFromTitleAndSpec: async (title) => ({ id: "mt#1", title, status: "TODO" }),
+      },
+    };
+  }
+  const talk = (exchanges: number, from = 0) =>
+    Array.from({ length: exchanges }, (_, i) => [
+      user(`question ${i}`, from + i * 2),
+      answer(`answer ${i}`, from + i * 2 + 1),
+    ]).flat();
+
+  test("a chat that is stored whole has no finding, lines and turns without text included", async () => {
+    const lines = [mode(), ...talk(3), user("", 10), mode(), answer("", 11), ...talk(2, 20)];
+    const chat = await newChat(lines);
+    await ingest(chat.path, chat.id);
+
+    const result = await checkTranscripts(job(chat.folder), false);
+    expect(result.findings).toEqual([]);
+    expect(result.failures).toEqual([]);
+    expect(result.compared).toEqual([
+      expect.objectContaining({
+        chat: chat.id,
+        fileLines: lines.length,
+        missingLines: 0,
+        leftOutLines: 0,
+        differingTurns: 0,
+      }),
+    ]);
+  });
+
+  test("AT1: one line removed from transcript_lines: the comparison names the chat", async () => {
+    const chat = await newChat(talk(5));
+    await ingest(chat.path, chat.id);
+    await db.execute(
+      sql`DELETE FROM transcript_lines WHERE agent_session_id = ${chat.id} AND line_ordinal = 4`
+    );
+
+    const result = await checkTranscripts(job(chat.folder), false);
+    expect(result.outcome).toBe("found");
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0]).toContain(`Chat ${chat.id}`);
+    expect(result.findings[0]).toContain("1 lines missing in transcript_lines");
+  });
+
+  test("a turn that the database lacks is a turn that differs", async () => {
+    const chat = await newChat(talk(5));
+    await ingest(chat.path, chat.id);
+    await db.execute(
+      sql`DELETE FROM agent_transcript_turns WHERE agent_session_id = ${chat.id} AND turn_index >= 2`
+    );
+    const result = await checkTranscripts(job(chat.folder), false);
+    expect(result.compared[0]?.differingTurns).toBe(2);
+    expect(result.outcome).toBe("found");
+  });
+
+  test("AT2: what the ingest left behind before PR #4390 is reported on the first run", async () => {
+    // Results of parallel calls are written out of order. Until PR #4390 a line that was not
+    // later than the last stored one stayed in transcript_lines and was dropped from the
+    // readable chat. This puts the database into that state: the chat is stored in two
+    // batches, and the lines of the second batch that are not later than the first batch's
+    // last line are taken out of the readable chat again.
+    const first = talk(3);
+    const second = [user("late result", 2), answer("after it", 9), ...talk(2, 10)];
+    const chat = await newChat([...first, ...second]);
+    await ingest(chat.path, chat.id);
+    const lastOfFirst = at(5);
+    await db.execute(sql`
+      UPDATE agent_transcripts
+      SET transcript = (
+        SELECT jsonb_agg(line ORDER BY place)
+        FROM jsonb_array_elements(transcript) WITH ORDINALITY AS t(line, place)
+        WHERE place <= ${first.length} OR line ->> 'timestamp' > ${lastOfFirst}
+      )
+      WHERE agent_session_id = ${chat.id}
+    `);
+
+    const result = await checkTranscripts(job(chat.folder), false);
+    expect(result.outcome).toBe("found");
+    expect(result.findings[0]).toContain(`Chat ${chat.id}`);
+    expect(result.findings[0]).toContain("0 lines missing in transcript_lines, 1 left out");
+  });
+
+  describe("the delay", () => {
+    /** The meter on real files and the real database, with a clock that the test moves. */
+    function meterOn(folder: string) {
+      // Whole seconds, because a file's time is set in whole seconds below.
+      let now = Math.floor(Date.now() / 1_000) * 1_000;
+      const meter = new SaveDelayMeter(
+        realSaveDelayIo(folder, async () => db),
+        now - 600_000
+      );
+      return {
+        async round(afterMs = 5_000) {
+          now += afterMs;
+          return meter.round(now);
+        },
+        /** Appends lines and dates the file to the meter's clock. */
+        async append(path: string, lines: object[]) {
+          await appendFile(path, text(lines));
+          await utimes(path, now / 1_000, now / 1_000);
+        },
+      };
+    }
+
+    test("AT1: an ingest that is held up for a minute shows, and ends when the lines are stored", async () => {
+      const chat = await newChat([...talk(3), mode()]);
+      await ingest(chat.path, chat.id);
+      const meter = meterOn(chat.folder);
+      await meter.round();
+      await meter.round();
+
+      await meter.append(chat.path, [user("held up", 30), mode(), answer("still", 31)]);
+      const seen: SaveDelayRound[] = [];
+      for (let i = 0; i < 13; i++) seen.push(await meter.round());
+      const last = seen.at(-1);
+      expect(last?.status).toBe("late");
+      expect(last?.oldest).toEqual([
+        { chat: chat.id, ageMs: 65_000, lines: 3, ingestError: false },
+      ]);
+      expect(seen.findIndex((round) => round.status === "late")).toBe(LATE_AFTER_MS / 5_000);
+
+      await ingest(chat.path, chat.id);
+      const after = await meter.round();
+      expect(after.status).toBe("ok");
+      expect(after.unsavedLines).toBe(0);
+    });
+
+    test("messages written later with their old time are not late", async () => {
+      const chat = await newChat(talk(2));
+      await ingest(chat.path, chat.id);
+      const meter = meterOn(chat.folder);
+      await meter.round();
+      await meter.round();
+
+      // Queued messages: the time in the line is ten minutes before the write.
+      for (let i = 0; i < 4; i++) {
+        await meter.append(chat.path, [user(`queued ${i}`, -600), mode()]);
+        const read = await meter.round();
+        expect(read.chatsWithUnsavedLines).toBe(0);
+        await ingest(chat.path, chat.id);
+      }
+      const round = await meter.round();
+      expect(round.status).toBe("ok");
+      expect(round.oldestUnsavedAgeMs).toBe(0);
+    });
+
+    test("a database that does not answer is an error, not zero unsaved lines", async () => {
+      const chat = await newChat(talk(2));
+      const closed = postgres(DATABASE_URL ?? "", { max: 1 });
+      await closed.end();
+      let now = Date.now();
+      const meter = new SaveDelayMeter(
+        realSaveDelayIo(chat.folder, async () => drizzle(closed)),
+        now - 600_000
+      );
+      await meter.round(now);
+      now += 5_000;
+      const round = await meter.round(now);
+      expect(round.status).toBe("error");
+      expect(round.errorKind).toBe("database");
+    });
+  });
+});

@@ -82,6 +82,7 @@ import { toilMinerOpsTick } from "./toil-miner-tick";
 import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
 import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
 import { tableWritesOpsTick } from "./table-writes-tick";
+import { transcriptCheckOpsTick } from "./transcript-check-tick";
 
 // Kept resolvable from here for existing importers; the reader lives in ./env.
 export { parsePositiveIntEnv };
@@ -1032,6 +1033,15 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     defaultIntervalMs: 86_400_000, // 24 hours
     executeFlag: "TABLE_WRITES_EXECUTE",
     tick: (container, context) => tableWritesOpsTick(container, context?.execute === true),
+  },
+  // Transcript check (mt#6099): whether chats were stored late or with lines missing.
+  // Reads the chat files of this machine and the database; live, it files one task.
+  {
+    name: "transcript-check",
+    envPrefix: "TRANSCRIPT_CHECK",
+    defaultIntervalMs: 86_400_000, // 24 hours
+    executeFlag: "TRANSCRIPT_CHECK_EXECUTE",
+    tick: (container, context) => transcriptCheckOpsTick(container, context?.execute === true),
   },
 ];
 
