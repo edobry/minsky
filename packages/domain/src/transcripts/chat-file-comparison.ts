@@ -14,7 +14,8 @@
  * Does NOT see: chats outside the sample; a stored line whose content differs from the
  * file's; lines written before {@link COMPARED_SINCE_MS} or more than a week ago; turns
  * of chats begun before that date or larger than {@link MAX_TURN_FILE_BYTES}; chats whose
- * last ingest failed (they are named, and the failure shows on `/api/health`).
+ * last ingest failed (their lines are not counted as lost; the job names them in its log
+ * with the number of lines, and the failure shows on `/api/health`).
  */
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -144,6 +145,8 @@ export async function snapshotChat(
   }
 
   const begunAt = times.find((time) => time > 0) ?? 0;
+  // Lines before the first one that says its time were written no later than that one.
+  for (let place = 0; place < times.length && times[place] === 0; place++) times[place] = begunAt;
   const turns =
     wantsTurns && begunAt >= COMPARED_SINCE_MS
       ? extractTurns(kept).map(
@@ -173,7 +176,7 @@ export interface StoredChat {
   hasRow: boolean;
   ingestError: boolean;
   readableUuids: Set<string>;
-  /** Places below `lastOrdinal` without a line, if any were asked for. */
+  /** Places below `lastOrdinal` without a line, if any were asked for. Never one behind it. */
   missingPlaces: number[];
   turns: TurnShape[];
 }
@@ -239,10 +242,13 @@ export async function readStoredChats(
     throw new Error(`asked for ${chats.length} chats, the database answered for ${stored.size}`);
   }
 
-  // Only for chats with a gap, which is none on a good day.
-  const withGaps = chats.filter((chat) => {
+  // Only for chats with a gap, which is none on a good day. The places end at the stored
+  // end: behind it nothing is stored yet, and that is a delay or a loss by the chat's age,
+  // which `compareChat` decides.
+  const withGaps = chats.flatMap((chat) => {
     const row = stored.get(chat.id);
-    return row && row.storedLines < Math.min(chat.lines, (row.lastOrdinal ?? -1) + 1);
+    const storedEnd = Math.min(chat.lines, (row?.lastOrdinal ?? -1) + 1);
+    return row && row.storedLines < storedEnd ? [{ id: chat.id, lines: storedEnd }] : [];
   });
   if (withGaps.length > 0) {
     const gaps = await db.execute<{ id: string; place: number }>(sql`
@@ -303,6 +309,8 @@ export interface ChatComparison {
   notYetStored: number;
   /** The last ingest of this chat failed, so its gaps are not counted as lost. */
   ingestError: boolean;
+  /** What `missingLines` and `leftOutLines` would be together without that failure. Else 0. */
+  uncountedLines: number;
 }
 
 export const isLossy = (chat: ChatComparison): boolean =>
@@ -331,8 +339,10 @@ export function compareChat(file: ChatSnapshot, stored: StoredChat, nowMs: numbe
     .map(([, place]) => place)
     .filter((place) => file.isQuiet || place < lastReadable);
 
-  const missingLines = stored.ingestError ? 0 : missing.filter(isNew).length + unnamedGaps;
-  const leftOutLines = stored.ingestError ? 0 : leftOut.filter(isNew).length;
+  const newMissing = missing.filter(isNew).length + unnamedGaps;
+  const newLeftOut = leftOut.filter(isNew).length;
+  const missingLines = stored.ingestError ? 0 : newMissing;
+  const leftOutLines = stored.ingestError ? 0 : newLeftOut;
   const olderLostLines =
     missing.length + leftOut.length - missing.filter(isNew).length - leftOut.filter(isNew).length;
 
@@ -358,5 +368,6 @@ export function compareChat(file: ChatSnapshot, stored: StoredChat, nowMs: numbe
     olderLostLines,
     notYetStored: file.isQuiet ? 0 : behindEnd.length,
     ingestError: stored.ingestError,
+    uncountedLines: stored.ingestError ? newMissing + newLeftOut : 0,
   };
 }

@@ -116,7 +116,8 @@ describe("a chat file compared with the database", () => {
       stored(chat, { storedLines: 5, lastOrdinal: 4, ingestError: true }),
       NOW
     );
-    expect(result).toMatchObject({ missingLines: 0, ingestError: true });
+    // The five lines behind the stored end are told apart, not dropped.
+    expect(result).toMatchObject({ missingLines: 0, ingestError: true, uncountedLines: 5 });
   });
 
   test("turns without text are no difference; a turn of another shape is", () => {

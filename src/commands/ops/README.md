@@ -98,8 +98,16 @@ database) is a finding too, and the run fails.
 
 Not noticed: chats outside the sample, a delay under five seconds, lines from before
 23 December 2026, turns of chats begun before that day or larger than 32 MB, a stored line
-whose content differs from the file's, and chats whose last ingest failed (those are named
-in the log).
+whose content differs from the file's, and lines of chats whose last ingest failed (the
+event `transcript_check.tick_finished` names those chats with the number of lines, as
+`ingestFailed`; they are no finding). A meter that ran only for a part of the day is not
+judged either: the same event gives the share as `measuredShare`.
+
+Every run writes its time to `ops-transcript-check.json`, in dry-run too. If the job stops
+(Ops down, the job switched off, no database), the Cockpit shows it: `transcriptSaving` on
+its `/api/health` gives `dailyCheckLastRanAt`, and its `status` is `daily-check-overdue`
+when the last run is more than two days old or there was none. Nothing pushes that to
+anybody; it is seen where the Cockpit's health is looked at.
 
 # Ops schedule handoff
 

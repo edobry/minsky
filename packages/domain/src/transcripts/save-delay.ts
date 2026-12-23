@@ -124,8 +124,9 @@ export interface SaveDelayRound {
   /** How long the oldest of those lines has been in its file. 0 when there is none. */
   oldestUnsavedAgeMs: number;
   /**
-   * Chats whose stored end lies before everything this process has read of the file. They
-   * were behind when the process started; the sweep stores them, not the watcher.
+   * Chats whose stored end lies before the end that the file had when this process first
+   * saw it, by the last answer of the database. They were behind when the process
+   * started; the sweep stores them, not the watcher. Asked again every round, so it falls.
    */
   chatsBehindSinceStart: number;
   /** The chats with the oldest unsaved lines. */
@@ -156,6 +157,8 @@ interface Watched {
   pending: Run[];
   /** Whether the database was asked about this chat at least once. */
   checked: boolean;
+  /** Whether the database lacked lines that stood in the file at first sight, when last asked. */
+  behind: boolean;
   ingestError: boolean;
 }
 
@@ -187,14 +190,25 @@ export class SaveDelayMeter {
       // The database first: whatever it holds then is in the files that are read after it.
       // The other way round, a line stored between the two reads would look unsaved.
       const asked = [...this.watched.values()].filter(
-        (chat) => chat.pending.length > 0 || !chat.checked
+        (chat) => chat.pending.length > 0 || !chat.checked || chat.behind
       );
       const ends = await this.storedEnds(asked);
       for (const chat of asked) this.settle(chat, ends.get(chat.chatId));
       const round = this.summary(asked, nowMs);
 
-      for (const file of await this.filesToRead(nowMs)) await this.read(file, nowMs);
+      // One file that cannot be read does not keep the others from being read, nor the
+      // round from counting: the next round would list the whole folder again.
+      let failed: DependencyError | null = null;
+      for (const file of await this.filesToRead(nowMs)) {
+        try {
+          await this.read(file, nowMs);
+        } catch (error) {
+          if (!(error instanceof DependencyError)) throw error;
+          failed ??= error;
+        }
+      }
       this.rounds++;
+      if (failed) throw failed;
       return { ...round, chatsWatched: this.watched.size };
     } catch (error) {
       if (!(error instanceof DependencyError)) throw error;
@@ -239,8 +253,10 @@ export class SaveDelayMeter {
       }
     }
     // Without an anchor the stored end lies before every line read here, so none is stored.
-    const storedThrough =
-      chat.anchor === null || end.lastOrdinal === null ? -Infinity : end.lastOrdinal - chat.anchor;
+    // Line 0 is the first one read after the first sight, so a stored end before line -1
+    // lacks lines that stood in the file then.
+    const storedThrough = chat.anchor === null ? -Infinity : (end.lastOrdinal ?? -1) - chat.anchor;
+    chat.behind = storedThrough < -1;
     chat.pending = chat.pending.flatMap((run) => {
       if (run.to <= storedThrough) return [];
       return [run.from > storedThrough ? run : { ...run, from: storedThrough + 1 }];
@@ -267,9 +283,7 @@ export class SaveDelayMeter {
       chatsWithUnsavedLines: unsaved.length,
       unsavedLines: unsaved.reduce((sum, chat) => sum + chat.lines, 0),
       oldestUnsavedAgeMs,
-      chatsBehindSinceStart: [...this.watched.values()].filter(
-        (chat) => chat.checked && chat.anchor === null
-      ).length,
+      chatsBehindSinceStart: [...this.watched.values()].filter((chat) => chat.behind).length,
       oldest: unsaved.slice(0, MAX_LISTED_CHATS),
     };
   }
@@ -356,6 +370,7 @@ export class SaveDelayMeter {
       remembered: [],
       pending: [],
       checked: false,
+      behind: false,
       ingestError: false,
     };
     if (!whole) this.remember(chat, uuids, -uuids.length);

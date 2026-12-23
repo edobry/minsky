@@ -12,6 +12,12 @@ import type { ChatFile, ReadLines } from "./save-delay";
 import { parseJsonlLine } from "./transcript-line-fields";
 
 const JSONL_EXT = ".jsonl";
+/**
+ * Files that are no chats: the Workflow tool's run journals. The ingest leaves them out
+ * (`NON_CONVERSATION_BASENAMES` in `claude-code-transcript-source.ts`), and all of them
+ * would share the one id `journal`.
+ */
+const NOT_A_CHAT = new Set(["journal.jsonl"]);
 const NEWLINE = 0x0a;
 
 /** The first read for the end of a file, and how much larger each further one is. */
@@ -43,6 +49,7 @@ export async function listChatFiles(root: string): Promise<ChatFile[]> {
         const path = join(dir, entry.name);
         if (entry.isDirectory()) return walk(path, false);
         if (!entry.isFile() || !entry.name.endsWith(JSONL_EXT)) return;
+        if (NOT_A_CHAT.has(entry.name)) return;
         const file = await statChatFile(path);
         if (file) files.push(file);
       })

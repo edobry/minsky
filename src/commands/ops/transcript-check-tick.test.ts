@@ -36,6 +36,7 @@ function setUp(
   options: {
     journal?: SaveDelayJournal | null;
     removedPlace?: number;
+    ingestError?: boolean;
     openTasks?: number;
     filesFail?: boolean;
   } = {}
@@ -63,7 +64,7 @@ function setUp(
     storedLines: options.removedPlace === undefined ? 10 : 9,
     lastOrdinal: 9,
     hasRow: true,
-    ingestError: false,
+    ingestError: options.ingestError === true,
     readableUuids: new Set(["u1"]),
     missingPlaces: options.removedPlace === undefined ? [] : [options.removedPlace],
     turns: [],
@@ -167,6 +168,29 @@ describe("transcript-check job", () => {
     expect(result.failures[0]).toContain("not measured");
     // It waited for the Cockpit before it said so.
     expect(job.slept.filter((ms) => ms === 10_000)).toHaveLength(12);
+    // The run is still written down, with the earlier totals: the Cockpit reads its time.
+    expect(JSON.parse(job.state.file ?? "")).toEqual({
+      takenAt: new Date(NOW).toISOString(),
+      rounds: 1_000,
+      lateRounds: 0,
+      errorRounds: 0,
+    });
+  });
+
+  test("a chat whose last ingest failed is named with its lines, and is no finding", async () => {
+    const result = await checkTranscripts(
+      setUp({ removedPlace: 4, ingestError: true }).deps,
+      false
+    );
+    expect(result.outcome).toBe(NOTHING);
+    expect(result.ingestFailed).toEqual([{ chat: CHAT, unstoredLines: 1 }]);
+  });
+
+  test("says which share of the time since the last run the meter ran", async () => {
+    // 17,000 rounds of 5 s in a day.
+    expect((await checkTranscripts(setUp().deps, false)).measuredShare).toBe(0.98);
+    const hardly = await checkTranscripts(setUp({ journal: journal(1_700, 0) }).deps, false);
+    expect(hardly.measuredShare).toBe(0.04);
   });
 
   test("totals that the Cockpit stopped writing are a failure", async () => {

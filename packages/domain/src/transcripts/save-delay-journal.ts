@@ -37,6 +37,25 @@ export type LateMinute = z.infer<typeof lateMinuteSchema>;
 export const saveDelayJournalPath = (): string =>
   join(getMinskyStateDir(), "transcript-save-delay.json");
 
+/** Where the daily Ops job `transcript-check` keeps what its last run saw. */
+export const transcriptCheckStatePath = (): string =>
+  join(getMinskyStateDir(), "ops-transcript-check.json");
+
+/** A daily job that did not run for this long has stopped. Two of its intervals. */
+export const DAILY_CHECK_OVERDUE_MS = 48 * 3_600_000;
+
+/** When the daily job last ran, from the text of its state file. Null when it does not say. */
+export function parseTranscriptCheckRanAt(text: string): number | null {
+  try {
+    const takenAt = (JSON.parse(text) as { takenAt?: unknown } | null)?.takenAt;
+    const ranAt = typeof takenAt === "string" ? Date.parse(takenAt) : NaN;
+    return Number.isNaN(ranAt) ? null : ranAt;
+  } catch {
+    // intentional-swallow: a damaged file does not say when the job ran; the caller says so.
+    return null;
+  }
+}
+
 /** A stored journal, or null when the text is not one. */
 export function parseSaveDelayJournal(text: string): SaveDelayJournal | null {
   try {

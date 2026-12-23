@@ -9,7 +9,7 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the checks read real files, which is what this is about */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { appendFile, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql } from "drizzle-orm";
@@ -98,8 +98,8 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
     await appendWaitingLines(db, id);
   }
   /** The daily job over one folder, two hours later, so that its chats count as quiet. */
-  function job(folder: string): TranscriptCheckDeps {
-    const now = Date.now() + 2 * 3_600_000;
+  function job(folder: string, laterMs = 2 * 3_600_000): TranscriptCheckDeps {
+    const now = Date.now() + laterMs;
     return {
       now: () => now,
       loadJournal: () =>
@@ -173,10 +173,66 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
     expect(result.outcome).toBe("found");
   });
 
-  test("AT2: what the ingest left behind before PR #4390 is reported on the first run", async () => {
+  test("an old gap and an unsaved end: the end is a delay while the chat is written, a loss once it is quiet, and counted once", async () => {
+    // Two days old, so from before the day from which lines count.
+    const chat = await newChat([...talk(2, -172_800), ...talk(3)]);
+    await ingest(chat.path, chat.id);
+    await db.execute(
+      sql`DELETE FROM transcript_lines WHERE agent_session_id = ${chat.id} AND line_ordinal = 1`
+    );
+    await appendFile(chat.path, text([user("not stored yet", 30), mode(), answer("nor this", 31)]));
+
+    const busy = await checkTranscripts(job(chat.folder, 0), false);
+    expect(busy.compared[0]).toMatchObject({
+      missingLines: 0,
+      notYetStored: 3,
+      olderLostLines: 1,
+    });
+    expect(busy.findings).toEqual([]);
+
+    const quiet = await checkTranscripts(job(chat.folder), false);
+    expect(quiet.compared[0]).toMatchObject({ missingLines: 3, olderLostLines: 1 });
+    expect(quiet.outcome).toBe("found");
+  });
+
+  test("a lost line before the first line that says its time counts as new in a new chat", async () => {
+    const chat = await newChat([mode(), mode(), ...talk(3)]);
+    await ingest(chat.path, chat.id);
+    await db.execute(
+      sql`DELETE FROM transcript_lines WHERE agent_session_id = ${chat.id} AND line_ordinal = 0`
+    );
+    const result = await checkTranscripts(job(chat.folder), false);
+    expect(result.compared[0]).toMatchObject({ missingLines: 1, olderLostLines: 0 });
+  });
+
+  test("a chat whose last ingest failed is named with its lines, and is no finding", async () => {
+    const chat = await newChat(talk(3));
+    await ingest(chat.path, chat.id);
+    await db.execute(
+      sql`DELETE FROM transcript_lines WHERE agent_session_id = ${chat.id} AND line_ordinal = 2`
+    );
+    await db.execute(
+      sql`UPDATE agent_transcripts SET ingest_last_error = 'made up' WHERE agent_session_id = ${chat.id}`
+    );
+    const result = await checkTranscripts(job(chat.folder), false);
+    expect(result.findings).toEqual([]);
+    expect(result.ingestFailed).toEqual([{ chat: chat.id, unstoredLines: 1 }]);
+  });
+
+  test("the Workflow tool's run journals are no chats", async () => {
+    const chat = await newChat(talk(1));
+    const runFolder = join(chat.folder, "subagents", "workflows", "wf-1");
+    await mkdir(runFolder, { recursive: true });
+    await writeFile(join(runFolder, "journal.jsonl"), text(talk(1)));
+    const listed = await listChatFiles(chat.folder);
+    expect(listed.map((file) => file.path)).toEqual([chat.path]);
+  });
+
+  test("the state that the ingest left before PR #4390, set by hand, is reported on the first run", async () => {
     // Results of parallel calls are written out of order. Until PR #4390 a line that was not
     // later than the last stored one stayed in transcript_lines and was dropped from the
-    // readable chat. This puts the database into that state: the chat is stored in two
+    // readable chat. This puts the database into that state by hand (the old ingest itself
+    // was run once on made-up chats, see the pull request): the chat is stored in two
     // batches, and the lines of the second batch that are not later than the first batch's
     // last line are taken out of the readable chat again.
     const first = talk(3);
@@ -243,6 +299,21 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
       const after = await meter.round();
       expect(after.status).toBe("ok");
       expect(after.unsavedLines).toBe(0);
+    });
+
+    test("a small chat that the database holds half of at the start is counted as behind", async () => {
+      // Far below the 64 KB that the meter reads of a file's end, so it reads all of it.
+      const chat = await newChat(talk(2));
+      await ingest(chat.path, chat.id);
+      await appendFile(chat.path, text(talk(2, 10)));
+      const meter = meterOn(chat.folder);
+      await meter.round();
+      const behind = await meter.round();
+      expect(behind.status).toBe("ok");
+      expect(behind.chatsBehindSinceStart).toBe(1);
+
+      await ingest(chat.path, chat.id);
+      expect((await meter.round()).chatsBehindSinceStart).toBe(0);
     });
 
     test("messages written later with their old time are not late", async () => {

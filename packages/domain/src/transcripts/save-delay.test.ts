@@ -30,7 +30,7 @@ function setUp(startedAtMs = START - STARTUP_GRACE_MS) {
   const files = new Map<string, { lines: Line[]; ino: number; mtimeMs: number }>();
   const stored = new Map<string, number>();
   const calls = { list: 0, stat: 0, ends: 0, linesRead: 0 };
-  const fail = { database: false, files: false };
+  const fail = { database: false, files: false, unreadable: "" };
   let now = START;
 
   const fileOf = (path: string): ChatFile | null => {
@@ -54,6 +54,7 @@ function setUp(startedAtMs = START - STARTUP_GRACE_MS) {
     },
     // Back to the last line with a `uuid`, like the real read of the end of a file.
     readEnd: async (path, size) => {
+      if (fail.unreadable === path) throw new Error("EACCES: the file cannot be read");
       const lines = (files.get(path)?.lines ?? []).slice(0, size);
       const first = Math.max(
         0,
@@ -225,6 +226,45 @@ describe("the delay until a chat line is stored", () => {
     const caughtUp = await lab.round();
     expect(caughtUp.status).toBe(OK);
     expect(caughtUp.chatsBehindSinceStart).toBe(0);
+  });
+
+  test("a small chat that is read whole at first sight and stored in part is behind", async () => {
+    const lab = setUp();
+    // The read of the end reaches the start of the file, as it does for every small file.
+    lab.write(PATH, ["u1", null, null]);
+    lab.store(CHAT, 1);
+    await lab.round();
+    const quiet = await lab.round();
+    expect(quiet.status).toBe(OK);
+    expect(quiet.chatsBehindSinceStart).toBe(1);
+
+    lab.store(CHAT);
+    expect((await lab.round()).chatsBehindSinceStart).toBe(0);
+  });
+
+  test("a small chat that the database does not have at all is behind", async () => {
+    const lab = setUp();
+    lab.write(PATH, ["u1", null]);
+    await lab.round();
+    expect((await lab.round()).chatsBehindSinceStart).toBe(1);
+  });
+
+  test("one file that cannot be read is an error, and the others are read and the round counts", async () => {
+    const lab = setUp();
+    lab.write(PATH, ["u1"]);
+    lab.write(OTHER_PATH, ["u1"]);
+    lab.store(CHAT);
+    lab.store(OTHER_CHAT);
+    lab.fail.unreadable = PATH;
+    const round = await lab.round();
+    expect(round.status).toBe("error");
+    expect(round.errorKind).toBe("files");
+
+    const next = await lab.round();
+    expect(next.status).toBe(OK);
+    expect(next.chatsWatched).toBe(1);
+    // The folder is listed every 24th round, not again because one file failed.
+    expect(lab.calls.list).toBe(1);
   });
 
   test("a chat that the database does not have at all is late once it is written to", async () => {

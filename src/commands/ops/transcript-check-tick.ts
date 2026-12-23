@@ -15,6 +15,9 @@
  * In dry-run a finding is a warning in the log. Live, it also becomes one task, unless
  * one is open. A part that could not run is a finding too, and fails the run.
  *
+ * Every run writes its time to its state file, in dry-run too. The Cockpit reads it and
+ * shows a job that did not run for two days on `/api/health` (`transcriptSaving`).
+ *
  * Registered in `start-command.ts`, documented in `./README.md`.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -42,10 +45,10 @@ import { LATE_AFTER_MS, type ChatFile } from "@minsky/domain/transcripts/save-de
 import {
   parseSaveDelayJournal,
   saveDelayJournalPath,
+  transcriptCheckStatePath,
   type SaveDelayJournal,
 } from "@minsky/domain/transcripts/save-delay-journal";
 import { log } from "@minsky/shared/logger";
-import { getMinskyStateDir } from "@minsky/shared/paths";
 
 /** Marks the tasks this check files. */
 export const TRANSCRIPT_CHECK_TAG = "transcript-check";
@@ -93,6 +96,17 @@ export interface TranscriptCheckResult {
   /** Parts that could not run. Each is among the findings too. */
   failures: string[];
   compared: ChatComparison[];
+  /**
+   * Sampled chats whose last ingest failed, with the lines that are missing or left out.
+   * Those lines are not among the findings: the failure is reported where it happened.
+   */
+  ingestFailed: { chat: string; unstoredLines: number }[];
+  /**
+   * The share of the time since the last run in which the delay meter ran, from 0 to 1.
+   * Null without an earlier run or without totals. A sleeping machine lowers it too, so
+   * it is shown and not judged.
+   */
+  measuredShare: number | null;
 }
 
 interface KeptState {
@@ -155,6 +169,13 @@ function judgeDelay(
   // Totals that went down belong to a new file: everything in it is new.
   const base = before && before.rounds <= journal.rounds ? before : null;
   const rounds = journal.rounds - (base?.rounds ?? 0);
+  const sinceMs = base ? nowMs - Date.parse(base.takenAt) : 0;
+  if (sinceMs > 0) {
+    result.measuredShare = Math.min(
+      1,
+      Math.round((rounds * journal.roundMs * 100) / sinceMs) / 100
+    );
+  }
   const lateMs = (journal.lateRounds - (base?.lateRounds ?? 0)) * journal.roundMs;
   const errorRounds = journal.errorRounds - (base?.errorRounds ?? 0);
 
@@ -202,6 +223,9 @@ async function compareSample(
     if (!row) throw new Error(`the database gave no answer for chat ${chat.id}`);
     result.compared.push(compareChat(chat, row, deps.now()));
   }
+  result.ingestFailed = result.compared
+    .filter((chat) => chat.ingestError)
+    .map((chat) => ({ chat: chat.chat, unstoredLines: chat.uncountedLines + chat.notYetStored }));
   for (const chat of result.compared.filter(isLossy)) {
     result.findings.push(
       `Chat ${chat.chat} (${chat.kind}, ${chat.fileLines} lines in the file): ${chat.missingLines} lines missing in transcript_lines, ${chat.leftOutLines} left out of the readable chat, turns that differ: ${chat.differingTurns ?? "not compared"}.`
@@ -261,9 +285,12 @@ export async function checkTranscripts(
     findings: [],
     failures: [],
     compared: [],
+    ingestFailed: [],
+    measuredShare: null,
   };
   const journal = await freshJournal(deps);
-  judgeDelay(journal, parseState(deps.loadState()), deps.now(), result);
+  const before = parseState(deps.loadState());
+  judgeDelay(journal, before, deps.now(), result);
   try {
     await compareSample(deps, result);
   } catch (err) {
@@ -295,16 +322,17 @@ export async function checkTranscripts(
     }
   }
   // Last, so that a task that could not be filed is tried again with the same figures.
-  if (journal) {
-    const { rounds, lateRounds, errorRounds } = journal;
-    const kept: KeptState = {
-      takenAt: new Date(deps.now()).toISOString(),
-      rounds,
-      lateRounds,
-      errorRounds,
-    };
-    deps.saveState(`${JSON.stringify(kept)}\n`);
-  }
+  // Written by every run: the Cockpit tells from its time whether this job still runs.
+  // Without totals the earlier figures stay, so the next run still compares with them.
+  const { rounds, lateRounds, errorRounds } = journal ??
+    before ?? { rounds: 0, lateRounds: 0, errorRounds: 0 };
+  const kept: KeptState = {
+    takenAt: new Date(deps.now()).toISOString(),
+    rounds,
+    lateRounds,
+    errorRounds,
+  };
+  deps.saveState(`${JSON.stringify(kept)}\n`);
   return result;
 }
 
@@ -333,7 +361,7 @@ export async function transcriptCheckOpsTick(
   if (!db) {
     throw new Error(`transcript_check: ${describePersistenceUnavailability(persistence)}`);
   }
-  const statePath = join(getMinskyStateDir(), "ops-transcript-check.json");
+  const statePath = transcriptCheckStatePath();
   const result = await checkTranscripts(
     {
       now: () => Date.now(),
@@ -354,7 +382,8 @@ export async function transcriptCheckOpsTick(
     execute,
     compared: result.compared.length,
     olderLostLines: result.compared.reduce((sum, chat) => sum + chat.olderLostLines, 0),
-    chatsWithIngestError: result.compared.filter((chat) => chat.ingestError).length,
+    ingestFailed: result.ingestFailed,
+    measuredShare: result.measuredShare,
   });
   // A check that could not run must not look like one that found nothing.
   if (result.failures.length > 0) {
