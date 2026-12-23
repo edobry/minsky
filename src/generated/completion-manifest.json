@@ -6642,7 +6642,7 @@
             },
             {
               "name": "recommend",
-              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence or demand is missing. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI or stdio MCP only.",
+              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 minutes old; with no cost estimate it ranks by the room left. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI or stdio MCP only.",
               "options": [
                 {
                   "flags": ["--workers"],

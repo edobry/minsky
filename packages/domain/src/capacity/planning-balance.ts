@@ -27,8 +27,8 @@ export const NEARLY_FULL_ROOM_POINTS = 6;
  * caller stated no cost estimate. The principal's choice (2026-12-22): Sonnet for routine work,
  * Opus for hard work. Fable follows Opus for hard work because it leads only while a recorded
  * reset backs it, which is ranked before this order. Haiku is last in both: the project rules
- * allow it only for simple search and formatting. A model not listed ranks with the first, so
- * the order never moves another provider's model.
+ * allow it only for simple search and formatting. A model not listed (another provider's) comes
+ * after every listed one; such models keep their input order among themselves.
  */
 export const ROOM_MODEL_ORDER = {
   routine: ["sonnet", "opus", "fable", "haiku"],
@@ -37,10 +37,11 @@ export const ROOM_MODEL_ORDER = {
 
 export type Difficulty = keyof typeof ROOM_MODEL_ORDER;
 
-/** Position of a model in the room order for this difficulty; 0 for a model it does not list. */
+/** Position of a model in the room order for this difficulty; a model it does not list is last. */
 export function roomModelRank(model: string, difficulty: Difficulty | undefined): number {
-  const index = (ROOM_MODEL_ORDER[difficulty ?? "routine"] as readonly string[]).indexOf(model);
-  return Math.max(0, index);
+  const order: readonly string[] = ROOM_MODEL_ORDER[difficulty ?? "routine"];
+  const index = order.indexOf(model);
+  return index === -1 ? order.length : index;
 }
 
 export interface LastReadingLimits {

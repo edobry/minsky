@@ -125,9 +125,10 @@ describe("the three numbers and the room order", () => {
     expect(roomModelRank("haiku", "routine")).toBe(3);
   });
 
-  test("a model the order does not list ranks with the first", () => {
-    expect(roomModelRank("gpt-x", "routine")).toBe(0);
-    expect(roomModelRank("gpt-x", "hard")).toBe(0);
+  test("a model the order does not list comes after every listed one", () => {
+    expect(roomModelRank("gpt-x", "routine")).toBe(4);
+    expect(roomModelRank("gpt-x", "hard")).toBe(4);
+    expect(roomModelRank("gpt-x", undefined)).toBeGreaterThan(roomModelRank("haiku", undefined));
   });
 });
 

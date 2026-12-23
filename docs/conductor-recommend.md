@@ -175,8 +175,8 @@ Not by percent alone. In order:
 4. Only for options ranked by room, with no estimate: Sonnet, Opus, Fable, Haiku for routine work
    or when no difficulty is given; Opus, Fable, Sonnet, Haiku for hard work. This is the
    principal's choice: Sonnet for routine work, Opus for hard work. Haiku is last in both because
-   it is meant for simple search and formatting only. A model the order does not list keeps its
-   place. The sentence says which it applied (`for routine work`, `for hard work`), and when no
+   it is meant for simple search and formatting only. A model the order does not list (a
+   Codex model) comes after the listed ones, in input order. The sentence says which it applied (`for routine work`, `for hard work`), and when no
    difficulty was given it adds how to ask for hard work. With a stated estimate this step is
    skipped.
 5. The sooner renewal of the longest window: headroom about to renew is the cheapest to spend.
