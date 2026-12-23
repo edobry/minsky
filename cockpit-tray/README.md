@@ -625,6 +625,28 @@ operator verifies by hand:
 - [ ] Clicking a `minsky://` link opens the cockpit window
 - [ ] Killing the daemon (`kill <pid>` of the `cockpit start` process) triggers supervisor respawn
 
+### Manual checks: a port held by another program
+
+The tests cover the supervisor's decisions, but not the menu clicks, the status
+line or the notification. These steps stop the real Cockpit daemon for a few
+minutes, so run them only when nobody depends on it. They assume Cockpit's port
+is 3737.
+
+1. Choose **Stop** for the Cockpit daemon. The status line reads
+   `Cockpit daemon: stopped`, and within ten seconds
+   `lsof -nP -iTCP:3737 -sTCP:LISTEN` shows nothing.
+2. In a terminal, take the port: `python3 -m http.server 3737 --bind 127.0.0.1`.
+3. Choose **Restart** for the Cockpit daemon. A notification says it could not be
+   restarted, and the status line reads
+   `Cockpit daemon: :3737 held by pid <N> (not started by tray)`, where `<N>` is
+   the Python process.
+4. Wait 30 seconds. The status line still names that process, and nothing else
+   was started.
+5. Choose **Stop**. The Python server is still running, and the status line says
+   the stop failed because the port is still held.
+6. End the Python server with Ctrl-C, then choose **Start**. The status line
+   reaches `Cockpit daemon: running`.
+
 ## Architecture
 
 Tauri v2 app, tray-only by default (it can open an in-app cockpit window on demand).

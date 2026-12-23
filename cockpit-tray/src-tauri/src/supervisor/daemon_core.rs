@@ -284,6 +284,10 @@ pub(crate) enum NoChildEffect {
     Spawn,
     /// Push this label to the status line.
     SetStatus(&'static str),
+    /// Something holds the port and does not answer as ours: the status line
+    /// has to name it. "stopped" here would replace the conflict line that
+    /// named the holder, one poll after it appeared.
+    PortHeld,
     /// Clear the uptime line (no daemon running).
     ClearUptime,
 }
@@ -395,7 +399,11 @@ pub(crate) fn handle_health_down_no_child(
             effect(NoChildEffect::Spawn);
         }
     } else {
-        effect(NoChildEffect::SetStatus(labels.stopped));
+        effect(if port_held {
+            NoChildEffect::PortHeld
+        } else {
+            NoChildEffect::SetStatus(labels.stopped)
+        });
         effect(NoChildEffect::ClearUptime);
     }
 }
@@ -1669,6 +1677,7 @@ mod tests {
         notifies: Vec<String>,
         spawn_calls: u32,
         status_calls: Vec<&'static str>,
+        port_held_calls: u32,
         clear_uptime_calls: u32,
     }
 
@@ -1707,6 +1716,7 @@ mod tests {
                 NoChildEffect::Notify(reason) => log.notifies.push(reason.to_string()),
                 NoChildEffect::Spawn => log.spawn_calls += 1,
                 NoChildEffect::SetStatus(label) => log.status_calls.push(label),
+                NoChildEffect::PortHeld => log.port_held_calls += 1,
                 NoChildEffect::ClearUptime => log.clear_uptime_calls += 1,
             },
         );
@@ -1835,7 +1845,11 @@ mod tests {
         );
 
         assert_eq!(log.spawn_calls, 0, "a held port must never be fought");
-        assert_eq!(log.status_calls, vec![TEST_LABELS.stopped]);
+        assert_eq!(log.port_held_calls, 1, "the holder is to be named");
+        assert!(
+            log.status_calls.is_empty(),
+            "\"stopped\" would replace the line that names the holder"
+        );
         assert_eq!(log.clear_uptime_calls, 1);
         assert_eq!(
             log.notifies.len(),

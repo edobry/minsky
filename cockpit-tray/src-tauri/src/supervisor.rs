@@ -38,6 +38,8 @@ mod child_exit;
 /// core directly rather than going through this file.
 pub(crate) mod daemon_core;
 mod native_drain;
+#[cfg(all(test, unix))]
+mod port_ownership_tests;
 mod service_db;
 pub(crate) mod source_change;
 
@@ -2083,6 +2085,7 @@ async fn poll_entry(
                     }
                     NoChildEffect::Spawn => do_spawn(app, sup, spawned, path),
                     NoChildEffect::SetStatus(label) => set_status(app, sup, label),
+                    NoChildEffect::PortHeld => report_conflict(app, sup, path),
                     NoChildEffect::ClearUptime => clear_uptime(app, sup),
                 },
             );
