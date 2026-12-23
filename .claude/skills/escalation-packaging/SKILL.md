@@ -17,12 +17,14 @@ missing, reconnect Minsky and check again. If still unavailable, pause the gated
 action and report the missing support. If already filed or uncertain, retain the
 original id and receipt. Never refile.
 
-Generate a fresh receipt, keep it and pass it to `asks_create` as `waiterId`. Then
-wait the way that rule gives for your client: a Claude chat ends its turn and is
-woken, Codex keeps its turn. Claim the decision once before acting. Leave notifications and
-Asks with independent work asynchronous. Retain the receipt to wait for the same
-Ask if it later blocks. An existing Ask without your receipt cannot authorize
-action.
+Generate a fresh receipt with `bun -e 'console.log(crypto.randomUUID())'`, keep
+it and pass it to `asks_create` as `waiterId`. Then wait the way that rule gives
+for your client: a Claude chat stops and is woken; Codex, or a chat without a
+`waitCommand`, keeps the turn active. Claim the decision once before acting. Leave
+notifications and Asks with independent work asynchronous. Retain the receipt to
+wait for the same Ask if it later blocks. An existing Ask without your receipt
+cannot authorize action; proceed only after a successful claim or separate
+explicit operator confirmation.
 
 Identifying a decision as principal-level is necessary but not sufficient — the _form_ of the escalation determines whether the user can act on it. An escalation message must be **self-contained**: the user should be able to decide from the message alone, without round-tripping for context.
 

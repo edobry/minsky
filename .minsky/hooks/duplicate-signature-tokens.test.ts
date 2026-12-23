@@ -202,6 +202,28 @@ describe("parseDuplicateCheckRecord", () => {
     expect(record.get("mt#5000")).toBe("coordinate");
   });
 
+  test("reads coordinate only inside the record itself", () => {
+    const verdictOfLast = (spec: string) => parseDuplicateCheckRecord(spec).get("mt#2000");
+    const record = "Duplicate check: mt#2000 (looked at, other module).";
+    const later = "The sweeper must coordinate with the poller.";
+    expect(verdictOfLast(`${record}\n\n## Notes\n${later}`)).toBe("unlabeled");
+    expect(verdictOfLast(`${record}\n## Notes\n${later}`)).toBe("unlabeled");
+    expect(verdictOfLast(`- ${record}\n- ${later}`)).toBe("unlabeled");
+    expect(verdictOfLast(`${record}\n\nmt#2000 owns the API; coordinate the rollout.`)).toBe(
+      "unlabeled"
+    );
+  });
+
+  test("reads coordinate in a record written as a list of candidates", () => {
+    for (const spec of [
+      "Duplicate check:\n- mt#1000 (subsume)\n- mt#2000 (coordinate)",
+      "- Duplicate check:\n  - mt#1000 (subsume)\n  - mt#2000 (coordinate)",
+      "Duplicate check: mt#2000, same outcome:\ncoordinate.",
+    ]) {
+      expect(parseDuplicateCheckRecord(spec).get("mt#2000")).toBe("coordinate");
+    }
+  });
+
   test("tolerates bullet and bold decoration, matching the presence guard", () => {
     const record = parseDuplicateCheckRecord("- **Duplicate check:** mt#9999 (subsume).");
     expect(record.get("mt#9999")).toBe("subsume");
