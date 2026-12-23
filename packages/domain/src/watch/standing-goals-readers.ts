@@ -203,13 +203,15 @@ export function assembleGoals(
     return Math.min(stretches.size, HOUR_MS / STRETCH_MS);
   };
 
-  return marks.map((mark) => {
+  return marks.flatMap((mark) => {
     const task = tasks.get(mark.taskId);
     if (!task) throw new Error(`no task ${mark.taskId}`);
+    // Looking back: a goal that was filed later, or closed before, was no goal at that moment.
+    if (!openAt(task)) return [];
     const children = rows.children
       .filter((edge) => edge.goal === task.id)
       .flatMap((edge) => tasks.get(edge.step) ?? []);
-    return {
+    const reading: GoalReading = {
       id: task.id,
       title: task.title,
       status: task.status,
@@ -222,6 +224,7 @@ export function assembleGoals(
       busyStretches: mark.conversationId === null ? null : busyStretches(mark.conversationId),
       explained: new Map(),
     };
+    return [reading];
   });
 }
 
@@ -341,7 +344,7 @@ async function queryGoalRows(
       select w.task_id as task, ${ms(sql`max(w.started_at)`)} as started,
         ${ms(sql`max(p."timestamp")`)} as active,
         ${ms(sql`max(w.ended_at) filter (where w.ended_at <= ${now})`)} as ended,
-        bool_or(w.ended_at is null
+        bool_or(w.ended_at is null and w.parent_agent_session_id is not null
           and w.started_at > ${now} - make_interval(hours => ${WORKER_HOURS}::int)) as running
       from subagent_invocations w left join agent_tool_call_projection p
         on p.agent_session_id = ${WORKER_CALLS_PREFIX} || w.agent_session_id and p."timestamp" <= ${now}
@@ -501,10 +504,10 @@ export async function readGoals(
       said.set(conversationId, await sources.explained(conversationId));
     return {
       ok: true,
-      value: goals.map((goal, index) => ({
-        ...goal,
-        explained: said.get(resolved[index]?.conversationId ?? "") ?? goal.explained,
-      })),
+      value: goals.map((goal) => {
+        const chat = resolved.find((mark) => mark.taskId === goal.id)?.conversationId;
+        return { ...goal, explained: said.get(chat ?? "") ?? goal.explained };
+      }),
     };
   } catch (error) {
     return { ok: false, reason: `${what}: ${getLoggableErrorSummary(error)}` };

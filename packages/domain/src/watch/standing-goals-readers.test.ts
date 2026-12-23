@@ -238,6 +238,17 @@ describe("steps", () => {
   });
 });
 
+describe("looking back", () => {
+  test("a goal that was filed later, or closed before, is no goal at that moment", () => {
+    const later = rows({ tasks: [task(GOAL, { createdMs: NOW + HOUR }), task(STEP)] });
+    expect(assembleGoals([MARK], later, NOW)).toEqual([]);
+    const closed = rows({
+      tasks: [task(GOAL, { status: "DONE", updatedMs: NOW - HOUR }), task(STEP)],
+    });
+    expect(assembleGoals([MARK], closed, NOW)).toEqual([]);
+  });
+});
+
 describe("the chat", () => {
   test("counts the 5-minute stretches of the last hour with a tool call or a running worker", () => {
     const base = Math.floor(NOW / STRETCH);
