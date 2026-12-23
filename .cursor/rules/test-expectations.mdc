@@ -3,6 +3,7 @@
 description: Use when updating test assertions or expected outputs. Apply with testing-boundaries to ensure proper test focus
 globs:
   - '**/*.test.ts'
+  - '**/*.test.tsx'
   - tests/**
 alwaysApply: false
 tags:

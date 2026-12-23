@@ -1,4 +1,8 @@
-"""Offline foreground service for one disposable protected Minikube trial."""
+"""Offline foreground service for one disposable protected Minikube trial.
+
+Not part of the installed setup: it closes the database when its backup fails.
+BACKUP.md describes the backup that replaced it.
+"""
 
 import argparse
 import contextlib

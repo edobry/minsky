@@ -1,7 +1,7 @@
 # Efficient database queries — long version
 
 > The rule `.minsky/rules/efficient-database-queries.mdc` carries a short text, tested as it
-> stands. This page holds the earlier long version: the code examples, the trade-offs, the
+> stands: do not reword it without repeating the test. This page holds the earlier long version: the code examples, the trade-offs, the
 > review checklist and the measured cases.
 
 ## Why the rule is short and loads by file path
@@ -11,6 +11,28 @@ ordinary work over two weeks. In a test of one request without the rule, the ans
 database query per row in 5 of 6 runs with Haiku, 1 of 6 with Sonnet and 0 of 6 with Opus.
 With the short text it was 0 of 6 with Haiku and 0 of 6 with Sonnet. The tested texts are in
 `evals/instructions/pilots/batch-owner-lookups/`.
+
+## Why it speaks about repeated writes
+
+Three tables were rewritten on every ingest of a chat, although almost nothing in them had
+changed: 19.2 million updates for 327,000 rows, 14.5 million for 58,000 inserts and 340,000
+for 480 inserts. Each result was correct, so no test, lint rule or review noticed. The later
+code had copied the earlier code, which is why the rule says not to copy a neighbour.
+
+Tested on 2026-12-22 with a small project that repeats that situation: a good writer, a
+neighbour that writes row by row, and the request to fill another table "following the
+existing step". The two lint rules `custom/no-db-call-in-loop` and
+`custom/no-unguarded-bulk-upsert` judged the code, not a model.
+
+| Rule text in the project                     | One statement per row          | Unchanged rows written again   |
+| -------------------------------------------- | ------------------------------ | ------------------------------ |
+| None                                         | Sonnet 11 of 12, Haiku 6 of 12 | Sonnet 12 of 12, Haiku 5 of 12 |
+| Before: reads only (1,125 characters)        | 0 of 6, 0 of 6                 | Sonnet 6 of 6, Haiku 2 of 6    |
+| Now: with repeated writes (1,923 characters) | 0 of 6, 0 of 6                 | 0 of 6, 0 of 6                 |
+
+An ordinary request, to correct the text of one row, gave a plain one-line update in 6 of 6
+runs. An earlier wording without the last sentence of the rule added a needless condition in
+4 of 6.
 
 ## Core Principle
 

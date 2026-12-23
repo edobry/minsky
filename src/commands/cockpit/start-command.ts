@@ -22,7 +22,6 @@ import {
   startConversationSummarySweeper,
   startTopologySweeper,
   startGuardEventsSweepBackstop,
-  startInterceptorAggregatesSweeper,
   startDispatchWatchdogSweeper,
   startTaskSupervisionSweeper,
   startDeploySmokeSweeper,
@@ -77,6 +76,7 @@ import {
 } from "../../cockpit/port-recovery";
 import { removeCurrentCockpitState, writeCurrentCockpitState } from "../../cockpit/lifecycle";
 import { startTranscriptWatcher } from "../../cockpit/transcript-watcher";
+import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { ensureDevChromiumRunning } from "../../cockpit/dev-chromium";
 import { cockpitIndexHtml } from "../../cockpit/web-dist";
 import { getNativeAssetRoot } from "@minsky/shared/native-distribution";
@@ -797,9 +797,9 @@ export function createStartCommand(): Command {
           console.warn(`Warning: principal channel failed to start: ${message}`);
         });
       // Stale-suspended-ask close sweep (mt#3001): recurring reconciliation
-      // over `suspended` asks — close parent-terminal authz/review asks,
-      // close failed-commit orphans superseded by a later landed commit,
-      // expire abandoned commit-auth asks past the TTL. 15-minute cadence.
+      // over `suspended` asks — close review asks whose parent task is over.
+      // The same tick resolves credential and App-grant requests. 15-minute
+      // cadence.
       const stopStaleAskCloseSweeper = startStaleAskCloseSweeper();
       // wake_pending retention sweep (mt#4537): nothing deleted from that table
       // until this shipped, and the growth was undelivered rows addressed to
@@ -831,7 +831,8 @@ export function createStartCommand(): Command {
       // Transcript watcher (mt#2320): the PRIMARY transcript-capture path from
       // ADR-017 — FS-watch ~/.claude/projects and ingest-on-append so in-flight
       // sessions become searchable without an exit/manual ingest/reboot.
-      const stopTranscriptWatcher = startTranscriptWatcher();
+      const chatTails = new ChatTails();
+      const stopTranscriptWatcher = startTranscriptWatcher({ tails: chatTails });
       // Transcript sweep backstop (mt#2321): BACKSTOP half of ADR-017 — periodic
       // full-discovery ingest + embedding backfill to cover dropped FS events,
       // sessions missed while the daemon was down, and stale embeddings.
@@ -840,7 +841,8 @@ export function createStartCommand(): Command {
       // deliberately has no default (ADR-026 rule 3), so this is the only place
       // the real file-backed store is named.
       const stopTranscriptSweep = startTranscriptSweepBackstop(
-        new TranscriptSweepJournalRecorder(createFileJournalStore(), INGEST_SWEEP_LABEL)
+        new TranscriptSweepJournalRecorder(createFileJournalStore(), INGEST_SWEEP_LABEL),
+        { tails: chatTails }
       );
       // Embedding backfill (mt#4601): its OWN sweep, no longer Phase 2 of the
       // tick above. A ~45s job was queued behind a ~12-minute ingest inside a
@@ -852,7 +854,7 @@ export function createStartCommand(): Command {
           createFileJournalStore(getTranscriptBackfillJournalPath()),
           BACKFILL_SWEEP_LABEL
         ),
-        { resolveDeps: buildRealSweepDeps }
+        { resolveDeps: () => buildRealSweepDeps() }
       );
       // Guard-events sweep backstop (mt#4035, mt#3334 phase 3): THE
       // CORRECTNESS LAYER for the guard/calibration exhaust ingest — the
@@ -860,10 +862,6 @@ export function createStartCommand(): Command {
       // reliably fire, per ADR-017/mt#2313); this periodic sweep is what
       // guarantees completeness regardless of how a conversation ended.
       const stopGuardEventsSweep = startGuardEventsSweepBackstop();
-      // Interceptor-aggregates refresh (mt#4009): computes the catalog-wide
-      // guard_events rollup + canary/health/calibration joins off the request
-      // path; the interceptor-aggregates widget serves only this snapshot.
-      const stopInterceptorAggregatesSweeper = startInterceptorAggregatesSweeper();
       // Conversation-title generation (mt#3321): fill `agent_transcripts.title`
       // for conversations that don't have one, so the cockpit labels a run by
       // what it's ABOUT instead of the first 60 characters of the opening
@@ -950,7 +948,6 @@ export function createStartCommand(): Command {
         stopTranscriptSweep();
         stopTranscriptBackfill();
         stopGuardEventsSweep();
-        stopInterceptorAggregatesSweeper();
         stopConversationTitleSweeper();
         stopConversationSummarySweeper();
         stopDispatchWatchdogSweeper();

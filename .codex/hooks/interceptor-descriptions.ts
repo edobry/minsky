@@ -463,7 +463,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "record-agent-dispatch",
     {
       description:
-        "On a raw `Agent` spawn, writes the pending `subagent_invocations` row and stamps the harness `(session_id, tool_use_id)` into the prompt via `updatedInput` — the join the Stop side needs, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Mutates as well as records; never denies.",
+        "On a raw `Agent` spawn, writes the pending `subagent_invocations` row under the harness `(session_id, tool_use_id)`, before the worker exists. Records only: it never denies and never changes the call, because auto mode voids its review of a call a hook rewrites.",
       failureClasses: ["blind-enforcement"],
       provenance: [hook("record-agent-dispatch"), REGISTRY],
       stratum: "registry",
@@ -548,6 +548,16 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
       description: "Injects a memory-capture prompt surface into the turn.",
       failureClasses: ["stale-context", "unrecorded-learning"],
       provenance: [hook("inject-memory-capture")],
+      stratum: "registry",
+    },
+  ],
+  [
+    "inject-turn-starter",
+    {
+      description:
+        "Tells the agent that its turn was not started by the principal, or that the principal is back, once at least three closing messages are waiting unread.",
+      failureClasses: ["stale-context"],
+      provenance: [hook("inject-turn-starter")],
       stratum: "registry",
     },
   ],
@@ -870,6 +880,16 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
         "Injects when a turn minted a task id and ended with no status-set, session-start, dispatch, or ask naming it. Keyed on tool-call state, so it sees the SILENT stop.",
       failureClasses: ["lost-signal"],
       provenance: [hook("turn-end-unwalked-task-scan"), HOOK_OBSERVERS_RULE],
+      stratum: "registry",
+    },
+  ],
+  [
+    "turn-end-own-work-check",
+    {
+      description:
+        "Records a chat that stops with nothing running while it owns startable tasks, or that leaves the principal a question with no ask filed. Log-only.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("turn-end-own-work-check"), HOOK_OBSERVERS_RULE],
       stratum: "registry",
     },
   ],
@@ -1448,12 +1468,13 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "compile-check",
     {
       description:
-        "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder).",
+        "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder). Skipped when the commit stages no source, no output and no compiler code.",
       failureClasses: ["broken-main"],
       provenance: [
         PRECOMMIT,
         "src/hooks/compile-check-targets.test.ts",
         "src/hooks/compile-check.test.ts",
+        "src/hooks/compile-check-scope.test.ts",
       ],
       stratum: "precommit",
     },

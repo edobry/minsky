@@ -230,7 +230,8 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   APPROVED review, `session_pr_checks wait:true`, returning ONE terminal state:
   `READY_TO_MERGE` / `CHANGES_REQUESTED` / `COMMENT` / `CHECKS_FAILED` / `CHECKS_TIMEOUT` /
   `REVIEW_TIMEOUT` (plus `UNRECOGNIZED_REVIEW_STATE` for a forge review state neither
-  case, e.g. `DISMISSED`). `COMMENT` is never treated as approval. Reduces the ~6 manual
+  case, e.g. `DISMISSED`). `NOT_FINISHED` is no outcome: the daemon restarts and ended the wait
+  early, so make the same call again. `COMMENT` is never treated as approval. Reduces the ~6 manual
   calls an orchestrator would otherwise hand-drive per PR (wait → branch → checks wait → branch)
   to 2: `session.pr.drive`, then — on `READY_TO_MERGE` — the orchestrator's own
   `session.pr.merge` call.
@@ -243,7 +244,7 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   re-hosts the full gate battery is out of scope pending ADR-028's dispatcher.
 - **postMerge mode.** A second flag (`postMerge: true`) runs AFTER the caller's own merge
   succeeds: `deployment.wait-for-latest` across every deploy service the merged PR's
-  changed files affect (via `findAffectedServices`, `@minsky/domain/deployment`;
+  changed files affect (via `servicesToVerify`, `@minsky/domain/deployment/restart-rule`;
   auto-detected from `RepositoryBackend.review.listChangedFiles`, or an explicit `services`
   override) and reports terminal deployment records per service.
 - **Fit:** the correct answer for "drive an APPROVED-bound PR to a mergeable/blocked
@@ -333,9 +334,53 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   ask.
 - **Production status:** **available.**
 
+#### Waiting after the turn has ended
+
+Claude Code starts a new turn in a chat when a background command of that chat ends,
+whatever the reason. So a Claude chat does not hold its turn for an operator's answer.
+`asks_create` returns `waitCommand` to it, which is the command form of this tool:
+
+```
+minsky tools asks wait-for-response <id> --waiter-id <receipt> --until-answered
+```
+
+The chat starts it with `run_in_background: true` and ends its turn. The command looks at
+the Ask every 30 seconds without a time limit, and costs no model calls. It reads the
+database itself, so a restart of Minsky's server does not concern it. It ends with one of
+these, and never with the answer:
+
+| `status`               | What happened                                                                                                   | What the chat does                                                                       |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `ready`                | The operator answered                                                                                           | Claims the answer: `asks_wait-for-response` with that `id`, `waiterId` and `claim: true` |
+| `cancelled`, `expired` | The Ask ended without a decision                                                                                | Nothing is approved                                                                      |
+| `edited`               | The question changed after it was filed                                                                         | Reads the Ask again. This receipt cannot take its answer                                 |
+| `closed`               | The operator did not answer. Minsky closed the Ask, for example because its task ended, or an agent answered it | Nothing is approved                                                                      |
+| `unarmed`              | No receipt is left. The answer was already claimed, or the Ask was filed without a receipt                      | Nothing is approved                                                                      |
+
+A wait that is lost ends with an error, for example after 120 failed reads in a row. That
+takes one hour if they fail at once. It takes four if the database never answers, because a
+read is given up after 90 seconds. Claude Code wakes the chat for an error too, and when the
+command is killed. The chat then starts the command once more. If it fails again, for example
+because this computer has no `minsky` or no access to the database, the chat keeps its turn
+open instead, as described in the next section.
+
+Limits:
+
+- The command ends with the app that runs the chat, so closing the app or shutting down the
+  computer ends the wait. A sleeping computer only pauses it.
+- In sessions that run unattended (`claude -p`, the Agent SDK, cloud sessions) Claude Code stops
+  a background command after 30 minutes, or two hours at most, and tells the chat. The chat
+  starts it again.
+- One waiting command holds about 90 to 150 MB of memory.
+
+Over MCP the option is refused, because there it would hold the turn it is meant to free.
+Run `bun scripts/verify-background-ask-wait.ts` to check the command against a real server
+and a throwaway database.
+
 #### Blocking an active agent
 
-When an operator decision gates all remaining work, generate a fresh UUID with
+This is the way for Codex, and for every client that does not wake a chat. When an operator
+decision gates all remaining work, generate a fresh UUID with
 `bun -e 'console.log(crypto.randomUUID())'` and retain it before calling
 `asks_create` with `blocking: true` and that `waiterId`. The shared command runs the first wait after routing and creation
 events. Other requests remain asynchronous. The creation row describes filing,
@@ -383,6 +428,42 @@ simulated minutes of renewals and the local Cockpit response endpoint.
 - **Production status:** **untested in Minsky.** Investigate as part of the event-resumption skill
   step or as a dedicated spike.
 
+### 2.15 `scripts/hourly-watch.ts` — a look at all chats while the principal is away
+
+- **Class:** A (push), for the chat that coordinates the others: a background command that ends
+  wakes its chat (§2.13a). The other chats get their message from that chat with `SendMessage`.
+- **Shape:** a plain program without a model. `/sign-off` starts it with
+  `bun scripts/hourly-watch.ts --execute --start`. It looks once an hour and ends only when there
+  is something to pass on, so a quiet night costs no model turn. The chat does what the output
+  says and starts it again.
+- **What it looks for:**
+  - _Stalled chats:_ idle for 15 minutes, nothing running, and a task of their own that could be
+    begun now. Own means filed or taken on by the chat and not claimed by another chat since. A
+    task that is blocked, has an open ask, or says in its spec that nobody should begin it yet does
+    not count. A wait for an ask is not running work. Any other wait counts for one hour. What the
+    chat itself said counts for 12 hours: that its work is paused, or what a task, named by its id
+    in the same sentence, waits for. So a chat that answers a message does not get it again.
+  - _A broken main branch:_ open GitHub issues labelled `main-red`.
+  - _A reviewer without quota:_ `reviewer_route_fallback` in the reviewer's log. The same event
+    also stands for a refused sign-in, so the message says which of the two it is. Only when no
+    provider is left does it ask for an ask with `severity: "incident"`, which reaches the phone.
+- **Limits:** one message per stop of a chat, at most 12 a night. The rest stands in the morning
+  report.
+- **When it cannot look:** each check answers found, clear or could not look. A failed check is
+  repeated after five minutes, then reported once until it has worked again. A gap of more than
+  90 minutes without a look, also right after the start or before the principal's return, stands
+  in the next report.
+- **How it ends:** with the principal's next typed message in that chat. It then prints the
+  morning report, with the tokens of the turns it caused.
+- **Try it:** without `--execute` it looks once, prints what it would report, and why each idle
+  chat would get no message. `--interval <minutes>`, `--idle <minutes>` and
+  `--only <conversation id>` make a test short and keep it away from other chats.
+- **Files:** state and a log of every look (`looks.jsonl`) under `~/.local/state/minsky/hourly-watch/`.
+- **Not covered:** the Claude app closed or the Mac asleep, because it does not run then. Busy
+  chats with the wrong work. Questions that stand only in a chat. Chats outside the desktop app.
+  Chats that have been idle for more than 24 hours, because the list of running chats drops them.
+- **Production status:** **available (Claude desktop app).**
+
 ---
 
 ## 3. Decision matrix
@@ -394,9 +475,11 @@ For each event, the _right class_ first, then the _concrete mechanism_ within it
 | Reviewer-bot review posted on PR                      | C           | `session_pr_wait-for-review`                                | B                 | enrichment + wake sink |
 | PR convergence tail (review -> checks -> merge-ready) | C           | `session_pr_drive` (composes wait-for-review + checks-wait) | B                 | enrichment + wake sink |
 | `quality.review` Ask responded                        | C           | `asks_wait-for-response` OR `asks_list` poll                | B                 | enrichment + wake sink |
-| `direction.decide` Ask responded                      | C           | `asks_wait-for-response`                                    | B                 | enrichment + wake sink |
+| `direction.decide` Ask responded (Claude chat)        | A           | `waitCommand` as a background command (§2.13a)              | (no change)       | (no change)            |
+| `direction.decide` Ask responded (other clients)      | C           | `asks_wait-for-response`                                    | B                 | enrichment + wake sink |
 | Sibling PR merged on `main`                           | C / B       | `git_log` poll OR `pr_watch_create` (B)                     | A (mesh push)     | mesh push subscriber   |
 | CI completed on a PR                                  | C           | `pull_request_read get_check_runs` poll                     | A (mesh push)     | mesh push subscriber   |
+| Another chat stopped while the principal is away      | A           | `scripts/hourly-watch.ts`, started by `/sign-off` (§2.15)   | (no change)       | (no change)            |
 | Long subprocess finished                              | C           | `Monitor` (line-by-line)                                    | (no change)       | (no change)            |
 | Sweeper output ready                                  | C           | `asks_list` poll                                            | B                 | enrichment + wake sink |
 | Cron-fired routine                                    | C           | `CronCreate` / `/schedule`                                  | (no change)       | (no change)            |
@@ -712,6 +795,10 @@ when subscribers can confirm delivery via the mesh layer.
 Is this an external event the agent needs to know about?
 ├── No → just call the tool you already need.
 └── Yes:
+    │
+    ├── Is it an operator's answer to your Ask, and are you a Claude chat?
+    │   ├── Yes → run `waitCommand` in the background and end the turn (§2.13a).
+    │   └── No → continue.
     │
     ├── Is the harness a Class A push transport (mesh push or a future Claude Code render path)?
     │   ├── Yes → use it. Class A is the goal state.

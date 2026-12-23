@@ -13,6 +13,7 @@
 
 import * as path from "path";
 import { discoverRuleSources } from "../compile/rule-sources";
+import { parseJsonText } from "../configuration/parse-config-text";
 import type { MinskyCompileFsDeps } from "../compile/types";
 import { getErrorMessage } from "../errors/index";
 import { findOutdatedRules } from "../init/shipped-rule-versions";
@@ -118,7 +119,7 @@ async function missingChecksRow(
     const file = path.join(input.workspacePath, ".claude", name);
     if (!deps.pathExists(file)) continue;
     try {
-      const settings: unknown = JSON.parse(deps.readTextFile(file));
+      const settings: unknown = parseJsonText(deps.readTextFile(file));
       if (!hasSettingsShape(settings)) {
         throw new Error("its hooks are not in the shape Claude Code reads");
       }

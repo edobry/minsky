@@ -27,7 +27,8 @@ import { Suspense } from "react";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Routes, useLocation } from "react-router-dom";
-import { PlantFlowPage } from "./PlantFlowPage";
+import { getViewportForBounds } from "@xyflow/react";
+import { FIT_VIEW_OPTIONS, PlantFlowPage } from "./PlantFlowPage";
 import { plantRoutes } from "../App";
 import { ProjectProvider } from "../lib/project-context";
 import { stubProjectsRoute } from "../lib/test-support/projects";
@@ -741,6 +742,34 @@ describe("PlantFlowPage", () => {
 // window is committed); this block adds explicit coverage for that
 // invariant plus the replay-specific behavior itself.
 // ---------------------------------------------------------------------------
+
+// happy-dom has no layout, so this runs React Flow's own fit arithmetic over
+// sizes measured in a real browser (mt#5926).
+describe("first fit clears the replay bar (mt#5926)", () => {
+  const BOARD = { x: 30, y: 0, width: 1252, height: 824 };
+  const PANEL_MARGIN = 15;
+
+  test.each([
+    ["1440x900", 1200, 803, 33.5],
+    // The bar wraps onto two lines here.
+    ["1024x768", 784, 651, 47],
+    // Short and wide, so height rather than width limits the zoom.
+    ["1440x700", 1200, 603, 33.5],
+    ["1024x600", 784, 483, 47],
+  ])("no node reaches the bar at %s", (_window, width, height, barHeight) => {
+    const { y, zoom } = getViewportForBounds(
+      BOARD,
+      width,
+      height,
+      0.25,
+      FIT_VIEW_OPTIONS.maxZoom,
+      FIT_VIEW_OPTIONS.padding
+    );
+
+    const boardBottom = (BOARD.y + BOARD.height) * zoom + y;
+    expect(boardBottom).toBeLessThanOrEqual(height - PANEL_MARGIN - barHeight);
+  });
+});
 
 describe("time-scrubber replay (mt#2600)", () => {
   function fillReplayWindow(sinceLocal: string, untilLocal: string) {

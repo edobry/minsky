@@ -6,7 +6,7 @@
  * `src/cockpit/widgets/interceptor-aggregates.ts` for the two paths behind it.
  * This is a SECOND fetch alongside `useInterceptors`, deliberately: the static
  * catalog is a build-time artifact that only changes when the repo does, while
- * this moves on the sweeper's cadence. Joining them server-side would drag the
+ * this moves every few minutes. Joining them server-side would drag the
  * static half onto the live clock for nothing.
  *
  * THE PAGES DO NOT RECOMPUTE ANY FIGURE HERE. Every state and count comes from
@@ -47,9 +47,9 @@ async function fetchDetail(guardName: string): Promise<InterceptorDetailPayload>
 /**
  * The catalog snapshot.
  *
- * The server serves this from an off-request cache the sweeper refreshes every
- * 5 minutes, so a 1-minute poll costs a cache read; it exists so a catalog
- * opened before the first tick stops saying "pending" on its own.
+ * The server computes this only when asked and its last result is older than five
+ * minutes, so most polls cost a cache read. The poll keeps an open page current,
+ * and picks up a first result that took longer than the server lets a request wait.
  */
 export function useInterceptorAggregates() {
   return useQuery({

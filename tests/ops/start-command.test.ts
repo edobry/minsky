@@ -28,6 +28,7 @@ async function exercise(
 ) {
   if (!fixture) throw new Error("Private Postgres failed to start");
   const proc = Bun.spawn(
+    // eslint-disable-next-line custom/require-isolated-service-start -- the fixture builds the environment, with a throwaway Postgres
     [
       process.execPath,
       "--no-env-file",
@@ -143,7 +144,7 @@ describe("ops start command", () => {
       const home = fixture.env.HOME;
       const config = join(home, ".config", "minsky", "config.yaml");
       mkdirSync(join(home, ".config", "minsky"), { recursive: true });
-      // Two of the daemon's default-on jobs off, one default-off job in dry-run.
+      // The daemon's default-on jobs off, one default-off job in dry-run.
       writeFileSync(
         config,
         [
@@ -151,6 +152,7 @@ describe("ops start command", () => {
           "  jobs:",
           "    adoption-sweeper: off",
           "    package-lifecycle: off",
+          "    table-writes: off",
           "    remainder-expiry: dry-run",
           "    no-such-job: live",
           "",
@@ -174,6 +176,7 @@ describe("ops start command", () => {
               ["toil-miner", "off", "default", false],
               ["remainder-expiry", "dry-run", "local", true],
               ["package-lifecycle", "off", "local", false],
+              ["table-writes", "off", "local", false],
             ]);
             expect(body.localSettings.file).toBe(config);
             expect(body.localSettings.problems).toEqual([

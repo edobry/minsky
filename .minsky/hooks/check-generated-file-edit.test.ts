@@ -726,6 +726,13 @@ describe("sourceStateOf", () => {
     expect(stateOf(skill)).toEqual({ state: "gone" });
   });
 
+  it("finds the source of a compiled skill reference file, so deleting it is refused", () => {
+    const output = ".claude/skills/a/references/more.md";
+    const source = ".minsky/skills/a/references/more.md";
+    expect(stateOf(output, source)).toEqual({ state: "exists", source });
+    expect(stateOf(output)).toEqual({ state: "gone" });
+  });
+
   it("does not guess for other generated files or without a workspace", () => {
     expect(stateOf("src/generated/table.json")).toEqual({ state: "unknown" });
     expect(sourceStateOf("/ws/CLAUDE.md", null, () => true)).toEqual({ state: "unknown" });
@@ -737,6 +744,7 @@ describe("sourceStateOf", () => {
       "*.md",
       ".claude/{hooks,agents,rules}/*",
       ".claude/skills/*/SKILL.md",
+      ".claude/skills/*/references/*.md",
       ".codex/{hooks,agents}/*",
       ".cursor/rules/*",
     ];

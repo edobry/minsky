@@ -1,0 +1,12 @@
+import type { StoredFile } from "./files";
+
+/** The groups of files with the same content. */
+export function findDuplicates(files: StoredFile[]): StoredFile[][] {
+  const groups: StoredFile[][] = [];
+  files.forEach((file, index) => {
+    if (files.findIndex((other) => other.hash === file.hash) < index) return;
+    const same = files.filter((other) => other.hash === file.hash);
+    if (same.length > 1) groups.push(same);
+  });
+  return groups;
+}

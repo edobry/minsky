@@ -61,8 +61,11 @@ export type ReviewerDb = ReturnType<typeof createDb>;
  *
  * Call once at startup and reuse throughout the process lifetime.
  */
-export function createDb() {
-  const sql = createReviewerSql(resolveConnectionString());
+export function createDb(
+  connectionString: string = resolveConnectionString(),
+  tlsDeps?: PostgresTlsDeps
+) {
+  const sql = createReviewerSql(connectionString, postgres, tlsDeps);
   return drizzle(sql, { schema });
 }
 

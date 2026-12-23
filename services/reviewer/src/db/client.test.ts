@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { POSTGRES_REQUIRE_SYNC_COMMIT_ENV } from "@minsky/domain/persistence/postgres-sync-commit";
 import { POSTGRES_TLS_DIR_ENV } from "@minsky/domain/persistence/postgres-tls";
-import { createReviewerSql } from "./client";
+import { ALL_DATABASE_ADDRESS_VARIABLES } from "@minsky/domain/configuration/database-address";
+import { CONNECTION_STRING_ENV_VARS, createReviewerSql } from "./client";
 
 const TLS_DIR = "/run/db-tls";
 const PEM = "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n";
@@ -94,4 +95,10 @@ describe("createReviewerSql managed commit-durability profile (mt#5674)", () => 
     ).toThrow();
     expect(calls).toHaveLength(0);
   });
+});
+
+test("a program that changes a database knows every name that the Reviewer reads (mt#6086)", () => {
+  expect(ALL_DATABASE_ADDRESS_VARIABLES).toEqual(
+    expect.arrayContaining([...CONNECTION_STRING_ENV_VARS])
+  );
 });

@@ -63,7 +63,6 @@ import { existsSync, readFileSync, writeFileSync, chmodSync, mkdirSync } from "n
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
-import { parse as parseYaml } from "yaml";
 import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/server";
 
 // ---------------------------------------------------------------------------
@@ -169,6 +168,7 @@ import {
   readRailwayToken,
   railwayGraphQLAuthed,
 } from "@minsky/domain/deployment/railway/graphql-client";
+import { parseYamlText } from "@minsky/domain/configuration/parse-config-text";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 async function graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
@@ -208,7 +208,7 @@ function writeEnvFile(path: string, vars: Record<string, string>): void {
 }
 
 function readYamlPath(file: string, path: string[]): string {
-  const data: unknown = parseYaml(readFileSync(expandTilde(file), "utf8"));
+  const data: unknown = parseYamlText(readFileSync(expandTilde(file), "utf8"));
   let cur: unknown = data;
   for (const key of path) {
     if (typeof cur !== "object" || cur === null) {

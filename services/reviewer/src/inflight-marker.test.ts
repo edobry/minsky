@@ -58,7 +58,9 @@ interface FakeMarkerRow {
  * to be implemented.
  *
  * Key insight: acquireMarker uses db.execute() for the INSERT...ON CONFLICT
- * and the SELECT heldBy lookup. releaseMarker uses db.execute() for DELETE.
+ * and db.select() for the look at a refused marker. releaseMarker uses db.execute() for DELETE.
+ * No row here records a holder, so only the lease decides. The rules for holders are tested in
+ * marker-holder.test.ts and, against Postgres, in inflight-marker-conflict.testcontainer.integration.test.ts.
  * pruneStaleMarkers uses db.execute() for DELETE...RETURNING.
  * listActiveMarkersForPRs uses db.select()...from()...where() chain.
  *
@@ -387,11 +389,10 @@ function makeStatefulFakeDb(): {
     }
 
     if (sqlLower.includes(INFLIGHT_TABLE_DELETE_SQL)) {
-      // releaseMarker: DELETE WHERE id = $1
-      if (boundValues.length >= 1) {
-        const id = boundValues[0] as string;
-        deleteById(id);
-      }
+      // releaseMarker: DELETE WHERE id = $1 AND delivery_id = $2
+      const [id, deliveryId] = boundValues as [string, string];
+      const row = Array.from(store.values()).find((candidate) => candidate.id === id);
+      if (row?.deliveryId === deliveryId) deleteById(id);
       return [];
     }
 
@@ -846,7 +847,7 @@ describe("releaseMarker", () => {
     expect(store.size).toBe(1);
 
     if (acquired.acquired) {
-      await releaseMarker(db, acquired.id);
+      await releaseMarker(db, acquired.id, "del-11");
     }
 
     expect(store.size).toBe(0);
@@ -867,7 +868,7 @@ describe("releaseMarker", () => {
     expect(r1.acquired).toBe(true);
 
     if (r1.acquired) {
-      await releaseMarker(db, r1.id);
+      await releaseMarker(db, r1.id, "del-22");
     }
 
     const r2 = await acquireMarker(db, {
@@ -885,7 +886,26 @@ describe("releaseMarker", () => {
   test("release is idempotent (deleting a non-existent id is a no-op)", async () => {
     const { db } = makeStatefulFakeDb();
     // Should not throw
-    await expect(releaseMarker(db, "non-existent-id")).resolves.toBeUndefined();
+    await expect(releaseMarker(db, "non-existent-id", "del-0")).resolves.toBeUndefined();
+  });
+
+  test("a holder that lost its marker does not remove the new holder's", async () => {
+    const { db, store, insertRow } = makeStatefulFakeDb();
+    insertRow({
+      id: "taken-over",
+      owner: "edobry",
+      repo: "minsky",
+      prNumber: 33,
+      headSha: "sha-33",
+      acquiredBy: "sweeper",
+      deliveryId: "del-new-holder",
+      acquiredAt: testDate(0),
+      expiresAt: testDate(ONE_YEAR_MS),
+    });
+
+    await releaseMarker(db, "taken-over", "del-old-holder");
+
+    expect(store.size).toBe(1);
   });
 });
 
@@ -1402,7 +1422,7 @@ describe("mt#4993: marker lease (heartbeat)", () => {
     expect(await refreshMarker(db, { markerId, deliveryId: "d-2" })).toBe(true);
   });
 
-  test("refreshMarker is fail-open: a DB error returns false and does not throw", async () => {
+  test("refreshMarker is fail-open: a DB error returns null and does not throw", async () => {
     const failingDb = {
       execute: async () => {
         throw new Error(INJECTED_DB_ERROR);
@@ -1411,7 +1431,7 @@ describe("mt#4993: marker lease (heartbeat)", () => {
 
     const { restore } = captureConsoleLogs();
     try {
-      expect(await refreshMarker(failingDb, { markerId: "m-1", deliveryId: "d-1" })).toBe(false);
+      expect(await refreshMarker(failingDb, { markerId: "m-1", deliveryId: "d-1" })).toBeNull();
     } finally {
       restore();
     }
@@ -1434,6 +1454,34 @@ describe("mt#4993: marker lease (heartbeat)", () => {
     // Idempotent: a second stop must not double-clear.
     stop();
     expect(cleared()).toBe(1);
+  });
+
+  test("a renewal that fails once is tried again at the next beat (mt#6029)", async () => {
+    let calls = 0;
+    const db = {
+      execute: async () => {
+        if (++calls === 1) throw new Error(INJECTED_DB_ERROR);
+        return [{ id: "m-1" }];
+      },
+    } as unknown as ReviewerDb;
+
+    const { scheduler, tick, cleared } = manualScheduler();
+    const { logs, restore } = captureConsoleLogs();
+    try {
+      const stop = startMarkerHeartbeat(db, { markerId: "m-1", deliveryId: "d-1" }, scheduler);
+      tick();
+      await flushAsync();
+      tick();
+      await flushAsync();
+
+      expect(calls).toBe(2);
+      expect(cleared()).toBe(0);
+      stop();
+    } finally {
+      restore();
+    }
+
+    expect(findLogEvent(logs, "inflight_marker.heartbeat_ownership_lost")).toBeNull();
   });
 
   test("the heartbeat stops itself when ownership is lost rather than racing the new owner", async () => {

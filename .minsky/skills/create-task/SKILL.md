@@ -261,7 +261,9 @@ finished work. Before Step 3 finalizes the spec, each such criterion must satisf
   response, or the LABEL of an option the principal explicitly selected. Name which.
 - **Phrased as input-welcome instead** — "offer X for principal input; do not block merge on it."
   This is the right default when nobody actually reserved anything and you simply want their eyes
-  on it.
+  on it. The exception is an open question that itself falls in a reserved category, unless a wrong
+  answer costs only a quick edit (`key-workflows.mdc §Skill-chain semantics`): file the Ask before
+  anything is built on it and cite its id.
 
 Checkable from the spec text alone: a quoted act with its source named, or the criterion is
 phrased so it cannot gate a merge.

@@ -17,24 +17,9 @@
  * otherwise.
  */
 
-/**
- * Strip ANSI escape sequences (bun's colorized reporter output) before the
- * line-anchored parsing below. Bun colorizes its summary lines (e.g.
- * `\x1b[0m\x1b[2m 0 fail\x1b[0m`) whenever the child process inherits a
- * `FORCE_COLOR`-set environment — which `Bun.spawnSync({ env: { ...process.env } })`
- * does unconditionally, regardless of whether the child's stdout is a real
- * TTY. Claude Code agent sessions set `FORCE_COLOR=3` in their ambient shell
- * env, so every commit/push from such a session inherited colorized output
- * here. The anchored per-line regexes below (`^ *\d+ fail$`, etc.) never
- * matched a colorized line — the leading/trailing escape codes defeat `^`/`$`
- * — which fail-closed EVERY run in that environment regardless of actual
- * pass/fail (mt#3075, found while committing an unrelated change). Stripping
- * first makes the parser agnostic to whether the child process was
- * colorized; a no-op on already-plain output (CI, non-color terminals).
- */
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { discoverTestFiles } from "./run-tests-main";
 import {
@@ -44,78 +29,6 @@ import {
   WATCHDOG_BUDGETS_MS,
 } from "./spawn-with-watchdog";
 import { stripAnsi } from "./lib/strip-csi-ansi";
-
-/**
- * Fail-closed gate over a `bun test` run's combined stdout+stderr, mirroring
- * ci.yml's "Test" step. A run can end early with exit 0 and no completion summary
- * (see docs/testing-patterns.md), so exit code alone is not a trustworthy pass
- * signal. A run
- * counts as passing ONLY when all hold:
- *   - the completion summary line ("Ran N tests across M file(s)") is present,
- *   - the "<N> fail" summary line is present, parseable, and reports 0, and
- *   - the process exit code is 0.
- * A missing/unparseable summary is treated as FAILURE (fail-closed) regardless of
- * exit code — that is exactly the silent-truncation signature. "files?" is
- * load-bearing: bun prints singular "1 file" for a single-file run. "tests?"
- * (mt#3014 finding) is equally load-bearing: bun independently pluralizes the
- * test count too -- a run with exactly one test prints "Ran 1 test across ..."
- * (singular, no trailing s), confirmed empirically against the pinned bun
- * 1.2.21; the original pattern required a literal "tests" and would have
- * fail-closed a genuinely-passing single-test run. Kept aligned with ci.yml's
- * grep logic.
- *
- * ANSI-stripped via `stripAnsi` before line-matching (mt#3075 / mt#3078 —
- * fixed independently on two branches; this is the reconciled single copy).
- *
- * This reads only text, so a test that prints a nested summary can satisfy it.
- * A caller that starts `bun test` itself should use `evaluateReportedRun`.
- */
-export function evaluateBunTestSummary(
-  rawOutput: string,
-  exitCode: number
-): { ok: boolean; reason: string } {
-  const clean = stripAnsi(rawOutput);
-  if (!/Ran \d+ tests? across \d+ files?/.test(clean)) {
-    return {
-      ok: false,
-      reason:
-        'no completion summary ("Ran N tests across M files") — the run may have silently ' +
-        "truncated (see docs/testing-patterns.md); treating as failure (fail-closed) regardless " +
-        `of exit code (${exitCode})`,
-    };
-  }
-  // Last "<N> fail" line, mirroring ci.yml's `grep ... | tail -1`.
-  const failLine = clean
-    .split("\n")
-    .reverse()
-    .find((line) => /^ *\d+ fail$/.test(line));
-  if (!failLine) {
-    return {
-      ok: false,
-      reason:
-        'completion summary present but the "<N> fail" line could not be found — refusing to ' +
-        "assume 0 failures (fail-closed)",
-    };
-  }
-  const failMatch = failLine.match(/\d+/);
-  if (!failMatch) {
-    return {
-      ok: false,
-      reason: `"<N> fail" line found ("${failLine.trim()}") but its count could not be parsed — refusing to assume 0 failures (fail-closed)`,
-    };
-  }
-  const failCount = Number.parseInt(failMatch[0], 10);
-  if (failCount > 0) {
-    return { ok: false, reason: `bun test reported ${failCount} failing test(s)` };
-  }
-  if (exitCode !== 0) {
-    return {
-      ok: false,
-      reason: `bun test exited ${exitCode} despite a clean summary — treating as failure`,
-    };
-  }
-  return { ok: true, reason: "" };
-}
 
 // ---------------------------------------------------------------------------
 // Judging a run by its own JUnit report (mt#5639)
@@ -177,6 +90,24 @@ export function bunReportArgs(path: string): string[] {
   return ["--reporter=junit", `--reporter-outfile=${path}`];
 }
 
+/**
+ * Gives `run` the flags for a report at a new private path, then reads that report and removes it.
+ * The folder is new for every call, so a report of an earlier run cannot be read, and the path is
+ * absolute, so it holds for a `bun test` started in another directory.
+ */
+export async function runWithBunReport<T>(
+  run: (reportArgs: string[]) => Promise<T>
+): Promise<{ result: T; report: BunRunReport | undefined }> {
+  const dir = mkdtempSync(join(resolve(tmpdir()), "bun-run-report-"));
+  const path = join(dir, "report.xml");
+  try {
+    const result = await run(bunReportArgs(path));
+    return { result, report: readBunRunReport(path) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export interface ReportedRunVerdict {
   ok: boolean;
   reason: string;
@@ -209,6 +140,9 @@ const COMPLETION_BLOCK = new RegExp(
  * print a nested run's "Ran 1 test across 1 file" and "0 fail" into the same stream. So the
  * report supplies the result, and printed text can only add a reason to fail: it must still
  * contain a completion block with the report's counts.
+ *
+ * Bun colors these lines when the child inherits `FORCE_COLOR`, as agent shells set it, so the
+ * escape codes are removed before matching.
  */
 export function evaluateReportedRun({
   output,

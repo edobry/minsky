@@ -31,10 +31,10 @@ tags:
 
 2. **Which Tests to Run**
    - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`
+   - Component test: `bun run test:components <part of path>`; run these separately for Cockpit web changes
    - For changes to shared utilities or core functionality, run all tests
    - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, and runs everything when it cannot read the diff
    - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main suite
-   - Run `bun run test:components` separately for Cockpit web changes
    - Never hand-type `bun test <directories>` for a broad run: it can stop early and still exit 0
    - Use `bun run lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
 
@@ -85,4 +85,4 @@ tags:
 
 ## Mocking
 
-Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected by lint. See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc).
+Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected by lint (not in `.tsx`). See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc).

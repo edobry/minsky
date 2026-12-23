@@ -2,8 +2,9 @@
 // that exists. Agents follow these texts step by step, so a moved path sends them nowhere.
 //
 // A placeholder (`<x>`, `[x]`, `{x}`, NNNN) is read as `*` and must match at least one file.
-// Limits: a path with `…`, `...` or `$` is skipped; a bare folder that code has left is caught
-// only if it is listed in LEFT_FOLDERS; bare tool names are read only when backticked.
+// Limits: a path is read only under the folders in PATH_REF, and one with `…`, `...`, `$` or a
+// list in braces is skipped; a bare folder that code has left is caught only if it is listed in
+// LEFT_FOLDERS; bare tool names are read only when backticked.
 
 /* eslint-disable custom/no-real-fs-in-tests -- the assertions are ABOUT the real rule and
    skill sources and the real tree; a fake filesystem would only check the fixture. */
@@ -36,9 +37,9 @@ const TOOLS = new Set(TOOL_IDS.map((id) => id.replace(/\./g, "_")));
 const NAMESPACES = new Set(TOOL_IDS.filter((id) => id.includes(".")).map((id) => id.split(".")[0]));
 
 const PATH_REF =
-  /(?<![\w/.~-])(?:src|packages|services|scripts|docs|\.minsky)\/[\w./@<>[\]{}*$…-]*/g;
+  /(?<![\w/.~-])(?:src|packages|services|scripts|docs|tests|infra|contract|\.github|\.claude|\.minsky)\/[\w./@<>[\]{}*$…-]*/g;
 /** Not checkable: the reference is cut short or depends on a variable. */
-const UNCHECKABLE = /[$…]|\.\.\./;
+const UNCHECKABLE = /[$…]|\.\.\.|\{[^}]*$/;
 /** `<id>`, `[module]`, `{svc}`, NNNN and YYYY each stand for some name. */
 const PLACEHOLDERS = /<[^<>/]*>|\[[^[\]/]*\]|\{[^{},/]*\}|N{3,}|Y{4}/g;
 /** Folders that still exist but no longer hold the code they used to. */
@@ -69,6 +70,7 @@ export const ALLOWED: Record<string, string> = {
   "packages/domain/src/new-feature.test.ts": EXAMPLE,
   "packages/domain/src/foo.ts": EXAMPLE,
   "src/adapters/bar.ts": EXAMPLE,
+  "tests/[feature]-integration.test.ts": "a naming pattern that no file uses today",
 };
 
 export function findBrokenReferences(
@@ -138,6 +140,8 @@ describe("rules and skills name only things that exist (mt#5891)", () => {
       "Configs are in `services/*/railway.config.ts`.",
       "Tests go in `src/domain/[module].test.ts`, under `src/domain/`.",
       "A .ts skill: \\`observability_reviewer_events\\`, and `mcp__minsky__cockpit_start`.",
+      "Run `tests/gone.test.ts` with `infra/gone.ts` and `.github/workflows/gone.yml`.",
+      "Generated: `.claude/{rules,agents,hooks}/`, `.claude/gone.json`, `contract/gone.ts`.",
     ].join("\n");
     expect(findBrokenReferences("skill.md", copy, inRepo)).toEqual([
       "skill.md:2 path services/x/railway.config.ts",
@@ -148,6 +152,11 @@ describe("rules and skills name only things that exist (mt#5891)", () => {
       "skill.md:6 path src/domain/",
       "skill.md:7 tool mcp__minsky__cockpit_start",
       "skill.md:7 tool observability_reviewer_events",
+      "skill.md:8 path tests/gone.test.ts",
+      "skill.md:8 path infra/gone.ts",
+      "skill.md:8 path .github/workflows/gone.yml",
+      "skill.md:9 path .claude/gone.json",
+      "skill.md:9 path contract/gone.ts",
     ]);
   });
 });

@@ -2138,3 +2138,14 @@ describe("preceding-prompt capture (mt#4048)", () => {
     expect(captured.length).toBeGreaterThan(ARTIFACT_CAPTURE_MAX_CHARS);
   });
 });
+
+describe("deeplink counting with web links (mt#5919)", () => {
+  test("counts entity web links beside minsky:// ones", () => {
+    const origin = "https://node.tail0000.ts.net:9443";
+    const m = measureWallOfText(
+      `Merged [PR #12](${origin}/changeset/12) for [mt#34](minsky://task/mt%2334); ` +
+        "docs at https://docs.example.test/guide."
+    );
+    expect(m.deeplinkCount).toBe(2);
+  });
+});

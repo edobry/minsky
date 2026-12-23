@@ -1443,33 +1443,53 @@ describe("self-scheduling registrants (mt#4185)", () => {
   });
 
   test("AT3: a registrant reporting progress inside its budget is never restarted", async () => {
+    // mt#5826: on virtual time, because "reports in time" is the premise, and a
+    // pause in the process broke it on real timers.
+    const time = createVirtualTime();
     let restarts = 0;
+    let reports = 0;
+    let scans = 0;
     const handle = registerSelfSchedulingSweep({
       name: "test-self-scheduling-healthy",
       progressBudgetMs: 200,
+      watchdogNowMs: time.nowMs,
       restart: () => {
         restarts++;
       },
     });
-    const stopWatchdog = startSweepMetaWatchdog(10);
-    // Report every 15ms against a 200ms budget (400ms threshold) — the ratio a
-    // healthy poller runs at, where a 25s long poll sits inside a 420s budget.
-    //
-    // Headroom widened from 60ms at PR #3065 R1: a NO-restart assertion whose
-    // margin is a small multiple of the reporting interval can fail on
-    // event-loop jitter rather than on the behaviour under test. Same class the
-    // reviewer flagged in that PR's AT2; fixed here too rather than only there.
-    const reporting = setInterval(() => handle.noteProgress(), 15);
+    const stopWatchdog = startSweepMetaWatchdog(100, {
+      nowMs: time.nowMs,
+      timers: {
+        ...time.timers,
+        setTimeout: (fn, ms) =>
+          time.timers.setTimeout(() => {
+            scans++;
+            fn();
+          }, ms),
+      },
+    });
+    // Every 150ms against a 200ms budget, which the watchdog doubles to 400ms.
+    const reporting = time.timers.setInterval(() => {
+      reports++;
+      handle.noteProgress();
+    }, 150);
     try {
       handle.noteProgress();
-      await new Promise((r) => setTimeout(r, 250));
+      // Well past the 400ms threshold, so only the reports keep it from being stalled.
+      await time.advanceBy(1000);
       expect(restarts).toBe(0);
       const entry = getSweepLivenessSnapshot().find(
         (e) => e.name === "test-self-scheduling-healthy"
       );
       expect(entry?.metaRestarts).toBe(0);
+      // The zeros above only mean something if both loops really ran and the
+      // stamps are on the watchdog's clock.
+      expect(scans).toBe(10); // every 100ms
+      expect(reports).toBe(6); // every 150ms
+      expect(entry?.lastAttemptAt).toBe(new Date(900).toISOString());
+      expect(entry?.registeredAt).toBe(new Date(0).toISOString());
     } finally {
-      clearInterval(reporting);
+      time.timers.clearInterval(reporting);
       stopWatchdog();
       handle.stop();
     }

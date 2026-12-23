@@ -89,6 +89,17 @@ the next mechanism that drops the field.
   `previous.parentTaskId`. A routing repair records no `previous`: it only ever fills an absent
   target, so there is no prior value to keep.
 
+## `asks_respond` — whose answer is recorded
+
+Minsky decides this from how the answer came in. Over MCP it is always the calling agent's id, also
+when the agent passes on what the operator said and whatever `responder` says; the result then carries
+a `notice`. In a terminal it is `operator`, or the agent if the shell belongs to Claude Code or Codex.
+An agent's answer opens no guard and ends no blocking wait: for that, the operator answers in the
+Cockpit. To withdraw an ask, use `asks_cancel` and not an answer.
+
+What the name `operator` proves and what it does not:
+[Ask-permission bridge](architecture/hooks/ask-permission-bridge.md#what-operator-on-an-answer-proves).
+
 ## Cross-references
 
 - `docs/architecture/adr-008-attention-allocation-subsystem.md` — the Ask entity and its lifecycle.

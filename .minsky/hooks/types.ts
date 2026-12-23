@@ -49,7 +49,8 @@ export interface ToolHookInput extends ClaudeHookInput {
    * guard must degrade rather than throw if a build stops sending it. Note the
    * asymmetry that motivates the mt#2292 stamp: this is present at PreToolUse
    * and ABSENT at SubagentStop, while `agent_id` is the reverse — so nothing in
-   * either payload alone joins a dispatch to its close.
+   * either payload alone joins a dispatch to its close. PostToolUse on `Agent`
+   * has both (mt#5792).
    */
   tool_use_id?: string;
   /**
@@ -78,8 +79,9 @@ export interface StopHookInput extends ClaudeHookInput {
    *
    * Observed on a real SubagentStop payload 2026-08-05 (mt#2292 Finding 3).
    * Load-bearing for the dispatch↔close join: the payload carries `agent_id`
-   * but NOT `tool_use_id`, so this file is where the Stop side recovers the
-   * dispatch key `record-agent-dispatch.ts` stamped into the prompt.
+   * but NOT `tool_use_id`. For a worker launched before mt#5792 this file is
+   * where the Stop side recovers the dispatch key from the stamped prompt; since
+   * then the key comes from `agent-launch-join.ts`.
    *
    * Optional because the payload's shape is the harness's, not ours — a build
    * that stops sending it must degrade the join, not throw.
@@ -543,7 +545,7 @@ asks_cancel asks_create asks_edit asks_get asks_list asks_reconcile asks_repair 
 asks_wait-for-response
 attention_report
 authorship_get authorship_recompute
-capacity_assess capacity_promotion capacity_promotions capacity_recommend
+capacity_assess capacity_plans capacity_promotion capacity_promotions capacity_recommend
 changeset_get changeset_info changeset_list changeset_search
 compile
 config_credentials_add config_credentials_list config_credentials_recheck config_credentials_remove
@@ -574,8 +576,8 @@ provenance_get provenance_recompute
 refs_status
 repo_list_directory repo_read_file repo_search
 reviewer_retrigger reviewer_watch_run reviewer_watch_start
-rules_compile rules_config rules_create rules_disable rules_enable rules_get rules_index-embeddings
-rules_list rules_migrate rules_presets rules_search rules_update
+rules_compile rules_config rules_create rules_disable rules_enable rules_get rules_list
+rules_migrate rules_presets rules_search rules_update
 security_check-credentials
 session_apply_post_merge_state_sync session_attached session_bindings_refresh session_cleanup
 session_commit session_conflicts session_create_directory session_delete session_delete_file

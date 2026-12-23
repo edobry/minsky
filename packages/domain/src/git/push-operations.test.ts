@@ -1,11 +1,13 @@
 import { describe, test, expect } from "bun:test";
+import { CommandStoppedError, type StartedCommand } from "@minsky/shared/process-tree";
 import {
   pushImpl,
   pushWithConfirmation,
   DEFAULT_PUSH_CONFIRM_TIMEOUT_MS,
   verifyRemoteRefAdvanced,
-  type PushDependencies,
+  type PushWithConfirmationDependencies,
 } from "./push-operations";
+import type { ClaimPush, RunningPush } from "./push-claims";
 
 const WORKDIR = "/tmp/work";
 const CMD_REV_PARSE_BRANCH = `git -C '/tmp/work' rev-parse --abbrev-ref HEAD`;
@@ -16,8 +18,12 @@ const RX_PUSH = /^git -C '\/tmp\/work' push /;
 const RX_LS_REMOTE = /^git -C '\/tmp\/work' ls-remote /;
 
 /** Sentinel handler value: the mocked exec call never resolves (mt#3177 — forces the
- * "push timed out" / "verification timed out" branches deterministically, no real wait). */
+ * "push timed out" / "verification timed out" branches deterministically, no real wait).
+ * A call with a stop signal ends when that fires, as the real one does (mt#3881). */
 const HANG = Symbol("hang");
+const STARTED: StartedCommand = { pid: 4242, startedAtMs: 0, ownGroup: true };
+/** A call that does not end even when it is stopped. */
+const HANG_THROUGH_STOP = Symbol("hang through stop");
 
 /**
  * The error shape Node's `exec` actually throws on a failed git command, as
@@ -57,7 +63,7 @@ function makeGitExecError(
 }
 
 type ExecCall = { command: string };
-type Handler = { stdout: string; stderr?: string } | Error | typeof HANG;
+type Handler = { stdout: string; stderr?: string } | Error | typeof HANG | typeof HANG_THROUGH_STOP;
 type HandlerKey = string | RegExp;
 type HandlerEntry = [HandlerKey, Handler];
 
@@ -90,20 +96,45 @@ function scriptedClock(...samples: number[]): () => number {
 // silently absorbed by a handler.
 function makeDeps(
   handlers: HandlerEntry[],
-  now?: () => number
+  now?: () => number,
+  running?: RunningPush
 ): {
-  deps: PushDependencies;
+  deps: PushWithConfirmationDependencies;
   calls: ExecCall[];
+  claims: string[];
 } {
   const calls: ExecCall[] = [];
-  const deps: PushDependencies = {
+  const claims: string[] = [];
+  const claimPush: ClaimPush = async ({ branch, commit }) => {
+    if (running) return { claimed: false, running };
+    claims.push(`claimed ${branch} ${commit}`);
+    return {
+      claimed: true,
+      claim: {
+        started: () => claims.push("started"),
+        release: () => claims.push("released"),
+        abandon: () => claims.push("abandoned"),
+      },
+    };
+  };
+  const deps: PushWithConfirmationDependencies = {
     ...(now ? { now } : {}),
-    async execAsync(command: string) {
+    claimPush,
+    async execAsync(
+      command: string,
+      options?: { stopSignal?: AbortSignal; onStart?: (command: StartedCommand) => void }
+    ) {
       calls.push({ command });
       for (const [key, result] of handlers) {
         const matched = typeof key === "string" ? command === key : key.test(command);
         if (matched) {
-          if (result === HANG) return new Promise(() => {}); // never resolves
+          if (result === HANG || result === HANG_THROUGH_STOP) {
+            options?.onStart?.(STARTED);
+            const stop = result === HANG ? options?.stopSignal : undefined;
+            return new Promise((_resolve, reject) => {
+              stop?.addEventListener("abort", () => reject(new CommandStoppedError([], "", "")));
+            });
+          }
           if (result instanceof Error) throw result;
           return { stdout: result.stdout, stderr: result.stderr ?? "" };
         }
@@ -111,7 +142,7 @@ function makeDeps(
       throw new Error(`Unhandled exec call: ${command}`);
     },
   };
-  return { deps, calls };
+  return { deps, calls, claims };
 }
 
 describe("pushImpl", () => {
@@ -575,7 +606,8 @@ describe("pushWithConfirmation", () => {
     expect(result).toEqual({
       workdir: WORKDIR,
       pushed: true,
-      elapsedMs: 750,
+      pushState: "landed",
+      elapsedMs: 1250,
       pushTimeoutMs: DEFAULT_PUSH_CONFIRM_TIMEOUT_MS,
     });
     // No phase is named on a clean success — there is nothing to disambiguate.
@@ -606,7 +638,7 @@ describe("pushWithConfirmation", () => {
       verifyTimeoutMs: 20,
     });
 
-    expect(result.pushUnconfirmed).toBe(true);
+    expect(result.pushState).toBe("failed");
     expect(result.pushTimeoutMs).toBe(20);
     expect(result.timedOutDuring).toBe("push");
     // mt#3551: `elapsedMs` is asserted EXACTLY, against the scripted clock above
@@ -713,12 +745,10 @@ describe("pushWithConfirmation", () => {
     expect(calls.some((c) => RX_LS_REMOTE.test(c.command))).toBe(false);
   });
 
-  // Acceptance test 1 (mt#3177 spec): "With the push path forced to hang
-  // (inject a never-resolving push in a seam), session_commit reports the
-  // unambiguous unconfirmed state" — exercised here at the pushWithConfirmation
-  // seam sessionCommit itself delegates to (via pushFromParamsWithConfirmation).
-  test("AT1: push hangs and remote-check does NOT confirm -> pushUnconfirmed:true, pushed:false", async () => {
-    const { deps } = makeDeps([
+  // Acceptance test 1 (mt#3177 spec), as mt#3881 changed it: the push is stopped at its limit, so
+  // a remote without the commit is an answer and no longer an open question.
+  test("AT1: push hangs and the remote does not have the commit -> failed, not unconfirmed", async () => {
+    const { deps, claims } = makeDeps([
       [CMD_REV_PARSE_BRANCH, { stdout: "task/mt-3177\n" }],
       [CMD_REMOTE, { stdout: "origin\n" }],
       [RX_PUSH, HANG],
@@ -737,8 +767,11 @@ describe("pushWithConfirmation", () => {
 
     expect(result.pushed).toBe(false);
     expect(result.pushTimedOut).toBe(true);
-    expect(result.pushUnconfirmed).toBe(true);
+    expect(result.pushState).toBe("failed");
+    expect(result.pushDetail).toContain("The remote does not have commit ccccccccc");
+    expect(result.pushUnconfirmed).toBeUndefined();
     expect(result.pushConfirmedVia).toBeUndefined();
+    expect(claims).toEqual([`claimed task/mt-3177 ${LOCAL_SHA}`, "started", "released"]);
   });
 
   // Acceptance test 2 (mt#3177 spec): "with a mocked remote-ref check
@@ -853,14 +886,122 @@ describe("pushWithConfirmation", () => {
     const result = await pushWithConfirmation({ repoPath: WORKDIR }, deps, {
       pushTimeoutMs: 20,
       verifyTimeoutMs: 20,
+      stopWaitMs: 20,
     });
 
     expect(result.pushed).toBe(false);
     expect(result.pushTimedOut).toBe(true);
+    expect(result.pushState).toBe("unknown");
     expect(result.pushUnconfirmed).toBe(true);
     expect(result.pushConfirmedVia).toBeUndefined();
     // Never got far enough to resolve a SHA or query the remote.
     expect(calls.some((c) => c.command === CMD_REV_PARSE_HEAD)).toBe(false);
     expect(calls.some((c) => RX_LS_REMOTE.test(c.command))).toBe(false);
+  });
+
+  // -------------------------------------------------------------------------
+  // One push per branch, and what a stopped push reports (mt#3881)
+  // -------------------------------------------------------------------------
+
+  const BRANCH = "task/mt-3881";
+  const OTHER_SHA = "d".repeat(40);
+  const LIMITS = { pushTimeoutMs: 20, verifyTimeoutMs: 20, stopWaitMs: 20 };
+  const handlers = (push: Handler, lsRemote: Handler): HandlerEntry[] => [
+    [CMD_REV_PARSE_BRANCH, { stdout: `${BRANCH}\n` }],
+    [CMD_REV_PARSE_HEAD, { stdout: `${LOCAL_SHA}\n` }],
+    [CMD_REMOTE, { stdout: "origin\n" }],
+    [RX_PUSH, push],
+    [RX_LS_REMOTE, lsRemote],
+  ];
+  const lsRemote = (sha: string): Handler => ({ stdout: `${sha}\trefs/heads/${BRANCH}\n` });
+
+  test("gives the branch back after a push that landed and after one that failed", async () => {
+    for (const push of [{ stdout: "" }, new Error("fatal: unable to access")]) {
+      const { deps, claims } = makeDeps(handlers(push, HANG));
+      await pushWithConfirmation({ repoPath: WORKDIR }, deps);
+      expect(claims).toEqual([`claimed ${BRANCH} ${LOCAL_SHA}`, "released"]);
+    }
+  });
+
+  test.each([
+    [LOCAL_SHA, "It pushes the same commit."],
+    [OTHER_SHA, "Your commit ccccccccc is not part of it."],
+  ])("names the push that has the branch and starts nothing (commit %s)", async (commit, hint) => {
+    const running: RunningPush = {
+      branch: BRANCH,
+      remote: "origin",
+      commit,
+      startedAt: "2026-12-22T12:00:00.000Z",
+      limitAt: "2026-12-22T12:10:00.000Z",
+      ownerPid: 77,
+      command: STARTED,
+    };
+    const { deps, calls } = makeDeps(handlers({ stdout: "" }, HANG), undefined, running);
+
+    const result = await pushWithConfirmation({ repoPath: WORKDIR }, deps);
+
+    expect(result).toMatchObject({ pushed: false, pushState: "in-flight", runningPush: running });
+    expect(result.pushDetail).toContain(
+      `a push of ${BRANCH} is already running (commit ${commit.slice(0, 9)}, ` +
+        "since 2026-12-22T12:00:00.000Z, process 4242, started by process 77)"
+    );
+    expect(result.pushDetail).toContain(hint);
+    expect(calls.some((call) => RX_PUSH.test(call.command))).toBe(false);
+  });
+
+  test("a push whose caller gave up is stopped, and is no timeout", async () => {
+    const { deps, claims } = makeDeps(handlers(HANG, { stdout: "" }));
+    const caller = new AbortController();
+    const pushing = pushWithConfirmation({ repoPath: WORKDIR }, deps, {
+      callSignal: caller.signal,
+    });
+    await Bun.sleep(10);
+
+    caller.abort();
+    const result = await pushing;
+
+    expect(result).toMatchObject({ pushed: false, pushState: "failed" });
+    expect(result.pushDetail).toStartWith("The push lost its caller and was stopped");
+    expect(result.pushTimedOut).toBeUndefined();
+    expect(result.timedOutDuring).toBeUndefined();
+    expect(claims.at(-1)).toBe("released");
+  });
+
+  test("a remote without the branch is an answer: the push failed", async () => {
+    const { deps } = makeDeps(handlers(HANG, { stdout: "" }));
+    const result = await pushWithConfirmation({ repoPath: WORKDIR }, deps, LIMITS);
+    expect(result.pushState).toBe("failed");
+  });
+
+  test("a remote that cannot be asked leaves the outcome unknown", async () => {
+    const { deps } = makeDeps(handlers(HANG, new Error("ssh: connect to host timed out")));
+    const result = await pushWithConfirmation({ repoPath: WORKDIR }, deps, LIMITS);
+    expect(result).toMatchObject({ pushed: false, pushState: "unknown", pushUnconfirmed: true });
+    expect(result.pushDetail).toContain("connect to host timed out");
+  });
+
+  test("a push that does not end when it is stopped keeps the branch", async () => {
+    const { deps, claims } = makeDeps(handlers(HANG_THROUGH_STOP, lsRemote(OTHER_SHA)));
+    const result = await pushWithConfirmation({ repoPath: WORKDIR }, deps, LIMITS);
+    expect(result).toMatchObject({ pushed: false, pushState: "in-flight", pushUnconfirmed: true });
+    expect(claims.at(-1)).toBe("abandoned");
+  });
+
+  test("names the processes that survived the stop", async () => {
+    const { deps, claims } = makeDeps(handlers(HANG, lsRemote(OTHER_SHA)));
+    const { execAsync } = deps;
+    deps.execAsync = async (command, options) => {
+      try {
+        return await execAsync(command, options);
+      } catch (error) {
+        throw error instanceof CommandStoppedError
+          ? new CommandStoppedError([4243], "", "")
+          : error;
+      }
+    };
+    const result = await pushWithConfirmation({ repoPath: WORKDIR }, deps, LIMITS);
+    expect(result.pushState).toBe("in-flight");
+    expect(result.pushDetail).toContain("(4243)");
+    expect(claims.at(-1)).toBe("abandoned");
   });
 });

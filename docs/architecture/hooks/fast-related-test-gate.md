@@ -61,17 +61,16 @@ lint-staged) — `bun test` has no native equivalent, so this gate builds one.
      is deferred to the authoritative pre-push/CI full-suite gate. This is
      distinct from a truncation: fail-closed exists for a run that ends early
      by itself, with exit 0, so that its completeness is unknowable, whereas a
-     watchdog kill names its budget, elapsed time, and partition. A missing completion
-     summary WITHOUT a timeout still fails closed.
-   - **Fail-closed gating REUSES** `evaluateBunTestSummary` from
-     `scripts/run-tests-gated.ts` — not a reimplementation. A silently
-     truncated related-test run (exit 0, no "Ran N tests across M files"
-     completion summary) fails this gate. This check is weaker than the
-     full-suite gate's: it reads only printed text, so a summary that a test
-     prints from a nested `bun test` can stand in for a missing one. The
-     full-suite gate reads the run's own JUnit report instead (see
-     "A printed summary is not a result" in `docs/testing-patterns.md`).
-     Not handled yet: moving this gate to the same check.
+     watchdog kill names its budget, elapsed time, and partition. A missing report
+     WITHOUT a timeout still fails closed. A stopped partition has no report
+     either, so the timeout is decided first.
+   - **Fail-closed gating REUSES** `evaluateReportedRun` from
+     `scripts/run-tests-gated.ts` — not a reimplementation. Each partition writes a
+     JUnit report to a new private path and is judged by it. A silently truncated
+     run (exit 0) leaves no report and fails, even when a test has printed the
+     summary of a nested `bun test`. A partition also fails when its report omits a
+     test file it was given. See "A printed summary is not a result" in
+     `docs/testing-patterns.md`.
 3. **Pre-commit wiring** (`src/hooks/pre-commit.ts`'s `runFastRelatedTests()`,
    delegating spawn+capture to `src/hooks/related-tests-check.ts`) — spawns
    `scripts/run-related-tests.ts` and blocks the commit on a non-zero exit
@@ -154,7 +153,7 @@ env-var-to-config dot-path parser skips it at boot (per the
 
 ## Cross-references
 
-- `scripts/run-tests-gated.ts` and its `evaluateBunTestSummary` fail-closed
+- `scripts/run-tests-gated.ts` and its `evaluateReportedRun` fail-closed
   gate, reused here rather than reimplemented
 - `scripts/run-tests-main.ts` — the root and exclusion lists behind this gate's scope
 - The ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var registration)

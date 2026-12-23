@@ -21,6 +21,7 @@
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { createSessionGeneratePromptCommand } from "./prompt-command";
+import { CONNECTOR_PROMPT_CALLER_ID } from "../../../../mcp/connector-caller";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type { SessionRecord } from "@minsky/domain/session/types";
 import { SessionStatus } from "@minsky/domain/session/types";
@@ -127,6 +128,7 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
         task: TASK_ID,
         type: "implementation",
         instructions: "do the thing",
+        callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
       },
       {}
     )) as { success: boolean; suggestedModel?: string; agentType?: string };
@@ -138,6 +140,8 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
     expect(row).toBeDefined();
     expect(row?.taskId).toBe(TASK_ID);
     expect(row?.subagentSessionId).toBe(SESSION_ID);
+    // mt#5610: the caller's conversation owns the dispatch from the start.
+    expect(row?.parentAgentSessionId).toBe("2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61");
     // mt#1770: the seed is `pending`, matching what this test is already NAMED for
     // ("writes a pending invocation row"). It previously asserted `crashed-no-output`
     // — the old pessimistic default, which made a never-closed row indistinguishable
@@ -242,6 +246,14 @@ describe("session.generate_prompt reads the harness from the MCP caller (mt#5413
     expect(result.success).toBe(true);
     expect(result.harness).toBe("claude-code");
     expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt ?? "").not.toContain("## Embedded Skills");
+  });
+
+  test("a connector caller gets skill names and no skill bodies (mt#5989)", async () => {
+    const result = await generateAs(CONNECTOR_PROMPT_CALLER_ID);
+    expect(result.harness).toBe("claude-code");
+    expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt ?? "").toContain("## Recommended Skills");
     expect(result.prompt ?? "").not.toContain("## Embedded Skills");
   });
 

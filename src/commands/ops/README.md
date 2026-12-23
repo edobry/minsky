@@ -21,6 +21,7 @@ file when it starts, so restart Ops after a change. No tray rebuild is needed.
 | `package-lifecycle` | `dry-run`                               | yes     | `PACKAGE_LIFECYCLE` |
 | `remainder-expiry`  | `off`                                   | yes     | `REMAINDER_EXPIRY`  |
 | `toil-miner`        | `off`                                   | no      | `TOIL_MINER`        |
+| `table-writes`      | `dry-run`                               | yes     | `TABLE_WRITES`      |
 
 Plain `ops start`, which hosted deployments use, has every job `off` by default.
 
@@ -56,6 +57,22 @@ parsed contributes nothing.
 The Conductor jobs (`capacity-*`) are switched by their own enrollment and ignore
 this setting.
 
+## The `table-writes` job
+
+Once a day it compares how many rows Postgres inserted and updated per table with the reading
+of the day before (`ops-table-writes.json` in the state folder). It names a table with more
+than 50,000 updates a day and more than ten updates per new row. Tables that are updated on
+purpose have their own limit and a reason in
+`packages/domain/src/storage/table-writes.ts`.
+
+In dry-run a finding is the warning `table_writes.rewritten_tables` in the log. Live, it also
+becomes a task with the tag `table-writes`, unless one is open. When nothing is wrong it files
+nothing.
+
+It covers any repeated job that writes unchanged rows, whatever the code looks like. It does
+not cover slow or repeated reads, unused indexes, waste below the limits, or the time before a
+crash or restore of the database, which resets the counters.
+
 # Ops schedule handoff
 
 Use this procedure only for an inactive, dry-run transfer of the
@@ -75,8 +92,9 @@ fails startup.
    must be null or earlier than that start.
 3. Use `ops start --local-daemon --state-file /state/ops/loops.json` with
    `OPS_EXCLUSIVE_STATE=true`. Enable only `PACKAGE_LIFECYCLE_ENABLED=true`,
-   set `PACKAGE_LIFECYCLE_EXECUTE=false` and disable the default adoption
-   sweeper with `ADOPTION_SWEEPER_ENABLED=false`. Retain the source interval.
+   set `PACKAGE_LIFECYCLE_EXECUTE=false` and disable the other default jobs
+   with `ADOPTION_SWEEPER_ENABLED=false` and `TABLE_WRITES_ENABLED=false`.
+   Retain the source interval.
 4. On **every launch**, the launcher must export `OPS_REQUIRED_STATE_SHA256`
    as the 64 lowercase hexadecimal digits of SHA-256 over the exact file bytes
    it checked, including any trailing newline. Never pin the digest in the

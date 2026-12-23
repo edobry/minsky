@@ -20,9 +20,10 @@ import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { InferParams, SharedCommandRegistry } from "../command-registry";
 import { SCOPED_MODEL_KEYS } from "@minsky/domain/capacity/claude-source";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
+import { ValidationError } from "@minsky/domain/errors/index";
 import { fromVerifiedAccount, resolveEligibility } from "@minsky/domain/capacity/eligibility";
 import type { CandidateAccount } from "@minsky/domain/capacity/eligibility";
-import { readCodexModels } from "@minsky/domain/capacity/codex-catalog";
+import { MODEL_SLUG, readCodexModels } from "@minsky/domain/capacity/codex-catalog";
 import { collectCapacityLive } from "@minsky/domain/capacity/live";
 import {
   liveAccountDeps,
@@ -55,6 +56,7 @@ import {
 } from "@minsky/domain/capacity/transcript-usage-files";
 import {
   readRecentReadings,
+  readWeeklyReadings,
   withRecentHistory,
   type RecentReading,
 } from "@minsky/domain/capacity/recent-history";
@@ -74,7 +76,14 @@ import {
   evaluatePromotions,
   foldPromotions,
   type PromotionEvent,
+  type PromotionsView,
 } from "@minsky/domain/capacity/promotions";
+import {
+  countingSince,
+  explainResetBacked,
+  resetStrategy,
+  type ResetStrategy,
+} from "@minsky/domain/capacity/reset-strategy";
 import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
@@ -106,6 +115,15 @@ export interface RecommendCommandDeps {
     nativeAccountId: string,
     now: number
   ) => Promise<readonly RecentReading[] | null>;
+  /**
+   * Stored weekly readings of the same account since a reset was last confirmed, read only while a
+   * recorded reset counts. Optional: a missing or failing source leaves its use unknown.
+   */
+  readonly weekly?: (
+    provider: Provider,
+    nativeAccountId: string,
+    range: { readonly sinceMs: number; readonly untilMs: number }
+  ) => Promise<readonly RecentReading[] | null>;
   /** The models the local Codex client offers now, or null when that cannot be read. */
   readonly codexModels: () => Promise<readonly string[] | null>;
   readonly now: () => number;
@@ -126,6 +144,8 @@ export interface RecommendCommandDeps {
   readonly runningWork?: () => Promise<RunningWork>;
 }
 
+const CLAUDE = "claude";
+
 /**
  * Handles are fixed and carry no identity: the recommendation names assignments by them. Claude's
  * models are the allowances its usage endpoint scopes; Codex's come from the client's own catalog
@@ -136,7 +156,7 @@ const LOCAL_CLIENTS: readonly {
   readonly handle: "claude" | "codex";
   readonly models: readonly string[] | null;
 }[] = [
-  { provider: "anthropic", handle: "claude", models: SCOPED_MODEL_KEYS },
+  { provider: "anthropic", handle: CLAUDE, models: SCOPED_MODEL_KEYS },
   { provider: "openai", handle: "codex", models: null },
 ];
 
@@ -169,6 +189,13 @@ const params = {
       "Workload priority, carried through; it never depends on who asked. Default normal.",
     required: false,
   },
+  difficulty: {
+    schema: z.enum(["hard", "routine"]),
+    description:
+      "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked " +
+      "first while it fits and a Fable reset is recorded. routine or absent changes nothing.",
+    required: false,
+  },
   demand: {
     schema: z.record(z.string(), demandValue),
     description:
@@ -186,7 +213,8 @@ const params = {
   models: {
     schema: z.array(z.string().max(32)).max(16),
     description:
-      "Consider only these models (e.g. opus, sonnet, or a slug from the local Codex model list). Default: every known model.",
+      'Consider only these models, e.g. sonnet,opus or ["sonnet","opus"]: Claude names or slugs from ' +
+      "the local Codex model list. A name no model has is refused. Default: every known model.",
     required: false,
   },
   pin: {
@@ -340,21 +368,27 @@ type AdviceResponse = object;
 
 const WEEK_MINUTES = 10_080;
 
+interface AccountPromotions {
+  readonly accountBinding: string;
+  /** Null when the history could not be read. */
+  readonly view: PromotionsView | null;
+}
+
 /**
- * Promotion context per assessed account (mt#5692). Advisory and additive: the ranking above is
- * computed from the provider meter as read and is never rescaled by a promotion, so an effective
- * balance that already includes a boost is not counted twice. Each account reads only its own
- * history, by its own derived binding; a failing read leaves that account's block unavailable and
- * the recommendation is still served.
+ * Promotions per assessed account (mt#5692), evaluated once for the `promotions` block and the
+ * reset strategy. Advisory: balances are the provider meter as read and are never rescaled by a
+ * promotion, so an effective balance that already includes a boost is not counted twice. Each
+ * account reads only its own history, by its own derived binding; a failing read leaves that
+ * account's block unavailable and the recommendation is still served.
  */
-async function promotionContext(
+async function readPromotionViews(
   deps: RecommendCommandDeps,
   gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
   assessedAt: number
-): Promise<Record<string, object> | undefined> {
+): Promise<Record<string, AccountPromotions> | undefined> {
   const read = deps.promotions;
   if (read === undefined) return undefined;
-  const out: Record<string, object> = {};
+  const out: Record<string, AccountPromotions> = {};
   for (const { handle, provider, value } of gathered) {
     const accountBinding = accountBindingFor(provider, value.snapshot.accountRef);
     const renewal = value.snapshot.readings.find(
@@ -371,19 +405,67 @@ async function promotionContext(
       // intentional-swallow: store errors can carry paths; this account's block is unavailable
       events = null;
     }
-    out[handle] =
+    const view =
       events === null
-        ? { accountBinding, status: "unavailable" }
-        : {
-            accountBinding,
-            status: "read",
-            ...evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= assessedAt)), {
-              now: assessedAt,
-              nextRenewalAt: renewal?.resetAt ?? null,
-            }),
-          };
+        ? null
+        : evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= assessedAt)), {
+            now: assessedAt,
+            nextRenewalAt: renewal?.resetAt ?? null,
+          });
+    out[handle] = { accountBinding, view };
   }
   return out;
+}
+
+const promotionBlock = ({ accountBinding, view }: AccountPromotions): object =>
+  view === null
+    ? { accountBinding, status: "unavailable" }
+    : { accountBinding, status: "read", ...view };
+
+/** The stored readings that can show a used reset (mt#6106); null when none counts or it fails. */
+async function readingsSinceConfirmed(
+  deps: RecommendCommandDeps,
+  provider: Provider,
+  nativeAccountId: string,
+  { grants }: PromotionsView,
+  untilMs: number
+): Promise<readonly RecentReading[] | null> {
+  const sinceMs = countingSince(grants);
+  if (deps.weekly === undefined || sinceMs === null) return null;
+  try {
+    return await deps.weekly(provider, nativeAccountId, { sinceMs, untilMs });
+  } catch {
+    // intentional-swallow: store errors can carry connection details; the use is just unknown
+    return null;
+  }
+}
+
+/** The Fable reset strategy for the Claude account (mt#5589); null when there is nothing to say. */
+async function claudeResetStrategy(
+  deps: RecommendCommandDeps,
+  gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
+  promotions: Record<string, AccountPromotions> | undefined,
+  recentPace: Readonly<Record<string, number>>,
+  assessedAt: number,
+  hard: boolean
+): Promise<ResetStrategy | null> {
+  const claude = gathered.find((g) => g.handle === CLAUDE);
+  const view = promotions?.[CLAUDE]?.view;
+  if (claude === undefined || view === undefined || view === null) return null;
+  const { accountRef, readings } = claude.value.snapshot;
+  const own = `${CLAUDE}|`;
+  return resetStrategy({
+    now: assessedAt,
+    grants: view.grants,
+    readings,
+    history: await readingsSinceConfirmed(deps, claude.provider, accountRef, view, assessedAt),
+    pacePerHour: Object.fromEntries(
+      Object.entries(recentPace)
+        .filter(([key]) => key.startsWith(own))
+        .map(([key, pace]) => [key.slice(own.length), pace])
+    ),
+    hard,
+  });
 }
 
 /**
@@ -410,13 +492,63 @@ async function runningWorkContext(
   return { [handle]: detail ? view : { summary: view.summary } };
 }
 
+async function codexCatalog(deps: RecommendCommandDeps): Promise<readonly string[] | null> {
+  try {
+    return await deps.codexModels();
+  } catch {
+    // intentional-swallow: read errors can carry paths; a missing catalog is just unknown
+    return null;
+  }
+}
+
+/**
+ * The names `--models` asked for (mt#6010). The CLI splits an array option on commas, so a JSON
+ * list arrives in pieces such as `["sonnet"` and `"opus"]`; join them and read it as JSON.
+ * Text that is not a JSON list of strings is left as typed, for the name check to refuse.
+ */
+function modelNames(given: readonly string[]): readonly string[] {
+  const text = given.join(",").trim();
+  if (!text.startsWith("[")) return given;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // intentional-swallow: the unparsed pieces are refused by name
+    return given;
+  }
+  return Array.isArray(parsed) && parsed.every((v) => typeof v === "string") ? parsed : given;
+}
+
+/**
+ * Refuses a filter naming a model nothing has: it would answer "no eligible assignment", which
+ * reads as no capacity left (mt#6010). With the Codex list unavailable, a name shaped like a
+ * model slug could still be a Codex model and is let through.
+ */
+function assertKnownModels(wanted: readonly string[], codex: readonly string[] | null): void {
+  const known = [...SCOPED_MODEL_KEYS, ...(codex ?? [])];
+  const unknown = wanted.filter(
+    (m) => !known.includes(m) && (codex !== null || !MODEL_SLUG.test(m))
+  );
+  if (wanted.length > 0 && unknown.length === 0) return;
+  const problem =
+    wanted.length === 0
+      ? "--models lists no model."
+      : `Unknown model in --models: ${unknown.map((m) => JSON.stringify(m)).join(", ")}.`;
+  const unavailable = codex === null ? " The local Codex model list was unavailable." : "";
+  throw new ValidationError(`${problem} Known names: ${known.join(", ")}.${unavailable}`);
+}
+
 export async function recommendFromLocal(
   input: Params,
   deps: RecommendCommandDeps,
   caller: ReturnType<typeof resolveCallerTrust>
 ) {
   if (caller.kind !== "local") return untrusted(deps);
-  const { response, options } = await adviseFromLocal(input, deps);
+  const codex = await codexCatalog(deps);
+  const models = input.models === undefined ? undefined : modelNames(input.models);
+  if (models !== undefined) assertKnownModels(models, codex);
+  const asked = models === undefined ? input : { ...input, models: [...models] };
+  const { response, options } = await adviseFromLocal(asked, deps, codex);
   if (deps.capture === undefined) return response;
   // The advice is complete here. Capture only decides cheaply and queues a write.
   const at = deps.now();
@@ -434,11 +566,11 @@ export async function recommendFromLocal(
           advice: response as AdviceView,
           ...(options === null ? {} : { options }),
           request: {
-            ...(input.workers === undefined ? {} : { workers: input.workers }),
-            ...(input.priority === undefined ? {} : { priority: input.priority }),
-            ...(input.models === undefined ? {} : { models: input.models }),
-            ...(input.pin === undefined ? {} : { pin: input.pin }),
-            ...(input.demand === undefined ? {} : { demand: input.demand }),
+            ...(asked.workers === undefined ? {} : { workers: asked.workers }),
+            ...(asked.priority === undefined ? {} : { priority: asked.priority }),
+            ...(asked.models === undefined ? {} : { models: asked.models }),
+            ...(asked.pin === undefined ? {} : { pin: asked.pin }),
+            ...(asked.demand === undefined ? {} : { demand: asked.demand }),
           },
         }),
     },
@@ -449,7 +581,8 @@ export async function recommendFromLocal(
 
 async function adviseFromLocal(
   input: Params,
-  deps: RecommendCommandDeps
+  deps: RecommendCommandDeps,
+  codex: readonly string[] | null
 ): Promise<{ response: AdviceResponse; options: readonly OptionView[] | null }> {
   const unassessed: Unassessed[] = [];
   const gathered: {
@@ -459,22 +592,14 @@ async function adviseFromLocal(
     value: Gathered;
   }[] = [];
   for (const client of LOCAL_CLIENTS) {
-    let clientModels = client.models;
+    const clientModels = client.models ?? codex;
     if (clientModels === null) {
-      try {
-        clientModels = await deps.codexModels();
-      } catch {
-        // intentional-swallow: read errors can carry paths; a missing catalog is just unknown
-        clientModels = null;
-      }
-      if (clientModels === null) {
-        unassessed.push({
-          account: client.handle,
-          provider: client.provider,
-          reason: "catalog-unavailable",
-        });
-        continue;
-      }
+      unassessed.push({
+        account: client.handle,
+        provider: client.provider,
+        reason: "catalog-unavailable",
+      });
+      continue;
     }
     const request = await requestFor(client.provider, deps);
     if (typeof request === "string") {
@@ -592,7 +717,20 @@ async function adviseFromLocal(
     ...(excluded.length === 0 ? {} : { exclusions: excluded }),
     ...(pin === undefined ? {} : { pin }),
   });
-  const result = buildRecommendation({
+  const promotions = await readPromotionViews(deps, gathered, assessedAt);
+  const hard = input.difficulty === "hard";
+  const strategy = await claudeResetStrategy(
+    deps,
+    gathered,
+    promotions,
+    recentPace,
+    assessedAt,
+    hard
+  );
+  const resetBacked = hard
+    ? (strategy?.backs ?? []).map((model) => ({ account: CLAUDE, model }))
+    : [];
+  const request = {
     eligibility,
     ...(input.workers === undefined ? {} : { workers: input.workers }),
     ...(input.durationMinutes === undefined ? {} : { durationMinutes: input.durationMinutes }),
@@ -600,16 +738,22 @@ async function adviseFromLocal(
     ...(input.demand === undefined ? {} : { demand: specsOf(input.demand) }),
     recentPace,
     unassessed,
-  });
-  const promotions = await promotionContext(deps, gathered, assessedAt);
+  };
+  const usual = buildRecommendation(request);
+  const built = resetBacked.length === 0 ? usual : buildRecommendation({ ...request, resetBacked });
+  const blocks =
+    promotions &&
+    Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
   const withPromotions = <T extends object>(r: T) =>
-    promotions === undefined ? r : { ...r, promotions };
-  if (result.kind !== "recommendation") return { response: withPromotions(result), options: null };
+    blocks === undefined ? r : { ...r, promotions: blocks };
+  if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
+  const result = explainResetBacked(built, usual);
   const detail = input.detail === true;
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
     response: {
       ...withPromotions(detail ? result : conciseRecommendation(result)),
+      ...(strategy === null ? {} : { resetStrategy: strategy }),
       ...(runningWork === undefined ? {} : { runningWork }),
     },
     options: result.options,
@@ -627,6 +771,8 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     codexModels: () => readCodexModels(process.env, homedir()),
     recent: (provider, nativeId, now) =>
       withRecentHistory((sql) => readRecentReadings(sql, provider, nativeId, now)),
+    weekly: (provider, nativeId, range) =>
+      withRecentHistory((sql) => readWeeklyReadings(sql, provider, nativeId, range)),
     now: () => Date.now(),
     capture: liveCaptureDeps(),
     promotions: (accountBinding) =>

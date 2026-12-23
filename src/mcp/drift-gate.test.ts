@@ -299,11 +299,9 @@ describe("Drift gate — server.checkDriftGate() (real method)", () => {
       expect(msg).toContain("abc12345");
       expect(msg).toContain("def67890");
       expect(msg).toContain("/mcp");
-      // mt#3924 reworded this: the old text said only "Reconnect via /mcp before
-      // retrying mutating operations", which misstates the recovery under the
-      // stdio proxy. /mcp survives as the no-proxy fallback, so it is still
-      // asserted above.
-      expect(msg).toContain("Retry in ~30s");
+      // The recovery is to retry, not to reconnect. /mcp survives as the fallback
+      // for a server nothing supervises, so it is still asserted above.
+      expect(msg).toContain("at the latest about 31 minutes");
     }
   });
 
@@ -490,10 +488,8 @@ describe("Drift gate — the mt#3924 refusal set", () => {
 
   test("the refusal names why the call was refused and how it recovers", async () => {
     const staleServer = await makeTestServer(true);
-    // The message used to say only "Reconnect via /mcp", which is wrong under the
-    // stdio proxy: the server schedules its own exit and respawns on the current
-    // build (mt#1714/mt#1740), so the recovery is to retry, not to reconnect.
-    expect(() => staleServer.checkDriftGate({ mutating: true })).toThrow(/Retry in ~30s/);
+    expect(() => staleServer.checkDriftGate({ mutating: true })).toThrow(/Nothing was done/);
+    expect(() => staleServer.checkDriftGate({ mutating: true })).toThrow(/Retry later/);
     expect(() => staleServer.checkDriftGate({ mutating: true })).toThrow(
       /irreversible, bulk, or schema-migrating/
     );

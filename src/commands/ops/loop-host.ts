@@ -91,12 +91,14 @@ export const OPS_SERVICE_NAME = "minsky-ops";
 /**
  * Loops that run on a developer machine without any environment variable: the
  * two the hosted ops service had switched on (`ADOPTION_SWEEPER_ENABLED` and
- * `PACKAGE_LIFECYCLE_ENABLED` in `infra/index.ts`). To switch one off locally,
- * set `ops.jobs.<job-name>` to `off` (see `./README.md`).
+ * `PACKAGE_LIFECYCLE_ENABLED` in `infra/index.ts`), and the daily check of
+ * table writes, which only reads. To switch one off locally, set
+ * `ops.jobs.<job-name>` to `off` (see `./README.md`).
  */
 export const LOCAL_DEFAULT_ENABLED_PREFIXES: readonly string[] = [
   "ADOPTION_SWEEPER",
   "PACKAGE_LIFECYCLE",
+  "TABLE_WRITES",
 ];
 
 /** How often the scheduler checks whether a loop is due. */

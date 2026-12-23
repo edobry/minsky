@@ -614,6 +614,7 @@ export class ProposalLedgerService {
 
     let accepted = 0;
     let rejected = 0;
+    // eslint-disable-next-line custom/no-db-call-in-loop -- an update only for proposals decided since the last run
     for (const row of rows) {
       if (!row.filedTaskId) continue;
       let task: ProposalTaskDisposition | undefined;

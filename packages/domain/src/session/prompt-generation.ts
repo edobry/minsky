@@ -100,6 +100,11 @@ export interface GeneratePromptParams {
    */
   harness?: AgentHarness;
   /**
+   * Name the type's skills in a Claude Code prompt too (mt#5989). For a caller
+   * that may start the worker some other way than as that agent type.
+   */
+  nameSkills?: boolean;
+  /**
    * Workspace root used to resolve `.claude/agents/<type>.md` and
    * `.claude/skills/<name>/SKILL.md` on the standalone path. Defaults to
    * `process.cwd()`.
@@ -236,7 +241,7 @@ const SKILL_REFERENCES: Record<PromptType, string[]> = {
   implementation: ["implement-task", "prepare-pr", "testing-guide", "error-handling"],
   refactor: ["code-organization", "testing-guide"],
   review: ["review-pr"],
-  cleanup: ["code-organization", "fix-skipped-tests"],
+  cleanup: ["code-organization", "testing-guide"],
   audit: [],
 };
 
@@ -542,7 +547,8 @@ interface SkillSectionPlan {
  * Decide what skill content (if any) to inject into the prompt for this
  * harness, and produce both the rendered string and the metadata list.
  *
- * - native harness → no inline skill section; harness preloads via agent def
+ * - native harness → no inline skill section; harness preloads via agent def.
+ *   With `nameSkills`, the `/skill-name` references, but still nothing embedded
  * - standalone harness with agent def found → embed skill bodies inline
  * - standalone harness without agent def → fall back to legacy `/skill-name`
  *   references (also empty `skillsEmbedded` since nothing is actually embedded)
@@ -551,10 +557,12 @@ function planSkillSection(
   type: PromptType,
   harness: AgentHarness,
   workspacePath: string,
-  loader: SkillLoader
+  loader: SkillLoader,
+  nameSkills: boolean = false
 ): SkillSectionPlan {
   if (harness === "claude-code") {
-    return { skillsEmbedded: [], rendered: "" };
+    const rendered = nameSkills ? renderSkillReferences(SKILL_REFERENCES[type]) : "";
+    return { skillsEmbedded: [], rendered };
   }
 
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
@@ -712,7 +720,8 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   const skillLoader = params.skillLoader ?? defaultSkillLoader;
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
 
-  const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader);
+  const { nameSkills } = params;
+  const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader, nameSkills);
   const resolvedParams = { ...params, harness };
 
   const needsBatching = scope && scope.length > SCOPE_WARNING_THRESHOLD;

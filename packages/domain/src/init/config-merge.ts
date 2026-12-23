@@ -37,7 +37,8 @@
  * owns doing both together.
  */
 
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { stringify as stringifyYaml } from "yaml";
+import { parseYamlText } from "../configuration/parse-config-text";
 
 /**
  * Thrown when an existing `.minsky/config.yaml` is present but cannot be parsed,
@@ -115,7 +116,7 @@ export function mergeProjectConfigYaml(
 
   let existing: unknown;
   try {
-    existing = parseYaml(existingYaml);
+    existing = parseYamlText(existingYaml);
   } catch (error) {
     // Fail closed — see the module docblock. Silently replacing an unparseable
     // config is the exact data loss this task exists to stop.
@@ -130,7 +131,7 @@ export function mergeProjectConfigYaml(
   }
 
   const existingMap = existing as Record<string, unknown>;
-  const fresh = (parseYaml(freshYaml) ?? {}) as Record<string, unknown>;
+  const fresh = (parseYamlText(freshYaml) ?? {}) as Record<string, unknown>;
   const freshKeys = new Set(Object.keys(fresh));
 
   const merged: Record<string, unknown> = { ...existingMap };

@@ -586,6 +586,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["inject-git-state", constantFeeder],
   ["inject-memory-capture", conditionalFeeder],
   ["inject-prod-state", constantFeeder],
+  ["inject-turn-starter", conditionalFeeder],
   ["knowledge-acquisition-detector", lexicalRecorder],
   ["mcp-daemon-staleness-detector", structuralInjector],
   [
@@ -610,10 +611,10 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   [
     "record-agent-dispatch",
     {
-      interventions: [mutate, recordFramework, recordOperator],
+      interventions: [recordFramework, recordOperator],
       mechanism: "structural",
       role: "infrastructure",
-      note: "Three interventions: it stamps the harness ids into the prompt (mutate), writes the pending dispatch row (record/framework), and emits operator-directed audit lines to STDERR — the third channel ontology amendment (b) added the audience parameter for.",
+      note: "Two interventions: it writes the pending dispatch row (record/framework), and emits operator-directed audit lines to STDERR — the third channel ontology amendment (b) added the audience parameter for. It stopped rewriting the prompt in mt#5792.",
     },
   ],
   [
@@ -643,6 +644,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // lexical side. Same call as `turn-end-unescalated-incident-scan`, the
   // family's other hybrid.
   ["turn-end-stale-state-assertion-scan", lexicalRecorder],
+  ["turn-end-own-work-check", structuralRecorder],
   ["turn-end-unescalated-incident-scan", lexicalDetector],
   ["turn-end-untaken-action-scan", lexicalDetector],
   [
@@ -832,6 +834,24 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "record-agent-launch",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Between the two halves of the dispatch record: only the event AFTER an `Agent` launch names both the call and the worker. It writes a LOCAL file, because the stop hook needs the join before it opens a database connection, and closes the row itself for a foreground worker, whose stop event comes first.",
+    },
+  ],
+  [
+    "record-connector-call",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Writes a LOCAL one-use record that the server's connector check reads. It approves and denies nothing itself; the server refuses a call that has no record.",
+    },
+  ],
+  [
     "record-conversation-run-state",
     {
       interventions: [recordFramework],
@@ -846,7 +866,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       interventions: [recordFramework],
       mechanism: "constant",
       role: "infrastructure",
-      note: "Closes the dispatch row the PreToolUse `agent-dispatch-stamp` opened, recovering the parent key from the agent transcript path.",
+      note: "Closes the dispatch row the PreToolUse `record-agent-dispatch` opened, under the parent key `record-agent-launch` stored after the launch. For older workers it reads the key from the stamped prompt.",
     },
   ],
   [
@@ -1304,6 +1324,8 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "post-merge-pull",
   "post-session-start",
   "record-agent-dispatch",
+  "record-agent-launch",
+  "record-connector-call",
   "record-conversation-run-state",
   "record-subagent-invocation",
   "record-turn-anchor",

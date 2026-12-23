@@ -19,7 +19,7 @@ Optional: a description of the incident, PR number, or task ID. If omitted, anal
 ## When to invoke
 
 - Post-merge audit reveals missed issues
-- A reviewer-bot **BLOCKING** finding is verified **legitimate** — it required a real code change to resolve (not a false positive per memory `Verify reviewer-bot claims at the cited location before fixing`, not a non-blocking nit). Each such finding is a coverage receipt: something escaped the implementer's and the main agent's own verification before the PR went up. Route it through Step 0.5 triage — proportionate response; a minor isolated miss gets the compressed treatment, a pattern-level miss gets the full retro. (mt#2508; originating incident mt#2416 / PR #1715 R1, where the reviewer caught an unwired production mechanism the implementer's 18-passing-test verification missed.)
+- A reviewer-bot **BLOCKING** finding verified **legitimate** (a real code change resolved it; not a false positive per mem#354, not a non-blocking nit) whose class has come up before goes through Step 0.5 triage. Single findings are counted by category, not triaged one by one (mt#3295).
 - User gives the same feedback for the 2nd+ time
 - Subagent produces incomplete or incorrect work
 - A process step is consistently skipped or forgotten
@@ -28,7 +28,7 @@ Optional: a description of the incident, PR number, or task ID. If omitted, anal
   - Direct correction: "that's wrong", "incorrect", "not right", "that's not what I said"
   - Frustration indicators: "you keep doing this", "I've told you this before", "again?", "how many times"
   - Preference directives: "going forward, always...", "from now on...", "I want you to always..."
-  - Rationale questions: "why did you do that?", "what were you thinking?", "why would you..."
+  - Rationale questions ("why did you do that?"): answer first, in prose. Start the retrospective only when the user disputes what you did, and never for a message about how you write
   - Agent error requiring user intervention: when your own action caused an error the user had to correct
 - **Auto-trigger on agent self-recognized failure signals** (no explicit invocation required; **match by _meaning_, not literal string** — the lists below are illustrative, NOT exhaustive):
 
@@ -37,13 +37,13 @@ Optional: a description of the incident, PR number, or task ID. If omitted, anal
   - Should-have-caught: "I should have caught this", "I should have known better", "I should have thought of that", "I missed the obvious"
   - Anchoring / conflation: "I anchored on X and missed Y", "I conflated A with B"
   - Operational / explanatory prose (R2 extension, 2026-05-18): "I didn't think it through", "I didn't think through X", "I went straight to X without checking Y", "I defaulted to Z because I didn't pause to consider W"
-  - Future-behavior commitment without durable encoding (R3 extension, 2026-05-21): "going forward I will X", "next time I'll Y", "from now on I'll Z", "future me will W", "I should retry / surface / check Y from now on", "I'll be more careful about V". These are not failure admissions but _forward-looking commitments to behavior change_. They are anti-patterns because verbal commitments evaporate at end of turn — the next session has no memory of them. The trained response when a user expresses frustration is exactly this phrase shape (apologize + commit), which bypasses the durable-encoding step. The parent rule is `Work Completion §Process corrections require structural fixes`; without this trigger category that rule fires only on memory-recall, which has demonstrably failed (see memory `34ca81be` for the originating recurrence — agent told user "going forward I will retry or surface" after a Claude Code bug analysis without taking ANY structural action; user had to push back to surface the gap).
+  - Future-behavior commitment without durable encoding (R3 extension, 2026-05-21): "going forward I will X", "next time I'll Y", "from now on I'll Z", "future me will W", "I should retry / surface / check Y from now on", "I'll be more careful about V". These are not failure admissions but _forward-looking commitments to behavior change_. They are anti-patterns because verbal commitments evaporate at end of turn — the next session has no memory of them. The trained response when a user expresses frustration is exactly this phrase shape (apologize + commit), which bypasses the durable-encoding step. The parent rule is `Work Completion §Process corrections require structural fixes`; without this trigger category that rule fires only on memory-recall, which has demonstrably failed (see mem#471 for the originating recurrence — agent told user "going forward I will retry or surface" after a Claude Code bug analysis without taking ANY structural action; user had to push back to surface the gap).
 
   **When you are about to write any of these phrases (or a semantic variant) in user-facing output: STOP before the phrase lands.** Invoke the retrospective process and produce durable artifacts (root-cause analysis, memory entry, structural fix) FIRST — then either skip the apology entirely or reduce it to one sentence with the artifacts presented first. Apology language is performative; it does not produce a durable fix. The user does not need the apology — the user needs the same failure not to happen again. Artifacts achieve that; apologies don't.
 
   **The R3 future-commitment category has an additional requirement beyond the apology/contrition pattern:** when the trigger phrase IS a future-behavior commitment ("going forward I will X"), the durable artifact MUST encode the future behavior in a way that survives session-end (memory entry, skill edit, hook, rule update — NOT a chat-only commitment). Saying it without encoding it is equivalent to not saying it. If the encoding can't be done now (e.g., MCP transport is broken), file a task with the encoding instructions so the next session can complete it; the task IS the durable artifact in that case.
 
-  This is the failure-direction dual of `User Preferences §Professional communication`'s ban on performative credit-language ("You're absolutely right", "Perfect!"). Both substitute language for action. The parent rule is `Work Completion §Never notice an issue without acting on it`: mentioning a self-recognized failure without producing a durable artifact is the same anti-pattern as noticing-without-acting. See memory `feedback_self_recognized_failure_is_retrospective_trigger` (id `1b36a19e`) for the canonical trigger-phrase list (updated continuously; pull from the memory at trigger time, not from this skill body) and the full R2 semantic-family rule.
+  This is the failure-direction dual of `User Preferences §Professional communication`'s ban on performative credit-language ("You're absolutely right", "Perfect!"). Both substitute language for action. The parent rule is `Work Completion §Never notice an issue without acting on it`: mentioning a self-recognized failure without producing a durable artifact is the same anti-pattern as noticing-without-acting. See mem#419 for the canonical trigger-phrase list (updated continuously; pull from the memory at trigger time, not from this skill body) and the full R2 semantic-family rule.
 
 ## Process
 
@@ -160,7 +160,7 @@ For each root cause, propose a fix that is **structural, not behavioral**. Prefe
 | Tier                         | Mechanism                      | Fits when                                                   |
 | ---------------------------- | ------------------------------ | ----------------------------------------------------------- |
 | ESLint rule                  | `eslint-rules/*`               | Statically detectable pattern, no runtime needed            |
-| Pre-commit / PreToolUse hook | `.minsky/hooks/*`              | Deterministic, blocks the write/commit locally              |
+| Pre-commit / PreToolUse hook | PreToolUse: `.minsky/hooks/*`; pre-commit: `src/hooks/pre-commit.ts` | Deterministic, blocks the write/commit locally |
 | CI check                     | `.github/workflows/*`          | Needs full build/test context unavailable pre-commit        |
 | Merge gate                   | reviewer-bot / merge-time hook | Needs review-time judgment or cross-file diff context       |
 | Prompt-time prose            | CLAUDE.md / skill step         | Genuinely judgment-dependent; no deterministic check exists |
@@ -177,11 +177,13 @@ Tier selection is per-**specific pattern instance**, not per whole class — a c
 
 Fix types by category:
 
-- **Verification gap** — Add a step to the relevant skill (merge-coordination, auditor) or CLAUDE.md protocol
-- **Communication gap** — Update subagent prompt templates or add explicit instructions to CLAUDE.md
-- **Process gap** — Add a new protocol section to CLAUDE.md or a new step to an existing skill
+First a check, then a path-scoped rule or a skill step; `CLAUDE.md` only for what every turn needs.
+
+- **Verification gap** — Add a step to the skill `merge-coordination` or the agent `auditor`
+- **Communication gap** — Update subagent prompt templates
+- **Process gap** — Add a new step to an existing skill
 - **Enforcement gap** — Convert the rule into a hook, a skill step, or a subagent identity trait
-- **Scope gap** — Update task spec guidelines or removal PR protocol in CLAUDE.md
+- **Scope gap** — Update task spec guidelines or the removal PR protocol
 
 Each fix must name the specific artifact to change and the specific change.
 
@@ -189,8 +191,7 @@ Each fix must name the specific artifact to change and the specific change.
 
 Make the changes. This typically means editing some combination of:
 
-- `CLAUDE.md` — policy and protocol updates
-- `.claude/skills/*/SKILL.md` — process step additions
+- `.minsky/skills/<name>/` — process step additions; compile with `mcp__minsky__compile` (`CLAUDE.md` and `.claude/skills/` are generated: never edit them)
 - **Memory entries** — call `mcp__minsky__memory_create` to persist durable feedback. The Minsky DB is the canonical store; **do not** write to `~/.claude/projects/.../memory/*.md` files (per `memory-usage` rule).
 - `.minsky/rules/*.mdc` — enforcement rules (Minsky-native source; `.cursor/rules/` is a compiled output)
 
@@ -224,7 +225,7 @@ If any cited task is dead-as-target:
 3. **If no live successor exists**, file a **"structural-fix task is dead, need replacement"** incident — a new task whose explicit purpose is to identify or create the live successor for this pattern. Cite that new task as the bridge memory's tracking target.
 4. **Surface the dead-target finding to the user explicitly.** A CLOSED structural-fix task that still has load-bearing bridge memories pointing at it is itself a structural failure; it should be named in the retrospective output, not silently re-cited.
 
-This check turns "the structural fix exists" from an assumption into an invariant. Originating case: 2026-05-21 mt#2010 PR #1217 retrospective. The agent saved a bridge memory (`f4306866`) citing mt#1541 (Surface 1 policy-coverage detector) as the family's mechanization target without noticing mt#1541 had been CLOSED. The bridge memory committed to a dead pointer; the user surfaced the gap post-fact. Tracking task for the closure investigation: mt#2015.
+This check turns "the structural fix exists" from an assumption into an invariant. Originating case: 2026-05-21 mt#2010 PR #1217 retrospective. The agent saved a bridge memory (mem#475) citing mt#1541 (Surface 1 policy-coverage detector) as the family's mechanization target without noticing mt#1541 had been CLOSED. The bridge memory committed to a dead pointer; the user surfaced the gap post-fact. Tracking task for the closure investigation: mt#2015.
 
 The default until the 2026-04-26 meta-retrospective was "save memory, file structural task only after recurrence." That cost 12-24h per pattern. Reference: Notion incident memo `34e937f03cb4813c8046c6e00cb668f2` ("Mitigation-tier inversion") — of four pattern-fixes that day, only one (session_update force-push, mt#1304) followed the corrected sequence; the other three (verify-script-not-run, parallel-work, reviewer-bot misreads) waited 1-2+ days before the structural task was filed, and the failure mode recurred in the meantime.
 
@@ -305,9 +306,9 @@ Present findings to the user as:
 **Structural-fix task**: <task-id> — status `<TODO|PLANNING|READY|IN-PROGRESS|IN-REVIEW|CLOSED|DONE|BLOCKED>` (from `mcp__minsky__tasks_status_get`).
 
 - If status ∈ {CLOSED, DONE, BLOCKED}: **DEAD TARGET** — re-target at live successor OR file a "structural-fix task is dead, need replacement" task (see Step 5 liveness check).
-- If status ∈ {TODO, PLANNING, READY, IN-PROGRESS, IN-REVIEW}: alive but stalled given the recurrence count; bump priority or file a comment on the task naming this retrospective as the Nth recurrence. (This set matches the Step 5 liveness alive-set verbatim; an `IN-REVIEW` task is alive — its PR is in flight, and the right escalation is naming this retrospective as a blocker on that PR's review thread.)
+- If status ∈ {TODO, PLANNING, READY, IN-PROGRESS, IN-REVIEW}: alive but stalled given the recurrence count; add the occurrence to its spec with `tasks_spec_patch`, naming this retrospective as the Nth recurrence. (This set matches the Step 5 liveness alive-set verbatim; an `IN-REVIEW` task is alive — its PR is in flight, and the right escalation is naming this retrospective as a blocker on that PR's review thread.)
 
-**Recommendation**: <"escalate the family's structural-fix task" / "file successor because original is dead" / "the structural fix is alive but stalled — bump priority + name the cumulative cost in a task comment">
+**Recommendation**: <"escalate the family's structural-fix task" / "file successor because original is dead" / "the structural fix is alive but stalled — name the cumulative cost in its spec">
 
 ### Recurrence-after-DONE (when a cited structural-fix task's status is DONE AND it — or another task in the same family — carries a `family:<slug>` tag matching this incident's family)
 
@@ -331,7 +332,7 @@ Present findings to the user as:
 <If repeated failure: why will this fix succeed where the previous one failed?>
 ```
 
-For minor corrections (Step 0 triage), use a compressed format:
+For minor corrections (Step 0.5 triage), use a compressed format:
 
 ```markdown
 **Correction noted**: <error type, one sentence>
@@ -347,16 +348,12 @@ This walkthrough demonstrates the Step 3 family-recurrence check, the Step 5 liv
 
 **Step 3 — recurrence check.** The agent runs `mcp__minsky__memory_search "confabulated strategic frame"`. Surfaced entries (illustrative):
 
-- `88d92439` (family root, "Confabulated strategic frame to justify tactical preference")
-- `feedback_build_vs_buy_default_for_non_core` (R2)
-- `feedback_build_path_as_research_at_action_time` (R2-extension)
-- `feedback_explicit_framework_selection` (R3)
-- `feedback_premise_label_verification_required` (R4)
-- `feedback_subsystem_assignment_verification` (R5)
-- `f4306866` (R6, ADR audit-table verdicts)
+- mem#367 (family root, "Confabulated strategic frame to justify tactical preference")
+- R2 to R5: one entry each (build-vs-buy default, framework selection, premise labels, subsystem assignment)
+- mem#475 (R6, ADR audit-table verdicts)
 - (this incident → R7)
 
-Count of distinct R-numbered memories sharing the `88d92439` root: 6 prior + this = 7. Threshold (≥3) is exceeded — family-level recurrence fires.
+Count of distinct R-numbered memories sharing the mem#367 root: 6 prior + this = 7. Threshold (≥3) is exceeded — family-level recurrence fires.
 
 **Step 5 — liveness check on cited structural-fix task.** The R6 memory cited `mt#1541` as the family's mechanization target. The agent runs `mcp__minsky__tasks_status_get mt#1541` → status `CLOSED`. DEAD TARGET. The R6 bridge memory was already committed to a dead pointer; this R7 retrospective must not repeat the mistake.
 
@@ -378,7 +375,7 @@ The agent searches for a live successor via `mcp__minsky__tasks_search` on the f
 
 The per-surface fix for R7 (a new spec-amendment-time check, or extending an existing one) may still ship — but the PR body and the bridge memory must reference the family Escalation and the live successor task, not mt#1541. If only the per-surface fix ships and the escalation is omitted, R7's retrospective itself becomes R8 of the family at the meta-level.
 
-**Why this walkthrough succeeds where the R6 retrospective did not.** R6 produced a per-surface fix (mt#2014) and a bridge memory (`f4306866`) citing mt#1541 as the mechanization target. The R6 retrospective did NOT run a family-level recurrence count (which would have surfaced 6 R's at that point) and did NOT run a liveness check on mt#1541 (which would have surfaced its CLOSED status). The user surfaced both gaps post-fact. The Step 3 family check and Step 5 liveness check above structurally produce both findings on first run.
+**Why this walkthrough succeeds where the R6 retrospective did not.** R6 produced a per-surface fix (mt#2014) and a bridge memory (mem#475) citing mt#1541 as the mechanization target. The R6 retrospective did NOT run a family-level recurrence count (which would have surfaced 6 R's at that point) and did NOT run a liveness check on mt#1541 (which would have surfaced its CLOSED status). The user surfaced both gaps post-fact. The Step 3 family check and Step 5 liveness check above structurally produce both findings on first run.
 
 ## Worked example: recurrence-after-DONE (causal-premise history)
 

@@ -22,25 +22,14 @@
  * Exit 1: it did not, or the run failed. Without Docker it skips with exit 0.
  */
 import "reflect-metadata";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
-import {
-  resolvePgMigrationsFolder,
-  runPostgresSchemaMigrations,
-} from "@minsky/domain/persistence/postgres-migration-operations";
+import { runPostgresSchemaMigrations } from "@minsky/domain/persistence/postgres-migration-operations";
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
 import { ClaudeCodeTranscriptSource } from "@minsky/domain/transcripts/claude-code-transcript-source";
 import { BYTES_PER_MB } from "@minsky/shared/constants";
@@ -262,13 +251,6 @@ async function main(): Promise<number> {
     await sql`ALTER SYSTEM SET fsync = off`;
     await sql`SELECT pg_reload_conf()`;
     await runPostgresSchemaMigrations(url, { dryRun: false });
-    // The snapshot for fresh databases leaves this table out, so its own migration adds it here.
-    await sql.unsafe(
-      readFileSync(
-        join(resolvePgMigrationsFolder(), "0039_agent_transcript_attachments.sql"),
-        "utf8"
-      )
-    );
     await fillDatabase(sql);
 
     const projectsDir = join(home, ".claude", "projects");

@@ -38,7 +38,7 @@ artifact the compile pipeline already reads, with three metadata fields added.
 | Loading + tier selection    | `packages/domain/src/rules/corpus.ts`              |
 | Writing them into a project | `packages/domain/src/init/rule-corpus-scaffold.ts` |
 | Migration hashes            | `packages/domain/src/init/scaffold-history.ts`     |
-| Build copy into `dist/`     | `package.json` → `build:copy-rule-corpus`          |
+| Build copy into `dist/`     | `scripts/build.ts`                                 |
 
 ### Frontmatter
 

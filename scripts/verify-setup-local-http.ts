@@ -28,6 +28,9 @@
  *
  * ## Isolation
  *
+ * Every daemon, and in half B the proxy that the client starts, gets a throwaway
+ * Postgres in Docker and nothing of this machine's configuration (mt#5971).
+ *
  * Every daemon runs against a scratch project root and on a non-default port, so
  * an operator's real daemon is neither probed nor stopped and no daemon is ever
  * handed the operator's working tree.
@@ -58,6 +61,8 @@ import { join } from "node:path";
 
 import { runSetupLocalHttp } from "../src/adapters/shared/commands/setup-local-http";
 import { projectConfigPath, claudeJsonPath } from "../src/mcp/setup/local-http-config";
+import { MINSKY_CLI } from "../src/utils/test-utils/isolated-services";
+import { startDetachedOnThrowawayDatabase } from "./lib/setup-daemon-fixture";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.MT4413_VERIFY_PORT ?? 48803);
@@ -177,7 +182,9 @@ function makeScratch(): { root: string; home: string } {
 // Half A — AT4's "no listener" clause
 // ---------------------------------------------------------------------------
 
-async function runNoListenerHalf(): Promise<HalfOutcome> {
+type Fixture = Awaited<ReturnType<typeof startDetachedOnThrowawayDatabase>>;
+
+async function runNoListenerHalf(fixture: Fixture): Promise<HalfOutcome> {
   console.log("\n[mt#4413] HALF A — AT4 'no listener' after --revert");
 
   if (await hasListener(PORT)) {
@@ -208,12 +215,16 @@ async function runNoListenerHalf(): Promise<HalfOutcome> {
   // `argv` is a real seam, not decoration: `resolveSelfInvocation` reads argv[1]
   // and would otherwise resolve to THIS script — spawning a daemon that re-runs
   // the verifier instead of the CLI.
-  const argv = [process.argv[0] ?? "bun", "src/cli.ts"];
+  const argv = [process.argv[0] ?? "bun", MINSKY_CLI];
+  const daemonDeps = fixture.deps;
   const common = { url: MCP_URL, repo: root } as const;
 
   let daemon: "started" | "not-started" = "not-started";
   try {
-    const applied = await runSetupLocalHttp({ ...common, execute: true }, { home, argv });
+    const applied = await runSetupLocalHttp(
+      { ...common, execute: true },
+      { home, argv, daemon: daemonDeps }
+    );
     console.log(`[mt#4413]   execute: ${applied.message}`);
 
     if (!(await waitForListener(PORT, true, 60_000))) {
@@ -238,10 +249,7 @@ async function runNoListenerHalf(): Promise<HalfOutcome> {
 
     const reverted = await runSetupLocalHttp(
       { ...common, execute: true, revert: true },
-      {
-        home,
-        argv,
-      }
+      { home, argv, daemon: daemonDeps }
     );
     console.log(`[mt#4413]   revert: ${reverted.message}`);
 
@@ -266,9 +274,10 @@ async function runNoListenerHalf(): Promise<HalfOutcome> {
   } finally {
     if (daemon === "started") {
       // Best-effort: leave nothing behind even on the failure paths above.
-      await runSetupLocalHttp({ ...common, execute: true, revert: true }, { home, argv }).catch(
-        () => undefined
-      );
+      await runSetupLocalHttp(
+        { ...common, execute: true, revert: true },
+        { home, argv, daemon: daemonDeps }
+      ).catch(() => undefined);
     }
   }
 }
@@ -366,7 +375,7 @@ async function driveClient(configFile: string, server: string): Promise<string |
   return null;
 }
 
-async function runLiveClientHalf(): Promise<HalfOutcome> {
+async function runLiveClientHalf(fixture: Fixture): Promise<HalfOutcome> {
   console.log("\n[mt#4413] HALF B — AT5 live client through proxy AND shim entries");
 
   if (!LIVE_CLIENT_OPT_IN) {
@@ -402,8 +411,13 @@ async function runLiveClientHalf(): Promise<HalfOutcome> {
     `${JSON.stringify(
       {
         mcpServers: {
-          "minsky-proxy-e2e": { command: "minsky", args: ["mcp", "proxy"] },
-          "minsky-shim-e2e": { command: "minsky", args: ["mcp", "shim", "--url", MCP_URL] },
+          // The client keeps the real HOME for its sign-in. What it starts must not.
+          "minsky-proxy-e2e": { command: "minsky", args: ["mcp", "proxy"], env: fixture.env },
+          "minsky-shim-e2e": {
+            command: "minsky",
+            args: ["mcp", "shim", "--url", MCP_URL],
+            env: fixture.env,
+          },
         },
       },
       null,
@@ -411,11 +425,8 @@ async function runLiveClientHalf(): Promise<HalfOutcome> {
     )}\n`
   );
 
-  const daemon: ChildProcess = spawn(
-    "bun",
+  const daemon: ChildProcess = fixture.services.start(
     [
-      "run",
-      "src/cli.ts",
       "mcp",
       "start",
       "--http",
@@ -431,9 +442,7 @@ async function runLiveClientHalf(): Promise<HalfOutcome> {
       "--repo",
       root,
     ],
-    // `cwd` stays the repo: that is where `src/cli.ts` is resolved from, and it
-    // decides nothing about which tree the daemon serves.
-    { cwd: REPO, stdio: ["ignore", "pipe", "pipe"] }
+    { env: fixture.database, stdio: ["ignore", "pipe", "pipe"] }
   );
   let daemonLog = "";
   daemon.stdout?.on("data", (d) => (daemonLog += d.toString()));
@@ -481,8 +490,13 @@ async function main(): Promise<number> {
   const before = { project: sha256OrAbsent(realProject), home: mcpServersFingerprint(realHome) };
 
   const halves: Array<[string, HalfOutcome]> = [];
-  halves.push(["A (AT4 no-listener)", await runNoListenerHalf()]);
-  halves.push(["B (AT5 live client)", await runLiveClientHalf()]);
+  const fixture = await startDetachedOnThrowawayDatabase("verify-setup-local-http");
+  try {
+    halves.push(["A (AT4 no-listener)", await runNoListenerHalf(fixture)]);
+    halves.push(["B (AT5 live client)", await runLiveClientHalf(fixture)]);
+  } finally {
+    fixture.remove();
+  }
 
   const after = { project: sha256OrAbsent(realProject), home: mcpServersFingerprint(realHome) };
   const untouched = before.project === after.project && before.home === after.home;

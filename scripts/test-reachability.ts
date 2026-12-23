@@ -108,19 +108,6 @@ export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
       "lands', mt#3482 / PR #2503 R1). A recorded decision with an owner, not an oversight.",
     tracking: "mt#3509",
   },
-  {
-    prefix: "tests/integration/engprod-ledger-suppression-verdict.integration.test.ts",
-    reason:
-      "Named by no integration-tests.yml job. The workflow lists its files individually rather " +
-      "than running the directory, and this one is in no list — the first hole this check found " +
-      "on its own rather than by someone happening to look.",
-    tracking: "mt#4884",
-  },
-  {
-    prefix: "tests/integration/transcript-divergence-verdict-update.integration.test.ts",
-    reason: "Same integration-tests.yml omission as engprod-ledger-suppression-verdict.",
-    tracking: "mt#4884",
-  },
   // ── Permanent: deliberately not PR-gated, by design rather than by omission ──
   {
     prefix: "tests/integration/*.testcontainer.integration.test.ts",
@@ -622,6 +609,10 @@ export function classifyCondition(
   if (notEvent?.[1] !== undefined) {
     return notEvent[1] === "pull_request" ? "never-on-pr" : "runs-on-pr";
   }
+
+  // A step for the first job of the matrix always runs: every matrix has a first
+  // job, and a job without a matrix counts as one (mt#5936).
+  if (expr === "strategy.job-index == 0") return "runs-on-pr";
 
   // A step for one value of the job's matrix runs exactly when that value is in
   // the matrix (mt#5882). Any other value is a typo or a leftover, and never runs.

@@ -196,6 +196,7 @@ export async function dispatchToElicitation(
   // Accept — write response, transition to "responded", then "closed".
   const responsePayload = {
     responder: "operator" as const,
+    answeredVia: "client-dialog" as const,
     payload: (result.content ?? {}) as Record<string, unknown>,
     attentionCost: buildAttentionCost(),
   };
@@ -403,6 +404,7 @@ function buildAcceptedClose(
     closedAt: now,
     response: {
       responder: "operator",
+      answeredVia: "client-dialog",
       payload: content ?? {},
       attentionCost,
     },

@@ -611,7 +611,8 @@ export function registerSharedCommandsWithMcp(
           args: Record<string, unknown>,
           _projectContext,
           progress?: ToolProgressReporter,
-          callerCapabilities?: ClientCapabilityRegistry
+          callerCapabilities?: ClientCapabilityRegistry,
+          callSignal?: AbortSignal
         ) => {
           const startTime = Date.now();
           log.debug(`[MCP] Starting command execution: ${command.id}`, { args: redact(args) });
@@ -638,6 +639,7 @@ export function registerSharedCommandsWithMcp(
               // process-wide view — see the field's docblock on
               // CommandExecutionContext.
               callerCapabilities,
+              callSignal,
             };
             // Omit `container` from debug logs: it holds the full DI container,
             // which is expensive to walk and produces huge [Circular]-laden output.

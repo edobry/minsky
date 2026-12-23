@@ -788,6 +788,16 @@ describe("debug.systemInfo runtime surface (mt#4718)", () => {
     expect(runtime.uptime as number).toBeGreaterThanOrEqual(0);
   });
 
+  test("says at what priority macOS runs the commands of this process (mt#5965)", async () => {
+    const { priority } = await callSystemInfo();
+    if (process.platform === "darwin") {
+      expect(priority).toMatchObject({ normalPriority: 31 });
+      expect(["normal", "low"]).toContain((priority as { state: string }).state);
+    } else {
+      expect(priority).toBeNull();
+    }
+  });
+
   test('degrades to "unknown" instead of throwing when version fields are absent', async () => {
     const versionsDescriptor = Object.getOwnPropertyDescriptor(process, "versions");
     const versionDescriptor = Object.getOwnPropertyDescriptor(process, "version");

@@ -652,11 +652,19 @@ describe("tasks_dispatch prompt shape follows the MCP caller (mt#5413)", () => {
         },
       ],
     });
+    const rows: Array<{ parentAgentSessionId?: string | null }> = [];
+    const tracker = {
+      recordSubagentInvocation: async (row: { parentAgentSessionId?: string | null }) => {
+        rows.push(row);
+        return null;
+      },
+    };
     const cmd = createTasksDispatchCommand(
       () => new FakePersistenceProvider(),
       async () => sessionProvider,
       throwingDep as never,
-      () => taskService
+      () => taskService,
+      async () => tracker as never
     );
 
     const result = (await cmd.execute({
@@ -669,6 +677,10 @@ describe("tasks_dispatch prompt shape follows the MCP caller (mt#5413)", () => {
 
     expect(result.success).toBe(true);
     expect(result.harness).toBe("claude-code");
+    // mt#5610: the caller's conversation owns the dispatch from the start.
+    expect(rows.map((row) => row.parentAgentSessionId)).toEqual([
+      "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
+    ]);
     expect(result.skillsEmbedded).toEqual([]);
     expect(result.prompt as string).not.toContain(EMBEDDED_SKILLS_HEADER);
     expect(result.prompt as string).not.toContain(RECOMMENDED_SKILLS_HEADER);

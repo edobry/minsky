@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { providerReview, ReviewDrain } from "./review-drain";
+import { join } from "node:path";
+import { processLiveness } from "@minsky/shared/conversation-pid-map";
 import {
   guardProviderChild,
   providerTreeStopper,
@@ -17,7 +19,7 @@ import {
 } from "./claude-cli-provider";
 import { relayCaller } from "./claude-file-tools-mcp";
 import { structuredOutputActive } from "./review-decisions";
-import { SubscriptionUsageLimitError } from "./subscription-limit-error";
+import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
 
 const MODEL = "claude-sonnet-4-6";
 const SYSTEM_PROMPT = "SYSTEM-PROMPT-MARKER review constitution";
@@ -311,6 +313,45 @@ describe("isolation", () => {
     expect(await running).toEqual({ first: "ready", closed: true, code: 137 });
   });
 
+  test("a CLI ends when the process that started it is killed", async () => {
+    const parent = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `const { spawnProviderChild } = await import(${JSON.stringify(join(import.meta.dir, "claude-cli-provider.ts"))});
+         const cli = spawnProviderChild("sleep", { argv: ["60"], cwd: "/", stdin: "", env: {} });
+         console.log("pid " + cli.pid);
+         await cli.exited;`,
+      ],
+      { stdout: "pipe" }
+    );
+    const { value } = await parent.stdout.getReader().read();
+    const cli = Number(new TextDecoder().decode(value).match(/pid (\d+)/)?.[1]);
+    expect(processLiveness(cli)).toBe("alive");
+
+    parent.kill("SIGKILL");
+    await parent.exited;
+
+    for (let i = 0; i < 100 && processLiveness(cli) !== "dead"; i++) await Bun.sleep(20);
+    expect(processLiveness(cli)).toBe("dead");
+  });
+
+  test("a CLI that still runs is left alone, also through garbage collections", async () => {
+    // If this process's end of the guard's pipe were collected, the guard would end the CLI.
+    const child = spawnProviderChild(process.execPath, {
+      argv: ["-e", 'await Bun.sleep(800); console.log("done")'],
+      cwd: "/",
+      stdin: "",
+      env: {},
+    });
+    for (let i = 0; i < 10; i++) {
+      Bun.gc(true);
+      await Bun.sleep(40);
+    }
+    expect(await new Response(child.stdout).text()).toBe("done\n");
+    expect(await child.exited).toBe(0);
+  });
+
   test("a provider that exits first releases its stdio helper", async () => {
     const helper = 'setTimeout(() => console.log("escaped"), 1000)';
     const cli = `Bun.spawn([process.execPath, "-e", ${JSON.stringify(helper)}], {stdout:"inherit", env:{}}); process.exit(0);`;
@@ -494,6 +535,42 @@ describe("failures", () => {
   test("a result naming a usage limit is the distinct limit error", async () => {
     const run = scripted([failure({ result: "Claude usage limit reached. Resets at 5pm." })]);
     await expect(review(run)).rejects.toBeInstanceOf(SubscriptionUsageLimitError);
+  });
+
+  // What claude 2.1.353 printed on 2026-12-22 in a container, against a stand-in server.
+  for (const [name, body] of Object.entries({
+    missing: { api_error_status: null, result: "Not logged in · Please run /login" },
+    revoked: {
+      api_error_status: 401,
+      result: "Failed to authenticate. API Error: 401 OAuth token has been revoked.",
+    },
+    expired: {
+      api_error_status: 401,
+      result:
+        "Failed to authenticate. API Error: 401 OAuth token has expired. Please obtain a new token or refresh your existing token.",
+    },
+    wrong: {
+      api_error_status: 401,
+      result: "Failed to authenticate. API Error: 401 Invalid bearer token",
+    },
+  }))
+    test(`a ${name} sign-in is its own error and says what to do`, async () => {
+      const run = scripted([failure({ subtype: "success", ...body })]);
+      const outcome = review(run);
+      await expect(outcome).rejects.toBeInstanceOf(SubscriptionSignInError);
+      await expect(outcome).rejects.not.toBeInstanceOf(SubscriptionUsageLimitError);
+      await expect(outcome).rejects.toThrow("claude setup-token");
+      expect(run.requests).toHaveLength(1);
+    });
+
+  test("a 403 lets the other plan review, but does not blame the token", async () => {
+    const outcome = review(
+      scripted([failure({ api_error_status: 403, result: "API Error: 403 Forbidden" })])
+    );
+    await expect(outcome).rejects.toBeInstanceOf(SubscriptionSignInError);
+    await expect(outcome).rejects.toMatchObject({ refused: "access" });
+    await expect(outcome).rejects.toThrow("403 Forbidden");
+    await expect(outcome).rejects.not.toThrow("setup-token");
   });
 
   test("any other failure is a plain error carrying the CLI's text", async () => {

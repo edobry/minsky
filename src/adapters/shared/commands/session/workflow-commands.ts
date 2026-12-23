@@ -18,7 +18,6 @@ import {
   sessionReviewCommandParams,
 } from "./session-parameters";
 import { sessionCommitCommandParams } from "../session-parameters";
-import { buildAskRepository } from "../asks";
 import { type AIReviewResult } from "@minsky/domain/ai/review-service";
 import type { SessionMergeDependencies } from "@minsky/domain/session/session-merge-operations";
 import type {
@@ -295,7 +294,6 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
       "session.commit",
       async (params: Record<string, unknown>, context) => {
         const { sessionCommit } = await import("@minsky/domain/session/session-commands");
-        const { log } = await import("@minsky/shared/logger");
         const { createTokenProvider } = await import("@minsky/domain/auth");
         const { getConfiguration } = await import("@minsky/domain/configuration");
         const { resolveSessionIdForCommand } = await import(
@@ -314,28 +312,9 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
           sessionProvider: deps.sessionProvider,
         });
 
-        // Guard: skip DB touch when persistence is not registered in the container.
-        // buildAskRepository is a no-op when container is absent, but calling it
-        // unconditionally still triggers an async DB-init path and log.warn noise
-        // whenever persistence is not configured (e.g. CLI-only contexts).
-        let askRepository: Awaited<ReturnType<typeof buildAskRepository>> = null;
-        if (context.container?.has("persistence")) {
-          askRepository = await buildAskRepository(context.container);
-          if (askRepository === null) {
-            // Persistence is registered but buildAskRepository returned null
-            // (e.g. DB connection unavailable or non-SQL backend). Surface this
-            // at the adapter layer so operators know Ask emission is silently
-            // disabled for this command run — don't just coerce null → undefined.
-            log.warn(
-              "[session.commit] persistence is registered but buildAskRepository returned null; authorization.approve Ask emission disabled for this invocation"
-            );
-          }
-        }
-
-        // mt#2935: the detection-time policy consult records policy-covered
-        // commits as `authorization.policy_covered` events; the emit needs the
-        // provider itself (emitSystemEventFromProvider duck-types the SQL
-        // capability internally, so a non-SQL provider degrades to a no-op).
+        // sessionCommit records an overridden mass-deletion refusal as a system
+        // event, which needs the provider itself. The emit duck-types the SQL
+        // capability internally, so a non-SQL provider degrades to a no-op.
         let persistenceProvider: PersistenceProvider | undefined;
         if (context.container?.has("persistence")) {
           try {
@@ -359,11 +338,11 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               // through to sessionCommit's own DEFAULT_*_PHASE_TIMEOUT_MS.
               commitTimeoutMs: params.commitTimeoutMs as number | undefined,
               pushTimeoutMs: params.pushTimeoutMs as number | undefined,
+              callSignal: context.callSignal,
               // mt#3021 SC3: mass-deletion sanity gate override.
               overrideReason: params.overrideReason as string | undefined,
             },
             deps.sessionProvider,
-            askRepository ?? undefined,
             (() => {
               try {
                 const cfg = getConfiguration();
@@ -384,18 +363,21 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
           return shapeCommitResultForTransport(
             {
               // mt#3205 (Gap 2): `success` must not read as a pass when the
-              // push is genuinely unconfirmed — `git.push`'s adapter already
-              // overrides `success` to track `pushed` (mt#3177); this mirrors
-              // that, but narrower: `pushUnconfirmed` is the specific
-              // ambiguous-outcome flag (push timed out AND the remote-ref
-              // check could not confirm it landed). A definite `pushError`
+              // push was stopped, refused or is genuinely unconfirmed —
+              // `git.push`'s adapter already overrides `success` to track
+              // `pushed` (mt#3177); this mirrors that, but narrower. A
+              // definite `pushError`
               // (rejected, no upstream, etc.) or a legitimate no-op
               // (`nothingToCommit` with nothing to push) intentionally keep
               // `success: true` — those are already distinguishable via the
               // `pushError`/`nothingToCommit` fields and existing callers
               // (see workflow-commands-commit-push-outcome.test.ts) rely on
               // `success: true` alongside a definite `pushError`.
-              success: result.success && !result.pushUnconfirmed,
+              success:
+                result.success &&
+                (result.pushed ||
+                  result.pushError !== undefined ||
+                  (result.nothingToCommit === true && !result.resumedPush)),
               sessionId: resolvedSessionId,
               commitHash: result.commitHash,
               shortHash: result.shortHash,
@@ -430,6 +412,10 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               // NO way to tell WHY, defeating the point of returning a
               // structured outcome instead of throwing.
               nothingToCommit: result.nothingToCommit,
+              // mt#3881: what became of the push, and what to do about it.
+              pushState: result.pushState,
+              pushDetail: result.pushDetail,
+              runningPush: result.runningPush,
               pushError: result.pushError,
               pushTimedOut: result.pushTimedOut,
               // mt#3177: on a pushTimedOut outcome, a remote-ref check now runs

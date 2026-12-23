@@ -83,8 +83,8 @@ const pushCommandParams = composeParams(
     pushTimeoutMs: {
       schema: z.number().int().positive(),
       description:
-        "Override the push wall-clock bound in milliseconds. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). " +
-        "On timeout, the remote branch head is verified directly before reporting an outcome.",
+        "Override the push wall-clock bound in milliseconds. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. " +
+        "On timeout the push is stopped, and the remote branch is read before the outcome is reported in `pushState`.",
       required: false,
     },
     verifyTimeoutMs: {
@@ -1228,6 +1228,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
         {
           pushTimeoutMs: params.pushTimeoutMs as number | undefined,
           verifyTimeoutMs: params.verifyTimeoutMs as number | undefined,
+          callSignal: context.callSignal,
         }
       );
 
@@ -1240,6 +1241,9 @@ export function registerGitCommands(container?: AppContainerInterface): void {
         success: result.pushed,
         workdir: result.workdir,
         pushed: result.pushed,
+        pushState: result.pushState,
+        ...(result.pushDetail !== undefined ? { pushDetail: result.pushDetail } : {}),
+        ...(result.runningPush !== undefined ? { runningPush: result.runningPush } : {}),
         ...(result.pushError !== undefined ? { pushError: result.pushError } : {}),
         ...(result.pushTimedOut ? { pushTimedOut: true } : {}),
         ...(result.pushConfirmedVia ? { pushConfirmedVia: result.pushConfirmedVia } : {}),

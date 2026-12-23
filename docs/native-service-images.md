@@ -61,7 +61,8 @@ Docker forces a kill, and a forced kill (exit 137) fails the check. Native MCP
 and Reviewer keep a 300-second allowance for Reviewer's drain budget. Keep the
 `exec` when changing the JS command, or Docker's stop signal stops at the shell.
 
-Read `bytes` as Docker's local image size and `ready_ms` as elapsed time from
+Read `bytes` as Docker's local image size. The workflow leaves the layers it builds
+uncompressed, so this is larger than the size of a pushed image. Read `ready_ms` as elapsed time from
 `docker start` to receipt of the first successful readiness signal. The Linux
 runner samples its uptime at both points (10 ms resolution), so this includes
 process, probe launch and signal delivery overhead. These single starts check

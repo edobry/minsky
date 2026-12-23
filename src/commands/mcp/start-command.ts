@@ -70,6 +70,7 @@ import type { EventEmitterWithTryEmit } from "@minsky/domain/events/emitter";
 import { isEnrichmentEnabled } from "../../mcp/middleware/memory-enrichment";
 import { getBootWiringIssues, runWhenPersistenceLive } from "../../mcp/boot-persistence-wiring";
 import { watchEventLoop } from "../../mcp/event-loop-stalls";
+import { startPriorityWatch } from "../../mcp/priority-watch";
 import {
   type InstructionsBundleHolder,
   type OAuthProviderRef,
@@ -986,6 +987,8 @@ async function startHttpServer(
     host: options.host,
   });
 
+  const priorityWatch = startPriorityWatch();
+
   app.get("/health", async (_req, res) => {
     // `container.get()` is synchronous by design: `AppServices["persistence"]`
     // is typed as a plain `BasePersistenceProvider`, not a Promise. All async
@@ -1037,7 +1040,9 @@ async function startHttpServer(
       getPgRetryCounters(),
       runtimeIdentity,
       getBootWiringIssues(),
-      schema
+      schema,
+      undefined,
+      priorityWatch.current()
     );
     res.status(health.statusCode).json(health.body);
   });

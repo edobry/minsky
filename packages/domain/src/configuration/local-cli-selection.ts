@@ -11,9 +11,17 @@
  *   { "version": 1, "mode": "cli", "port": 5433, "database": "minsky",
  *     "tlsDir": "/abs/dir", "passwordFile": "/abs/file" }
  *     Route to the `minsky_cli` role on loopback with verified mutual TLS.
+ *     An optional "migrate": { "tlsDir", "passwordFile" } names the login that owns the
+ *     tables. Only schema migrations use it, in any process ({@link resolveLocalMigrationLogin}).
+ *
+ * A database address in the environment wins when it names another database, so a command
+ * with a test address reaches the test database and never the selected one (mt#6014).
  *
  * The file holds references only. The password and key material stay in
  * separate user-owned files that are read here and never echoed.
+ *
+ * The command line and hooks apply it at their start. Every other program applies it when it
+ * loads its configuration (`loader.ts`).
  *
  * Absent file: nothing changes. Native service starts (`mcp start`, `ops start`,
  * `cockpit start`) are never rerouted. POSIX only: a non-POSIX or relative HOME
@@ -23,6 +31,15 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import {
+  ALL_DATABASE_ADDRESS_VARIABLES,
+  DATABASE_ADDRESS_VARIABLES,
+  INCOMPLETE_ADDRESS,
+  SESSION_ADDRESS_VARIABLES,
+  databaseFromEnvironment,
+  databaseTarget,
+  looksLikeDatabaseAddress,
+} from "./database-address";
+import {
   POSTGRES_TLS_DIR_ENV,
   registerSelectedPassword,
   resetSelectedPasswordsForTests,
@@ -30,6 +47,8 @@ import {
 } from "../persistence/postgres-tls";
 
 export const LOCAL_CLI_ROLE = "minsky_cli";
+/** The one login that may create or change tables (`deploy/minikube/logins.sql`). */
+export const LOCAL_MIGRATION_ROLE = "minsky_migrate";
 export const LOCAL_CLI_SELECTION_RELATIVE_PATH = ".local/state/minsky/local-cli.json";
 
 const LOOPBACK_HOST = "127.0.0.1";
@@ -88,6 +107,8 @@ export interface LocalCliSelectionDeps {
 export type LocalCliSelectionResult =
   | { status: "absent" }
   | { status: "bypassed" }
+  /** The environment names another database, which is used instead. */
+  | { status: "environment" }
   | { status: "applied" };
 
 const defaultStat = (path: string): LocalFileStat | null => {
@@ -225,14 +246,17 @@ function readString(obj: Record<string, unknown>, key: string): string {
   return v;
 }
 
-/** Variables that can carry another route to the database. Unrelated tuning is left alone. */
-function isCompetingRouteName(name: string): boolean {
-  if (name === "DATABASE_URL") return true;
-  if (name.startsWith("MINSKY_SESSIONDB_")) return true;
-  if (name === "MINSKY_POSTGRES_URL" || name === "MINSKY_POSTGRES_SESSION_URL") return true;
-  const m = /^MINSKY_PERSISTENCE_POSTGRES_(.+)$/.exec(name);
-  if (!m) return false;
-  const tail = (m[1] ?? "").replace(/_/g, "");
+const ADDRESS_NAMES: ReadonlySet<string> = new Set(DATABASE_ADDRESS_VARIABLES);
+const SESSION_ADDRESS_NAMES: ReadonlySet<string> = new Set(SESSION_ADDRESS_VARIABLES);
+
+/**
+ * Leftover names of a route that the command line does not read. They are removed. So is
+ * DATABASE_URL: Bun loads it from the .env file of whatever project a command runs in.
+ */
+function isUnreadRouteName(name: string): boolean {
+  if (ADDRESS_NAMES.has(name) || SESSION_ADDRESS_NAMES.has(name)) return false;
+  if (name === "DATABASE_URL" || name.startsWith("MINSKY_SESSIONDB_")) return true;
+  const tail = /^MINSKY_PERSISTENCE_POSTGRES_(.+)$/.exec(name)?.[1]?.replace(/_/g, "") ?? "";
   return ["URL", "CONNECTIONSTRING", "SESSIONCONNECTIONSTRING", "SESSIONURL"].includes(tail);
 }
 
@@ -259,23 +283,23 @@ function parsePassword(raw: string): string {
   return password;
 }
 
-/**
- * Apply the selection (if any) to `deps.env`, before configuration is loaded.
- * Throws {@link LocalCliMaintenanceHoldError} or {@link LocalCliSelectionError}
- * before any database socket exists, and never mutates `deps.env` on failure.
- * Idempotent within one process.
- */
-export function applyLocalCliSelection(
-  deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
-): LocalCliSelectionResult {
-  const home = deps.env.HOME;
-  if (!home || home.includes("\0") || !posix.isAbsolute(home)) return { status: "absent" };
-  const selectionPath = `${home.replace(/(.)\/+$/, "$1")}/${LOCAL_CLI_SELECTION_RELATIVE_PATH}`;
-  // Classify first: a native service start must never fail on the selection's inspectability.
-  if (isNativeServiceInvocation(deps.argv)) return { status: "bypassed" };
-  const present = safeStat(deps, selectionPath, "selection file");
-  if (!present) return { status: "absent" };
+/** The selection file's path, or null when HOME cannot hold one. */
+function selectionPathFor(env: Environment): string | null {
+  const home = env.HOME;
+  if (!home || home.includes("\0") || !posix.isAbsolute(home)) return null;
+  return `${home.replace(/(.)\/+$/, "$1")}/${LOCAL_CLI_SELECTION_RELATIVE_PATH}`;
+}
 
+interface Endpoint {
+  port: number;
+  database: string;
+}
+
+/** Read a selection that exists. Throws on a hold, and on anything but a valid "cli" selection. */
+function readSelection(
+  deps: LocalCliSelectionDeps,
+  selectionPath: string
+): { selection: Record<string, unknown>; endpoint: Endpoint } {
   requirePrivate(deps, selectionPath, "file", "selection file");
   let parsed: unknown;
   try {
@@ -311,21 +335,29 @@ export function applyLocalCliSelection(
   if (!DATABASE_PATTERN.test(database)) {
     throw new LocalCliSelectionError('"database" has an invalid name');
   }
-  const tlsDir = readString(sel, "tlsDir");
-  const passwordFile = readString(sel, "passwordFile");
+  return { selection: sel, endpoint: { port, database } };
+}
+
+/** Read and check one login's private files. Opens no socket and changes nothing. */
+function readLogin(
+  deps: LocalCliSelectionDeps,
+  { port, database }: Endpoint,
+  role: string,
+  source: Record<string, unknown>
+): { passwordlessUrl: string; password: string; tlsDir: string } {
+  const tlsDir = readString(source, "tlsDir");
+  const passwordFile = readString(source, "passwordFile");
   requirePrivate(deps, tlsDir, "directory", "TLS directory");
   for (const name of TLS_FILES) requirePrivate(deps, `${tlsDir}/${name}`, "file", name);
   requirePrivate(deps, passwordFile, "file", "password file");
 
   const password = parsePassword(safeRead(deps, passwordFile, "password file"));
   const endpoint = new URL(`postgresql://${LOOPBACK_HOST}:${port}/${database}?sslmode=verify-full`);
-  endpoint.username = LOCAL_CLI_ROLE;
+  endpoint.username = role;
   const passwordlessUrl = endpoint.href;
   endpoint.password = encodeURIComponent(password);
   const url = endpoint.href;
 
-  // Validate the TLS material (PEM present) and DSN shape before touching env,
-  // so a failure leaves the environment unchanged and no socket is opened.
   try {
     resolvePostgresTlsConnection(url, {
       env: { [POSTGRES_TLS_DIR_ENV]: tlsDir },
@@ -336,17 +368,181 @@ export function applyLocalCliSelection(
     // The TLS validator's messages never carry a path or secret, so they are safe to relay.
     throw new LocalCliSelectionError(err instanceof Error ? err.message : "TLS material invalid");
   }
+  return { passwordlessUrl, password, tlsDir };
+}
 
-  // Configuration loaded before this call may already carry a competing route
-  // that env changes cannot reach. Fail closed unless this process applied the same URL.
-  if (deps.configurationInitialized && selectedCliUrl(deps.env) !== passwordlessUrl) {
+/** Names that hold a database address, whoever reads them. */
+const ADDRESS_LIKE_NAME = /(POSTGRES|DATABASE|SESSIONDB)\w*(URL|URI|DSN|CONNECTION_?STRING)$/;
+
+/**
+ * Throws when a variable speaks against changing the selected database.
+ *
+ * Without a named database every variable counts, by its value and whatever it is called.
+ * Somebody who set an address means that database, although the program does not read it, and
+ * no list of names can be complete enough for that. What looks like an address but does not
+ * say clearly which database it names counts too.
+ */
+function refuseOtherDatabase(env: Environment, selected: string, isNamed: boolean): void {
+  const read = new Set<string>([...ALL_DATABASE_ADDRESS_VARIABLES, ...SESSION_ADDRESS_VARIABLES]);
+  for (const [name, value] of Object.entries(env)) {
+    if (!value?.trim() || (isNamed && !read.has(name))) continue;
+    const target = databaseTarget(value, env);
+    if (target === selected) continue;
+    const meant = read.has(name) || ADDRESS_LIKE_NAME.test(name) || looksLikeDatabaseAddress(value);
+    if (target === null && !meant) continue;
+    const advice = isNamed
+      ? `Correct or unset it to migrate ${selected}`
+      : `Name the database to migrate in ${DATABASE_ADDRESS_VARIABLES[0]}, or unset ${name} ` +
+        `to migrate ${selected}`;
+    throw new LocalCliSelectionError(
+      `${name} in the environment ${target ? `names ${target}` : INCOMPLETE_ADDRESS}. ${advice}`
+    );
+  }
+}
+
+/** The connection of {@link LOCAL_MIGRATION_ROLE}. The password is not part of the URL. */
+export interface LocalMigrationLogin {
+  url: string;
+  tlsDir: string;
+}
+
+/**
+ * The login for schema migrations, or null when the target is not the selected database.
+ *
+ * Unlike the selection itself this also serves the Minsky server, where agents run
+ * `persistence migrate`: a service's own login cannot change tables.
+ *
+ * The target decides. A command that names a test database must never reach the live one
+ * with the one login that can change it, so anything but the same host, port and database
+ * keeps its own connection.
+ *
+ * Without a target the environment is asked first, with every name that some part of Minsky
+ * reads. So a caller that overlooks a variable gets null and not the selected database. And
+ * the login is refused while any variable names another database ({@link refuseOtherDatabase}).
+ *
+ * @param target  The connection string that the caller would use, if it has one
+ */
+export function resolveLocalMigrationLogin(
+  target: string | undefined,
+  deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
+): LocalMigrationLogin | null {
+  const selectionPath = selectionPathFor(deps.env);
+  if (!selectionPath || !safeStat(deps, selectionPath, "selection file")) return null;
+  const { selection, endpoint } = readSelection(deps, selectionPath);
+
+  const selected = `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`;
+  const named = target ?? databaseFromEnvironment(deps.env)?.address;
+  if (named !== undefined && databaseTarget(named, deps.env) !== selected) return null;
+  refuseOtherDatabase(deps.env, selected, named !== undefined);
+
+  const { migrate } = selection;
+  if (typeof migrate !== "object" || migrate === null || Array.isArray(migrate)) {
+    throw new LocalCliSelectionError(
+      `it has no "migrate" login, and only ${LOCAL_MIGRATION_ROLE} may change ${selected}`
+    );
+  }
+  const login = readLogin(deps, endpoint, LOCAL_MIGRATION_ROLE, migrate as Record<string, unknown>);
+  registerSelectedPassword(login.passwordlessUrl, login.password);
+  return { url: login.passwordlessUrl, tlsDir: login.tlsDir };
+}
+
+/**
+ * Decide between the selection and an address in the environment, without changing it.
+ *
+ * A child of a Minsky service inherits that service's login on the selected database. Such
+ * a route is removed. An address of another database was given on purpose, so it wins.
+ * Throws when it is not clear which database is meant.
+ */
+function readEnvironmentRoute(
+  env: Environment,
+  selected: string
+): { other?: string; inherited: boolean; remove: string[] } {
+  const others = new Map<string, string>();
+  const remove = Object.keys(env).filter(isUnreadRouteName);
+  let otherSession = "";
+  let inherited = false;
+  for (const name of [...ADDRESS_NAMES, ...SESSION_ADDRESS_NAMES]) {
+    const value = env[name];
+    if (value === undefined) continue;
+    const target = value.trim() === "" ? selected : databaseTarget(value, env);
+    if (target === null) {
+      throw new LocalCliSelectionError(`${name} in the environment ${INCOMPLETE_ADDRESS}`);
+    }
+    if (target === selected) {
+      remove.push(name);
+      inherited = true;
+    } else if (ADDRESS_NAMES.has(name)) {
+      others.set(target, value);
+    } else {
+      otherSession = name;
+    }
+  }
+  const [other, conflict] = others.values();
+  if (conflict !== undefined) {
+    throw new LocalCliSelectionError(
+      `the environment names two different databases, ${[...others.keys()].join(" and ")}`
+    );
+  }
+  if (other === undefined && otherSession) {
+    throw new LocalCliSelectionError(
+      `only ${otherSession} in the environment names another database than the selection`
+    );
+  }
+  // The certificate directory came with the inherited login, and a plain address has no
+  // use for it.
+  if (other !== undefined && inherited && !other.includes("sslmode=verify-full")) {
+    remove.push(POSTGRES_TLS_DIR_ENV);
+  }
+  return { other, inherited, remove };
+}
+
+/**
+ * Apply the selection (if any) to `deps.env`, before configuration is loaded.
+ * Throws {@link LocalCliMaintenanceHoldError} or {@link LocalCliSelectionError}
+ * before any database socket exists, and never mutates `deps.env` on failure.
+ * Idempotent within one process.
+ */
+export function applyLocalCliSelection(
+  deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
+): LocalCliSelectionResult {
+  const selectionPath = selectionPathFor(deps.env);
+  if (!selectionPath) return { status: "absent" };
+  // Classify first: a native service start must never fail on the selection's inspectability.
+  if (isNativeServiceInvocation(deps.argv)) return { status: "bypassed" };
+  const present = safeStat(deps, selectionPath, "selection file");
+  if (!present) return { status: "absent" };
+
+  // Everything is read and checked before env is touched, so a failure changes nothing.
+  const { selection, endpoint } = readSelection(deps, selectionPath);
+  const { passwordlessUrl, password, tlsDir } = readLogin(
+    deps,
+    endpoint,
+    LOCAL_CLI_ROLE,
+    selection
+  );
+
+  const { other, inherited, remove } = readEnvironmentRoute(
+    deps.env,
+    `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`
+  );
+  // A configuration that was loaded before this call can hold a route that env changes no
+  // longer reach. Fail closed unless it can only have come from the route that wins.
+  const settled = other === undefined ? selectedCliUrl(deps.env) === passwordlessUrl : !inherited;
+  if (deps.configurationInitialized && !settled) {
     throw new LocalCliSelectionError(
       "configuration was initialized before the selection was applied"
     );
   }
 
-  for (const name of Object.keys(deps.env)) {
-    if (isCompetingRouteName(name)) delete deps.env[name];
+  for (const name of remove) delete deps.env[name];
+  if (other !== undefined) {
+    // Otherwise a LISTEN address in the config file would still point elsewhere. A
+    // transaction pooler cannot LISTEN, and the provider finds the right port by itself.
+    const listens = [...SESSION_ADDRESS_NAMES].some((name) => deps.env[name] !== undefined);
+    if (!listens && !databaseTarget(other, deps.env)?.includes(`:${TRANSACTION_POOLER_PORT}/`)) {
+      deps.env.MINSKY_POSTGRES_SESSION_URL = other;
+    }
+    return { status: "environment" };
   }
   deps.env.MINSKY_PERSISTENCE_BACKEND = "postgres";
   deps.env[POSTGRES_TLS_DIR_ENV] = tlsDir;
@@ -370,6 +566,40 @@ export function applyLocalCliSelectionForHook(
   );
 }
 
+let databaseService = false;
+
+/**
+ * Called by a service that is not started through the command line, before it loads its
+ * configuration. Its login comes from its environment, and a hold does not stop it.
+ */
+export function declareDatabaseService(): void {
+  databaseService = true;
+}
+
+/**
+ * Entry for every other program, called when configuration is loaded (mt#6014). Workspace
+ * scripts load it by themselves, so without this they would ignore the selection and a hold.
+ *
+ * A child of a Minsky service carries that service's complete login, which some children
+ * hand on, such as the Reviewer's starter and the capacity jobs. It stays as it is.
+ */
+export function applyLocalCliSelectionForProgram(
+  deps: LocalCliSelectionDeps = defaultLocalCliSelectionDeps()
+): LocalCliSelectionResult {
+  if (databaseService || isNativeServiceInvocation(deps.argv)) return { status: "bypassed" };
+  const selectionPath = selectionPathFor(deps.env);
+  if (!selectionPath || !safeStat(deps, selectionPath, "selection file")) {
+    return { status: "absent" };
+  }
+  const { endpoint } = readSelection(deps, selectionPath);
+  const selected = `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`;
+  const named = [...ADDRESS_NAMES].flatMap((name) => deps.env[name]?.trim() || []);
+  const complete =
+    named.length > 0 && named.every((url) => databaseTarget(url, deps.env) === selected);
+  if (complete && deps.env[POSTGRES_TLS_DIR_ENV]) return { status: "bypassed" };
+  return applyLocalCliSelection(deps);
+}
+
 /** One-line operator message for a thrown selection error, or `null` if unrelated. */
 export function describeLocalCliSelectionFailure(err: unknown): string | null {
   if (err instanceof LocalCliMaintenanceHoldError || err instanceof LocalCliSelectionError) {
@@ -380,6 +610,7 @@ export function describeLocalCliSelectionFailure(err: unknown): string | null {
 
 /** Test seam: forget what this process applied. */
 export function resetLocalCliSelectionStateForTests(): void {
+  databaseService = false;
   routes = new WeakMap();
   resetSelectedPasswordsForTests();
 }

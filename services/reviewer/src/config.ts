@@ -170,6 +170,13 @@ export const REVIEWER_CALLTIME_ENV_VAR_NAMES = {
   MODEL_OPENAI: "REVIEWER_MODEL_OPENAI",
   /** Model for the Anthropic provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
   MODEL_ANTHROPIC: "REVIEWER_MODEL_ANTHROPIC",
+  /**
+   * `"false"` keeps the workspace of a merged pull request. Set it where the workspace
+   * folders are out of reach, as in a container: the cleanup would find no folder and
+   * delete the record, and the real folder would stay behind with nothing pointing to it.
+   * Unset, the domain's own rule decides. Read in `at-merge-sync.ts`.
+   */
+  WORKSPACE_CLEANUP: "REVIEWER_WORKSPACE_CLEANUP",
 } as const;
 
 /**
@@ -184,7 +191,7 @@ export const RETRIGGER_TOKEN_ENV_VAR = "REVIEWER_RETRIGGER_TOKEN";
 export const DEFAULT_PROVIDER_MODELS = {
   openai: "gpt-5",
   google: "gemini-2.5-pro",
-  anthropic: "claude-sonnet-4-6",
+  anthropic: "claude-opus-5-6",
 } as const;
 
 /**

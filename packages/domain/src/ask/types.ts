@@ -19,6 +19,21 @@
 export type AgentId = string;
 
 /**
+ * Which way an answer reached Minsky. Set by Minsky, never by the caller.
+ *
+ * It names the path, not the person. `cockpit-remote` means the owner's sign-in
+ * admitted the request, but any program on the operator's machine can use the
+ * local Cockpit and can imitate the other local paths too.
+ */
+export type AnswerPath =
+  | "cockpit-local"
+  | "cockpit-remote"
+  | "principal-channel"
+  | "mcp"
+  | "cli"
+  | "client-dialog";
+
+/**
  * Seven-kind taxonomy for Ask routing.
  *
  * Naming convention: `{domain}.{verb}`
@@ -372,6 +387,8 @@ export interface Ask {
   response?: {
     /** Who resolved the Ask. */
     responder: AgentId | "operator" | "policy" | "timeout";
+    /** Which way the answer came in. Absent on older answers and on automatic closes. */
+    answeredVia?: AnswerPath;
     /** Kind-specific response payload. */
     payload: unknown;
     /** Attention cost, computed and written when the Ask closes. */

@@ -1,5 +1,7 @@
 /**
- * `persistence migrate --execute` against a live and a throwaway database (mt#5889).
+ * Everything that applies migrations, against a live and a throwaway database:
+ * `persistence migrate --execute` (mt#5889), Minsky with MINSKY_AUTO_MIGRATE, and the
+ * Reviewer (mt#5911).
  *
  * Real servers and a real git checkout, because the two facts under test are
  * what a server says about itself and what git says about `origin/main`. Both
@@ -15,9 +17,10 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the guard reads a real checkout and real migration files */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import {
   THROWAWAY_CLUSTER_NAME,
@@ -25,6 +28,10 @@ import {
 } from "../../packages/domain/src/persistence/live-database";
 import { PGVECTOR_DOCKER_IMAGE } from "../../packages/domain/src/persistence/pgvector-preflight";
 import { runPostgresSchemaMigrations } from "../../packages/domain/src/persistence/postgres-migration-operations";
+import { PostgresPersistenceProvider } from "../../packages/domain/src/persistence/providers/postgres-provider";
+import { createReviewerSql } from "../../services/reviewer/src/db/client";
+import { applyMigrations } from "../../services/reviewer/src/db/migrate";
+import { reviewerSchema } from "../../services/reviewer/src/db/schema";
 import {
   newHandle,
   removeThrowawayPostgres,
@@ -37,9 +44,12 @@ const IMAGE = process.env.GUARD_TEST_POSTGRES_IMAGE ?? PGVECTOR_DOCKER_IMAGE;
 const USER = "guard";
 const MERGED = "0000_merged";
 const UNMERGED = "0001_unmerged";
+const REFUSED = `migration ${UNMERGED} is not on origin/main`;
+const REVIEWER_MIGRATIONS = "services/reviewer/migrations/pg";
 
 let checkout: string;
 let folder: string;
+let reviewerFolder: string;
 
 function git(...args: string[]): void {
   const result = Bun.spawnSync(
@@ -68,21 +78,63 @@ function writeMigrations(...tags: string[]): void {
   );
 }
 
-/** A full-schema snapshot that already includes the unmerged migration, as a branch may commit. */
-function writeSnapshotWithUnmerged(): void {
+/** A full-schema snapshot of exactly these migrations. */
+function writeSnapshot(...tags: string[]): void {
   mkdirSync(join(folder, "bootstrap"));
   writeFileSync(
     join(folder, "bootstrap", "full-schema.sql"),
-    [MERGED, UNMERGED].map((t) => `CREATE TABLE "${t}" ();`).join("--> statement-breakpoint")
+    tags.map((t) => `CREATE TABLE "${t}" ();`).join("--> statement-breakpoint")
   );
   writeFileSync(
     join(folder, "bootstrap", "meta.json"),
-    JSON.stringify({ throughTag: UNMERGED, when: when(1) })
+    JSON.stringify({ throughTag: tags.at(-1), when: when(tags.length - 1) })
   );
 }
 
+/** A full-schema snapshot that already includes the unmerged migration, as a branch may commit. */
+const writeSnapshotWithUnmerged = () => writeSnapshot(MERGED, UNMERGED);
+
 const migrate = (url: string) =>
   runPostgresSchemaMigrations(url, { dryRun: false, migrationsFolder: folder });
+
+/** Connect as a Minsky server does that has MINSKY_AUTO_MIGRATE on. */
+async function startMinsky(url: string): Promise<void> {
+  const settings = { MINSKY_AUTO_MIGRATE: "true", MINSKY_MIGRATIONS_FOLDER: folder };
+  Object.assign(process.env, settings);
+  const provider = new PostgresPersistenceProvider({
+    backend: "postgres",
+    postgres: { connectionString: url },
+  });
+  try {
+    await provider.initialize();
+  } finally {
+    for (const name of Object.keys(settings)) delete process.env[name];
+    await provider.close();
+  }
+}
+
+/** Put the Reviewer's real migrations in the checkout, and one that only this branch has. */
+function writeReviewerMigrations({ unmerged }: { unmerged: boolean }): void {
+  rmSync(reviewerFolder, { recursive: true, force: true });
+  cpSync(join(import.meta.dir, "../..", REVIEWER_MIGRATIONS), reviewerFolder, { recursive: true });
+  if (!unmerged) return;
+  const path = join(reviewerFolder, "meta", "_journal.json");
+  const journal = JSON.parse(String(readFileSync(path, "utf8")));
+  const last = journal.entries.at(-1);
+  journal.entries.push({ ...last, idx: last.idx + 1, when: last.when + 1, tag: UNMERGED });
+  writeFileSync(path, JSON.stringify(journal));
+  writeFileSync(join(reviewerFolder, `${UNMERGED}.sql`), `CREATE TABLE "${UNMERGED}" ();`);
+}
+
+/** Migrate as the Reviewer does before it starts to listen. */
+async function startReviewer(url: string): Promise<void> {
+  const db = drizzle(createReviewerSql(url), { schema: reviewerSchema });
+  try {
+    await applyMigrations(db, reviewerFolder);
+  } finally {
+    await db.$client.end({ timeout: 5 });
+  }
+}
 
 /** One server; each test gets its own empty database on it. */
 function useServer(options: { marked?: boolean }) {
@@ -129,8 +181,10 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
   beforeAll(() => {
     checkout = mkdtempSync(join(tmpdir(), "minsky-migration-guard-"));
     folder = join(checkout, "packages/domain/src/storage/migrations/pg");
+    reviewerFolder = join(checkout, REVIEWER_MIGRATIONS);
     git("init", "--quiet");
     writeMigrations(MERGED);
+    writeReviewerMigrations({ unmerged: false });
     git("add", "--all");
     git("commit", "--quiet", "--no-verify", "--message", "merged");
     git("update-ref", "refs/remotes/origin/main", "HEAD");
@@ -150,6 +204,42 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
       writeMigrations(MERGED, UNMERGED);
       await expect(migrate(url)).rejects.toThrow(UNMERGED);
       expect(await tables()).toEqual([MERGED]);
+    });
+
+    test("MINSKY_AUTO_MIGRATE takes the merged migration, then refuses the unmerged one", async () => {
+      const { url, tables } = await newDatabase();
+      writeMigrations(MERGED);
+      await startMinsky(url);
+      expect(await tables()).toEqual([MERGED]);
+
+      writeMigrations(MERGED, UNMERGED);
+      await expect(startMinsky(url)).rejects.toThrow(REFUSED);
+      expect(await tables()).toEqual([MERGED]);
+    });
+
+    test("MINSKY_AUTO_MIGRATE refuses before creating anything in an empty database", async () => {
+      const { url, tables } = await newDatabase();
+      writeMigrations(MERGED, UNMERGED);
+      writeSnapshotWithUnmerged();
+      await expect(startMinsky(url)).rejects.toThrow(REFUSED);
+      expect(await tables()).toEqual([]);
+    });
+
+    test("the Reviewer takes its merged migrations, then refuses the unmerged one", async () => {
+      const { url, tables } = await newDatabase();
+      writeReviewerMigrations({ unmerged: true });
+      await expect(startReviewer(url)).rejects.toThrow(REFUSED);
+      expect(await tables()).toEqual([]);
+
+      writeReviewerMigrations({ unmerged: false });
+      await startReviewer(url);
+      const merged = await tables();
+      expect(merged).toContain("reviewer_findings");
+      await startReviewer(url);
+
+      writeReviewerMigrations({ unmerged: true });
+      await expect(startReviewer(url)).rejects.toThrow(REFUSED);
+      expect(await tables()).toEqual(merged);
     });
 
     test("still refuses when the ledger holds a row from an abandoned branch", async () => {
@@ -189,11 +279,40 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
   describe("a throwaway database", () => {
     const newDatabase = useServer({});
 
+    test("changes nothing when a listed migration has no file (mt#5890)", async () => {
+      const { url, tables } = await newDatabase();
+      writeMigrations(MERGED, UNMERGED);
+      rmSync(join(folder, `${UNMERGED}.sql`));
+      writeSnapshot(MERGED);
+      await expect(migrate(url)).rejects.toThrow(UNMERGED);
+      expect(await tables()).toEqual([]);
+
+      const migrated = await newDatabase();
+      writeMigrations(MERGED);
+      await migrate(migrated.url);
+      writeMigrations(MERGED, UNMERGED);
+      rmSync(join(folder, `${UNMERGED}.sql`));
+      await expect(migrate(migrated.url)).rejects.toThrow(`${UNMERGED}.sql is listed`);
+      expect(await migrated.tables()).toEqual([MERGED]);
+    });
+
     test("takes the unmerged migration without an override", async () => {
       const { url, tables } = await newDatabase();
       writeMigrations(MERGED, UNMERGED);
       await migrate(url);
       expect(await tables()).toEqual([MERGED, UNMERGED]);
+    });
+
+    test("takes it from MINSKY_AUTO_MIGRATE and from the Reviewer too", async () => {
+      const minsky = await newDatabase();
+      writeMigrations(MERGED, UNMERGED);
+      await startMinsky(minsky.url);
+      expect(await minsky.tables()).toEqual([MERGED, UNMERGED]);
+
+      const reviewer = await newDatabase();
+      writeReviewerMigrations({ unmerged: true });
+      await startReviewer(reviewer.url);
+      expect(await reviewer.tables()).toContain(UNMERGED);
     });
   });
 });

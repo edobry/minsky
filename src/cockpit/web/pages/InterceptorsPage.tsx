@@ -14,7 +14,7 @@
  * SLICE 2 (mt#4057) added what slice 1 deliberately left absent: whether each
  * interceptor currently WORKS, what it costs, and the attention counts above
  * the fold. Two sources compose here — the build-time catalog artifact
- * (static) and the aggregates snapshot (live, sweeper-refreshed) — joined by
+ * (static) and the aggregates snapshot (live, renewed on request) — joined by
  * `guardName` in the client, since only the second one moves.
  *
  * The absence discipline slice 1 established did not go away with the scope

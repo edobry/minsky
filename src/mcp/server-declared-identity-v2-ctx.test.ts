@@ -38,6 +38,11 @@ import { PROCESS_AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer1"
 import { STDIO_SESSION_KEY } from "./disconnect-tracker";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 import { createTestServer } from "./test-support/create-test-server";
+import { CommandMapper } from "./command-mapper";
+import { FakeAskRepository } from "@minsky/domain/ask/repository";
+import { CommandCategory } from "../adapters/shared/command-registry";
+import { registerAsksCommands } from "../adapters/shared/commands/asks";
+import { registerSharedCommandsWithMcp } from "../adapters/mcp/shared-command-integration";
 
 /** One of `CALLER_ACTOR_ID_TOOL_NAMES` — the server injects the resolved id here. */
 const RECORDING_TOOL = "tasks.dispatch-recover";
@@ -45,7 +50,7 @@ const RECORDING_TOOL = "tasks.dispatch-recover";
 const DECLARED_CONVERSATION = "1b2c3d4e-0000-4000-8000-00000000abcd";
 const DECLARED_AGENT_ID = `com.anthropic.claude-code:conv:${DECLARED_CONVERSATION}`;
 
-async function connectedServer(): Promise<{
+async function connectedServer(recordingTool: string = RECORDING_TOOL): Promise<{
   client: Client;
   connectAnother: () => Promise<Client>;
   seenActorIds: unknown[];
@@ -61,7 +66,7 @@ async function connectedServer(): Promise<{
 
   const seenActorIds: unknown[] = [];
   server.addTool({
-    name: RECORDING_TOOL,
+    name: recordingTool,
     description: "records the callerActorId the server injected",
     inputSchema: { type: "object", properties: {}, additionalProperties: true },
     handler: async (args: Record<string, unknown>) => {
@@ -120,6 +125,20 @@ describe("declared identity is read from the SDK v2 handler context (mt#5160)", 
 
     // Pre-fix this recorded `com.anthropic.claude-code:proc:<hash>` — the daemon
     // received the declaration and read `ctx._meta`, which SDK v2 does not populate.
+    expect(seenActorIds).toEqual([DECLARED_AGENT_ID]);
+
+    await close();
+  });
+
+  test("asks.respond gets the caller's id, and a value sent by the caller is overwritten (mt#2898)", async () => {
+    const { client, seenActorIds, close } = await connectedServer("asks.respond");
+
+    await client.callTool({
+      name: "asks.respond",
+      arguments: { id: "ask#1", message: "yes", callerActorId: "operator" },
+      _meta: { [AGENT_ID_META_KEY]: DECLARED_AGENT_ID },
+    });
+
     expect(seenActorIds).toEqual([DECLARED_AGENT_ID]);
 
     await close();
@@ -238,5 +257,56 @@ describe("the Layer 1 fallback names the connection, not the server process (mt#
     expect(layer1ConnectionKeyFor(STDIO_SESSION_KEY)).toBeUndefined();
     expect(layer1ConnectionKeyFor(undefined)).toBeUndefined();
     expect(layer1ConnectionKeyFor("a-per-connection-uuid")).toBe("a-per-connection-uuid");
+  });
+});
+
+describe("the real asks.respond over MCP (mt#2898)", () => {
+  test("an answer sent as the operator is stored as the calling agent's", async () => {
+    const repo = new FakeAskRepository();
+    const ask = await repo.create({
+      kind: "authorization.approve",
+      classifierVersion: "v1",
+      requestor: "mt2898-fixture",
+      title: "Fixture ask",
+      question: "Harmless fixture question",
+      routingTarget: "operator",
+    });
+    repo._seedAtState({ ...ask, state: "suspended", routingTarget: "operator" });
+
+    const server = createTestServer({
+      name: "Test Server",
+      version: "1.0.0",
+      transportType: "stdio",
+      projectContext: { repositoryPath: "/mock/test-repo" },
+    });
+    registerAsksCommands(undefined, { repo });
+    registerSharedCommandsWithMcp(new CommandMapper(server), {
+      categories: [CommandCategory.TOOLS],
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connectTransport(serverTransport);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    await client.connect(clientTransport);
+
+    const { content } = await client.callTool({
+      name: "asks.respond",
+      arguments: {
+        id: ask.id,
+        message: "approved",
+        responder: "operator",
+        callerActorId: "operator",
+      },
+      _meta: { [AGENT_ID_META_KEY]: DECLARED_AGENT_ID },
+    });
+
+    expect((await repo.getById(ask.id))?.response).toMatchObject({
+      responder: DECLARED_AGENT_ID,
+      answeredVia: "mcp",
+      payload: { message: "approved" },
+    });
+    expect(JSON.stringify(content)).toContain("not from the operator");
+
+    await client.close();
+    await server.close();
   });
 });

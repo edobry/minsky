@@ -127,6 +127,11 @@ import type { DispatchContext, GuardOutcome } from "./registry";
 import { logCalibrationRecord, logEvaluationRecord } from "./dispatcher";
 import { elideQuotedContexts, elideDoubleQuotedSpans } from "./elision";
 import { captureFields, extractMatchContext } from "./judged-input-capture";
+import {
+  findUncheckedUnknown,
+  buildUncheckedUnknownReminder,
+  UNCHECKED_UNKNOWN_INJECTION_ENABLED,
+} from "./unchecked-unknown";
 // Surrogate-pair-safe truncation — the matched text is arbitrary assistant
 // prose / operator-authored option labels, so a raw `.slice(0, N)` can split
 // an emoji. Same cross-tree import the standalone parallel-work guard uses.
@@ -165,7 +170,8 @@ export type DeferralSurface =
   | "ask-option-label"
   | "denial-anchored"
   | "ask-justification"
-  | "act-path-workaround";
+  | "act-path-workaround"
+  | "unchecked-unknown";
 
 export interface DeferralMatch {
   surface: DeferralSurface;
@@ -239,6 +245,37 @@ export interface DeferralMatch {
    * `rung` on that match alone, so pattern-match rows keep their existing shape.
    */
   rung?: 2;
+  /**
+   * The transcript line that holds the judged text (`unchecked-unknown` only).
+   * That kind records the matched phrase and no surrounding prose, so this is
+   * how a reader of the log finds the message, and how repeats are told apart.
+   */
+  lineUuid?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Unchecked "unknown" (mt#5962)
+// ---------------------------------------------------------------------------
+
+/**
+ * Text that calls a fact unknown, a guess or impossible to look up, with
+ * nothing that could have looked it up. The matching is in
+ * `./unchecked-unknown`; at most one match per turn.
+ */
+export function detectUncheckedUnknown(
+  lines: TranscriptLine[],
+  turnLines: TranscriptLine[]
+): DeferralMatch[] {
+  const hit = findUncheckedUnknown(lines, turnLines);
+  if (!hit) return [];
+  return [
+    {
+      surface: "unchecked-unknown",
+      matchedPhrase: hit.phrase,
+      context: hit.phrase,
+      ...(hit.lineUuid !== undefined ? { lineUuid: hit.lineUuid } : {}),
+    },
+  ];
 }
 
 // ---------------------------------------------------------------------------
@@ -1620,6 +1657,7 @@ export function buildCalibrationRecord(
       phrase: m.matchedPhrase,
       context: m.context,
       ...(m.rung !== undefined ? { rung: m.rung } : {}),
+      ...(m.lineUuid !== undefined ? { line_uuid: m.lineUuid } : {}),
     })),
   };
 }
@@ -1636,6 +1674,15 @@ function appendCalibrationRecord(cwd: string | undefined, record: Record<string,
 }
 
 export function buildReminder(matches: DeferralMatch[]): string {
+  // This kind has its own header and directive: nothing was handed back.
+  const unchecked = matches.filter((m) => m.surface === "unchecked-unknown");
+  if (unchecked.length > 0) {
+    const rest = matches.filter((m) => m.surface !== "unchecked-unknown");
+    return [
+      ...(rest.length > 0 ? [buildReminder(rest)] : []),
+      ...unchecked.map((m) => buildUncheckedUnknownReminder(m.matchedPhrase)),
+    ].join("\n\n");
+  }
   const lines = ["[operator-deferral-detector] You deferred an action to the principal.", ""];
   for (const m of matches) {
     // Renders `context`, not `matchedPhrase` (mt#3781). Per
@@ -2268,6 +2315,16 @@ export function selectInjectableMatches(matches: DeferralMatch[]): DeferralMatch
   return matches.filter((m) => m.rung !== 2);
 }
 
+/**
+ * The matches to show the agent now. `unchecked-unknown` has a gate of its own,
+ * so it and the older kinds can be switched on separately.
+ */
+export function injectableNow(matches: DeferralMatch[]): DeferralMatch[] {
+  return selectInjectableMatches(matches).filter((m) =>
+    m.surface === "unchecked-unknown" ? UNCHECKED_UNKNOWN_INJECTION_ENABLED : INJECTION_ENABLED
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Dispatcher-compatible entry points (ADR-028 D1/D2)
 // ---------------------------------------------------------------------------
@@ -2390,8 +2447,8 @@ function toOutcome(
       capabilityNomination
     ),
   };
-  const injectable = selectInjectableMatches(matches);
-  if (INJECTION_ENABLED && injectable.length > 0) {
+  const injectable = injectableNow(matches);
+  if (injectable.length > 0) {
     outcome.additionalContext = buildReminder(injectable);
   }
   return outcome;
@@ -2433,6 +2490,7 @@ export async function run(
       ...detectDenialAnchoredDeferral(turnLines),
       ...detectAskJustificationAbsence(turnLines),
       ...detectActPathWorkaround(turnLines),
+      ...detectUncheckedUnknown(lines, turnLines),
     ];
     // Recorded for EVERY evaluated turn, including the no-match case — that is
     // the half the calibration log cannot provide (see buildEvaluationRecord).
@@ -2660,6 +2718,7 @@ export async function main(): Promise<void> {
           ...detectPermissionDeferral(turnLines),
           ...detectDenialAnchoredDeferral(turnLines),
           ...detectAskJustificationAbsence(turnLines),
+          ...detectUncheckedUnknown(lines, turnLines),
         ];
         appendEvaluationRecord(
           input.cwd,
@@ -2687,12 +2746,13 @@ export async function main(): Promise<void> {
     buildCalibrationRecord(input.session_id, matches, evaluatedUnit)
   );
 
-  if (!INJECTION_ENABLED) process.exit(0);
+  const injectable = injectableNow(matches);
+  if (injectable.length === 0) process.exit(0);
 
   const output: HookOutput = {
     hookSpecificOutput: {
       hookEventName: "UserPromptSubmit",
-      additionalContext: buildReminder(matches),
+      additionalContext: buildReminder(injectable),
     },
   };
   process.stdout.write(JSON.stringify(output));

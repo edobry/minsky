@@ -92,6 +92,10 @@ from the Minsky config to the reviewer as `REVIEWER_RETRIGGER_TOKEN`, so that `r
 works against it (see [Programmatic retrigger](#programmatic-retrigger)). Without that token the
 reviewer still starts, and prints that `POST /retrigger` is off.
 
+At startup the reviewer applies its pending migrations to that database. If one of them is not on
+`origin/main`, it changes nothing and exits with the reason in its log, unless the database is
+[marked as a throwaway](../../docs/persistence-configuration.md#migration-safety-unmerged-migration-guard-mt2277).
+
 **Choosing a tunnel.** The server does not know or care what is in front of it. A tunnel works if it
 gives you:
 
@@ -187,6 +191,12 @@ REVIEWER_PROVIDER=openai
 REVIEWER_OPENAI_AUTH=subscription
 REVIEWER_ROUTE_BY_AUTHOR=false
 ```
+
+The server, but not the one-shot pod, may instead use `REVIEWER_ROUTE_BY_AUTHOR=true` together
+with `REVIEWER_ANTHROPIC_AUTH=subscription`. Reviews then run on two plans, still without any
+key. Claude's sign-in is `CLAUDE_CODE_OAUTH_TOKEN` in the environment. Without it, or without
+the `claude` program on its `PATH`, every review runs with ChatGPT and the server says so when
+it starts. See `deploy/minikube/CLAUDE-SIGN-IN.md`.
 
 1. Stop the server and confirm there is no other owner. Use a one-shot pod with
    restart policy Never. Give it no database, GitHub, host or Kubernetes
@@ -398,7 +408,9 @@ What differs from API-key mode:
   detection has not yet been observed against a real limit.
 - A run is stopped after 30 minutes. That is a backstop against a hung process, not a measured
   bound; a stopped run posts nothing.
-- Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left is tried on the OpenAI provider (see below).
+- A run ends together with the Reviewer, also when the Reviewer is killed. It would otherwise use the
+  plan for a review that nobody receives.
+- Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left or the sign-in was refused is tried on the OpenAI provider (see below).
 
 ### Choosing the reviewer per pull request
 
@@ -416,9 +428,9 @@ Unset, every review uses `REVIEWER_PROVIDER`.
 
 The pull request body is not read: telling an attribution line from a quoted example of one is unreliable, and a wrong read picks the wrong reviewer without any error. Trailers naming both families, or none, are unknown, and so is a pull request whose commit list cannot be fetched. The OpenAI markers have not been checked against a real Codex pull request; one whose commits carry none of them is treated as unknown.
 
-**Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-sonnet-4-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
+**Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-opus-5-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
 
-**Fallback.** When a subscription plan reports that it has no usage left, the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
+**Fallback.** When a subscription plan reports that it has no usage left, or Claude does not accept the sign-in or refuses access (HTTP 403), the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
 
 ```
 Reviewer: `minsky-reviewer[bot]` via `anthropic:claude-sonnet-4-6`
@@ -426,7 +438,7 @@ Tier: 2
 Fallback reviewer: the openai plan had no usage left. Same model family as the author (anthropic).
 ```
 
-When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit triggers the fallback; any other error fails the review as before.
+When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit or a refusal by Claude (HTTP 401 or 403, or no sign-in at all) triggers the fallback; any other error fails the review as before.
 
 All attempts for one review run under a single in-flight marker and against the same fetched head, so a fallback cannot be overtaken by another review of that head.
 
@@ -441,16 +453,34 @@ Use `GET /health` for liveness and `GET /ready` for readiness. Both return 200 a
 while `/health` stays live. An `inflightCount` of zero means the reviewer has no pending
 review work. It stays positive through verified admission and final writes.
 
-After SIGTERM, SIGINT or SIGHUP, new webhooks and authorized retriggers receive 503.
-Background scans stop dispatching reviews. Already admitted work has one shared
+**Stop: SIGTERM.** The process exits within `REVIEWER_STOP_LIMIT_SECONDS`, which `/health` reports as
+`stopLimitSeconds`. Of that time the last part belongs to the drain below. During the rest it is on
+hold: the running reviews finish, no other starts, and requests are accepted and recorded, so that
+the next process starts them. A second SIGTERM begins the drain at once. Without the setting there is
+no hold, only the drain. `scripts/local-start.ts` sets 2080 seconds: 30 minutes, as long as one Claude
+review may take, and the drain. A supervisor that kills the process earlier cuts off reviews.
+
+**Hold: SIGUSR2.** The same hold without the stop, for a rollout. The process stays up when its last
+review has ended, so nothing is refused until it is replaced:
+
+1. `kubectl exec <pod> -- sh -c 'kill -USR2 1'`. `/health` now says `"onHold": true`.
+2. Wait until `inflightCount` on `/health` is 0.
+3. Replace the pod. It exits at once on SIGTERM.
+
+There is no way back from a hold. A process that nobody replaces begins a stop by itself after
+`REVIEWER_STOP_LIMIT_SECONDS`, and its supervisor starts it again.
+
+**Drain.** It ends a stop, and follows SIGINT and SIGHUP directly. New webhooks and authorized
+retriggers receive 503. Background scans stop dispatching reviews. Already admitted work has one shared
 `REVIEWER_DRAIN_TIMEOUT_MS` budget (default 280000 ms). Repeated signals do not reset it.
 A timeout logs `shutdown_drain_complete` with `timedOut` set, interrupts active provider
 processes and exits unsuccessfully. An interrupted webhook review may need boot recovery.
 A rejected comment command needs manual redelivery.
 
-For direct supervision, signal the service parent and let it finish. Set the outer grace
-period above the application deadline, for example `terminationGracePeriodSeconds: 300`
-for the default 280 seconds. The native tray's current stop sequence differs as described below.
+For direct supervision, signal the service parent and let it finish. A signal to the whole process
+group counts as two, because `local-start.ts` passes it on. Set the outer grace period above
+`stopLimitSeconds`, for example `terminationGracePeriodSeconds: 300` for the default 280 seconds. The
+native tray's current stop sequence differs as described below.
 
 ### Running it under the tray app
 
@@ -460,24 +490,28 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
 
 - **New code is picked up without a restart by hand.** Once a minute the reviewer compares the
   checkout's HEAD with the commit it started on (`src/staleness-exit.ts`). When HEAD has moved and
-  the commits in between touch the reviewer's deploy surface, it waits until no review is in flight,
-  shuts down gracefully and exits 0. The tray respawns a clean exit at once and does not count it as
-  a crash, and the new process runs the updated checkout. "Deploy surface" is what the post-merge
-  deploy check attributes to the reviewer (everything under `services/reviewer/`, the workspace
-  packages, the root manifests), plus the source of any workspace package; the two use one
-  predicate, so a merge that has to be verified against the reviewer also restarts it, test-only
-  changes included. Webhooks are still served while it waits; if it is never idle for 30 minutes
-  it goes through the usual drain instead. The log lines are `staleness_exit.pending` and
-  `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge that
-  changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1` to
-  turn this off, for example for a hand-run instance that nothing would respawn. An instance that
+  the commits in between change a file the reviewer loads, it starts no more reviews, lets the
+  running ones finish, shuts down gracefully and exits 0. The tray respawns a clean exit at once and
+  does not count it as a crash, and the new process runs the updated checkout. What it loads is
+  worked out from its imports, plus its migrations, its manifests and `bun.lock`
+  ([Which files restart a local service](../../docs/deployment-platforms.md#which-files-restart-a-local-service)).
+  The check after a merge names the reviewer by the same rule, so a merge that has to be verified
+  against it also restarts it, and a test-only merge does neither. The log lines are `staleness_exit.pending`
+  and `staleness_exit.exiting`. So after a merge the only step is updating the checkout. A merge
+  that changes dependencies still needs `bun install` there. Set `REVIEWER_DISABLE_STALENESS_EXIT=1`
+  to turn this off, for example for a hand-run instance that nothing would respawn. An instance that
   did not start from a git checkout never does it.
+- **Reviews asked for while it waits** are left to the next process, which starts them together.
+  Webhooks are still answered and recorded, and a `/review` comment or a call of `/retrigger` is
+  recorded too (`review_left_to_next_process`). The wait ends with the last running review, after 30
+  minutes at the latest, which is as long as one Claude run may take. Then the usual drain follows.
 - **Restart by hand**, when you want one anyway: tray menu →
   **Reviewer daemon → Restart**. Stop and Restart wait until no review is in flight (`inflightCount`
   on `/health` reads 0), for at most 290 seconds. The menu status stays "running" during that wait.
   This is a **pre-stop** wait. Trays with native drain support then signal the launcher and
   allow 300 seconds for exit, including on menu Quit. Older builds can kill the launcher
-  immediately and escalate after two seconds.
+  immediately and escalate after two seconds. Reviews still start during the pre-stop wait, and a
+  Claude review can take longer than both limits. The next process starts one that was cut off again.
 - **Do not** kill the process and run `local-start.ts` yourself. The tray respawns it and takes the
   port, and a kill skips the in-flight wait.
 - **Quitting the tray** skips the pre-stop wait. On a tray with native drain support, a review
@@ -488,6 +522,23 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
   `tailscale funnel --bg 3000`.
 - **The old launchd job** `local.minsky.reviewer` is removed automatically the first time the tray
   brings the reviewer up, so the two never contend for the port.
+
+## Which plans and keys it uses
+
+At start the service logs `reviewer.ai_routes` and writes the same list to `reviewer-ai-routes.json` in Minsky's state folder (`$XDG_STATE_HOME/minsky`, else `~/.local/state/minsky`), readable by its owner only:
+
+```json
+{
+  "startedAt": "2026-12-22T20:00:00.000Z",
+  "pid": 12345,
+  "aiRoutes": [
+    { "provider": "openai", "paidBy": "plan", "signIn": "reviewer-chatgpt" },
+    { "provider": "anthropic", "paidBy": "plan", "signIn": "claude-code" }
+  ]
+}
+```
+
+`pid` lets a reader check that the service that wrote the file is still running. There is one entry for each route a review can run on, in the order they are tried when the author's model family is unknown. `paidBy` is `plan` or `key`. `signIn` is `reviewer-chatgpt` (the service's own ChatGPT sign-in file), `claude-code` (the normal Claude Code sign-in), `claude-token` (`CLAUDE_CODE_OAUTH_TOKEN` is set), `claude-other-config` (`CLAUDE_CONFIG_DIR` is set) or `api-key`. A ChatGPT route whose sign-in file is missing at start is left out. The list holds no token, email or account id, and nothing derived from one. A failed write is logged as `reviewer.ai_routes_report_failed` and does not stop the start. `/health` does not carry the list, because it can be reached from the internet.
 
 ## Tests
 
@@ -629,6 +680,15 @@ Resolves its target URL from `reviewer.url` (env override `MINSKY_REVIEWER_URL`,
 hosted default otherwise) and its auth token from `mcp.auth.token` (env override
 `MINSKY_MCP_AUTH_TOKEN`) through the standard Minsky config system.
 
+## Which commit a review counts for
+
+On pull requests to `main` of `edobry/minsky`, every submitted review starts with a marker that
+names the commit the reviewer read (`<!-- minsky-reviewed-head:... -->`). GitHub moves a review's
+`commit_id` to a newer commit when a push leaves the diff unchanged, so the marker is what counts.
+The approval check accepts an approval only for the commit its marker names. The sweeper takes a
+review with a marker as a review of that commit only, and reviews a head that no review names. A
+review without a marker counts by `commit_id`. The skip and error notices carry no marker.
+
 ## PR status comment
 
 The reviewer bot maintains a persistent status comment on each PR that updates through the review lifecycle. The comment is identified by a hidden HTML marker (`<!-- minsky-reviewer-status -->`) and is updated in-place across review rounds.
@@ -669,49 +729,72 @@ Error and skip reasons are sanitized before posting to the PR. Only recognized s
 
 Draft PRs are skipped at all entry points — webhook handler, `/review` comment command, and `/retrigger` endpoint. No status comment is created for draft PRs. Marking a draft ready for review triggers a review of its current commit without requiring another push.
 
+## Waiting reviews after a restart
+
+A restart leaves reviews unfinished. Two mechanisms start them again, both as soon as the new
+process is up, and both start everything they find at once:
+
+- **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last hour that
+  have no outcome yet. It also reads every `/review` and `/retrigger` request that was made while
+  the Reviewer was on hold before a restart. The row limit (`REVIEWER_BOOT_RECOVERY_MAX_ROWS`, 20
+  by default) applies to the other rows only. The age limit (`REVIEWER_BOOT_RECOVERY_MAX_AGE_MS`,
+  one hour by default) applies to held requests too. A request that cannot be stored during a hold is
+  reviewed at once by the process on hold.
+- **The sweeper** (`src/sweeper.ts`, on with `SWEEPER_ENABLED=true`) looks for open pull requests
+  whose head has no review, at boot and every `SWEEPER_INTERVAL_MS`. It finds the ones that no
+  webhook record names as well.
+
+Right before a review starts, both check that the pull request is still open, still has that head
+and has no review of it. The in-flight marker keeps the two, and an old process that still runs, from
+reviewing one head twice. When a sweep meets a review of another process, it checks every 15 seconds
+whether that process is done with it, and starts the review if it ended without a result. Boot
+recovery runs once and does not check again, so with the sweeper off such a review is lost.
+
+`bun scripts/verify-reviewer-restart.ts` (from the repo root, needs Docker) replays this with real
+Reviewer processes, a throwaway database, a fake GitHub and a fake `claude`.
+
 ## In-flight marker: the current acquisition contract
 
 Concurrent review attempts for the same `(owner, repo, pr_number, head_sha)` arbitrate through a
-row in `reviewer_inflight_reviews`. **The current mechanism is a conditional takeover:**
+row in `reviewer_inflight_reviews`. The row's `holder` column names the process that holds it: the
+machine or container, the process id and the start time (`src/marker-holder.ts`). A new review of
+that head is refused while the marker is valid, and takes a void marker over:
 
-```sql
-INSERT INTO reviewer_inflight_reviews (...)
-VALUES (...)
-ON CONFLICT (owner, repo, pr_number, head_sha) DO UPDATE
-   SET acquired_by = EXCLUDED.acquired_by, delivery_id = EXCLUDED.delivery_id,
-       acquired_at = EXCLUDED.acquired_at, expires_at  = EXCLUDED.expires_at
- WHERE reviewer_inflight_reviews.expires_at < now()
-RETURNING id
-```
+| The process that holds the marker   | The marker is void                                 |
+| ----------------------------------- | -------------------------------------------------- |
+| has ended                           | at once                                            |
+| is this process                     | after its review ended, when the lease has run out |
+| is another running process here     | 30 minutes after the lease ran out                 |
+| runs elsewhere, or was not recorded | when the lease has run out                         |
 
-- A **live** row fails the `WHERE`, so nothing is updated and `RETURNING` is empty — the caller is
-  refused.
-- An **expired** row is taken over in the same statement, keeping its id.
+So a Reviewer that crashes or is replaced on the same machine leaves nothing to wait for, and a
+review whose renewal is late, because the machine is overloaded or was asleep, is not started a
+second time. A process in another container cannot be checked. There the lease decides.
 
 **This section, together with the module docblock in `src/inflight-marker.ts`, is the contract.**
 The header comment in `migrations/pg/0002_inflight_reviews.sql` describes
 `ON CONFLICT ... DO NOTHING`: that is the shape the migration created, not the acquisition logic
 the service runs.
 
-Expiry is enforced at **two** points, and both are load-bearing: acquire-time (above) makes a
-marker orphaned by a killed process recoverable by the next caller, whichever entry point that is;
+Void markers are dealt with at **two** points, and both are load-bearing: acquire-time makes a
+marker left by an ended process recoverable by the next caller, whichever entry point that is;
 `pruneStaleMarkers`, run by the sweeper at the top of each cycle, reclaims rows for PRs nobody
-retriggers. Without the acquire-time check, a marker orphaned by a redeploy would refuse every
-direct `/retrigger` until a sweeper cycle swept it — up to `SWEEPER_INTERVAL_MS` (default 10 min)
-away, and invisible to the caller.
+retriggers.
 
 ### The marker is a LEASE, not a fixed window
 
 **A holder refreshes its own marker while it runs.** `startMarkerHeartbeat` pushes `expires_at` out
 every **60s** (`MARKER_HEARTBEAT_INTERVAL_MS`) for as long as `runReview` is executing, and stops in
-the same `finally` that releases the marker. The default TTL — **180s** — is
+the same `finally` that releases the marker. A refresh that the database does not answer is tried
+again at the next beat; only another owner of the row ends the heartbeat. The default TTL — **180s** — is
 therefore _derived_: `interval x 3`, three missed beats, not a bound on how long a review may take.
 
 **Why a lease rather than a longer TTL.** A review is a tool loop of up to `MAX_TOOL_ROUNDS` rounds,
 each able to spend 120s plus a 120s retry, with an outer whole-review retry above that, so no fixed
 window bounds how long a review runs. Takeover and long reviews also pull the TTL in opposite
 directions — a dead holder's marker should expire _sooner_, a live holder's _later_. A heartbeat
-serves both: a live holder never expires, and a dead one is reclaimed in 180s.
+serves both: a live holder never expires, and a dead one that cannot be checked is reclaimed in
+180s.
 
 **Operational note — `REVIEWER_INFLIGHT_MARKER_TTL_MS` is bounded below.** A value under
 `MARKER_MIN_TTL_MS` (two heartbeat intervals, 120s) is **refused**, logged as
@@ -978,8 +1061,10 @@ Reviewer applies migrations at startup by default. For an operator-managed
 database, set `MINSKY_REVIEWER_MIGRATIONS=verify` on the service. The startup
 check reads `drizzle.__drizzle_migrations_reviewer` in ID order and compares
 every hash and timestamp with the bundled journal. It also checks that the
-expected public tables exist. Missing, extra or inconsistent entries, unreadable
-metadata and unknown modes stop startup before the HTTP listener opens.
+expected public tables exist. Missing or inconsistent entries, unreadable
+metadata and unknown modes stop startup before the HTTP listener opens. More
+entries after the bundled ones are accepted and counted in the startup event: they come from a newer
+build, and the older one has to start again when that build is taken back.
 Table presence alone cannot prove that every column or grant is correct.
 
 1. Test the release against a restored copy first. Back up the database and
@@ -989,14 +1074,20 @@ Table presence alone cannot prove that every column or grant is correct.
    application permissions. Set verify mode in the environment inherited by
    `scripts/local-start.ts` or the container. Verify the startup event
    `migrations_verified` and readiness before routing traffic.
-3. A previous build can start in verify mode only with its matching schema
-   and ledger. If they differ, keep traffic paused and use the rehearsed
-   recovery plan, preserving newer writes. Never edit journal rows to force
-   a match or elevate the application role.
+3. A previous build starts in verify mode on a newer schema if the newer
+   migrations left in place everything it uses. If an entry differs, keep
+   traffic paused and use the rehearsed recovery plan, preserving newer
+   writes. Never edit journal rows to force a match or elevate the
+   application role.
+
+`MINSKY_REVIEWER_MIGRATIONS=report` only counts pending migrations and starts anyway.
+Its startup event is `migrations_reported`, never `migrations_verified`.
+It is for the [trial start of a new version](../../deploy/minikube/DEPLOY.md), which
+runs before they are applied. Do not serve traffic with it.
 
 ## Self-hosting
 
-The service keeps no state on local disk in API-key mode, so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
+The service keeps no state on local disk that it needs back in API-key mode (the route list above is rewritten at each start), so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
 
 ## Troubleshooting
 

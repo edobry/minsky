@@ -196,6 +196,7 @@ async function runSweep(labels: ChangedOutputLabel[], repoRoot: string): Promise
     const matches: StaleSignalMatch[] = [];
     const dropped: string[] = [];
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- one text search per label, at most MAX_LABELS
     for (const label of labels) {
       const pattern = `%${escapeLike(label.text)}%`;
 

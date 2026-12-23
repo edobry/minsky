@@ -352,6 +352,11 @@ export interface GrantView extends CommonView {
   readonly expiresInMs: number | null;
   /** True when it lapses before the natural renewal; null when the renewal is unknown. */
   readonly beforeNextRenewal: boolean | null;
+  /**
+   * When the current version was last confirmed `shown`, whatever its age; null when it was not.
+   * Unlike `usable`, it survives the weekly renewal (see `reset-strategy.ts`).
+   */
+  readonly confirmedShownAt: number | null;
   readonly usable: boolean;
   readonly excludedBecause: readonly string[];
   /** Never merged into the natural renewal nor into reset-offer inventory. */
@@ -393,7 +398,7 @@ function availabilityOf(entry: PromotionEntry, ctx: PromotionContext): Availabil
 }
 
 /** `2026-12-25 02:59 EST`: assembled from parts so it does not vary with the ICU version. */
-function localTime(instant: number, zone: string): string {
+export function localTime(instant: number, zone: string): string {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: zone,
     year: "numeric",
@@ -509,6 +514,8 @@ export function evaluatePromotions(
         expiresInMs: expired ? null : entry.record.endsAt - ctx.now,
         beforeNextRenewal:
           ctx.nextRenewalAt === null ? null : entry.record.endsAt < ctx.nextRenewalAt,
+        confirmedShownAt:
+          entry.confirmation?.availability === "shown" ? entry.confirmation.confirmedAt : null,
         usable: why.length === 0,
         excludedBecause: why,
         separateFrom: ["natural-renewal", "reset-offers"] as const,

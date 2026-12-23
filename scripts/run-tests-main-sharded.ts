@@ -66,9 +66,7 @@
  *   6. Summary/fail-line contract fidelity -- see
  *      run-tests-main-sharded.test.ts's "matches the CI/pre-push grep
  *      contract" tests, which assert the synthesized `summaryLine`/`failLine`
- *      satisfy the EXACT patterns `.github/workflows/ci.yml` and
- *      `.husky/pre-push` (via scripts/run-tests-gated.ts's
- *      `evaluateBunTestSummary`) grep for.
+ *      satisfy the EXACT patterns `.github/workflows/ci.yml` greps for.
  *
  * Each shard is judged by its OWN result (mt#5639). Tests here start nested
  * `bun test` runs whose summaries land in the shard's stderr, so text alone
@@ -817,9 +815,14 @@ function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): n
  * record. The lookup returns a number when the declaration of a case sets one, null when it
  * sets none, and undefined when that cannot be told: a computed name, disagreeing namesakes,
  * or a limit that is not a number or a `const` whose name is bound only once in the file.
+ *
+ * The extension of `path` decides whether `<` can start JSX, as it does when the file runs.
  */
-export function ownTimeoutsOf(source: string): (caseName: string) => number | null | undefined {
-  const file = ts.createSourceFile("case.test.tsx", source, ts.ScriptTarget.Latest, true);
+export function ownTimeoutsOf(
+  source: string,
+  path = "case.test.ts"
+): (caseName: string) => number | null | undefined {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const bindings = new Map<string, number>();
   const constants = new Map<string, ts.Expression>();
   const declarations = new Map<string, ts.CallExpression[]>();
@@ -887,7 +890,7 @@ export function formatSlowReport(
     if (!lookups.has(tc.file)) {
       let lookup: ReturnType<typeof ownTimeoutsOf> | undefined;
       try {
-        lookup = ownTimeoutsOf(readSource(tc.file));
+        lookup = ownTimeoutsOf(readSource(tc.file), tc.file);
       } catch {
         // intentional-swallow: the row then says this case's declaration was not read
       }
@@ -1019,6 +1022,19 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
         "For a report of your own, start one `bun test` over the files yourself (for the main " +
         "suite: bun scripts/run-tests-main.ts --reporter=junit --reporter-outfile=<path>). For " +
         "compact output here, use --dots."
+    );
+    return 1;
+  }
+
+  // `--path-ignore-patterns` is not refused: the component suite uses it for files that are not in
+  // its list. If it leaves out a file of the list, `verifyShard` fails the shard and names the file.
+  const narrowing = testArgs.find((a) => /^--(?:changed|shard)(?:=|$)/.test(a));
+  if (narrowing) {
+    console.error(
+      `${script}: ${narrowing} cannot be passed through. It makes bun leave out files, and this ` +
+        "script passes only if every file it was given ran. For the main suite, use " +
+        "`bun scripts/run-tests-gated.ts` to run what the branch changed, or pass the flag to " +
+        "`bun scripts/run-tests-main.ts`."
     );
     return 1;
   }

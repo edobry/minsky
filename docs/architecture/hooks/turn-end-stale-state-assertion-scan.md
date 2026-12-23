@@ -129,11 +129,9 @@ can be finished without its state column saying so.**
 
 ### Why this is a permanent population rather than a transient lag
 
-`stale-suspended-close.ts` `classify()` never auto-closes a non-commit-auth
-`authorization.approve` ask — **by any signal**: not parent-terminal, not supersession, not TTL.
-That carve-out is deliberate and correct (such a subject can legitimately
-outlive its parent task), and `isCommitAuthAsk` requires a `metadata.commitMessage` that an
-incident ask does not carry.
+`stale-suspended-close.ts` never auto-closes an `authorization.approve` ask, not even when its
+parent task is terminal. That carve-out is deliberate and correct: such a subject can legitimately
+outlive its parent task.
 
 So for this kind of ask the state column **cannot** catch up on its own. "Body says RESOLVED,
 state says suspended" is not a race that settles; it accumulates. Two individually-correct

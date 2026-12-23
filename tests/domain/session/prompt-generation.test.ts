@@ -706,7 +706,7 @@ describe("generateSubagentPrompt", () => {
 
       it("includes skill references for cleanup type", () => {
         const result = generateSubagentPrompt({ ...fallbackParams, type: "cleanup" });
-        expect(result.prompt).toContain("/fix-skipped-tests");
+        expect(result.prompt).toContain("/testing-guide");
       });
     });
 

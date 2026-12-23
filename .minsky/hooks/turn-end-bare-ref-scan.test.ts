@@ -12,6 +12,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   advisoryIsChainCapped,
+  run,
   formatBareRefAdvisory,
   type PriorFireRecord,
 } from "./turn-end-bare-ref-scan";
@@ -199,5 +200,84 @@ describe("pre-cap disclosure (mt#3937)", () => {
     // Turn 2 is the last one that renders, so it is the only place the notice
     // can reach the reader before turn 3's silence.
     expect(warned).toEqual([false, true, false]);
+  });
+});
+
+describe("Claude app chats (mt#5919)", () => {
+  const ORIGIN = "https://node.tail0000.ts.net:9443";
+  const UUID = "91f94362-ec2b-431d-a922-be63cd778343";
+  const app = { CLAUDE_CODE_ENTRYPOINT: "claude-desktop" };
+  const terminal = { CLAUDE_CODE_ENTRYPOINT: "cli" };
+  const BARE = "Waiting on ask#15026.";
+
+  const stop = (
+    message: string,
+    env: Record<string, string>,
+    shortIdMap?: { ask: Record<string, string> }
+  ) =>
+    run(
+      {
+        session_id: "mt5919",
+        transcript_path: "/nonexistent/mt5919.jsonl",
+        last_assistant_message: message,
+      } as Parameters<typeof run>[0],
+      { transcriptLines: [] } as unknown as Parameters<typeof run>[1],
+      {
+        env,
+        loadLinkBases: async () => ({ cockpitUrl: ORIGIN }),
+        readShortIdMap: () => shortIdMap,
+      }
+    );
+
+  it("says nothing about the quoted message", async () => {
+    const outcome = await stop(`[ask#15026](${ORIGIN}/ask/${UUID})`, app);
+    expect(outcome?.additionalContext).toBeUndefined();
+  });
+
+  it("asks for the web link, not minsky://", async () => {
+    const text = (await stop(BARE, app))?.additionalContext ?? "";
+    expect(text).toContain("ask#15026");
+    expect(text).toContain("web `link`");
+    expect(text).toContain("One refs_status call covers the whole message.");
+    expect(text).not.toContain("minsky://");
+  });
+
+  it("keeps the minsky:// wording in a terminal", async () => {
+    const text = (await stop(BARE, terminal))?.additionalContext ?? "";
+    expect(text).toContain("[ask#N](minsky://ask/<uuid>)");
+    expect(text).not.toContain("web `link`");
+  });
+
+  // The app opens nothing for these, whatever they are labelled with (mt#6067).
+  it.each([
+    ["a short id", `Waiting on [ask#15026](minsky://ask/${UUID}).`, "ask#15026"],
+    ["a title", `Waiting on [the approval](minsky://ask/${UUID}).`, "the approval"],
+    ["a task", "Done: [mt#5](minsky://task/mt%235).", "mt#5"],
+    ["a pull request", "Merged: [PR #5](minsky://changeset/5).", "PR #5"],
+    [
+      "a title, with the id beside it",
+      `[the approval](minsky://ask/${UUID}) (ask#15026)`,
+      "ask#15026",
+    ],
+  ])("asks for the web link instead of a minsky:// link on %s", async (_name, message, ref) => {
+    const text = (await stop(message, app))?.additionalContext ?? "";
+    expect(text).toContain(`  - ${ref}: `);
+    expect(text).toContain("web `link`");
+    expect((await stop(message, terminal))?.additionalContext ?? "").not.toContain("Claude app");
+  });
+
+  it.each([
+    ["a repeated link", `[ask#15026](minsky://ask/${UUID}) [ask#15026](minsky://ask/${UUID})`],
+    ["an id with other words", `[the approval (ask#15026)](minsky://ask/${UUID})`],
+    ["an id that is also bare", `[ask#15026 again](minsky://ask/${UUID}), so ask#15026`],
+  ])("names a minsky:// link once: %s", async (_name, message) => {
+    const text = (await stop(message, app))?.additionalContext ?? "";
+    expect(text.match(/ {2}- /g)).toHaveLength(1);
+  });
+
+  it("does not rely on the display map, which writes minsky:// links", async () => {
+    const map = { ask: { "15026": UUID } };
+    expect((await stop(BARE, app, map))?.additionalContext).toContain("ask#15026");
+    expect((await stop(BARE, terminal, map))?.additionalContext).toBeUndefined();
   });
 });

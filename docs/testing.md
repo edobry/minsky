@@ -164,8 +164,8 @@ The enhanced pre-commit hook system includes multiple validation layers:
 
 - Maps the staged files to the tests related to them (`scripts/find-related-tests.ts`) and runs
   **only those** (`scripts/run-related-tests.ts`) — not the full suite
-- Fail-closed: reuses `evaluateBunTestSummary` from `scripts/run-tests-gated.ts`, so a truncated
-  run counts as a failure rather than a pass
+- Fail-closed: reuses `evaluateReportedRun` from `scripts/run-tests-gated.ts`, so a run that
+  left no JUnit report of its own counts as a failure rather than a pass
 - **Blocks the commit** if a related test fails
 - A wider, change-scoped run follows one tier later, in `.husky/pre-push`, because a
   ~4-minute per-commit gate gets bypassed wholesale. The related-tests tier at commit time closes

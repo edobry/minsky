@@ -149,10 +149,15 @@ describe("pushSessionCommitWithFallback", () => {
       calls.push({ authToken: params.authToken });
       if (params.authToken) {
         // First attempt: app-token path — denied.
-        return { workdir: params.repo ?? "", pushed: false, pushError: REAL_403_MESSAGE };
+        return {
+          workdir: params.repo ?? "",
+          pushed: false,
+          pushState: "failed",
+          pushError: REAL_403_MESSAGE,
+        };
       }
       // Retry: no authToken — keychain path — succeeds.
-      return { workdir: params.repo ?? "", pushed: true };
+      return { workdir: params.repo ?? "", pushed: true, pushState: "landed" };
     };
 
     const result = await pushSessionCommitWithFallback(
@@ -188,9 +193,14 @@ describe("pushSessionCommitWithFallback", () => {
       authToken?: string;
     }): Promise<PushWithConfirmationResult> => {
       if (params.authToken) {
-        return { workdir: "", pushed: false, pushError: REAL_403_MESSAGE };
+        return { workdir: "", pushed: false, pushState: "failed", pushError: REAL_403_MESSAGE };
       }
-      return { workdir: "", pushed: false, pushError: "keychain also failed: no credentials" };
+      return {
+        workdir: "",
+        pushed: false,
+        pushState: "failed",
+        pushError: "keychain also failed: no credentials",
+      };
     };
 
     const result = await pushSessionCommitWithFallback(
@@ -218,6 +228,7 @@ describe("pushSessionCommitWithFallback", () => {
       return {
         workdir: "",
         pushed: false,
+        pushState: "failed",
         pushError: "Push was rejected by the remote. You may need to pull or use --force.",
       };
     };
@@ -251,7 +262,13 @@ describe("pushSessionCommitWithFallback", () => {
       authToken?: string;
     }): Promise<PushWithConfirmationResult> => {
       calls.push({ authToken: params.authToken });
-      return { workdir: "", pushed: false, pushTimedOut: true, pushUnconfirmed: true };
+      return {
+        workdir: "",
+        pushed: false,
+        pushState: "unknown",
+        pushTimedOut: true,
+        pushUnconfirmed: true,
+      };
     };
 
     const result = await pushSessionCommitWithFallback(
@@ -276,7 +293,7 @@ describe("pushSessionCommitWithFallback", () => {
       authToken?: string;
     }): Promise<PushWithConfirmationResult> => {
       calls.push({ authToken: params.authToken });
-      return { workdir: "", pushed: false, pushError: REAL_403_MESSAGE };
+      return { workdir: "", pushed: false, pushState: "failed", pushError: REAL_403_MESSAGE };
     };
 
     const result = await pushSessionCommitWithFallback(
@@ -301,7 +318,7 @@ describe("pushSessionCommitWithFallback", () => {
       authToken?: string;
     }): Promise<PushWithConfirmationResult> => {
       calls.push({ authToken: params.authToken });
-      return { workdir: "", pushed: true };
+      return { workdir: "", pushed: true, pushState: "landed" };
     };
 
     const result = await pushSessionCommitWithFallback(
@@ -337,6 +354,7 @@ describe("pushSessionCommitWithFallback", () => {
       return {
         workdir: params.repo ?? "",
         pushed: false,
+        pushState: "failed",
         pushError: WORKFLOWS_REJECTION_MESSAGE,
       };
     };
@@ -374,6 +392,7 @@ describe("pushSessionCommitWithFallback", () => {
     }): Promise<PushWithConfirmationResult> => ({
       workdir: params.repo ?? "",
       pushed: false,
+      pushState: "unknown",
       pushTimedOut: true,
       pushUnconfirmed: true,
     });

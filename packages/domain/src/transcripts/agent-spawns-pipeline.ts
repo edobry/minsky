@@ -26,7 +26,7 @@
  *
  * Also drives the `subagent_spawn` `minsky_session_links` writer (mt#2756):
  * once `childAgentSessionId` is resolved for a spawn, this pipeline calls
- * `writeSpawnLink` (spawn-link-writer.ts) with the SAME Agent tool call's
+ * `writeSpawnLinks` (spawn-link-writer.ts) with the SAME Agent tool call's
  * `input.prompt` text already loaded for extraction above — no extra query.
  * That link is what lets `/agents/:id` (mt#1919, `src/cockpit/routes/agents.ts`)
  * resolve a dispatched subagent's live conversation even though its `cwd`
@@ -39,14 +39,16 @@
  * @see mt#2756 / spawn-link-writer.ts — subagent_spawn minsky_session_links writer
  */
 
-import { eq, and, gte, lte } from "drizzle-orm";
+import { eq, and, gte, inArray, lte, ne, or } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { agentSpawnsTable } from "../storage/schemas/agent-spawns-schema";
-import { writeSpawnLink } from "./spawn-link-writer";
+import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
+import { anyExcludedDiffers, setFromExcluded } from "../storage/upsert-guard";
+import { SUBAGENT_SPAWN_LINK_TYPE, writeSpawnLinks } from "./spawn-link-writer";
 import { CHILD_AGENT_SESSION_ID_KEY } from "./turn-extractor";
 import {
   findAgentToolCall,
@@ -55,14 +57,17 @@ import {
 } from "./agent-tool-call-shape";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
+import type { ConversationId } from "../ids";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 /** Result returned by AgentSpawnsPipeline.run(). */
 export interface SpawnsPipelineRunResult {
+  /** What made the first of the errors below. */
+  firstError?: unknown;
   /** Total spawn-boundary turns scanned from agent_transcript_turns. */
   spawnsScanned: number;
-  /** Spawn rows inserted/updated in agent_spawns. */
+  /** Spawns that agent_spawns holds correctly after this run, written now or before. */
   spawnsWritten: number;
   /** Spawn rows where child_agent_session_id was resolved via metadata. */
   childLinkedFromMetadata: number;
@@ -118,8 +123,75 @@ export interface SpawnsPipelineRunResult {
   spawnsSkippedNoToolUseId: number;
 }
 
+/** One stored agent_spawns row, as far as a run can change it. */
+interface StoredSpawn {
+  parentTurnIndex: number;
+  childAgentSessionId: string | null;
+  spawnType: string | null;
+  agentKind: string | null;
+  spawnedAt: Date | null;
+}
+
+/**
+ * Columns that are safe to overwrite: each is derived from the tool call itself, so
+ * deriving it again yields the same value rather than a weaker one. The turn index is
+ * among them, because a re-extraction can move a spawn to a different index, and the
+ * row should follow it rather than strand a stale pointer (that orphaned 179 rows).
+ */
+const SPAWN_DERIVED_COLUMNS = {
+  parentTurnIndex: agentSpawnsTable.parentTurnIndex,
+  spawnType: agentSpawnsTable.spawnType,
+  agentKind: agentSpawnsTable.agentKind,
+  spawnedAt: agentSpawnsTable.spawnedAt,
+};
+
+/**
+ * What the database already holds for one parent session (mt#5941). A run over one
+ * session follows every ingest, so it must not send what is there already. The full
+ * sweep passes nothing and sends every row; the upsert then skips the unchanged ones.
+ */
+interface StoredSpawnState {
+  /** By `parent_tool_use_id`. */
+  spawns: Map<string, StoredSpawn>;
+  /** `subagent_spawn` links of the session's children, see {@link linkKey}. */
+  links: Set<string>;
+  /** Chats that may be the child of a spawn that has none, see {@link onlyChatStartedAround}. */
+  candidates: StartedChat[];
+}
+
+/** A turn with at least one Agent call. */
+interface SpawnTurn {
+  turnIndex: number;
+  toolCalls: unknown;
+  endedAt: Date | null;
+  parentCwd: string | null;
+}
+
+/** What one Agent call says about its spawn. */
+interface DerivedSpawn extends StoredSpawn {
+  parentToolUseId: string;
+  prompt: unknown;
+  linkSource: "metadata" | "heuristic" | "refused-sibling" | "unresolved";
+}
+
+interface StartedChat {
+  agentSessionId: string;
+  startedAt: Date | null;
+}
+
+const linkKey = (childAgentSessionId: string, minskySessionId: string): string =>
+  `${childAgentSessionId} ${minskySessionId}`;
+
 /** Time-window margin in milliseconds for cwd-time heuristic (± 30 seconds). */
 const CWD_TIME_MARGIN_MS = 30_000;
+
+/**
+ * How long each new line of the parent makes the pipeline look for a missing child. The
+ * watcher stores a child within seconds; the sweep, twice in this time, stores what the
+ * watcher missed. A child that is stored even later is found when the parent gets its first
+ * new line after a start, because that goes through all its spawns.
+ */
+const CHILD_SEARCH_MS = 3_600_000;
 
 // ── Pipeline ──────────────────────────────────────────────────────────────────
 
@@ -127,7 +199,7 @@ export class AgentSpawnsPipeline {
   /**
    * @param db Postgres connection.
    * @param sessionsDir Override for the Minsky sessions-workspace root
-   *   (`<stateDir>/sessions`) passed through to `writeSpawnLink` (mt#2756).
+   *   (`<stateDir>/sessions`) passed through to `writeSpawnLinks` (mt#2756).
    *   Defaults to the live `getSessionsDir()` when omitted — a test seam,
    *   not a production knob.
    */
@@ -195,8 +267,9 @@ export class AgentSpawnsPipeline {
     result.spawnsScanned = rows.length;
 
     // ── 2. Process each spawn-boundary turn ──────────────────────────────
+    // eslint-disable-next-line custom/no-db-call-in-loop -- full sweep, started by hand
     for (const row of rows) {
-      await this.processSpawnTurn(row.agentSessionId, row, result);
+      await this.storeSpawns(row.agentSessionId, [row], result);
     }
 
     log.info("AgentSpawnsPipeline: run complete", {
@@ -220,9 +293,16 @@ export class AgentSpawnsPipeline {
    * Run the pipeline for a single parent agent session.
    *
    * Reads only spawn-boundary turns for the given session ID. Useful for
-   * targeted re-extraction after a single transcript is ingested.
+   * targeted re-extraction after a single transcript is ingested. `fromTurn`
+   * limits the run to the end of a chat, for an ingest that changed nothing
+   * before it (mt#5974), and to recent spawns that have no link yet: their child may
+   * have been stored in the meantime. The number of queries does not depend on the number of
+   * spawns.
    */
-  async runForSession(agentSessionId: string): Promise<SpawnsPipelineRunResult> {
+  async runForSession(
+    agentSessionId: string,
+    fromTurn: number = 0
+  ): Promise<SpawnsPipelineRunResult> {
     const result: SpawnsPipelineRunResult = {
       spawnsScanned: 0,
       spawnsWritten: 0,
@@ -237,12 +317,8 @@ export class AgentSpawnsPipeline {
       spawnsSkippedNoToolUseId: 0,
     };
 
-    let rows: Array<{
-      turnIndex: number;
-      toolCalls: unknown;
-      endedAt: Date | null;
-      parentCwd: string | null;
-    }>;
+    let rows: SpawnTurn[];
+    const searchSince = new Date(Date.now() - CHILD_SEARCH_MS);
 
     try {
       rows = await this.db
@@ -260,7 +336,20 @@ export class AgentSpawnsPipeline {
         .where(
           and(
             eq(agentTranscriptTurnsTable.agentSessionId, agentSessionId),
-            eq(agentTranscriptTurnsTable.isSpawnBoundary, true)
+            eq(agentTranscriptTurnsTable.isSpawnBoundary, true),
+            or(
+              gte(agentTranscriptTurnsTable.turnIndex, fromTurn),
+              sql`${agentTranscriptTurnsTable.turnIndex} IN (
+                SELECT ${agentSpawnsTable.parentTurnIndex} FROM ${agentSpawnsTable}
+                WHERE ${agentSpawnsTable.parentAgentSessionId} = ${agentSessionId}
+                  AND ${agentSpawnsTable.spawnedAt} > ${searchSince.toISOString()}::timestamptz
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ${minskySessionLinksTable}
+                    WHERE ${minskySessionLinksTable.agentSessionId} = ${agentSpawnsTable.childAgentSessionId}
+                      AND ${minskySessionLinksTable.linkType} = ${SUBAGENT_SPAWN_LINK_TYPE}
+                  )
+              )`
+            )
           )
         );
     } catch (err) {
@@ -268,259 +357,343 @@ export class AgentSpawnsPipeline {
         `AgentSpawnsPipeline: failed to load spawn-boundary turns for session ${agentSessionId}`,
         { error: getLoggableErrorSummary(err) }
       );
+      result.spawnsErrored++;
+      result.firstError = err;
       return result;
     }
 
     result.spawnsScanned = rows.length;
+    if (rows.length === 0) return result;
 
-    for (const row of rows) {
-      await this.processSpawnTurn(agentSessionId, row, result);
+    const stored = await this.loadStoredState(agentSessionId, rows);
+    if (stored === null) {
+      result.spawnsErrored = rows.length;
+      return result;
     }
 
+    await this.storeSpawns(agentSessionId, rows, result, stored);
     return result;
   }
 
-  /**
-   * Record every spawn on ONE spawn-boundary turn, accumulating into `result`.
-   *
-   * Shared by {@link run} and {@link runForSession}, which previously carried
-   * byte-identical copies of this logic (one even said "see the identical
-   * comment in run() above").
-   *
-   * **One row per Agent tool call, not per turn (mt#3692).** A turn can dispatch
-   * several subagents at once, and the table's former turn-granular key could
-   * record only the first — 85 turns in the corpus carry 2+ calls. Each call is
-   * keyed by its own harness-assigned `tool_use` id.
-   *
-   * A failure on one call is contained to that call: the remaining calls on the
-   * same turn are still processed.
-   */
-  private async processSpawnTurn(
+  /** What is stored for these calls and their links, or `null` when they could not be read. */
+  private async loadStoredState(
     agentSessionId: string,
-    row: {
-      turnIndex: number;
-      toolCalls: unknown;
-      endedAt: Date | null;
-      parentCwd: string | null;
-    },
-    result: SpawnsPipelineRunResult
-  ): Promise<void> {
-    const { turnIndex, toolCalls, endedAt, parentCwd } = row;
-
-    const agentCalls = findAgentToolCalls(toolCalls);
-    if (agentCalls.length === 0) {
-      // is_spawn_boundary was true but no Agent tool call found — shouldn't happen,
-      // but guard gracefully.
-      log.warn(
-        `AgentSpawnsPipeline: is_spawn_boundary=true but no Agent tool call found for ${agentSessionId}[${turnIndex}]`
-      );
-      return;
-    }
-
-    for (const agentCall of agentCalls) {
-      try {
-        // The tool_use id IS the row's identity (see agent-spawns-schema.ts). A
-        // call without one cannot be upserted: NULLs never collide under the
-        // unique index, so every sweep would insert another copy rather than
-        // updating the existing row. Skip it and say so, rather than growing the
-        // table without bound. Every Agent call in the corpus carries an id, so
-        // this is a defensive branch, not an expected one.
-        const parentToolUseId = agentCall.id;
-        if (typeof parentToolUseId !== "string" || parentToolUseId.length === 0) {
-          result.spawnsSkippedNoToolUseId++;
-          log.warn(
-            `AgentSpawnsPipeline: Agent tool call without a tool_use id at ${agentSessionId}[${turnIndex}] — skipped (cannot key the row)`
-          );
-          continue;
-        }
-
-        const agentKind = extractAgentKind(agentCall);
-        const spawnType = extractSpawnType(agentCall);
-        const spawnedAt = endedAt;
-
-        // Attempt to resolve child session ID.
-        let childAgentSessionId: string | null = null;
-        // "refused-sibling" is a FOURTH outcome, not a flavour of "unresolved"
-        // (PR #2842 R1). Without it the refusal below falls through to the
-        // `else result.childUnresolved++` at the end of this block and every
-        // refused call is counted twice — which is precisely what
-        // `childRefusedSiblingSpawn`'s own doc comment says the separate counter
-        // exists to prevent, and it would make the counters sum to more than
-        // `spawnsWritten`.
-        let linkSource: "metadata" | "heuristic" | "refused-sibling" | "unresolved" = "unresolved";
-
-        // Primary: the per-call child id the Agent tool's RESULT reported, which
-        // the turn extractor projects onto the tool_calls entry (mt#3962).
-        //
-        // Ordering is load-bearing, not incidental: this runs BEFORE the
-        // multi-spawn refusal below, so a turn that dispatched several agents
-        // now resolves each call to its OWN child instead of being refused. The
-        // refusal is what happens when this signal is absent — a pre-mt#3962 row,
-        // or a call whose result never landed — not a blanket rule about
-        // multi-spawn turns.
-        const metadataSessionId = extractChildSessionIdFromMetadata(agentCall);
-        if (metadataSessionId) {
-          childAgentSessionId = metadataSessionId;
-          linkSource = "metadata";
-        } else if (agentCalls.length > 1) {
-          // mt#3702: the cwd-time heuristic's inputs do not vary per Agent call —
-          // it takes the parent session, the parent cwd, and the TURN's endedAt.
-          // So on a turn that dispatched N agents it runs N identical lookups and
-          // hands the same answer to every one of them. Each lookup is
-          // individually "unambiguous" (exactly one candidate in the window)
-          // while the true mapping is N-to-1, which is how 27 turns came to serve
-          // the cockpit two badges pointing at one child, at least one of them
-          // wrong.
-          //
-          // The existing ambiguity guard inside `resolveChildByCwdTimeWindow` is
-          // real but scoped to a single lookup; this is the same check at the
-          // scope the ambiguity actually lives in. A wrong link is worse than no
-          // link — it is indistinguishable from a right one at every consumer.
-          //
-          // Deliberately NOT a margin or scoring change: no value of
-          // CWD_TIME_MARGIN_MS separates two agents dispatched from one cwd at
-          // one instant. Resolving these needs a per-call signal, which is
-          // mt#3962's job (the Agent result's `agentId`, dropped at ingest today).
-          linkSource = "refused-sibling";
-        } else if (parentCwd && spawnedAt) {
-          // Fallback: cwd-time-window heuristic.
-          const heuristicId = await this.resolveChildByCwdTimeWindow(
-            agentSessionId,
-            parentCwd,
-            spawnedAt
-          );
-          if (heuristicId) {
-            childAgentSessionId = heuristicId;
-            linkSource = "heuristic";
-          }
-        }
-
-        // Upsert into agent_spawns, keyed by the Agent call's tool_use id.
-        await this.db
-          .insert(agentSpawnsTable)
-          .values({
-            parentAgentSessionId: agentSessionId,
-            parentTurnIndex: turnIndex,
-            parentToolUseId,
-            childAgentSessionId: childAgentSessionId ?? undefined,
-            spawnType: spawnType ?? undefined,
-            agentKind: agentKind ?? undefined,
-            spawnedAt: spawnedAt ?? undefined,
-          })
-          .onConflictDoUpdate({
-            target: [agentSpawnsTable.parentAgentSessionId, agentSpawnsTable.parentToolUseId],
-            set: {
-              // parent_turn_index is refreshed too: re-extraction can move a spawn
-              // to a different index, and the row should follow it rather than
-              // stranding a stale pointer (the defect that orphaned 179 rows).
-              parentTurnIndex: sql`EXCLUDED.parent_turn_index`,
-              // A resolved child is never downgraded back to NULL (PR #2634 R1).
-              // The cwd-time-window fallback is time-and-corpus dependent: the
-              // same spawn can resolve on one sweep and come back ambiguous on
-              // the next, once another transcript lands in its ±30s window. A
-              // bare EXCLUDED here would erase a good link on that later sweep,
-              // and the erasure is invisible — an unresolved spawn renders as
-              // the ordinary static badge. Resolution is monotonic instead: a
-              // link, once found, survives; mt#3702 only ever adds to it.
-              childAgentSessionId: sql`COALESCE(EXCLUDED.child_agent_session_id, ${agentSpawnsTable.childAgentSessionId})`,
-              // The remaining columns ARE safe to overwrite — each is derived
-              // deterministically from the tool call itself, so re-deriving
-              // yields the same value rather than a weaker one.
-              spawnType: sql`EXCLUDED.spawn_type`,
-              agentKind: sql`EXCLUDED.agent_kind`,
-              spawnedAt: sql`EXCLUDED.spawned_at`,
-            },
-          });
-
-        result.spawnsWritten++;
-        if (linkSource === "metadata") result.childLinkedFromMetadata++;
-        else if (linkSource === "heuristic") result.childLinkedFromHeuristic++;
-        else if (linkSource === "refused-sibling") result.childRefusedSiblingSpawn++;
-        else result.childUnresolved++;
-
-        // mt#2756: write the subagent_spawn minsky_session_links row using
-        // the SAME Agent tool call's prompt text already loaded above — no
-        // extra query. The discriminated outcome (mt#2756 R1) lets us count
-        // "no-prompt-match" separately from "no-child" (already reflected
-        // above via childUnresolved) and from a genuine DB-write failure —
-        // collapsing those into one boolean was flagged in review as
-        // misleading (a low written-count is ambiguous without this split).
-        const spawnLinkOutcome = await writeSpawnLink(
-          this.db,
-          childAgentSessionId,
-          agentCall.input?.prompt,
-          this.sessionsDir
-        );
-        if (spawnLinkOutcome === "written") result.spawnLinksWritten++;
-        else if (spawnLinkOutcome === "no-prompt-match") result.spawnLinksSkippedNoPromptMatch++;
-        else if (spawnLinkOutcome === "error") result.spawnLinksErrored++;
-        // "no-child" needs no separate counter — childUnresolved above already
-        // captures it from the same childAgentSessionId resolution state.
-      } catch (err) {
-        result.spawnsErrored++;
-        log.warn(
-          `AgentSpawnsPipeline: failed to process spawn for ${agentSessionId}[${turnIndex}]`,
-          { error: getLoggableErrorSummary(err) }
-        );
-      }
-    }
-  }
-
-  /**
-   * CWD-time-window heuristic for child session resolution.
-   *
-   * Searches agent_transcripts for rows whose cwd matches the parent's cwd
-   * AND started_at falls within [spawnedAt - margin, spawnedAt + margin].
-   * Excludes the parent session itself.
-   *
-   * Returns the matching session ID if exactly one candidate is found, or null
-   * if zero or multiple candidates are found (ambiguous).
-   */
-  private async resolveChildByCwdTimeWindow(
-    parentAgentSessionId: string,
-    parentCwd: string,
-    spawnedAt: Date
-  ): Promise<string | null> {
-    const windowStart = new Date(spawnedAt.getTime() - CWD_TIME_MARGIN_MS);
-    const windowEnd = new Date(spawnedAt.getTime() + CWD_TIME_MARGIN_MS);
-
-    let candidates: Array<{ agentSessionId: string }>;
+    rows: SpawnTurn[]
+  ): Promise<StoredSpawnState | null> {
+    const agentCalls = rows.flatMap((row) => findAgentToolCalls(row.toolCalls));
     try {
-      candidates = await this.db
-        .select({ agentSessionId: agentTranscriptsTable.agentSessionId })
-        .from(agentTranscriptsTable)
+      const spawns = await this.db
+        .select({
+          parentToolUseId: agentSpawnsTable.parentToolUseId,
+          parentTurnIndex: agentSpawnsTable.parentTurnIndex,
+          childAgentSessionId: agentSpawnsTable.childAgentSessionId,
+          spawnType: agentSpawnsTable.spawnType,
+          agentKind: agentSpawnsTable.agentKind,
+          spawnedAt: agentSpawnsTable.spawnedAt,
+        })
+        .from(agentSpawnsTable)
         .where(
           and(
-            eq(agentTranscriptsTable.cwd, parentCwd),
-            gte(agentTranscriptsTable.startedAt, windowStart),
-            lte(agentTranscriptsTable.startedAt, windowEnd)
+            eq(agentSpawnsTable.parentAgentSessionId, agentSessionId),
+            inArray(
+              agentSpawnsTable.parentToolUseId,
+              agentCalls.flatMap((call) => call.id ?? [])
+            )
           )
         );
+
+      const children = [
+        ...spawns.map((spawn) => spawn.childAgentSessionId),
+        ...agentCalls.map(extractChildSessionIdFromMetadata),
+      ].filter((child): child is string => child !== null);
+      const links =
+        children.length === 0
+          ? []
+          : await this.db
+              .select({
+                agentSessionId: minskySessionLinksTable.agentSessionId,
+                minskySessionId: minskySessionLinksTable.minskySessionId,
+              })
+              .from(minskySessionLinksTable)
+              .where(inArray(minskySessionLinksTable.agentSessionId, [...new Set(children)]));
+
+      const byCall = new Map(
+        spawns.flatMap((spawn) =>
+          spawn.parentToolUseId === null ? [] : [[spawn.parentToolUseId, spawn] as const]
+        )
+      );
+      return {
+        spawns: byCall,
+        links: new Set(links.map((link) => linkKey(link.agentSessionId, link.minskySessionId))),
+        candidates: await this.loadChatsStartedWith(
+          agentSessionId,
+          rows.filter((row) => {
+            const [agentCall, sibling] = findAgentToolCalls(row.toolCalls);
+            return (
+              agentCall !== undefined &&
+              sibling === undefined &&
+              extractChildSessionIdFromMetadata(agentCall) === null &&
+              !byCall.get(agentCall.id ?? "")?.childAgentSessionId
+            );
+          })
+        ),
+      };
     } catch (err) {
-      log.warn("AgentSpawnsPipeline: cwd-time heuristic query failed", {
+      log.error(`AgentSpawnsPipeline: failed to load stored spawns for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
       return null;
     }
-
-    // Exclude the parent session from candidates.
-    const withoutParent = candidates.filter((c) => c.agentSessionId !== parentAgentSessionId);
-
-    if (withoutParent.length === 1) {
-      const candidate = withoutParent[0];
-      return candidate ? candidate.agentSessionId : null;
-    }
-
-    // Zero or multiple candidates — cannot resolve unambiguously.
-    if (withoutParent.length > 1) {
-      log.debug(
-        `AgentSpawnsPipeline: cwd-time heuristic found ${withoutParent.length} candidates for ` +
-          `parent ${parentAgentSessionId} — cannot resolve unambiguously`
-      );
-    }
-
-    return null;
   }
+
+  /**
+   * Record every spawn on these turns of one parent, accumulating into `result`. Without
+   * `stored`, everything is written.
+   */
+  private async storeSpawns(
+    parentAgentSessionId: string,
+    turns: SpawnTurn[],
+    result: SpawnsPipelineRunResult,
+    stored?: StoredSpawnState
+  ): Promise<void> {
+    try {
+      const candidates =
+        stored?.candidates ?? (await this.loadChatsStartedWith(parentAgentSessionId, turns));
+      const derived = turns.flatMap((turn) =>
+        deriveSpawns(parentAgentSessionId, turn, candidates, result, stored)
+      );
+      // One per call, also when it stands in two turns. The later turn counts.
+      const spawns = [...new Map(derived.map((spawn) => [spawn.parentToolUseId, spawn])).values()];
+      await this.upsertSpawns(
+        parentAgentSessionId,
+        spawns.filter((spawn) => !isStoredAlready(spawn, stored?.spawns.get(spawn.parentToolUseId)))
+      );
+
+      result.spawnsWritten += spawns.length;
+      for (const { linkSource } of spawns) {
+        if (linkSource === "metadata") result.childLinkedFromMetadata++;
+        else if (linkSource === "heuristic") result.childLinkedFromHeuristic++;
+        else if (linkSource === "refused-sibling") result.childRefusedSiblingSpawn++;
+        else result.childUnresolved++;
+      }
+
+      // mt#2756: write the subagent_spawn minsky_session_links rows using the SAME Agent
+      // tool calls' prompt text already loaded above — no extra query. The discriminated
+      // outcome (mt#2756 R1) lets us count "no-prompt-match" separately from "no-child"
+      // (already reflected above via childUnresolved) and from a genuine DB-write failure —
+      // collapsing those into one boolean was flagged in review as misleading (a low
+      // written-count is ambiguous without this split).
+      const outcomes = await writeSpawnLinks(
+        this.db,
+        spawns,
+        (child, workspace) => stored?.links.has(linkKey(child, workspace)) ?? false,
+        this.sessionsDir
+      );
+      result.spawnLinksWritten += outcomes["written"];
+      result.spawnLinksSkippedNoPromptMatch += outcomes["no-prompt-match"];
+      result.spawnLinksErrored += outcomes["error"];
+    } catch (err) {
+      result.spawnsErrored += turns.length;
+      result.firstError ??= err;
+      log.warn(`AgentSpawnsPipeline: failed to store the spawns of ${parentAgentSessionId}`, {
+        turns: turns.map((turn) => turn.turnIndex),
+        error: getLoggableErrorSummary(err),
+      });
+    }
+  }
+
+  /** Upsert into agent_spawns, keyed by the Agent call's tool_use id. */
+  private async upsertSpawns(parentAgentSessionId: string, spawns: DerivedSpawn[]): Promise<void> {
+    if (spawns.length === 0) return;
+    const rows = spawns.map(({ prompt: _prompt, linkSource: _linkSource, ...spawn }) => ({
+      parentAgentSessionId,
+      ...spawn,
+    }));
+    // A resolved child is never downgraded back to NULL (PR #2634 R1).
+    // The cwd-time-window fallback is time-and-corpus dependent: the
+    // same spawn can resolve on one sweep and come back ambiguous on
+    // the next, once another transcript lands in its ±30s window. A
+    // bare EXCLUDED here would erase a good link on that later sweep,
+    // and the erasure is invisible — an unresolved spawn renders as
+    // the ordinary static badge. Resolution is monotonic instead: a
+    // link, once found, survives; mt#3702 only ever adds to it.
+    const child = agentSpawnsTable.childAgentSessionId;
+    const keptChild = sql`COALESCE(EXCLUDED.child_agent_session_id, ${child})`;
+    await this.db
+      .insert(agentSpawnsTable)
+      .values(rows)
+      .onConflictDoUpdate({
+        target: [agentSpawnsTable.parentAgentSessionId, agentSpawnsTable.parentToolUseId],
+        set: { ...setFromExcluded(SPAWN_DERIVED_COLUMNS), childAgentSessionId: keptChild },
+        setWhere: sql`${anyExcludedDiffers(SPAWN_DERIVED_COLUMNS)} OR ${child} IS DISTINCT FROM ${keptChild}`,
+      });
+  }
+
+  /**
+   * The chats that may be the child of one of these turns of the same parent: started in the
+   * parent's folder, between the first and the last of the turns.
+   */
+  private async loadChatsStartedWith(
+    parentAgentSessionId: string,
+    turns: SpawnTurn[]
+  ): Promise<StartedChat[]> {
+    const times = turns.flatMap((turn) => turn.endedAt?.getTime() ?? []);
+    const parentCwd = turns[0]?.parentCwd;
+    if (!parentCwd || times.length === 0) return [];
+    return this.db
+      .select({
+        agentSessionId: agentTranscriptsTable.agentSessionId,
+        startedAt: agentTranscriptsTable.startedAt,
+      })
+      .from(agentTranscriptsTable)
+      .where(
+        and(
+          eq(agentTranscriptsTable.cwd, parentCwd),
+          ne(agentTranscriptsTable.agentSessionId, parentAgentSessionId as ConversationId),
+          gte(agentTranscriptsTable.startedAt, new Date(Math.min(...times) - CWD_TIME_MARGIN_MS)),
+          lte(agentTranscriptsTable.startedAt, new Date(Math.max(...times) + CWD_TIME_MARGIN_MS))
+        )
+      );
+  }
+}
+
+/**
+ * The spawns of one turn, one per Agent tool call (mt#3692). A turn can dispatch several
+ * subagents at once; each call is keyed by its own harness-assigned `tool_use` id.
+ */
+function deriveSpawns(
+  parentAgentSessionId: string,
+  turn: SpawnTurn,
+  candidates: StartedChat[],
+  result: SpawnsPipelineRunResult,
+  stored?: StoredSpawnState
+): DerivedSpawn[] {
+  const { turnIndex, toolCalls, endedAt, parentCwd } = turn;
+
+  const agentCalls = findAgentToolCalls(toolCalls);
+  if (agentCalls.length === 0) {
+    // is_spawn_boundary was true but no Agent tool call found — shouldn't happen,
+    // but guard gracefully.
+    log.warn(
+      `AgentSpawnsPipeline: is_spawn_boundary=true but no Agent tool call found for ${parentAgentSessionId}[${turnIndex}]`
+    );
+    return [];
+  }
+
+  return agentCalls.flatMap((agentCall): DerivedSpawn[] => {
+    // The tool_use id IS the row's identity (see agent-spawns-schema.ts). A
+    // call without one cannot be upserted: NULLs never collide under the
+    // unique index, so every sweep would insert another copy rather than
+    // updating the existing row. Skip it and say so, rather than growing the
+    // table without bound. Every Agent call in the corpus carries an id, so
+    // this is a defensive branch, not an expected one.
+    const parentToolUseId = agentCall.id;
+    if (typeof parentToolUseId !== "string" || parentToolUseId.length === 0) {
+      result.spawnsSkippedNoToolUseId++;
+      log.warn(
+        `AgentSpawnsPipeline: Agent tool call without a tool_use id at ${parentAgentSessionId}[${turnIndex}] — skipped (cannot key the row)`
+      );
+      return [];
+    }
+
+    const agentKind = extractAgentKind(agentCall);
+    const spawnType = extractSpawnType(agentCall);
+    const spawnedAt = endedAt;
+
+    // Attempt to resolve child session ID.
+    let childAgentSessionId: string | null = null;
+    // "refused-sibling" is a FOURTH outcome, not a flavour of "unresolved"
+    // (PR #2842 R1). Without it the refusal below falls through to the
+    // `else result.childUnresolved++` at the end of this block and every
+    // refused call is counted twice — which is precisely what
+    // `childRefusedSiblingSpawn`'s own doc comment says the separate counter
+    // exists to prevent, and it would make the counters sum to more than
+    // `spawnsWritten`.
+    let linkSource: DerivedSpawn["linkSource"] = "unresolved";
+
+    // Primary: the per-call child id the Agent tool's RESULT reported, which
+    // the turn extractor projects onto the tool_calls entry (mt#3962).
+    //
+    // Ordering is load-bearing, not incidental: this runs BEFORE the
+    // multi-spawn refusal below, so a turn that dispatched several agents
+    // now resolves each call to its OWN child instead of being refused. The
+    // refusal is what happens when this signal is absent — a pre-mt#3962 row,
+    // or a call whose result never landed — not a blanket rule about
+    // multi-spawn turns.
+    const metadataSessionId = extractChildSessionIdFromMetadata(agentCall);
+    if (metadataSessionId) {
+      childAgentSessionId = metadataSessionId;
+      linkSource = "metadata";
+    } else if (agentCalls.length > 1) {
+      // mt#3702: the cwd-time heuristic's inputs do not vary per Agent call —
+      // it takes the parent session, the parent cwd, and the TURN's endedAt.
+      // So on a turn that dispatched N agents it runs N identical lookups and
+      // hands the same answer to every one of them. Each lookup is
+      // individually "unambiguous" (exactly one candidate in the window)
+      // while the true mapping is N-to-1, which is how 27 turns came to serve
+      // the cockpit two badges pointing at one child, at least one of them
+      // wrong.
+      //
+      // The existing ambiguity guard inside `onlyChatStartedAround` is
+      // real but scoped to a single lookup; this is the same check at the
+      // scope the ambiguity actually lives in. A wrong link is worse than no
+      // link — it is indistinguishable from a right one at every consumer.
+      //
+      // Deliberately NOT a margin or scoring change: no value of
+      // CWD_TIME_MARGIN_MS separates two agents dispatched from one cwd at
+      // one instant. Resolving these needs a per-call signal, which is
+      // mt#3962's job (the Agent result's `agentId`, dropped at ingest today).
+      linkSource = "refused-sibling";
+    } else if (parentCwd && spawnedAt) {
+      // Fallback: cwd-time-window heuristic. A child that was found before is kept.
+      const heuristicId =
+        stored?.spawns.get(parentToolUseId)?.childAgentSessionId ??
+        onlyChatStartedAround(spawnedAt, candidates);
+      if (heuristicId) {
+        childAgentSessionId = heuristicId;
+        linkSource = "heuristic";
+      }
+    }
+
+    return [
+      {
+        parentToolUseId,
+        parentTurnIndex: turnIndex,
+        childAgentSessionId,
+        spawnType,
+        agentKind,
+        spawnedAt,
+        prompt: agentCall.input?.prompt,
+        linkSource,
+      },
+    ];
+  });
+}
+
+/** The chat that started within the margin of a spawn. Null when none did, or more than one. */
+function onlyChatStartedAround(spawnedAt: Date, chats: StartedChat[]): string | null {
+  const near = chats.filter(
+    ({ startedAt }) =>
+      startedAt !== null &&
+      Math.abs(startedAt.getTime() - spawnedAt.getTime()) <= CWD_TIME_MARGIN_MS
+  );
+  return near.length === 1 ? (near[0]?.agentSessionId ?? null) : null;
+}
+
+/**
+ * True when the upsert would change nothing. An unresolved child counts as
+ * unchanged, because the upsert keeps a child that was found before.
+ */
+function isStoredAlready(spawn: StoredSpawn, stored: StoredSpawn | undefined): boolean {
+  return (
+    stored !== undefined &&
+    spawn.parentTurnIndex === stored.parentTurnIndex &&
+    (spawn.childAgentSessionId === null ||
+      spawn.childAgentSessionId === stored.childAgentSessionId) &&
+    spawn.spawnType === stored.spawnType &&
+    spawn.agentKind === stored.agentKind &&
+    spawn.spawnedAt?.getTime() === stored.spawnedAt?.getTime()
+  );
 }
 
 // ── Extraction helpers ─────────────────────────────────────────────────────────

@@ -113,6 +113,30 @@ describe("shell syntax written against the start of the path", () => {
     ]);
   });
 
+  // One token, two absolute paths: each is checked on its own (mt#6067).
+  const joined: Array<[string, (a: string, b: string) => string]> = [
+    ["semicolon", (a, b) => `cd ${a};${b}/run.sh`],
+    ["double ampersand", (a, b) => `cd ${a}&&${b}/run.sh`],
+    ["pipe", (a, b) => `${a}/list|${b}/filter`],
+    ["path list", (a, b) => `x ${a}/bin:${b}/lib`],
+    ["comma", (a, b) => `x ${a}/a,${b}/b`],
+    ["redirect", (a, b) => `${a}/run.sh>${b}/out.txt`],
+  ];
+
+  test.each(joined)("two real folders joined by a %s are allowed", (_name, command) => {
+    expect(findMissingSessionPaths(command(REAL, REAL), onlyRealExists)).toEqual([]);
+  });
+
+  test.each(joined)(
+    "a made-up id joined by a %s is refused under its own name",
+    (_name, command) => {
+      const path = `${SESSIONS_ROOT}/my-session`;
+      const refused = [{ path, sessionId: "my-session" }];
+      expect(findMissingSessionPaths(command(REAL, path), onlyRealExists)).toEqual(refused);
+      expect(findMissingSessionPaths(command(path, REAL), onlyRealExists)).toEqual(refused);
+    }
+  );
+
   // A plain `(` or a backtick is how notes and PR text quote a path, often one
   // to a finished workspace, so a path written right after one is left alone.
   test.each([

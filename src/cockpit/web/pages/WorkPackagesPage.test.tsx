@@ -17,6 +17,8 @@ import {
   groupWorkPackages,
   type WorkPackageItem,
 } from "./WorkPackagesPage";
+import { ProjectProvider } from "../lib/project-context";
+import { stubProjectsRoute } from "../lib/test-support/projects";
 
 const originalFetch = globalThis.fetch;
 
@@ -59,13 +61,16 @@ function makePackage(overrides: Partial<WorkPackageItem> = {}): WorkPackageItem 
 }
 
 function renderPage() {
+  stubProjectsRoute();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <WorkPackagesPage />
+        <ProjectProvider>
+          <WorkPackagesPage />
+        </ProjectProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );

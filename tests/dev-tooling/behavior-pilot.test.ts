@@ -27,9 +27,9 @@ describe("behavior pilot resolution", () => {
       }
       const expectedPaths =
         target === CODEX
-          ? [".agents/skills/fix-skipped-tests/SKILL.md", "AGENTS.md"]
+          ? [".agents/skills/testing-guide/SKILL.md", "AGENTS.md"]
           : [
-              ".claude/skills/fix-skipped-tests/SKILL.md",
+              ".claude/skills/testing-guide/SKILL.md",
               "CLAUDE.md",
               ".claude/rules/testing-standards.md",
               ".claude/rules/testing-boundaries.md",
@@ -56,9 +56,9 @@ describe("behavior pilot resolution", () => {
       ]);
       // Path-scoped: Claude gets the rule as a scoped file; AGENTS.md does not carry it.
       expect(result.gaps.includes("unrouted:efficient-database-queries")).toBe(target === CODEX);
-      expect(
-        Object.keys(result.guidance).some((p) => p.endsWith("fix-skipped-tests/SKILL.md"))
-      ).toBe(true);
+      expect(Object.keys(result.guidance).some((p) => p.endsWith("testing-guide/SKILL.md"))).toBe(
+        true
+      );
       expect(Object.keys(result.guidance).some((p) => p.endsWith(".js") || p.endsWith(".ts"))).toBe(
         false
       );
@@ -153,7 +153,7 @@ describe("behavior pilot resolution", () => {
     });
     expect(missing.controls[0]?.status).toBe("unavailable");
     expect(missing.gaps).toContain("missing:hook-files");
-    expect(missing.gaps).toContain("missing:fix-skipped-tests");
+    expect(missing.gaps).toContain("missing:testing-guide");
   });
 
   test("an unsupported sidecar version or duplicate ID fails before rendering", () => {

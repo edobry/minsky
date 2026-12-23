@@ -205,7 +205,8 @@ export const CLOSE_TIMEOUT_SECONDS = 3;
  * (persistence/schema-status.ts, mt#5388) and an operator applies them with
  * `minsky persistence migrate --execute`. The opt-in here is still the "I
  * solely own this non-shared/local DB" assertion (runtime owner-detection is
- * mt#2430).
+ * mt#2430). It is not taken on trust for unmerged migrations: `runMigrations`
+ * refuses those on a live database (mt#5911).
  *
  * The `env` parameter is injectable so tests can override the env-var lookup
  * without mutating `process.env` (which leaks across tests).
@@ -999,6 +1000,12 @@ export class PostgresPersistenceProvider
         // instead of a raw `CREATE EXTENSION` / `type "vector" does not exist`.
         const { assertPgvectorAvailableForMigration } = await import("../pgvector-preflight");
         await assertPgvectorAvailableForMigration(this.sql);
+
+        // Before the bootstrap, which already changes the database (mt#5911).
+        const { MINSKY_MIGRATIONS, refuseUnmergedMigrationsAtStart } = await import(
+          "../unmerged-migration-guard"
+        );
+        await refuseUnmergedMigrationsAtStart(this.sql, migrationsFolder, MINSKY_MIGRATIONS);
 
         const { bootstrapFreshPostgres, isMigrationLedgerEmpty } = await import(
           "../postgres-bootstrap"

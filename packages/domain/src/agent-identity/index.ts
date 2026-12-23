@@ -10,7 +10,12 @@
  */
 
 // Format (parser/serializer)
-export { parseAgentId, serializeAgentId, isValidAgentId } from "./format";
+export {
+  parseAgentId,
+  serializeAgentId,
+  isValidAgentId,
+  conversationIdFromAgentId,
+} from "./format";
 export type { ParsedAgentId, AgentIdScope } from "./format";
 
 // Kind normalization

@@ -46,7 +46,6 @@ import {
   type AskRepository,
   type CreateAskInput,
 } from "@minsky/domain/ask/repository";
-import { respondAndCloseAsk } from "@minsky/domain/ask/repository";
 import {
   isAutomatedClosureResponder,
   closeAskAsResolved,
@@ -75,11 +74,10 @@ import {
 import { routeResultToOutcomeWrite } from "@minsky/domain/ask/advancement";
 import { repairAskGraph } from "@minsky/domain/ask/repair";
 import { asksRepairParams, buildRepairDeps } from "./asks-repair";
+import { ASKS_WAIT_DESCRIPTION, asksWaitParams, runAsksWait, validateAsksWait } from "./asks-wait";
+import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import {
-  askWaitForResponse,
-  type AskWaitForResponseResult,
-} from "@minsky/domain/ask/wait-for-response";
-import {
+  backgroundWaitCommand,
   blockingWaitDigest,
   recoverBlockingAsk,
   waitForBlockingAsk,
@@ -103,6 +101,12 @@ import { resolveCurrentProjectScope, resolveNewAskProjectId } from "./asks-proje
 import type { ClientCapabilityRegistry } from "../../../mcp/client-capabilities";
 import { makeProductionGithubReviewClient } from "./asks-github-client";
 import { emitSystemEventBestEffort } from "./system-event-emit";
+import {
+  describeAgentAnswer,
+  resolveAnswerSource,
+  respondToAsk,
+  type RespondToAskResult,
+} from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
 import { createEventEmitter } from "@minsky/domain/events/emitter";
 import {
@@ -504,23 +508,23 @@ const asksRespondParams = {
   },
   responder: {
     schema: z.string().trim().min(1),
-    description: "AgentId or 'operator' identifier; defaults to 'operator'",
+    description:
+      "Name for an answer given in an ordinary terminal, 'operator' if left out. " +
+      "Ignored when an agent answers: Minsky records the agent's own id.",
     required: false,
-    defaultValue: "operator",
   },
+  callerActorId: askCallerActor,
 };
 
 /**
  * Default responder for `asks.cancel` when the caller names none.
  *
- * Deliberately NOT `"operator"`, unlike `asksRespondParams.responder` above
- * (mt#3353). `respondAndCloseAsk` falls back to `"operator"` on an omitted
- * responder (`repository.ts`), so with no cancel verb the live practice became
- * retiring an ask by ANSWERING it as its own author — which records the
- * PRINCIPAL as having decided something they never saw. Withholding the verb did
+ * Deliberately NOT `"operator"` (mt#3353). With no cancel verb the live practice
+ * became retiring an ask by ANSWERING it as its own author, and an omitted
+ * responder was recorded as `"operator"` until mt#2898 — so the PRINCIPAL was
+ * recorded as having decided something they never saw. Withholding the verb did
  * not protect the audit trail; it laundered agent withdrawals into the
- * principal's answered record (mem#1122, mem#1007). A cancel path that inherited
- * that default would reproduce the defect it exists to remove.
+ * principal's answered record (mem#1122, mem#1007).
  */
 const DEFAULT_CANCEL_RESPONDER = "system:agent-cancelled";
 
@@ -593,111 +597,6 @@ export async function cancelAsk(
   return { askId: params.id, outcome: outcome.kind, responder, reason };
 }
 
-/**
- * Typed input for `respondToAsk` — the internal helper exposed for testing.
- *
- * NOT a handler annotation type (mt#2779): the `asks.respond` execute handler
- * derives its params from the map by inference; this type only covers direct
- * programmatic callers of the helper.
- */
-// eslint-disable-next-line custom/no-hand-rolled-command-params -- internal-helper input type for direct programmatic callers, not a handler annotation (mt#2779)
-export interface RespondToAskParams {
-  id: string;
-  message: string;
-  responder?: string;
-}
-
-/**
- * Result shape returned by `respondToAsk`. Always reflects the closed Ask
- * (post `responded → closed` walk) so callers see the final state, not the
- * intermediate `responded`.
- */
-export type RespondToAskResult = {
-  ask: Ask;
-};
-
-/**
- * Validate inputs to `respondToAsk`. Mirrors the zod schema on the
- * `asks.respond` shared command. The schema applies trim() at the surface;
- * this helper applies the same enforcement so direct programmatic callers
- * see the same validation behavior.
- */
-function validateRespondParams(params: RespondToAskParams): void {
-  if (!params.id || params.id.trim() === "") {
-    throw new Error("asks.respond: id is required and must not be empty");
-  }
-  if (!params.message || params.message.trim() === "") {
-    throw new Error("asks.respond: message is required and must not be empty");
-  }
-  if (params.responder !== undefined && params.responder.trim() === "") {
-    throw new Error("asks.respond: responder, if provided, must not be empty");
-  }
-}
-
-/**
- * Respond to a suspended Ask via the operator surface.
- *
- * Walks the persisted Ask atomically from `"suspended"` to `"closed"` via
- * `repo.respondAndClose`, recording the operator's message as the response
- * payload and `attentionCost` on the closed row (per the `Ask.response`
- * contract in `types.ts` — "`attentionCost` is filled on close").
- *
- * Atomicity (concurrency safety): the underlying `respondAndClose` uses
- * optimistic-concurrency in the Drizzle backend (`WHERE state = 'suspended'`),
- * so a concurrent cancel/expire/close between read and write surfaces a
- * `ConcurrentTransitionError` rather than leaving the Ask stuck in a
- * partially-updated state. The Fake backend mirrors the same precondition.
- *
- * Pre-conditions (validated up front; throw clear errors on violation):
- *   - `params.id` is a non-empty string.
- *   - `params.message` is a non-empty (post-trim) string.
- *   - Ask exists (`repo.getById` returns non-null).
- *   - Ask is in `"suspended"` state. Earlier states (detected/classified/routed)
- *     mean no transport has dispatched yet; terminal states
- *     (closed/cancelled/expired) cannot be responded to.
- *
- * Note: at v1, `routingTarget === "operator"` is NOT enforced. The router
- * (`policyFirstRoute`) does not persist `routingTarget`, so the persisted
- * row keeps `routingTarget = undefined`. By elimination at v1, every Ask
- * that legitimately reaches `"suspended"` is operator-bound. When a non-
- * operator transport starts using `"suspended"`, re-introduce a gate here.
- *
- * Per mt#454 slim research output (Q3): v1 verb set is `list` + `respond`
- * only. `claim` / `release` / `close` / `reopen` are deferred to mt#454-impl.
- */
-export async function respondToAsk(
-  repo: AskRepository,
-  params: RespondToAskParams
-): Promise<RespondToAskResult> {
-  validateRespondParams(params);
-
-  // Trim before constructing the payload so direct programmatic callers
-  // see the same normalized message that CLI/MCP callers do (the schema
-  // applies trim() at the surface).
-  const message = params.message.trim();
-
-  // Delegates the suspended-state precondition check, responder trimming,
-  // and ConcurrentTransitionError handling to the shared domain function
-  // (mt#2615) — this surface's only job is to shape the plain-message
-  // payload and the fixed inbox/CLI attentionCost.
-  const { ask } = await respondAndCloseAsk(repo, {
-    id: params.id,
-    responder: params.responder,
-    payload: { message },
-    attentionCost: {
-      // The operator responded via the inbox/CLI surface. The original
-      // transport is preserved on the Ask record; the attentionCost.transport
-      // here records the surface that *resolved* it.
-      transport: "inbox",
-      resolvedIn: "inbox",
-      // operatorCost is intentionally absent at v1 — deferred to mt#454-impl
-      // along with claim/release semantics.
-    },
-  });
-
-  return { ask };
-}
-
 // ---------------------------------------------------------------------------
 // asks.create — schemas
 // ---------------------------------------------------------------------------
@@ -753,13 +652,13 @@ export const asksCreateParams = {
   waiterId: {
     schema: z.string().uuid(),
     description:
-      "Before a blocking create generate a fresh UUID and retain it to recover after a transport timeout. Required when blocking.",
+      "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
     required: false,
   },
   blocking: {
     schema: z.boolean(),
     description:
-      "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work.",
+      "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand.",
     required: false,
     defaultValue: false,
   },
@@ -775,7 +674,8 @@ export const asksCreateParams = {
   },
   question: {
     schema: z.string().min(1),
-    description: "Full ask body — what the requestor needs resolved",
+    description:
+      "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
     required: true,
   },
   options: {
@@ -1583,6 +1483,8 @@ export async function createAsk(
 export interface CreateAskWithFormLintResult {
   wait?: BlockingWait;
   waiterId?: string;
+  /** What a Claude chat runs in the background so that it can end its turn (mt#5980). */
+  waitCommand?: string;
   ask: RoutedAsk | SuspendedAsk | ElicitationClosedAsk;
   /** Advisory (warn-only) warning messages — NEVER blocks or alters creation. */
   formWarnings: string[];
@@ -1662,8 +1564,11 @@ export async function createAskWithFormLint(
   const created = { ask, formWarnings: formLintMatches.map((m) => m.message), formLintMatches };
   await workflow.onCreated?.(created);
   if (!waiterId) return created;
-  if (!params.blocking)
-    return ask.routingTarget === "operator" ? { ...created, waiterId } : created;
+  if (!params.blocking) {
+    if (ask.routingTarget !== "operator") return created;
+    const waitCommand = backgroundWaitCommand(ask.id, waiterId, params.callerActorId);
+    return { ...created, waiterId, ...(waitCommand ? { waitCommand } : {}) };
+  }
   const wait = await waitForBlockingAsk(ask.id, waiterId, {
     ...workflow,
     repo,
@@ -1673,66 +1578,8 @@ export async function createAskWithFormLint(
 }
 
 // ---------------------------------------------------------------------------
-// asks.wait-for-response — schemas + render helper (mt#2266)
+// asks.wait-for-response — render helper (mt#2266). The command itself: ./asks-wait
 // ---------------------------------------------------------------------------
-
-/**
- * Parameters for `asks.wait-for-response`.
- *
- * ## `timeoutSeconds` over MCP — fixed by mt#1576, and why it was broken
- *
- * The transport underneath the MCP shim applies an IDLE timeout, so a command
- * holding a request open while emitting nothing is closed before the requested
- * budget elapses (~225 s measured 2026-08-22 on the sibling
- * `deployment.wait-for-latest`). `context.onProgress?.()` (mt#2677) is the
- * mechanism that defeats it: a progress notification is transport activity.
- *
- * Until mt#1576 the emitters were only the PR-polling commands
- * (`session.pr.checks`, `session.pr.wait-for-review`, and `session.pr.drive`
- * through its delegation to the latter), and this command was not among them —
- * its execute handler did not even take a `ctx`. **It now emits once per poll**,
- * so the `[1, 1800]` clamp below is reachable over MCP as well as on the CLI.
- *
- * Mechanism: **mt#1576** Occurrence 8, and Occurrence 9 FINAL's controlled A/B.
- * Transport-side decision: **mt#4455** (the shim's ABSOLUTE bound, sized above
- * 1800 s — a different bound from the idle one this addresses).
- *
- * Continue independently when possible. Otherwise start a blocking wait at
- * creation and renew it here without ending the active turn.
- */
-const asksWaitForResponseParams = {
-  callerActorId: asksCreateParams.callerActorId,
-  claim: {
-    schema: z.boolean(),
-    required: false,
-    description: "Only after ready, claim the recorded operator decision once with its waiterId.",
-  },
-  waiterId: {
-    schema: z.string().uuid(),
-    description:
-      "Receipt from create to adopt or renew, or claim after ready. Pass it unchanged with the original id. Uses short renewable windows instead of manual polling settings.",
-    required: false,
-  },
-  id: {
-    schema: z.string().trim().min(1),
-    description: "Ask ID (UUID) to wait on until it reaches responded/closed",
-    required: true,
-  },
-  timeoutSeconds: {
-    schema: z.number().int().positive(),
-    description:
-      "Max seconds to wait (default 600; clamped to [1, 1800]). " +
-      "Reports progress on pending polls when supported. Client timeouts may be shorter.",
-    required: false,
-    defaultValue: 600,
-  },
-  intervalSeconds: {
-    schema: z.number().int().positive(),
-    description: "Polling interval in seconds (default 15; clamped to [5, 60])",
-    required: false,
-    defaultValue: 15,
-  },
-};
 
 /**
  * Render the text-mode message for an `asks.wait-for-response` result.
@@ -1788,7 +1635,7 @@ export const asksEditParams = {
   },
   question: {
     schema: z.string().min(1).optional(),
-    description: "Replacement question body",
+    description: "Replacement question body. Must be decidable from this text alone.",
     required: false,
   },
   options: {
@@ -2105,9 +1952,20 @@ export async function validateEditFormLintAgainstExistingAsk(
  */
 export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk) & {
   formWarnings: string[];
+  packagingReminder: string;
   wait?: BlockingWait;
   waiterId?: string;
+  waitCommand?: string;
 };
+
+/**
+ * Returned with every filed or edited ask (mt#5923). It stands where a standing
+ * order to run `/escalation-packaging` before each question used to: said at the
+ * moment it applies, and it never blocks.
+ */
+export const PACKAGING_REMINDER =
+  "Can this ask be decided from its own text: what is asked, each option and what it costs?\n" +
+  "If not, fix it with asks_edit. For a hard case, use /escalation-packaging.";
 
 // ---------------------------------------------------------------------------
 // Registration
@@ -2288,15 +2146,22 @@ export function registerAsksCommands(
         "Pre-suspended (detected/classified/routed) and terminal " +
         "(closed/cancelled/expired) states are rejected with a clear error. " +
         "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965).",
+        "or an `ask#N` short id (mt#2965). " +
+        "An agent's answer is recorded under the agent's own id, never as the operator's, " +
+        "also when it passes on what the operator said. It opens no guard.",
       // requiresSetup: false — asks.respond depends only on the persistence
       // provider, not on global Minsky configuration. The execute() closure
       // surfaces a clear "AskRepository unavailable" error if persistence
       // is missing (graceful failure mode).
       requiresSetup: false,
       parameters: asksRespondParams,
-      execute: async (params): Promise<RespondToAskResult> => {
-        const repo = await requireAskRepository(container, "asks.respond");
+      execute: async (params, context): Promise<RespondToAskResult> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.respond"));
+        const source = resolveAnswerSource({
+          interface: context?.interface,
+          callerActorId: params.callerActorId,
+          requested: params.responder,
+        });
 
         // mt#2696: resolve a short-prefix citation to the full uuid before it
         // ever reaches a Postgres `uuid` column comparison.
@@ -2305,7 +2170,7 @@ export function registerAsksCommands(
         return respondToAsk(repo, {
           id,
           message: params.message as string,
-          responder: params.responder as string | undefined,
+          ...source,
         }).then(async (result) => {
           // Best-effort system event for the plant-board activity stream (mt#2489).
           // mt#2696 R1 (reviewer finding 3): `askId` is the RESOLVED full uuid
@@ -2331,7 +2196,7 @@ export function registerAsksCommands(
             eventType: "ask.answered",
             payload: {
               askId: id,
-              responder: (params.responder as string | undefined) ?? null,
+              ...source,
             },
           });
           // mt#4476: the same event, addressed to the conversation that filed the ask
@@ -2342,7 +2207,8 @@ export function registerAsksCommands(
             () => buildCompositeWakeSink(container, "asks.reconcile"),
             result.ask
           );
-          return result;
+          const notice = describeAgentAnswer(result.ask, source);
+          return notice ? { ...result, notice } : result;
         });
       },
     })
@@ -2391,7 +2257,7 @@ export function registerAsksCommands(
       category: CommandCategory.TOOLS,
       name: "create",
       description:
-        "Create and route an Ask. When an operator answer gates all remaining work, generate a UUID waiterId before calling with blocking=true. Renew pending waits without ending the turn. Claim on ready.",
+        "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
       requiresSetup: true,
       parameters: asksCreateParams,
       validate: async (params) => {
@@ -2450,6 +2316,7 @@ export function registerAsksCommands(
           ask: result,
           formWarnings,
           waiterId,
+          waitCommand,
           wait,
         } = await createAskWithFormLint(
           repo,
@@ -2564,7 +2431,9 @@ export function registerAsksCommands(
         return {
           ...result,
           formWarnings,
+          packagingReminder: PACKAGING_REMINDER,
           ...(waiterId ? { waiterId } : {}),
+          ...(waitCommand ? { waitCommand } : {}),
           ...(wait ? { wait } : {}),
         };
       },
@@ -2576,50 +2445,20 @@ export function registerAsksCommands(
       id: "asks.wait-for-response",
       category: CommandCategory.TOOLS,
       name: "wait-for-response",
-      description:
-        "Block until an Ask reaches responded/closed (returns the response payload), " +
-        "or a cancelled/expired terminal state, or the timeout elapses. " +
-        "Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). " +
-        "Caller-managed gating: does NOT mutate task status. " +
-        "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965).",
+      description: ASKS_WAIT_DESCRIPTION,
       // requiresSetup: false — depends only on the persistence provider
       // (like asks.respond), not on global Minsky configuration.
       requiresSetup: false,
-      parameters: asksWaitForResponseParams,
-      validate: async (params) => {
-        if (params.claim && !params.waiterId) {
-          throw new ValidationError("A claim requires the original waiterId");
-        }
-      },
-      execute: async (params, ctx): Promise<AskWaitForResponseResult | BlockingWait> => {
+      parameters: { callerActorId: askCallerActor, ...asksWaitParams },
+      validate: async (params, ctx) => validateAsksWait(params, ctx),
+      execute: async (params, ctx) => {
         const repo =
           workflow?.repo ?? (await requireAskRepository(container, "asks.wait-for-response"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
         // Postgres `uuid` column comparison.
-        const id = await resolveAskIdInput(params.id as string, container);
-
-        if (params.waiterId) {
-          return waitForBlockingAsk(id, params.waiterId, {
-            ...workflow,
-            claim: params.claim,
-            repo,
-            callerActorId: params.callerActorId,
-            onProgress: ctx?.onProgress,
-          });
-        }
-        return askWaitForResponse(
-          {
-            id,
-            timeoutSeconds: params.timeoutSeconds as number | undefined,
-            intervalSeconds: params.intervalSeconds as number | undefined,
-          },
-          // mt#1576: `ctx` was previously unused here, which is why this
-          // command emitted nothing and was capped by the transport's idle
-          // timeout well below its own 1800s ceiling.
-          { repo, onProgress: ctx?.onProgress }
-        );
+        const id = await resolveAskIdInput(params.id, container);
+        return runAsksWait({ ...params, id }, ctx, { ...workflow, repo });
       },
     })
   );
@@ -2684,8 +2523,8 @@ export function registerAsksCommands(
           });
         }
       },
-      execute: async (params): Promise<{ ask: Ask }> => {
-        const repo = await requireAskRepository(container, "asks.edit");
+      execute: async (params): Promise<{ ask: Ask; packagingReminder: string }> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.edit"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
         // Postgres `uuid` column comparison.
@@ -2723,7 +2562,7 @@ export function registerAsksCommands(
           );
         }
 
-        return editAskContent(repo, {
+        const edited = await editAskContent(repo, {
           id,
           title: params.title as string | undefined,
           question: params.question as string | undefined,
@@ -2732,6 +2571,7 @@ export function registerAsksCommands(
           metadata: params.metadata as Record<string, unknown> | undefined,
           editor: params.editor as string | undefined,
         });
+        return { ...edited, packagingReminder: PACKAGING_REMINDER };
       },
     })
   );

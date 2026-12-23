@@ -108,6 +108,11 @@ describe("runTypeCheck: which commits run which projects (mt#5876)", () => {
     ["packages/domain/src/a.test.ts", [DOMAIN]],
     ["packages/shared/src/a.ts", [SHARED]],
     ["scripts/README.md", []],
+    [SCRIPTS, [SCRIPTS]],
+    [HOOKS, [HOOKS]],
+    ["tsconfig.json", ADDED],
+    ["bun.lock", ADDED],
+    ["services/reviewer/bun.lock", []],
   ])("a commit staging %s adds only the projects it belongs to", async (file, added) => {
     const commands = await commandsFor([file]);
 

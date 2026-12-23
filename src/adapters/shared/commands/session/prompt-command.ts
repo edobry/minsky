@@ -7,9 +7,14 @@ import { CommandCategory, type CommandDefinition } from "../../command-registry"
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { z } from "zod";
 import { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
+import { CONNECTOR_PROMPT_CALLER_ID } from "../../../../mcp/connector-caller";
 import { log } from "@minsky/shared/logger";
 import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
 import { resolveAgentHarness } from "@minsky/domain/runtime/harness-detection";
+import {
+  conversationIdFromAgentId,
+  resolveCallerActorId,
+} from "@minsky/domain/agent-identity/index";
 
 const promptCommandParams = {
   task: { schema: z.string(), description: "Task ID (required)", required: true },
@@ -130,6 +135,7 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
         harness: resolveAgentHarness({
           callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,
         }),
+        nameSkills: params.callerActorId === CONNECTOR_PROMPT_CALLER_ID,
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE the caller
@@ -203,6 +209,13 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
         await tracker.recordSubagentInvocation({
           taskId: session.taskId ?? normalizeTaskIdInput(task),
           subagentSessionId: sessionId,
+          // mt#5610: the owner from the start. A prompt handed to a worker outside
+          // the Agent tool gets no later write that could name it.
+          parentAgentSessionId: conversationIdFromAgentId(
+            resolveCallerActorId(
+              typeof params.callerActorId === "string" ? params.callerActorId : undefined
+            )
+          ),
           agentType: result.agentType ?? type,
           suggestedModel: result.suggestedModel ?? null,
           startedAt: new Date(),

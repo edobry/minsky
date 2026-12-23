@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-// PreToolUse hook: block session_pr_merge if no review exists on the PR,
+// PreToolUse hook: block session_pr_merge if the PR cannot be found (or GitHub
+// cannot be asked for it), no review exists on the PR,
 // the review lacks a spec verification or documentation impact section,
 // the review is stale (covers an older commit than PR HEAD),
 // no CI check_runs fired on the PR HEAD (mt#1309 webhook-miss regression detection),
@@ -17,7 +18,7 @@ import {
   type MergeGateOverrideFields,
   type RecordAndExit,
 } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import {
   deriveRepoFromGit,
@@ -1355,6 +1356,46 @@ export function evaluateSmokeStatus(
   return { deny: false };
 }
 
+/** What is known about a merge whose pull request this gate could not find. */
+export interface MissingPullRequest {
+  headBranch: string;
+  /** `owner/repo`, or null when it could not be read from `repoDir`. */
+  repo: string | null;
+  repoDir: string;
+  /** Why GitHub could not be asked. Absent when it answered that there is none. */
+  failure?: string;
+  /** The call names `task` and no `sessionId`, so naming the workspace can help. */
+  onlyTask: boolean;
+}
+
+/** The refusal for a merge without a pull request to check. Pure. */
+export function buildMissingPullRequestReason(missing: MissingPullRequest): string {
+  const { headBranch, repo, repoDir, failure, onlyTask } = missing;
+  const lead = `[${GUARD_NAME}] Merge refused: this check could not`;
+  if (!repo) {
+    const wayOut = onlyTask
+      ? "With only `task`, the repository comes from the shell's folder. Name the workspace of the " +
+        "task as well, with its full `sessionId`."
+      : "Check the `origin` remote of that folder.";
+    return (
+      `${lead} read the GitHub repository from the \`origin\` of ${repoDir}, so it could not look ` +
+      `for the pull request on ${headBranch}. ${wayOut}`
+    );
+  }
+  const answer = failure
+    ? `GitHub could not be asked: ${failure}`
+    : "GitHub answered that there is none.";
+  const otherBranch = onlyTask
+    ? " If the pull request is on a branch with another name, such as a Codex branch, name its " +
+      "workspace as well, with its full `sessionId`."
+    : "";
+  return (
+    `${lead} find an open pull request on ${headBranch} in ${repo}. ${answer}\n\n` +
+    `Check the name of the task or workspace in the call, and whether GitHub answers ` +
+    `(\`gh auth status\`).${otherBranch}`
+  );
+}
+
 /**
  * Entrypoint body, wrapped in an `async function` (mirrors
  * `check-task-spec-read.ts`'s established convention for this exact class of
@@ -1398,60 +1439,58 @@ async function main(): Promise<void> {
   // which source produced the id, and WARN rather than allow when neither does.
   const resolution = resolveMergeGateTaskId(input);
   fireLogContext.taskResolutionSource = resolution.source;
-  const task = resolution.taskId;
-  if (!task) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
-      },
-    });
-    // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (resolution.taskId === null) {
+    const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, resolution);
+    writeOutput(output);
+    // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
     // check. Neither a clean decision nor a crash: nothing broke, there was simply
     // nothing to check against.
-    return recordAndExit("warn");
+    return recordAndExit(decision);
   }
 
   // mt#2617 absorbed scope (mt#2653 item 5): derive owner/repo from the git
   // remote instead of hardcoding "edobry/minsky" (was hardcoded in 6 places
   // in this file).
   //
-  // mt#2810: this used to be a SILENT exit on failure — the one gate of the
-  // four that didn't surface a warning when repo derivation failed. That
-  // silence is exactly what made the git-ENOENT incident invisible: a
-  // crash-turned-fail-open and a clean "nothing to check here" looked
-  // identical from the outside. Now matches the other three gates
-  // (execution-evidence, deploy-verification, out-of-band): a loud,
-  // structured warning naming which check was skipped, instead of a silent
-  // allow.
-  const repo = deriveRepoFromGit(input.cwd);
-  if (!repo) {
+  // mt#5999: this gate refuses when it cannot find the pull request, whatever the
+  // reason. It is the one that requires a review, and it refuses already when the
+  // reviews or the required checks cannot be read. Letting the merge pass here was
+  // silent. The four sibling gates warn or allow; one refusal is enough.
+  const { headBranch, repoDir } = resolution;
+  const onlyTask = resolution.source === "tool_input" && !input.tool_input?.["sessionId"];
+  const refuseWithoutPullRequest = (repository: string | null, failure?: string) => {
+    const missing = { headBranch, repo: repository, repoDir, failure, onlyTask };
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        additionalContext:
-          "⚠️ [require-review-before-merge] Could not derive owner/repo from git remote — review-gate check skipped.",
+        permissionDecision: "deny",
+        permissionDecisionReason: buildMissingPullRequestReason(missing),
       },
     });
-    // mt#3920: `crashed` — repo derivation failed, so the gate could not run. The warn is
-    // a fail-open on a broken probe, not a verdict (same call as the sibling gates).
-    return recordAndExit("warn", undefined, "crashed");
+  };
+  const repo = deriveRepoFromGit(repoDir);
+  if (!repo) {
+    refuseWithoutPullRequest(null);
+    // mt#3920: `crashed` — the repository could not be read, so the gate could not run. The
+    // refusal is about a broken probe, not a verdict on a pull request.
+    return recordAndExit("deny", undefined, "crashed");
   }
-
-  const branch = resolution.headBranch ?? `task/${task.replace("#", "-")}`;
 
   // mt#2617: ONE call resolves pr/headSha/baseBranch together (was a
   // number+headRefOid-only TSV query). baseBranch resolves the PR's actual
   // base branch dynamically instead of the prior hardcoded "main" (mt#2653
   // item 5), used below by the branch-protection fetch.
-  const ref = resolvePrRefByBranch(repo, branch, { cwd: input.cwd });
-  // mt#3920: UNSET — no PR on the branch, so the review check never ran. Not clean-run
-  // evidence, and not a crash either.
-  if (!ref) return recordAndExit("allow");
+  const ref = resolvePrRefByBranch(repo, headBranch, { cwd: repoDir });
+  if (ref.status !== "found") {
+    const failure = ref.status === "failed" ? ref.error : undefined;
+    refuseWithoutPullRequest(repo, failure);
+    // mt#3920: GitHub's answer that there is none is a verdict on real data. A failed call is not.
+    return recordAndExit("deny", undefined, failure === undefined ? "decided" : "crashed");
+  }
   const { pr, headSha, baseBranch } = ref;
 
   // Get all reviews (include user.login for reviewer identity enforcement)
-  const reviewsJson = fetchReviewsRaw(repo, pr, { cwd: input.cwd });
+  const reviewsJson = fetchReviewsRaw(repo, pr, { cwd: repoDir });
   let reviews: Array<{
     body: string;
     commit_id: string;
@@ -1593,7 +1632,7 @@ async function main(): Promise<void> {
     stderr: "not fetched",
   };
   if (headSha) {
-    checkRunsResp = fetchCheckRunsRaw(repo, headSha, { cwd: input.cwd });
+    checkRunsResp = fetchCheckRunsRaw(repo, headSha, { cwd: repoDir });
     // mt#2888: audit line whenever the check-runs read came from the
     // forge-CLI fallback rather than the primary `gh api` call — visible
     // regardless of the eventual allow/deny outcome, so the transport
@@ -1613,7 +1652,7 @@ async function main(): Promise<void> {
     // the zero-check_runs path — which is already a denial, so an ordinary
     // merge pays nothing for it.
     const checkRunsResult = evaluateCheckRunsPresence(parseResult, pr, headSha, () =>
-      readMergeState(repo, pr, input.cwd)
+      readMergeState(repo, pr, repoDir)
     );
     if (checkRunsResult.deny && checkRunsResult.reason) {
       writeOutput({
@@ -1711,7 +1750,7 @@ async function main(): Promise<void> {
   } else if (headSha) {
     // mt#2617 absorbed scope (mt#2653 item 5): target the PR's actual base
     // branch (resolved above) instead of a hardcoded "main".
-    const protectionResp = fetchBranchProtectionRaw(repo, baseBranch, { cwd: input.cwd });
+    const protectionResp = fetchBranchProtectionRaw(repo, baseBranch, { cwd: repoDir });
     const protectionParseResult = parseBranchProtectionResponse(protectionResp);
     // Reuses the SAME per_page=100 check-runs fetch from the mt#1309
     // presence check above — see the mt#2617 comment there.

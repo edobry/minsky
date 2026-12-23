@@ -56,7 +56,7 @@
  * @see mem#1378 — the structural analysis this implements (its measurements are `verified-1b`;
  *   its design was `inferred` until this module)
  * @see docs/architecture/adr-008-attention-allocation-subsystem.md — the ask subsystem
- * @see mt#4926 — owns removing the machine-filed commit-authorization emission
+ * @see mt#4926 — removed the machine-filed commit-authorization emission
  * @see mt#3715 — owns whether `authorization.approve` stays policy-eligible; this registry is
  *   indifferent to how it lands (if the kind is removed, the router remains a registered
  *   disposer with an empty population, which is the correct end state)
@@ -82,13 +82,15 @@ export const DISPOSED_STATES: readonly DisposedState[] = ["closed", "cancelled",
  * and a query that does not separate them overstates one by ~170x and hides the other. Measured
  * 2026-09-10: 1,714 machine-filed against 10 agent-authored.
  *
- * Keyed on `metadata.commitMessage` — the marker `sessionCommit`'s emit site stamps
- * (`session/session-commands.ts`) and the one `isCommitAuthAsk` (`stale-suspended-close.ts`)
- * already uses, whose docblock calls it *"a designed-for-purpose marker, not a title
- * heuristic."* The first draft of this module keyed on the `"Commit authorization:"` title
- * prefix, which is precisely the heuristic that predicate exists to avoid. Verified equivalent
- * before switching: over all 1,724 policy-closed rows the two agree on 1,714 with **zero
- * disagreements** — so the change is a move to the designed marker, not a change of population.
+ * Historical since mt#4926: `sessionCommit` filed one such ask per commit until then, and
+ * files none now. The rows stay in the store, so every query over it still has to separate them.
+ *
+ * Keyed on `metadata.commitMessage` — the marker `sessionCommit` stamped on each of them,
+ * designed for this purpose rather than a title heuristic. The first draft of this module keyed
+ * on the `"Commit authorization:"` title prefix, which is precisely that heuristic. Verified
+ * equivalent before switching: over all 1,724 policy-closed rows the two agree on 1,714 with
+ * **zero disagreements** — so the change is a move to the designed marker, not a change of
+ * population.
  */
 export const MACHINE_FILED_SQL_PREDICATE = "metadata->>'commitMessage' is not null";
 
@@ -218,30 +220,8 @@ export const DISPOSER_REGISTRY: readonly DisposerRegistration[] = [
     reviewCadence: "per-calibration-review",
   },
   {
-    id: "stale-suspended-close",
-    file: "packages/domain/src/ask/stale-suspended-close.ts",
-    symbol: "runStaleSuspendedAskCloseSweep",
-    // `expired`, not `closed` — the single write is `repo.transition(ask.id, "expired")` at
-    // :283. The module's own counters are named `closedParentTerminal` / `closedSuperseded`,
-    // which is what made `closed` the plausible-looking registration; the counter names
-    // describe the TRIGGER, the transition describes the STATE. Registering the state the
-    // module is named after rather than the one it writes would have left the expired
-    // population unreviewed.
-    disposes: ["expired"],
-    eventStream: {
-      eventType: null,
-      gap: "No emission traced as of 2026-09-10; enrolled so the gap is declared rather than absent.",
-    },
-    populationQuery: {
-      // Its two responders are declared in the module as RESPONDER_PARENT_TERMINAL and
-      // RESPONDER_SUPERSEDED — both `system:`-prefixed, so both satisfy the predicate's
-      // "responder that is not operator" clause. Scoped to `expired` to match what it writes.
-      sql: `${POLICY_CLOSED_BASE} where state = 'expired' and responder like 'system:%' group by 1`,
-      separates: ["machine-filed commit authorization", "agent-authored decisions"],
-    },
-    reviewCadence: "per-calibration-review",
-  },
-  {
+    // Also the site of the stale-suspended sweep's closes (`stale-suspended-close.ts`), which
+    // writes no terminal state of its own since mt#4926 removed its TTL expiry.
     id: "close-as-resolved",
     file: "packages/domain/src/ask/close-as-resolved.ts",
     symbol: "closeAskAsResolved",
@@ -318,9 +298,9 @@ export const NON_DISPOSER_TERMINAL_WRITERS: Record<string, string> = {
  * both-directions test below caught it.
  *
  * What they actually call: `advancement.ts` → `persistRouteOutcome`; `close-as-resolved.ts` →
- * `respondAndClose` / `close` / `recordCancellation` / `transition`; `stale-suspended-close.ts`
- * → `transition`. A census keyed only on the `state: "closed"` literal would miss all of them,
- * because they hand a state to a repository helper rather than writing the literal.
+ * `respondAndClose` / `close` / `recordCancellation` / `transition`. A census keyed only on the
+ * `state: "closed"` literal would miss both, because they hand a state to a repository helper
+ * rather than writing the literal.
  */
 const DISPOSAL_WRITE_CALLS = [
   "persistRouteOutcome(",

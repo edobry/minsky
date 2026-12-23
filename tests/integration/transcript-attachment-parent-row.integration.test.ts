@@ -5,21 +5,14 @@
  *
  * The defect IS a foreign-key constraint:
  * `agent_transcript_attachments.agent_session_id` references
- * `agent_transcripts.agent_session_id`, and the ingest writes attachments
- * BEFORE the transcript upsert that would create that parent row (deliberately,
- * per mt#3278 — writing them after the upsert would put them past the
- * high-water mark, where a failure is never retried). On a conversation's FIRST
- * ingest there was therefore no row to reference, so the insert violated the FK
- * and aborted the whole ingest.
+ * `agent_transcripts.agent_session_id`. The ingest used to write the attachments
+ * of a new conversation before the row they refer to, and aborted.
  *
  * The ingest-service unit suite runs against a hand-rolled fake DB that records
- * statements without evaluating them — it cannot enforce an FK, so a unit test
- * asserting "the attachment insert succeeds" would pass no matter what the write
- * order was (the "check whose passing output is silence" shape). The unit suite
- * therefore pins the write ORDER
- * (`agent-transcript-ingest-service.test.ts` — "creates the parent transcript
- * row before inserting attachments on first ingest"), and this test pins the
- * constraint that makes the order matter.
+ * statements without evaluating them, so it can only pin the write ORDER
+ * (`agent-transcript-ingest-service.test.ts` — "writes the transcript row before
+ * the attachments that refer to it"). This test pins the constraint that makes
+ * the order matter.
  *
  * Skips (does not fail) without a database:
  *
@@ -27,7 +20,6 @@
  *   INTEGRATION_POSTGRES_URL=<postgres connection string>
  *
  * @see mt#3482 — the fix this guards
- * @see mt#3278 — why attachments are written before the transcript upsert
  * @see tests/integration/transcript-metadata-fill-if-null.integration.test.ts — sibling, same job
  */
 import { describe, test, expect, afterAll } from "bun:test";
@@ -74,9 +66,7 @@ if (process.env.RUN_INTEGRATION_TESTS && BRANCH_URL) {
   }
 
   /**
-   * The parent-row insert exactly as §3a performs it: real metadata, and
-   * deliberately NO `transcript` / `lastIngestedJsonlTimestamp` / `ingestedAt`
-   * (the watermark must still advance only in the upsert).
+   * A conversation's row without a transcript.
    */
   async function insertParentRow(agentSessionId: ConversationId): Promise<void> {
     await db

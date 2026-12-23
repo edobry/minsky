@@ -5,19 +5,29 @@
  * started. The supervisor that runs it (the cockpit tray app) respawns it
  * whenever the process exits, and respawns a clean exit at once without
  * counting a crash. So the reviewer picks up a merged change by exiting: once
- * the checkout's HEAD has moved since startup AND the commits in between touch
- * the reviewer's deploy surface, it waits until no review is in flight and
- * exits 0. The respawned process runs the updated checkout.
+ * the checkout's HEAD has moved since startup AND the commits in between change
+ * a file the reviewer loads, it starts no more reviews, lets the running ones
+ * finish and exits 0. The respawned process runs the updated checkout and
+ * starts the reviews that were requested meanwhile.
  *
- * Which files count is `filesThatStaleTheReviewer`, shared with the cockpit's
- * Reviewer card. "Touches the reviewer's deploy surface" is decided there by
- * `findAffectedServices`, the predicate the post-merge deploy check uses to decide that a merge must be
- * verified against the reviewer. The two have to agree: that check passes only
- * when the reviewer STARTED after the merge, so a merge it attributes to the
- * reviewer but that did not restart the reviewer could never be verified. One
- * predicate for both makes "must be verified" imply "will restart", including
- * for a change that only touches tests or configuration. The cost is a restart
- * the running code did not strictly need, taken while idle.
+ * ## Why it stops starting reviews (mt#5914)
+ *
+ * It used to go on starting reviews while it waited for a moment without any.
+ * With many pull requests that moment did not come, and after 30 minutes the
+ * exit cut off everything that ran: 17 of 18 reviews on 2026-12-22. Now the
+ * wait ends when the reviews that run already have ended, usually within
+ * minutes, and a request that arrives meanwhile waits that long at most.
+ *
+ * Letting an old and a new process run side by side would avoid that wait.
+ * Against it: only one process may renew the ChatGPT sign-in
+ * (`openai-subscription-auth.ts`), and both the tray and `local-start.ts` own
+ * one process and one port.
+ *
+ * Which files count is decided by what the reviewer loads, by the rule in
+ * `packages/domain/src/deployment/restart-rule.ts`. The cockpit's
+ * Reviewer card and the check after a merge use that rule too. They have to
+ * agree: that check passes only when the reviewer STARTED after the merge, so a
+ * merge it named the reviewer for without a restart could never be verified.
  *
  * This is the reviewer's counterpart of the MCP daemon's staleness detector
  * (`src/mcp/staleness-detector.ts`) and the cockpit daemon's tray watcher
@@ -31,13 +41,15 @@
 
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { filesThatStaleTheReviewer } from "@minsky/domain/deployment/reviewer-restart-rule";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { filesThatRestartInSlices } from "@minsky/domain/deployment/restart-rule";
+import { StaleDecision, type StaleFilesFn } from "@minsky/domain/deployment/stale-decision";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { readGitHead } from "./runtime-identity";
 
-// Defined in the domain so the cockpit's Reviewer card decides with the same function (mt#5532).
-export { filesThatStaleTheReviewer };
+/** The changed files the reviewer loads, worked out beside its other work. */
+const staleFilesOfTheReviewer: StaleFilesFn = (changedFiles, repoRoot) =>
+  filesThatRestartInSlices("reviewer", changedFiles, repoRoot);
 
 /** How often the checkout's HEAD is re-read while nothing is pending. */
 const DEFAULT_CHECK_INTERVAL_MS = 60_000;
@@ -46,10 +58,11 @@ const DEFAULT_CHECK_INTERVAL_MS = 60_000;
 const DEFAULT_IDLE_POLL_MS = 2_000;
 
 /**
- * The longest a pending exit waits for an idle moment. Reviews take minutes
- * and a busy stretch can chain several, so the wait is generous; past it the
- * exit proceeds through the graceful drain, which lets the reviews then in
- * flight finish (bounded by the drain timeout) while refusing new ones.
+ * The longest a pending exit waits for the running reviews. As long as one Claude
+ * run may take (`CLAUDE_CLI_REVIEW_TIMEOUT_MS`), and the graceful drain that
+ * follows adds its own time, so a review that is still working is not cut off:
+ * its own limit ends it first. Measured on 2026-12-22, half of the Claude runs
+ * took up to 190 seconds, 95 of 100 up to 378, and the longest 774.
  */
 const DEFAULT_BUSY_CAP_MS = 30 * 60_000;
 
@@ -127,6 +140,8 @@ export interface StalenessExitOptions {
   startCommit: string | null;
   /** Reviews and other tracked work in flight right now. */
   inflightCount: () => number;
+  /** A restart is due: start no more reviews. Called once, before the wait for the running ones. */
+  onPending: () => void;
   /** Shut down gracefully and exit 0. Called at most once. */
   requestExit: (request: StaleExitRequest) => void;
   log: StalenessExitLog;
@@ -134,6 +149,8 @@ export interface StalenessExitOptions {
   env?: Record<string, string | undefined>;
   readHead?: (cwd: string) => string | null;
   changedFiles?: ChangedFilesFn;
+  /** Which of the changed files make the reviewer stale. */
+  staleFiles?: StaleFilesFn;
   now?: () => number;
   checkIntervalMs?: number;
   idlePollMs?: number;
@@ -169,10 +186,13 @@ function isDisabled(env: Record<string, string | undefined>): boolean {
  * Watches the checkout and asks for an exit once the running code is stale and
  * no review is in flight.
  *
- * `tick()` is one step of the decision and takes no time of its own beyond two
- * short git calls; `start()` runs it on a timer. Every failure inside a tick
- * reads as "not stale": this runs beside live reviews and must never be the
- * reason one fails.
+ * `tick()` is one step; `start()` runs it on a timer. A step takes two short git
+ * calls. Working out what the reviewer loads reads some 400 files, so that runs
+ * in slices beside the other work and a later step acts on the result.
+ *
+ * When git cannot answer, the next check asks again. When the rule cannot, the
+ * reviewer counts as stale. Neither ever throws into the timer: this runs beside
+ * live reviews and must never be the reason one fails.
  */
 export class StalenessExit {
   private state: State = { kind: "watching" };
@@ -180,6 +200,7 @@ export class StalenessExit {
   /** A HEAD already compared with the start commit and found not to touch the reviewer. */
   private lastIrrelevantHead: string | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly decision: StaleDecision;
 
   private readonly repoRoot: string;
   private readonly env: Record<string, string | undefined>;
@@ -199,6 +220,12 @@ export class StalenessExit {
     this.checkIntervalMs = options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
     this.idlePollMs = options.idlePollMs ?? DEFAULT_IDLE_POLL_MS;
     this.busyCapMs = options.busyCapMs ?? DEFAULT_BUSY_CAP_MS;
+    this.decision = new StaleDecision(options.staleFiles ?? staleFilesOfTheReviewer, (err) =>
+      options.log.warn("staleness_exit.decision_error", {
+        event: "staleness_exit.decision_error",
+        error: getLoggableErrorSummary(err),
+      })
+    );
   }
 
   /** Why the watcher will not run, or null when it will. */
@@ -279,6 +306,7 @@ export class StalenessExit {
   private checkForStaleness(): void {
     const startCommit = this.options.startCommit;
     if (startCommit === null || this.disabledReason() !== null) return;
+    if (this.decision.isRunning()) return;
 
     const now = this.now();
     if (this.lastHeadCheckAt !== null && now - this.lastHeadCheckAt < this.checkIntervalMs) return;
@@ -292,15 +320,25 @@ export class StalenessExit {
     // remembering this HEAD as harmless.
     if (changed === null) return;
 
-    const relevant = filesThatStaleTheReviewer(changed);
-    if (relevant.length === 0) {
-      this.lastIrrelevantHead = head;
-      return;
-    }
+    this.decision.decide(changed, this.repoRoot, (relevant) => {
+      if (relevant.length === 0) this.lastIrrelevantHead = head;
+      else this.waitForRunningReviews(startCommit, head, relevant);
+    });
+  }
 
+  /** Resolves once no decision is being made. */
+  async settled(): Promise<void> {
+    await this.decision.settled();
+  }
+
+  private waitForRunningReviews(
+    startCommit: string,
+    head: string,
+    relevant: readonly string[]
+  ): void {
     this.state = {
       kind: "pending",
-      since: now,
+      since: this.now(),
       currentCommit: head,
       changedFiles: relevant.slice(0, MAX_REPORTED_FILES),
       changedFileCount: relevant.length,
@@ -313,6 +351,7 @@ export class StalenessExit {
       changedFiles: relevant.slice(0, MAX_REPORTED_FILES),
       inflightCount: this.options.inflightCount(),
     });
+    this.options.onPending();
   }
 
   private exitWhenIdle(pending: Extract<State, { kind: "pending" }>): void {

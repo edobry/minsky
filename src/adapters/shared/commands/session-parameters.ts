@@ -155,9 +155,8 @@ export const sessionUpdateCommandParams = composeParams(
     pushTimeoutMs: {
       schema: z.number().int().positive(),
       description:
-        "Override the push-phase wall-clock bound in milliseconds. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). " +
-        "On timeout, the remote branch head is verified directly via `git ls-remote` before " +
-        "reporting an outcome — see pushConfirmedVia/pushUnconfirmed in mt#3177/mt#3205.",
+        "Override the push-phase wall-clock bound in milliseconds. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. " +
+        "On timeout the push is stopped, and the remote branch is read before the outcome is reported.",
       required: false,
     },
   }
@@ -302,9 +301,8 @@ export const sessionCommitCommandParams = composeParams(
     pushTimeoutMs: {
       schema: z.number().int().positive(),
       description:
-        "Override the push-phase wall-clock bound in milliseconds. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). " +
-        "On timeout (mt#3177), the remote branch head is verified directly via `git ls-remote` " +
-        "before reporting an outcome — see the `pushConfirmedVia`/`pushUnconfirmed` result fields.",
+        "Override the push-phase wall-clock bound in milliseconds. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. " +
+        "On timeout the push is stopped, and the remote branch is read before the outcome is reported in `pushState`.",
       required: false,
     },
     // mt#3021 SC3: justification required to push a commit whose staged

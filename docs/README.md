@@ -9,7 +9,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 - [**Main README**](../README.md) — project overview, installation, and basic usage
 - [**CONTRIBUTING.md**](../CONTRIBUTING.md) — TypeScript dev setup, testing, and the project record stack
 - [**CLAUDE.md**](../CLAUDE.md) — instructions for AI agents working in this codebase
-- [**Bun Optimization Setup**](./bun-optimization-setup.md) — disk space optimization (60-90% savings)
+- [**Disk space of `node_modules`**](./bun-optimization-setup.md) — how Bun shares packages between workspaces, and why the defaults stay
 
 ## Core Concepts
 

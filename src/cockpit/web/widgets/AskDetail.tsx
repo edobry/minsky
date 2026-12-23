@@ -24,6 +24,7 @@ import { Link } from "react-router-dom";
 import { entityToPath, type RoutableEntityType } from "../lib/entity-codec";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import { resolveChosenOption } from "../lib/ask-response";
+import { defaultOptionLabels } from "../lib/ask-groups";
 import { readCredentialRequest } from "@minsky/shared/credential-request";
 import { CredentialRequestForm } from "./CredentialRequestForm";
 import { readAppGrantRequest } from "@minsky/shared/app-grant-request";
@@ -604,6 +605,7 @@ export function AskDetail(props: AskDetailProps) {
     ask.kind === "quality.review";
 
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const defaultLabels = defaultOptionLabels(ask.kind);
   // A credential request has no letter options: the form owns Save, and Decline
   // is rendered there rather than as a bare "B) Deny". Zeroing the count here
   // rather than gating the button map keeps one source of truth for "how many
@@ -783,7 +785,9 @@ export function AskDetail(props: AskDetailProps) {
 
             {!ask.options && ask.kind === "authorization.approve" && !credentialRequest && (
               <div className="text-sm text-muted-foreground">
-                <p>A) Approve &nbsp; B) Deny</p>
+                <p>
+                  A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
+                </p>
               </div>
             )}
 
@@ -819,7 +823,9 @@ export function AskDetail(props: AskDetailProps) {
             )}
             {!ask.options && ask.kind === "quality.review" && (
               <div className="text-sm text-muted-foreground">
-                <p>A) Approve &nbsp; B) Request changes</p>
+                <p>
+                  A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
+                </p>
               </div>
             )}
 
@@ -827,7 +833,7 @@ export function AskDetail(props: AskDetailProps) {
               <AnswerChoice
                 options={Array.from({ length: optionCount }, (_, i) => {
                   const letter = letters[i] ?? "?";
-                  const rawLabel = ask.options?.[i]?.label ?? (i === 0 ? "Approve" : "Deny");
+                  const rawLabel = ask.options?.[i]?.label ?? defaultLabels[i] ?? "";
                   const name = `${letter}) ${stripOptionLetterPrefix(rawLabel)}`;
                   return {
                     letter,

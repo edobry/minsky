@@ -35,10 +35,13 @@ import requireHookDomainBootstrap from "./eslint-rules/require-hook-domain-boots
 import requireGuardOutcomeInFireLog from "./eslint-rules/require-guard-outcome-in-fire-log.js";
 import noNodeImportInCockpitWeb from "./eslint-rules/no-node-import-in-cockpit-web.js";
 import requireRegisteredCockpitLoop from "./eslint-rules/require-registered-cockpit-loop.js";
+import requireIsolatedServiceStart from "./eslint-rules/require-isolated-service-start.js";
 import noSilentCatch from "./eslint-rules/no-silent-catch.js";
 import preferLoggableErrorSummary from "./eslint-rules/prefer-loggable-error-summary.js";
 import requireSubprocessNetworkTimeout from "./eslint-rules/require-subprocess-network-timeout.js";
 import noSpyPatching from "./eslint-rules/no-spy-patching.js";
+import noDbCallInLoop from "./eslint-rules/no-db-call-in-loop.js";
+import noUnguardedBulkUpsert from "./eslint-rules/no-unguarded-bulk-upsert.js";
 
 // === RAW COLOR ENFORCEMENT IN COCKPIT (mt#2916) — declared coverage ===
 // The blessed healthy/warning raw-Tailwind-palette exception from
@@ -211,6 +214,7 @@ const COCKPIT_NODE_IMPORT_GUARD_OPTIONS = {
 // block having registered the rule first) without tripping that error.
 const TSX_CUSTOM_PLUGIN = {
   rules: {
+    "no-non-ascii-identifiers": noNonAsciiIdentifiers,
     "no-raw-console": noRawConsole,
     "no-raw-colors-in-cockpit": noRawColorsInCockpit,
     "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
@@ -355,10 +359,13 @@ export default [
           "require-guard-outcome-in-fire-log": requireGuardOutcomeInFireLog,
           "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
           "require-registered-cockpit-loop": requireRegisteredCockpitLoop,
+          "require-isolated-service-start": requireIsolatedServiceStart,
           "no-silent-catch": noSilentCatch,
           "prefer-loggable-error-summary": preferLoggableErrorSummary,
           "require-subprocess-network-timeout": requireSubprocessNetworkTimeout,
           "no-spy-patching": noSpyPatching,
+          "no-db-call-in-loop": noDbCallInLoop,
+          "no-unguarded-bulk-upsert": noUnguardedBulkUpsert,
         },
       },
     },
@@ -991,6 +998,8 @@ export default [
       // to the `no-raw-console` migration intent.
       "no-undef": "off",
       "no-unused-vars": "off",
+      // The ensure-ascii-code-symbols rule no longer loads by path, so lint holds it here too.
+      "custom/no-non-ascii-identifiers": "error",
     },
   },
   // === custom/no-raw-console — additional CLI / test-utility excludes (mt#1960) ===
@@ -1240,6 +1249,16 @@ export default [
       "custom/require-hook-domain-bootstrap": "error",
     },
   },
+  // === SERVICES STARTED BY SCRIPTS AND TESTS (mt#5971) ===
+  // A Minsky service started with the inherited environment connects to the configured database,
+  // which on the principal's Mac is the live one. The helper that prevents it, and what the rule
+  // accepts instead, are described in the rule.
+  {
+    files: ["scripts/**/*.ts", "tests/**/*.ts", "services/*/scripts/**/*.ts"],
+    rules: {
+      "custom/require-isolated-service-start": "error",
+    },
+  },
   // === GUARD-OUTCOME MARKER ON FIRE-LOG WRITERS (mt#3920) ===
   // A hook that writes fire-log records must set `guardOutcome` somewhere.
   // mt#3892 made the field guard-health's ONLY clean-run evidence and added it
@@ -1291,6 +1310,23 @@ export default [
     ignores: ["src/cockpit/web/**", "**/*.test.ts"],
     rules: {
       "custom/require-registered-cockpit-loop": "error",
+    },
+  },
+  // mt#5949 — wasteful database access gives the right result, so nothing else notices it.
+  // Service code only. A script under `scripts/` is started by hand and may go row by row,
+  // and tests seed their data that way.
+  {
+    files: [
+      "packages/*/src/**/*.ts",
+      "src/**/*.ts",
+      "services/*/src/**/*.ts",
+      // The generated copies too: they carry the disable comments of their source.
+      "{.minsky,.claude,.codex}/hooks/**/*.ts",
+    ],
+    ignores: ["src/cockpit/web/**", "**/*.test.ts", "**/__fixtures__/**"],
+    rules: {
+      "custom/no-db-call-in-loop": "error",
+      "custom/no-unguarded-bulk-upsert": "error",
     },
   },
   {

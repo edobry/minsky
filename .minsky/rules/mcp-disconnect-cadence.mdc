@@ -152,9 +152,11 @@ the tracker now distinguishes (mt#1682):
 
 `triggerStaleSignal` (`src/mcp/server.ts`) does not exit immediately once
 staleness is detected. It tracks an in-flight request counter and defers
-`process.exit(0)` until the first IDLE GAP (counter reaches 0), bounded by a
-hard cap (`staleDrainCapMs`, default 30s) so a continuously-busy server
-cannot postpone the exit indefinitely.
+`process.exit(0)` until the first IDLE GAP (counter reaches 0). A
+continuously-busy server exits at the latest when the calls that were running
+as it noticed have used up their own limits (`src/mcp/call-limits.ts`: 31
+minutes, up to 61 if one asked to wait longer). Over HTTP a call still open
+then gets an error that says it may have taken effect.
 
 **mt#2830 fix:** requests that ARRIVE during the drain window — after
 staleness was detected but before the process actually exits — are served

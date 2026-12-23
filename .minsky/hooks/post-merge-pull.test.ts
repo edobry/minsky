@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkDenial, parseCommands } from "./block-git-gh-cli";
 import { runHook } from "./post-merge-pull";
 
 // ---------------------------------------------------------------------------
@@ -92,6 +93,15 @@ function expectReportedLock(message: string, cwd: string, lockFile: string, comm
   expect(message).toContain(lockFile);
   expect(message).toContain("do not delete it");
   expect(message).not.toMatch(/stale|\brm\b|remove/i);
+}
+
+/** Tells agents what to do instead of `command`, without a command that our git guard refuses. */
+function expectAgentAdvice(message: string, command: string, advice: string) {
+  expect(parseCommands(command).map((parsed) => checkDenial(parsed, "bash"))).not.toContain(null);
+  const forAgents = message.split(command)[1]?.match(/\(agents: ([^)]*)\)/)?.[1] ?? "";
+  expect(forAgents).toContain(advice);
+  expect(forAgents).toContain("tell the user");
+  expect(forAgents).not.toMatch(/`git |MINSKY_HOOK_OVERRIDE/);
 }
 
 /** The command for an overlapping update that stopped halfway. */
@@ -216,6 +226,29 @@ describe("runHook — clean tree", () => {
     const diff = { ...OK, stdout: "src/foo.ts\nsrc/bar.ts" };
 
     expect(runStubbed({ head: [SHA_A, SHA_B], pull: OK, diff }).stdout).toContain(SOURCE_WARNING);
+  });
+
+  it("reports a background build that did not succeed, as it was before this pull", () => {
+    const problem = "the build of abc123456, started 10:00, was stopped before it was done";
+    const calls: string[] = [];
+    let stdout = "";
+    runHook(
+      (cmd) => {
+        calls.push(cmd[1] ?? "");
+        return { ...OK, stdout: cmd[1] === "rev-parse" ? SHA_A : "" };
+      },
+      PROJECT,
+      {
+        writeStdout: (text) => (stdout += text),
+        buildProblem: (cwd) => {
+          calls.push("build problem");
+          return cwd === PROJECT ? problem : null;
+        },
+      }
+    );
+    expect(calls.indexOf("build problem")).toBeLessThan(calls.indexOf("pull"));
+    expect(visibleMessage(stdout)).toContain(`- ${problem}`);
+    expect(visibleMessage(stdout)).toContain("bun scripts/build-after-merge.ts");
   });
 
   it("does not warn when only other files changed", () => {
@@ -862,6 +895,7 @@ describe("runHook — lock held past the limit", () => {
     // The commands that the message names work even if a second update changed the same line.
     checkout.publish("other.txt", "SECOND CHANGE");
     const installed = result.visible.match(/`git merge --ff-only (\w+)`/)?.[1] ?? "";
+    expectAgentAdvice(result.visible, `git merge --ff-only ${installed}`, "mcp__minsky__git_pull");
     git(checkout.work, "merge", "--ff-only", installed);
     git(checkout.work, ...UPDATE_COMMAND.split(" ").slice(1));
     expect(checkout.upToDate()).toBe(true);
@@ -869,6 +903,24 @@ describe("runHook — lock held past the limit", () => {
     expect(checkout.text()).toBe(EDITED_LOCALLY);
     expect(checkout.status()).toBe(UNSTAGED);
     expect(checkout.stashes()).toEqual(stashes);
+  });
+
+  it.each([
+    ["is enough when nothing else changed", false],
+    ["is refused and changes nothing when a second update changed the same file", true],
+  ])("the pull that agents are told to run alone %s", (_name, secondUpdate) => {
+    const checkout = checkoutWithEdit("unrelated");
+    run(checkout, { before: atStep(PULL, () => checkout.lock(HEAD_LOCK)) });
+    checkout.unlock(HEAD_LOCK);
+    if (secondUpdate) checkout.publish("other.txt", "SECOND CHANGE");
+    const before = snapshot(checkout);
+
+    const pull = tryGit(checkout.work, UPDATE_COMMAND.split(" ").slice(1));
+
+    expect(pull.exitCode === 0).toBe(!secondUpdate);
+    expect(checkout.upToDate()).toBe(!secondUpdate);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    if (secondUpdate) expect(snapshot(checkout)).toEqual(before);
   });
 
   it("two locks during an overlapping update: says that the files are ahead", () => {
@@ -1061,6 +1113,7 @@ describe("runHook — entry left by the version of this hook that stashed", () =
 
     expect(result.visible).toContain(recent);
     expect(result.visible).toContain("notes.txt");
+    expectAgentAdvice(result.visible, `git stash apply ${recent}`, "the git guard refuses it");
     for (const sha of old) expect(result.visible).not.toContain(sha);
     expect(checkout.stashes()).toEqual([recent, ...old]);
     expect(checkout.upToDate()).toBe(true);

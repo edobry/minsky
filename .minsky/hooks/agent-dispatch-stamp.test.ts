@@ -3,12 +3,11 @@ import { describe, expect, test } from "bun:test";
 import {
   DISPATCH_STAMP_VERSION,
   HOOK_UNKNOWN_AGENT_TYPE,
-  buildDispatchStamp,
   decideDispatchRecording,
   extractMinskySessionIdFromPrompt,
   findStampInTranscriptLines,
   parseDispatchStamp,
-  stampPrompt,
+  type DispatchStamp,
 } from "./agent-dispatch-stamp";
 import { UNKNOWN_AGENT_TYPE } from "../../src/mcp/subagent-dispatch-tracker";
 
@@ -17,13 +16,17 @@ const STAMP = {
   parentToolUseId: "toolu_01HFmYeonk1aZCcGM9VMt2VD",
 };
 
+/** The marker as launches carried it until mt#5792. Nothing in production writes it now. */
+const stampText = (stamp: DispatchStamp) =>
+  `<!-- ${DISPATCH_STAMP_VERSION} parent=${stamp.parentAgentSessionId} tool_use=${stamp.parentToolUseId} -->`;
+
 describe("dispatch stamp format", () => {
   test("round-trips through build and parse", () => {
-    expect(parseDispatchStamp(buildDispatchStamp(STAMP))).toEqual(STAMP);
+    expect(parseDispatchStamp(stampText(STAMP))).toEqual(STAMP);
   });
 
   test("parses out of surrounding prose, not just a bare stamp", () => {
-    const text = `Do the thing.\n\n${buildDispatchStamp(STAMP)}\n`;
+    const text = `Do the thing.\n\n${stampText(STAMP)}\n`;
     expect(parseDispatchStamp(text)).toEqual(STAMP);
   });
 
@@ -32,7 +35,7 @@ describe("dispatch stamp format", () => {
     // stamp has to come through `JSON.stringify` byte-for-byte. If a future
     // format change introduces a quote or backslash, this fails here rather
     // than silently breaking the join in production.
-    const encoded = JSON.stringify({ content: `prompt\n\n${buildDispatchStamp(STAMP)}` });
+    const encoded = JSON.stringify({ content: `prompt\n\n${stampText(STAMP)}` });
     expect(parseDispatchStamp(encoded)).toEqual(STAMP);
   });
 
@@ -43,26 +46,8 @@ describe("dispatch stamp format", () => {
   });
 
   test("does not match a different stamp version", () => {
-    const other = buildDispatchStamp(STAMP).replace(DISPATCH_STAMP_VERSION, "minsky:dispatch:v0");
+    const other = stampText(STAMP).replace(DISPATCH_STAMP_VERSION, "minsky:dispatch:v0");
     expect(parseDispatchStamp(other)).toBeNull();
-  });
-});
-
-describe("stampPrompt", () => {
-  test("appends the stamp, leaving the original prompt as the leading text", () => {
-    const stamped = stampPrompt("Do the thing.", STAMP);
-    expect(stamped.startsWith("Do the thing.")).toBe(true);
-    expect(parseDispatchStamp(stamped)).toEqual(STAMP);
-  });
-
-  test("is idempotent — a re-dispatch cannot accumulate stamps or overwrite the first", () => {
-    const once = stampPrompt("Do the thing.", STAMP);
-    const twice = stampPrompt(once, {
-      parentAgentSessionId: "different-session",
-      parentToolUseId: "toolu_different",
-    });
-    expect(twice).toBe(once);
-    expect(parseDispatchStamp(twice)).toEqual(STAMP);
   });
 });
 
@@ -72,10 +57,10 @@ describe("findStampInTranscriptLines", () => {
     // record, and an assistant line can quote it back later. Last-wins would
     // therefore read the echo instead of the dispatch.
     const lines = [
-      JSON.stringify({ type: "user", content: `task\n\n${buildDispatchStamp(STAMP)}` }),
+      JSON.stringify({ type: "user", content: `task\n\n${stampText(STAMP)}` }),
       JSON.stringify({
         type: "assistant",
-        content: buildDispatchStamp({
+        content: stampText({
           parentAgentSessionId: "echoed",
           parentToolUseId: "toolu_echoed",
         }),
@@ -85,12 +70,28 @@ describe("findStampInTranscriptLines", () => {
   });
 
   test("skips malformed lines rather than throwing", () => {
-    const lines = ["{not json", "", JSON.stringify({ content: buildDispatchStamp(STAMP) })];
+    const lines = ["{not json", "", JSON.stringify({ type: "user", content: stampText(STAMP) })];
     expect(findStampInTranscriptLines(lines)).toEqual(STAMP);
   });
 
+  test("ignores a stamp the worker only read later, in a file or another chat", () => {
+    // Since mt#5792 an opening prompt carries no stamp, so a quoted one would otherwise be
+    // taken for this worker's own and close another worker's row.
+    const lines = [
+      JSON.stringify({ type: "attachment", content: stampText(STAMP) }),
+      JSON.stringify({ type: "user", content: "Find the parser." }),
+      JSON.stringify({
+        type: "user",
+        content: [{ type: "tool_result", content: stampText(STAMP) }],
+      }),
+    ];
+    expect(findStampInTranscriptLines(lines)).toBeNull();
+  });
+
   test("returns null for a transcript with no stamp (pre-mt#2292 subagent)", () => {
-    expect(findStampInTranscriptLines([JSON.stringify({ content: "hello" })])).toBeNull();
+    expect(
+      findStampInTranscriptLines([JSON.stringify({ type: "user", content: "hello" })])
+    ).toBeNull();
     expect(findStampInTranscriptLines([])).toBeNull();
   });
 });

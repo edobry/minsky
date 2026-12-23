@@ -18,6 +18,9 @@
  *   about to renew is the cheapest to spend), then coverage, then input order.
  * - **Pins and preferences are the caller's.** Eligibility already evaluates a pin alone, so a
  *   pinned exceed waits instead of substituting; a preference reorders within a class only.
+ * - **A recorded reset can lead hard work (mt#5589).** An option the caller names in
+ *   `resetBacked` ranks right after a preference, and its tight fit ranks with the fits. It
+ *   changes the order only: no fit, balance or headroom, and an exceeding option stays out.
  * - **Nothing identity-derived leaves.** Output names assignments by the caller's handle.
  */
 import { z } from "zod";
@@ -47,6 +50,8 @@ const MODERATE_COVERAGE = 0.8;
 export const MIN_PACE_SPAN_MS = 90_000;
 const ESTIMATE_KEY = /^([a-z][a-z0-9:.-]{0,39})\/([1-9][0-9]{0,5})$/;
 const HANDLE = /^[a-z][a-z0-9-]{0,31}$/;
+const MODEL = /^[a-z][a-z0-9.-]{0,31}$/;
+const MAX_RESET_BACKED = 4;
 
 export type DemandBound = "low" | "median" | "high";
 const BOUNDS: readonly DemandBound[] = ["low", "median", "high"];
@@ -96,6 +101,10 @@ const requestSchema = z.strictObject({
     .max(16)
     .optional(),
   nextCheckHint: z.int().nullable().optional(),
+  resetBacked: z
+    .array(z.strictObject({ account: z.string().regex(HANDLE), model: z.string().regex(MODEL) }))
+    .max(MAX_RESET_BACKED)
+    .optional(),
 });
 
 export interface RecommendationRequest {
@@ -116,6 +125,11 @@ export interface RecommendationRequest {
   readonly unassessed?: readonly Unassessed[];
   /** When the caller's own check policy next allows a refresh (epoch ms). */
   readonly nextCheckHint?: number | null;
+  /**
+   * Assignments whose use a recorded, unused reset gives back, to rank first while they fit. The
+   * caller decides when that applies (see `reset-strategy.ts`); a name with no option is ignored.
+   */
+  readonly resetBacked?: readonly { readonly account: string; readonly model: string }[];
 }
 
 export interface Unassessed {
@@ -129,6 +143,7 @@ export type ReasonCode =
   | "pinned"
   | "pin-ineligible"
   | "preferred"
+  | "reset-backed"
   | "renews-sooner"
   | "fits"
   | "fits-tight"
@@ -202,6 +217,8 @@ export interface RankedOption {
   readonly confidence: Confidence;
   readonly preferred: boolean;
   readonly pinned: boolean;
+  /** Present when a recorded reset backs this option and it fits; its `fit` is as computed. */
+  readonly resetBacked?: true;
   /** The allowance that limits this assignment most; null when no window has a known coverage. */
   readonly binding: WindowFit | null;
   /** Reset of the longest window with a known reset: when this assignment's capacity renews. */
@@ -491,7 +508,7 @@ function optionOf(
   request: z.output<typeof requestSchema>,
   ctx: Context,
   pinned: boolean
-): Omit<RankedOption, "rank"> {
+): Unranked {
   const specs: Spec[] = [];
   const windows = a.windows.map((w) => {
     const key = keyOf(w.allowance);
@@ -500,9 +517,14 @@ function optionOf(
     return evaluateWindow(w, spec, own(request.recentPace, `${a.account}|${key}`), ctx);
   });
   const fit = fitOf(a.billing, windows);
+  const resetBacked =
+    !pinned &&
+    (fit === "fits" || fit === "tight") &&
+    (request.resetBacked ?? []).some((s) => s.account === a.account && s.model === a.model);
   const reasons: ReasonCode[] = windows.flatMap((w) => [...w.reasons]);
   if (a.gaps.includes("no-windows")) reasons.push("no-windows");
   if (a.preferred) reasons.push("preferred");
+  if (resetBacked) reasons.push("reset-backed");
   if (pinned) reasons.push("pinned");
   if (fit === "paid-fallback") reasons.push("paid-fallback");
   if (fit === "exceeds") reasons.push("exceeds-binding-allowance");
@@ -517,6 +539,7 @@ function optionOf(
     confidence: confidenceOf(a, fit, windows, specs),
     preferred: a.preferred,
     pinned,
+    ...(resetBacked ? { resetBacked } : {}),
     binding: bindingOf(windows),
     renewalAt: renewalOf(windows),
     supportedWorkers: supportedWorkersOf(windows, ctx),
@@ -526,14 +549,29 @@ function optionOf(
   };
 }
 
+type Unranked = Omit<RankedOption, "rank">;
+const isBacked = (o: Unranked): boolean => o.resetBacked === true;
+
+/**
+ * The class each option is ranked in. A reset-backed tight fit counts as a fit: the strategy is to
+ * use that model's week faster than its sustainable pace, which alone makes it tight. It stays
+ * tight while the caller prefers another tight option, which it would otherwise pass.
+ */
+function rankClassOf(options: readonly Unranked[]): (o: Unranked) => number {
+  const raise = !options.some((o) => o.fit === "tight" && o.preferred && !isBacked(o));
+  return (o) => CLASS[raise && isBacked(o) ? "fits" : o.fit];
+}
+
 function compare(
-  a: { o: Omit<RankedOption, "rank">; i: number },
-  b: { o: Omit<RankedOption, "rank">; i: number }
+  classOf: (o: Unranked) => number,
+  a: { o: Unranked; i: number },
+  b: { o: Unranked; i: number }
 ): number {
   const at = (n: number | null) => n ?? Infinity;
   return (
-    CLASS[a.o.fit] - CLASS[b.o.fit] ||
+    classOf(a.o) - classOf(b.o) ||
     Number(b.o.preferred) - Number(a.o.preferred) ||
+    Number(isBacked(b.o)) - Number(isBacked(a.o)) ||
     at(a.o.renewalAt) - at(b.o.renewalAt) ||
     at(a.o.binding?.coverage ?? null) - at(b.o.binding?.coverage ?? null) ||
     a.i - b.i
@@ -542,7 +580,8 @@ function compare(
 
 const ISO = (ms: number) => new Date(ms).toISOString();
 
-function span(ms: number): string {
+/** A length of time such as `2d3h`, `1h5m` or `12m`. */
+export function span(ms: number): string {
   const minutes = Math.max(0, Math.round(ms / 60_000));
   const days = Math.floor(minutes / 1_440);
   const hours = Math.floor((minutes % 1_440) / 60);
@@ -631,23 +670,23 @@ export function buildRecommendation(input: RecommendationRequest): Recommendatio
     durationMinutes: request.durationMinutes ?? null,
   };
   const pin = eligibility.pin;
-  const built = eligibility.eligible
-    .map((a) =>
-      optionOf(a, request, ctx, pin !== null && pin.account === a.account && pin.model === a.model)
-    )
-    .map((o, i) => ({ o, i }))
-    .sort(compare);
+  const unranked = eligibility.eligible.map((a) =>
+    optionOf(a, request, ctx, pin !== null && pin.account === a.account && pin.model === a.model)
+  );
+  const classOf = rankClassOf(unranked);
+  const built = unranked.map((o, i) => ({ o, i })).sort((a, b) => compare(classOf, a, b));
   const options: RankedOption[] = built.map(({ o }, index) => ({ ...o, rank: index + 1 }));
   const first = options[0];
-  // The renewal decided the order when a peer of the same class and preference renews later.
+  // The renewal decided the order when a peer equal in every earlier key renews later.
   if (
     first !== undefined &&
     first.renewalAt !== null &&
     options.some(
       (o) =>
         o !== first &&
-        CLASS[o.fit] === CLASS[first.fit] &&
+        classOf(o) === classOf(first) &&
         o.preferred === first.preferred &&
+        isBacked(o) === isBacked(first) &&
         (o.renewalAt === null || o.renewalAt > (first.renewalAt as number))
     )
   ) {

@@ -265,4 +265,52 @@ describe("runReview — concurrent_inflight skip (mt#4895 L2)", () => {
     // cases above are the complement of.
     expect(executeCalls.length).toBe(2);
   });
+
+  test("while the database is down, one head is still reviewed once at a time here (mt#5912)", async () => {
+    const down = async () => Promise.reject(new Error("database unreachable (injected)"));
+    const db = { execute: down } as unknown as ReviewerDb;
+    const firstEnds = Promise.withResolvers<never>();
+    let pastTheGate = 0;
+    const review = (headSha: string) =>
+      runReview(
+        CONFIG,
+        "edobry",
+        "minsky",
+        4895,
+        "someone-else",
+        `delivery-${headSha}`,
+        headSha,
+        baseDeps(db, {
+          prContextFetcher: async () => ({ ...PR_CONTEXT, headSha }),
+          appIdentityFetcher: async () => {
+            pastTheGate += 1;
+            return firstEnds.promise;
+          },
+        })
+      );
+    const silenced = captureConsoleLogs();
+
+    try {
+      const first = review("head-a");
+      const otherHead = review("head-b");
+      await Bun.sleep(5);
+      expect(pastTheGate).toBe(2);
+
+      expect(await review("head-a")).toMatchObject({
+        status: "skipped",
+        reason: CONCURRENT_INFLIGHT,
+      });
+      expect(pastTheGate).toBe(2);
+
+      firstEnds.reject(new Error(PAST_THE_GATE));
+      await expect(first).rejects.toThrow(PAST_THE_GATE);
+      await expect(otherHead).rejects.toThrow(PAST_THE_GATE);
+
+      // The head is free again after its review, also after a failed one.
+      await expect(review("head-a")).rejects.toThrow(PAST_THE_GATE);
+      expect(pastTheGate).toBe(3);
+    } finally {
+      silenced.restore();
+    }
+  });
 });

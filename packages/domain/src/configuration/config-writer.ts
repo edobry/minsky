@@ -6,7 +6,8 @@
  */
 
 import { join } from "path";
-import { parse, stringify } from "yaml";
+import { stringify } from "yaml";
+import { parseJsonText, parseYamlText } from "./parse-config-text";
 import {
   getUserConfigDir as defaultGetUserConfigDir,
   userConfigFiles as defaultUserConfigFiles,
@@ -347,10 +348,10 @@ export class ConfigWriter {
 
       switch (extension) {
         case "json":
-          return JSON.parse(content) as Record<string, unknown>;
+          return parseJsonText(content) as Record<string, unknown>;
         case "yaml":
         case "yml":
-          return (parse(content) as Record<string, unknown>) || {};
+          return (parseYamlText(content) as Record<string, unknown>) || {};
         default:
           throw new Error(`Unsupported file format: ${extension}`);
       }

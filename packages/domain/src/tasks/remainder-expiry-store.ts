@@ -225,6 +225,7 @@ async function applyPlan(
   const events: Array<{ taskId: string; previousStatus: string; newStatus: string }> = [];
 
   await db.transaction(async (tx) => {
+    // eslint-disable-next-line custom/no-db-call-in-loop -- each task is changed only if its status is still the planned one
     for (const id of plan.park) {
       const row = rowsById.get(id);
       if (!row) continue;
@@ -251,6 +252,7 @@ async function applyPlan(
       events.push({ taskId: id, previousStatus: row.status, newStatus: "CLOSED" });
     }
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- each task is changed only if its status is still the planned one
     for (const r of plan.resurrect) {
       const row = rowsById.get(r.id);
       const pointing = pointingsById.get(r.pointingId);

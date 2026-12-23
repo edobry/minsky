@@ -27,8 +27,10 @@ import { extractTextFromContent, resolveTranscriptMessageContent } from "./trans
 import { promises as fs } from "fs";
 
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
+import { appendWaitingLines } from "../transcripts/stored-transcript";
 import type { AgentSessionId } from "../transcripts/transcript-source";
-import { isOperatorAuthored } from "../transcripts/user-line-origin";
+import { isOperatorAuthored, withWorkerLaunch } from "../transcripts/user-line-origin";
+import { findWorkerLaunch } from "../transcripts/worker-launch";
 import { provenanceTable } from "../storage/schemas/provenance-schema";
 import { log } from "@minsky/shared/logger";
 
@@ -241,8 +243,13 @@ export class AgentTranscriptService {
     return { humanMessages, assistantMessages, totalMessages: messages.length, corrections };
   }
 
-  /** Retrieve the stored transcript for a session. */
+  /**
+   * Retrieve the stored transcript for a session, up to its newest stored line. A worker's
+   * opening line carries its stored launch, so the readers of this method do not take the
+   * launch prompt for operator speech.
+   */
   async getTranscript(sessionId: AgentSessionId): Promise<TranscriptMessage[] | null> {
+    await appendWaitingLines(this.db, sessionId);
     const rows = await this.db
       .select()
       .from(agentTranscriptsTable)
@@ -250,7 +257,10 @@ export class AgentTranscriptService {
       .limit(1);
 
     const row = rows[0];
-    return row ? (row.transcript as TranscriptMessage[]) : null;
+    if (!row) return null;
+    const messages = row.transcript as TranscriptMessage[];
+    if (!Array.isArray(messages)) return messages;
+    return withWorkerLaunch(messages, await findWorkerLaunch(this.db, sessionId));
   }
 
   /** Compute message statistics from a stored transcript. */

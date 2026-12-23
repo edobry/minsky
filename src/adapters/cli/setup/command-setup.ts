@@ -57,6 +57,9 @@ export function setupCommonCommandCustomizations(program?: Command): void {
 
   const aiConfig = getAiCustomizations();
   cliFactory.customizeCategory(aiConfig.category, aiConfig.options);
+
+  // `capacity plans [program]`: an optional parameter is an option unless it is named here.
+  cliFactory.customizeCommand("capacity.plans", { parameters: { program: { asArgument: true } } });
 }
 
 /**

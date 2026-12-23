@@ -238,6 +238,16 @@ export function isCapacityPromotionInvocation(cmd: Command): boolean {
   );
 }
 
+/** The plans command reads the local sign-ins and makes no request, to a database or elsewhere. */
+export function isCapacityPlansInvocation(cmd: Command): boolean {
+  return (
+    cmd.name() === "plans" &&
+    cmd.parent?.name() === "capacity" &&
+    cmd.parent.parent?.name() === "observability" &&
+    cmd.parent.parent.parent?.name() === "minsky"
+  );
+}
+
 /** The local recommendation owns its optional history connection. */
 export function isCapacityRecommendInvocation(cmd: Command): boolean {
   return (
@@ -246,6 +256,14 @@ export function isCapacityRecommendInvocation(cmd: Command): boolean {
     cmd.parent.parent?.name() === "observability" &&
     cmd.parent.parent.parent?.name() === "minsky"
   );
+}
+
+/**
+ * `minsky compile` works on the workspace's files alone: `createCompileCommand` takes no
+ * container, and the config it reads is loaded before any command runs (mt#5934).
+ */
+export function isCompileInvocation(cmd: Command): boolean {
+  return cmd.name() === "compile" && cmd.parent?.name() === "minsky";
 }
 
 /**

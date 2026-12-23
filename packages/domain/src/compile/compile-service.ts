@@ -13,6 +13,7 @@ import type {
   MinskyTargetOptions,
   MinskyCompileFsDeps,
 } from "./types";
+import { forgetLoadedDefinitions } from "./loaded-definitions";
 import { checkStaleness } from "./staleness";
 import {
   guardForeignWrites,
@@ -96,6 +97,7 @@ export class MinskyCompileService {
 
     const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
     const { workspacePath, check, overwrite, ...targetOptions } = options;
+    forgetLoadedDefinitions();
 
     if (check) {
       return this.runCheckMode(target, targetOptions, workspacePath, fs);

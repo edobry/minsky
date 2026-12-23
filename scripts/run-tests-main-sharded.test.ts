@@ -28,6 +28,7 @@ import {
   resolveShardCount,
   resolveShardProfile,
   resolveShardTimeoutMs,
+  runShardedSuite,
   runShardsConcurrently,
   saveShardTimings,
   SLOWEST_SHOWN,
@@ -634,15 +635,13 @@ describe("aggregateShardResults", () => {
 
   it("synthesized summaryLine matches .github/workflows/ci.yml's exact grep pattern", () => {
     const result = aggregateShardResults([healthyA, healthyB]);
-    // Literal pattern from .github/workflows/ci.yml's "Test" step (and
-    // scripts/run-tests-gated.ts's evaluateBunTestSummary, which pre-push
-    // shares) -- requirement #6.
+    // Literal pattern from .github/workflows/ci.yml's "Test" step -- requirement #6.
     expect(/Ran [0-9]+ tests across [0-9]+ files?/.test(result.summaryLine)).toBe(true);
   });
 
   it("synthesized failLine matches .github/workflows/ci.yml's exact grep pattern", () => {
     const result = aggregateShardResults([healthyA, healthyB]);
-    // Literal pattern: `grep -E "^ *[0-9]+ fail$"` from ci.yml / run-tests-gated.ts.
+    // Literal pattern: `grep -E "^ *[0-9]+ fail$"` from ci.yml.
     expect(/^ *[0-9]+ fail$/.test(result.failLine)).toBe(true);
   });
 
@@ -933,6 +932,30 @@ describe("cross-shard file-targeting: the real src/composition/container.test.ts
   }, 30000);
 });
 
+describe("runShardedSuite", () => {
+  it.each([["--changed"], ["--changed=origin/main"], ["--shard=1/2"]])(
+    "refuses %s before it runs anything, because a shard must run all its files",
+    async (...args) => {
+      const file = "packages/domain/src/tasks/task-id.test.ts";
+      let ran = false;
+
+      const exitCode = await runShardedSuite({
+        script: "test",
+        shardCountOption: "TEST_SHARD_COUNT",
+        files: [file],
+        shards: [[file]],
+        testArgs: [...BUN_TEST_PRELOAD_ARGS, ...args],
+        onReports: () => {
+          ran = true;
+        },
+      });
+
+      expect({ exitCode, ran }).toEqual({ exitCode: 1, ran: false });
+    },
+    30000
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Slow cases and files
 // ---------------------------------------------------------------------------
@@ -978,6 +1001,20 @@ describe("ownTimeoutsOf", () => {
       expect(limitOf(name)).toBeUndefined();
     }
   });
+
+  it("reads a .ts file as TypeScript without JSX, and a .tsx file with it", () => {
+    const ONLY_IN_TS = `
+      const same = <T>(value: T) => value;
+      const text = <string>same("x");
+      test("after", () => {}, 4000);
+    `;
+    const ONLY_IN_TSX = `
+      const view = <p>it's</p>;
+      test("after", () => {}, 4000);
+    `;
+    expect(ownTimeoutsOf(ONLY_IN_TS, "scripts/a.test.ts")("after")).toBe(4000);
+    expect(ownTimeoutsOf(ONLY_IN_TSX, "src/a.test.tsx")("after")).toBe(4000);
+  });
 });
 
 describe("formatSlowReport", () => {
@@ -1013,6 +1050,16 @@ describe("formatSlowReport", () => {
     );
     // Files are ranked by their summed case time.
     expect(report).toContain("   245.00s  a.test.ts\n     5.00s  b.test.ts");
+  });
+
+  it("reads the limit of a case that follows a generic arrow function in a .ts file", () => {
+    const report = formatSlowReport(
+      "shard-0",
+      [caseOf("tight", 3)],
+      100_000,
+      () => `const same = <T>(value: T) => value;\ntest("tight", () => {}, 5000);`
+    );
+    expect(report).toContain("!    3.00s of 5s (own)  a.test.ts > tight");
   });
 
   it("reads a source only for the cases shown and for others that take a tenth of a second", () => {

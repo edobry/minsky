@@ -1,5 +1,7 @@
 # Local Minikube migration
 
+**[INSTALL.md](INSTALL.md) has one command for these steps.** This page explains the parts.
+
 This renderer prepares a separate target. It does not migrate data, issue credentials,
 install clients, start a receiver or change service owners. Use only from a clean
 tracked export with an independently verified profile, cluster CA and operator.
@@ -51,16 +53,20 @@ Do not routinely reapply preparation. It sets all replicas to zero.
   Require a different pod UID and confirm a persisted marker before proceeding.
   Give each Mac and pod client a separate certificate whose CN equals
   its login, matching CA and a distinct SCRAM password. Keep CA signing keys off
-  the node. Protect and rotate client files. Grant ordinary logins membership in
-  minsky_clients and only the object access they require. Keep maintenance roles
-  separate. No app superuser, broad CREATE permission or automatic migration.
-  Provision minsky_backup for physical replication only. Restrict its credential
+  the node. Protect and rotate client files. Run [logins.sql](logins.sql) as postgres
+  on the local socket to create the logins with only the rights each program needs,
+  then set the passwords. Run it again after a change to that file. Only
+  minsky_migrate can change tables. No app superuser or automatic migration.
+  minsky_backup can replicate and read the server's settings, and nothing else, as
+  [the backup](BACKUP.md) needs it. Restrict its credential
   like a complete database copy. Audit the actual HBA parse and privileges.
 - For reviewer and ops supply separate reviewer-db-tls and ops-db-tls Secrets
   with the same three filenames. Check read access as 10001 and effective key
   mode 0440. The apps use MINSKY_PERSISTENCE_POSTGRES_TLS_DIR=/run/db-tls with
   the verify-full URL in each app's own environment Secret per [handoff](HANDOFF.md).
-  Reviewer requires MINSKY_REVIEWER_MIGRATIONS=verify. Verify both journals under
+  Reviewer requires MINSKY_REVIEWER_MIGRATIONS=verify. Its init container `migrate`
+  alone uses minsky_migrate, from migrate-env and migrate-db-tls, and applies the
+  Reviewer's pending migrations at every start. Verify both journals under
   the intended roles. Require the PVC driver to preserve private state modes across
   mounts. Pre-provision volume roots for OnRootMismatch or use a compatible driver.
   Check 0700 state children and 0600 grant before and after restart. Stop on drift.
@@ -133,12 +139,22 @@ If confirmation is unavailable, leave Reviewer at zero.
 
 ## Separate Mac route
 
-At profile creation reserve a free high IPv4 loopback port other than 6543
-and map it to node port 31497. Pin the endpoint across replacement. Verify the
-driver bindings and the actual private IPv4 gateway against the selected network
-on each boot. Only after authentication is enforced and the gateway is confirmed,
-render and inspect the two route objects. Never accept an arbitrary address just
-because it passes syntax validation.
+At profile creation map two free IPv4 loopback ports to node ports:
+
+| On the Mac                              | Node port | Leads to                   |
+| --------------------------------------- | --------- | -------------------------- |
+| 127.0.0.1:51282, or another except 6543 | 31497     | PostgreSQL, `mac-route`    |
+| 127.0.0.1:51284                         | 31498     | Reviewer, `reviewer-route` |
+
+The Reviewer's port is fixed, because
+[the commands that switch its public address](../../docs/reviewer-address.md) and
+Cockpit expect it there.
+
+Pin the endpoints across replacement. Verify the driver bindings and the actual private
+IPv4 gateway against the selected network on each boot. Only after database
+authentication is enforced and the gateway is confirmed, render and inspect the four
+route objects, a network rule and a Service for each port. Never accept an arbitrary
+address just because it passes syntax validation.
 
 ```bash
 bun migration.ts "${scope[@]}" --mode route --gateway "$VERIFIED_GATEWAY" >"$out/route.json"
@@ -153,12 +169,10 @@ overlapping sessions and reconnect after replacement. Never retry uncertain writ
 
 ## Release and rollback
 
-1. Keep candidate writes fenced. Start protected off-node WAL capture with a
-   dedicated physical slot and pg_receivewal --synchronous. Monitor receiver
-   timeline, flush position, lag and retention. This option alone does not force
-   the primary to wait for remote durability. Archive encrypted base backups and
-   WAL with independently recoverable keys. Rehearse restoration to a named
-   point after the base backup and refusal when required WAL is absent.
+1. Keep candidate writes fenced. Start [the backup](BACKUP.md) and wait until its
+   first full backup has passed its restore test and no warning is left. Restore
+   once by hand from the archive alone and compare. The database never waits for
+   this backup, and a fault in it never closes the database.
 2. Verify the compatible tray, authenticated webhook route, independent Reviewer
    grant, per-client TLS, restore integrity and rollback controls outside the
    services being moved. Check the [handoff ownership rules](HANDOFF.md). Move
@@ -238,6 +252,11 @@ docker volume ls --filter name=minsky-verify-XXXXXX
 Remove only those, by exact name. Never reuse this replay directory for serving.
 
 ## Disposable supervision rehearsal
+
+**Not part of the installed setup.** This watchdog closes the database when its backup
+fails. That is no longer wanted. Install the ordinary `prepare` target, without
+`--admission`, together with [the backup](BACKUP.md). The sections from here on describe
+the earlier rehearsal only.
 
 Only use `--admission supervised` in a new private rehearsal. This separate
 prepare mode retains the protected login guard. It adds a PID 1 watchdog in
@@ -358,8 +377,7 @@ mode and sets the storage budget for that generation. Preview it first.
 128 MiB of database changes. Then the supervisor closes access, and clients can
 return only after a cold boot with a new base backup. An idle or lightly used
 database fits. One that writes steadily, or runs a single large vacuum, does not.
-mt#5790 owns raising that limit and replacing the base backup while clients stay
-connected.
+[The backup](BACKUP.md) has no such limit.
 
 ```sh
 python3 -B "$scripts/supervise.py" --full 90
@@ -483,8 +501,7 @@ verifier's volume share one Docker disk, as they do in this rehearsal.
   tools. Remove an old generation only after a newer one has been restored.
 - The verifier also refuses a capture that ends in the middle of a record in an
   open segment. A receiver that dies while the database is writing can leave one.
-  The complete records before it are intact and recoverable by hand. mt#5790 owns
-  this too.
+  The complete records before it are intact and recoverable by hand.
 - The pod accepts a first challenge only while the receiver is streaming. If the
   slot holds much old WAL the receiver may still be catching up when the backup
   ends, and the launch is refused. This was seen on the small profile, where the

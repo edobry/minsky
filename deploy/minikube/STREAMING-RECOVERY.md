@@ -1,5 +1,8 @@
 # Verify a stopped synthetic PG17 generation
 
+This checks what the [earlier watchdog](BACKUP.md#the-earlier-watchdog) captured. It is not
+needed for [the backup](BACKUP.md), which restores and tests itself.
+
 Use only disposable rehearsal data on an isolated Mac. The verifier replays a
 trusted synthetic base in a disposable container without a network. No PostgreSQL
 server runs on the Mac itself. Never run it on a

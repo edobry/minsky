@@ -3,6 +3,7 @@
 description: 'How to write Bun tests that pass lint, by injecting fakes instead of mocking modules'
 globs:
   - '**/*.test.ts'
+  - '**/*.test.tsx'
   - tests/**
 alwaysApply: false
 tags:
@@ -38,7 +39,7 @@ A plain object literal or a `FakeX` class works as well as `createPartialMock`.
 
 ## What lint rejects in a test
 
-| Do not write | Rule (`eslint-rules/`, error) | Write instead |
+| Do not write | Rule (only `no-spy-patching` checks `.tsx`) | Write instead |
 | --- | --- | --- |
 | `mock.module()`, `mockModule()` | `no-global-module-mocks` | Inject a fake. A module mock stays registered for every later test file in the run |
 | `spyOn()` | `no-spy-patching` | Return the observable, or inject the collaborator |

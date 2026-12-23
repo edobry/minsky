@@ -90,6 +90,11 @@ export interface UseDrivenSessionResult {
   resultSummary: DrivenSessionResultSummary | null;
   errorMessage: string | null;
   harnessSessionId: string | null;
+  /** The `--model` value this chat was started with (mt#5990), from the
+   * registry snapshot; `null` when none was passed or it is not known yet. */
+  askedModel: string | null;
+  /** The model the run reports; `null` until it says. */
+  reportedModel: string | null;
   /**
    * Which harness drives this session (mt#4935) — `"claude-code"` today.
    * Read from the registry snapshot (`GET /api/driven-session`), NOT the WS
@@ -165,6 +170,11 @@ function deriveStatus(
   return "live";
 }
 
+function askedModelFromArgv(argv: readonly string[] | undefined): string | null {
+  const flag = argv?.indexOf("--model") ?? -1;
+  return flag >= 0 ? (argv?.[flag + 1] ?? null) : null;
+}
+
 /**
  * Subscribe to the driven-session WS channel at `localId` (the
  * `DrivenSessionRecord.localId` returned by `POST /api/driven-session`).
@@ -187,11 +197,12 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   const [recordSummary, setRecordSummary] = useState<{
     harnessKind: string | null;
     authMode: string | null;
-  }>({ harnessKind: null, authMode: null });
+    askedModel: string | null;
+  }>({ harnessKind: null, authMode: null, askedModel: null });
 
   useEffect(() => {
     if (!localId) {
-      setRecordSummary({ harnessKind: null, authMode: null });
+      setRecordSummary({ harnessKind: null, authMode: null, askedModel: null });
       return;
     }
     let cancelled = false;
@@ -202,11 +213,14 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
         setRecordSummary({
           harnessKind: match?.harnessKind ?? null,
           authMode: match?.authMode ?? null,
+          askedModel: askedModelFromArgv(match?.argv),
         });
       })
       .catch(() => {
         // Fail open — see the doc comment above.
-        if (!cancelled) setRecordSummary({ harnessKind: null, authMode: null });
+        if (!cancelled) {
+          setRecordSummary({ harnessKind: null, authMode: null, askedModel: null });
+        }
       });
     return () => {
       cancelled = true;
@@ -394,6 +408,8 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
     harnessSessionId: accState.harnessSessionId,
     harnessKind: recordSummary.harnessKind,
     authMode: recordSummary.authMode,
+    askedModel: recordSummary.askedModel,
+    reportedModel: accState.reportedModel,
     sendText,
     stop,
   };

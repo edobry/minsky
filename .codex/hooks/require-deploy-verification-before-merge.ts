@@ -58,7 +58,7 @@ import { findDeploySurfaceFiles, findLocalAppDeploySurfaceFiles } from "./deploy
 import { classifyAndRecordMergeDeploySurface } from "../../packages/domain/src/deployment/merge-deploy-surface-record";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import { computeFenceInternalLines } from "./markdown-sections";
 
@@ -197,25 +197,119 @@ const NOT_A_COMMITMENT =
   /\b(?:not|no|never|none|nothing|nobody|without|unable|cannot|won'?t|can'?t|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|may|might|could|should|maybe|possibly|optional(?:ly)?|if\s+possible|time\s+permitting|later|eventually|some\s?(?:time|point)|follow[\s-]?up|tbd|todo|(?:another|separate)\s+(?:pr|task))\b/i;
 
 /**
- * Split section lines into sentences. Wrapped lines are joined; blank lines,
- * list items and table rows start a new block. Only `.`, `!` and `?` end a
- * sentence, so "Deferred: run X" stays one sentence and does not count.
+ * What opens a list item or a table row: a bullet, a number or letters with `.` or `)`, a
+ * checkbox, `|`. Bold numbers count too. A form this misses is read as a paragraph, and of
+ * those only the first one below a line belongs to it.
  */
-function sentencesOf(lines: string[]): string[] {
-  return lines
-    .join("\n")
-    .split(/\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.|\|)\s)/)
-    .flatMap((block) => block.replace(/\s+/g, " ").split(/(?<=[.!?])\s+(?=[A-Z0-9[`(*])/));
+const ITEM_START = /^\s*(?:\*\*)?(?:[-*+•]|\(?(?:\d+|[a-z]|[ivx]+)[.)]|\[[ x]\]|\|)(?:\*\*)?\s/i;
+
+/** A dash opens an item only after a blank line; otherwise it is a sentence that wrapped. */
+const DASH_START = /^\s*[–—]\s/;
+
+/**
+ * What puts off the list below a line. Narrower than the words that disqualify a sentence:
+ * "After merge (not before):" and "What cannot run before the merge:" introduce a real plan.
+ */
+const PUTS_OFF_WHAT_FOLLOWS =
+  /\bdefer(?:red|ring|s)?\b|\bverif(?:y|ied)(?:\s+it)?\s+later\b|\bto\s+be\s+verified\b|\b(?:another|separate|follow[\s-]?up)\s+(?:pr|task)\b|\b(?:will\s+not|won'?t)\s+(?:be\s+)?(?:do|done|run|check|checked|verify|verified|confirm|confirmed)\b/i;
+
+/**
+ * A put-off sentence with no subject of its own: "Deferred to mt#1.", "The verification is
+ * deferred." It can only mean what stands below it, so it needs no colon. "Acceptance test 3 is
+ * deferred to mt#1." speaks of something else and does not match.
+ */
+const PUT_OFF_LABEL =
+  /^\W*(?:(?:the|this|these|all|both|following|deploy(?:ment)?|post-?merge|live|verification|checks?|steps?|it|everything|is|are|was|were|will|be|still)\s+)*(?:deferred|verif(?:y|ied)(?:\s+it)?\s+later|to\s+be\s+verified)(?=\W*$|\s*[(.!]|[\s,;–—]+(?:to|until|till|for|because|since|as|in|on|at|with|when|once|per|see|by|after)\b)/i;
+
+/** Only `.`, `!` and `?` end a sentence, so "Deferred: run X" stays one. */
+const SENTENCE_BREAK = /(?<![\s(](?:e\.g|i\.e|cf|vs)\.)(?<=[.!?])\s+(?=[A-Z0-9[`(*])/;
+
+/** A paragraph, a list item or a table row, with its wrapped lines joined. */
+interface Block {
+  text: string;
+  isItem: boolean;
+  indent: number;
 }
 
-/** True when one sentence names what will be checked, and does not put it off. */
-function isConcreteCheck(sentence: string): boolean {
-  const text = elideNegatedDeferrals(sentence.replace(TRACKED_DEFERRAL_MARKER, " "));
+/** The first line is what follows the section's marker, so a dash there opens no list. */
+function blocksOf(lines: string[]): Block[] {
+  const blocks: Block[] = [];
+  let current: Block | undefined;
+  for (const [index, line] of lines.entries()) {
+    const text = line.trim().replace(/\s+/g, " ");
+    const isItem = index > 0 && (ITEM_START.test(line) || (!current && DASH_START.test(line)));
+    if (text === "") {
+      current = undefined;
+    } else if (current && !isItem) {
+      current.text += ` ${text}`;
+    } else {
+      current = { text, isItem, indent: line.search(/\S/) };
+      blocks.push(current);
+    }
+  }
+  return blocks;
+}
+
+/** One sentence, and the text of the lines that introduce the block it stands in. */
+interface Statement {
+  sentence: string;
+  leadIn: string;
+}
+
+/**
+ * Split a section into sentences and note what introduces each one (mt#6067).
+ *
+ * "Deferred to mt#1:" above a list puts every item off, the same as on one line.
+ * The last sentence of a block introduces what follows:
+ *   - with a colon: the list below it, or the one paragraph below it;
+ *   - as a {@link PUT_OFF_LABEL}: the list below it;
+ *   - in a list item: always the list nested under it, and without a colon only that,
+ *     because the next item is no part of it.
+ * A list ends at the first block that is indented less, or at a paragraph that
+ * is not indented under it.
+ */
+function statementsOf(lines: string[]): Statement[] {
+  const statements: Statement[] = [];
+  let lists: { leadIn: string; indent: number }[] = [];
+  let open: (Block & { colon: boolean }) | undefined;
+  for (const block of blocksOf(lines)) {
+    lists = lists.filter((list) => block.indent >= list.indent + (block.isItem ? 0 : 1));
+    let above = "";
+    if (open && block.isItem) {
+      const nested = open.isItem && block.indent > open.indent;
+      const below = block.indent >= open.indent;
+      const labels = !open.isItem && PUT_OFF_LABEL.test(open.text);
+      if (nested || (below && (open.colon || labels))) {
+        lists.push({ leadIn: open.text, indent: block.indent });
+      }
+    } else if (open?.colon) {
+      above = open.text;
+    }
+    const leadIn = [...lists.map((list) => list.leadIn), above].join(" ");
+    const sentences = block.text.split(SENTENCE_BREAK);
+    for (const sentence of sentences) statements.push({ sentence, leadIn });
+
+    const last = sentences[sentences.length - 1] ?? "";
+    const colon = /:(?:[*_]|<[^>]*>)*$/.test(last);
+    open = { ...block, text: `${above} ${last}`.trim(), colon };
+  }
+  return statements;
+}
+
+/**
+ * True when one sentence names what will be checked and does not put it off, and
+ * the line that introduces it does not either. The introducing line can only
+ * disqualify: the target and the action must stand in the sentence itself.
+ */
+function isConcreteCheck({ sentence, leadIn }: Statement): boolean {
+  const read = (text: string) => elideNegatedDeferrals(text.replace(TRACKED_DEFERRAL_MARKER, " "));
+  const text = read(sentence);
   return (
     CHECK_TARGET.test(text) &&
     CHECK_ACTION.test(text) &&
     !DEFERRAL_PATTERN.test(text) &&
-    !NOT_A_COMMITMENT.test(text)
+    !NOT_A_COMMITMENT.test(text) &&
+    !PUTS_OFF_WHAT_FOLLOWS.test(read(leadIn))
   );
 }
 
@@ -229,7 +323,7 @@ function putOffWords(content: string, outsideFences: string[]): string[] {
   const rest = elideNegatedDeferrals(content.replace(TRACKED_DEFERRAL_MARKER, " "));
   const words = rest.match(new RegExp(DEFERRAL_PATTERN.source, "gi")) ?? [];
   if (words.length === 0 && markers.length === 0) return [];
-  if (sentencesOf(outsideFences).some(isConcreteCheck)) return [];
+  if (statementsOf(outsideFences).some(isConcreteCheck)) return [];
   return words.length > 0 ? words : markers;
 }
 
@@ -374,7 +468,8 @@ export function checkDeployVerification(
       `A concrete check is one sentence that says what is done (run, check, confirm, wait, or ` +
       `"after merge") to what (\`deployment_wait-for-latest\`, \`/health\`, a URL, the build ` +
       `identity, or the deployment of the merge commit), with no put-off word, negation, or ` +
-      `"may"/"should"/"later" in it. A tracked \`[<id>-deferred: mt#<number>]\` marker is ` +
+      `"may"/"should"/"later" in it, and not under a line that puts it off ("Deferred to mt#1:" ` +
+      `above a list covers every item). A tracked \`[<id>-deferred: mt#<number>]\` marker is ` +
       `allowed beside that sentence but does not replace it.`
     : `the PR body has no deploy-verification section.\n\n` +
       `Accepted marker forms (case-insensitive): \`Deploy verification:\` (plain label, colon ` +
@@ -645,22 +740,18 @@ if (import.meta.main) {
   // which source produced the id, and WARN rather than allow when neither does.
   const resolution = resolveMergeGateTaskId(input);
   fireLogContext.taskResolutionSource = resolution.source;
-  const task = resolution.taskId;
-  if (!task) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
-      },
-    });
-    // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (resolution.taskId === null) {
+    const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, resolution);
+    writeOutput(output);
+    // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
     // check. Neither a clean decision nor a crash: nothing broke, there was simply
     // nothing to check against.
-    recordAndExit("warn");
+    recordAndExit(decision);
   }
+  const { taskId: task, headBranch, repoDir } = resolution;
 
   // Derive owner/repo from the git remote (forks + non-edobry/minsky remotes).
-  const repo = deriveRepoFromGit(input.cwd);
+  const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
     writeOutput({
       hookSpecificOutput: {
@@ -679,8 +770,8 @@ if (import.meta.main) {
   // call) + fetchPrFiles (1 call) = up to 4 calls.
   const context = fetchPrContext(repo, {
     task,
-    headBranch: resolution.headBranch,
-    cwd: input.cwd,
+    headBranch,
+    cwd: repoDir,
     include: { files: true },
   });
 

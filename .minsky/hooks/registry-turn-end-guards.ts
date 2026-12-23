@@ -438,6 +438,48 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
       },
     },
   },
+  {
+    // mt#4658 — one push when a chat stops with open work of its own or a question it has not
+    // filed. Reads the Stop input's lists, the transcript and the task table. LOG-ONLY as
+    // shipped (`PUSH_ENABLED` in the module): too many pushes were wrong in the replay. To
+    // switch it on: flip the constant, add `advisoryEffect()`, drop `renderProbe`, and make the
+    // canary a push. `contextPriority` then keeps the push ahead of the family's reminders.
+    name: "turn-end-own-work-check",
+    effects: [recorderEffect()],
+    tuningOwnership: "preference",
+    event: "Stop",
+    module: () => import("./turn-end-own-work-check").then((m) => ({ run: m.run })),
+    renderProbe: () => import("./turn-end-own-work-check").then((m) => m.renderWorstCase()),
+    // The lookup gives up after 2.5 s on its own (`LOOKUP_DEADLINE_MS`), so that a stop is
+    // never held up for more than 3.
+    timeoutMs: 3000,
+    calibrationLog: "own-work",
+    denyCapable: false,
+    needsTranscript: true,
+    contextPriority: 20,
+    // Measured with `renderProbe`: 555.
+    attentionCost: { denialMessageSizeChars: 600, optionCount: 2 },
+    canary: {
+      // An input without the two lists of Claude Code 2.1.353: the check cannot tell whether
+      // anything is running and says so in its log. No database, nothing written to the store.
+      input: {
+        session_id: "mt4658-own-work-canary",
+        transcript_path: "/nonexistent/mt4658-canary.jsonl",
+        last_assistant_message: "The fix is merged.",
+      },
+      transcriptLines: [
+        {
+          type: "user",
+          message: { role: "user", content: "<task-notification>done</task-notification>" },
+        },
+        {
+          type: "assistant",
+          message: { role: "assistant", content: [{ type: "text", text: "The fix is merged." }] },
+        },
+      ],
+      expects: "calibration",
+    },
+  },
   // -------------------------------------------------------------------------
   // mt#4978 — `stop-at-decision-scan` (mt#3653) was RETIRED here on 2026-09-04
   // per ask#11629. It keyed on an evidence-WRITE (`tasks_spec_patch` into a

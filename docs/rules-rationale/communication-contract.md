@@ -379,75 +379,48 @@ fix that exists, and its Stop-time limit) · the largest-block measurement fix a
 amendment · the depth-request override the recurrence also implicates · the wrong-register
 escalation budget · `/retrospective` step 4 (tier selection discipline).
 
-## The terminal actionables block (mt#4443)
+## Questions and reasons
 
-### The reconciliation with the never-bury-a-decision line
+In December 2026 this section of the rule replaced "The terminal actionables block".
 
-"Burying the needed-decision below the fold" (the wording of the rule's former anti-pattern list)
-was written as a placement complaint, but its own
-parenthetical already named the actual violation: **"a Tier-0 decision routed through prose
-instead of Asks."** The failure is ROUTING (prose in place of an Ask), not position. A Tier-0
-decision that never reaches `asks_create` is buried wherever it sits in a report — first sentence
-or last — because nothing marks it as decision-grade and nothing routes it to where a
-decision-grade item is supposed to land. Conversely, a non-blocking item set off by a rule and a
-heading at the very end is findable without reading the body, which is the opposite of buried. The
-terminal block and the anti-pattern bind on different axes (routing vs. marking) and do not
-contradict once that is made explicit — which is why the rule's terminal-block text points to
-§The Tier-1 turn-report contract, which states the routing requirement, so no single report is judged against two clauses in
-opposite directions.
+**Why the whole question belongs in the chat.** On 2026-12-22 the chats moved their open questions
+into asks, because the principal had written about questions in chat text: "This is what we have the
+asks system for". From then on the chats only named their asks. The principal wrote from the phone:
+"Explain that. Ask me here and whatever else you need from me", and an hour later: "Ask me here and
+make sure to explain that." Between the two, one chat wrote out eight short questions in one numbered
+message. The principal settled five of them in a single reply, asked back about an unexplained term
+in two, and asked for a check first in one. So the ask stays the record, where the answer is read,
+and the chat carries the question where the principal reads.
 
-### Engaging mem#664 — the six failed prose fixes
+**What counts as asked.** The opposite mistake is as costly: in the same night one chat put six
+questions to the principal 66 times. A question that was written out once in full is asked. Naming
+its ask afterwards is enough. There are three reasons to write it out again: the principal asks about
+it, the facts behind it change, or the principal comes back after three or more reports, because the
+one with the question is then probably unread too. An agent cannot see what was read, so the rule
+counts its own reports. While the principal is away, the ask alone is enough; the question is
+written out when they are back.
 
-The family memory records six prior fixes for `family:principal-altitude`, all of which failed to
-contain principal-facing information landing at the wrong altitude. Its own diagnosis for WHY
-prose fixes kept failing is explicit: _"the family kept spawning new surfaces because the norm was
-never stated surface-generally"_ — recurrences moved to gate output, RFC bodies, closeout reports,
-and ordinary conversational answering, surfaces none of the six fixes named.
+**Why questions stand outside the report budget.** A question squeezed into the budget loses its
+reason or its options, and then comes back as a question from the principal. The limit of four lines
+keeps a list of questions readable on a phone.
 
-The defense for shipping a seventh prose change is a granularity claim: the six
-failed fixes required running discipline across an entire report (plain-language-first
-throughout, avoid narrative tells throughout, stay under a word budget throughout) — many small
-decisions, each cheap to skip under pressure — while the terminal block is one compositional
-decision, made once, at the natural pause of turn-end.
+**Why the reason comes along.** All 59 messages of December 15 to 22 that looked like asking back
+were read. 22 asked for the reason behind a decision, a request or a number, 13 for the meaning of
+something the agent had named, 10 why something had happened, 5 what exactly was wanted, 3 where
+things stood. Six were new requests.
 
-**Checking the claim against the record rather than accepting it:** the family's very first fix,
-the Tier-1 contract, was ALSO a compositional, turn-end structural change — the three-part BLUF
-ordering — and the family still produced five further failures afterward, including one on the
-SAME surface (a chat turn-end report) about a week later. On inspection, though, that failure's
-specific defect was a word-budget overrun and label-led framing — axes that the
-plain-language-first and register-of-delivery fixes address, not the three-part ordering — so it is
-not literally "the same fix decaying on its own terms." The family memory's own causal account (surface
-enumeration, not utterance granularity) is the stronger explanation for why the family recurred,
-and it does not obviously predict that a compositional fix is safer than a running one.
+**What the replaced section was.** From August on, a report could end with one marked section for
+what the principal may want to act on. It was meant as temporary. Two reports of buried requests in
+14 days were to count as failure, but nobody looked at the trial. In those two weeks the principal
+wrote 22 messages because it was unclear what was needed of them; whether the requests were buried or
+just not understandable was not sorted out. Agents used the section in 20% of their closing messages
+in the first two weeks (469 of 2,375), in at most 22 of 732 from December 15 to 21, and in 1 of 323
+the night after.
 
-**Conclusion: the granularity distinction is real in kind, and it is not established as
-sufficient by this record.** It is plausible — a single decision at a natural pause is a smaller
-ask than continuous vigilance — but the corpus has not yet tested that specific shape and failed,
-so absence-of-failure is not evidence of success either. This is why the rule text does not claim
-the argument settles anything: the escalation threshold (2 reports of buried actionables in 14
-days → record it as evidence on the composition-layer design) is the actual check, not the granularity argument. Ship
-this as what it is — a cheap, falsifiable, interim measure — not as a fix the corpus has reason to
-expect will hold.
-
-### Why this is defensible to ship anyway
-
-Despite the above, shipping is still the right call, for reasons independent of the granularity
-argument:
-
-1. **The cost of being wrong is low and bounded.** If the block decays like its predecessors, the
-   escalation threshold catches it within two incidents and routes the finding to the composition-layer
-   design already in flight — rather than spawning an eighth ad hoc prose patch.
-2. **It costs two rule edits and is trivially reversible.** Unlike the six prior fixes, this one is
-   explicitly labelled interim in its own text, so a future editor is not misled into treating it
-   as settled.
-3. **It is field-tested at n=1** (roughly eight turns in the conversation that produced it) — weak,
-   stated as weak, not cited as validation.
-
-### Cross-references
-
-The principal-altitude family root memory (six prior fixes) · the composition-layer RFC this is
-the interim of · `work-completion.mdc §Temporary
-mechanism budget` (the escalation-threshold discipline this follows).
+**If this text does not work either.** Rule text alone has often failed in this area. From December
+15 to 22 the principal asked back after 41% of the closing messages that were followed by either
+asking back or acting at once (59 and 84). If that share has not dropped two weeks after this text
+went live, take the text out and do not reword it.
 
 ## The composition layer — register/volume vs channel/sort (mt#4439)
 
@@ -547,8 +520,8 @@ discharges the brief.
 
 ### Cross-references
 
-The composition-layer design · the CSCW / agent-framework survey that corrected it · §The terminal
-actionables block (the interim this retires) · surface declaration (a prerequisite for the
+The composition-layer design · the CSCW / agent-framework survey that corrected it · §Questions
+and reasons (which replaced the interim marked section) · surface declaration (a prerequisite for the
 two-renderer split) · the fatigued compressor · Suchman's double-edge (principal-reserved) · the
 narration-theatre correction.
 

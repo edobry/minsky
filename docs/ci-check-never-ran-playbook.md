@@ -41,11 +41,13 @@ around.
 
 - **Workflow-file trigger misconfiguration** (`paths`/`paths-ignore` filter excluding the changed
   files, wrong `branches:` filter, a `concurrency` group silently absorbing the run). Check the
-  workflow file's `on:` block directly. For this repo's `ci.yml` and `bundle-boot-smoke.yml`,
-  neither has a `paths:` filter and neither has a `concurrency:` group, so a path-filter miss or a
-  same-group cancellation are ruled out as explanations here (a genuine `cancel-in-progress`
-  cancellation would also still leave a `cancelled` `check_run` record — it would NOT produce zero
-  records, which is a useful tell: **zero runs is a different symptom from a cancelled run**).
+  workflow file's `on:` block directly. This repo's `ci.yml` and `bundle-boot-smoke.yml` have no
+  `paths:` filter. Both have a `concurrency:` group, which explains two cases that are not this
+  class. On a PR, a newer push cancels the running workflow. That run stays in the run list as
+  `cancelled`, and the new HEAD gets its own. On `main`, a run that still waits is replaced by the
+  next push before any of its jobs start, so that commit has **zero** `check_runs` although nothing
+  went wrong (see [ci-workflows.md](./ci-workflows.md) §Runs on `main`). For both, look for the
+  `cancelled` run with `mcp__minsky__forge_ci_run_list`: a missed event leaves no run at all.
 - **A genuine GitHub-side incident.** Check https://www.githubstatus.com/ — but query the actual
   incident **history/API**, not just the current homepage banner (the banner only reflects status
   _now_, not status at the time you're investigating). Compare the incident's start and end times with the affected commit's push time, and check which

@@ -54,7 +54,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
   ),
   entry(
     "no-jest-patterns",
-    { rules: ["bun-test-patterns", "test-infrastructure"] },
+    { rules: ["bun-test-patterns"] },
     custom("no-jest-patterns", "error", "Errors on Jest imports and API usage in test files")
   ),
   entry(
@@ -104,7 +104,7 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
   ),
   entry(
     "no-cli-execution-in-tests",
-    { rules: ["testing-boundaries", "bun-test-patterns"] },
+    { rules: ["testing-boundaries"] },
     custom(
       "no-cli-execution-in-tests",
       "warn",
@@ -153,6 +153,20 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
       severity: "error",
       description:
         "Errors on formatting that differs from the project Prettier config. CI turns this rule off and runs format:check instead",
+      configPath: ESLINT_CONFIG,
+      portability: "portable",
+    }
+  ),
+  entry(
+    "file-size",
+    { rules: ["code-style"] },
+    {
+      type: "eslint",
+      name: "max-lines",
+      eslintRuleId: "max-lines",
+      severity: "error",
+      description:
+        "Errors on files of more than 1500 lines, not counting blank ones, nor comments in .ts and .js files. The configured warnings at 400 (800 for TSX) never show, because the error setting for the same files replaces them",
       configPath: ESLINT_CONFIG,
       portability: "portable",
     }
@@ -345,6 +359,33 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
       "require-registered-cockpit-loop",
       "error",
       "In cockpit server files, errors on a daemon loop not registered with sweep liveness"
+    )
+  ),
+  entry(
+    "isolated-service-start",
+    CUSTOM_RULE_DOC,
+    custom(
+      "require-isolated-service-start",
+      "error",
+      "In scripts and tests/, errors on starting a Minsky service with this machine's configuration"
+    )
+  ),
+  entry(
+    "db-call-in-loop",
+    { rules: ["efficient-database-queries"] },
+    custom(
+      "no-db-call-in-loop",
+      "error",
+      "In service code, errors on a database call per item of a loop, also through a function of the same file; not across files"
+    )
+  ),
+  entry(
+    "unguarded-bulk-upsert",
+    CUSTOM_RULE_DOC,
+    custom(
+      "no-unguarded-bulk-upsert",
+      "error",
+      "In service code, errors on a Drizzle upsert of many rows that would write unchanged rows again"
     )
   ),
 ];

@@ -41,7 +41,7 @@ import { execWithPath, findRepoRoot, readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { computeFenceInternalLines, collectHeadingSections } from "./markdown-sections";
 import { elideQuotedContexts } from "./elision";
 import { logCalibrationRecord } from "./dispatcher";
@@ -63,7 +63,6 @@ import { classifyOverride } from "./fire-log";
 import {
   deriveRepoFromGit as deriveRepoFromGitImpl,
   parseGitHubRemoteUrl as parseGitHubRemoteUrlImpl,
-  resolvePrNumber as resolvePrNumberImpl,
   makeProdPrDeps as makeProdPrDepsImpl,
   fetchPrContext,
   fetchPrFilePatches,
@@ -86,13 +85,11 @@ const GUARD_NAME = "require-execution-evidence-before-merge";
 // consumer (deploy-surface-detector.ts, deploy-verification-after-merge.ts,
 // require-deploy-verification-before-merge.ts, and this file's own test
 // suite) keeps importing from "./require-execution-evidence-before-merge"
-// unchanged. `resolvePrNumber`'s raw-stdout parsing contract is directly
-// unit-tested and is kept byte-identical in ./pr-context.
+// unchanged.
 // ---------------------------------------------------------------------------
 
 export const deriveRepoFromGit = deriveRepoFromGitImpl;
 export const parseGitHubRemoteUrl = parseGitHubRemoteUrlImpl;
-export const resolvePrNumber = resolvePrNumberImpl;
 export const makeProdPrDeps = makeProdPrDepsImpl;
 export type PrFile = PrFileImpl;
 export type ExecFn = ExecFnImpl;
@@ -1195,23 +1192,19 @@ if (import.meta.main) {
   // id, and WARN rather than allow when neither does.
   const resolution = resolveMergeGateTaskId(input);
   fireLogContext.taskResolutionSource = resolution.source;
-  const task = resolution.taskId;
-  if (!task) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
-      },
-    });
-    // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (resolution.taskId === null) {
+    const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, resolution);
+    writeOutput(output);
+    // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
     // check. Neither a clean decision nor a crash: nothing broke, there was simply
     // nothing to check against.
-    recordAndExit("warn");
+    recordAndExit(decision);
   }
+  const { taskId: task, headBranch, repoDir } = resolution;
 
   // Derive owner/repo from the git remote so the hook works on forks and
   // non-edobry/minsky remotes. Fail-open with a warning if derivation fails.
-  const repo = deriveRepoFromGit(input.cwd);
+  const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
     writeOutput({
       hookSpecificOutput: {
@@ -1230,8 +1223,8 @@ if (import.meta.main) {
   // call) + fetchPrFiles (1 call) = up to 4 calls.
   const context = fetchPrContext(repo, {
     task,
-    headBranch: resolution.headBranch,
-    cwd: input.cwd,
+    headBranch,
+    cwd: repoDir,
     include: { files: true },
   });
 
@@ -1271,8 +1264,10 @@ if (import.meta.main) {
   // the AT result coupled them: `MINSKY_SKIP_AT_COVERAGE=1` returned early with no spec, which
   // silently disabled the success-criteria surface too, despite the two having separate
   // documented overrides.
+  // The shell's folder on purpose: it only says where calibration records go when
+  // CLAUDE_PROJECT_DIR is not set. The named workspace is removed after the merge.
   const repoRootDir = findRepoRoot(input.cwd);
-  const specFetch = fetchTaskSpecForAtCoverage(task, input.cwd);
+  const specFetch = fetchTaskSpecForAtCoverage(task, repoDir);
 
   const atCoverage = runAtCoverageCalibrationWithSpec(
     task,
@@ -1349,7 +1344,9 @@ if (import.meta.main) {
   // file list already in hand, so a docs/rules/tests-only PR makes no extra call at all.
   // Log-only: never influences `result.blocked`.
   if (context.prNumber !== null && repo && hasInScopeFiles(prFiles.map((f) => f.filename))) {
-    const { patches, warning: patchWarning } = fetchPrFilePatches(repo, context.prNumber);
+    const { patches, warning: patchWarning } = fetchPrFilePatches(repo, context.prNumber, {
+      cwd: repoDir,
+    });
     if (patchWarning) {
       allWarnings.push(patchWarning);
     }

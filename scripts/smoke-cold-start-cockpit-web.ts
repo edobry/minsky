@@ -10,7 +10,7 @@
  * (mt#3578) and `scripts/smoke-cold-start-migrate.ts` (mt#2369), completing
  * the mt#1767 Phase 0 triad (bundler-emits-assets + ordered-candidate
  * resolver + cold-start CI test) for the third runtime-asset class the
- * ADR-033 asset inventory tracked as OPEN: `build:copy-cockpit-web` emits
+ * ADR-033 asset inventory tracked as OPEN: `scripts/build.ts` emits
  * the built SPA to `dist/cockpit-web`, `cockpitWebDistDir()` gained a
  * bundled-layout candidate (`<moduleDir>/cockpit-web`) that resolves it with
  * no ancestor walk, and this script proves the chain end-to-end from a
@@ -50,6 +50,7 @@ import { spawn } from "child_process";
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
+import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 
 // Separator-agnostic repo-root derivation (mirrors the hooks sibling).
 const repoRoot = resolve(import.meta.dir, "..");
@@ -64,7 +65,7 @@ if (!existsSync(bundlePath)) {
 }
 if (!existsSync(join(cockpitWebSrc, "index.html"))) {
   console.error("ERROR: dist/cockpit-web/index.html is missing.");
-  console.error("Run 'bun run build' (which includes build:copy-cockpit-web) first.");
+  console.error("Run 'bun run build' first.");
   process.exit(1);
 }
 
@@ -87,6 +88,7 @@ const installDir = join(tempRoot, "install");
 const stateDir = join(tempRoot, "state");
 const PORT = 34173; // Fixed high port unlikely to collide; CI runs in an isolated container.
 
+const services = createIsolatedServices();
 let child: ReturnType<typeof spawn> | undefined;
 
 /**
@@ -127,8 +129,8 @@ try {
   // 2. Start the daemon from the installed bundle. `cpSync(distDir, installDir)`
   //    copies the CONTENTS of `dist/` into `installDir`, so the bundle lands
   //    at `installDir/minsky.js` and the SPA at `installDir/cockpit-web` —
-  //    `installDir` plays the role `dist/` plays in the repo. `cwd` is set
-  //    to `tempRoot`, the install dir's PARENT (deliberately neither
+  //    `installDir` plays the role `dist/` plays in the repo. The daemon runs
+  //    in the private folder of `createIsolatedServices` (deliberately neither
   //    `installDir` nor `repoRoot`), so the cwd-based dev candidate in
   //    `cockpitWebDistDir()` cannot accidentally resolve: only the bundled
   //    `<moduleDir>/cockpit-web` candidate (moduleDir = `installDir`, from
@@ -144,8 +146,7 @@ try {
       "--no-dev-chromium",
     ],
     {
-      cwd: tempRoot, // deliberately NOT installDir and NOT repoRoot — see above
-      env: { ...process.env, MINSKY_STATE_DIR: stateDir },
+      ...services.place({ MINSKY_STATE_DIR: stateDir }),
       stdio: ["ignore", "pipe", "pipe"],
     }
   );
@@ -187,6 +188,7 @@ try {
     child.kill("SIGTERM");
   }
   rmSync(tempRoot, { recursive: true, force: true });
+  services.removeFolder();
 }
 
 if (failures > 0) {

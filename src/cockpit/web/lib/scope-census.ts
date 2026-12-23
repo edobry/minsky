@@ -61,6 +61,10 @@ export const FRONTEND_SCOPE_ALLOWLIST: AllowlistEntry[] = [
     reason: "not project-attributable: fetches GET /api/health, daemon-level status.",
   },
   {
+    path: "components/SlowedJobsNotice.tsx",
+    reason: "not project-attributable: fetches GET /api/health, daemon-level status.",
+  },
+  {
     path: "lib/tasks-client.ts",
     reason:
       "scope decided by the caller: takes the `?project=` param from the count hooks, which read it via useProject().",

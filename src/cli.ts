@@ -90,8 +90,10 @@ import {
 import {
   isMcpStartStdio,
   isCompletionInvocation,
+  isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCompileInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
 } from "./cli-discriminators";
@@ -195,6 +197,17 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     }
     if (isCapacityPromotionInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_capacity_promotion");
+      return;
+    }
+    if (isCapacityPlansInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_plans");
+      return;
+    }
+
+    // Compiling reads and writes files only. The commit hook runs it, and a commit must not wait
+    // for the database or be refused because it is unreachable.
+    if (isCompileInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_compile");
       return;
     }
 

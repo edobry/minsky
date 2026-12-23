@@ -188,6 +188,7 @@ export async function backfillCwdMatchLinks(
   result.transcriptsScanned = rows.length;
   const resolvedSessionsDir = sessionsDir ?? getSessionsDir();
 
+  // eslint-disable-next-line custom/no-db-call-in-loop -- one-time backfill, started by hand
   for (const row of rows) {
     const detected = detectCwdMatch(row.cwd, resolvedSessionsDir);
     if (!detected) {

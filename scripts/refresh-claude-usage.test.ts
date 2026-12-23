@@ -527,17 +527,11 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
     expect(Number(ledger().observedAt)).toBeGreaterThanOrEqual(before);
   });
 
-  test("spacing and the per-day diagnosis limit are enforced before any launch", () => {
-    haltedAfterSuccess();
-    setMode("model");
-    expect(run(["--diagnose"]).json).toMatchObject({ result: "diagnosed" });
-    const again = run(["--diagnose"]);
-    expect(again.code).toBe(1);
-    expect(again.json).toMatchObject({ result: "waiting", reason: "spacing" });
-    expect(launches()).toBe(2);
+  // Hourly diagnoses, the newest an hour old, in both the log and the ledger.
+  function seedDiagnoses(count: number) {
     const now = Date.now();
-    const records = [3, 2, 1].map((h) => ({
-      at: now - h * 3_600_000,
+    const records = Array.from({ length: count }, (_, i) => ({
+      at: now - (count - i) * 3_600_000,
       source: "diagnosis",
       termination: "exit-0",
       output: "activity",
@@ -546,8 +540,28 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
     }));
     writePrivate(diagPath, JSON.stringify({ records }));
     editLedger({ attempts: records.map((r) => r.at) });
+  }
+
+  test("spacing and the per-day diagnosis limit are enforced before any launch", () => {
+    haltedAfterSuccess();
+    setMode("model");
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "diagnosed" });
+    const again = run(["--diagnose"]);
+    expect(again.code).toBe(1);
+    expect(again.json).toMatchObject({ result: "waiting", reason: "spacing" });
+    expect(launches()).toBe(2);
+    seedDiagnoses(8);
     const limited = run(["--diagnose"]);
     expect(limited.json).toMatchObject({ result: "waiting", reason: "diagnosis-limit" });
+    expect(launches()).toBe(2);
+  });
+
+  // A literal count on each side of the limit: the fourth and the eighth run, a ninth does not.
+  test.each([3, 7])("after %i diagnoses in a day, one more reaches the client", (count) => {
+    haltedAfterSuccess();
+    setMode("model");
+    seedDiagnoses(count);
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "diagnosed" });
     expect(launches()).toBe(2);
   });
 

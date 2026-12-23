@@ -19,12 +19,13 @@
  *
  * ## Environment
  *
- * Reads connection string from `MINSKY_SESSIONDB_POSTGRES_URL`, falling
- * back to `MINSKY_POSTGRES_URL`. Same resolution order as
- * `services/reviewer/src/db/client.ts`. If neither is set the script
- * exits non-zero with a clear error — there is no localhost fallback in
- * this operator path; an operator running reconciliation MUST know which
- * database they are reconciling.
+ * Takes the database from the variables in `ALL_DATABASE_ADDRESS_VARIABLES`
+ * (`packages/domain/src/configuration/database-address.ts`), for example
+ * `MINSKY_PERSISTENCE_POSTGRES_URL`. If two of them name different databases, or
+ * none is set, the script exits non-zero with a clear error — there is no
+ * localhost fallback in this operator path; an operator running reconciliation
+ * MUST know which database they are reconciling. On the managed local database
+ * `--execute` connects with the migration login of the local selection.
  *
  * ## Output
  *
@@ -49,7 +50,10 @@
  */
 
 import postgres from "postgres";
-import { createPostgresClientWithOptionalTls } from "@minsky/domain/persistence/postgres-tls";
+import {
+  createPostgresClientWithOptionalTls,
+  tlsDirectoryDeps,
+} from "@minsky/domain/persistence/postgres-tls";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { sql } from "drizzle-orm";
 import {
@@ -61,11 +65,18 @@ import {
   REVIEWER_TABLES_SCHEMA,
 } from "../src/db/migrate";
 import { reviewerSchema as schema } from "../src/db/schema";
+import {
+  ALL_DATABASE_ADDRESS_VARIABLES,
+  databaseFromEnvironment,
+  type NamedDatabase,
+} from "@minsky/domain/configuration/database-address";
+import { resolveLocalMigrationLogin } from "@minsky/domain/configuration/local-cli-selection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 interface ReconcileReport {
   mode: "dry-run" | "execute";
-  connectionStringSource: "MINSKY_SESSIONDB_POSTGRES_URL" | "MINSKY_POSTGRES_URL";
+  /** The variable that named the database. */
+  connectionStringSource: string;
   presentTables: string[];
   missingTables: string[];
   migrationRows: number;
@@ -74,18 +85,12 @@ interface ReconcileReport {
   applyError?: string;
 }
 
-function resolveConnectionString(): {
-  url: string;
-  source: ReconcileReport["connectionStringSource"];
-} {
-  const sessiondb = process.env.MINSKY_SESSIONDB_POSTGRES_URL;
-  if (sessiondb) return { url: sessiondb, source: "MINSKY_SESSIONDB_POSTGRES_URL" };
-
-  const fallback = process.env.MINSKY_POSTGRES_URL;
-  if (fallback) return { url: fallback, source: "MINSKY_POSTGRES_URL" };
-
+/** The database that the environment names. This path never falls back to another one. */
+function resolveNamedDatabase(): NamedDatabase {
+  const named = databaseFromEnvironment(process.env);
+  if (named) return named;
   console.error(
-    "ERROR: neither MINSKY_SESSIONDB_POSTGRES_URL nor MINSKY_POSTGRES_URL is set.\n" +
+    `ERROR: none of ${ALL_DATABASE_ADDRESS_VARIABLES.join(", ")} is set.\n` +
       "Operator must set one explicitly — no localhost fallback in this operator path."
   );
   process.exit(2);
@@ -123,8 +128,15 @@ async function main(): Promise<void> {
   const execute = args.includes("--execute");
   const mode: ReconcileReport["mode"] = execute ? "execute" : "dry-run";
 
-  const { url, source } = resolveConnectionString();
-  const sqlClient = createPostgresClientWithOptionalTls(postgres, url, { prepare: false, max: 1 });
+  const { address, variable: source } = resolveNamedDatabase();
+  // Only this login can change tables on the managed local database. Looking needs no other.
+  const login = execute ? resolveLocalMigrationLogin(address) : null;
+  const sqlClient = createPostgresClientWithOptionalTls(
+    postgres,
+    login?.url ?? address,
+    { prepare: false, max: 1 },
+    tlsDirectoryDeps(login?.tlsDir)
+  );
   const db = drizzle(sqlClient, { schema });
 
   try {
