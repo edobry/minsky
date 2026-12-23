@@ -13,9 +13,10 @@
 // Safety rules, each of which degrades to "run the check, as before":
 //   - Only a PASS is stored. A failure, a timeout, a missing/damaged proof all lead to a check.
 //   - The fingerprint is taken BEFORE the check and again AFTER it; a proof is written only
-//     when both agree, so a file edited mid-check never leaves a proof for an unchecked state.
+//     when both agree, so a file edited mid-check leaves no proof for an unchecked state.
+//     (One gap: an UNCHANGED tracked file altered and restored, both within the check.)
 //   - No fingerprint (git missing, slow, not a repository, unreadable file) means no proof is
-//     read or written.
+//     read or written. The lock is still used, so such checks run one at a time.
 //   - The lock only saves work. Nothing passes because of a lock; a waiter passes only on a
 //     proof whose fingerprint equals its own, and otherwise checks for itself.
 
@@ -33,7 +34,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { execSync } from "./types";
 import type { ExecOptions, ExecResult } from "./types";
 import { getFireLogStateDir } from "./fire-log";
@@ -53,6 +54,10 @@ const MAX_WALK_ENTRIES = 20_000;
 const POLL_MS = 200;
 /** Immediate re-tries of the lock after finding it gone or stale. */
 const MAX_LOCK_RETRIES = 5;
+/** Added to a holder's check limit: two fingerprints (two git commands each) and slack. */
+const LOCK_MARGIN_MS = 4 * GIT_TIMEOUT_MS + 3_000;
+/** What a holder without a check limit (typecheck-on-edit) may hold the lock for. */
+const UNLIMITED_CHECK_HOLD_MS = 30_000;
 /** The run log is moved aside once it reaches this size. */
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
@@ -67,7 +72,9 @@ const COUNTED_FILE =
 
 type Exec = (cmd: string[], options?: ExecOptions) => ExecResult;
 
-export type Fingerprint = { ok: true; value: string } | { ok: false; reason: string };
+export type Fingerprint =
+  | { ok: true; value: string; during: string }
+  | { ok: false; reason: string };
 
 function sha256(data: string | Uint8Array): string {
   return createHash("sha256").update(data).digest("hex");
@@ -179,6 +186,71 @@ function walkLines(dir: string, label: string, budget: { left: number }): string
   return lines.sort();
 }
 
+/** Absolute path segments of the tsconfig `include` and (wildcard-free) `exclude` entries. */
+interface Reach {
+  include: string[][];
+  exclude: string[][];
+}
+
+/**
+ * Where the root's `tsconfig.json` can take root files from. Null when that cannot be told
+ * (no readable tsconfig, `extends`, a `${...}` variable): every directory then counts.
+ *
+ * Only files under `include` enter the program unasked. A file elsewhere enters it only when
+ * a program file imports it, and tracked code that passes in CI cannot import a file from an
+ * ignored directory, because a fresh clone does not have it.
+ */
+function readReach(root: string): Reach | null {
+  try {
+    // A tsconfig is JSON with comments. Bun parses that, but its type package does not say
+    // so yet; a Bun without the parser means "every directory counts".
+    const jsonc: unknown = Reflect.get(Bun, "JSONC");
+    if (!jsonc || typeof jsonc !== "object" || !("parse" in jsonc)) return null;
+    if (typeof jsonc.parse !== "function") return null;
+    const parsed: unknown = jsonc.parse(readFileSync(join(root, "tsconfig.json"), "utf-8"));
+    if (!parsed || typeof parsed !== "object" || "extends" in parsed) return null;
+    const list = (key: "include" | "exclude"): string[] | null | undefined => {
+      if (!(key in parsed)) return undefined;
+      const value: unknown = (parsed as Record<string, unknown>)[key];
+      const ok =
+        Array.isArray(value) && value.every((v) => typeof v === "string" && !v.includes("${"));
+      return ok ? (value as string[]) : null;
+    };
+    const include = list("include");
+    const exclude = list("exclude");
+    if (include === null || exclude === null) return null;
+    const segments = (pattern: string) => resolve(root, pattern).split("/");
+    return {
+      // Without `include`, TypeScript takes everything, or nothing but `files` when given.
+      include: (include ?? ("files" in parsed ? [] : ["**"])).map(segments),
+      exclude: (exclude ?? []).filter((p) => !/[*?]/.test(p)).map(segments),
+    };
+  } catch {
+    // intentional-swallow: an unreadable tsconfig means "every directory counts"
+    return null;
+  }
+}
+
+/** Can a file below `dir` be matched by an `include` entry and by no plain `exclude` entry? */
+function reachable(reach: Reach | null, dir: string): boolean {
+  if (!reach) return true;
+  const d = dir.replace(/\/$/, "").split("/");
+  if (reach.exclude.some((p) => p.length <= d.length && p.every((s, i) => s === d[i]))) {
+    return false;
+  }
+  return reach.include.some((p) => {
+    for (const [i, segment] of p.entries()) {
+      if (i >= d.length || segment === "**") return true; // the entry lies below `dir`
+      if (/[*?]/.test(segment)) continue;
+      if (segment !== d[i]) return false;
+    }
+    // The entry names `dir` or a directory above it. TypeScript reads a last segment without
+    // an extension or wildcard as a directory, which includes everything below it.
+    const last = p[p.length - 1] ?? "";
+    return /[*?]/.test(last) || !/\.[^./]+$/.test(last);
+  });
+}
+
 /** The checker itself: where it really lives, its stat, and its package version. */
 function checkerLine(checker: string): string {
   const real = realpathSync(checker);
@@ -205,7 +277,13 @@ function checkerLine(checker: string): string {
  *     JSON or lockfile. Other kinds (logs, markdown, images) are not read by the checker;
  *   - ignored files and directories, which git does not report as changes but the checker may
  *     read: each `node_modules` by its package list (`packageLines`), every ignored source
- *     file by content, and source files inside other ignored directories by stat.
+ *     file by content, and source files inside other ignored directories by stat — but only
+ *     directories the root's tsconfig can take files from (`readReach`). Build output and
+ *     nested checkouts outside `include` are neither walked nor counted.
+ *
+ * `during` is a second hash, over the stat of every listed file. It is compared between the
+ * fingerprint before a check and the one after it, and never stored: it catches a listed
+ * file that was changed and changed back while the checker ran.
  *
  * Two short git commands, both read-only and run with `--no-optional-locks` so they neither
  * wait for nor take the index lock. Any failure returns `ok: false` and the caller checks.
@@ -215,7 +293,12 @@ function checkerLine(checker: string): string {
  * (a program that passes in CI cannot import a file a fresh clone lacks); files marked
  * `assume-unchanged`/`skip-worktree` (git itself is told not to look).
  */
-export function fingerprintRoot(root: string, checker: string, exec: Exec = execSync): Fingerprint {
+export function fingerprintRoot(
+  root: string,
+  checker: string,
+  exec: Exec = execSync,
+  maxWalkEntries: number = MAX_WALK_ENTRIES
+): Fingerprint {
   try {
     const rev = exec(["git", "--no-optional-locks", "rev-parse", "--show-toplevel", "HEAD"], {
       cwd: root,
@@ -245,17 +328,31 @@ export function fingerprintRoot(root: string, checker: string, exec: Exec = exec
     const counted = [...new Set(changed)].filter((p) => p.endsWith("/") || COUNTED_FILE.test(p));
     if (counted.length > MAX_CHANGED_FILES) return { ok: false, reason: "too many changed files" };
 
+    const realRoot = realpathSync(root);
+    const reach = readReach(realRoot);
     const lines = [
       `v${FINGERPRINT_VERSION}`,
       checkerLine(checker),
-      `root ${realpathSync(root)}`,
+      `root ${realRoot}`,
       `head ${head}`,
     ];
-    const budget = { left: MAX_WALK_ENTRIES };
+    // Stat of every listed file: compared before and after a check, never stored.
+    const during: string[] = [];
+    const budget = { left: maxWalkEntries };
     for (const path of counted.sort()) {
+      const abs = join(top, path);
       // An untracked directory is listed whole only when it is a repository of its own.
-      if (path.endsWith("/")) lines.push(...walkLines(join(top, path), path, budget));
-      else lines.push(`f ${path} ${contentLine(join(top, path))}`);
+      if (path.endsWith("/")) {
+        if (reachable(reach, abs)) lines.push(...walkLines(abs, path, budget));
+        continue;
+      }
+      lines.push(`f ${path} ${contentLine(abs)}`);
+      try {
+        during.push(`${path} ${statLine(abs)}`);
+      } catch (err) {
+        if (errorCode(err) !== "ENOENT") throw err;
+        during.push(`${path} missing`);
+      }
     }
     for (const path of ignored.sort()) {
       const abs = join(top, path);
@@ -267,10 +364,11 @@ export function fingerprintRoot(root: string, checker: string, exec: Exec = exec
         throw err;
       }
       if (isDir && basename(path) === "node_modules") lines.push(...packageLines(abs, path));
-      else if (isDir) lines.push(...walkLines(abs, path, budget));
-      else if (SCRIPT_FILE.test(path)) lines.push(`f ${path} ${contentLine(abs)}`);
+      else if (isDir) {
+        if (reachable(reach, abs)) lines.push(...walkLines(abs, path, budget));
+      } else if (SCRIPT_FILE.test(path)) lines.push(`f ${path} ${contentLine(abs)}`);
     }
-    return { ok: true, value: sha256(lines.join("\n")) };
+    return { ok: true, value: sha256(lines.join("\n")), during: sha256(during.join("\n")) };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { ok: false, reason: message };
@@ -347,7 +445,8 @@ function writeProof(file: string, root: string, fingerprint: string, nowMs: numb
 interface LockInfo {
   pid: number;
   token: string;
-  startedAt: number;
+  /** When the holder itself expects to be done at the latest (ms since epoch). */
+  expiresAt: number;
 }
 
 /**
@@ -393,10 +492,10 @@ function readLock(lock: string): LockInfo | "gone" | "damaged" {
       typeof parsed.pid === "number" &&
       "token" in parsed &&
       typeof parsed.token === "string" &&
-      "startedAt" in parsed &&
-      typeof parsed.startedAt === "number"
+      "expiresAt" in parsed &&
+      typeof parsed.expiresAt === "number"
     ) {
-      return { pid: parsed.pid, token: parsed.token, startedAt: parsed.startedAt };
+      return { pid: parsed.pid, token: parsed.token, expiresAt: parsed.expiresAt };
     }
   } catch {
     // intentional-swallow: falls through to "damaged"
@@ -468,8 +567,10 @@ export interface ProofCheckResult {
  *
  * With several callers at once and no proof: one takes the lock and checks; the others poll
  * for its proof until `waitDeadlineMs`. A waiter passes only on a proof that matches its own
- * fingerprint. When the holder fails, dies (its pid is gone or its lock is too old) or the
- * deadline passes, a waiter takes the lock or simply checks for itself.
+ * fingerprint. When the holder fails, dies (its pid is gone, or the time it wrote into its
+ * own lock has passed) or the deadline passes, a waiter takes the lock or simply checks for
+ * itself. A caller without a fingerprint waits for the lock in the same way and then checks:
+ * it can use nobody's proof, but it does not add a second checker beside a running one.
  */
 export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
   const deps = params.deps ?? {};
@@ -479,67 +580,76 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
   const isAlive = deps.isAlive ?? processIsAlive;
   const { proof, lock } = proofPaths(params.root, deps.env);
   const token = randomUUID();
-  // A holder older than its own time limit plus a margin is gone, whatever its pid says.
-  const maxLockAgeMs = (params.timeoutMs ?? 60_000) + 10_000;
-  const startedAt = now();
-  const reused = (via: "proof" | "proof-after-wait"): ProofCheckResult => ({
-    kind: "pass",
-    via,
-    output: "",
-    proofWritten: false,
-    waitedMs: now() - startedAt,
-  });
+  // How long this process may hold the lock: its check, the fingerprints around it, a margin.
+  const holdMs = (params.timeoutMs ?? UNLIMITED_CHECK_HOLD_MS) + LOCK_MARGIN_MS;
 
   let before = fingerprintRoot(params.root, params.checker, exec);
   let note = before.ok ? undefined : `no fingerprint: ${before.reason}`;
+  if (before.ok && readProof(proof) === before.value) {
+    return { kind: "pass", via: "proof", output: "", proofWritten: false, waitedMs: 0 };
+  }
+
+  // Without a fingerprint nobody's proof can be used, but the lock is still taken: checks of
+  // one root then run one after the other instead of all at once.
+  const waitStartedAt = now();
   let held = false;
   let waited = false;
-
-  if (before.ok) {
-    if (readProof(proof) === before.value) return reused("proof");
-    let retries = 0;
-    for (;;) {
-      const got = acquireLock(lock, { pid: process.pid, token, startedAt: now() });
-      if (got === "held") {
-        held = true;
+  let retries = 0;
+  for (;;) {
+    const got = acquireLock(lock, { pid: process.pid, token, expiresAt: now() + holdMs });
+    if (got === "held") {
+      held = true;
+      break;
+    }
+    if (got === "error") {
+      note ??= "lock not available; checked without it";
+      break;
+    }
+    const other = readLock(lock);
+    // Gone, unreadable, its process dead, or past the time the holder itself set.
+    const free =
+      other === "gone" || other === "damaged" || !isAlive(other.pid) || now() > other.expiresAt;
+    if (free) {
+      if (++retries > MAX_LOCK_RETRIES) {
+        note ??= "lock contended; checked without it";
         break;
       }
-      if (got === "error") {
-        note = "lock not available; checked without it";
-        break;
-      }
-      const other = readLock(lock);
-      const stale =
-        other === "damaged" ||
-        (other !== "gone" && (!isAlive(other.pid) || now() - other.startedAt > maxLockAgeMs));
-      if (other === "gone" || stale) {
-        if (++retries > MAX_LOCK_RETRIES) {
-          note = "lock contended; checked without it";
-          break;
-        }
-        if (other !== "gone") removeLockIf(lock, other === "damaged" ? "damaged" : other.token);
-        continue;
-      }
-      if (now() >= params.waitDeadlineMs) {
-        note = "another check held the lock past the wait limit; checked without it";
-        break;
-      }
-      sleep(POLL_MS);
-      waited = true;
-      if (readProof(proof) === before.value) return reused("proof-after-wait");
+      if (other !== "gone") removeLockIf(lock, other === "damaged" ? "damaged" : other.token);
+      continue;
+    }
+    if (now() >= params.waitDeadlineMs) {
+      note ??= "another check held the lock past the wait limit; checked without it";
+      break;
+    }
+    sleep(POLL_MS);
+    waited = true;
+    if (before.ok && readProof(proof) === before.value) {
+      return {
+        kind: "pass",
+        via: "proof-after-wait",
+        output: "",
+        proofWritten: false,
+        waitedMs: now() - waitStartedAt,
+      };
     }
   }
 
-  const waitedMs = waited ? now() - startedAt : 0;
+  const waitedMs = waited ? now() - waitStartedAt : 0;
   try {
-    if (before.ok && waited) {
+    if (waited) {
       // The tree may have moved while waiting: the proof must describe what is checked now.
       before = fingerprintRoot(params.root, params.checker, exec);
       if (!before.ok) note = `no fingerprint: ${before.reason}`;
     }
     // The previous holder may have stored its proof between our look and our taking the lock.
     if (before.ok && held && readProof(proof) === before.value) {
-      return reused(waited ? "proof-after-wait" : "proof");
+      return {
+        kind: "pass",
+        via: waited ? "proof-after-wait" : "proof",
+        output: "",
+        proofWritten: false,
+        waitedMs,
+      };
     }
 
     const result = exec([params.checker, "--noEmit"], {
@@ -554,7 +664,7 @@ export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
     if (!before.ok) return { ...base, kind: "pass", output: "" };
 
     const after = fingerprintRoot(params.root, params.checker, exec);
-    if (!after.ok || after.value !== before.value) {
+    if (!after.ok || after.value !== before.value || after.during !== before.during) {
       return {
         ...base,
         kind: "pass",

@@ -20,11 +20,13 @@ again until something that can change its result has changed.
 - **Only a pass is stored.** A failure, a timeout, and a missing or damaged proof all lead to
   a check.
 - **Before and after.** The fingerprint is taken before the check and again after it. A proof
-  is written only when the two are equal, so a file that changes during the check never
-  leaves a proof for a state that was not checked.
+  is written only when the two are equal, so a file that changes during the check leaves no
+  proof for a state that was not checked. For files git lists as changed or new, the stat is
+  compared as well, which also catches a change that was undone before the check ended.
 - **No fingerprint, no proof.** When git is missing, slow (3 seconds per command), not a
   repository, or a file cannot be read, the hook checks as it always did and stores nothing.
-  The same holds when the state folder cannot be written.
+  It still takes the lock described below, so such checks run one after the other. When the
+  state folder cannot be written there is no lock either, and the check simply runs.
 
 ### What the fingerprint covers
 
@@ -34,6 +36,7 @@ again until something that can change its result has changed.
 | Changed, deleted, renamed, unmerged, new | `git status --porcelain=v2 --untracked-files=all`, plus a SHA-256 of each such file's content.             |
 | Installed packages                       | Each ignored `node_modules`: name, inode, modification time and size of every package directory.           |
 | Ignored source files                     | Listed by `--ignored=matching`; single files by content, files inside ignored directories by stat.         |
+| …but only where the checker looks        | An ignored directory is walked only if the root `tsconfig.json` can take files from it (below).            |
 | The checker                              | Real path, stat and package version of the binary, and its arguments.                                      |
 
 Only sources (`.ts`, `.tsx`, `.js`, `.jsx` and their `m`/`c` forms), `.json` and lockfiles
@@ -43,6 +46,15 @@ does not cost a check.
 Changed files are hashed, not compared by size and time, so an edit that keeps both is seen.
 For unchanged tracked files git's own comparison applies: it also compares the inode change
 time, which a program cannot set, and re-reads any file as young as the index.
+
+**Ignored directories and `include`.** Build output and nested checkouts are ignored, large
+and rewritten often, and the checker never reads them. So an ignored directory is walked only
+when an `include` entry of the root `tsconfig.json` can match a file below it and no
+wildcard-free `exclude` entry covers it. A tsconfig with `files` and no `include` reaches no
+directory; one with neither reaches all. When the tsconfig cannot be read for this (it uses
+`extends` or a `${…}` variable), every ignored directory counts. A file outside `include`
+enters the program only when a program file imports it, and tracked code that passes in CI
+cannot import from an ignored directory: a fresh clone does not have it.
 
 Both git commands are read-only and run with `--no-optional-locks`: they neither wait for
 the index lock nor take it.
@@ -56,16 +68,20 @@ Not covered, and why it does not matter here:
 - Ignored `.json` files. A program that passes in CI cannot import a file that a fresh clone
   does not have.
 - Files marked `assume-unchanged` or `skip-worktree`: git is told not to look at them.
+- An unchanged tracked file that is altered and restored while the checker runs (a stash
+  and pop inside those seconds). Git lists it neither before nor after.
 - More than 5,000 changed files, or more than 20,000 entries inside ignored directories
-  other than `node_modules`: no fingerprint is made and the check runs every time.
+  that `include` reaches: no fingerprint is made and the check runs every time. The run
+  log then carries the reason in `note`.
 
 ### Many turns ending at once
 
 A lock file beside the proof makes one process check while the others wait for its proof,
 polling every 200 ms. A waiter passes only on a proof whose fingerprint equals its own. It
-stops waiting and checks for itself when the holder's process is gone, when the lock is
-older than the holder's time limit plus 10 seconds, or when its own wait limit is reached:
-20 seconds, less when several roots still have to be checked within the hook's 60 seconds.
+stops waiting when the holder's process is gone, when the time the holder wrote into its
+own lock has passed (its check limit plus 15 seconds for the fingerprints around it), or
+when its own wait limit is reached: 20 seconds, and less or nothing when several roots still
+have to be checked within the hook's 60 seconds. It then takes the lock or checks without it.
 
 The lock only saves work. Nothing passes because of it. When two processes replace a dead
 holder in the same instant, both may check; the result is still right.
@@ -79,8 +95,9 @@ Each root of each run writes one line to `<state dir>/typecheck-runs.jsonl`:
 ```
 
 `outcome` is `proof` (reused at once), `proof-after-wait` (another process checked),
-`checked-pass`, `checked-fail` or `checked-timeout`. `note` says why no proof was used or
-stored when one could have been. Starts of the checker are the `checked-*` lines:
+`checked-pass`, `checked-fail` or `checked-timeout`. `waitedMs` is the time spent waiting
+for another process and is 0 when nothing was waited for; `durationMs` is the whole root,
+fingerprint included. `note` says why no proof was used or stored when one could have been. Starts of the checker are the `checked-*` lines:
 
 ```
 grep -c '"outcome":"checked-' ~/.local/state/minsky/typecheck-runs.jsonl

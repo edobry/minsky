@@ -309,7 +309,10 @@ async function main(): Promise<void> {
   // Longest wait for another process's proof: its check can take the per-root limit.
   const MAX_WAIT_MS = PER_ROOT_TIMEOUT_MS + 5_000;
   // Of the 60 s the settings give this hook, what waiting and checking may use together.
-  const HOOK_BUDGET_MS = 50_000;
+  const HOOK_BUDGET_MS = 55_000;
+  // Kept free per root still to check: the check itself and the fingerprints around it
+  // (two of them after a wait, two git commands of at most 3 s each).
+  const ROOT_RESERVE_MS = PER_ROOT_TIMEOUT_MS + 12_000;
   const failures: RootFailure[] = [];
   const inconclusive: string[] = [];
 
@@ -335,7 +338,7 @@ async function main(): Promise<void> {
       timeoutMs: PER_ROOT_TIMEOUT_MS,
       waitDeadlineMs: Math.min(
         rootStartMs + MAX_WAIT_MS,
-        startMs + HOOK_BUDGET_MS - rootsLeft * PER_ROOT_TIMEOUT_MS
+        startMs + HOOK_BUDGET_MS - rootsLeft * ROOT_RESERVE_MS
       ),
     });
     recordTypecheckRun({

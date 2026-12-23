@@ -8,6 +8,11 @@
 // needs 1 to 2 GB: run it when the machine has room.
 //
 // Usage: bun scripts/verify-typecheck-proof.ts
+//        bun scripts/verify-typecheck-proof.ts --fingerprint-only [checkout]
+//
+// `--fingerprint-only` runs no hook and no checker and writes nothing: it only reports
+// whether a fingerprint can be made for the checkout (this one, or the one named) and how
+// long that takes. Use it on a checkout that must not be disturbed.
 //
 // Exit 0 when the checker started at most once per group, 1 otherwise.
 
@@ -17,7 +22,9 @@ import { join, resolve } from "node:path";
 import { fingerprintRoot, typecheckRunLogPath } from "../.minsky/hooks/typecheck-proof";
 import { resolveTsgoBinary } from "../.minsky/hooks/types";
 
-const root = resolve(import.meta.dir, "..");
+const fingerprintOnly = process.argv.includes("--fingerprint-only");
+const named = process.argv.slice(2).find((arg) => !arg.startsWith("--"));
+const root = resolve(fingerprintOnly && named ? named : join(import.meta.dir, ".."));
 const hook = join(root, ".minsky", "hooks", "typecheck-on-stop.ts");
 const stateDir = mkdtempSync(join(tmpdir(), "verify-typecheck-proof-"));
 const env = { ...process.env, MINSKY_STATE_DIR: stateDir };
@@ -26,6 +33,20 @@ const checker = resolveTsgoBinary(root);
 if (!checker) {
   console.log(JSON.stringify({ skipped: "no tsgo binary under node_modules; run bun install" }));
   process.exit(0);
+}
+
+if (fingerprintOnly) {
+  const runs = Array.from({ length: 5 }, () => {
+    const t = performance.now();
+    const fp = fingerprintRoot(root, checker);
+    return {
+      ms: Math.round(performance.now() - t),
+      ok: fp.ok,
+      reason: fp.ok ? undefined : fp.reason,
+    };
+  });
+  console.log(JSON.stringify({ root, runs }, null, 2));
+  process.exit(runs.every((r) => r.ok) ? 0 : 1);
 }
 
 function outcomes(): string[] {
