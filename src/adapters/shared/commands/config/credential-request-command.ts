@@ -88,7 +88,8 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
     name: "credentials.request",
     description:
       "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; " +
-      "resolves when the credential is present. Never accepts or returns the value.",
+      "resolves when the credential is present. Never accepts or returns the value. " +
+      "Then poll credentials.request-status for the answer.",
     requiresSetup: false,
     parameters: composeParams(
       { json: CommonParameters.json },
@@ -327,7 +328,8 @@ export function createCredentialRequestStatusRegistration(container?: AppContain
     name: "credentials.request-status",
     description:
       "Check a credential request filed with credentials.request. Returns pending / satisfied / " +
-      "declined / unanswered plus a status line. Never returns the credential.",
+      "declined / unanswered plus a status line. Never returns the credential. " +
+      "On `declined`, do not ask again.",
     requiresSetup: false,
     parameters: composeParams(
       { json: CommonParameters.json },

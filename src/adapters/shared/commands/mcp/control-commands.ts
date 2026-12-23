@@ -57,7 +57,9 @@ export function registerMcpStatusCommand(): void {
       category: CommandCategory.MCP,
       name: "status",
       description:
-        "Report the local MCP daemon's liveness, including whether a query can currently get through its connection pool",
+        "Report the local MCP daemon's liveness, including whether a query can currently get " +
+        "through its connection pool. To look into lost connections (cause classes, " +
+        "thresholds, how to read the logs), read `.minsky/rules/mcp-disconnect-cadence.mdc`.",
       parameters: statusParams,
       requiresSetup: false,
       execute: async () => {

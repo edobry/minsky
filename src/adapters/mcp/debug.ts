@@ -27,7 +27,10 @@ export function registerDebugTools(
         description: "Echo back the provided parameters for testing MCP communication",
       },
       "debug.systemInfo": {
-        description: "Get system information about the MCP server",
+        description:
+          "Get system information about the MCP server. How to read `mcpDisconnects`: " +
+          "`.minsky/rules/mcp-disconnect-cadence.mdc`; `subagentDispatches`: " +
+          "`.minsky/rules/subagent-dispatch-cadence.mdc`.",
       },
     },
   });

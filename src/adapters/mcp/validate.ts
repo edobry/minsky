@@ -15,10 +15,16 @@ export function registerValidateTools(
     container,
     commandOverrides: {
       "validate.lint": {
-        description: "Run ESLint and return structured results",
+        description:
+          "Run ESLint and return structured results. Do not spend turns hand-fixing " +
+          "formatting that the linter fixes by itself (spacing, trailing commas, import " +
+          "order, indentation): `.minsky/rules/ai-linter-autofix-guideline.mdc`.",
       },
       "validate.typecheck": {
-        description: "Run TypeScript type checker and return structured results",
+        description:
+          "The explicit type check; never run `bun run tsc` by hand. In Claude Code, hooks " +
+          "run the checker by themselves. Runs the TypeScript type checker and returns " +
+          "structured results.",
       },
     },
   });
