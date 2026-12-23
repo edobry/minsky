@@ -86,7 +86,8 @@ describe("asks_create parameters, as the tool list carries them (mt#6160)", () =
     (schema.properties as Record<string, { description?: string }>)[name]?.description ?? "";
 
   test.each([
-    ["severity", "while they are answering", 175],
+    // mt#6254: the rule's whole exception, both sentences.
+    ["severity", "while they are actively responding", 304],
     ["question", "what each option does", 150],
   ])("%s carries its sentence", (name, part, limit) => {
     expect(text(name)).toContain(part);

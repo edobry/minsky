@@ -3,9 +3,11 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { blockingWaitDigest } from "@minsky/domain/ask/blocking-wait";
+import { repairAskGraph } from "@minsky/domain/ask/repair";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import { sharedCommandRegistry } from "../command-registry";
 import { registerAsksCommands } from "./asks";
+import { RECEIPT_FIELDS } from "./asks-wait";
 
 const OWNER = "com.anthropic.claude-code:conv:0b6f6c55-4d59-4a0e-9a53-5e1f7ad0c001";
 const RECEIPT = "8563653b-eaf7-4355-9df9-7a30d8001c22";
@@ -91,12 +93,27 @@ describe("asks.get: may this chat act on the answer it shows", () => {
 
   test("an ask moved to another task with asks.repair can no longer be claimed either", async () => {
     const ask = await fileAsk({ receipt: true });
-    const current = await ask.repo.getById(ask.id);
-    await ask.repo.updateContent(ask.id, {
-      metadata: { ...current?.metadata, editHistory: [{ fields: ["parentTaskId"] }] },
-    });
+    await repairAskGraph(
+      ask.repo,
+      { id: ask.id, parentTaskId: "mt#9999" },
+      { taskExists: async () => true, resolveRoutingTarget: async () => "operator" }
+    );
     await ask.answer();
     expect((await ask.get()).mayAct).toStartWith("The Ask was edited:");
+  });
+
+  test("the fields an edit is looked up by are the ones the receipt is made over", () => {
+    const read = new Set<string>();
+    const scope = new Proxy<Parameters<typeof blockingWaitDigest>[1]>(QUESTION, {
+      get(target, field, receiver) {
+        read.add(String(field));
+        return Reflect.get(target, field, receiver);
+      },
+    });
+    blockingWaitDigest(RECEIPT, scope);
+    // Neither `asks.edit` nor `asks.repair` can change these two.
+    const neverChanged = ["kind", "parentSessionId"];
+    expect([...read].sort()).toEqual([...RECEIPT_FIELDS, ...neverChanged].sort());
   });
 
   test("an answer that is not the operator's", async () => {

@@ -23,8 +23,8 @@
  * refuse: measured on the chat answers of 2026-12-19 to 2026-12-22, 21 of the
  * 38 whose words were found would have failed that rule, because chats put the
  * question in their own words without naming the ask. The one exception is a
- * message that waited while the chat was busy and wrote on: the chat may then
- * take it for the answer to a question he had not seen, so the ask must have
+ * message that waited while the chat was busy and went on before it was handed
+ * over (a tool call counts too): the chat may then take it for the answer to a question he had not seen, so the ask must have
  * been named in what was shown to him for certain before he typed. When he
  * typed is read from the chat's records (`principal-words/typing-time`), and
  * without it nothing is stored.
@@ -319,7 +319,8 @@ export function judgeTypedAnswer(
       `${reading.why} (Read: his whole message of ${search.message.at}, not only the quoted words.)`
     );
   }
-  // The chat wrote on while his message waited. Only a question he had surely seen can be meant.
+  // The chat went on before his message was handed over. Only a question he had surely seen
+  // can be meant.
   if (search.message.overtaken && !namesTheAsk(ask, search.message.surelyShown)) {
     return refuse(
       "question-not-shown-when-typed",

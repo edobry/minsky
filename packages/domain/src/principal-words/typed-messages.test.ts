@@ -401,6 +401,23 @@ describe("a message that waited while the chat was busy", () => {
     });
   });
 
+  test("two handed over at once: the second takes the time of its record, not of its line", () => {
+    const lines = [
+      OPENING,
+      chatSaid(LIST_A, 1),
+      enqueued("first", 3),
+      enqueued(undefined, 4),
+      dequeued(7),
+      dequeued(7),
+      fromApp("first", 7),
+      inBlocks("second", 7),
+    ];
+    expect(readTypedMessages(lines).map(({ text, at }) => [text, at])).toEqual([
+      ["first", minuteAt(3)],
+      ["second", minuteAt(4)],
+    ]);
+  });
+
   test("typed while the chat was idle: as its line stands, with or without records", () => {
     const idle = [chat(undefined, [fromTerminal(REPLY, 7)]), chat(undefined, [fromApp(REPLY, 7)])];
     idle.push(chat(undefined, [enqueued(REPLY, 7), ...overAtTheEnd(REPLY, 7, "sdk")]));

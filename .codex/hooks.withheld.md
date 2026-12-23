@@ -100,7 +100,6 @@ runs on Codex.
 These run on Codex, but for fewer tools than on Claude.
 
 - PreToolUse: `require-session-for-main-workspace-edits`: Codex has no tool named `NotebookEdit`
-- PreToolUse: `check-task-spec-read`: not turned on for `asks_create`, `asks_edit`
 - PreToolUse: `check-generated-file-edit`: not turned on for `session_edit-file`, `session_move_file`, `session_rename_file`, `session_delete_file`
 - PostToolUse: `two-strikes-record`: Codex has no tool named `Read`, `Grep`, `Glob`
 

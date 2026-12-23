@@ -12,6 +12,14 @@ const CLAUDE_CHAT = "com.anthropic.claude-code:conv:0b6f6c55-4d59-4a0e-9a53-5e1f
 const CODEX_CHAT = "com.openai.codex:proc:fixture";
 const RECEIPT = "8563653b-eaf7-4355-9df9-7a30d8001c22";
 const KEEP_TURN = "Keep this turn active";
+// `work-completion.mdc`, "Blocking operator Asks": what to do when the wait stops.
+const WHEN_THE_WAIT_STOPS =
+  "It wakes you when the wait is over: read its output. Stopped by a time limit: start it again. " +
+  "Failed: start it once more. If it fails again or cannot run here, keep calling " +
+  "asks_wait-for-response with this id and waiterId. Otherwise go on with the independent work, " +
+  "and do the same if this Ask later blocks it. Never recreate the Ask.";
+// The same rule: only an answer that gates all remaining work stops the chat, and one command.
+const ONLY_WHEN_IT_GATES = "If the answer gates all remaining work, start";
 const question = {
   title: "Which fix first?",
   kind: "direction.decide" as const,
@@ -42,11 +50,14 @@ describe("filing an ask without waiting", () => {
     ["a Claude chat", CLAUDE_CHAT],
     ["a worker of a Claude chat", `${CLAUDE_CHAT}/task:a6e9538851a0d8d7f`],
   ])("%s gets the finished command for its background wait", async (_, callerActorId) => {
-    const { ask, waiterId, waitCommand } = await file({ callerActorId });
+    const { ask, waiterId, waitCommand, waitNext } = await file({ callerActorId });
 
     expect(waiterId).toBeDefined();
     expect(waitCommand).toBe(
       `minsky tools asks wait-for-response ${ask.id} --waiter-id ${waiterId} --until-answered`
+    );
+    expect(waitNext).toBe(
+      `${ONLY_WHEN_IT_GATES} \`${waitCommand}\` once with Bash and run_in_background:true, then end your turn. ${WHEN_THE_WAIT_STOPS}`
     );
   });
 
@@ -59,6 +70,16 @@ describe("filing an ask without waiting", () => {
 
     expect(filed.waiterId).toBeDefined();
     expect(filed).not.toHaveProperty("waitCommand");
+    expect(filed).not.toHaveProperty("waitNext");
+  });
+
+  test("an ask beside independent work is not told to end the turn", async () => {
+    const { waitNext } = await file({ callerActorId: CLAUDE_CHAT });
+
+    // Every order to stop stands behind the condition, and the other case is named.
+    expect(waitNext).toStartWith(ONLY_WHEN_IT_GATES);
+    expect(waitNext?.match(/end your turn/g)).toHaveLength(1);
+    expect(waitNext).toContain("Otherwise go on with the independent work");
   });
 
   test("a notification has nothing to wait for", async () => {
@@ -93,7 +114,7 @@ describe("a pending wait that held the turn", () => {
     });
 
     expect(wait).toMatchObject({
-      next: expect.stringMatching(/if it cannot run here, keep calling asks_wait-for-response/i),
+      next: expect.stringContaining(WHEN_THE_WAIT_STOPS),
     });
   });
 
