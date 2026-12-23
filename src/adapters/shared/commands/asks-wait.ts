@@ -113,18 +113,20 @@ export function validateAsksWait(params: AsksWaitParams, ctx: CommandExecutionCo
   }
 }
 
-const APPROVED = "You have claimed this approval: this chat may act on it once.";
+const APPROVED = "Claimed approval: this chat may act on it once.";
 const NOT_A_YES =
-  "Claimed, but not a plain yes: do not act as if approved, and read the response for a refusal or a condition.";
+  "Claimed, not a plain yes: do not act as if approved; read the response for a refusal or condition.";
 const CLAIMED_ANSWER =
-  "You have claimed this answer: do what it says, once; it approves nothing beyond its own words.";
+  "Claimed answer: do what it says, once; it approves nothing beyond its own words.";
 const NOT_CLAIMED =
-  "Not claimed yet: do not act until a call with claim: true returns the decision. A timeout is no yes.";
-const NO_ANSWER = "There is no answer to act on: do not act. A timeout is no yes.";
+  "Not claimed yet: do not act until claim: true returns the decision. A timeout is no yes.";
+const NO_ANSWER = "No answer to act on: do not act. A timeout is no yes.";
+// Neither sentence sends the agent to file again: a gated action waits for a claim or for the
+// operator's separate confirmation (`work-completion.mdc`, "Blocking operator Asks").
 const NOT_THE_OPERATOR =
-  "The operator did not answer this, so it is no yes from them and there is nothing to claim; file a new Ask if you need their decision.";
+  "The operator did not answer: no yes from them, nothing to claim. Do not act until they confirm separately.";
 const EDITED =
-  "This receipt cannot take an answer to the changed Ask: do not act, and file a new Ask if you still need the decision.";
+  "The Ask was edited: do not act or refile. Read it by id only to report; go on only if the operator confirms separately.";
 
 type WaitResult = AskWaitForResponseResult | BlockingWait | EndedWait;
 

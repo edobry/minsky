@@ -60,6 +60,25 @@ describe("where to go instead (mt#6160)", () => {
   });
 });
 
+// Characters each sentence adds to the tool list, as the pull request states them.
+describe("what the sentences cost (mt#6160)", () => {
+  const added = (name: string, before: string) => {
+    const text = description(name);
+    return text.slice(text.indexOf(before) + before.length).length;
+  };
+
+  test.each([
+    ["tasks.get", "Get a specific task by ID", 95],
+    ["tasks.edit", "use tasks.spec.patch instead.", 94],
+    ["tasks.spec.get", "Get the specification for a task", 39],
+    ["memory.search", "with similarity scores.", 38],
+    ["memory.update", "for `id`.", 42 + 38],
+  ])("%s", (name, before, limit) => {
+    expect(description(name)).toContain(before);
+    expect(added(name, before)).toBeLessThanOrEqual(limit);
+  });
+});
+
 describe("asks_create parameters, as the tool list carries them (mt#6160)", () => {
   const mapper = new CommandMapper({} as unknown as MinskyMCPServer);
   const schema = mapper.zodToJsonSchema(convertParametersToZodSchema(asksCreateParams));
@@ -67,12 +86,11 @@ describe("asks_create parameters, as the tool list carries them (mt#6160)", () =
     (schema.properties as Record<string, { description?: string }>)[name]?.description ?? "";
 
   test.each([
-    ["severity", "while they are answering"],
-    ["question", "what each option does"],
-  ])("%s carries its sentence", (name, part) => {
+    ["severity", "while they are answering", 175],
+    ["question", "what each option does", 150],
+  ])("%s carries its sentence", (name, part, limit) => {
     expect(text(name)).toContain(part);
-    for (const sentence of text(name).split(/(?<=\.) /))
-      expect(sentence.length).toBeLessThanOrEqual(200);
+    expect(text(name).length).toBeLessThanOrEqual(limit);
   });
 
   test("severity says first when to set it", () => {

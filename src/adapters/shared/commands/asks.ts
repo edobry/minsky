@@ -650,12 +650,12 @@ const contextRefSchema = z.object({
 // drift from the real one.
 // mt#6160: the tool list leaves `description` out, so these two sentences sit on the schema.
 const QUESTION_CHECKLIST =
-  "Lead with what to decide, say what each option does, recommend one and say whose idea it is, " +
+  "Lead with the decision, say what each option does, recommend one and say whose idea it is, " +
   "link what it rests on, no internal jargon, about 120 words.";
 const SEVERITY_WHEN =
   "Set it for a production incident (or other severity trigger) that only the user can end.";
 const SEVERITY_NOT_WHILE_ANSWERING =
-  "Leave it out while they are answering in this chat, and tell them there that it is an incident.";
+  "Leave it out while they are answering in this chat; tell them there it is an incident.";
 
 export const asksCreateParams = {
   waiterId: {

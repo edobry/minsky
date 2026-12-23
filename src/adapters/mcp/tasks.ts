@@ -7,9 +7,9 @@ import { registerTaskEditTools } from "./task-edit-tools";
 import { log } from "@minsky/shared/logger";
 
 const MANY_TO_READ =
-  "To look up many statuses use `refs_status`; to change kind or tags on many tasks, `tasks_bulk-edit`.";
+  "For many statuses use `refs_status`; to change kind or tags on many tasks, `tasks_bulk-edit`.";
 const MANY_TO_CHANGE =
-  "To change kind or tags on many tasks use `tasks_bulk-edit`; to look up many statuses use `refs_status`.";
+  "To change kind or tags on many tasks use `tasks_bulk-edit`; for many statuses, `refs_status`.";
 
 /**
  * Registers task tools with the MCP command mapper

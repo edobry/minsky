@@ -227,7 +227,7 @@ describe("what comes next (mt#6160)", () => {
   test("the answer says to drive the pull request to approval", async () => {
     const { next } = await answer({});
     expect(String(next)).toContain("approval");
-    expect(String(next).length).toBeLessThanOrEqual(200);
+    expect(String(next).length).toBeLessThanOrEqual(73);
   });
 
   test("a draft carries no such sentence, the reviewer skips drafts", async () => {

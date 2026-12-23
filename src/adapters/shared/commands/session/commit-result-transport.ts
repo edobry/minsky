@@ -72,7 +72,7 @@ export type ShapedCommitResult<T extends Record<string, unknown>> = Partial<T> &
 };
 
 const PUSH_NOT_CERTAIN =
-  "The push is not certain: read `pushed`, `pushUnconfirmed` and `pushConfirmedVia` before you say it landed.";
+  "Push not certain: read `pushed`, `pushUnconfirmed` and `pushConfirmedVia` before you say it landed.";
 
 /**
  * Shape a `session.commit` result for the transport carrying it.

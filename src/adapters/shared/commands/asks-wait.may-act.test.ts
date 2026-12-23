@@ -72,9 +72,18 @@ async function wait(
   return (result as { mayAct?: string }).mayAct;
 }
 
+// The longest sentence the pull request states for this answer.
+const LONGEST = 119;
+
 function expectSentence(sentence: string | undefined, part: string) {
   expect(sentence).toContain(part);
-  expect(sentence?.length).toBeLessThanOrEqual(200);
+  expect(sentence?.length).toBeLessThanOrEqual(LONGEST);
+}
+
+// An edited or agent-closed Ask: never file it again, wait for the operator's own word.
+function expectNoRefile(sentence: string | undefined) {
+  expect(sentence).not.toContain("new Ask");
+  expect(sentence).toContain("confirm");
 }
 
 async function waitInBackground(ask: { repo: FakeAskRepository; id: string }) {
@@ -91,7 +100,10 @@ describe("may this chat act (mt#6160)", () => {
     const ask = await fileAsk(true);
     await ask.answer({ chosen: "alert" }, OWNER);
 
-    expectSentence(await waitInBackground(ask), "nothing to claim");
+    const sentence = await waitInBackground(ask);
+
+    expectSentence(sentence, "nothing to claim");
+    expectNoRefile(sentence);
   });
 
   test("a background wait that ends on an edited question: do not act", async () => {
@@ -100,7 +112,11 @@ describe("may this chat act (mt#6160)", () => {
     if (found) found.question = "Another question.";
     ask.repo.getById = async () => found;
 
-    expectSentence(await waitInBackground(ask), "do not act");
+    const sentence = await waitInBackground(ask);
+
+    expectSentence(sentence, "do not act or refile");
+    expect(sentence).toContain("by id only to report");
+    expectNoRefile(sentence);
   });
 
   test("a claimed, plain approval: yes, once, and never a word against it", async () => {
@@ -148,6 +164,7 @@ describe("may this chat act (mt#6160)", () => {
 
     expectSentence(sentence, "nothing to claim");
     expect(sentence).not.toContain("claim: true");
+    expectNoRefile(sentence);
   });
 
   test("an early claim on an open question: a timeout is no yes", async () => {

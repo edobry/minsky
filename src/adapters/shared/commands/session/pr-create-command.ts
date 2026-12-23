@@ -378,7 +378,7 @@ async function composePrTitle(
 }
 
 const DRIVE_TO_APPROVAL =
-  "Next: drive this pull request to approval. A subagent instead reports it and stops.";
+  "Next: drive this PR to approval. A subagent reports it and stops instead.";
 
 /**
  * Core execute logic for session.pr.create. Exported for tests that want to

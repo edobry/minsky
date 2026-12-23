@@ -1226,7 +1226,7 @@ export function registerMemoryCommands(
     description:
       `Update fields on an existing memory record. Accepts a full UUID, an ` +
       `unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id ` +
-      `(mt#2966) for \`id\`. To change one section, use \`memory_patch\` instead.${LINK_HINT}`,
+      `(mt#2966) for \`id\`. To change one section use \`memory_patch\`.${LINK_HINT}`,
     parameters: memoryUpdateParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.update", { id: params.id });

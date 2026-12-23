@@ -202,7 +202,7 @@ describe("the push sentence (mt#6160)", () => {
     for (const field of ["`pushed`", "`pushUnconfirmed`", "`pushConfirmedVia`"]) {
       expect(note).toContain(field);
     }
-    expect(note.length).toBeLessThanOrEqual(200);
+    expect(note.length).toBeLessThanOrEqual(99);
   });
 
   test.each([
