@@ -24,6 +24,9 @@ import {
   EMBEDDED_SKILLS_HEADER,
   SESSION_LINE_PREFIX,
   READ_ONLY_DECLARATION,
+  DIRECTION_HEADER,
+  generateSubagentPrompt,
+  type GeneratePromptParams,
 } from "./prompt-generation";
 
 describe("mt#4354 — dispatch-brief folded-section headings", () => {
@@ -61,5 +64,75 @@ describe("mt#4354 — dispatch-brief folded-section headings", () => {
       expect(heading.startsWith("## ")).toBe(true);
       expect(heading.trim()).toBe(heading);
     }
+  });
+});
+
+describe("mt#6168 — the direction lines in a brief", () => {
+  const base: GeneratePromptParams = {
+    sessionDir: "/made/up/session",
+    sessionId: "made-up-session",
+    taskId: "101",
+    type: "implementation",
+    instructions: "Paint the dinghies.",
+    harness: "claude-code",
+    scopedRuleLoader: {
+      listRuleFiles: () => null,
+      readRuleFile: () => "",
+      fileExists: () => false,
+    },
+  };
+  const lines = [
+    'D2 [leaning] "keep a single ledger for the moorings" — Mar 4 · nobody carries it',
+    'D1 [decided] "paint every boat before it goes into the water" — Mar 2',
+  ];
+
+  test("a brief for a task with a home prints the lines, the home and the rest", () => {
+    const { prompt } = generateSubagentPrompt({
+      ...base,
+      directions: { home: "mt#100", lines, more: 3 },
+    });
+    expect(prompt).toContain(DIRECTION_HEADER);
+    for (const line of lines) expect(prompt).toContain(`- ${line}`);
+    expect(prompt).toContain("mt#100");
+    expect(prompt).toContain("and 3 more: `minsky tasks direction list mt#100`");
+    // Near the top: before the envelope, which the cockpit folds away.
+    expect(prompt.indexOf(DIRECTION_HEADER)).toBeLessThan(prompt.indexOf(ENVELOPE_HEADER));
+  });
+
+  test("a brief for a task without a home is unchanged, byte for byte", () => {
+    const plain = generateSubagentPrompt(base).prompt;
+    expect(plain).not.toContain(DIRECTION_HEADER);
+    expect(
+      generateSubagentPrompt({ ...base, directions: { home: null, lines: [], more: 0 } }).prompt
+    ).toBe(plain);
+    expect(generateSubagentPrompt({ ...base, directions: undefined }).prompt).toBe(plain);
+  });
+
+  test("a list that could not be read is named as that, with the command to look", () => {
+    const { prompt } = generateSubagentPrompt({
+      ...base,
+      directions: { home: null, lines: [], more: 0, couldNotLook: "connection lost" },
+    });
+    expect(prompt).toContain(DIRECTION_HEADER);
+    expect(prompt).toContain("could not be read (connection lost)");
+    expect(prompt).toContain("`minsky tasks direction lines mt#101`");
+  });
+
+  test("every batch of a batched brief carries the lines", () => {
+    const scope = Array.from({ length: 45 }, (_, i) => `file-${i}.ts`);
+    const { batches } = generateSubagentPrompt({
+      ...base,
+      scope,
+      directions: { home: "mt#100", lines, more: 0 },
+    });
+    expect(batches?.length).toBeGreaterThan(1);
+    for (const batch of batches ?? []) expect(batch.prompt).toContain(DIRECTION_HEADER);
+  });
+
+  test("the heading is its own section and is not one the cockpit folds away", () => {
+    expect(DIRECTION_HEADER.startsWith("## ")).toBe(true);
+    expect([ENVELOPE_HEADER, RECOMMENDED_SKILLS_HEADER, EMBEDDED_SKILLS_HEADER]).not.toContain(
+      DIRECTION_HEADER
+    );
   });
 });

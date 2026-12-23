@@ -10,6 +10,8 @@ import { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-track
 import { CONNECTOR_PROMPT_CALLER_ID } from "../../../../mcp/connector-caller";
 import { log } from "@minsky/shared/logger";
 import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
+import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
+import { directionsField } from "../tasks/direction-field";
 import { resolveAgentHarness } from "@minsky/domain/runtime/harness-detection";
 import {
   conversationIdFromAgentId,
@@ -80,7 +82,10 @@ const promptCommandParams = {
   callerActorId: CALLER_ACTOR_ID_PARAM,
 };
 
-export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): CommandDefinition {
+export function createSessionGeneratePromptCommand(
+  getDeps: LazySessionDeps,
+  getTaskGraphService?: () => TaskGraphService
+): CommandDefinition {
   return {
     id: "session.generate_prompt",
     category: CommandCategory.SESSION,
@@ -122,6 +127,20 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
 
       const taskId = task.replace(/^mt#/, "").replace(/^#/, "");
 
+      // mt#6168: the brief prints the lines of the direction this task serves, and so does
+      // the answer. A brief is a hand-out: the worker's first opening shows them again.
+      const directions = await directionsField(
+        session.taskId ?? task,
+        () => {
+          if (!getTaskGraphService) throw new Error("TaskGraphService not available");
+          return { taskService: deps.taskService, graph: getTaskGraphService() };
+        },
+        {
+          conversation: typeof params.callerActorId === "string" ? params.callerActorId : null,
+          when: "handing-out",
+        }
+      );
+
       const result = generateSubagentPrompt({
         sessionDir,
         sessionId,
@@ -132,6 +151,7 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
         scopeNotes,
         omitOperatingEnvelope,
         intent,
+        directions,
         harness: resolveAgentHarness({
           callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,
         }),
@@ -230,7 +250,7 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
         log.warn(`[session.generate_prompt] Failed to write pending invocation row: ${err}`);
       }
 
-      return { success: true, ...result };
+      return { success: true, ...result, ...(directions && { directions }) };
     }),
   };
 }

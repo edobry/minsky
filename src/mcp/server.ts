@@ -5,8 +5,7 @@ import { clientCancelSignal } from "./call-signal";
 import { CLOSED_DURING_CALL_MESSAGE, OpenCalls } from "./open-calls";
 import type { ServerNotification } from "@modelcontextprotocol/server";
 import { log } from "@minsky/shared/logger";
-import type { ProjectContext } from "../types/project";
-import { createProjectContextFromCwd } from "../types/project";
+import { createProjectContextFromCwd, type ProjectContext } from "../types/project";
 import {
   getErrorMessage,
   getErrorMessageWithCause,
@@ -40,7 +39,12 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
-import { connectorCaller } from "./connector-caller";
+import {
+  connectorCaller,
+  listedSchema,
+  SCOPED_RULE_TOOL_NAMES,
+  type ConnectorListing,
+} from "./connector-caller";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
@@ -275,8 +279,12 @@ const WORK_PACKAGE_SUCCEED_TOOL_NAME = "tasks.package.succeed";
  * `tasks.create` records the caller as `by_conversation` on a work-package's
  * opening transfer entry (ADR-046) — succession provenance, which only the
  * resolved MCP identity can supply on this path. Ignored for every other kind.
+ *
+ * `tasks.get` and `tasks.spec.get` stand beside it since mt#6168: they show a task's
+ * direction lines once per conversation, and the caller's id names the conversation.
+ * One list and not three constants, because this file is at its length limit.
  */
-const TASKS_CREATE_TOOL_NAME = "tasks.create";
+const TASK_TOOLS_NEEDING_CALLER = ["tasks.create", "tasks.get", "tasks.spec.get"] as const;
 
 /**
  * `session.start` stamps the caller as `actor` on the `session.started` event it
@@ -359,12 +367,13 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   WORK_PACKAGE_CLAIM_TOOL_NAME,
   WORK_PACKAGE_RELEASE_TOOL_NAME,
   WORK_PACKAGE_SUCCEED_TOOL_NAME,
-  TASKS_CREATE_TOOL_NAME,
+  ...TASK_TOOLS_NEEDING_CALLER,
   SESSION_START_TOOL_NAME,
   ...INIT_AND_SETUP_TOOL_NAMES,
   TASKS_DISPATCH_TOOL_NAME,
   CONFIG_DOCTOR_TOOL_NAME,
   SESSION_GENERATE_PROMPT_TOOL_NAME,
+  ...SCOPED_RULE_TOOL_NAMES, // mt#6159: file tools remember what each chat was shown
 ]);
 
 const DI_FREE_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -395,7 +404,7 @@ type ToolHandler = (
   callSignal?: AbortSignal
 ) => Promise<unknown>;
 
-export interface ToolDefinition {
+export interface ToolDefinition extends ConnectorListing {
   name: string;
   description: string;
   inputSchema?: object;
@@ -1535,7 +1544,7 @@ export class MinskyMCPServer {
         tools.push({
           name: emitDesktop ? toClaudeDesktopName(tool.name) : tool.name,
           description: tool.description,
-          inputSchema: (tool.inputSchema as EmittedInputSchema | undefined) ?? { type: "object" },
+          inputSchema: (listedSchema(tool, clientInfo) ?? { type: "object" }) as EmittedInputSchema,
         });
       }
       return { tools };

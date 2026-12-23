@@ -73,7 +73,7 @@ export interface ScopedRules {
 }
 
 /** Workspace-relative form of a scope entry, or `null` when it lies outside. */
-function toWorkspacePath(sessionDir: string, entry: string): string | null {
+export function toWorkspacePath(sessionDir: string, entry: string): string | null {
   const path = relative(sessionDir, resolve(sessionDir, entry));
   if (path === "" || path === ".." || path.startsWith("../") || isAbsolute(path)) return null;
   return path;

@@ -70,16 +70,31 @@ function unwrapToObjectShape(schema: unknown, depth = 0): Record<string, unknown
 }
 
 /**
- * Derive the declared parameter names from a tool's Zod schema (mt#2778).
- *
- * Returns undefined — meaning "cannot enforce; skip" — when the schema is
- * absent, is a plain-object legacy schema (mt#1200: no `safeParse`), or
- * yields no object shape even after wrapper traversal. The last case logs a
- * registration-time warning so the fail-open is visible, not silent (PR
- * #1911 R1). Duck-typed rather than `instanceof z.ZodObject` for the
- * duplicate-zod-instance reasons documented in shared-command-integration.ts
- * (monorepo/pnpm dedupe).
+ * Put each parameter's text on its property of an advertised JSON Schema
+ * (mt#6191). A property with a text of its own at the top level, from
+ * `.describe()` at the type, keeps it. A text on one branch of an `anyOf` says
+ * what that branch is, so the parameter's text is still added.
+ * Pure, like {@link omitAdvertisedParams}.
  */
+export function withParamDescriptions(
+  jsonSchema: Record<string, unknown>,
+  descriptions: Readonly<Record<string, string>> | undefined
+): Record<string, unknown> {
+  const properties = jsonSchema.properties;
+  if (!descriptions || properties == null || typeof properties !== "object") return jsonSchema;
+
+  const described = Object.entries(properties as Record<string, Record<string, unknown>>).map(
+    ([key, property]) => {
+      const text = descriptions[key];
+      return [
+        key,
+        text && property.description === undefined ? { ...property, description: text } : property,
+      ];
+    }
+  );
+  return { ...jsonSchema, properties: Object.fromEntries(described) };
+}
+
 /**
  * Remove server-injected parameters from an ADVERTISED JSON Schema (mt#4579).
  *
@@ -120,6 +135,17 @@ export function omitAdvertisedParams(
   return next;
 }
 
+/**
+ * Derive the declared parameter names from a tool's Zod schema (mt#2778).
+ *
+ * Returns undefined — meaning "cannot enforce; skip" — when the schema is
+ * absent, is a plain-object legacy schema (mt#1200: no `safeParse`), or
+ * yields no object shape even after wrapper traversal. The last case logs a
+ * registration-time warning so the fail-open is visible, not silent (PR
+ * #1911 R1). Duck-typed rather than `instanceof z.ZodObject` for the
+ * duplicate-zod-instance reasons documented in shared-command-integration.ts
+ * (monorepo/pnpm dedupe).
+ */
 function getDeclaredParamKeys(
   schema: z.ZodType | undefined,
   toolName: string
@@ -405,6 +431,13 @@ export class CommandMapper {
      * on the parameter map and is gone by the time a `z.ZodType` arrives here.
      */
     mcpHiddenParamKeys?: readonly string[];
+    /** The text of each parameter, shown in `tools/list` (mt#6191). */
+    paramDescriptions?: Readonly<Record<string, string>>;
+    /**
+     * True when callers through the claude.ai connector get `paramDescriptions`
+     * too. Otherwise their list has only the texts set with `.describe()`.
+     */
+    connectorGetsParamTexts?: boolean;
     /**
      * True when the handler validates parameter values itself, as the shared
      * command bridge does. The mapper then converts boolean text but leaves
@@ -433,6 +466,12 @@ export class CommandMapper {
       inputSchema = this.zodToJsonSchema(command.parameters);
       inputSchema = omitAdvertisedParams(inputSchema, command.mcpHiddenParamKeys);
     }
+
+    // mt#6191: whether the connector loads the whole list at once is unknown
+    // (mt#5989), so it keeps the list without the parameters' texts.
+    const describedSchema = withParamDescriptions(inputSchema, command.paramDescriptions);
+    const connectorInputSchema = command.connectorGetsParamTexts ? undefined : inputSchema;
+    inputSchema = describedSchema;
 
     // Track registered method names for debugging
     this.registeredMethodNames.push(normalizedName);
@@ -464,6 +503,7 @@ export class CommandMapper {
         name: normalizedName,
         description: command.description,
         inputSchema,
+        connectorInputSchema,
         mutating: command.mutating,
         readsPresence: command.readsPresence,
         requiresInit: command.requiresInit,
@@ -514,6 +554,7 @@ export class CommandMapper {
         name: normalizedName,
         description: command.description,
         inputSchema,
+        connectorInputSchema,
         mutating: command.mutating,
         readsPresence: command.readsPresence,
         requiresInit: command.requiresInit,

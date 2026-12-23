@@ -212,6 +212,14 @@ export interface GuardOutcome {
    */
   calibration?: Record<string, unknown>;
   /**
+   * More records for the same log, written after `calibration`, each as its own
+   * line. For a guard with more than one side, where each side reached its own
+   * outcome on the same call: one side may have spoken while the other passed,
+   * and one merged record could carry only one of the two outcomes (mt#6190).
+   * Same requirement as `calibration`: silently ignored without a `calibrationLog`.
+   */
+  extraCalibration?: Record<string, unknown>[];
+  /**
    * UserPromptSubmit-only: sets the session's display title. Added for
    * `auto-session-title.ts` (ADR-028 Phase 2b, mt#2687) — the one guard in
    * the family whose output is a scalar session label rather than additive

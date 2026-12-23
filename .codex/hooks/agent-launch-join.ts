@@ -22,6 +22,15 @@
 // response cannot overwrite each other, which a shared read-modify-write map would allow.
 // The durable copies are `subagent_invocations` (written by the stop hook) and `agent_spawns`
 // (written at ingest from the same launch result).
+//
+// ## Stops that named no launch (mt#6074)
+//
+// A stop event that finds no launch here writes nothing to the database: the only other things
+// it knows, the folder and its task, belong to the chat that launched the worker, and a row
+// picked by them is another launch's row. The stop is noted in a second directory instead,
+// one file per worker. `record-agent-launch.ts` removes the note when it closes the row, which
+// is what happens for every foreground launch. A note that stays is a worker whose row nobody
+// closed.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -77,6 +86,23 @@ export function getLaunchStoreDir(): string {
 
 function entryPath(agentId: string, dir: string): string | null {
   return SAFE_AGENT_ID.test(agentId) ? path.join(dir, `${agentId}.json`) : null;
+}
+
+/** Directory under the Minsky state dir for stops that named no launch. */
+export const UNJOINED_STOPS_DIRNAME = "agent-unjoined-stops";
+
+/** One stop event that could not be joined to a launch. No prompt or message text. */
+export interface UnjoinedStop {
+  stoppedAt: string;
+  /** The chat the stop event came from: the launching chat, or its top-level chat. */
+  parentAgentSessionId: string | null;
+  /** The workspace the worker ran in, when its folder was one. Not used as a key. */
+  workspace: string | null;
+}
+
+/** Absolute path of the directory of unjoined stops. */
+export function getUnjoinedStopsDir(): string {
+  return path.join(getMinskyStateDirWithOverride(), UNJOINED_STOPS_DIRNAME);
 }
 
 /** Remove entries past {@link LAUNCH_MAX_AGE_MS}. Best effort, per file. */
@@ -135,5 +161,65 @@ export function readStoredLaunch(
     // intentional-swallow: absent (a worker launched before this shipped, or a foreground
     // worker whose launch has not reported yet) or damaged. Both mean "not known here".
     return null;
+  }
+}
+
+/** Note a stop that named no launch. Returns false when the write did not land. Never throws. */
+export function noteUnjoinedStop(
+  agentId: string,
+  stop: UnjoinedStop,
+  nowMs: number = Date.now(),
+  dir: string = getUnjoinedStopsDir()
+): boolean {
+  const file = entryPath(agentId, dir);
+  if (!file) return false;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    // Rename into place, so `record-agent-launch` never reads half a note and takes it for none.
+    const temp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(temp, `${JSON.stringify(stop)}\n`, "utf-8");
+    fs.renameSync(temp, file);
+  } catch {
+    // intentional-swallow: reported through the return value; the caller logs it.
+    return false;
+  }
+  try {
+    pruneExpired(dir, nowMs);
+  } catch {
+    // intentional-swallow: the note is written; pruning runs again at the next one.
+  }
+  return true;
+}
+
+/** The note for a worker whose stop named no launch, or null. */
+export function readUnjoinedStop(
+  agentId: string,
+  dir: string = getUnjoinedStopsDir()
+): UnjoinedStop | null {
+  const file = entryPath(agentId, dir);
+  if (!file) return null;
+  try {
+    const parsed = JSON.parse(String(fs.readFileSync(file, "utf-8"))) as Partial<UnjoinedStop>;
+    if (typeof parsed.stoppedAt !== "string") return null;
+    return {
+      stoppedAt: parsed.stoppedAt,
+      parentAgentSessionId:
+        typeof parsed.parentAgentSessionId === "string" ? parsed.parentAgentSessionId : null,
+      workspace: typeof parsed.workspace === "string" ? parsed.workspace : null,
+    };
+  } catch {
+    // intentional-swallow: absent (the usual case) or damaged. Both mean "no note".
+    return null;
+  }
+}
+
+/** Remove the note once the worker's row is closed. Never throws. */
+export function clearUnjoinedStop(agentId: string, dir: string = getUnjoinedStopsDir()): void {
+  const file = entryPath(agentId, dir);
+  if (!file) return;
+  try {
+    fs.rmSync(file, { force: true });
+  } catch {
+    // intentional-swallow: a note that stays only says the row may be open; it is pruned later.
   }
 }
