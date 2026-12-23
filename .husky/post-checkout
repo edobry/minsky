@@ -1,0 +1,10 @@
+# After a checkout. Git passes the old commit, the new commit, and 1 for a branch checkout (0 for
+# a checkout of single files).
+#
+# Regenerates the files Minsky compiles from .minsky/ (rules, skills, agents, hooks) when the two
+# commits differ in something the compile reads, or when the difference cannot be read (a new
+# clone or worktree). A branch checkout that changes none of those files compiles nothing.
+#
+# A compile that fails prints the command to run by hand; it fails this hook only in CI, and the
+# checkout itself stays as git left it. Details: src/hooks/compile-after-move.ts.
+bun run src/hooks/compile-after-move.ts post-checkout "$@"
