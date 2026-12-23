@@ -1,11 +1,11 @@
 /**
  * Tests for the DrizzleSessionRepository + createSessionProvider factory.
  *
- * The repository's SQL behavior (filters, ordering, pagination, CRUD) is
- * covered behaviorally by the FakeSessionProvider-backed session tests (the
- * SessionProviderInterface contract) and end-to-end by the real-Postgres
- * smoke script (`scripts/smoke-session-crud.ts`). These unit tests cover the
- * factory wiring + the connection-independent methods, which need no DB.
+ * These unit tests need no database: they cover the factory wiring, the
+ * connection-independent methods, and that a failed query reaches the caller.
+ * The SQL behavior (filters, ordering, pagination, CRUD) is NOT covered here,
+ * and the session tests that use FakeSessionProvider run none of this class.
+ * `scripts/smoke-session-crud.ts` runs it against a real Postgres, by hand.
  */
 import { describe, test, expect, mock } from "bun:test";
 import { PgDialect } from "drizzle-orm/pg-core";
@@ -279,5 +279,30 @@ describe("DrizzleSessionRepository preserve_workspace writes (mt#5650)", () => {
     const { repo, sets } = makeCapturingRepo({});
     await repo.setPreserveWorkspace("s1", true);
     expect(sets).toEqual([{ preserveWorkspace: true }]);
+  });
+});
+
+describe("DrizzleSessionRepository failed queries", () => {
+  const failure = new Error("relation sessions is unreadable (test)");
+
+  /** A query builder on which every step chains and awaiting it fails. */
+  function failingDb() {
+    const chain: Record<string, unknown> = {
+      then: (resolve: unknown, reject: (reason: Error) => void) => reject(failure),
+    };
+    for (const step of ["from", "where", "limit", "orderBy", "offset", "$dynamic"]) {
+      chain[step] = () => chain;
+    }
+    return { select: () => chain } as never;
+  }
+
+  test("getSession rejects with the query's error instead of reporting no session", async () => {
+    const repo = new DrizzleSessionRepository(failingDb());
+    await expect(repo.getSession("s1")).rejects.toBe(failure);
+  });
+
+  test("listSessions rejects with the query's error instead of returning no rows", async () => {
+    const repo = new DrizzleSessionRepository(failingDb());
+    await expect(repo.listSessions()).rejects.toBe(failure);
   });
 });

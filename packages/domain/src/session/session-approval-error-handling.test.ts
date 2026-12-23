@@ -67,35 +67,29 @@ describe("Session Approval Error Handling (Task #358 Updated)", () => {
     };
 
     // Task without session (using mocked sessionDB)
-    try {
-      await approveSessionPr(
-        {
-          task: "md#100", // Task without session
-          json: false,
-        },
-        {
-          sessionDB: (() => {
-            const fake = new FakeSessionProvider();
-            fake.getSessionByTaskId = mockSessionDB.getSessionByTaskId;
-            fake.getSession = mockSessionDB.getSession;
-            return fake;
-          })(),
-        }
-      );
-    } catch (error) {
-      if (error instanceof ResourceNotFoundError) {
-        // Verify error message indicates missing session for task
-        expect(error.message).toContain("No session found for task md#100");
+    const fake = new FakeSessionProvider();
+    fake.getSessionByTaskId = mockSessionDB.getSessionByTaskId;
+    fake.getSession = mockSessionDB.getSession;
 
-        // Verify resource type indicates session problem
-        expect(error.resourceType).toBe("session");
-        expect(error.resourceId).toBe("md#100");
-      } else {
-        throw new Error(
-          `Expected ResourceNotFoundError, got ${error instanceof Error ? error.constructor.name : String(error)}`
-        );
-      }
-    }
+    const error = await approveSessionPr(
+      {
+        task: "md#100", // Task without session
+        json: false,
+      },
+      { sessionDB: fake }
+    ).then(
+      () => undefined,
+      (reason: unknown) => reason
+    );
+
+    // Verify error message indicates missing session for task
+    expect(error).toBeInstanceOf(ResourceNotFoundError);
+    const notFound = error as ResourceNotFoundError;
+    expect(notFound.message).toContain("No session found for task md#100");
+
+    // Verify resource type indicates session problem
+    expect(notFound.resourceType).toBe("session");
+    expect(notFound.resourceId).toBe("md#100");
   });
 
   test("should require session ID or task ID", async () => {
@@ -115,28 +109,28 @@ describe("Session Approval Error Handling (Task #358 Updated)", () => {
   test("should provide clear error message for missing session", async () => {
     // Test that error messages are clear and concise for the new approve function
     const mockSessionDB = new FakeSessionProvider();
-    try {
-      await approveSessionPr(
-        {
-          task: "md#9999",
-          json: false,
-        },
-        { sessionDB: mockSessionDB }
-      );
-    } catch (error) {
-      if (error instanceof ResourceNotFoundError) {
-        const message = error.message;
+    const error = await approveSessionPr(
+      {
+        task: "md#9999",
+        json: false,
+      },
+      { sessionDB: mockSessionDB }
+    ).then(
+      () => undefined,
+      (reason: unknown) => reason
+    );
 
-        // Should indicate no session found for task
-        expect(message).toContain("No session found for task md#9999");
+    expect(error).toBeInstanceOf(ResourceNotFoundError);
+    const notFound = error as ResourceNotFoundError;
 
-        // Should be concise (not overly verbose)
-        expect(message.split("\n").length).toBeLessThan(5); // Keep it simple
+    // Should indicate no session found for task
+    expect(notFound.message).toContain("No session found for task md#9999");
 
-        // Should have correct resource type
-        expect((error as ResourceNotFoundError).resourceType).toBe("session");
-        expect((error as ResourceNotFoundError).resourceId).toBe("md#9999");
-      }
-    }
+    // Should be concise (not overly verbose)
+    expect(notFound.message.split("\n").length).toBeLessThan(5); // Keep it simple
+
+    // Should have correct resource type
+    expect(notFound.resourceType).toBe("session");
+    expect(notFound.resourceId).toBe("md#9999");
   });
 });
