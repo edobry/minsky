@@ -6,9 +6,11 @@
  * process. Callers pass in the settings, lint configurations and compiled files.
  */
 
+import { posix } from "path";
 import { FILE_KINDS, lintCoverage, type LintConfigs } from "./enforcement-audit";
 import { getEnforcement } from "./enforcement-mapping";
 import type { EnforcementMechanism } from "./enforcement-types";
+import { dispatcherTable, pipelineSteps, type ReadProjectFile } from "./guard-tables";
 
 type FileKind = (typeof FILE_KINDS)[number];
 
@@ -60,6 +62,11 @@ export interface SettingsInForce {
   claudeSettings: readonly unknown[];
   /** One resolved ESLint configuration per file kind. Absent: lint is not checked. */
   lintConfigs?: LintConfigs;
+  /**
+   * Reads a project file. Absent: the table of a guard dispatcher is not read, and
+   * a guard that runs through a registered dispatcher is "not checked".
+   */
+  readFile?: ReadProjectFile;
 }
 
 /**
@@ -108,7 +115,16 @@ export function hasSettingsShape(settings: unknown): boolean {
   );
 }
 
-/** True when the hook's script is registered as a command on the event it needs. */
+/** The events a hook needs. Names read "PreToolUse[...]: x.ts" or "Stop/SubagentStop: x.ts". */
+const eventsOf = (check: EnforcementMechanism): string[] =>
+  (check.name.split(/[[:]/)[0] ?? "").split("/");
+
+/**
+ * True when the script the entry names is registered as a command on the event
+ * the hook needs. For a guard that runs through a dispatcher that script is the
+ * dispatcher's, so this alone does not say the guard is registered: see
+ * `hookRegistration`.
+ */
 export function isRegistered(
   check: EnforcementMechanism,
   claudeSettings: readonly unknown[]
@@ -119,8 +135,7 @@ export function isRegistered(
   const switches = files.map((f) => f["disableAllHooks"]).filter((v) => typeof v === "boolean");
   if (switches.at(-1) === true) return false;
 
-  // Names read "PreToolUse[...]: x.ts" or "Stop/SubagentStop: x.ts".
-  const events = (check.name.split(/[[:]/)[0] ?? "").split("/");
+  const events = eventsOf(check);
   const runsScript = new RegExp(`hooks/${script.replaceAll(".", "\\.")}(?=$|[\\s"'])`);
   return files.some((file) =>
     events.some((event) =>
@@ -132,6 +147,44 @@ export function isRegistered(
       )
     )
   );
+}
+
+/** "not read": the dispatcher is registered and no reader for its table was given. */
+export type HookRegistration = "registered" | "not registered" | "not read";
+
+/**
+ * Whether a hook is registered in the settings supplied.
+ *
+ * A hook that is a command of its own: its script is a command on its event.
+ * A guard that runs through a dispatcher (the entry has `dispatcherGuard`): the
+ * dispatcher's script is such a command AND the table beside that script names
+ * the guard on that event. `hooksDir` is the folder of the script; give it when
+ * the settings are another client's, whose hooks lie in another folder.
+ */
+export function hookRegistration(
+  check: EnforcementMechanism,
+  settings: readonly unknown[],
+  read?: ReadProjectFile,
+  hooksDir: string = posix.dirname(check.configPath ?? "")
+): HookRegistration {
+  if (!isRegistered(check, settings)) return "not registered";
+  const guard = check.type === "claude-code-hook" ? check.dispatcherGuard : undefined;
+  if (guard === undefined) return "registered";
+  if (!read) return "not read";
+  const events = eventsOf(check);
+  const named = dispatcherTable(read, hooksDir)?.some(
+    (entry) => entry.name === guard && events.includes(entry.event)
+  );
+  return named ? "registered" : "not registered";
+}
+
+/**
+ * Whether a git hook entry is a step of the pre-commit pipeline it names: the
+ * pipeline's file runs a step under that name. False for an entry that names no step.
+ */
+export function isPipelineStep(check: EnforcementMechanism, read: ReadProjectFile): boolean {
+  if (check.type !== "git-hook" || !check.pipelineStep || !check.configPath) return false;
+  return pipelineSteps(read, check.configPath)?.includes(check.pipelineStep) ?? false;
 }
 
 const plain = (state: CheckState, detail: string, misses: string[] = []): CheckStatus => ({
@@ -148,8 +201,17 @@ function hookStatus(
   if (client !== "claude") {
     return plain("not installed", "This check is a Claude Code hook; it does not run elsewhere.");
   }
-  if (!isRegistered(check, settings.claudeSettings)) {
-    return plain("not installed", "No matching hook is registered in the settings supplied.");
+  const registration = hookRegistration(check, settings.claudeSettings, settings.readFile);
+  if (registration === "not read") {
+    return plain(
+      "not checked",
+      "The guard dispatcher is registered in the settings supplied; its table of guards was not read."
+    );
+  }
+  if (registration === "not registered") {
+    return isRegistered(check, settings.claudeSettings)
+      ? plain("not installed", "The registered guard dispatcher's table does not name this guard.")
+      : plain("not installed", "No matching hook is registered in the settings supplied.");
   }
   const registered =
     "Registered for the right event in the settings supplied. Which tools it matches is not " +
