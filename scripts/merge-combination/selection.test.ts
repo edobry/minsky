@@ -36,7 +36,8 @@ const FILES: Record<string, string> = {
   [READS]:
     'import { a } from "../packages/domain/src/a";\nread(a, "docs/guide.md", "../old/gone.md");',
   "tests/architecture/everything.test.ts": 'readdirSync("src");',
-  "tests/integration/both.test.ts": 'import "../../src/both.test.ts";',
+  "tests/integration/both.test.ts":
+    'import { a } from "../../packages/domain/src/a";\nimport "../../packages/domain/src/c";\na;',
   "docs/guide.md": "# Guide",
   "eslint-rules/rule.js": "",
   "src/style.css": "",

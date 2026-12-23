@@ -15,4 +15,4 @@ repository:
 merge:
   combinationCheck:
     command: "bun scripts/check-merge-combination.ts"
-    timeoutSeconds: 240
+    timeoutSeconds: 360

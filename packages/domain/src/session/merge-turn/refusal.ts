@@ -45,7 +45,7 @@ export function describeRefusal(
     return new MergeRefusedError(
       "combination-fails",
       [
-        `PR #${pullRequest} would break ${base}. Each side is fine alone, together these fail:`,
+        `PR #${pullRequest} would break ${base}. These fail with both together, and not without it:`,
         ...failures,
         ...(left > 0 ? [`and ${left} more`] : []),
         ...verdict.notes.map((note) => `Note: ${shorten(note)}`),

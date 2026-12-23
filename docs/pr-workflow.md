@@ -261,6 +261,11 @@ Minsky preserves merge commits for the linear-history-with-meaningful-merge-comm
 
 `mcp__minsky__session_pr_merge` uses `merge_method=merge` by default. The CLI enforces the policy transparently; you don't have to remember it.
 
+### One merge at a time
+
+Merges into a branch take turns, and each is checked together with the newest commit of that branch
+before it lands. [The check before a merge](./merge-check.md) says what a refusal means.
+
 ### Reviewer approval on edobry/minsky main
 
 The merge client reads the latest decision by `minsky-reviewer[bot]` before each ordinary
