@@ -95,6 +95,8 @@ import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 import { readClaudeVersion, resolveCallerTrust } from "./capacity";
+import { WAIT_NOT_SHORT_BELOW } from "@minsky/domain/capacity/capacity-wait";
+import { CAPACITY_WAIT_COMMAND } from "./capacity-wait";
 
 export const CAPACITY_RECOMMEND_COMMAND_ID = "capacity.recommend";
 
@@ -386,6 +388,38 @@ function withResetHint(r: Recommendation, strategy: ResetStrategy | null): Recom
   const nearlyFull = r.decision.kind === "wait" && r.reasons.includes("nearly-full");
   if (!nearlyFull || strategy === null || strategy.reset === null) return r;
   return { ...r, summary: `${r.summary} ${RESET_HINT}` };
+}
+
+const CLAUDE_PROVIDER = "anthropic";
+const WAIT_SENTENCE =
+  `To be woken when capacity is back, start \`${CAPACITY_WAIT_COMMAND}\` with Bash and ` +
+  "run_in_background: true, then end your turn. It uses no Claude.";
+
+const RESET_CLEARS: readonly string[] = ["all", "model:fable"];
+
+/**
+ * Whether the answer is to wait for the shared week or the Fable week of the Claude account: the
+ * two that a used reset or the weekly renewal frees, which is what `capacity wait` ends on. Not for
+ * a pin on a model whose own week is full while others have room, not for the five-hour window,
+ * and not for a job that is merely too large for the room left. The week must read at or above
+ * the level below which a wait ends at once as `not-short`; otherwise the chat would go round in a
+ * circle between the two commands.
+ */
+function waitsForClaude(r: Recommendation): boolean {
+  const first = r.options[0];
+  if (r.decision.kind !== "wait" || first?.provider !== CLAUDE_PROVIDER) return false;
+  return first.windows.some(
+    (w) =>
+      w.verdict === "exceeds" &&
+      w.allowance.durationMinutes === WEEK_MINUTES &&
+      RESET_CLEARS.includes(w.allowance.scope) &&
+      (w.usedPercent ?? 0) >= WAIT_NOT_SHORT_BELOW
+  );
+}
+
+/** Names the command that wakes a waiting chat, so that none asks whether a reset was used. */
+function withWaitCommand(r: Recommendation): Recommendation {
+  return waitsForClaude(r) ? { ...r, summary: `${r.summary} ${WAIT_SENTENCE}` } : r;
 }
 
 /** The zone for times in sentences; undefined when it is not given or cannot be read. */
@@ -790,12 +824,13 @@ async function adviseFromLocal(
   const withPromotions = <T extends object>(r: T) =>
     blocks === undefined ? r : { ...r, promotions: blocks };
   if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
-  const result = withResetHint(explainResetBacked(built, usual), strategy);
+  const result = withWaitCommand(withResetHint(explainResetBacked(built, usual), strategy));
   const detail = input.detail === true;
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
     response: {
       ...withPromotions(detail ? result : conciseRecommendation(result)),
+      ...(waitsForClaude(result) ? { waitCommand: CAPACITY_WAIT_COMMAND } : {}),
       ...(strategy === null ? {} : { resetStrategy: strategy }),
       ...(runningWork === undefined ? {} : { runningWork }),
     },
