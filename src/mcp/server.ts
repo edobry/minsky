@@ -2647,8 +2647,7 @@ export class MinskyMCPServer {
     // hosted-HTTP transport; process.ppid there is not a meaningful "who is
     // attached" signal, but recording it is still harmless (host/ccConversationId
     // remain the primary identifying context for that path).
-    const ppid = process.ppid;
-    const pid = typeof ppid === "number" ? ppid : undefined;
+    const pid = process.ppid;
 
     try {
       await repo.upsertClaim({

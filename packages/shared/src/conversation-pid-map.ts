@@ -298,6 +298,10 @@ export function readProcessStartTime(pid: number): string | null {
   }
 }
 
+function ownParentPid(): number {
+  return process.ppid ?? 0;
+}
+
 /**
  * Walk up from `startPid` to the nearest harness process and return its pid.
  *
@@ -308,10 +312,6 @@ export function readProcessStartTime(pid: number): string | null {
  * Both the SessionStart writer and the proxy reader MUST use this same
  * function; that shared use is the whole point of putting it here.
  */
-function ownParentPid(): number {
-  return process.ppid ?? 0;
-}
-
 export function resolveHarnessPid(
   startPid: number = ownParentPid(),
   readInfo: (pid: number) => { ppid: number; comm: string } | null = readProcessInfo
