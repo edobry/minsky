@@ -1,0 +1,515 @@
+/**
+ * Main goals that stand still, part 2 (mt#6195): what follows from a look. Pure.
+ *
+ * After three hours of standstill a busy chat is told once, with up to three steps that could
+ * start. The message asks only for answers this list can see: a step that is started, a
+ * question filed as an ask, or a task set BLOCKED with its reason. Two hours after the message,
+ * or after the chat's last answer of that kind, the goal is one line on the principal's list,
+ * and the line says what the chat did since. A goal whose chat cannot be told (not running,
+ * idle, messages switched off) reaches the list after the same five hours, with that reason.
+ *
+ * Every open question on a goal or on a task below it is on the list at once, with its link,
+ * whatever else the goal does.
+ *
+ * Nothing is stored for the list: it follows from the look and from when each chat was told.
+ * That time is the message row itself (`./standing-goals-store`), so "told" and "sent" cannot
+ * disagree. The row's key names the goal, the moment it last moved and the chat, so "told" is
+ * only ever said of the chat that carries the mark now. The look that calls this is
+ * `./standing-goals-look`.
+ */
+
+import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { MAX_WAKE_BODY_CHARS } from "../ask/wake-pending-repository";
+import { clock, MAX_NAMED_TASKS } from "./hourly-watch";
+import {
+  DEFAULT_STANDING_GOALS_CONFIG,
+  type GoalReading,
+  type GoalVerdict,
+  type OpenAsk,
+  type StandingGoalsConfig,
+  type StandingGoalsLook,
+  type StepHold,
+  stepHolds,
+} from "./standing-goals";
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+/** A goal's title and a step's title in the message: short, so that its end is never cut off. */
+const GOAL_TITLE_CHARS = 36;
+const STEP_TITLE_CHARS = 28;
+/** A step's title and a reason on the list, where there is more room. */
+const LINE_TITLE_CHARS = 40;
+const REASON_CHARS = 160;
+
+export interface SpeakConfig {
+  /** How long a chat has after it was told, before the goal goes on the list. */
+  reactionMs: number;
+  /** How often somebody looks. Two looks further apart than 1.5 times this are a pause. */
+  intervalMs: number;
+  /** How long a pause, a changed mark and a goal that moves again stay on the list. */
+  noteMs: number;
+}
+
+export const DEFAULT_SPEAK_CONFIG: SpeakConfig = {
+  reactionMs: 120 * MINUTE_MS,
+  intervalMs: HOUR_MS,
+  noteMs: 24 * HOUR_MS,
+};
+
+/** Every message key starts with this, so that the rows can be found again. */
+export const STANDSTILL_KEY_PREFIX = "main-goal:";
+
+/**
+ * One standstill as one chat was told of it: the goal, the moment it last moved, and the
+ * conversation that carried the mark. The same standstill has another key for another chat, so
+ * a chat that takes a mark over is told too. The parts are joined by colons, and the goal is
+ * the second of them: the retention sweep reads it there (`../ask/wake-pending-retention`).
+ */
+export function standstillKey(goalId: string, sinceMs: number, conversationId: string): string {
+  return `${STANDSTILL_KEY_PREFIX}${goalId}:${sinceMs}:${conversationId}`;
+}
+
+/** The parts of a key, or null when it is none. */
+export function parseStandstillKey(
+  key: string
+): { goalId: string; sinceMs: number; conversationId: string } | null {
+  if (!key.startsWith(STANDSTILL_KEY_PREFIX)) return null;
+  // A task id holds no colon. The chat's id comes last, whatever it holds.
+  const [goalId, since, ...rest] = key.slice(STANDSTILL_KEY_PREFIX.length).split(":");
+  const conversationId = rest.join(":");
+  if (!goalId || !since || !conversationId) return null;
+  const sinceMs = Number(since);
+  return Number.isFinite(sinceMs) ? { goalId, sinceMs, conversationId } : null;
+}
+
+/** That a chat was told of one standstill. Which chat is in the key. */
+export interface ToldRecord {
+  key: string;
+  toldMs: number;
+  /** When the chat received it with a Minsky tool result, or null while it waits. */
+  pickedUpMs: number | null;
+}
+
+export type MessagesSwitch =
+  | { state: "on" }
+  | { state: "off" }
+  | { state: "unknown"; reason: string };
+
+export interface GoalMessage {
+  key: string;
+  goalId: string;
+  chat: string;
+  conversationId: string;
+  text: string;
+}
+
+export type LineKind =
+  | "stands-still"
+  | "waits-for-answer"
+  | "blocked"
+  | "cannot-reach"
+  | "chat-idle"
+  | "messages-off"
+  | "could-not-look";
+
+/** One line on the principal's list. A goal can have two: its questions, and its state. */
+export interface ListLine {
+  kind: LineKind;
+  goalId: string;
+  title: string;
+  chat: string;
+  sinceMs: number | null;
+  toldMs: number | null;
+  text: string;
+  /** Steps that could start, at most three. */
+  steps: Array<{ id: string; title: string }>;
+  /** The open questions the goal or a task below it waits for. */
+  askIds: string[];
+}
+
+/** Something the list says beside its lines, for a day. */
+export interface PlanNote {
+  kind: "moved-after-told";
+  atMs: number;
+  text: string;
+}
+
+export interface SpeakPlan {
+  messages: GoalMessage[];
+  lines: ListLine[];
+  notes: PlanNote[];
+  /** Goals whose chat was told and still has time to react. */
+  toldWaiting: number;
+}
+
+/** A time of day, with the day when it is not today's. */
+export function when(ms: number, nowMs: number): string {
+  if (new Date(ms).toDateString() === new Date(nowMs).toDateString()) return clock(ms);
+  const day = new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return `${day}, ${clock(ms)}`;
+}
+
+function hours(ms: number): string {
+  const value = ms / HOUR_MS;
+  return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} h`;
+}
+
+function short(text: string, chars: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > chars ? `${safeTruncate(line, chars - 1, "head").trimEnd()}…` : line;
+}
+
+type Standstill = Extract<GoalVerdict, { state: "standing-still" | "no-open-child" }>;
+
+function namedSteps(
+  goal: GoalReading,
+  verdict: Standstill,
+  titleChars: number
+): Array<{ id: string; title: string }> {
+  if (verdict.state !== "standing-still") return [];
+  const titles = new Map(goal.steps.map((step) => [step.id, step.title]));
+  return verdict.steps
+    .slice(0, MAX_NAMED_TASKS)
+    .map((id) => ({ id, title: short(titles.get(id) ?? "", titleChars) }));
+}
+
+/**
+ * What the chat reads. One message, short enough to arrive whole. It asks only for answers the
+ * principal's list can then show: what a chat says in its own text is seen by nobody else.
+ */
+export function messageText(
+  goal: GoalReading,
+  verdict: Standstill,
+  nowMs: number,
+  speak: SpeakConfig = DEFAULT_SPEAK_CONFIG
+): string {
+  const head = `Your main goal ${goal.id} "${short(goal.title, GOAL_TITLE_CHARS)}" has not moved since ${when(verdict.sinceMs, nowMs)} (${hours(nowMs - verdict.sinceMs)}): no worker, workspace use or new pull request below it.`;
+  const named = namedSteps(goal, verdict, STEP_TITLE_CHARS);
+  const more = verdict.state === "standing-still" ? verdict.steps.length - named.length : 0;
+  const blocked = 'BLOCKED with a line "Blocked: <reason>" in its spec';
+  const middle =
+    named.length > 0
+      ? `Could start: ${named.map((step) => `${step.id} "${step.title}"`).join("; ")}${more > 0 ? ` (${more} more)` : ""}. Answer where the principal's list sees it: start a step (link a task you work under below the goal), file what it waits for as an ask on its task, or set the task ${blocked}.`
+      : `It is open and has no open child task. Answer where the principal's list sees it: file its next steps as child tasks, close it, file what it waits for as an ask on it, or set it ${blocked}.`;
+  const tail = `Otherwise the goal goes on that list at ${clock(nowMs + speak.reactionMs)}. Said once.`;
+  return safeTruncate(`${head} ${middle} ${tail}`, MAX_WAKE_BODY_CHARS, "head");
+}
+
+// ---------------------------------------------------------------------------
+// What a chat can answer with, as the list sees it
+// ---------------------------------------------------------------------------
+
+/** A task with the status BLOCKED. */
+export interface BlockedTask {
+  id: string;
+  /** Since when, as far as known. */
+  sinceMs: number | null;
+  /** What its spec gives as the reason, or null when it gives none. */
+  reason: string | null;
+}
+
+/** A line `Blocked: <reason>` in a spec, with or without list, quote or emphasis marks. */
+const BLOCKED_LINE_RE = /^[ \t>#*_-]*blocked[ \t*_]*:[ \t*_]*(\S.*)$/im;
+
+/**
+ * The reason a BLOCKED task gives. A status change carries no reason, and no table has a place
+ * for one, so the reason is a line in the task's spec. Pure.
+ */
+export function blockedReason(spec: string): string | null {
+  const found = BLOCKED_LINE_RE.exec(spec)?.[1]?.replace(/[\s*_]+$/, "");
+  return found ? short(found, REASON_CHARS) : null;
+}
+
+/** The goal task, its steps and the tasks between that are BLOCKED, each once. */
+export function blockedTasks(goal: GoalReading): BlockedTask[] {
+  const found = new Map<string, BlockedTask>();
+  const add = (task: {
+    id: string;
+    status: string;
+    spec?: string;
+    blockedMs?: number | null;
+  }): void => {
+    if (task.status !== "BLOCKED" || found.has(task.id)) return;
+    found.set(task.id, {
+      id: task.id,
+      sinceMs: task.blockedMs ?? null,
+      reason: blockedReason(task.spec ?? ""),
+    });
+  };
+  add(goal);
+  for (const step of goal.steps) for (const task of [step, ...(step.above ?? [])]) add(task);
+  return [...found.values()];
+}
+
+/** Every open question on the goal task, on its steps and on the tasks between, each once. */
+export function openAsksOf(goal: GoalReading): OpenAsk[] {
+  const found = new Map<string, OpenAsk>();
+  for (const ask of goal.openAsks ?? []) found.set(ask.id, ask);
+  for (const step of goal.steps)
+    for (const task of [step, ...(step.above ?? [])])
+      for (const id of task.openAskIds)
+        if (!found.has(id)) found.set(id, { id, taskId: task.id, createdMs: null });
+  return [...found.values()];
+}
+
+function blockedText(task: BlockedTask, nowMs: number): string {
+  const since = task.sinceMs === null ? "" : ` since ${when(task.sinceMs, nowMs)}`;
+  return task.reason === null
+    ? `${task.id}${since}, with no "Blocked:" line in its spec`
+    : `${task.id}${since}: "${task.reason}"`;
+}
+
+/** One task that cannot start, with what it waits for. */
+function holdText(hold: StepHold): string {
+  const needs =
+    hold.needs.length > 0
+      ? `${hold.needs.slice(0, MAX_NAMED_TASKS).join(", ")}${hold.needs.length > MAX_NAMED_TASKS ? ` (${hold.needs.length - MAX_NAMED_TASKS} more)` : ""}`
+      : `${hold.openDependencies} open task${hold.openDependencies === 1 ? "" : "s"}`;
+  const parts = [
+    ...(hold.openDependencies > 0 ? [`waits for ${needs}`] : []),
+    ...(hold.later === null
+      ? []
+      : [`is filed for later ("${short(hold.later, LINE_TITLE_CHARS)}")`]),
+  ];
+  return `${hold.id} ${parts.join(" and ")}`;
+}
+
+/** What the steps of a goal wait for when none can start and none is BLOCKED. One sentence. */
+function holdsText(holds: readonly StepHold[]): string {
+  const named = holds.slice(0, MAX_NAMED_TASKS).map(holdText);
+  const more = holds.length - named.length;
+  return `No step can start: ${named.join("; ")}${more > 0 ? ` (${more} more)` : ""}.`;
+}
+
+/** What the chat did since it was told, as far as the list can see it, and when it last did. */
+function followedSince(
+  goal: GoalReading,
+  toldMs: number,
+  nowMs: number,
+  asks: readonly OpenAsk[],
+  blocked: readonly BlockedTask[]
+): { texts: string[]; lastMs: number } {
+  const after = (ms: number | null | undefined): ms is number =>
+    typeof ms === "number" && ms > toldMs && ms <= nowMs;
+  const filed = goal.steps.filter((step) => after(step.createdMs));
+  const asked = asks.filter((ask) => after(ask.createdMs));
+  const set = blocked.filter((task) => after(task.sinceMs));
+  const ids = (entries: ReadonlyArray<{ id: string }>): string =>
+    entries.map((entry) => entry.id).join(", ");
+  return {
+    texts: [
+      ...(filed.length > 0 ? [`filed ${ids(filed)}`] : []),
+      ...(asked.length > 0 ? [`asked ${ids(asked)}`] : []),
+      ...set.map((task) =>
+        task.reason === null
+          ? `set ${task.id} BLOCKED, with no "Blocked:" line in its spec`
+          : `set ${task.id} BLOCKED: "${task.reason}"`
+      ),
+    ],
+    lastMs: Math.max(
+      toldMs,
+      ...filed.flatMap((step) => step.createdMs ?? []),
+      ...asked.flatMap((ask) => ask.createdMs ?? []),
+      ...set.flatMap((task) => task.sinceMs ?? [])
+    ),
+  };
+}
+
+function line(
+  kind: LineKind,
+  goal: GoalReading,
+  text: string,
+  extra: Partial<ListLine> = {}
+): ListLine {
+  return {
+    kind,
+    goalId: goal.id,
+    title: goal.title,
+    chat: goal.chat,
+    sinceMs: null,
+    toldMs: null,
+    text,
+    steps: [],
+    askIds: [],
+    ...extra,
+  };
+}
+
+/** The last time this chat was told of this goal, whatever the standstill, or null. */
+function lastTold(
+  told: ReadonlyMap<string, ToldRecord>,
+  goalId: string,
+  conversationId: string
+): ToldRecord | null {
+  let last: ToldRecord | null = null;
+  for (const record of told.values()) {
+    const parts = parseStandstillKey(record.key);
+    if (parts?.goalId !== goalId || parts.conversationId !== conversationId) continue;
+    if (last === null || record.toldMs > last.toldMs) last = record;
+  }
+  return last;
+}
+
+/** What follows from one look: whom to tell now, and what stands on the list. */
+export function planSpeak(
+  look: StandingGoalsLook,
+  told: ReadonlyMap<string, ToldRecord>,
+  nowMs: number,
+  messages: MessagesSwitch,
+  speak: SpeakConfig = DEFAULT_SPEAK_CONFIG,
+  goals: StandingGoalsConfig = DEFAULT_STANDING_GOALS_CONFIG
+): SpeakPlan {
+  const plan: SpeakPlan = { messages: [], lines: [], notes: [], toldWaiting: 0 };
+  if (look.state !== "looked") return plan;
+
+  for (const { goal, verdict } of look.goals) {
+    if (verdict.state === "could-not-look") {
+      plan.lines.push(line("could-not-look", goal, `Could not look: ${verdict.reason}.`));
+      continue;
+    }
+
+    // Every open question, at once and whatever else the goal does: a goal that moves or could
+    // start elsewhere still has a step that waits for the principal.
+    const asks = openAsksOf(goal);
+    if (asks.length > 0) {
+      const named = asks.map(
+        (ask) => `${ask.id} on ${ask.taskId === goal.id ? "the goal itself" : ask.taskId}`
+      );
+      plan.lines.push(
+        line("waits-for-answer", goal, `Waits for an answer: ${named.join(", ")}.`, {
+          askIds: asks.map((ask) => ask.id),
+        })
+      );
+    }
+
+    const conversationId = goal.conversationId ? goal.conversationId : null;
+    if (verdict.state === "moving") {
+      // The chat started a step after it was told: the line is gone, and for a day this says why.
+      const last = conversationId === null ? null : lastTold(told, goal.id, conversationId);
+      if (last !== null && nowMs - last.toldMs < speak.noteMs)
+        plan.notes.push({
+          kind: "moved-after-told",
+          atMs: last.toldMs,
+          text: `"${goal.chat}" was told at ${when(last.toldMs, nowMs)} that ${goal.id} stands still. It moves again: work on ${verdict.by.join(", ")}.`,
+        });
+      continue;
+    }
+
+    // "Told" holds for the chat that carries the mark now: the key names it.
+    const key =
+      conversationId === null ? null : standstillKey(goal.id, verdict.sinceMs, conversationId);
+    const record = key === null ? undefined : told.get(key);
+    const blocked = blockedTasks(goal);
+
+    if (verdict.state === "waiting") {
+      // A task that was set BLOCKED is how a chat says what its goal waits for. It is shown
+      // with the reason, so that the answer reaches the principal instead of a silence.
+      if (blocked.length > 0) {
+        const toldPart = record
+          ? `Its chat was told at ${when(record.toldMs, nowMs)} that it stands still. `
+          : "";
+        plan.lines.push(
+          line(
+            "blocked",
+            goal,
+            `${toldPart}Blocked: ${blocked.map((task) => blockedText(task, nowMs)).join("; ")}.`,
+            { sinceMs: verdict.sinceMs, toldMs: record?.toldMs ?? null }
+          )
+        );
+      } else if (record) {
+        // The chat was told, and now every step waits: for another task, or because it was
+        // filed for later. The goal has not moved, so it keeps a line, which says what the
+        // steps wait for. Without it the goal would leave the list as if it moved.
+        const holds = stepHolds(goal.steps);
+        if (holds.length > 0)
+          plan.lines.push(
+            line(
+              "blocked",
+              goal,
+              `Its chat was told at ${when(record.toldMs, nowMs)} that it stands still. ${holdsText(holds)}`,
+              { sinceMs: verdict.sinceMs, toldMs: record.toldMs }
+            )
+          );
+      }
+      continue;
+    }
+
+    const since = `Stands still since ${when(verdict.sinceMs, nowMs)} (${hours(nowMs - verdict.sinceMs)})`;
+    const noChild = verdict.state === "no-open-child" ? " It has no open child task." : "";
+    const base = {
+      sinceMs: verdict.sinceMs,
+      steps: namedSteps(goal, verdict, LINE_TITLE_CHARS),
+    };
+
+    if (record) {
+      // A step that was filed, a question that was asked or a task that was set BLOCKED after
+      // the message is the chat's answer: two more hours from there.
+      const followed = followedSince(goal, record.toldMs, nowMs, asks, blocked);
+      if (nowMs - followed.lastMs < speak.reactionMs) {
+        plan.toldWaiting++;
+        continue;
+      }
+      const pickedUp =
+        record.pickedUpMs === null
+          ? " The message was not picked up: the chat made no Minsky call since."
+          : "";
+      const toldText = `Its chat was told at ${when(record.toldMs, nowMs)}`;
+      const answer =
+        followed.texts.length > 0
+          ? `${toldText}. Since then it ${followed.texts.join("; ")}. No step was started.`
+          : `${toldText}, and nothing followed.`;
+      plan.lines.push(
+        line("stands-still", goal, `${since}. ${answer}${pickedUp}${noChild}`, {
+          ...base,
+          toldMs: record.toldMs,
+        })
+      );
+      continue;
+    }
+
+    if (verdict.tellChat && key !== null && conversationId !== null && messages.state === "on") {
+      plan.messages.push({
+        key,
+        goalId: goal.id,
+        chat: goal.chat,
+        conversationId,
+        text: messageText(goal, verdict, nowMs, speak),
+      });
+      plan.toldWaiting++;
+      continue;
+    }
+
+    // Nobody can be told. The goal gets the same five hours, and then the reason is shown.
+    if (nowMs - verdict.sinceMs < goals.stillMs + speak.reactionMs) continue;
+    if (!goal.chatRunning || conversationId === null)
+      plan.lines.push(
+        line(
+          "cannot-reach",
+          goal,
+          `${since}. No running chat is called "${goal.chat}", so Minsky cannot reach this chat.${noChild}`,
+          base
+        )
+      );
+    else if (!verdict.tellChat)
+      plan.lines.push(
+        line(
+          "chat-idle",
+          goal,
+          `${since}. Its chat is idle and makes no Minsky calls, so it was not told.${noChild}`,
+          base
+        )
+      );
+    else
+      plan.lines.push(
+        line(
+          "messages-off",
+          goal,
+          messages.state === "off"
+            ? `${since}. Messages to chats are switched off, so its chat was not told.${noChild}`
+            : `${since}. The setting for messages could not be read, so its chat was not told.${noChild}`,
+          base
+        )
+      );
+  }
+  return plan;
+}
