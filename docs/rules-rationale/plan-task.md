@@ -61,6 +61,54 @@ text, and the options put to the principal left out the one the ADR assigns. The
 "why are we still using regex?" A source file that the agent had read to the end named ADR-024, so
 a better search would not have helped; opening the reference would have.
 
+## Gate (l), sub-case 4: how others solve it
+
+The gate used to fire only when a plan named somebody else's system. A plan for a mechanism of our
+own named none, so nothing asked whether the problem was already solved elsewhere, and that is the
+case where a search pays most: a lock, a queue, a retry scheme or a way to coordinate processes is
+rarely new. The check was added to this gate instead of a new letter because the three steps are
+the same (search, cite, say whether the plan matches, extends or departs). "Searched, nothing
+found" passes only with the queries beside it: without them a search that was never made reads the
+same as one that came back empty.
+
+## Step 4: the second reading
+
+A plan is read by a model that did not write it before the task becomes READY. The reason is not
+distrust of the planner: the author of a plan reads into it what they meant, and a model with other
+habits of thought does not. A gap found then costs an edit to the spec.
+
+**Why signs and not judgment.** "Hard" is a feeling, and it is weakest exactly when it matters: a
+planner who has missed a difficulty finds the plan easy. So the choice is made by three signs that
+a command reads off the spec text (`scripts/plan-reading-signs.ts`): the work lands as several pull
+requests, a rule every agent loads is in scope, or stored data is in scope. Each stands for
+something expensive to undo.
+
+**How many.** Measured over the implementation tasks created in one week (854 with a spec): 24
+carry the first sign, 11 the second, 10 the third, and 45 carry at least one. That is about one plan
+in nineteen, six or seven a day. `bun scripts/plan-reading-signs.ts --week` repeats the count.
+
+**Signs that were measured and left out.** The words "new guard", "new table" and the like (50
+plans), a hook or skill in scope (48), and eight or more success criteria (49). Each alone would
+double the number of readings, and each fires on plans that are long or wordy without committing to
+anything hard to undo.
+
+**What the signs miss.** They read text. A spec that says "the rule sentences" without naming a
+path, or that never says how many pull requests it needs, carries no sign. A reading the principal
+asks for always counts, and a planner may still ask for one.
+
+**How others do it.** One web search was made for this step ("plan review by a second, different
+model before implementation"); only the result summaries were read, not the pages, so this is a
+lead and not a finding. Reviewing a plan before code is written is a common recommendation, and a
+reviewer on a different model or with a fresh context is recommended against the author's anchoring.
+No controlled comparison of a different-model reader against a same-model one turned up. One
+reported failure is an author and a reviewer who keep reopening each other's points; this step
+avoids it by design: one reading, at most five findings, no second round.
+
+**Why a missing reader does not block.** The reader is another model behind a tool that is not there
+in every harness, and that can be out of capacity. A plan that waits for it would stop work for a
+reason unrelated to the plan. So the attempt is made once, and its absence is written into the task
+where the next reader of the task sees it.
+
 ## Step 4: halting before implementation
 
 **A halt with no decision in it (2026-08-03).** Asked to proceed on an ordinary planned task, the
