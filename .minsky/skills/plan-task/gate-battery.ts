@@ -288,8 +288,9 @@ permission, in this repository too, or designs a new mechanism of our own for a 
 met**, the spec must carry all three of the following BEFORE the
 mechanism is encoded and the task passes to READY (mt#2445):
 
-1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern
-   (for sub-case 1 also for the security implications of the approach).
+1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern.
+   For sub-case 1 vendor docs do not suffice: search community practice AND the security
+   implications of the approach.
 2. **Cite**: at least one authoritative citation (vendor docs, the project's own widely-adopted
    reference, or security-lab guidance). For sub-case 1 the canonical bot-commit-workflow reference
    is peter-evans/create-pull-request (as of 2026-05-24). For sub-case 4 a named pattern, a widely

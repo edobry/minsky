@@ -120,15 +120,18 @@ abstraction, substrate, or module** must do one of these, or it fails this sub-c
 - (b) give **explicit justification for a new pattern**: why the existing pattern doesn't fit and
   what alternatives were rejected.
 
+**Strategic frame.** Before you specify a fix, check for a named concept it belongs to (cockpit,
+mesh, attention-allocation, asks, System 3*); do not take the request at face value. For connecting
+a user's tactical ask to an existing frame, see the memory "Connect tactical asks to strategic
+frames before specking".
+
 **Design-intent-assertion citation sub-check (mt#1676).** This applies when the recommendation
 depends on an **asserted claim about Minsky's design intent**, with phrases such as "X is part of
 Minsky's design intent," "the right move per the strategic frame," "X is the role of surface Y,"
 "this surface is for A, not B," "the design trajectory is Z". Either (a) **cite a specific corpus
 source** (task ID, memory ID, Notion page ID, ADR number, CLAUDE.md section), or (b) **explicitly
 disclaim it as a hypothesis** ("I'm asserting this without evidence; treat as hypothesis"). If
-neither is present, the sub-check fails: surface the gap before recommending the action. For the
-opposite direction, connecting a user's tactical ask to an existing frame, see the memory "Connect
-tactical asks to strategic frames before specking".
+neither is present, the sub-check fails: surface the gap before recommending the action.
 
 If no structural issue is suspected, state: "(iv) No recurring pattern identified; tactical fix is
 appropriate."
@@ -414,8 +417,9 @@ permission, in this repository too, or designs a new mechanism of our own for a 
 met**, the spec must carry all three of the following BEFORE the
 mechanism is encoded and the task passes to READY (mt#2445):
 
-1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern
-   (for sub-case 1 also for the security implications of the approach).
+1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern.
+   For sub-case 1 vendor docs do not suffice: search community practice AND the security
+   implications of the approach.
 2. **Cite**: at least one authoritative citation (vendor docs, the project's own widely-adopted
    reference, or security-lab guidance). For sub-case 1 the canonical bot-commit-workflow reference
    is peter-evans/create-pull-request (as of 2026-05-24). For sub-case 4 a named pattern, a widely
