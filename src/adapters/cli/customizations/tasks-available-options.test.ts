@@ -7,7 +7,7 @@
  * instead of written to the terminal.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { TaskRoutingService } from "@minsky/domain/tasks/task-routing-service";
@@ -16,8 +16,11 @@ import type { Task, TaskListOptions } from "@minsky/domain/tasks/types";
 import { isHiddenByDefaultStatus } from "@minsky/domain/tasks/workflows";
 import { createModularCliBridge } from "../../shared/bridges/cli-bridge-modular";
 import { CommandCategory, sharedCommandRegistry } from "../../shared/command-registry";
-import { createTasksAvailableCommand } from "../../shared/commands/tasks/routing-commands";
-import { getTasksCustomizations, renderAvailableTasksResult } from "./tasks-customizations";
+import {
+  createTasksAvailableCommand,
+  createTasksRouteCommand,
+} from "../../shared/commands/tasks/routing-commands";
+import { getTasksCustomizations, renderRoutingResult } from "./tasks-customizations";
 
 const task = (id: string, status: string, kind = "implementation"): Task => ({
   id,
@@ -54,6 +57,7 @@ const taskService = {
 } as unknown as TaskServiceInterface;
 
 const taskGraphService = {
+  listDependencies: async (id: string) => DEPENDS[id] ?? [],
   getRelationshipsForTasks: async (ids: string[]) =>
     ids.flatMap((from) => (DEPENDS[from] ?? []).map((to) => ({ fromTaskId: from, toTaskId: to }))),
 } as unknown as TaskGraphService;
@@ -80,7 +84,7 @@ async function run(argv: string[], { sql = true } = {}): Promise<string> {
   bridge.registerCommandCustomization("tasks.available", {
     ...customization,
     outputFormatter: (result) => {
-      printed = renderAvailableTasksResult(result as Record<string, unknown>);
+      printed = renderRoutingResult(result as Record<string, unknown>, "nothing");
     },
   });
   const command = bridge.generateCommand("tasks.available", { viaFactory: true });
@@ -97,6 +101,16 @@ const ids = async (argv: string[], options?: { sql?: boolean }) =>
 const EVERY = ["--limit", "100"];
 
 describe("tasks available: every option changes the result (mt#5824)", () => {
+  // The bridge reads only the process-wide registry, so put back what was there.
+  let previous: ReturnType<typeof sharedCommandRegistry.getCommand>;
+  beforeEach(() => {
+    previous = sharedCommandRegistry.getCommand("tasks.available");
+  });
+  afterEach(() => {
+    if (previous) sharedCommandRegistry.registerCommand(previous, { allowOverwrite: true });
+    else sharedCommandRegistry.unregisterCommand("tasks.available");
+  });
+
   test("--status selects by status, including DONE and CLOSED named in a list", async () => {
     expect(await ids(EVERY)).not.toContain("mt#300");
     expect(await ids([...EVERY, "--status", "DONE"])).toEqual(["mt#300"]);
@@ -158,4 +172,14 @@ describe("tasks available: every option changes the result (mt#5824)", () => {
       "status",
     ]);
   });
+});
+
+test("tasks route --json prints the data (mt#5824)", async () => {
+  const route = createTasksRouteCommand(
+    () => ({ capabilities: { sql: true } }) as unknown as PersistenceProvider,
+    () => new TaskRoutingService(taskGraphService, taskService)
+  );
+  const result = await route.execute({ target: "mt#100", strategy: "ready-first", json: true });
+  const printed = renderRoutingResult(result, "nothing");
+  expect(JSON.parse(printed).data.targetTaskId).toBe("mt#100");
 });

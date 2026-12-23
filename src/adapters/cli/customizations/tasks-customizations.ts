@@ -6,11 +6,11 @@ import { CommandCategory } from "../../shared/command-registry";
 import type { CategoryCommandOptions } from "../../shared/bridges/cli-bridge";
 import { log } from "@minsky/shared/logger";
 
-/** The text `tasks available` prints for a command result. */
-export function renderAvailableTasksResult(result: Record<string, unknown>): string {
+/** The text `tasks available` and `tasks route` print for a command result. */
+export function renderRoutingResult(result: Record<string, unknown>, empty: string): string {
   // `--json` answers with `data` and no `output` (mt#5824).
   if (result.data) return JSON.stringify(result, null, 2);
-  return String(result.output || result.error || "❌ No available tasks found");
+  return String(result.output || result.error || empty);
 }
 
 /**
@@ -348,7 +348,7 @@ export function getTasksCustomizations(): {
         },
       },
       outputFormatter: (result: Record<string, unknown>) => {
-        log.cli(renderAvailableTasksResult(result));
+        log.cli(renderRoutingResult(result, "❌ No available tasks found"));
       },
     },
     route: {
@@ -368,17 +368,7 @@ export function getTasksCustomizations(): {
         },
       },
       outputFormatter: (result: Record<string, unknown>) => {
-        if (result.json) {
-          log.cli(JSON.stringify(result, null, 2));
-          return;
-        }
-        if (result.output) {
-          log.cli(result.output);
-        } else if (result.error) {
-          log.cli(result.error);
-        } else {
-          log.cli("❌ No route available");
-        }
+        log.cli(renderRoutingResult(result, "❌ No route available"));
       },
     },
   };
