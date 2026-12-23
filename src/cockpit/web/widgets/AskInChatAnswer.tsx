@@ -5,7 +5,8 @@
  * Minsky found the words in the chat's file, which proves that he wrote them
  * and not what he meant. So the question as it stood and his message are put
  * side by side, for a reader to compare. A long message is kept only around
- * the quoted words, and the panel says so.
+ * the quoted words, and the panel says so. Of a reply with numbered parts, the
+ * part that answered this ask stands first, and his whole message below it.
  */
 import type { InChatAnswer } from "@minsky/domain/ask/types";
 
@@ -35,9 +36,25 @@ export function AskInChatAnswer({ answer }: { answer: InChatAnswer }) {
         </div>
         <div data-testid="ask-in-chat-words" className="space-y-1">
           <div className="text-muted-foreground">What he typed, {whenTyped(answer.at)}</div>
-          <blockquote className="whitespace-pre-wrap border-l-2 border-border pl-2 text-foreground">
-            {answer.message}
-          </blockquote>
+          {answer.part && (
+            <div data-testid="ask-in-chat-part" className="space-y-1">
+              <div className="text-foreground">
+                Part {answer.part.number} of his numbered reply answered this ask
+              </div>
+              <blockquote className="whitespace-pre-wrap border-l-2 border-foreground pl-2 font-medium text-foreground">
+                {answer.part.text}
+              </blockquote>
+              <div className="whitespace-pre-wrap text-muted-foreground">
+                Question {answer.part.number} as the chat asked it: {answer.part.question}
+              </div>
+            </div>
+          )}
+          <div data-testid="ask-in-chat-whole" className="space-y-1">
+            {answer.part && <div className="text-muted-foreground">His whole message</div>}
+            <blockquote className="whitespace-pre-wrap border-l-2 border-border pl-2 text-foreground">
+              {answer.message}
+            </blockquote>
+          </div>
           {answer.messageCut && (
             <div data-testid="ask-in-chat-cut" className="text-foreground">
               Shortened: this is the part of a longer message around the quoted words.

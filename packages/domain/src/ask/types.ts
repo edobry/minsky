@@ -56,6 +56,12 @@ export interface InChatAnswer {
   message: string;
   /** True when `message` is only a part of what he typed. */
   messageCut?: boolean;
+  /**
+   * For a reply with numbered parts: the part that answered this ask, and the
+   * chat's numbered question it was tied to. `message` then holds the whole
+   * reply, and the answer covers this part only.
+   */
+  part?: { number: number; text: string; question: string };
   /** Who wrote the answer onto the ask. */
   recordedBy: string;
   /** What the recorder added. An agent's text, not his. */
