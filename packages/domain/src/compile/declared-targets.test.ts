@@ -1,0 +1,261 @@
+/**
+ * `compile.targets`: the project's declared list of what a bare compile writes (mt#6290).
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- the targets load definition modules from disk, so they cannot run over an in-memory fs; a per-test mkdtemp keeps the rule's fixed-path race from applying. */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "child_process";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "fs";
+import realFs from "fs/promises";
+import { tmpdir } from "os";
+import { dirname, join, relative } from "path";
+import { probeMinskyCompileTargets, runMinskyCompile } from "./compile";
+import { createMinskyCompileService } from "./compile-service";
+import { COMPILE_TARGET_ORDER } from "./declared-targets";
+import { configurationSchema } from "../configuration/schemas";
+import { PROJECT_CHECKS, runProjectDoctorChecks } from "../doctor/project-checks";
+
+const REPO = join(import.meta.dir, "..", "..", "..", "..");
+const CONFIG = ".minsky/config.yaml";
+
+const NINE = [
+  "claude-skills",
+  "cursor-rules-ts",
+  "claude.md",
+  "agents.md",
+  "claude-rules",
+  "claude-agents",
+  "claude-hooks",
+  "codex-hooks",
+  "codex-agents",
+];
+
+const rule = (name: string, frontmatter: string) =>
+  `---\ndescription: ${name}\n${frontmatter}\n---\n\n# ${name}\n\nBody of ${name}.\n`;
+
+const declare = (targets: unknown) => `compile:\n  targets: ${JSON.stringify(targets)}\n`;
+
+let root: string;
+
+function write(path: string, text: string): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+}
+
+const read = (path: string) => String(readFileSync(join(root, path)));
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "mt6290-"));
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("a project with only rule sources", () => {
+  beforeEach(() => {
+    write(".minsky/rules/always.mdc", rule("always", "alwaysApply: true"));
+    write(".minsky/rules/scoped.mdc", rule("scoped", 'globs: ["**/*.ts"]\nalwaysApply: false'));
+  });
+
+  test("writes a declared output that does not exist yet", async () => {
+    write(CONFIG, declare(["claude.md"]));
+
+    await runMinskyCompile({ workspacePath: root });
+
+    expect(read("CLAUDE.md")).toContain("Body of always.");
+    expect(existsSync(join(root, ".claude/rules"))).toBe(false);
+  });
+
+  test("compiles claude.md before claude-rules, whatever order the list has", async () => {
+    write(CONFIG, declare(["claude-rules", "claude.md"]));
+
+    const result = await runMinskyCompile({ workspacePath: root });
+
+    expect(result.targets?.map((t) => t.target)).toEqual(["claude.md", "claude-rules"]);
+    expect(readdirSync(join(root, ".claude/rules"))).toEqual(["scoped.md"]);
+  });
+
+  test("leaves a hand-written CLAUDE.md alone even when claude.md is declared", async () => {
+    write(CONFIG, declare(["claude.md"]));
+    write("CLAUDE.md", "# Mine\n");
+
+    const result = await runMinskyCompile({ workspacePath: root });
+
+    expect(read("CLAUDE.md")).toBe("# Mine\n");
+    expect(result.skippedForeignOutputs?.map((s) => s.path)).toEqual([join(root, "CLAUDE.md")]);
+    // Nothing undeclared is compiled in its place.
+    expect(result.definitionsIncluded).toEqual([]);
+    expect(existsSync(join(root, ".claude"))).toBe(false);
+  });
+
+  test("without the key, selects by what is there and keeps a hand-written CLAUDE.md", async () => {
+    write("CLAUDE.md", "# Mine\n");
+
+    await runMinskyCompile({ workspacePath: root });
+
+    expect(await probeMinskyCompileTargets(root, fsDeps())).toEqual([
+      "cursor-rules-ts",
+      "agents.md",
+      "claude-rules",
+    ]);
+    expect(read("CLAUDE.md")).toBe("# Mine\n");
+    expect(existsSync(join(root, ".codex"))).toBe(false);
+  });
+
+  test("refuses a name that is not a compile target, and names it", async () => {
+    write(CONFIG, declare(["claude.md", "claude-rulez"]));
+
+    await expect(runMinskyCompile({ workspacePath: root })).rejects.toThrow('"claude-rulez"');
+    expect(existsSync(join(root, "CLAUDE.md"))).toBe(false);
+  });
+
+  test("refuses a declared target that has no sources, and names it", async () => {
+    write(CONFIG, declare(["claude-agents"]));
+
+    await expect(runMinskyCompile({ workspacePath: root })).rejects.toThrow(
+      "claude-agents (no .minsky/agents)"
+    );
+  });
+
+  test.each([[[]], ["claude.md"], [[1]]])("refuses %p as a list", async (value) => {
+    write(CONFIG, declare(value));
+
+    await expect(runMinskyCompile({ workspacePath: root })).rejects.toThrow("compile.targets");
+  });
+
+  test("the compile check calls a missing declared output stale", async () => {
+    write(CONFIG, declare(["claude.md", "claude-rules"]));
+
+    const result = await runMinskyCompile({ workspacePath: root, check: true });
+
+    expect(result.targets?.map((t) => [t.target, t.stale])).toEqual([
+      ["claude.md", true],
+      ["claude-rules", true],
+    ]);
+  });
+});
+
+test("the doctor reports a declared output that is missing", async () => {
+  write(".minsky/rules/always.mdc", rule("always", "alwaysApply: true"));
+  write(CONFIG, declare(["claude.md"]));
+
+  const diagnostics = await runProjectDoctorChecks(
+    { workspacePath: root, config: {} },
+    {
+      resolveCallerHarness: () => "claude-code",
+      readOriginUrl: () => null,
+      appCoverage: async () => [],
+      tokenRepoAccess: async (repo) => ({ state: "push" as const, repo }),
+    }
+  );
+
+  const compiled = diagnostics.find((d) => d.check === PROJECT_CHECKS.compiled);
+  expect(compiled?.status).toBe("error");
+  expect(compiled?.message).toContain("stale or missing: claude.md");
+});
+
+function fsDeps() {
+  return realFs as unknown as Parameters<typeof probeMinskyCompileTargets>[1];
+}
+
+test("the order list names every registered target", () => {
+  expect([...COMPILE_TARGET_ORDER].sort()).toEqual(
+    createMinskyCompileService().getAvailableTargets().sort()
+  );
+});
+
+test("the configuration schema knows the key", () => {
+  const parsed = configurationSchema.parse({ compile: { targets: ["claude.md"] } });
+
+  expect(parsed.compile).toEqual({ targets: ["claude.md"] });
+  expect(configurationSchema.safeParse({ compile: { target: [] } }).success).toBe(false);
+});
+
+describe("this repository, with its generated outputs removed", () => {
+  const OUTPUT_ROOTS = ["CLAUDE.md", "AGENTS.md", ".claude", ".cursor", ".codex"];
+  /** Under an output root, and written by no compile. */
+  const NOT_COMPILED = [
+    ".claude/settings.json",
+    ".cursor/mcp.json",
+    ".cursor/rules/README.md",
+    ".claude/skills/analyze-adjacent-product/references/case-studies-2026-05.md",
+    ".claude/skills/marketing-site-design/references/minsky-myth-2026-05.md",
+  ];
+
+  const tracked = () =>
+    execFileSync("git", ["ls-files", "-z", "--", ...OUTPUT_ROOTS], {
+      cwd: REPO,
+      encoding: "utf-8",
+    })
+      .split("\0")
+      .filter(Boolean)
+      .filter((file) => !NOT_COMPILED.includes(file))
+      .filter((file) => {
+        // A vendored skill has no source under .minsky/skills.
+        const skill = /^\.claude\/skills\/([^/]+)\//.exec(file)?.[1];
+        return skill === undefined || existsSync(join(REPO, ".minsky", "skills", skill));
+      })
+      .sort();
+
+  const written = () =>
+    OUTPUT_ROOTS.flatMap((entry) => {
+      if (entry.endsWith(".md")) return existsSync(join(root, entry)) ? [entry] : [];
+      if (!existsSync(join(root, entry))) return [];
+      return readdirSync(join(root, entry), { recursive: true, withFileTypes: true })
+        .filter((item) => item.isFile())
+        .map((item) => relative(root, join(item.parentPath, item.name)));
+    })
+      .filter((file) => !NOT_COMPILED.includes(file))
+      .sort();
+
+  function copySources(): void {
+    cpSync(join(REPO, ".minsky"), join(root, ".minsky"), { recursive: true });
+    mkdirSync(join(root, ".claude"));
+    cpSync(join(REPO, ".claude", "settings.json"), join(root, ".claude", "settings.json"));
+    // Definition modules import from these.
+    for (const dir of ["packages", "src", "node_modules"]) {
+      symlinkSync(join(REPO, dir), join(root, dir));
+    }
+  }
+
+  test("a bare compile writes the same files with the same content", async () => {
+    copySources();
+
+    await runMinskyCompile({ workspacePath: root });
+
+    const expected = tracked();
+    expect(written()).toEqual(expected);
+    const different = expected.filter(
+      (file) => read(file) !== String(readFileSync(join(REPO, file)))
+    );
+    expect(different).toEqual([]);
+  }, 60_000);
+
+  test("declares the nine targets", async () => {
+    expect(await probeMinskyCompileTargets(REPO, fsDeps())).toEqual(NINE);
+  });
+
+  test("without the key, the same copy selects what presence selects", async () => {
+    copySources();
+    rmSync(join(root, CONFIG));
+
+    expect(await probeMinskyCompileTargets(root, fsDeps())).toEqual([
+      "claude-skills",
+      "cursor-rules-ts",
+      "agents.md",
+      "claude-rules",
+      "claude-agents",
+      "claude-hooks",
+    ]);
+  });
+});

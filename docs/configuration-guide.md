@@ -106,6 +106,28 @@ minsky init --backend minsky --disable json-parsing,git-safety
 
 Optional rules stay installed until you remove them, so a project nobody reviews keeps the full set.
 
+## Compile Targets (`compile.targets`)
+
+Without this key, a bare `minsky compile` picks its targets partly by what is already on disk:
+`CLAUDE.md` is written only when a generated one is there, and the Codex outputs only when
+`.codex/` is there. A checkout without the outputs therefore gets fewer of them. Declare the list to
+get the same files in every checkout:
+
+```yaml
+compile:
+  targets:
+    - claude.md
+    - claude-rules
+```
+
+- The list is read from the committed `.minsky/config.yaml` only.
+- It replaces the checks for existing outputs and for the recorded harness. A `CLAUDE.md` or
+  `AGENTS.md` that Minsky did not generate is still left alone.
+- The targets run in a fixed order, whatever order the list has.
+- A name that is not a compile target, or a target with no source folder under `.minsky/`, stops the
+  compile with a message naming it.
+- `minsky compile --check`, the commit check and `config doctor` use the same list.
+
 ## Task Backend Configuration
 
 ### `tasks.githubBackend.enabled` (default: `false`)

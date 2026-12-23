@@ -22,6 +22,7 @@ const REPO = join(import.meta.dir, "..", "..");
 const RULE = ".minsky/rules/demo.mdc";
 const RULE_OUTPUT = ".claude/rules/demo.md";
 const COMPILER = "packages/domain/src/compile/compile.ts";
+const CONFIG = ".minsky/config.yaml";
 
 const ruleText = (body: string) =>
   `---\ndescription: Demo\nglobs: ["**/*.ts"]\nalwaysApply: false\n---\n\n# Demo\n\n${body}\n`;
@@ -125,6 +126,23 @@ describe("runCompileCheck", () => {
     git("add", COMPILER);
 
     expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("a declared output that is absent is refused (mt#6290)", async () => {
+    write(CONFIG, 'compile:\n  targets: ["claude.md", "claude-rules"]\n');
+    git("add", CONFIG);
+
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("an unknown declared target is refused by name (mt#6290)", async () => {
+    write(CONFIG, 'compile:\n  targets: ["claude-rulez"]\n');
+    git("add", CONFIG);
+
+    expect((await runStep()).result).toMatchObject({
+      success: false,
+      message: expect.stringContaining('"claude-rulez"'),
+    });
   });
 
   test("a commit that stages none of its inputs starts no process", async () => {
