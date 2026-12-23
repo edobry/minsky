@@ -1,0 +1,45 @@
+{
+ "pr": 4411,
+ "merge": "6bcfce525e575cd97c4ade35dba98c400422f9c1",
+ "run": 1,
+ "at": "2026-12-23T03:04:45.390Z",
+ "seconds": 56,
+ "files": 7,
+ "additions": 281,
+ "deletions": 26,
+ "diffChars": 17627,
+ "event": "APPROVE",
+ "summary": "The fix is sound: the scan and the last look before a review now share one rule in `detectMissingReview`, and the marker is written on every review that goes through `submitReviewWithGuards`. The refactored `hasCurrentReviewerApproval` keeps its behavior, and I found no retrigger loop, because the new review's marker names the head it was started for. The three NON-BLOCKING findings concern places that still use `commit_id` (boot recovery and the prior-review staleness label) and a README omission. No task spec was available, so I reviewed against the PR description only. I did not run the tests or check the merge-hook comparison, and I did not fully read `server.ts`, the first half of the README or `docs/`. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/sweeper.ts",
+   "line": 1036,
+   "summary": "Boot recovery still accepts a moved review as a review of the head, and the new comment misdescribes its rule.",
+   "details": "The comment says boot recovery's rule \"goes by `commit_id` alone\". It does not: `recoverySkipReason` in `boot-recovery.ts` also requires `lastOwnReviewAtHead >= eventReceivedAt`. That time check is why most moved reviews do no harm there.\n\nOne window remains. If a review of commit A is submitted after the webhook for commit B arrived, and GitHub then reports that review on B, `readPullRequestSnapshot` counts it. The B event is then marked `skipped` / `already_reviewed`. The marker would now settle this case, because the review names A.\n\nThe repaired sweeper picks up B later, but only when `SWEEPER_ENABLED=true`. I could not verify whether GitHub moves a review submitted after the push, so this is not blocking.\n\nSuggested follow-up: use `reviewedHeadFromBody(review.body) ?? review.commit_id` in `readPullRequestSnapshot` too, and correct this comment to mention the time comparison."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/sweeper.ts",
+   "line": 347,
+   "lineEnd": 349,
+   "summary": "The review this change starts still sees the moved review labelled as a review of the current head.",
+   "details": "The sweeper now treats a moved review as belonging to its marker's commit, but the review it starts does not. `summarizePriorReviews` in `prior-review-summary.ts` computes `isStale` as `r.commitId !== currentHeadSha`, and `ingestPriorReviews` passes on GitHub's `commit_id` unchanged.\n\nFor exactly the heads this PR newly reviews, the prompt therefore shows the older review as non-stale, with its findings quoted verbatim and `Commit` set to the new head. The staleness elision from mt#2211 is skipped, and `staleCount` is too low.\n\nThe impact is limited because the PR's diff is the same on both commits. The surrounding base code may have changed, though, and that is the reason to review again. The `commit_id` comparison itself predates this PR.\n\nSuggested follow-up: derive `commitId` from the marker, falling back to `commit_id`, where prior reviews are fetched. That must happen before `sanitizeReviewBody`, which can strip the marker."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/README.md",
+   "line": 679,
+   "lineEnd": 684,
+   "summary": "The new README section does not say that boot recovery still counts reviews by `commit_id`.",
+   "details": "The section says \"the marker is what counts\" and then describes the approval check and the sweeper. It leaves out boot recovery, the third component that decides whether a head already has a review. Boot recovery still uses `commit_id` plus the submission time.\n\nThe later section \"Waiting reviews after a restart\" says both mechanisms check that the head \"has no review of it\", so a reader will assume they share one rule. One sentence naming the difference would fix this, or it becomes unnecessary if boot recovery adopts the marker."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 552781,
+  "completionTokens": 6603,
+  "cachedTokens": 381681,
+  "totalTokens": 559384
+ }
+}

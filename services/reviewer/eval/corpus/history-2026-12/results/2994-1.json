@@ -1,0 +1,39 @@
+{
+ "pr": 2994,
+ "merge": "329f0bacb2f194148822c91f6c05c3e7ba373aab",
+ "run": 1,
+ "at": "2026-12-23T03:17:15.636Z",
+ "seconds": 39,
+ "files": 4,
+ "additions": 269,
+ "deletions": 12,
+ "diffChars": 23627,
+ "event": "REQUEST_CHANGES",
+ "summary": "Gating the harness-command suppression on the goal is sound for the originating fixture, and reading `matches` instead of `newMatches` correctly avoids the dedup coupling. However, `COMMITMENT_FAMILIES` includes the impersonal `next-up` and `next-step` families, so `The next step is /mcp …` now fires and tells the agent to take a step it cannot take. That regresses the terminal-command case the PR says it preserves, and no test covers it. One non-blocking note covers the calibration record omitting which harness command was named. Coverage gaps: I did not see the `COMMITMENT_PATTERNS` regex source because the tool output was cut off, so the `next-up` / `next-step` behavior is taken from the file's own comments and attested fixtures, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/turn-end-untaken-action-scan.ts",
+   "line": 506,
+   "lineEnd": 515,
+   "side": "RIGHT",
+   "summary": "`next-up` / `next-step` are treated as commitments to a distinct action, so a message whose next step IS the harness command now wrongly fires.",
+   "details": "`COMMITMENT_FAMILIES` includes `next-up` and `next-step`, on the stated ground that every listed family \"names a verb the agent said IT would perform\". The same file says otherwise. The doc comment on `ATTRIBUTABLE_FAMILIES` states that `next step is` / `that's the next step` are **impersonal**, and that only the other families are first-person by construction.\n\n`namesActionBeyondHarnessCommand` filters on family name only. It never checks that the matched step differs from the harness command.\n\n**Failure scenario** (traced through the code, not executed):\n\n```\nThe next step is /mcp to reconnect the server, which only you can run.\n```\n\n1. `next-up` matches `next step is`. The file's own attested fixtures (\"the next step is a clean self-contained scope\", \"the documented next step is bypass merge\") show the pattern does not depend on what follows.\n2. `detectHarnessCommandHalt` returns `[\"/mcp\"]`.\n3. `namesActionBeyondHarnessCommand(matches)` returns the `next step is` phrase, so the suppression is declined.\n4. With no other suppression applying, the guard injects \"You named a next action and did not take it … Take it now in this continuation\" for a command the agent cannot issue.\n\nThe harness command is the terminal and only named action here. That is the case the PR description, the code comment and the detail page all say stays suppressed, and mt#4116 suppressed it before this diff. `Run /clear — that's the next step.` has the same problem through `next-step`. `harnessCommandDeclined` would also record these as messages that committed to a distinct action, which skews the calibration data the field was added to provide.\n\nThe PR's stated cost covers turns that name a further goal behind the command. It does not cover this case, where there is no further goal.\n\n**Suggested fix:** remove `next-up` and `next-step` from `COMMITMENT_FAMILIES`, or count them only when the step they name is not itself a harness command. The second option keeps firing on `run /mcp, then the next step is merging the PR`. Add tests for both `next step is /mcp` and `/clear — that's the next step`, expecting `[SUPPRESSION_HARNESS_COMMAND_HALT]`. Apply the change to the `.claude/hooks/` copy as well."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/turn-end-untaken-action-scan.ts",
+   "line": 1243,
+   "side": "RIGHT",
+   "summary": "The declined-suppression record does not say which harness command was named, and its test asserts only that the field exists.",
+   "details": "`harnessCommandDeclined` holds the commitment phrases, which already appear in `matches` on a first pass. The detected command (`harnessCommand`, e.g. `/mcp`) is dropped on this path, whereas the suppressed path records it as `harnessCommandPhrases`.\n\nThe PR argues that `/mcp` behaves differently from `/clear` and `/config`. A calibration pass cannot check that from structured fields. It would have to re-parse `final_message_tail`, and `detectHarnessCommandHalt` scans the whole message, so the command may lie outside that 600-character tail.\n\nConsider also recording `harnessCommandPhrases: harnessCommand` on the declined path. The test `declining the suppression is RECORDED, not silent` uses `toBeDefined()`, so asserting the actual recorded value would pin the contract."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 232299,
+  "completionTokens": 4414,
+  "cachedTokens": 156636,
+  "totalTokens": 236713
+ }
+}

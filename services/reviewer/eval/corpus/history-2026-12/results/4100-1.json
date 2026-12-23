@@ -1,0 +1,73 @@
+{
+ "pr": 4100,
+ "merge": "6241292f3b150d034a0f94646a0484aadc440112",
+ "run": 1,
+ "at": "2026-12-23T03:18:27.096Z",
+ "seconds": 56,
+ "files": 5,
+ "additions": 473,
+ "deletions": 101,
+ "diffChars": 23598,
+ "event": "APPROVE",
+ "summary": "The change is contained: the AOT build is opt-in, the default `build` script is unchanged, and the PR body includes live `--verify` output with a pid-bound health check. I found no blocking defects. The non-blocking findings are a misleading \"No executable was produced\" message when a stale binary exists, health-probe failures that cannot be told apart, smoke-run isolation that still passes unprefixed credentials, undocumented `--outfile` resolution, comments left stale by the shim deletion, and a missing docs index link. No task spec was available, so I reviewed against the PR description only. I could not run the build or typecheck, and did not independently verify the claims that all typecheck projects pass without the shim or that `vite` is only imported dynamically.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/build-aot.ts",
+   "line": 243,
+   "lineEnd": 246,
+   "side": "RIGHT",
+   "summary": "After a failed build the script says \"No executable was produced\", but an older executable can still be sitting at the output path.",
+   "details": "`main()` never removes an existing `outfile` before it spawns the compiler. Scenario: a first build succeeds and writes `dist/minsky-aot`. A later source change fails the AOT type-check, so the script prints `AOT build failed (exit 1). No executable was produced.` and exits 1. The previous `dist/minsky-aot` is still there and runnable, so someone can go on to benchmark or test stale code.\n\nThe non-zero exit is correct, so this only misleads and does not produce a false pass. Suggested fix: `rmSync(outfile, { force: true })` before the build, or reword the message to say that any existing file at that path is from an earlier build."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/build-aot.ts",
+   "line": 163,
+   "lineEnd": 178,
+   "side": "RIGHT",
+   "summary": "Different `/health` failures all collapse into \"no /health response before the deadline\", so a failed probe cannot be diagnosed.",
+   "details": "`waitForHealth()` returns `null` in three different cases: the server exited early, the server answered with a non-2xx status, or nothing ever listened. `healthProblem(null, …)` then reports `no /health response before the deadline` for all three. For an early crash that text is wrong, because the loop stops well before the deadline. The server is also spawned with `stderr: \"ignore\"` (line 202), so the reason is lost.\n\nThe PR's own history shows startup crashes such as `Cannot find package 'tiktoken'` are the likely AOT failure mode. If one occurs only on the `mcp start` path, this probe hides it.\n\nSuggested fix: return a structured result, for example `{ kind: \"exited\", exitCode, stderr } | { kind: \"http-error\", status } | { kind: \"timeout\" } | { kind: \"body\", body }`, and let `healthProblem` format it. That is also unit-testable without spies."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/build-aot.ts",
+   "line": 89,
+   "lineEnd": 103,
+   "side": "RIGHT",
+   "summary": "The probe environment removes only `MINSKY_*`, but Minsky also reads unprefixed credentials, so the smoke run is less isolated than its comment suggests.",
+   "details": "`isolatedSmokeEnv` drops keys that start with `MINSKY_` and passes everything else through. `environmentMappings` in `packages/domain/src/configuration/sources/environment.ts` also maps unprefixed variables into configuration, including `GITHUB_TOKEN`, `GH_TOKEN`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. The probed `mcp start --http` server therefore starts with the caller's real credentials, and that command also launches several background boot tasks (`src/commands/mcp/start-command.ts`). `XDG_DATA_HOME` and `XDG_CACHE_HOME` are inherited as well if set.\n\nThe docs accurately say only `MINSKY_*` is removed. I did not find a concrete write to real state: the Postgres connection-string mappings I saw are all `MINSKY_`-prefixed, though I did not read the whole mapping table.\n\nIsolation matters for the result too, since a pass may depend on ambient config. Building the environment from a small allowlist (`PATH`, `TMPDIR`, `LANG`) would be simpler and stronger."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/build-aot.ts",
+   "line": 233,
+   "side": "RIGHT",
+   "summary": "A relative `--outfile` resolves against the repo root rather than the caller's directory, and an empty value resolves to the repo root itself.",
+   "details": "`resolve(repoRoot, args.outfile)` means that running `bun ../minsky/scripts/build-aot.ts --outfile=./minsky-aot` from another directory writes into the repository, not the current directory. Neither the usage text nor `docs/cli-aot-build.md` says so. `--outfile=` with no value passes `parseArgs` as `\"\"`, and `resolve(repoRoot, \"\")` is the repo root directory, which is then passed to the compiler as the output file.\n\nSuggested fix: resolve user-supplied paths against `process.cwd()` (keeping the default repo-relative) or document the behavior, and reject an empty value in `parseArgs`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/types/node.d.ts",
+   "line": 1,
+   "side": "LEFT",
+   "summary": "Deleting the shim makes comments elsewhere false, including one in `tsconfig.scripts.json` that justifies a project-layout decision.",
+   "details": "The PR discloses that comments in about 14 files still describe the deleted shim and defers them to mt#5615, so this is not blocking. Two I confirmed at HEAD, for that follow-up:\n\n- `src/commands/mcp/start-command.ts`: \"`.once` is absent from this project's narrowed ambient `process` type (only `.on` is …)\". The narrowed type came from this file and no longer exists.\n- `tsconfig.scripts.json`: says `drizzle.pg.config.ts` fails under the root project with `Property 'trim' does not exist on type 'Buffer'` because of \"the readFileSync overload skew\". That skew appears to be the deleted `readFileSync(): string | Buffer` declaration, so the stated reason for placing those configs there probably no longer holds.\n\nThe second deserves explicit mention in mt#5615 because it is a rationale for configuration, not just a description."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/cli-aot-build.md",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The new doc is not linked from the `docs/README.md` index.",
+   "details": "`docs/README.md` is the documentation index, and its contribution notes say to prefer linking from it. It has no entry for `cli-aot-build.md`, so the page can only be found through the header comment in `scripts/build-aot.ts` or by listing the directory. A one-line entry under \"Development Workflow\" would fix it.\n\nThe page could also mention that `bun run build` starts with `rm -rf dist`, which deletes the default output `dist/minsky-aot`."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 246509,
+  "completionTokens": 6908,
+  "cachedTokens": 177747,
+  "totalTokens": 253417
+ }
+}

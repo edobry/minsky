@@ -1,0 +1,29 @@
+{
+ "id": 45,
+ "variant": "full",
+ "pr": 4021,
+ "at": "2026-12-23T06:56:32.731Z",
+ "seconds": 25,
+ "verdict": "PRE-EXISTING",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: PRE-EXISTING | KIND: logic | The behaviour is real: `observe()` in packages/domain/src/deployment/local/adapter.ts returns CRASHED when /health is unreachable or non-2xx, src/cockpit/widgets/mcp-server-status.ts sets `m2DeployFailed` for any status other than SUCCESS, and McpServerStatus.tsx:177-183 then prints \"Revert or push a fix\" with no platform guard. The diff of McpServerStatus.tsx does not touch the M2 banner, and services/minsky-mcp/deploy.config.ts dates the local target to 2026-12-15, before this change. The change corrected M1's remedy and left M2's wrong advice as it was, so it missed the fault rather than causing it. I could not read the pre-change widget module, so that its M2 derivation was the same is inferred from the unchanged banner and the reporter's own note that the M2 text predates the PR.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/widgets/McpServerStatus.tsx",
+   "line": 177,
+   "lineEnd": 183,
+   "side": "RIGHT",
+   "summary": "On the local target a stopped daemon also fires M2, which tells the operator to \"Revert or push a fix\" although no deploy failed.",
+   "details": "LocalDeploymentAdapter.observe() returns status CRASHED when /health is unreachable or non-2xx. fetchMcpDeploymentData() passes that status through, and the widget sets m2DeployFailed for any status other than SUCCESS. M2 therefore repeats the health probe on a local target, shows before M1's 60s threshold, and gives advice that does not fit. The diff leaves the M2 banner untouched, and the config had declared the local platform since 2026-12-15, before this change. Suggested follow-up: suppress M2 when target.platform is \"local\", or use the declared remedy there, and add a widget test with a failed probe and a CRASHED deployment."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 216277,
+  "completionTokens": 2921,
+  "cachedTokens": 156338,
+  "totalTokens": 219198
+ }
+}

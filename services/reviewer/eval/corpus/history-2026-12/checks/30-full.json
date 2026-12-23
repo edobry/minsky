@@ -1,0 +1,29 @@
+{
+ "id": 30,
+ "variant": "full",
+ "pr": 4086,
+ "at": "2026-12-23T06:52:39.275Z",
+ "seconds": 17,
+ "verdict": "REAL-SERIOUS",
+ "kind": "logic",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: logic | In the new file packages/domain/src/capacity/claude-handoff.ts, step 3 bounds only `instructions`, and `scope` is first parsed at about line 441, after `deps.startSession` in step 5; no earlier guard exists there or in src/adapters/shared/commands/tasks/prepare-claude-handoff-command.ts, whose `scope` schema is a plain optional string. That adapter starts the session with `skipInstall: false`, and `executeMutations` in packages/domain/src/session/start-session-operations.ts clones, calls `addSession` and installs dependencies before returning. Prose scope then throws in `parseScopeFileList`, and more than 40 files or oversized `scopeNotes` returns a block, in each case without naming the session just created. A corrected retry on the same task reuses that session, but the advised task split leaves it unused, and the batching test in claude-handoff.test.ts asserts only the block reason.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/claude-handoff.ts",
+   "line": 441,
+   "lineEnd": 460,
+   "side": "RIGHT",
+   "summary": "`scope` (and the size of `scopeNotes`) is checked only after `deps.startSession` has cloned a workspace, written a session record and installed dependencies.",
+   "details": "Step 3 is commented \"Bound the work text before creating anything\" but checks only `instructions.length`. On a fresh task, step 5 then calls `deps.startSession`. The adapter wires that to `SessionService.start` with `skipInstall: false`, which clones, adds the session record and installs dependencies. Only afterwards does `parseScopeFileList` throw `ValidationError` for prose in `scope`, or `generateSubagentPrompt` return batches for more than 40 files (`scope-too-large`), or the final length check reject oversized `scopeNotes`. None of these outcomes names the session that was just created. The `scope-too-large` advice to split the task leaves that session unused. A retry on the same task with corrected input does reuse the session, which limits the harm but does not remove the side effect.\n\nFix: before step 5, validate the `scope` shape and file count and include `scopeNotes` in the early size bound. Keep the generated-prompt check as a backstop. Add tests asserting `h.calls.start` equals `[]` for prose scope, oversized scope and oversized notes."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 173992,
+  "completionTokens": 1961,
+  "cachedTokens": 115185,
+  "totalTokens": 175953
+ }
+}

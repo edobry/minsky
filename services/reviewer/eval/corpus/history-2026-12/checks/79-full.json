@@ -1,0 +1,28 @@
+{
+ "id": 79,
+ "variant": "full",
+ "pr": 3917,
+ "at": "2026-12-23T07:07:10.819Z",
+ "seconds": 19,
+ "verdict": "REAL-SERIOUS",
+ "kind": "data-loss",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: data-loss | In scripts/tab-watcher/tab-watcher.sh line 97, replacing `grep -v '^$'` with `sed '/^$/d'` lets a cycle with no candidates finish, where it previously aborted under `set -euo pipefail` before main() touched history. main() then unconditionally copies the empty snapshot to snapshot-*.json, and prune_history keeps the newest 120 files by mtime with no check on contents, so at the plist's 30s interval the last real inventory is gone after about an hour. archive_pre_boot_snapshot does not guard against this, because it acts once per boot and copies only the newest history file, even if that file is empty. README.md names an accidental quit as a case the tool exists for, and the new empty-list test in snapshot-grouping.test.ts checks only the exit code and `sessions: []`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/tab-watcher/tab-watcher.sh",
+   "line": 97,
+   "side": "RIGHT",
+   "summary": "Idle cycles now succeed, so main() copies empty snapshots into the rolling history and prune_history evicts the last real inventory after about an hour.",
+   "details": "Before this change, `grep -v '^$'` exited 1 on an empty candidate list. Under `set -euo pipefail` that ended the run inside build_snapshot, before main() reached `mv`, `cp \"$SNAPSHOT\" \"$hist\"` or `prune_history`, so history stayed at the last cycle that had candidates. With `sed '/^$/d'` the idle cycle completes, and main() unconditionally adds a `sessions: []` file to history and prunes by mtime and count only.\n\nThe plist runs the job every 30s and HISTORY_KEEP defaults to 120, so about an hour after all claude processes die without a reboot (an accidental quit or iTerm crash, which README.md names as target cases), every snapshot holding the lost sessions is deleted. archive_pre_boot_snapshot does not cover this: it acts once per boot and copies only the newest snapshot-*.json without checking its contents. If an idle cycle ran before a reboot, it archives an empty inventory and writes the marker, so it does not retry.\n\nSuggested fix: still publish the empty live snapshot.json, but skip the history copy when `sessions` is empty. Add a test that seeds a non-empty snapshot-*.json, runs an empty cycle with a low TAB_WATCHER_HISTORY_KEEP, and asserts the seeded file survives."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 73801,
+  "completionTokens": 2200,
+  "cachedTokens": 35715,
+  "totalTokens": 76001
+ }
+}

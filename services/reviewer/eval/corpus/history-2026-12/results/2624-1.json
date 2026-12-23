@@ -1,0 +1,73 @@
+{
+ "pr": 2624,
+ "merge": "dbbf543ebb3473951c55fd3030ab95d276a940f2",
+ "run": 1,
+ "at": "2026-12-23T03:17:45.157Z",
+ "seconds": 43,
+ "files": 5,
+ "additions": 125,
+ "deletions": 7,
+ "diffChars": 18582,
+ "event": "REQUEST_CHANGES",
+ "summary": "The decision to move linkification to the display surface is well argued, and the cited `elideMarkdownContexts` precedent matches the code. Three text defects need fixing before merge. The new \"no exceptions\" first-mention mandate contradicts the same rule's instruction to leave short ids unlinked when the UUID is unknown. The rationale says \"typically the first mention\" was replaced, but the rule still contains it, and the noise demonstration counts four entities and links where its sample has three. No task spec was provided, so no criteria were verified; I also could not check the out-of-repo changelog, the vendor-doc quote or the state of mt#2565.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 63,
+   "side": "RIGHT",
+   "summary": "The new \"first mention must always be linked, with no exceptions\" mandate contradicts the same rule's instruction to leave a short id unlinked when the UUID is unknown.",
+   "details": "The changed line ends: *\"the first mention of an entity must always be linked, with no exceptions.\"* The `## Short ids` section of the same file (just above, unchanged) says: *\"**When you don't have the UUID, write the bare short id and leave it unlinked.**\"* It also forbids using the short id as a target (`minsky://memory/mem%23728`).\n\nFailure scenario: an agent first mentions `mem#728` or `ask#12` without its UUID. The short-id section says leave it bare, while the new line says link it with no exceptions. The only ways to obey the new line are to invent a UUID, emit the forbidden `mem%23728` target, or do an unrequested lookup. This rule is `alwaysApply: true` and is compiled into `CLAUDE.md`, `AGENTS.md` and `.cursor/rules/`, so the conflict reaches every session.\n\n**Fix:** scope the mandate, e.g. \"the first mention of an entity must always be linked whenever its link target is known (see §Short ids for the no-UUID case)\". Make the same change to the \"no exceptions\" wording in `docs/rules-rationale/cockpit-deeplinks.md` (§Status and the tradeoff subsection), then recompile."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/rules-rationale/cockpit-deeplinks.md",
+   "line": 112,
+   "lineEnd": 114,
+   "side": "RIGHT",
+   "summary": "The rationale says \"typically the first mention\" was replaced, but the shipped rule still contains that wording next to the new absolute mandate.",
+   "details": "The doc states: *\"The rule DID change — \\\"typically the first mention\\\" became \\\"the first mention of an entity is always linked, no exceptions\\\"\"*. In the shipped `.minsky/rules/cockpit-deeplinks.mdc:63`, the old sentence is still there verbatim: *\"Link a meaningful reference (typically the first mention), not every repetition in a long report.\"* The new mandate is only appended several sentences later, after *\"follow this line as written\"*.\n\nSo one bullet carries both the discretionary version and the absolute version. The doc itself (lines 116-117) says the \"typically\" wording means *\"a first mention can legitimately go bare\"*, which is the reading the tightening is meant to remove. The rule and its rationale therefore disagree about what the rule says, although the PR description claims they agree (AT1).\n\nThe §Status paragraph (lines 104-108) blurs this further: the line \"stands as written, with the compliance half tightened\", and the first-mention violation \"needed no rule change\".\n\n**Fix:** replace the \"typically the first mention\" sentence in the rule with the tightened instruction, instead of appending a contradicting one. Align §Status with that and recompile."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/rules-rationale/cockpit-deeplinks.md",
+   "line": 125,
+   "lineEnd": 136,
+   "side": "RIGHT",
+   "summary": "The noise-tradeoff demonstration miscounts its own example: it has three distinct entities and three links, not four.",
+   "details": "The doc says *\"Four distinct entities, one link. Three of the four are unclickable on their first appearance\"* and later *\"Four links where there was one.\"*\n\nThe sample text contains only three distinct entities: `mt#3198`, `mt#2565` and `mt#3286`. The later `mt#3198` and `mt#2565` are repeats. The new-rule sample contains exactly three `minsky://` links.\n\nCorrect figures:\n- Old rule: 3 distinct entities, 1 link, 2 of 3 bare on first appearance.\n- New rule: 3 links where there was 1.\n\nThis matters because the section exists to show the tradeoff \"rather than asserted\", and its argument is that density is bounded by the number of DISTINCT entities. The wrong count undermines that measurement in a durable decision record.\n\n**Fix:** correct the three counts, or add a fourth entity to both samples."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/rules-rationale/cockpit-deeplinks.md",
+   "line": 112,
+   "side": "RIGHT",
+   "summary": "The PR description says no authoring behavior changed, while the committed doc says \"The rule DID change\".",
+   "details": "The PR description says *\"It changes no behavior\"* and, under AT2, *\"The authoring rule's noise behavior is unchanged ... so there is no new-vs-old sample to show.\"* The committed doc says *\"The rule DID change\"* and includes a new-vs-old sample. The doc is the accurate one, since a mandatory first-mention link is a change to agent behavior.\n\nThe description looks stale relative to the diff. Update its Summary and AT2 entry so the merge record does not contradict the committed decision."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 63,
+   "side": "RIGHT",
+   "summary": "Decision history and measurements were added to an always-injected rule although the rationale doc exists to hold that material.",
+   "details": "The header of `docs/rules-rationale/cockpit-deeplinks.md` says it was extracted in the mt#3087 corpus trim so the compiled rule carries only the format instruction, entity table and format rules. This change puts rationale back into the `alwaysApply: true` rule: the 31-vs-232 measurement, why the rule reads as a bug, the decision date, and the `MessageDisplay` mechanism. The PR description reports +811 characters in `CLAUDE.md`.\n\nNone of that changes what an agent should do before the hook ships. Consider keeping the directive, a one-clause statement of the decision and reason, and the pointer. The PR description quotes a criterion requiring the reason in the rule, so this is a suggestion to shorten it, not remove it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/rules-rationale/cockpit-deeplinks.md",
+   "line": 78,
+   "lineEnd": 89,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: was a `MessageDisplay` hook tested to confirm that injected markdown links are rendered as clickable OSC-8 links?",
+   "details": "The feasibility evidence is a changelog line, a version number and a vendor-doc quote. These support the claim that a hook can replace displayed text. They do not show that a `[label](minsky://...)` string returned in `displayContent` still goes through Claude Code's markdown-to-OSC-8 rendering. If it did not, the reader would see raw markdown.\n\nThe doc nevertheless concludes that *\"the reader sees clickable refs\"* and that option 3 is *\"mechanically the cockpit's solution\"*. I cannot check the out-of-repo changelog or the harness behavior from here. Either cite a minimal live check, or record this as an open assumption for mt#2565 to validate first."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 76653,
+  "completionTokens": 5515,
+  "cachedTokens": 45389,
+  "totalTokens": 82168
+ }
+}

@@ -1,0 +1,38 @@
+{
+ "pr": 3834,
+ "merge": "7d046f40eca4cc44a2352eecb85851bd398e12a3",
+ "run": 1,
+ "at": "2026-12-23T06:37:45.959Z",
+ "seconds": 35,
+ "files": 9,
+ "additions": 60,
+ "deletions": 109,
+ "diffChars": 12782,
+ "event": "APPROVE",
+ "summary": "The three consolidations preserve behavior: in each case the deleted copies match the retained or added definition. I read all the touched files except the new `config-command-params.ts`, which I reviewed in the diff. I found no leftover references to the removed imports, and `session-files.ts` does not import `session-workspace.ts`, so there is no direct cycle. The new type imports in `shared-helpers.ts` are type-only and add no runtime dependency.\n\nThere are two non-blocking findings: a comment in `packages/domain/src/tasks.ts` still points to the removed per-file `requirePersistence` helpers, and `session-edit-tools.ts` keeps a third inline copy of the path-resolver wiring. No task spec was available, so I checked the change against the PR description only. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks.ts",
+   "line": 74,
+   "lineEnd": 78,
+   "summary": "The facade's comment on where the `requirePersistence` guard lives is now false.",
+   "details": "The note in `packages/domain/src/tasks.ts` says the \"persistenceProvider is required when taskService is not injected\" guard \"now lives solely in those files' own `requirePersistence` helpers\", meaning `tasks/commands/{query,mutation}-commands.ts`.\n\nThis PR removes both of those helpers and leaves one exported copy in `tasks/commands/shared-helpers.ts`, so the comment sends readers to definitions that no longer exist. The file is not in the diff, so the sweep appears to have missed it.\n\n**Suggested fix:** say the guard lives in `requirePersistence` in `tasks/commands/shared-helpers.ts` and is called by the query and mutation command files.\n\nThis only affects a comment, not runtime behavior, so it is non-blocking."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/mcp/session-edit-tools.ts",
+   "line": 211,
+   "lineEnd": 213,
+   "summary": "A third inline copy of the `createPathResolver` body remains in `session.search_replace`.",
+   "details": "The PR consolidates `createPathResolver` across `session-files.ts` and `session-workspace.ts`. The same construction is still written inline in `src/adapters/mcp/session-edit-tools.ts`:\n\n```ts\nconst pathResolver = new SessionPathResolver(() =>\n  container?.has(\"sessionProvider\") ? container.get(\"sessionProvider\") : undefined\n);\n```\n\nThe mt#1799 lazy-DI wiring therefore still has two places to keep in sync.\n\nA static import from `./session-files` would be wrong here, because this module defers `SessionPathResolver` loading until first call (mt#1792). Two options would work:\n- Add `import(\"./session-files\")` to the existing `Promise.all` and call `createPathResolver(container)`.\n- Move the factory into a small standalone module and import that dynamically.\n\nThe PR states its scope as the two named function copies, so this is a follow-up rather than a merge blocker."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 203144,
+  "completionTokens": 4585,
+  "cachedTokens": 119339,
+  "totalTokens": 207729
+ }
+}

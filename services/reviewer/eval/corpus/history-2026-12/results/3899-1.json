@@ -1,0 +1,67 @@
+{
+ "pr": 3899,
+ "merge": "73ea8139159554c28ba7e3a7107b9313b987410a",
+ "run": 1,
+ "at": "2026-12-23T03:15:12.713Z",
+ "seconds": 69,
+ "files": 13,
+ "additions": 736,
+ "deletions": 824,
+ "diffChars": 247966,
+ "event": "REQUEST_CHANGES",
+ "summary": "Most of the ID and history removal keeps the original meaning, but in several places dropping an ID changed or invented a fact. ADR-032 now says the response-signal emitter and the actuator/consent surface are \"Not built yet\", although modules implementing them exist at HEAD. ADR-034 attributes a verbatim quote to ADR-037, which does not contain it, and gives two different dates for its most recent exclusion. ADR-031 has a broken sentence in its rejected-options argument. These four need fixing before merge. Coverage: I reviewed the whole diff, but checked implementation-status claims against code only for ADR-029, ADR-032, ADR-034 and part of ADR-036; the new status claims in ADR-030, ADR-033, ADR-038, ADR-040 and ADR-041 were not independently verified.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-032-guard-threshold-tuning-loop.md",
+   "line": 206,
+   "lineEnd": 209,
+   "side": "RIGHT",
+   "summary": "The new \"Not built yet\" statements for the response-signal emitter and the local actuator/consent surface are contradicted by code at this PR's HEAD.",
+   "details": "The old text named child tasks without stating their status. This PR replaces those IDs with new present-tense claims:\n\n> Emit the labeled response signal (§D2). ... **Not built yet.**\n> The local actuator plus the plain-language consent/preference surface ... **Not built yet.**\n\nBoth are contradicted at HEAD:\n\n- **Emitter/labeler:** `src/domain/calibration/response-labeling.ts` implements ADR-032 §D2 and produces `heeded` / `dismissed` / `unknown` through `labelFires()`. `.minsky/hooks/silent-stretch-detector.ts` writes the evaluation stream it reads, via `appendEvaluationRecord()` inside `run()`.\n- **Actuator:** `.minsky/hooks/guard-tuning-store.ts` implements §D1 with `writeTunedValue()`, `readTunedValue()` and `revertTunedValue()`. `silent-stretch-detector.ts` resolves both of its thresholds through `readTunedThreshold(..., { readTunedValueFn })`. `scripts/verify-guard-tuning-store.ts` checks the real binding for `wall-of-text` too.\n- **Consent surface:** `src/domain/calibration/consent-surface.ts` implements `renderConsentQuestion()`, `decideApplication()`, `interpretPreference()` and `stepForNudge()`.\n\nAn agent reading this accepted ADR would conclude the work is unstarted and rebuild it. The PR description's \"Numbers and implementation claims changed\" section does not list these claims either.\n\n**Fix:** state what exists and name the modules, then limit any \"not built\" wording to the parts confirmed missing. For example, `consent-surface.ts` says the no-consent advisory path is deliberately refused. Re-check the sibling claims in the same file: §D2's \"`\"unknown\"` the only value any shipped emitter produces today\", and Context's \"nothing implements it\" and \"nothing writes a threshold anywhere\". Those are either decision-time facts to mark as such, or stale."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-034-symbol-identification-in-code-mechanism-assertion.md",
+   "line": 275,
+   "lineEnd": 280,
+   "side": "RIGHT",
+   "summary": "A verbatim quotation is now attributed to ADR-037, which contains neither the quote nor the mechanism described.",
+   "details": "The source text attributed this argument and quote to a task spec: \"**mt#3678** (Phase 1 of ADR-037) argues for...\" and \"That framing is mt#3678's\". Removing the ID turned that into:\n\n> Phase 1 of ADR-037 argues for judging each unfamiliar term ONCE against a reasonable-reader rubric and memoizing the verdict, and states that this _\"retires ADR-034's convergence objection (a list broad enough to cover the space stops discriminating)\"_ ... That framing is ADR-037's\n\nI read `docs/architecture/adr-037-principal-facing-vocabulary-control.md` in full at HEAD. It has no \"Phase 1\", no reasonable-reader rubric, no memoized verdict, and not the quoted sentence.\n\nADR-037 in fact says the opposite about that objection. It says the convergence argument **lands** (\"one of them lands — the convergence argument is exactly why the ASD dictionary is rejected above\"). Only the *staleness* argument is said not to transfer.\n\nThis is a fabricated citation in a decision record, and it bears on the disposition still open at ask#10657.\n\n**Fix:** attribute the quote to its real source without the ID, for example \"the implementation task spec for ADR-037's first phase argues...\". Alternatively, drop the quotation marks and present it as a proposal that ADR-037 itself does not contain. Change \"That framing is ADR-037's\" to match."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-034-symbol-identification-in-code-mechanism-assertion.md",
+   "line": 151,
+   "lineEnd": 153,
+   "side": "RIGHT",
+   "summary": "The ADR now contradicts itself about when the most recent exclusion landed, which is the evidence for reopen condition 1 not firing.",
+   "details": "The rewritten condition-1 check says \"the most recent exclusion round landed 2026-08-16 — 10 days before the reopen\".\n\nThe paragraph directly above (lines 144-149) says \"The **newest exclusion** is the symbol-equals-its-own-predicate filter (`isArtifactPair`), merged `a28fa81e7` at **2026-08-26**T23:46Z\". The References section also now calls `isArtifactPair` \"the most recent exclusion filter\".\n\nThe source avoided this by numbering the rounds: round 6 was 2026-08-16, and the `isArtifactPair` change was \"round-6-adjacent\", so not itself a round. This PR removed that distinction. It also added a definition, \"a round is one change extending the exclusion list\", under which `isArtifactPair` reads as a round.\n\nA reader applying the ADR's own rule now gets two different dates for the last round, and cannot tell when the 5-day window starts.\n\n**Fix:** say explicitly whether `isArtifactPair` counts as a round. If it does not, explain why (it filters symbol/predicate *pairs* in sub-operation 4, not symbol *admission*) and write \"the most recent **admission** exclusion round landed 2026-08-16\". If it does, correct the date and show the arithmetic: 2026-08-16 to 2026-08-26 is 10 days, so the condition still does not fire. Align the round definition and the References bullet with whichever is chosen."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-031-guidance-detector-lifecycle-event.md",
+   "line": 141,
+   "lineEnd": 142,
+   "side": "RIGHT",
+   "summary": "The rewrite of rejected option (a) left a broken sentence with a dangling \"correcting.\"",
+   "details": "The text now reads:\n\n> Cost: the anchor is still _inferred_ from prompt boundaries every turn, which is the exact computation behind the six failure modes above,\n> correcting. The resolver made the inference lag-tolerant; it did not remove the inference.\n\n\"correcting.\" is left over from the original \"which is the exact computation six prior fixes were spent correcting.\" The sentence is ungrammatical, and it sits in the core argument for rejecting the status-quo option.\n\nThe count also disagrees with the rewritten Context, which says only \"**Five of the six** are consequences of\" the window computation, while this line attributes all six to it.\n\n**Fix:** \"...which is the exact computation behind five of the six cases above. The resolver made the inference lag-tolerant; ...\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-029-numeric-short-ids-foundation.md",
+   "line": 176,
+   "lineEnd": 179,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: is \"not handled yet\" still true for `entity-codec.ts` accepting short ids?",
+   "details": "The source said this work was \"tracked in the per-entity sibling tasks, not resolved here\", which made no claim about current status. The rewrite asserts \"**not handled yet**\".\n\nAt HEAD, `parseMinskyUri()` in `src/cockpit/web/lib/entity-codec.ts` validates only `changeset` ids and states that \"other entity types keep their free-form id shape\". So `minsky://ask/ask%237` already parses and routes to `/ask/ask%237`. The per-entity backfill scripts also exist: `scripts/backfill-ask-short-ids.ts`, `scripts/backfill-memory-short-ids.ts` and `scripts/backfill-session-short-ids.ts`.\n\nI did not verify whether the cockpit's server-side detail lookups resolve a short id, so I cannot say the claim is false end to end. Was it checked? If not, the status-neutral wording \"belongs to the per-entity implementations, not this ADR\" is safer.\n\nThe same question applies to the other status claims this PR introduced that the description does not list as verified, such as ADR-034's \"it is not built yet\" for the sentence-scoped pairing filter. I did not confirm that one either way."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 700128,
+  "completionTokens": 8855,
+  "cachedTokens": 476298,
+  "totalTokens": 708983
+ }
+}

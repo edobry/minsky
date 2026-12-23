@@ -1,0 +1,42 @@
+{
+ "pr": "4235",
+ "merge": "c5e3ee936",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/tasks/task-routing-service.test.ts",
+   "line": 82,
+   "lineEnd": 91,
+   "side": "RIGHT",
+   "summary": "The new test's title and its \"Like the real backend\" comment state a false contract: on this path the Minsky backend does not return every status for `\"all\"`.",
+   "details": "The title says `\"all\" serves every status`. The comment says `Like the real backend: \"all\" is a request for every status`, and the fake returns every task when `status === \"all\"`.\n\nThe real `MinskyTaskBackend.listTasks` (`packages/domain/src/tasks/minskyTaskBackend.ts`) does something else:\n\n```ts\nif (options?.status && options.status !== \"all\") {\n  conditions.push(eq(tasksTable.status, options.status));\n} else if (!options?.all) {\n  conditions.push(not(inArray(tasksTable.status, [...DEFAULT_HIDDEN_STATUSES])));\n}\n```\n\n`findAvailableTasksWithClass` calls `listTasks({ status, kind })` and never passes `all: true`. `TaskServiceImpl.listTasks` forwards those options unchanged. So `tasks available --status all` excludes `DONE` and `CLOSED` (`DEFAULT_HIDDEN_STATUSES` in `workflows.ts`).\n\nThe fixture contains only `TODO` and `READY`, so the divergence is invisible. With a `DONE` task added, this fake would serve it and the real backend would not. A reader who trusts the test would conclude that `--status all` includes finished tasks.\n\nThe mutation the test catches (`statusFilter.length > 1`) is real. Only the stated contract and the fake are wrong.\n\n**Suggested fix:** model the default hiding in the fake, for example `status === \"all\" ? tasks.filter((t) => !isHiddenByDefaultStatus(t.status)) : ...`. Add a `DONE` task to the fixture and assert it is absent. Reword the title and comment to something like `\"all\" serves every status not hidden by default`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/validation/evidence-argument.test.ts",
+   "line": 61,
+   "lineEnd": 75,
+   "side": "RIGHT",
+   "summary": "The at-floor boundary is pinned for `falsifier` only; the identical `claim` and `evidence` comparisons still have no at-floor test in this file.",
+   "details": "`validateEvidenceArgument` has three parallel comparisons against `MIN_EVIDENCE_FIELD_LENGTH`, for `claim`, `falsifier` and `evidence`. The new test covers exactly-12 for `falsifier` only.\n\nThe existing below-floor test uses `evidence` at `MIN - 1`, and the other tests use long or empty values. Changing `<` to `<=` on the `claim` or `evidence` line would therefore still pass every test in this file.\n\nThe PR is scoped to the sampled mutation leads, so this is not a merge blocker. The file already uses `test.each([\"claim\", \"falsifier\", \"evidence\"] as const)`, and the same form here would close all three boundaries."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/session/focus/registry.ts",
+   "line": 68,
+   "lineEnd": 72,
+   "summary": "With neither pid nor tty, the no-signal message still tells the user to navigate \"using the handle above\", although no handle is shown.",
+   "details": "`buildNoSignalMessage` omits the parenthetical when `parts` is empty, but always ends with `navigate to it manually using the handle above.` In the exact case the strengthened test covers (no pid, no tty), that instruction refers to nothing.\n\nThe new assertion checks only the start of the message, so it neither catches nor locks in the dangling reference. This PR did not introduce it. A follow-up could make the closing sentence conditional on `parts.length > 0`."
+  }
+ ],
+ "summary": "This is a tests-only PR, and by reading the production code I found that the eight new or strengthened tests do exercise the comparison boundaries they name. One must be corrected before merge: the `--status all` routing test claims to behave \"like the real backend\" and to serve every status, but `MinskyTaskBackend.listTasks` hides `DONE` and `CLOSED` on this path because `all: true` is never passed. The other two findings do not block: the `claim` and `evidence` floor boundaries remain unpinned, and a pre-existing focus message refers to a handle that is not shown. No task spec was supplied, so I could not check the mt#5755 criteria or the per-lead evidence, including the three \"equivalent\" classifications and the boundary-193 known limit. I had no way to run the tests, so the reported pass counts are also unconfirmed.",
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 364613,
+  "completionTokens": 4072,
+  "cachedTokens": 243043,
+  "totalTokens": 368685
+ },
+ "promptChars": 57970
+}

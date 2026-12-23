@@ -1,0 +1,58 @@
+{
+ "pr": 3831,
+ "merge": "7a089b8726703ff151c9a9a0799f40d514bee904",
+ "run": 1,
+ "at": "2026-12-23T04:02:43.030Z",
+ "seconds": 36,
+ "files": 11,
+ "additions": 133,
+ "deletions": 211,
+ "diffChars": 28333,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior: the shared `elideMarkdownContexts` matches all three deleted copies, and the `windowSlice` in `transcript.ts` matches the deleted private one. `scripts/diagnose-pre-narration-window.ts` is correctly repointed, and there are no blocking findings, so the PR can proceed. The non-blocking findings are header text in `elision.ts` that now contradicts the new space-filler exception, no direct test for the new export in a suite that states an invariant it breaks, and a fourth identical copy in `substrate-bypass-detector.ts` that is no longer referenced. The space filler's departure from ADR-024 is pre-existing and suits a follow-up task. I did not run the tests, view all of `hook-module-inventory.md`, or sweep the whole repository for other importers of the removed `windowSlice` export; for those I relied on the PR's reported test and type-check runs.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/elision.ts",
+   "line": 13,
+   "lineEnd": 25,
+   "side": "RIGHT",
+   "summary": "The module header now contradicts itself: the new `Exception` paragraph sits above untouched text saying the filler is imported, not restated, and that the module converges on the filler.",
+   "details": "The PR adds an exception saying `elideMarkdownContexts` fills with plain spaces. The paragraphs directly below it are unchanged and are no longer true of the whole module:\n\n- \"The filler is imported, not restated (mt#4793)... One source of truth is what stops the next filler fix from missing this module the same way.\" `elideMarkdownContexts` now restates its own filler three times as `\" \".repeat(m.length)`, so a future `blankSameLength` fix will miss it.\n- \"this module converges on the FILLER only.\" It now holds two fillers.\n- \"consumed by 12 hooks\" was not updated, although `causal-premise-detector.ts` and `build-claim-injection-detector.ts` gain an `./elision` import in this PR.\n\nSuggested fix: scope those sentences to the `blankSameLength`-based helpers, and update or drop the count. This only affects comments."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/elision.ts",
+   "line": 67,
+   "lineEnd": 82,
+   "side": "RIGHT",
+   "summary": "The new shared export has no coverage in `elision.test.ts`, whose header states a module-wide invariant that this function does not satisfy.",
+   "details": "`.minsky/hooks/elision.test.ts` opens with \"elision here may only ever REMOVE matches, never manufacture one\". It imports only `elideQuotedContexts`, `elideDoubleQuotedSpans` and `elideQuotedAndCodeContexts`.\n\n`elideMarkdownContexts` breaks that invariant. With the suite's own fixture, ``do not `frobnicate the widget` attempt`` does not match `/\\bdo not\\s+attempt\\b/i` in raw form, but it does match after the span is blanked to spaces.\n\nIt also differs in a way the docblock omits. `\" \".repeat(m.length)` over a fenced block replaces the block's interior newlines with spaces, so line structure is lost. The suite asserts newline survival for the composed `elideQuotedAndCodeContexts` helper.\n\nSuggested fix: add a small characterization test on the return value (same length, space filler, newlines collapsed), and note the exception in the test header. A reader of the suite would otherwise assume the guarantee covers every export."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/hooks/elision.ts",
+   "line": 71,
+   "lineEnd": 79,
+   "side": "RIGHT",
+   "summary": "The moved space filler does not meet ADR-024 Rung 1's non-matching-filler requirement, and it is now offered from the family's shared module.",
+   "details": "ADR-024, as amended 2026-08-31 (mt#4792), requires that \"the filler must be neither `\\s` nor `\\w`\", because whitespace \"lets a caller's own `\\s+` run straight THROUGH an elided hole\" and manufactures false positives.\n\nThe three deleted copies used the same `\" \".repeat(m.length)` replacement and the same regexes, so this PR does not introduce the defect. Keeping it is the right choice for a behavior-preserving move. The new comment explains the choice as preserving existing matches, but does not mention that it departs from the ADR.\n\nSuggested follow-up: file a task to move `elideMarkdownContexts` onto `blankSameLength`, measured against the calibration logs. That is now a single edit. Cite ADR-024 and the task in the `Exception` paragraph so new detectors do not adopt this helper by default."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/elision.ts",
+   "line": 30,
+   "lineEnd": 32,
+   "side": "RIGHT",
+   "summary": "A fourth copy of this elider remains in `substrate-bypass-detector.ts`, and the PR removes the comment that pointed to it.",
+   "details": "I read `.minsky/hooks/substrate-bypass-detector.ts` at HEAD. It still exports its own `elideMarkdownContexts`, with the same three regexes and the same `\" \".repeat(m.length)` filler as the new shared function.\n\nThe PR description lists that file as out of scope, so leaving it is not a defect here. However, the old `causal-premise-detector.ts` docblock said it \"Mirrors the implementation in substrate-bypass-detector.ts\", and that pointer is now deleted. The new History note names only three detectors, so nothing in `elision.ts` or `causal-premise-detector.ts` records that a fourth identical copy exists. A later fix to the shared function would silently miss it, which is the mt#4793 failure this header describes.\n\nSuggested fix: add one line to the History note naming the remaining copy, with a follow-up task to migrate it."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 382220,
+  "completionTokens": 4522,
+  "cachedTokens": 262049,
+  "totalTokens": 386742
+ }
+}

@@ -1,0 +1,48 @@
+{
+ "pr": 4155,
+ "merge": "d04e55a4017ecdc494f1833cf1fa61f5deb5fa85",
+ "run": 1,
+ "at": "2026-12-23T03:15:30.496Z",
+ "seconds": 52,
+ "files": 5,
+ "additions": 203,
+ "deletions": 160,
+ "diffChars": 22070,
+ "event": "REQUEST_CHANGES",
+ "summary": "The task, hook and conflict-prediction assertions are much stronger than before, and the ones I traced match the production code paths. Two issues block merge. The `@injectable()` and singleton checks in `di-enforcement.test.ts` used to fail when the scan matched nothing and now pass vacuously, and the conflict test imports `tmp`, which the root, domain and shared manifests do not declare. Both have small fixes.\n\nCoverage gaps: the file-tool budget ran out before I could find which package supplies `tmp` in `bun.lock` or check the `services/*` manifests. I saw only the opening portions of `knowledge-acquisition-detector.ts` and `parallel-work-guard.ts`, so I did not trace the two hook-test changes into their implementations. No task spec was supplied, so there were no criteria to verify.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "tests/architecture/di-enforcement.test.ts",
+   "line": 143,
+   "lineEnd": 161,
+   "side": "RIGHT",
+   "summary": "The `@injectable()` and singleton checks used to fail when the scan matched nothing; they now pass vacuously.",
+   "details": "This is a loosened check in a PR meant to remove silent passes.\n\n**Before:** both domain checks ran `grep -rn ... | grep -v node_modules | grep -v \".test.ts\"` through `execStr`/`execSync`, with no `try`/`catch`. With zero matches, the last `grep -v` gets empty input and exits 1, so `execSync` throws and the test **fails**. The old `if (!result) return` and `if (!classLines) return` lines were effectively unreachable.\n\n**After:** `sourceMatches()` (line 24) turns exit 1 with empty output into `[]`. `missing` and `unexpected` are then `[]`, and both tests pass without inspecting anything.\n\n**Failure scenario:** `packages/domain/src` still exists, but the implementation moves elsewhere or the class pattern stops matching. The `cwd: dir` check only catches a missing root. The file's own comments describe this hazard: after mt#2108 the test \"scanned the now-near-empty src/domain and silently found nothing\".\n\nZero matches is the desired result for the `bannedPatterns` tests, but not here. `ConflictDetectionService` in `packages/domain/src/git/conflict-detection.ts` is one class the `@injectable()` scan must find.\n\n**Fix:** assert that the scan found something before filtering:\n\n```ts\nexpect(classLines.length).toBeGreaterThan(0);\n```\n\nDo the same for the raw `export const .* = new ` matches at line 96, before the allowlist filter."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/git/conflict-detection.integration.test.ts",
+   "line": 10,
+   "side": "RIGHT",
+   "summary": "The test imports `tmp`, which is not declared in the root, `@minsky/domain` or `@minsky/shared` manifests.",
+   "details": "`import { dirSync } from \"tmp\"` adds a direct dependency that this PR does not declare. I read `package.json`, `packages/domain/package.json` and `packages/shared/package.json` at HEAD. None lists `tmp` or `@types/tmp` under dependencies or devDependencies, and the diff changes no manifest.\n\nThe reported passing runs therefore depend on some other package's copy being hoisted to a resolvable location. If that package drops `tmp`, changes its major version, or stops being hoisted, the whole file fails at import and all seven tests are lost. The missing types can also leave `dirSync` as implicit `any`, because the root `tsconfig.json` sets `noImplicitAny: false`.\n\n**Fix, either of:**\n- Use the pattern in the sibling tests `merge-simulation.test.ts` and `merge-abort.integration.test.ts`: `mkdtemp(join(tmpdir(), ...))` plus `rm`, with their documented `eslint-disable custom/no-real-fs-in-tests -- integration: real git state-machine tests` header.\n- Declare `tmp` and its types as devDependencies and update `bun.lock`.\n\nThe first option is better. `custom/no-real-fs-in-tests` only recognises `fs` and `os.tmpdir`, so using `tmp` avoids the rule without recording the exemption that the sibling files state openly."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/git/conflict-detection.integration.test.ts",
+   "line": 168,
+   "lineEnd": 187,
+   "side": "RIGHT",
+   "summary": "The conflict test runs the predictor through an inline `bun -e` string, which hides that code from type checking and refactoring tools.",
+   "details": "The call to `ConflictDetectionService.predictConflicts` sits inside a template string. A rename or signature change will not be caught by the type checker or by editor refactors; it will only appear as a child-process failure at runtime.\n\nThe underlying cause is that `predictMergeConflicts` calls `simulateMergeImpl(repoPath, sourceBranch, targetBranch)` without passing `this.deps`, so an injected `execAsync` with a private environment never reaches the merge simulation. Threading the existing deps through `simulateMergeImpl` and `analyzeConflictFiles` would let this test run in-process with an injected executor. That changes production code and is outside this PR's stated scope, so it suits a follow-up task."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 542045,
+  "completionTokens": 6500,
+  "cachedTokens": 434111,
+  "totalTokens": 548545
+ }
+}

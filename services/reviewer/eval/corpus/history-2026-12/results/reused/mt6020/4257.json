@@ -1,0 +1,33 @@
+{
+ "pr": "4257",
+ "merge": "b07a04dc2",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/fast-related-test-gate.md",
+   "line": 66,
+   "lineEnd": 69,
+   "summary": "Existing documentation and runner comments still state as current fact the `src/mcp` truncation that this PR fixes.",
+   "details": "This PR's fix makes the following statements false, and leaves them in place:\n\n- `docs/architecture/hooks/fast-related-test-gate.md:66-69`: \"`src/mcp` test files are known to silently truncate when run in combination with other files.\" The same doc also gives \"truncation risk\" as the reason for excluding `src/mcp` from the graph scope.\n- `scripts/run-tests-gated.ts:6-8`: \"A test there reaches the MCP server's out-of-date exit, which ends the whole `bun test` process with exit 0 and no summary (measured on Bun 1.5.0).\" After this PR no test does that, and the preload turns such an exit into code 1.\n- `scripts/run-related-tests.ts` header: \"per mt#2665, src/mcp test files are known to silently truncate when run in combination with other files.\"\n\nThey now contradict the rewritten `docs/testing-patterns.md`, which says \"all `src/mcp` files also pass in one process\". The PR says a wrong explanation of this problem was costly, yet leaves these copies behind.\n\nThe description lists them under SC6 as \"Still to correct, outside this PR's files\". That is not a reason to defer: the PR already edits the sibling runners `run-tests-main.ts` and `run-tests-mcp-isolated.ts` for the same purpose, and no follow-up task is named. Only `ci.yml` has a stated conflict (mt#5860).\n\n**Fix:** reword these passages here, for example \"runs isolated, mirroring `run-tests-mcp-isolated.ts`; originally a workaround for mt#2665, fixed in mt#5856\". Do the same for the other files on the PR's own list, or name a tracking task for any that must wait."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/setup.ts",
+   "line": 230,
+   "lineEnd": 231,
+   "side": "RIGHT",
+   "summary": "The comment on `enableSynchronousStdout()` claims it saves output that is already waiting, but it only affects later writes.",
+   "details": "The comment says \"Without this, output that is still waiting is lost when the process ends.\" In `packages/shared/src/stdout-sync.ts`, `enableSynchronousStdout()` only replaces `stream.write` with a `writeSync` version. It does not flush chunks queued through the original `write`.\n\nSo the `::error::` report itself is protected, but test output already queued on a pipe can still be lost, or appear after the report. A reader debugging a cut-off log would be misled.\n\n**Fix:** say what it does, for example \"Makes the report below reach the pipe before the process ends; output queued earlier may still be lost.\""
+  }
+ ],
+ "summary": "The code change looks sound: the injected `exit` option keeps `process.exit` as the production default, `createTestServer` removes the cause, and the `tests/setup.ts` guard is covered by child-process tests. I found no functional defect. One issue blocks: `docs/architecture/hooks/fast-related-test-gate.md` and the headers of `scripts/run-tests-gated.ts` and `scripts/run-related-tests.ts` still describe the `src/mcp` truncation as current, and the PR defers them without a tracking task. One non-blocking note covers an inaccurate comment in `tests/setup.ts`. No task spec was available, so no criteria were verified; I also did not run anything, did not open `ci.yml` or `.husky/pre-push`, and did not check the `src/mcp` subfolders for other tests that construct a server.",
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 325983,
+  "completionTokens": 6517,
+  "cachedTokens": 185297,
+  "totalTokens": 332500
+ },
+ "promptChars": 137468
+}

@@ -1,0 +1,44 @@
+{
+ "pr": 3887,
+ "merge": "3bb809f9dfa06afd493c5cebd1e60821f17c1a5d",
+ "run": 1,
+ "at": "2026-12-23T05:28:57.899Z",
+ "seconds": 22,
+ "files": 4,
+ "additions": 218,
+ "deletions": 58,
+ "diffChars": 11155,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues, and the PR can proceed. The extracted `validateBearerModelsEndpoint` matches both deleted `validateConnection` bodies in URL, headers, timeout cap, error handling and log text, and both call sites pass their arguments in the correct order. Leaving the Anthropic fetcher out is justified, since it uses different auth headers and logs non-OK responses. Two non-blocking notes: no test exercises the rewired class methods, and the timeout tests patch global `setTimeout` where a pure function would do. The loss of HTTP status on non-OK responses predates this PR. No task spec was available, so I reviewed against the PR description only.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ai/model-cache/fetchers/morph-fetcher.ts",
+   "line": 114,
+   "summary": "The rewired `validateConnection` delegations are not covered by any fetcher test.",
+   "details": "The new tests call `validateBearerModelsEndpoint` directly with synthetic arguments. `openai-fetcher.test.ts` only calls `fetchModels`, and the `fetchers/` directory has no `morph-fetcher.test.ts`. The test run cited in the PR description therefore never executes the two lines that changed in the production classes (`morph-fetcher.ts:114` and `openai-fetcher.ts:210`).\n\nThe helper takes three adjacent `string` parameters (`defaultBaseURL`, `modelsEndpoint`, `providerLabel`), so the type checker would not catch a transposed argument. Such a mistake would make `validateConnection` return `false`, and `DefaultModelCacheService.doRefreshProvider` would then fail every refresh with `CONNECTION_FAILED`.\n\nI read both call sites and the arguments are in the correct order. This is a regression-protection gap that predates the PR, not a current defect.\n\nSuggested follow-up: one test per class that calls `new MorphModelFetcher().validateConnection({ apiKey: \"k\" })` (and the OpenAI equivalent) and asserts the requested URL. A named-options object for the helper would also remove the transposition risk."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ai/model-cache/fetchers/validate-bearer-connection.test.ts",
+   "line": 34,
+   "lineEnd": 41,
+   "summary": "The timeout-cap tests patch global `setTimeout` to observe a value the code could expose directly.",
+   "details": "`recordTimeoutDelays()` replaces `globalThis.setTimeout`, and the three cap tests assert on the recorded delays. `stubFetch` similarly replaces `globalThis.fetch`. This is the patched-collaborator shape that `testing-standards.mdc §Testable Design` discourages. It ties the tests to the use of `setTimeout`: an equivalent switch to `AbortSignal.timeout(ms)` would break them without any behavior change.\n\nSpecific extraction: move the calculation into a pure function such as `resolveValidationTimeoutMs(timeout?: number): number` and assert on its return value for `60000`, `2500` and `undefined`. `fetch` could be an optional injected dependency, as `OpenAIModelFetcher` already does with `fetchLimitsCatalog`.\n\nThis is advisory only. The existing tests do restore the globals in `afterEach`."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/ai/model-cache/fetchers/validate-bearer-connection.ts",
+   "line": 46,
+   "summary": "Non-OK responses return `false` without exposing the HTTP status, so a 401 looks the same as a 404 or 5xx.",
+   "details": "`return response.ok` discards the status. `doRefreshProvider` in `cache-service.ts` then reports only `Failed to connect to provider: <provider>`, so an invalid key, a wrong `baseURL` and a provider outage are indistinguishable. The comment on the Anthropic fetcher's `validateConnection` describes this generic message masking a 404 there (mt#3337).\n\nBoth deleted bodies behaved the same way, so this PR preserves the behavior and does not introduce it. Now that the logic is in one place, a follow-up could return a structured result, for example `{ ok: false, status: 401 }`, that the cache service includes in its `ModelCacheError`."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 111750,
+  "completionTokens": 2714,
+  "cachedTokens": 80685,
+  "totalTokens": 114464
+ }
+}

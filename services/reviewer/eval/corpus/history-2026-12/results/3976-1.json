@@ -1,0 +1,39 @@
+{
+ "pr": 3976,
+ "merge": "795ac97b45ddc31e30a790475b6560939642b434",
+ "run": 1,
+ "at": "2026-12-23T04:58:31.906Z",
+ "seconds": 26,
+ "files": 14,
+ "additions": 23,
+ "deletions": 64,
+ "diffChars": 11661,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues. The removed `WidgetData`, `SortDir`, Ask and memory-search types match the canonical exports I read, and the new imports are type-only, apart from `shortenId` and the existing `kindStyle` import. `shortenId()` gives the same output as the old code for any id longer than 8 code points. Two non-blocking notes: the \"Payload shapes\" comment in `MemoriesList.tsx` is now partly stale, and the conversation before/after screenshots are byte-identical, so they do not show that two builds were captured. No task spec was available, so I could not check success criteria. I also did not open the full `ConversationElementRenderers.tsx`, `TaskGraph.tsx`, `Workstreams.tsx`, `BasicHealth.tsx` or `MemoriesFamilies.tsx` (reviewed from their diff hunks only), did not run the typecheck or tests, and did not sweep the whole web tree for remaining duplicate types.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/widgets/MemoriesList.tsx",
+   "line": 79,
+   "lineEnd": 85,
+   "side": "RIGHT",
+   "summary": "The \"Payload shapes\" header comment still says the `memories-search` payload is declared locally, but this PR removed that declaration.",
+   "details": "The section header reads: \"Payload shapes (mirror the `memories-list` / `memories-search` widgets — frontend code can't import `src/cockpit/widgets/*`, server-only, so these are declared locally…\". After this diff, only `MemoriesListRow` and `MemoriesListPayload` are declared there. `MemoriesSearchPayload` is now imported from `./MemorySearch`.\n\nThe PR body marks \"Q2 comment honesty: pass\" but discusses only `Attention.tsx`, so this one appears to have been missed. A reader following the comment would look for a local search mirror to keep in sync and not find it.\n\nSuggested fix: limit the comment to `memories-list` and note that the search payload's client mirror lives in `MemorySearch.tsx`. This is comment-only with no runtime effect, so it does not block."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/pr-assets/task-5405/conversation-after.png",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: the conversation before and after screenshots are the same blob, so can the author confirm the \"after\" image came from the branch build?",
+   "details": "The diff shows `conversation-before.png` and `conversation-after.png` with the same blob id, `0c0877989`, so the files are byte-identical. The memory pair differs (`dc2f82194` and `c49c1c2a2`).\n\nThe PR body says the two should look the same because the id is a UUID, and a deterministic render could produce identical bytes. Even so, the pair cannot show that two different builds were captured, and a file copied or captured twice from one server would look the same.\n\nI could not determine which applies. The code change at `ConversationElementRenderers.tsx` is correct by reading: `shortenId()` returns the first 8 code points plus `…` for any longer id. This question is therefore about the evidence, not the behavior."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 233678,
+  "completionTokens": 3506,
+  "cachedTokens": 120692,
+  "totalTokens": 237184
+ }
+}

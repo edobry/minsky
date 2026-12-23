@@ -1,0 +1,102 @@
+{
+ "pr": 3904,
+ "merge": "c8f51597763f2702f102f939b3edfbcd2b6a6231",
+ "run": 3,
+ "at": "2026-12-23T02:21:52.925Z",
+ "seconds": 116,
+ "files": 15,
+ "additions": 719,
+ "deletions": 906,
+ "diffChars": 198364,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ID and date removal is thorough, but in several places it turned dated history into undated present-tense claims that are false at HEAD. Five findings block:\n\n- The sibling Rung-2 climb is described as not implemented, though it has shipped.\n- An empty log at a path the writer no longer uses is given as proof that a detector never fired.\n- Two docs cite a section of `hook-files.mdc` that does not exist.\n- `code-mechanism-assertion-detector.ts` is listed as undocumented, though it has a full page.\n- The `UserPromptSubmit` guard count of 15 is stale.\n\nAll five are small wording fixes. No task spec was available. I reviewed the full diff, but for `ask-permission-bridge`, `bind-advance-spec-read-guard`, `block-git-gh-cli`, `branch-freshness-guard`, `bundle-boot-smoke-gate`, `bypass-merge-guard` and the hook inventory I did not check the rewritten claims against the hook sources. A pass over those for other \"not implemented yet\" or undated-measurement conversions is worth doing before merge.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/ask-routing-deferral-detector.md",
+   "line": 498,
+   "lineEnd": 501,
+   "side": "RIGHT",
+   "summary": "The rewrite says the sibling `operator-deferral-detector`'s Rung-2 climb \"is not implemented yet\", but it is implemented in the tree.",
+   "details": "The original text pointed at a follow-up task (\"phase 2\"). Dropping the task ID turned that into a present-tense claim: \"The sibling `operator-deferral-detector`'s own Rung-2 climb is not implemented yet\". That is false at HEAD:\n\n- `.minsky/hooks/operator-deferral-detector.ts` exports `resolvePermissionSettledRung2`, `createPermissionSettledNominator`, `PERMISSION_RUNG2_NOMINATION_ENV_VAR = \"MINSKY_ODD_RUNG2_NOMINATION\"` and `SUPPRESSION_PERMISSION_SETTLED_RUNG2`. Its `run()` awaits the post-pass on every turn.\n- `.minsky/rules/hook-observers.mdc` says \"Sibling climb SHIPPED\".\n- `docs/architecture/hooks/operator-deferral-detector.md` has a full section, \"Rung 2 for the settled-decision suppressor\".\n\nThe PR body does not list this among its changed implementation claims.\n\n**Fix:** say the sibling carries the same rung behind its own flag, `MINSKY_ODD_RUNG2_NOMINATION`. It ships inert because the flag is off by default and `PERMISSION_SETTLED_RUNG2_THRESHOLD` is `NaN` (unmeasured). Keep the per-detector-evidence rationale for the separate flag."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/build-claim-injection-detector.md",
+   "line": 107,
+   "lineEnd": 114,
+   "side": "RIGHT",
+   "summary": "A dated measurement became an undated present-tense claim that the detector \"has never matched in production\", and it rests on a log path the writer no longer uses.",
+   "details": "The section used to sit under a \"Re-measured 2026-08-13\" heading and was bounded by \"as of this measurement\". The rewrite removes both and states as current fact: \"`.minsky/build-claim-injection-calibration.jsonl` does not exist, so the detector has never matched in production\" and \"no session that fires under current code has actually RUN under current code\".\n\nThe inference no longer holds. `.minsky/hooks/calibration-review-cadence-detector.ts` (comment above `projectStateKey`, and `resolveCalibrationStatePath`) records that the dispatcher's `calibrationLogPath` now resolves under `getMinskyStateDir()/projects/<key>/`, \"not `<repoRoot>/.minsky/`\". It adds that reading the old, now-empty location \"makes it report nothing, silently, forever\". This detector writes through that shared `logCalibrationRecord` helper. A missing file at `.minsky/...` is therefore expected whether or not the detector has fired, and the doc teaches readers the can't-fail probe that code comment warns about.\n\nThe opening of \"Measured disposition\" repeats the claim: \"its live calibration log has never been written\".\n\n**Fix:** either scope these sentences to the measurement (keep the date or say \"at the time of the replay\"), or re-check the state-dir log and state the result. Also correct the path here and in the header's **Log:** line."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/ask-routing-deferral-detector.md",
+   "line": 367,
+   "lineEnd": 369,
+   "side": "RIGHT",
+   "summary": "The new cross-reference to a \"Guard-Dispatcher Framework (ADR-028)\" section in `.minsky/rules/hook-files.mdc` points at a section that does not exist.",
+   "details": "The old text said \"see 'Guard-Dispatcher Framework (ADR-028 Phase 1–2a)' above\", which was dangling. The rewrite replaces it with a specific but wrong location. I read all of `.minsky/rules/hook-files.mdc` at HEAD. Its only headings are `# Hook Files` and `## Adding a hook module: the registries it obliges`, so there is no such section.\n\nThe content lives in `docs/architecture/hooks/guard-dispatcher-framework.md`, which the calibration-review doc in this same PR cites correctly.\n\nThe same broken citation was added in `docs/architecture/hooks/causal-premise-detector.md:74-76`. The PR body claims dangling \"see\" clauses were fixed (AT3), so this is in scope.\n\n**Fix:** point both references at `docs/architecture/hooks/guard-dispatcher-framework.md`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/calibration-review-cadence-detector.md",
+   "line": 108,
+   "lineEnd": 112,
+   "side": "RIGHT",
+   "summary": "The new \"Not documented yet\" paragraph is false for `code-mechanism-assertion-detector.ts`, which has both a detail page and a roster entry.",
+   "details": "The original was a historical note about a gap found by one task. The rewrite makes it a current-state claim headed \"**Not documented yet:**\". It says `code-mechanism-assertion-detector.ts`, `pre-narration-detector.ts` and `policy-coverage-detector.ts` have no dedicated section \"unlike their calibration-first siblings (Causal-Premise Detector, Ask-Routing Deferral Detector)\".\n\nAt HEAD:\n\n- `docs/architecture/hooks/code-mechanism-assertion-detector.md` exists and is long. `.minsky/rules/hook-observers.mdc` also has a dedicated **Code-mechanism-assertion** entry linking to it.\n- **Pre-narration** has its own entry in `hook-observers.mdc`, which notes that it has no detail page yet.\n- The contrast with the siblings is also wrong. `hook-files.mdc` has no Causal-Premise or Ask-Routing section, because observers moved to `hook-observers.mdc`. Causal-premise appears there only inside the grouped \"Calibration (log-only)\" line.\n\n**Fix:** delete the paragraph, or reduce it to what is true now: `pre-narration-detector.ts` and `policy-coverage-detector.ts` have no page under `docs/architecture/hooks/`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/ask-routing-deferral-detector.md",
+   "line": 14,
+   "lineEnd": 18,
+   "side": "RIGHT",
+   "summary": "The new present-tense \"Dispatcher note\" says the process runs \"all 15 UserPromptSubmit guards\", a stale count the code contradicts.",
+   "details": "\"All 15\" was correct inside the dated 2026-07-15 correction block. The rewrite moves it into a present-tense description of the dispatcher: \"kills the whole process (all 15 UserPromptSubmit guards, this one included)\".\n\nThe registry has grown since. `.minsky/hooks/registry.ts` and `registry-prompt-scan-guards.ts` refer to the event's \"full 24-guard\" sequence, and the `computeHardDeadlineMs` docblock in `.minsky/hooks/dispatcher.ts` says \"the 25 `UserPromptSubmit` guards\".\n\nThe PR body describes this change only as collapsing the preamble \"into a present-tense dispatcher note\" and does not flag the number.\n\n**Fix:** drop the count (\"every `UserPromptSubmit` guard, this one included\"). It changes with each new guard."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/block-bulk-process-kill.md",
+   "line": 41,
+   "lineEnd": 42,
+   "side": "RIGHT",
+   "summary": "The removed task ID was translated to the wrong `block-secret-file-read` check, and the sibling doc translates the same ID differently.",
+   "details": "The original cited \"`block-secret-file-read`'s mt#4017 extension\". Per `.minsky/rules/hook-files.mdc`, that extension is the secret-EMITTING-scripts check (`scripts/drizzle-config-loader.ts`). The process-listing (`ps` argv) check is a separate, later extension with a different ID.\n\nThis PR renders the reference as \"the process-listing check\" here and as \"secret-emitting-script check\" in `block-concurrent-bulk-mutation.md`. The second is correct.\n\nThe resulting sentence is not false, since both checks deny, so this does not block. It does change which precedent is cited. Suggested wording: \"the secret-emitting-script check on `block-secret-file-read`\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/ask-routing-deferral-detector.md",
+   "line": 310,
+   "lineEnd": 312,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: is `MERGED_CONTEXT_BUDGET_CHARS` still 6627, now that the doc states it as a current value?",
+   "details": "The original recorded a historical re-derivation (\"6106 → 6627\"). The rewrite says the constant \"is derived from it (6627)\", which asserts today's value. The PR body lists this number as \"Not independently verified\". I did not see the constant's definition in the parts of `.minsky/hooks/dispatcher.ts` I read, so I cannot confirm or refute it.\n\nBoth `guard-dispatcher-framework.md` and `hook-observers.mdc` tell authors to read the constant and never quote a figure in prose, because it goes stale. Consider dropping the number and naming only the constant."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/hooks/calibration-review-cadence-detector.md",
+   "line": 22,
+   "lineEnd": 35,
+   "side": "RIGHT",
+   "summary": "The doc describes \"Two independent review-due conditions\", but the detector handles seven reasons.",
+   "details": "`formatCadenceWarning` in `.minsky/hooks/calibration-review-cadence-detector.ts` handles `past-threshold`, `never-reviewed`, `never-fired`, `watermark-stranded`, `all-suppressed` and `all-withheld`, plus the time-stale fallback. The hook also sweeps a derived set (`deriveCalibrationLogEntries` over the declared log names merged with `CALIBRATION_LOG_REGISTRY`), so the 15 registry entries this PR counted are not the whole population it checks.\n\nThe \"two conditions\" text predates this PR, and the PR body partly acknowledges it. A follow-up should refresh the section."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/hooks/calibration-review-cadence-detector.md",
+   "line": 199,
+   "side": "RIGHT",
+   "summary": "The producer row still says the watermark store is read from `.minsky/calibration-review-watermarks.json`, but the store has moved to the state dir.",
+   "details": "`readWatermarkAskIds` in `src/cockpit/ask-state-cache.ts` and the cadence detector both resolve the store through `calibrationReviewStorePath(WATERMARK_STORE_FILENAME, repoRoot)`. The detector's comments say the repo-rooted `.minsky/calibration-review-*.json` constants \"are gone\" and that the stores are now \"state-dir, project-keyed\".\n\nThe same stale path form appears in this doc's \"Re-warning suppression\" paragraph (`.minsky/calibration-review-cadence-last-warned.json`). This PR did not introduce either one, so a follow-up is enough."
+  }
+ ],
+ "fileToolCalls": 27,
+ "usage": {
+  "promptTokens": 832821,
+  "completionTokens": 12323,
+  "cachedTokens": 537359,
+  "totalTokens": 845144
+ }
+}

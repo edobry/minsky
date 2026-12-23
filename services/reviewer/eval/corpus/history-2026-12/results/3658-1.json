@@ -1,0 +1,77 @@
+{
+ "pr": 3658,
+ "merge": "6ccd5315a44dc867f0e9c1788a5ef9757a78c470",
+ "run": 1,
+ "at": "2026-12-23T02:26:14.920Z",
+ "seconds": 74,
+ "files": 9,
+ "additions": 871,
+ "deletions": 13,
+ "diffChars": 45920,
+ "event": "REQUEST_CHANGES",
+ "summary": "Reusing `ensureDaemonRunning` through an injected seam is sound, but the feature fails on the cold-machine first run it targets. The daemon is spawned before `minsky setup` configures the database, so it boots unconfigured, never re-initializes, and keeps holding port 48765 after the DB wizard succeeds. The adapter also relies on a ~5.0s health budget against a documented ~5.1s cold start, which the live verifier hides by using `attempts: 60`. In addition, the `unavailable` warning is false for not-ready and slow daemons, and the new process-spawning behavior is undocumented. No task spec was supplied, so there are no criterion verdicts, and I did not fully read `src/commands/mcp/start-command.ts`; these four blocking issues should be fixed before merge.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/setup.ts",
+   "line": 188,
+   "lineEnd": 191,
+   "summary": "On a fresh machine the daemon is spawned before the database is configured, so setup leaves behind a permanently DB-less daemon holding port 48765.",
+   "details": "This is the cold-machine first run the PR says it exists for, and the ordering breaks it.\n\n**Sequence for `minsky setup --client claude-code` with no Postgres configured:**\n1. Step 3b calls `ensureLocalDaemon`. The port is empty, so `ensureDaemonRunning` spawns a detached `mcp start --http --local-daemon`.\n2. With no connection string, that daemon boots with `UnconfiguredPersistenceProvider`. `buildMcpHealthResponse` computes `ready = health.mode === \"connected\" && ...`, so `/health` reports `ready: false`.\n3. `classifyDaemonProbe` returns `not-ready`. The poll loop breaks and `ensureDaemonRunning` throws, so the outcome is `unavailable`. Nothing kills the spawned daemon.\n4. Only after `performSetup` returns does `src/adapters/shared/commands/setup.ts` call `runInteractiveSetupDbFn`, which writes the connection string and migrates.\n\n**The daemon does not recover by itself.** `packages/domain/src/persistence/unconfigured-provider.ts` excludes the unconfigured path from re-initialization: `degradedSubstitute` returns `configuredButUnavailable`, and its docs say the unconfigured state has \"nothing to retry\". `ensureDaemonRunning` also notes that \"persistence is resolved once at boot\".\n\n**Result:** setup finishes with a working DB, but Claude Code's shim talks to a daemon whose DB-backed tools all fail. Re-running `minsky setup` hits the initial `not-ready` refusal, so it does not repair this. `minsky init` under `CLAUDECODE=1` has the same problem, because it spawns the daemon before the user reaches the DB step. Before this PR nothing held the port, so a later daemon start would have picked up the new config.\n\n**Suggested fix:** ensure the daemon only once a verified DB connection exists. For `setup`, that means after the wizard succeeds. Alternatively, restart a daemon this run spawned once the DB is configured. For `init` without a DB, skip the spawn and say why. Add a test for the no-DB-then-wizard sequence; the current tests stub the outcome and cannot see this."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/setup/ensure-local-daemon-for-setup.ts",
+   "line": 65,
+   "lineEnd": 67,
+   "summary": "The production path uses the default ~5.0s health budget against a documented ~5.1s cold start, while the live verifier passes `attempts: 60` and so never tests the shipped budget.",
+   "details": "The adapter passes only `healthUrl`, so `ensureDaemonRunning` uses its defaults of `attempts = 20` and `intervalMs = 250`. That is about 5.0s of sleeping, plus near-instant connection-refused probes.\n\n`docs/local-mcp-daemon.md` gives the daemon's cold start as \"~5.1s\" (\"the shim retries connection-refused for 15s, covering the ~5.1s cold start\"). A first run against a fresh database can take longer still, because schema auto-migration happens on first connect.\n\nSo on a normal cold start the adapter can give up just before the daemon is healthy. It then returns `unavailable`, and the operator is told the daemon \"is not running and could not be started\" moments before it comes up.\n\nThe PR's live evidence does not cover this. `scripts/verify-setup-daemon-ensure.ts` calls `ensureDaemonRunning(spawnArgv, { healthUrl: scratchHealth, attempts: 60 })`, three times the production budget. The adapter itself is only run against an already-running daemon.\n\n**Suggested fix:** pass an explicit budget from the adapter that comfortably exceeds the documented cold start (the shim's 15s window is a natural reference). Have the verifier use that same exported value rather than its own."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/setup.ts",
+   "line": 266,
+   "lineEnd": 282,
+   "summary": "The `unavailable` warning says the daemon \"is not running and could not be started\" and suggests starting one, which is false and unhelpful when a not-ready or slow daemon is already up.",
+   "details": "`unavailable` covers every throw from `ensureDaemonRunning`, but this text is only accurate for some of them:\n\n- **`not-ready` before the spawn:** a Minsky daemon is running and holds the port. The combined message reads \"The shared MCP daemon is not running and could not be started — Refusing to migrate onto the local MCP daemon at ...: a minsky-mcp daemon is serving the port but reports it cannot reach the database\". It contradicts itself, and it mentions a migration the user never requested.\n- **Spawned but not healthy in time:** the reason begins \"Started the local MCP daemon but it never became healthy\", directly after \"could not be started\". The process is detached and may still be running. The operator is not told that setup left a background process, although the `started` branch's own comment says silent process creation must be avoided.\n\nThe remedy is also wrong in the not-ready case. `minsky mcp start --http --local-daemon` finds the port held by an identified `minsky-mcp` daemon, and `classifyPortConflict` adopts that incumbent, so the DB-less daemon stays. The useful command is `minsky mcp restart --execute`. The \"retry for ~15s and fail\" claim describes connection refusal, not a daemon that answers without a DB.\n\nThis is the same false-operator-message class the PR sets out to prevent by stripping \"Nothing has been written.\"\n\n**Suggested fix:** carry a structured cause on the outcome (for example `foreign`, `not-ready`, `spawned-not-healthy`, `spawn-failed`) and choose the headline and remedy from it."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/local-mcp-daemon.md",
+   "line": 157,
+   "summary": "`minsky setup` and `minsky init` now start a long-lived background daemon for `claude-code`, but no documentation says so.",
+   "details": "The operator reference for this daemon, `docs/local-mcp-daemon.md`, names only one setup path that starts it: \"`minsky setup local-http --execute` starts the daemon itself if nothing is already serving, so a migrated config is never left pointing at nothing.\" Its troubleshooting entries for a foreign port holder and a not-ready daemon are likewise written only for the migration command.\n\n`README.md` describes `minsky setup` as \"MCP registration + local config + DB connection\", with no mention that it may start a persistent process.\n\nAfter this PR, both `minsky setup --client claude-code` and `minsky init` under Claude Code can spawn a detached process, and they treat failure differently from `local-http`: they warn and still write the config, where `local-http` refuses and writes nothing. An operator who finds the process or sees the warning has nowhere to look it up.\n\n**Suggested fix:** add a short passage to `docs/local-mcp-daemon.md` covering which commands start the daemon, that failure is non-fatal on this path, and how to recover. Add a mention in the README's `minsky setup` section. The line anchor here is approximate."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/setup-daemon-injection.test.ts",
+   "line": 58,
+   "lineEnd": 68,
+   "summary": "The \"names every entry point\" test cannot detect a third `performSetup` caller, although its comments say it does.",
+   "details": "The comment says \"If a THIRD caller appears, this list is what makes it visible\", and the file docblock claims to catch \"a third entry point added without one\". The assertion is `expect(INJECTION_SITES).toHaveLength(2)`, which checks a constant declared in the same file. A new caller elsewhere would change nothing here, so the test would stay green.\n\nEither scan the source tree for `performSetup(` and `initializeProjectFromParams(` call sites and compare them with the list, or remove the test and correct the docblock. A stronger option is to make the dependency required in the type (`ensureLocalDaemon: ... | null`), so the compiler forces each caller to decide."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup.ts",
+   "line": 257,
+   "lineEnd": 265,
+   "summary": "If a config write throws after the daemon was spawned, the operator is never told that a background process was started.",
+   "details": "Reporting now happens at step 6c, after all writes. `registerWithClient` can throw in between: for `claude-code` it runs `JSON.parse` on the existing `~/.claude.json`, which fails on a malformed file. In that case setup exits with an error, the detached daemon keeps running, and the \"Started the shared Minsky MCP daemon\" line is never printed.\n\nThat is the outcome the comment here warns about (\"Silent process creation is what someone later finds in `ps` and cannot account for\"). Consider splitting the message: state that the process was started immediately, since that is already true, and make the claim about the written config later. A `try/finally` around the writes would also work."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup.test.ts",
+   "line": 696,
+   "lineEnd": 719,
+   "summary": "The claim-ordering test monkey-patches the shared `log.cliWarn` singleton instead of observing an injected collaborator.",
+   "details": "Per `testing-standards.mdc §Testable Design`, this test replaces a method on an imported module's shared logger and matches a substring of the message. It couples the test to log wording and mutates global state for its duration.\n\n`PerformSetupDeps` already exists as an injection seam. Adding an optional reporter there (for example `reportDaemonOutcome?: (outcome: LocalDaemonEnsureOutcome) => void`, defaulting to the current log calls) would let the test record order through an injected callback. This is advisory only."
+  }
+ ],
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 522508,
+  "completionTokens": 9050,
+  "cachedTokens": 389176,
+  "totalTokens": 531558
+ }
+}

@@ -1,0 +1,40 @@
+{
+ "pr": 3965,
+ "merge": "9622852f025185f16490da1a3437d623e985aa21",
+ "run": 1,
+ "at": "2026-12-23T02:48:58.474Z",
+ "seconds": 34,
+ "files": 8,
+ "additions": 37,
+ "deletions": 52,
+ "diffChars": 9198,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior at all nine replaced call sites: ids, params, the `{ global: true }` opt-out and the thrown message format all match the removed code. I also checked the separate frontend scope census (`src/cockpit/web/lib/scope-census.ts`); it keys on raw `/api/` fetches rather than `fetchWidgetData` usage, so the import swap does not affect it. There are no blocking findings. One non-blocking note is that the helper's exact message contract has no direct test, and one pre-existing issue is that a 404 body yields `<id> widget: undefined`. No task spec was provided, so I could not verify the cited SC2/AT1 criteria or the stated reasons for leaving `useInterceptors.ts` and `useProjectTriageSummaries.ts` alone, and I did not sweep `pages/` or `widgets/` for further copies of the pattern.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/widget-client.ts",
+   "line": 53,
+   "lineEnd": 63,
+   "side": "RIGHT",
+   "summary": "The new shared helper's `<id> widget: <reason>` message contract has no direct test.",
+   "details": "`fetchWidgetPayload` now owns the degraded-to-throw conversion for nine call sites, and its docblock states the thrown format as a contract. `src/cockpit/web/lib/widget-client.test.ts` imports and tests only `fetchWidgetData`.\n\nThe degraded path is exercised indirectly:\n- `MessagesPage.test.tsx` checks that the reason text is rendered.\n- `VitalsPage.test.tsx` checks for `unavailable` on the deploy and attention cards.\n- `InterceptorDetailPage.test.tsx` checks the pending copy.\n\nNone of the consumer tests I read asserts the `<id> widget: ` prefix. The PR's main equivalence claim (\"Thrown messages are unchanged\") therefore rests on reading the code. This is non-blocking because the throw behavior itself is covered and the message is visibly equivalent in the diff.\n\nSuggested addition to `widget-client.test.ts`, using its existing `globalThis.fetch` stub pattern:\n- A degraded response rejects with exactly `messages widget: db down`.\n- An ok response resolves to the payload.\n- `params` and `{ global: true }` reach the composed URL, with a project slug persisted."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/lib/widget-client.ts",
+   "line": 59,
+   "lineEnd": 61,
+   "side": "RIGHT",
+   "summary": "A body with no `state` field, such as the route's 404 response, produces the message `<id> widget: undefined`.",
+   "details": "`src/cockpit/routes/health.ts` answers an unregistered widget id with HTTP 404 and `{ error: \"Widget not found\" }`. `fetchWidgetData` never checks `res.ok` and casts the body to `WidgetData`. In `fetchWidgetPayload`, `data.state` is then `undefined`, the `!== \"ok\"` branch is taken, and the error reads `<id> widget: undefined`. The server's actual error text is lost.\n\nThis could occur when a newer web bundle requests a widget that an older daemon has not registered; `health.ts` documents that the bundle can be rebuilt without a daemon restart.\n\nEach replaced per-hook block behaved the same way, so this PR did not introduce it. The logic now lives in one place, so a follow-up could handle a missing `reason` once for all nine call sites."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 356002,
+  "completionTokens": 4327,
+  "cachedTokens": 241102,
+  "totalTokens": 360329
+ }
+}

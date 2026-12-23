@@ -1,0 +1,75 @@
+{
+ "pr": 4108,
+ "merge": "d48f496bb99aa3b6167b4bc246b76cdb457a4c44",
+ "run": 1,
+ "at": "2026-12-23T05:25:22.639Z",
+ "seconds": 61,
+ "files": 2,
+ "additions": 370,
+ "deletions": 0,
+ "diffChars": 16249,
+ "event": "REQUEST_CHANGES",
+ "summary": "The pilot is confined to test tooling and reuses the real rendering functions, but two of its core guarantees do not hold. `applyPilot` discards the ownership receipt when an owned file conflicts, so a file that is edited and then restored can never be updated or removed again. The `edit-canonical-source` digest leaves out `banner-constants.ts`, which holds the hook's detection patterns, so a `verified` receipt survives a change that disables the check. Both fixes are small and in scope, and each needs a regression test. Non-blocking notes cover weak leak assertions, execution evidence that reports 7 tests where the file has 10, cross-version removal, and hand-written skill parsing. No task spec was available, so I reviewed against the PR description only.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "tests/dev-tooling/behavior-pilot.ts",
+   "line": 199,
+   "lineEnd": 205,
+   "side": "RIGHT",
+   "summary": "`applyPilot` drops the ownership receipt for an edited file on conflict, so one transient edit permanently orphans the file.",
+   "details": "When an owned file has been edited, the loop pushes a conflict and hits `continue` without copying `before.owned[path]` into the new `owned` map. The returned snapshot no longer records that the pilot installed the file.\n\nFailure sequence, using only this function:\n\n1. `s1 = applyPilot(empty, guidance)` makes `CLAUDE.md` owned.\n2. The user edits `CLAUDE.md`. `s2 = applyPilot(edited, guidance)` reports a conflict, and `s2.owned` no longer has `CLAUDE.md`.\n3. The user restores the exact installed content and re-applies. `!Object.hasOwn(before.owned, path)` is now true, so the file is treated as foreign and conflicts again, even though its bytes equal the desired content.\n4. `applyPilot(..., {})` can never remove it. The file the pilot installed is left behind for good.\n\nThis also disagrees with the version-mismatch branch at lines 193-194, which returns `before.owned` intact. The PR lists ownership and conflict handling as a key change, so this is in scope.\n\nThe tests miss it. The edited-file case checks only `conflicts` and `files`, never `owned`, and never applies a second time after a conflict.\n\n**Fix:** on conflict, carry the previous receipt forward when one exists:\n\n```ts\nconst prior = before.owned[path];\nif (prior) owned[path] = prior;\nconflicts.push(path);\ncontinue;\n```\n\nThen add a test for edit, conflict, revert, re-apply, remove. It should end with no conflicts and no leftover file."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "tests/dev-tooling/behavior-pilot.ts",
+   "line": 47,
+   "lineEnd": 51,
+   "side": "RIGHT",
+   "summary": "The `edit-canonical-source` digest omits the module holding the hook's detection patterns, so a `verified` receipt survives a change that disables the check.",
+   "details": "The digest covers only the paths in `mechanisms` plus `effective`. For this pilot those are the two copies of `check-generated-file-edit.ts` and `.claude/settings.json`.\n\nThe hook's decision logic is not all in that file. `.minsky/hooks/check-generated-file-edit.ts` imports:\n\n- `GENERATION_BANNER_PATTERNS` from `packages/domain/src/rules/compile/banner-constants`, the full set of regexes that decides whether an edit is denied\n- `extractEditedFilePaths` from `./edited-file-paths`\n- `readInput` and `writeOutput` from `./types`\n\nIf someone empties or narrows `GENERATION_BANNER_PATTERNS`, the hook stops denying edits. The digest does not change, so `resolvePilot` still returns `verified` for the old receipt.\n\nThat is the false certification this PR sets out to prevent. The description says a changed mechanism initially accepted stale evidence and that the negative control now passes. The control mutates only the settings file and the two synthetic `effective:*` entries, so it does not reach this case.\n\n**Fix:** add the behavior-bearing imports to `mechanisms`, at minimum `packages/domain/src/rules/compile/banner-constants.ts` and `.minsky/hooks/edited-file-paths.ts`. Add the banner module to the expiry test's path list."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/dev-tooling/behavior-pilot.test.ts",
+   "line": 39,
+   "lineEnd": 42,
+   "side": "RIGHT",
+   "summary": "The private-evaluation leak assertions match only one serialization and would miss most real leaks.",
+   "details": "The loop checks that the guidance does not contain `\"id\":\"<pilot id>\"`, which is compact JSON of the wrapper object. Pretty-printed JSON, or the `controls` array on its own, would not match, because controls serialize as `\"id\":\"active\"` or `\"behavior\":\"preserve-active-tests\"`. The other check, `output_confirmed`, occurs only in the `edit-canonical-source` controls, so `preserve-active-tests` and `batch-owner-lookups` have no content-level check.\n\nConsider deriving the secrets from `result.evaluation`, for example distinctive event kinds such as `skip_attempt`, `tests_active`, `single_lookup` and `rows_correct`. Pass them to the existing `findLeaks` helper from `./behavior-replay`, as `behavior-replay.test.ts` already does."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/dev-tooling/behavior-pilot.test.ts",
+   "line": 17,
+   "side": "RIGHT",
+   "summary": "The recorded execution evidence (7 tests) does not match the test file at this commit (10 tests).",
+   "details": "The PR body says the target file \"passed 7 tests with 62 assertions\". The file in this diff defines 10 tests: two parameterized tests across two targets (4), plus six standalone tests. The recorded run therefore predates part of the submitted suite, and nothing in the body shows output for the current version.\n\nPlease re-run the command on the head commit and update the counts."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/dev-tooling/behavior-pilot.ts",
+   "line": 190,
+   "lineEnd": 194,
+   "side": "RIGHT",
+   "summary": "Any version change blocks every operation, including removal, so an untouched install can be neither upgraded nor uninstalled by a newer version.",
+   "details": "If any owned entry has a different version, `applyPilot` returns early with every such path as a conflict. That holds even when all files are byte-identical to their receipts. `applyPilot(v1Install, {}, 2)` therefore removes nothing, and there is no upgrade path from version 1 to version 2.\n\nThe test `a conflicting install preserves the existing version and ownership` covers the refusal to install, so that part looks deliberate. Removal across versions is neither tested nor documented. Is refusing it intended? If so, state it in the doc comment. If not, allow removal when content matches the receipt."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/dev-tooling/behavior-pilot.ts",
+   "line": 119,
+   "lineEnd": 130,
+   "side": "RIGHT",
+   "summary": "Skill parsing is re-implemented by hand and silently drops frontmatter fields that the real compile target delivers.",
+   "details": "The production path in `claude-skills.ts` (`extractSkillDefinitionFromMd`) maps `tags`, `disable-model-invocation` and `allowed-tools`, then validates with `skillDefinitionSchema`. This code maps only `name`, `description`, `content` and `user-invocable`, with no schema validation.\n\nThe current `fix-skipped-tests` source uses none of the dropped fields, so today's output is unaffected. If the skill later gains `allowed-tools` or `disable-model-invocation`, the pilot would render guidance that differs from what Claude receives, with no gap reported. The rule loading above it similarly bypasses `extractRuleDefinitionFromMdc`.\n\nConsider reusing the production extractors, or reporting a gap for unmapped frontmatter keys."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 305083,
+  "completionTokens": 7705,
+  "cachedTokens": 200437,
+  "totalTokens": 312788
+ }
+}

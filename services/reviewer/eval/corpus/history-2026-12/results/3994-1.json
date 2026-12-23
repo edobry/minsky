@@ -1,0 +1,72 @@
+{
+ "pr": 3994,
+ "merge": "518b18f9b3dd8d081cfd9d19220c976d2ff6df1d",
+ "run": 1,
+ "at": "2026-12-23T02:32:07.847Z",
+ "seconds": 74,
+ "files": 8,
+ "additions": 730,
+ "deletions": 44,
+ "diffChars": 57878,
+ "event": "REQUEST_CHANGES",
+ "summary": "The gating design is sound and reuses the real gate functions, but four defects block launching a matrix. Most seriously, combining `HARBOR_DEV=1` with `HARBOR_FROZEN_DIR` puts a per-trial log path into the harness fingerprint, so every Minsky trial after the first of each configuration is rejected while stock trials still spend quota; the offline end-to-end check misses this because it never calls `freeze()`. In addition, duplicate task basenames bypass the pinned-path gate, `--source-only` drops NodeBB's required allocator overlay, and `finished()` accepts a job whose trials all errored. No task spec was available, so I reviewed against the PR description. My findings come from reading the code; I did not run the tests or Harbor.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/pilot/matrix.py",
+   "line": 231,
+   "lineEnd": 234,
+   "side": "RIGHT",
+   "summary": "Development mode plus a frozen directory makes every Minsky trial after the first of each configuration `harness_invalid`, because the fingerprint includes a per-trial log path.",
+   "details": "`launch_env` now sets `HARBOR_DEV=1` alongside `HARBOR_FROZEN_DIR`. `./dev-pilot` never sets `HARBOR_FROZEN_DIR`, so this combination is new, and it breaks the Claude Minsky arm.\n\nTrace through `evals/agent/client.py`:\n- With `DEV` on, `claude_options()` rewrites the two typecheck hook commands to include `str(base.with_suffix('.events'))`.\n- `base` comes from the adapter as `self.logs_dir.resolve()/'session'`, which is the per-trial directory `jobs/<job>/<trial>/agent/session`.\n- `claude()` passes the resulting `.claude/settings.json` text to `freeze()`.\n- `freeze()` normalises only `str(d.parent.parent)`, the temporary checkout root. The log path is elsewhere and stays in the `generated` digest.\n- The pin file is `{LEVEL}-{arm}-{MODEL}-{EFFORT}.sha256`, shared by all repeats and, after this PR, by all tasks and split jobs. The second trial therefore hits `invalid(want==fp['sha256'], ...)`.\n\nWith 2 tasks × 3 repeats, 5 of 6 Minsky trials per model/effort would be refused, while every stock trial still spends quota. The matrix cannot produce paired results.\n\nCodex has the same problem in both modes: `setup()` always writes `str(log)` into `.codex/hooks.json` and the MCP args. That part predates this PR, but the shared directory extends it across jobs.\n\nThe PR's checks cannot see this. `agent/offline.py` never calls `freeze()`, and `test_valid_evidence_launches_each_job_...` only asserts that the directory is shared. The existing `Frozen` test varies only the temporary checkout path.\n\n**Fix:** also normalise the trial's log directory (for example, replace `str(base.parent)` with `<log>`) before computing `generated`. Add a test that builds the dev-mode Minsky configuration for both providers with two different `base` paths and asserts equal fingerprints."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/pilot/matrix.py",
+   "line": 209,
+   "side": "RIGHT",
+   "summary": "Blockers are keyed by directory basename, so a second `--task` with the same name erases the first one's blockers and bypasses the pinned-path gate.",
+   "details": "`assess()` does `blockers['tasks'][name] = reasons`, where `name = task_name(t)` is only the basename. `--task` is repeatable and nothing rejects duplicates.\n\nFailure scenario: `--task /elsewhere/<NODEBB> --task suite/v2/tasks/<NODEBB> --execute`.\n1. The first path yields `task path ... is not the pinned suite directory`.\n2. The second path has the same basename and yields `[]`, which overwrites the first result.\n3. `blocked()` sees no blockers.\n4. `compose` is keyed by the full path `t`, so both paths still go into the job config.\n5. The recheck before launch calls the same `assess()` and loses the reason again.\n\nThe unpinned copy then runs on quota, although its files were never hash-checked: `verify_hashes` checks the suite copy by name. This defeats the guarantee stated in `Evidence.task` and `methods.md`.\n\n`test_task_path_must_be_the_pinned_suite_copy` passes only one path, so it misses this.\n\n**Fix:** reject duplicate task names up front with `ap.error`, or accumulate with `blockers['tasks'].setdefault(name, []).extend(reasons)`. Add a test with the copy listed before the pinned path."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/pilot/matrix.py",
+   "line": 210,
+   "side": "RIGHT",
+   "summary": "`--source-only` silently drops NodeBB's required allocator overlay, so its grading container runs without the Redis fix.",
+   "details": "`compose[t] = ... if (dev and record) else ()` ties the overlay to development mode. The overlay is a property of Harbor's grading environment, not of the development container: `pilot/allocator/compose.yaml` patches Harbor's `main` service.\n\nThe repository's own source-only NodeBB run uses it. `evals/screen` launches `pilot/nodebb-screen.yaml`, which sets `extra_docker_compose: [pilot/allocator/compose.yaml]` without `HARBOR_DEV`. `pilot/methods.md` explains why: on Apple Silicon the emulated NodeBB image \"could not initially start Redis. Both controls failed\" until the jemalloc rebuild was mounted.\n\nA `--source-only --execute` matrix containing NodeBB therefore passes every gate, spends quota, and is graded in an environment documented as broken. This is the missing-overlay defect the PR sets out to fix, left in place for one mode. It also contradicts the new sentence in `methods.md` that `--source-only` \"reproduces the original setup without dependencies\".\n\n`test_source_only_is_explicit_and_needs_no_development_evidence` locks the behaviour in by asserting a single job for Element plus NodeBB.\n\n**Fix:** derive the overlays independently of `dev`, for example from `profile.resolve(task).compose`, which needs no preflight record. Update that test to expect the split and NodeBB's overlay."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/pilot/matrix.py",
+   "line": 248,
+   "lineEnd": 252,
+   "side": "RIGHT",
+   "summary": "`finished()` ignores errored and incomplete trials, so a job whose trials all failed counts as success and the next job starts.",
+   "details": "The docstring says \"Harbor can exit 0 after a Docker error, so the job's own record decides whether it ran\". The code then checks only `finished_at` and `n_total_trials`, and never reads `stats`.\n\nEvery comparable launcher treats those two fields as insufficient. `evals/dev-pilot` and `evals/screen` also require `.stats.n_completed_trials == N and .stats.n_errored_trials == 0`, and `task_preflight.verify_controls` checks the same two counters.\n\nIf Docker fails for every trial in job 1, Harbor can still record a finished job with the planned total. `finished()` then returns `None`, job 2 launches and spends quota, and `main` returns 0. The mass `harness_invalid` outcome in the fingerprint finding would also be reported as a successful matrix.\n\nThe `finish()` test helper writes only `finished_at` and `n_total_trials`, so no test covers an errored job.\n\n**Fix:** read `stats.n_completed_trials` and `stats.n_errored_trials`, and return a reason when trials errored or are missing. If isolated errors should be tolerated in a large matrix, define that threshold explicitly and still exit non-zero. Add a test for a finished job with errored trials."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/test_matrix.py",
+   "line": 242,
+   "side": "RIGHT",
+   "summary": "`unittest.main()` runs before `OfflineVerification` is defined, so running the file directly skips those tests.",
+   "details": "The `if __name__ == '__main__': unittest.main()` block sits above `class OfflineVerification`. `unittest.main()` exits the process, so `python agent/test_matrix.py` never defines or runs the two `inspect()` tests. The documented `python -m unittest agent.test_matrix` command is unaffected. Move the block to the end of the file."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/test_matrix.py",
+   "line": 63,
+   "side": "RIGHT",
+   "summary": "All gate tests in the `Matrix` class are skipped when the git-ignored `suite/` checkout is absent.",
+   "details": "`@unittest.skipUnless(SUITE, ...)` covers the whole `Matrix` class, and `evals/suite` is a machine-local clone according to the README. On a fresh checkout or a CI runner without it, the refusal, split and launch tests all skip and the run still reports OK.\n\n`Evidence` already accepts injected `suite_head`, `hashes`, `record` and `load`, so refusal logic such as `for_provider`, `assess`, `split` and `finished` could be tested without the suite. Keep the skip only for tests that need Harbor's real task expansion."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 415765,
+  "completionTokens": 9028,
+  "cachedTokens": 300017,
+  "totalTokens": 424793
+ }
+}

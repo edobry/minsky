@@ -1,0 +1,58 @@
+{
+ "pr": 3945,
+ "merge": "6bf8901f79ee88b4b9f81fe0a0f518bdef76f0e7",
+ "run": 1,
+ "at": "2026-12-23T05:44:54.611Z",
+ "seconds": 34,
+ "files": 4,
+ "additions": 108,
+ "deletions": 143,
+ "diffChars": 16759,
+ "event": "APPROVE",
+ "summary": "The extraction is behavior-preserving: both builders match the deleted copies, and the arguments at all call sites reproduce the original log and error text. The imports still present in `asks.ts` and `pr-watch.ts` that I checked (`log`, `SqlCapablePersistenceProvider`) remain in use, and both new exports have consumers. There are no blocking findings. Two pre-existing issues are worth a follow-up: `asks.respond` logs under the `asks.reconcile` prefix, and the moved sink builder duplicates `trySqlDatabase`. Two non-blocking notes cover an inaccurate rationale for the remaining inline `asks.reconcile` copy and the lack of direct tests for the parameterized messages. No task spec was available, so intent was judged from the PR description, and I did not independently verify the repo-wide grep or the test-run claims.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/adapters/shared/commands/asks.ts",
+   "line": 2240,
+   "lineEnd": 2243,
+   "side": "RIGHT",
+   "summary": "`asks.respond` passes `\"asks.reconcile\"` as the log prefix, so its sink-init warnings name the wrong command.",
+   "details": "The new `logPrefix` parameter is documented in `watch-wiring.ts` as the \"Command name used to prefix the warning\". This call site is inside the `asks.respond` executor but passes `\"asks.reconcile\"`. If the persistent sink fails to initialize while an operator is answering an ask, the log reads `asks.reconcile: could not initialize PersistentWakeSignalSink`, which points debugging at a command that never ran.\n\nThe old helper hard-coded the same prefix, so this PR preserves the emitted text and does not introduce the defect. The parameter now makes the fix a one-word change: pass `\"asks.respond\"` here. That is a deliberate log-text change, so it can go in a follow-up if this PR is meant to stay strictly equivalent."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/adapters/shared/commands/watch-wiring.ts",
+   "line": 36,
+   "lineEnd": 50,
+   "side": "RIGHT",
+   "summary": "`buildCompositeWakeSink` still hand-rolls the connection lookup that `trySqlDatabase` already provides in the same directory.",
+   "details": "`src/adapters/shared/commands/resolve-sql-database.ts` exports `trySqlDatabase(container, warnMessage)`. It performs the same steps: the `has(\"persistence\")` check, the `getDatabaseConnection` presence check, the null check, and a `log.warn(warnMessage, { error })` on throw. Both `asks.ts` and `pr-watch.ts` already import it.\n\nThe block was moved verbatim, so the duplication predates this PR. A follow-up could reduce it to:\n\n```ts\nconst db = await trySqlDatabase(\n  container,\n  `${logPrefix}: could not initialize PersistentWakeSignalSink`\n);\nif (db) sinks.push(new PersistentWakeSignalSink(new DrizzleWakePendingRepository(db)));\n```\n\nOne small difference: sink construction would then sit outside the `try`, so confirm those constructors cannot throw.\n\n`pr-watch.ts` also has another inline copy of the lookup in the `EventEmitter` resolution of `pr.watch.run`, and `asks.ts` has one in `asks.create`. Those also cover emitter construction in their `try` blocks."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/asks.ts",
+   "line": 2148,
+   "lineEnd": 2164,
+   "side": "RIGHT",
+   "summary": "The PR's reason for leaving the inline `asks.reconcile` token-provider block is inaccurate; the real difference is the error text.",
+   "details": "The description says this site is left alone because it \"uses a separately resolved `githubCfg`\". In the code, `githubCfg` is just `cfg.github ?? {}` from the same `getConfiguration()` call, assigned to a local before `createTokenProvider(githubCfg, userToken)`. That is semantically identical to the shared builder's `createTokenProvider(cfg.github ?? {}, userToken)`.\n\nThe actual difference is the error message: it says \"before calling reconcile, or pass a pre-built TokenProvider through the DI container\". The shared template cannot reproduce that text byte for byte, so leaving the site out is defensible under the PR's exact-match rule.\n\nA third copy of the same logic therefore remains in a file that already imports from `watch-wiring.ts`. Please correct the rationale in the description, and consider a follow-up that adopts the builder and accepts the wording change."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/watch-wiring.ts",
+   "line": 65,
+   "lineEnd": 87,
+   "side": "RIGHT",
+   "summary": "The newly parameterized messages have no direct test, and `requirer` and `callers` are adjacent strings that can be swapped silently.",
+   "details": "The PR adds no test file for `watch-wiring.ts`. The only new logic is message interpolation in both builders, and the description claims the results are byte-identical to the originals. I compared the templates and call-site arguments by hand and they do match, but nothing guards that going forward.\n\n`buildTokenProviderFromConfig(requirer: string, callers: string)` takes two positional strings. At the `reviewer.watch` call sites the values differ, so swapping them would type-check and produce a wrong message. A named-options object would prevent that. The thrown `Error` message is already an observable result, so a test could assert on it if the configuration loader were injectable."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 148083,
+  "completionTokens": 4187,
+  "cachedTokens": 101154,
+  "totalTokens": 152270
+ }
+}

@@ -1,0 +1,50 @@
+{
+ "pr": 4395,
+ "merge": "0e7515dc80ffa93782caec6f6977562351db9001",
+ "run": 3,
+ "at": "2026-12-23T02:33:23.174Z",
+ "seconds": 71,
+ "files": 23,
+ "additions": 1198,
+ "deletions": 1527,
+ "diffChars": 123596,
+ "event": "REQUEST_CHANGES",
+ "summary": "Replacing the bridge with a NodePort Service is a clear simplification, and the switch commands are careful: preview by default, a check that no other Tailscale route changed, and a pod check before `switch-back`. One finding blocks: `deploy/minikube/INSTALL.md` still says nothing answers on port 51284, although `install.ts install` now creates the Reviewer's route there, and its plan names only the database. Three non-blocking findings cover the single port probe that `switch` relies on while the tray may respawn the Mac's Reviewer, a 503 the Reviewer sends after recording a webhook, and the Reviewer's port moving with `install.ts --port`. No task spec was supplied, so no criteria were verified. I had no code search and read only part of `docs/cockpit-ui.md`, `services/reviewer/README.md` and `reviewer-bot-status.ts`, so leftover mentions of the removed bridge elsewhere are not ruled out.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/INSTALL.md",
+   "line": 50,
+   "summary": "`INSTALL.md` still says nothing answers on port 51284, but this PR makes `install.ts install` open that port to the Reviewer.",
+   "details": "The port table in `deploy/minikube/INSTALL.md` says:\n\n> `| 51284 | Reserved for the Reviewer. Nothing answers there yet |`\n\nThis PR makes that false, and the file is not in the diff.\n\n- `route()` in `migration.ts` now emits four objects, including the `reviewer-route` NodePort Service (31498) and its ingress rule.\n- `installSteps()` in `deploy/minikube/install-steps.ts` renders `--mode route` and creates every item that is missing (`done: () => !route().some(lacks)`, `run: () => create(route().filter(lacks))`).\n- `NODE_PORTS` in the same file already publishes 31498 on `port + 2`, which is 51284 by default.\n\nSo `install.ts install --execute` now also opens the path from the Mac to the Reviewer. On a cluster that already exists, a repeated `install` adds it. `MIGRATION.md` names `INSTALL.md` as the one command for these steps, so this is the page an operator reads.\n\nThe installer's plan has the same gap. Its step is still named ``The database on 127.0.0.1:${port} for programs on this Mac``, so the preview does not tell the operator that a route and ingress rule for the Reviewer will be created.\n\n**Fix:** update the 51284 row to say it leads to the Reviewer through `reviewer-route` once its pod runs, and link `docs/reviewer-address.md`. Also adjust the `install` row (\"database port\") and the step name in `install-steps.ts` to mention the Reviewer."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/address.ts",
+   "line": 179,
+   "summary": "`switch` decides that the Mac's Reviewer has stopped from one port probe, which also reads as free while the tray is restarting that Reviewer.",
+   "details": "For `from === \"native\"` the only check is one `look(local(ports.native)) !== \"nobody\"`. A refused connection does not prove that the Reviewer is stopped for good:\n\n- `services/reviewer/src/server.ts` runs its database preparation and `bootDomainContainer()` before `createApp()` calls `Bun.serve`. A starting Reviewer therefore refuses connections during that time.\n- The Mac's Reviewer exits by itself after a merge that touches its files (`StalenessExit`), and the tray respawns it.\n- The tray reads `local-service-ownership.json` only at startup (`cockpit-tray/README.md`). Writing `external` does not stop a running tray from respawning the native Reviewer.\n\nIf the tray was not quit, `switch --execute` can land in that gap, pass the check and move the address. The Mac's Reviewer then comes back beside the one in the cluster. That is the double sign-in the code comment warns about. Nothing looks at the Mac's port again after `giveTo`.\n\nThe documented procedure says to quit the tray first, so this needs a skipped step and is not blocking. It is the same kind of gap the first review found on the `switch-back` side, where a silent port was taken for a stopped Reviewer.\n\n**Suggestion:** check the Mac's port again after `giveTo` and before `lead`, and refuse while the tray app runs. Expose this as another `World` method, like `pods()`, so tests can inject it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/deliveries.ts",
+   "line": 12,
+   "summary": "A 503 is treated as \"not taken\", but the Reviewer also answers 503 to a `ready_for_review` webhook it has already recorded.",
+   "details": "`NOT_TAKEN = [0, 502, 503]` is explained as \"a Reviewer that takes nothing new\". The Reviewer has a second 503 on `/webhook`. In `services/reviewer/src/server.ts`, when dispatch of a `pull_request` / `ready_for_review` delivery fails, the handler returns `503 \"readiness check unavailable\"` **after** `recordWebhookReceipt`. Its comment says the receipt stays non-terminal for boot recovery.\n\nSuch a delivery can be picked up by boot recovery in the new Reviewer and also be sent again by `recover()`. This contradicts `docs/reviewer-address.md`, which says webhooks the Reviewer \"answered with an error of its own\" are listed and not repeated, and that only \"one case is not recognized\" (the 502).\n\nThe server intends this 503 to be retried, so sending it again is defensible. I did not verify whether the in-flight marker prevents a second review in this case.\n\n**Suggestion:** name this as a second known case in the comment and the document, or treat a 503 for `pull_request.ready_for_review` as uncertain."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/MIGRATION.md",
+   "line": 149,
+   "summary": "The Reviewer's port is documented as fixed at 51284 while the database port may vary, but `install.ts --port` moves both.",
+   "details": "The new table allows the database on \"127.0.0.1:51282, or another except 6543\" and says the Reviewer's port is fixed at 51284. With the installer the two are coupled. `install-steps.ts` publishes `NODE_PORTS` on `port + i`, so the Reviewer is always on `--port` + 2. `install.ts` says the same in its usage text: \"the next two are the cluster's API and the Reviewer\".\n\nAfter `install.ts install --port 52000`, the Reviewer is on 52002. Then:\n\n- `address.ts switch` refuses, unless `--cluster-port` is given, which its usage lists only \"For a rehearsal\".\n- Cockpit's `clusterEndpoint()` always checks `REVIEWER_PORTS.external` (51284) and would report a healthy Reviewer as unreachable.\n\nThe default port works, so this is not blocking.\n\n**Suggestion:** say here and in `INSTALL.md` that a production cluster must keep the default `--port`, or publish the Reviewer on `REVIEWER_PORTS.external` regardless of `--port`."
+  }
+ ],
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 587912,
+  "completionTokens": 8390,
+  "cachedTokens": 390860,
+  "totalTokens": 596302
+ }
+}

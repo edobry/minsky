@@ -1,0 +1,62 @@
+{
+ "pr": 4255,
+ "merge": "2c808ec90cf90334b8feb35aaeed6a1b6a2a6720",
+ "run": 3,
+ "at": "2026-12-23T02:49:59.496Z",
+ "seconds": 63,
+ "files": 13,
+ "additions": 424,
+ "deletions": 100,
+ "diffChars": 37367,
+ "event": "APPROVE",
+ "summary": "I found no blocking defect, so the PR can proceed. The extraction of `runShardedSuite()` keeps the main runner's checks: plan completeness, scope violations, missing files, reporter refusal, and saving timings before the reports are deleted. The new runner has end-to-end tests for a killed process, an early exit 0 and a failing test. The five non-blocking findings are: an unverified single-file run of `hook-module-inventory`, space-separated flag values that can silently narrow a run, a real-lock test that can pass without meeting the lock, a timeout rationale that no longer fits this runner, and the loss of `--watch`. No task spec was provided, so no criteria were checked, and I could not run the suite or confirm the hosted timings.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-hooks.ts",
+   "line": 64,
+   "lineEnd": 73,
+   "summary": "NEEDS VERIFICATION: does `bun run test:hooks hook-module-inventory` still pass when its `RUN_TOGETHER` partner is not selected?",
+   "details": "`selectFiles()` returns only the files that match, and `planHookShards()` then reduces each `RUN_TOGETHER` group to the members present (`group.filter((file) => entries.has(file))`). Selecting only `hook-module-inventory` therefore runs it without `self-containment.test.ts`. It imports that file (`import { BASELINE_ROOTS } from \"./self-containment.test\"`), so the imported tests register in the same process, as the comment on `RUN_TOGETHER` says.\n\nIf bun attributes those three tests to a top-level suite whose `file` is `self-containment.test.ts`, `detectShardScopeViolations()` fails the run as \"1 file(s) not assigned to this shard\". The documented single-file workflow would then be unusable for this file. If bun attributes them to the importing file, the run passes with three extra tests. I could not run bun to tell which happens.\n\nThe PR's single-file evidence covers only `typecheck-on-stop` and `types.test.ts`, not a grouped file. If it fails, expand a selection to include the imported partner, or move `BASELINE_ROOTS` into a non-test module. The second option also removes the need for that group."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-hooks.ts",
+   "line": 50,
+   "lineEnd": 56,
+   "summary": "A space-separated flag value becomes a file selector and can silently narrow the run to a green subset.",
+   "details": "`parseHookArgs()` sends every token that does not start with `-` to `selectors`, except the value after `-t`. `selectFiles()` matches selectors as substrings of the path. With `bun run test:hooks --bail 2`, `--bail` goes to bun and `2` becomes a selector. `2` matches the `*.e2e.test.ts` files, for example `typecheck-on-edit.e2e.test.ts` and `dispatch-userpromptsubmit.e2e.test.ts`. The run then covers only those files and can print `0 fail` with exit 0.\n\nMost such mistakes fail loudly, because the value matches no file (`--timeout 30000`). Short numeric values do not. The header comment documents the `--flag=value` rule, but nothing enforces it. CI uses `--shards=N` and is not affected.\n\nSuggested fix: reject a bare token that directly follows a forwarded `--flag` without `=`, or reject purely numeric selectors. Also reject bare `--shards`, which is currently forwarded to `bun test`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/post-merge-pull.test.ts",
+   "line": 982,
+   "lineEnd": 987,
+   "summary": "The real-lock case can pass without the hook ever meeting the lock, and it now starts while other tests compete for CPU.",
+   "details": "`beforeAll` starts `sleep 2; rm <index.lock>` before it spawns the hook. The test asserts only `{ exitCode: 0, stdout: \"\", stderr: \"\" }`, `upToDate()` and the file text. If the hook's bun startup and its first git commands take longer than two seconds, the lock is already gone. The test then passes without exercising the real-clock wait.\n\nThe race existed before this PR, but the old version ran the hook under a blocking `spawnSync` with no other test active in that process. The new version deliberately overlaps it with the git-heavy tests, in a job that runs ten test processes on four cores. The PR's own table shows this file's case time in `test-forced-tz` rising from 23.6 s to 37.2 s under that contention.\n\nThis is the only case that catches the \"cannot pause on the real clock\" fault, so a vacuous pass loses that coverage. Suggested fix: make the wait observable. For example, have `runScript()` also return when the hook exited, have the unlocker record when it removed the lock, and assert that the hook started before the removal and ended after it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/spawn-with-watchdog.ts",
+   "line": 167,
+   "lineEnd": 172,
+   "summary": "The edited comment now lists `run-tests-hooks.ts` among the narrow runs that have \"no contention to absorb\", which does not hold for this runner.",
+   "details": "This PR adds `run-tests-hooks.ts` to the sentence that justifies the 15 s per-test limit. The next lines give the reason: these runs \"do not run against 800+ competing files, so they have no contention to absorb\". In `test-forced-tz`, the runner now starts two hook processes beside the main suite's eight on four cores. The PR description itself attributes the higher `post-merge-pull` time to sharing the cores \"from start to finish\".\n\nThe suites already ran side by side before this PR, but the hook suite used to do much of its work after the main suite had ended. It now overlaps with it throughout, so its margin against `CASE_TIMEOUT_MS = 15_000` matters more. The six hosted runs passed, so this is not a demonstrated failure.\n\nEither state the real reason the hook suite keeps 15 s (for example, the slowest single hook case measured under `test-forced-tz`), or derive its limit from a measured maximum as the constant below does."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-hooks.ts",
+   "line": 96,
+   "lineEnd": 107,
+   "summary": "`bun run test:hooks --watch` can no longer work: output is held until all shards exit, and the watcher is killed after five minutes.",
+   "details": "The old script was a plain `bun test`, so forwarded flags such as `--watch` worked and output streamed live. `runShardsConcurrently()` captures stdout and stderr and prints them only after every process has exited. A watching child never exits, so the user would see only the header until the default `DEFAULT_SHARD_TIMEOUT_MS` (5 minutes) kills it and the run is reported as failed.\n\nThe header comment says \"Other flags go to `bun test`\" without this exception. Refuse `--watch` and `--hot` with a clear message, as `runShardedSuite()` already does for `--reporter`, or name the exception in the usage text and in `docs/testing-patterns.md`."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 341734,
+  "completionTokens": 7717,
+  "cachedTokens": 188254,
+  "totalTokens": 349451
+ }
+}

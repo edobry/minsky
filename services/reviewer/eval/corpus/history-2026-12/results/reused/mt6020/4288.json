@@ -1,0 +1,34 @@
+{
+ "pr": "4288",
+ "merge": "f84c419e7",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/widgets/TaskList.tsx",
+   "line": 640,
+   "lineEnd": 650,
+   "side": "RIGHT",
+   "summary": "`settledView` has no project tag, so the previous project's rows can appear under the newly selected project while a filter loads.",
+   "details": "`TaskListBody` tags `held` with `slug` \"so it can never be shown under another one\". The rows shown while loading do not come from `held`, though. They come from `settledView.current` in `TaskListInner`, which carries no project and is written only when `results.kind === \"ready\"`. `TaskListInner` is rendered without a `key`, so its ref survives any project switch where the target project already has cached data.\n\n**Failure sequence**\n1. Project B loads, then a background refresh of B fails. TanStack Query keeps the old data and sets `isError`, which is the same state this PR's own test `a failed background refresh keeps the filters and focus` relies on.\n2. The user switches to project A. It loads as `ready`, so `settledView` now holds A's rows.\n3. The user switches back to B within the cache lifetime. `current` is B's cached tasks, so `TaskListInner` stays mounted. `query.isError` is still true until a refetch succeeds, so `results.kind` is `\"failed\"` and `settledView` is not updated.\n4. The user chooses DONE. The query key becomes `[\"task-list\", B, true]`, which is pending with no data and `errorUpdatedAt === 0`. `held.slug === B` passes the project check, so `results` is `{ kind: \"loading\", keepRows: true }`.\n5. `shown = settledView.current` renders **A's rows and counts under project B** until the request settles.\n\nThe new project-switch test does not reach this. Its target project has no cached data, so `TaskListInner` unmounts and the ref is discarded.\n\n`hasShownBar` leaks across projects for the same reason: switching from A to a cached project with zero tasks keeps the filter bar, while a fresh load of that project shows only \"No tasks\".\n\n**Suggested fix:** scope the inner state to the project, for example:\n\n```tsx\n<TaskListInner key={selectedSlug ?? \"\"} ... />\n```\n\nThis resets both `settledView` and `hasShownBar` on a project switch and leaves filter toggles within a project unaffected. Please add a test for the sequence above, with the target project cached and in the error state."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/widgets/TaskList.tsx",
+   "line": 709,
+   "lineEnd": 713,
+   "side": "RIGHT",
+   "summary": "The new failure line hand-rolls a muted-grey alert instead of using the shared `ErrorState` component with the required `destructive` token.",
+   "details": "The new failure branch renders `<p role=\"alert\" className=\"text-body text-muted-foreground\">`. That is the same colour as the \"Loading tasks…\" line and the \"No tasks\" text, so a failed load is not visually distinct from a loading or empty list.\n\n`src/cockpit/CLAUDE.md` rules this out in two places:\n- \"**error states always use the semantic `destructive` token**\", listed as non-negotiable.\n- \"Use the shared `LoadingState`/`ErrorState` components (`src/cockpit/web/components/`) for `isLoading`/`isError` branches instead of hand-rolled inline text.\"\n\n`src/cockpit/web/components/ErrorState.tsx` already renders `role=\"alert\"` with `text-destructive`, and its header names plain `text-muted-foreground` error text as the inconsistency it was created to remove.\n\n**Suggested fix:**\n\n```tsx\n{results.kind === \"failed\" && <ErrorState message={results.message} />}\n```\n\nThe `!tasks` branch at line 801, which this PR also rewrites, merges failure and loading into one muted `<p>` with no alert role. The muted styling there predates this PR, but splitting it into `ErrorState` and the loading line would keep the two failure paths consistent."
+  }
+ ],
+ "summary": "Keeping the filter bar mounted works for filter changes within one project, and the tests cover the main loading, failure and retry paths. However, the rows kept on screen come from `settledView`, which is not tied to a project. After switching back to a cached project whose last refresh failed, choosing Done shows the other project's rows, which breaks the PR's stated guarantee; keying `TaskListInner` by project fixes it. The new failure line also bypasses the shared `ErrorState` component and the `destructive` token that `src/cockpit/CLAUDE.md` requires. Coverage gaps: no task spec was available, part of `docs/cockpit-ui.md` was not readable, and the reported test and browser results were not re-run.",
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 399974,
+  "completionTokens": 6946,
+  "cachedTokens": 296362,
+  "totalTokens": 406920
+ },
+ "promptChars": 65286
+}

@@ -1,0 +1,31 @@
+{
+ "pr": 4017,
+ "merge": "ce84c940c94e6c5384c17b807284609240853876",
+ "run": 1,
+ "at": "2026-12-23T03:12:30.419Z",
+ "seconds": 24,
+ "files": 3,
+ "additions": 26,
+ "deletions": 18,
+ "diffChars": 6541,
+ "event": "APPROVE",
+ "summary": "No blocking issues found; the PR can proceed. The label comes from `app_name` through the manifest's `android:label`, every updater string that named the app is renamed with its format placeholders intact, and the updater Java files I read (`UpdateActivity`, `UpdateNotifier`, `UpdateInstaller`) hardcode no old name. `versionCode` rises from 3 to 4, as the updater requires. One non-blocking question: the README says the install page lists the APK's SHA-256, which the repository does not confirm and which could be confused with the certificate fingerprint. No task spec was provided, and I could not check the PR's build output, its 0.2.0 audit or the Play Protect observations; the live 0.2.0 to 0.2.1 update is still to be tested after merge.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/README.md",
+   "line": 208,
+   "lineEnd": 209,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the install page really list the APK's SHA-256, and not only the signing-certificate SHA-256?",
+   "details": "The new text says a Play Protect appeal needs the APK's SHA-256, \"which the install page lists\". I could not verify this, because the install page is not in the repository.\n\nThe repository gives two reasons to check:\n\n- `### Publishing a release` tells the publisher to upload only the APK and `update.json`. No step puts the APK hash on the page.\n- The comment on `colonHex()` in `scripts/android/make-update-manifest.ts` says the page shows the colon-separated form, which that script uses for the **certificate** digest.\n\nA reader could therefore submit the certificate fingerprint in an appeal instead of the file hash. `update.json` always carries the file hash as `apkSha256`, computed from the APK bytes. Consider naming that field, or `shasum -a 256 <apk>`, as the source, and stating that it is not the certificate fingerprint."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 172377,
+  "completionTokens": 3027,
+  "cachedTokens": 127400,
+  "totalTokens": 175404
+ }
+}

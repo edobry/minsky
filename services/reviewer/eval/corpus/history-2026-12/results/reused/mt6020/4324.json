@@ -1,0 +1,57 @@
+{
+ "pr": "4324",
+ "merge": "d18e5fc95",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/testing-boundaries.mdc",
+   "line": 72,
+   "lineEnd": 78,
+   "side": "RIGHT",
+   "summary": "The rules now disagree on whether deleting a single test whose subject is gone needs user approval.",
+   "details": "The new bullet \"Tests whose subject is gone\" carries no approval condition, while its sibling two lines up says \"(with explicit user approval)\". That implies the new case is exempt.\n\nStep 4 of the hierarchy in the same section still says \"Only consider deletion after discussion with user and with documented rationale\", with no whole-file qualifier.\n\nThe other texts say different things:\n- `testing-standards.mdc` §No Skipped Tests: \"delete it if what it tests is gone\", with no approval mentioned.\n- `testing-guide`: approval applies to \"a whole test file\".\n- `tests.mdc`: \"Broken tests MUST be fixed rather than skipped or removed\".\n\nAn agent with all of these loaded cannot tell whether removing one obsolete `test()` block needs a stop. The PR description says approval applies to whole files, so state that here. For example: \"Tests whose subject is gone (a whole file still needs the approval below)\", and scope step 4 to whole-file deletion."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/tests.mdc",
+   "line": 88,
+   "side": "RIGHT",
+   "summary": "\"Rejected by lint (not in `.tsx`)\" can be read as permission to use module mocks in component tests.",
+   "details": "`eslint.config.js` supports the factual claim. The `**/*.test.tsx` block enables only `custom/no-spy-patching` from this table, and `no-global-module-mocks` is not enabled there.\n\nThe parenthetical does not say that the ban still holds. The header in `bun-test-patterns.mdc` (\"only `no-spy-patching` checks `.tsx`\") has the same gap. This PR newly loads that rule for `.test.tsx` files, so these readers are the ones told that the check is absent.\n\nSuggested wording: \"rejected by lint; the ban also holds in `.tsx`, where lint does not check it\"."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/agents/cleaner/prompt.md",
+   "line": 33,
+   "summary": "The cleaner's verification command contradicts the test-running guidance in the skill it now preloads.",
+   "details": "The cleaner prompt ends with `bun test --preload ./tests/setup.ts --timeout=15000 ./src ./tests/adapters ./tests/domain`. This is a hand-typed multi-directory run, which `tests.mdc` forbids: \"Never hand-type `bun test <directories>` for a broad run: it can stop early and still exit 0\".\n\nThe command predates this PR. However, the PR swaps the preloaded skill to `testing-guide`, whose verify step requires `MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts` and says \"Never a bare `bun test`\". The cleaner now receives both instructions. The command also omits `packages/domain/src`, where the guide says domain tests live.\n\nSuggested follow-up: replace the command with the gated runner and recompile the agent outputs, including `.codex/agents/cleaner.toml`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/testing-standards.mdc",
+   "line": 154,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does `no-cli-execution-in-tests` still block the end-to-end checks that the unified policy allows?",
+   "details": "The policy reserves end-to-end checks for critical behavior and adds \"end-to-end spawns a subprocess\". `eslint-rules/no-cli-execution-in-tests.js` reports `exec`, `spawn` and `execAsync` calls whose command contains `cli.ts`, or `bun run` in a template literal. Its message is \"Tests should call domain functions directly, not CLI interfaces\", which is the absolute ban this PR removes from the prose.\n\nI confirmed the rule's implementation and that `eslint.config.js` imports it. I did not see its configured severity, because that part of the config was not in the window I read. If it is enabled, should the policy name the lint rule and the accepted way to write an end-to-end test, or should the lint message be updated in a follow-up?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/testing-boundaries.mdc",
+   "line": 29,
+   "lineEnd": 32,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: will the growth-justification merge gate reject this PR body?",
+   "details": "`packages/domain/src/rules/enforcement-mapping.ts` describes `require-growth-justification-before-merge.ts`. It denies `session_pr_merge` for a PR touching `.minsky/rules/` whose body has no filled-in `Size-budget justification:` section, if any touched rule is over the per-rule size ceiling, \"even if it was already over before the PR\".\n\nThis PR edits five rules. Its body has a \"Sizes\" table but no section with that name. I did not check the ceiling or the size of each rule, so this may not apply. Is any touched rule over the ceiling? If so, add the named section."
+  }
+ ],
+ "summary": "I found no blocking defects. The merged `testing-guide` keeps the step headings that `scripts/behavior-replay/behavior-actor.ts` matches in order, `test:components` accepts a partial path as documented, and the `.tsx` lint claim matches the test-file blocks in `eslint.config.js`. The main non-blocking concerns are that the rules disagree on whether deleting a single obsolete test needs approval, and that \"not in `.tsx`\" can read as permission for module mocks. The cleaner agent also has an older verification command that conflicts with the skill it now preloads. Not covered: no task spec was available, I ran no tests, and the tool budget ran out before I could check `docs/`, `src/cockpit/CLAUDE.md` or the first part of `eslint.config.js` for leftover references or rule severities.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 383680,
+  "completionTokens": 7986,
+  "cachedTokens": 262725,
+  "totalTokens": 391666
+ },
+ "promptChars": 138375
+}

@@ -1,0 +1,49 @@
+{
+ "pr": 4160,
+ "merge": "cb676bee8f215406f633984627b4ac75a2e7fa0c",
+ "run": 1,
+ "at": "2026-12-23T04:44:16.069Z",
+ "seconds": 23,
+ "files": 2,
+ "additions": 33,
+ "deletions": 13,
+ "diffChars": 4957,
+ "event": "APPROVE",
+ "summary": "The production change is a narrow pass-through of an optional `resolveIdentity` dependency into `resolveReadScope`, which already supports it. Calls that omit it behave exactly as before, and I found no blocking defects. Three non-blocking points remain: the real identity default is no longer exercised in this file, the new unidentified-cwd test cannot distinguish fail-open from a swallowed exception, and `deps` is missing from the JSDoc. No task spec was supplied, so I reviewed against the PR description only, and I could not independently reproduce its reported test runs. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/transcripts/resolve-transcript-project-scope.test.ts",
+   "line": 170,
+   "lineEnd": 180,
+   "side": "RIGHT",
+   "summary": "The only cases in this file that reached the real identity resolver now inject a stub, so the production default is no longer exercised here.",
+   "details": "The removed comment said this test ran the real `resolveProjectIdentity()` path against the process cwd. Both UUID tests now pass `resolveIdentity: resolvedIdentity`, and every other test in the file returns before identity resolution.\n\nThe tests in `packages/domain/src/project/read-scope.test.ts` that call `resolveReadScope` also always supply `resolveIdentity`. So neither file covers the fallback at `read-scope.ts`: `deps.resolveIdentity ?? ((repoPath) => resolveProjectIdentity({ repoPath }))`. If that fallback dropped `repoPath` or was miswired, both suites would still pass. I did not check whether another suite covers it.\n\nRemoving the dependency on the checkout's origin is the right call, so this does not block. A deterministic follow-up would be a `resolveReadScope` test with no `resolveIdentity`, pointed at a fixture directory whose `.minsky/config.yaml` sets `project.slug`. It would need `MINSKY_PROJECT` unset, because that variable takes precedence over the config slug."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/transcripts/resolve-transcript-project-scope.test.ts",
+   "line": 182,
+   "lineEnd": 191,
+   "side": "RIGHT",
+   "summary": "The new unidentified-cwd test cannot tell the intended fail-open path from a swallowed exception or an early guard exit.",
+   "details": "The test asserts only `toBeUndefined()`. `resolveTranscriptProjectScope` also returns `undefined` from its persistence and SQL guards and from its catch-all `catch` block. A regression that threw before or during identity resolution would therefore still pass this test. The neighbouring UUID tests catch a general failure of the shared path, but not one specific to the unidentified branch.\n\nThe stubs also ignore their `repoPath` argument, so nothing here checks which path the adapter resolves. An injected resolver that records the paths it receives, asserted to have been called once with the process cwd, would prove the intended branch was reached. That uses the new injected collaborator and needs no module spy."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/transcripts/resolve-transcript-project-scope.ts",
+   "line": 39,
+   "lineEnd": 44,
+   "side": "RIGHT",
+   "summary": "The new `deps` parameter is missing from the function's JSDoc.",
+   "details": "The JSDoc on `resolveTranscriptProjectScope` lists `@param` entries for `allProjects` and `context` only. The new fourth parameter, `deps`, is undocumented, and `explicit` was already missing. A short `@param deps` line saying it is an injection seam for identity lookup, defaulting to the real resolver, would tell production callers to leave it unset."
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 104794,
+  "completionTokens": 2791,
+  "cachedTokens": 70611,
+  "totalTokens": 107585
+ }
+}

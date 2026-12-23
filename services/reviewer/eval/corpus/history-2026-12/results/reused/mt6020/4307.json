@@ -1,0 +1,43 @@
+{
+ "pr": "4307",
+ "merge": "6c0333d0a",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/claude-cli-provider.ts",
+   "line": 259,
+   "lineEnd": 264,
+   "side": "RIGHT",
+   "summary": "An abort that lands while the CLI is itself dying but not yet reaped logs `reviewer.claude_group_cleanup_failed`, even though the exit clean-up then succeeds.",
+   "details": "The re-check path is taken only when `!running()`, and `running()` reads `exitCode`/`signalCode`, which stay `null` until Bun has processed the exit. If the request timeout or service deadline fires in that window, macOS can answer `EPERM` for the dying group while `running()` is still true. Line 264 then reports the failure at error level straight away.\n\nBehaviour stays safe: `groupSignaled` remains false, so the `child.exited` callback calls `stopTree` again and that call re-checks. The log line is still false, though, and nothing later corrects it. A group that really does survive would be reported twice, once here and once after the re-checks run out. The test `EPERM while the CLI is still running` calls `stop` once, so it does not cover the following exit clean-up.\n\nOne option is to keep the immediate `child.kill`, remember the error, and leave reporting to the exit clean-up. The trade-off is that a CLI that never exits would then go unreported, so this is a judgement call and not a merge blocker."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/claude-cli-provider.ts",
+   "line": 240,
+   "lineEnd": 248,
+   "side": "RIGHT",
+   "summary": "Delayed re-checks signal a numeric group ID up to about 1.1 s after the CLI exited, which slightly widens the ID-reuse window the function's own comment warns about.",
+   "details": "The comment above `groupSignaled` says the numeric group ID \"can disappear or be reused\". Before this PR, the group was signalled only at the abort or exit event. Now `signalGroup(-child.pid, \"SIGKILL\")` can also run 10 ms, 110 ms and 1110 ms after the first `EPERM`. If the dying group disappears between checks and the ID is reused by another process group of the same user, that group gets the SIGKILL.\n\nThis is very unlikely, because it needs a PID wrap-around inside the window. The PR measured groups gone within 1.5 ms, so the 10 ms check should normally answer `ESRCH` and end the sequence. A probe with signal 0 would not remove the race. I suggest noting the accepted risk beside `GROUP_RECHECK_DELAYS_MS`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/review-worker.ts",
+   "line": 781,
+   "lineEnd": 785,
+   "side": "RIGHT",
+   "summary": "No test in this diff covers the production wiring that names the review in the log line.",
+   "details": "The new test `a group failure is logged under the review that started the process` calls `providerReview.run(\"owner/repo#7\", ...)` itself. It proves that `spawnProviderChild` reads the store, but not that `runReviewBody` sets it. If the `callModel` wrapper were removed, every test added here would still pass and production log lines would have `review: undefined`.\n\n`deps.reviewerCaller` is already an injected seam. A test could pass a caller that records `providerReview.getStore()` and assert that it equals `owner/repo#pr delivery=id`. The effect is limited to log attribution, so this does not block."
+  }
+ ],
+ "summary": "The fix addresses the crash described. `providerTreeStopper` now catches signalling errors on every path, re-checks a dying group a bounded number of times, and reports what it cannot handle. I confirmed in `server.ts` that an unhandled rejection does call `process.exit(1)`, which the PR listed as read but not run. I found no blocking issues. The three non-blocking notes are a possible false or duplicate error log when an abort meets a CLI that is already dying, a slightly wider group-ID reuse window, and no test for the `callModel` wrapper that names the review. No task spec was available, so intent was judged from the PR description; I ran no tests, and most of `README.md` lines 1-559 was not checked for documentation impact.",
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 477013,
+  "completionTokens": 5238,
+  "cachedTokens": 339047,
+  "totalTokens": 482251
+ },
+ "promptChars": 60074
+}

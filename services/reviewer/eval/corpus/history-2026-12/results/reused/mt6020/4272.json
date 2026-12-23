@@ -1,0 +1,43 @@
+{
+ "pr": "4272",
+ "merge": "269b6e5ed",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 61,
+   "lineEnd": 63,
+   "side": "RIGHT",
+   "summary": "The shortened format rules give two conflicting orders for `mt#N` / `PR #N` on Claude Code, because the clause that scoped the second order was dropped.",
+   "details": "Line 61 says of task and PR refs on Claude Code: \"write the clean bare ref.\" Line 63 then says, with no exception: \"**Link the first mention of an entity in EVERY message where it appears**\", and that a closing message \"additionally links every pending-decision entity\". A task is an entity, so an agent on Claude Code is told both to leave `mt#2370` bare and to link it.\n\nThe old text reconciled the two in three places, and all three were removed:\n- \"This retires the old ration for these two classes\"\n- \"**So the rules below still bind for these three**: write the linked form when you hold the UUID\" (the three being `ask#N` / `mem#N` / `ws#N`)\n- \"on Claude Code its `mt#` / `PR #` classes now have little left to catch ... which is exactly the case this floor still binds for\"\n\nThe replacement keeps the short-id instruction but not the statement about which classes the per-message floor covers. This changes the instruction, not just its background, in a rule every session loads. It also undercuts the PR's claim that instructions survive \"in the same strength\".\n\n**Suggested fix:** scope line 63 explicitly, for example: \"Where no hook links the ref for you (short ids, and every ref outside Claude Code), link the first mention ...\". Apply it to the twin in `packages/domain/src/rules/corpus/cockpit-deeplinks.mdc`, regenerate the compiled copies, and refresh the hash in `rule-version-history.generated.ts`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/site/README.md",
+   "line": 94,
+   "lineEnd": 97,
+   "side": "RIGHT",
+   "summary": "The site README now says the site is offline at the top, but its `## Deploy` section still says it is deployed to Railway through the Railway adapter.",
+   "details": "The PR sets out to correct the sentences that call the marketing site live, and it names this README as one of the files fixed. Only the intro on line 3 changed. The `## Deploy` section still reads:\n\n> Deployed to Railway as its own service. Configuration lives in:\n\nand describes the config as:\n\n> `services/site/deploy.config.ts` — platform declaration (Railway adapter)\n\nBoth statements are false at HEAD. `services/site/deploy.config.ts` declares `platform: \"not-deployed\"`, gives the reason \"the marketing site is offline\", and says its `railway` block is \"kept, unread\". The file now contradicts itself, and the stale half is the section a reader would consult about deployment.\n\n**Suggested fix:** reword the section to say the site is not currently deployed, that `deploy.config.ts` declares `not-deployed` with the Railway IDs retained, and that the comment in that file explains how to bring it back."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/rules-rationale/communication-contract.md",
+   "line": 97,
+   "lineEnd": 99,
+   "side": "RIGHT",
+   "summary": "The rationale page still points to the rule's `§Altitude register §Override` heading, which this PR removed.",
+   "details": "The `## Scope — full rationale` section says \"see the rule's `§Altitude register §Override`\". The PR folded `### Default derivation`, `### Override` and `### Executive scheduled sampling` into one paragraph under `## Altitude register`, so the `§Override` heading no longer exists in the rule. The PR repaired the equivalent `§Anti-patterns` reference on this page but missed this one.\n\nRelatedly, the merged paragraph's only detail pointer is `§Default derivation`, although it also covers the override and sampling. Those have their own sections on this page (`## Override — full mechanics`, `## Executive scheduled sampling — full rationale`), which the rule no longer points to.\n\n**Suggested fix:** change the page's reference to `§Altitude register`, and have the rule name all three rationale sections."
+  }
+ ],
+ "summary": "The dead-host fix is sound: the links rule now relies on the tool-returned `link`, and the new test guards rules, skills and the shipped corpus against the retired host. Two issues block merge. The shortened `cockpit-deeplinks` rule tells Claude Code agents both to leave `mt#N` / `PR #N` bare and to link every first mention, because the scoping clause was cut. The site README also still says \"Deployed to Railway as its own service\" below its new offline notice. One stale `§Override` pointer on the rationale page is non-blocking. No task spec was supplied, so no criteria were checked; I did not run the tests, recompute the version hash, or open the other files the PR lists as still naming the dead host.",
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 382589,
+  "completionTokens": 7131,
+  "cachedTokens": 203145,
+  "totalTokens": 389720
+ },
+ "promptChars": 171854
+}

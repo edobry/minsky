@@ -1,0 +1,70 @@
+{
+ "pr": 4156,
+ "merge": "16f079e4b540b0e9f616205986737c02f8acf7e5",
+ "run": 1,
+ "at": "2026-12-23T05:09:56.064Z",
+ "seconds": 91,
+ "files": 3,
+ "additions": 510,
+ "deletions": 1,
+ "diffChars": 20248,
+ "event": "REQUEST_CHANGES",
+ "summary": "The locking and ledger integration is careful, and I found no path that admits a third cooperative lab. Two issues should be fixed before merge. `isolated()` announces `ready` and yields without checking node or Calico readiness, although the README presents it as the interface for longer checks. The advertised fail-closed paths (identity change at teardown, failed start, incomplete teardown) also have no tests, even though the injected `run` seam makes them easy to add. Non-blocking notes cover discarded stderr and the 60s `kubectl` cap, double-charged ledger memory, the unenforced base-image pin and inherited `MINIKUBE_*` variables. No task spec was available, so I reviewed against the PR description; I did not read `deploy/minikube/MIGRATION.md`, and could not verify Minikube's own runtime behaviour or the legacy lock holders.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/minikube_lab.py",
+   "line": 253,
+   "lineEnd": 255,
+   "summary": "`isolated()` prints `ready` and yields without checking that the node or Calico is Ready; only the CLI smoke path waits, and it waits just 25s.",
+   "details": "After `minikube start`, `isolated()` checks the API endpoint, creates a namespace, prints `ready ...` and yields. It never checks node readiness. The only readiness check is in `smoke()` at line 276, outside the context manager.\n\nThe new README section says the runner \"waits for a ready node\", recommends `isolated()` directly \"for a longer check\", and uses the printed `ready` as the signal to launch the second lab. A caller following that example gets a reachable API server, with no assurance that pods can be scheduled or that Calico is enforcing NetworkPolicy. A policy probe run in that window could give a false result.\n\nThe existing recipe in the same README treats this as a separate step: it waits up to 180s each for `daemonset/calico-node` and `deployment/calico-kube-controllers` after an equivalent `minikube start`. The new code has no Calico check, and `smoke()` allows only 25s for the node.\n\nThe PR's live output shows namespace isolation from a pair harness. It does not show the `--execute` path or its node wait completing.\n\n**Fix:** move the node Ready wait and the `calico-node` rollout wait into `isolated()` before the `ready` print, with a timeout comparable to the documented 180s. This also needs a longer subprocess timeout than the current 60s default in `run()`. Then include `--execute` output in the test plan."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/test_minikube_lab.py",
+   "line": 66,
+   "lineEnd": 172,
+   "summary": "The two main fail-closed guarantees, refusing teardown on identity change and preserving a failed start, have no test.",
+   "details": "The PR description promises \"unchanged node identity on teardown\" and \"Preserve ambiguous starts for inspection\". No test reaches either branch:\n\n- **Identity mismatch** (`minikube_lab.py:257-258`): the fake `docker inspect` always returns the same `Id` and port for a node, so `inspect(profile, run) != original` is never true. If the guard were deleted, every test would still pass and `minikube delete` would run against a replaced node.\n- **Failed or partial start** (`minikube_lab.py:210-227`): the fake `minikube start` always succeeds. Nothing asserts that a failed start leaves the run directory, skips `minikube delete`, releases the reservation and blocks the next launch.\n- **Incomplete teardown** (`minikube_lab.py:268-269`): only the pure `remaining()` helper is tested. Nothing checks that `home` is kept when resources survive deletion.\n\nA related untested case is a node that stopped during the probe. If Docker then reports no published ports, `identity()` fails at `ports[\"8443/tcp\"]` with a bare `KeyError` instead of the intended refusal message.\n\n**Fix:** the existing injected `run=` seam makes these cheap to add. Change a node's `Id` inside the block, then assert the refusal, that no delete was issued and that the marker remains. Make `start` raise after adding the node, then assert the evidence remains and a second `launch()` is refused. Make `delete` leave a resource, then assert `home` survives."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/minikube_lab.py",
+   "line": 66,
+   "lineEnd": 78,
+   "summary": "`run()` discards stderr and caps every yielded `kubectl` call at 60s, which limits the \"longer check\" use case.",
+   "details": "On failure, `run()` raises only `f\"{args[0]} {args[1]} exited {code}\"`. For the yielded client, `args[1]` is always `--kubeconfig`, so every failure reads `kubectl --kubeconfig exited 1`, with neither the subcommand nor the reason. A failed `minikube start` also loses its stderr, although the README tells operators to reconcile the preserved evidence.\n\nThe yielded `kubectl(*args)` also exposes no timeout or stdin input. A call such as the 120s pod wait in `deploy/minikube/POSTGRES.md` would be killed at 60s, and there is no way to pass a manifest as `input`.\n\nSuggestion: raise a structured error carrying the return code, the subcommand and a bounded stderr field, and let `kubectl` accept `timeout` and `input` keywords."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/minikube_lab.py",
+   "line": 194,
+   "lineEnd": 198,
+   "summary": "Each running lab is charged about 8 GiB in the shared ledger for its whole lifetime, which can make unrelated eval jobs refuse.",
+   "details": "The reservation is made without a `job_dir`, and the Minikube container carries no `minsky.reservation` label. `View.owner()` in `evals/agent/capacity.py` therefore cannot attribute the node to its reservation. `View.free()` subtracts the node's 4096 MiB limit as external load and the 4096 MiB reservation as well.\n\nTwo labs are charged 16384 MiB while using at most 8192 MiB. `evals/README.md` cites a Mac with about 16 GiB for Docker. There, the budget after 1 GiB of headroom is about 15360 MiB, so with both labs up `pilot/matrix.py` and `./dev-pilot` would see negative free memory and refuse.\n\nThe new README mentions conservative *admission*, but not this ongoing effect on other jobs. Please document it, or follow up with a way to attribute the node to its reservation.\n\nThe disk check has a similar bias: `fits()` always demands room for two profiles, even when the first lab has already used its share."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/minikube_lab.py",
+   "line": 210,
+   "lineEnd": 226,
+   "summary": "The pinned kicbase digest is used only for the `df` probe and is never passed to `minikube start`.",
+   "details": "`BASE` pins a kicbase digest, and preflight proves that image is cached by running it with `--pull=never`. The `minikube start` arguments contain no `--base-image`, so the node uses whichever base image the installed Minikube selects. With a different Minikube version, preflight could pass and the start could still download another image while holding the exclusive tools lock, using disk the preflight did not account for.\n\nSuggestion: pass `--base-image={BASE}`, or compare the created container's image with `BASE` in `identity()`.\n\nNEEDS VERIFICATION: does the fresh `MINIKUBE_HOME` also make each run download the Kubernetes preload again? I could not check Minikube's cache behaviour from the repository. If it does, that belongs in the disk and time estimates."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/minikube_lab.py",
+   "line": 108,
+   "lineEnd": 116,
+   "summary": "`default_settings()` rejects only `MINIKUBE_PROFILE`, while other `MINIKUBE_*` variables are passed through to `minikube start`.",
+   "details": "The child environment is `dict(environ, ...)`, so any other `MINIKUBE_*` variable in the operator's shell reaches `minikube start`. The command line fixes CPU, memory, driver, CNI and Kubernetes version, but not options such as node count, addons or extra published ports.\n\nNEEDS VERIFICATION: if Minikube honours an environment setting such as `MINIKUBE_NODES`, a lab could start more than one container. `identity()` inspects only the container named after the profile, so it would not notice extra nodes, and the two-node bound would not hold.\n\nSuggestion: drop inherited `MINIKUBE_*` variables when building `env`, or refuse when any are set."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 269454,
+  "completionTokens": 10909,
+  "cachedTokens": 185433,
+  "totalTokens": 280363
+ }
+}

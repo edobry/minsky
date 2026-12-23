@@ -1,0 +1,28 @@
+{
+ "id": 21,
+ "variant": "claim",
+ "pr": 4077,
+ "at": "2026-12-23T07:22:22.111Z",
+ "seconds": 19,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | src/adapters/shared/commands/capacity.ts:196 wires in a SQLite ledger, and `assessProviderCapacity` in packages/domain/src/capacity/provider-assessment.ts commits redemptions to it whenever `confirmedUsed` is non-empty. The header at capacity.ts:5 and the `capacity.assess` entry in packages/shared/src/tool-effect.ts still say `reads`, the latter claiming its only write is the snapshot cache, which this change made untrue. The effect is small: src/adapters/mcp/shared-command-integration.ts and src/mcp/command-mapper.ts forward `mutating` and `readsPresence`, not this classification, and tool-effect.ts names transcript-view weighting as its consumer. I could not search the whole repository for other consumers, and the user-facing description says \"Advisory only; changes no settings\" rather than literally \"read-only\".",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/capacity.ts",
+   "line": 196,
+   "side": "RIGHT",
+   "summary": "`capacity.assess` can now durably record redemptions, but it is still classified `reads` with a justification that is no longer true.",
+   "details": "Line 196 wires a file-backed SQLite reset ledger into the live command. When `resetEvidence.confirmedUsed` is non-empty, `assessProviderCapacity` calls `ledger.commit`, which inserts rows into `reset_spent_v2`. This is state the caller asked to record, and it changes later answers.\n\nThe file header (line 5) still says the tool is classified `reads`. `packages/shared/src/tool-effect.ts` still maps it to `reads`, with the comment that \"its only write is the private local snapshot cache\". That module defines the verdict by whether the tool changes state the caller asked to change, and it leans towards `mutates` for argument-dependent writers such as `mcp.restart`.\n\nThe effect is small. The MCP registration path I read forwards `mutating` and `readsPresence`, not this classification, and the module's documentation names transcript-view weighting as its consumer. The write is local, private and happens only when confirmations are supplied.\n\nSuggested fix: classify the command as `mutates`, update the table comment, the header and the registration test, and mention in the command description that `confirmedUsed` is retained."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 248621,
+  "completionTokens": 2382,
+  "cachedTokens": 142357,
+  "totalTokens": 251003
+ }
+}

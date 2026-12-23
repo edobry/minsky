@@ -1,0 +1,58 @@
+{
+ "pr": 3978,
+ "merge": "4a857067c0158626a9ec7ec123cbb9482eceb3f2",
+ "run": 1,
+ "at": "2026-12-23T03:38:00.521Z",
+ "seconds": 46,
+ "files": 8,
+ "additions": 1102,
+ "deletions": 175,
+ "diffChars": 64203,
+ "event": "REQUEST_CHANGES",
+ "summary": "The patch-header parsing, malformed-input handling and per-file preview budgeting are sound and well tested, and `SPEC.md` was updated to match. One blocking gap remains: under Codex the project root falls back to the payload `cwd`, and `projectRootFor` accepts it without checking for a `tsconfig.json`. This repo's own `types.ts` documents `cwd` as routinely a subdirectory, and in that case the edit check is skipped and `typecheck-on-stop.ts` passes without checking anything. Non-blocking notes cover the missing per-root timeout, an undisclosed root-selection change for Claude edits outside the project, and an inaccurate \"no fs\" comment. No task spec was provided, so no criteria were verified, and I did not check the Codex grammar against its upstream source.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/edited-file-paths.ts",
+   "line": 152,
+   "lineEnd": 156,
+   "side": "RIGHT",
+   "summary": "When Codex's `cwd` is a repo subdirectory, `projectRootFor` returns that subdirectory without checking for a tsconfig, so neither the edit check nor the Stop gate runs.",
+   "details": "Rule 2 returns `fallbackRoot` for any file inside it and never calls `hasConfig(fallback)`. The docstring justifies this by calling `fallbackRoot` \"the harness project dir\" and saying the check \"has always run from the top\". That holds for `CLAUDE_PROJECT_DIR`. It does not hold for the new `input.cwd` fallback in `typecheck-on-edit.ts`, which is the Codex path this PR adds.\n\nThis repo documents the opposite about `cwd`. `.minsky/hooks/types.ts` (Repo-root resolution section, mt#2700/mt#2710) says: \"`input.cwd` tracks the harness SHELL's working directory, which is routinely a SUBDIRECTORY of the repo\".\n\n**Failure scenario** (no `CLAUDE_PROJECT_DIR`, payload `cwd` = `<repo>/src`, patch header `*** Update File: cli.ts`):\n\n1. The path resolves to `<repo>/src/cli.ts`, which is inside the fallback, so the root is `<repo>/src`. I listed `src/` at HEAD and it has no `tsconfig.json`.\n2. The edit hook looks for tsgo under `<repo>/src/node_modules`, finds none, and emits \"skipped — no tsgo binary ... Run `bun install` there\". That is the wrong remedy for a subdirectory.\n3. `<repo>/src` is written to the state file. `typecheck-on-stop.ts` then hits `if (!existsSync(`${root}/tsconfig.json`)) continue;`, checks nothing, deletes the state file and exits 0.\n\nThe type error passes the Stop gate, which is the class of miss this PR sets out to close. The same happens when `cwd` is a parent directory holding several projects: every file is assigned to the config-less parent even if its own project has a tsconfig.\n\nThe tests miss this because every e2e payload sets `cwd` to the directory containing `tsconfig.json`, and the unit test for the inside-fallback case uses a probe that reports no config at the fallback yet still expects the fallback.\n\n**Suggested fix:** resolve the Codex fallback to a real project root before grouping, for example with the existing `findRepoRoot(input.cwd)` from `./types`. Also apply the inside-fallback shortcut only when `hasConfig(fallback)` is true, otherwise use the ancestor walk. A plain nearest-tsconfig walk is not enough for nested packages such as `packages/domain`, which has a `tsconfig.json` but no `node_modules` at HEAD. Add tests with `cwd` set to a subdirectory and to a multi-project parent."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/typecheck-on-edit.ts",
+   "line": 97,
+   "lineEnd": 101,
+   "side": "RIGHT",
+   "summary": "Compiler runs are now sequential across roots with no per-root timeout, and output is written only after the last one, so one slow root can lose every root's diagnostics.",
+   "details": "`execSync([tsgo, \"--noEmit\"], { cwd: projectRoot })` passes no `timeout`, and `writeOutput` is called once after the loop. `.claude/settings.json` gives this hook a 30s host cap. Before this PR there was one run per invocation; now there is one per root. If the second root hangs or is slow, the host kills the hook and the first root's completed diagnostics are never emitted.\n\n`typecheck-on-stop.ts` already handles this with `PER_ROOT_TIMEOUT_MS = 15_000` and a `result.timedOut` branch. Consider a per-root budget here as well, with a \"timed out, not checked\" message for that root. Without a `timedOut` branch, a timed-out run would reach `summarizeTypecheckOutput` and could read as \"0 error(s) in other files\". The Stop hook still checks the tracked roots, so this affects feedback rather than the gate."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/typecheck-on-edit.ts",
+   "line": 62,
+   "lineEnd": 64,
+   "side": "RIGHT",
+   "summary": "Root selection also changes for Claude Code edits outside the project dir, which widens what the Stop hook can block on, and the PR description does not say so.",
+   "details": "Previously any non-session file was assigned to `CLAUDE_PROJECT_DIR`. Now a Claude `Edit` of a `.ts` file outside that directory is assigned to its nearest tsconfig ancestor, and that root is written to the state file. `typecheck-on-stop.ts` then runs a full check there and exits 2 on any error, including errors that already existed in that other project.\n\nThis is arguably more correct, and `SPEC.md` step 4 documents the new rule. However, the PR description says only that Codex edits are now checked \"the same way Claude edits are\" and that \"Stop policy is unchanged\". The Stop code is unchanged, but the set of roots it can block on is larger for Claude users. Please state this in the description. The Claude e2e case covers only a file inside `CLAUDE_PROJECT_DIR`, so a case for an outside file would pin the intended behavior."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/edited-file-paths.ts",
+   "line": 23,
+   "lineEnd": 26,
+   "side": "RIGHT",
+   "summary": "The module header says \"Pure: no fs, no spawn\", but the next lines import `existsSync` and `hasTsconfig` uses it by default.",
+   "details": "`projectRootFor` defaults `hasConfig` to `hasTsconfig`, which calls `existsSync`, so the module does read the filesystem. The PR description repeats the claim (\"pure library\"). Reword it to something like \"no fs writes, no spawn; the only fs read is the injectable `hasTsconfig` probe\", then regenerate the `.claude/hooks` copy."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 470077,
+  "completionTokens": 5573,
+  "cachedTokens": 367053,
+  "totalTokens": 475650
+ }
+}

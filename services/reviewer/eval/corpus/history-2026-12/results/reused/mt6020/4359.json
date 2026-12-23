@@ -1,0 +1,39 @@
+{
+ "pr": "4359",
+ "merge": "bd25ca6bf",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/rules-rationale/cockpit-deeplinks.md",
+   "line": 36,
+   "summary": "The new behavior of web links on the desktop is undocumented, although this doc has a section on exactly that case.",
+   "details": "This PR changes what five existing page addresses do. On this Mac, a load from an unbranded Chromium through the Tailscale address now runs `/usr/bin/open`, redirects with a 303 to `/opened-in-app/<type>/<id>`, and never serves the SPA. It also adds `?view=web` as an opt-out.\n\nI read `docs/rules-rationale/cockpit-deeplinks.md` in full. Its section `Claude app chats use web links` explains why Claude app chats use the web `link` and covers the phone and desktop surfaces. It says nothing about the desktop pane blocking the Cockpit's scripts, the handoff to the Cockpit app, the short page, or `?view=web`. The only descriptions are the module header in `src/cockpit/open-in-app.ts` and one route line in `src/cockpit/server.ts`.\n\nThis matters because recognition depends on undocumented Claude app behavior that the PR says can change with any update. The same doc section already has a re-check recipe for the `minsky://` exception, and this mechanism needs one too.\n\n**Fix:** add a short paragraph to that section covering:\n- what happens on a desktop click, and the conditions for it (local server only, macOS, forwarded from this Mac's own Tailscale address, unbranded Chromium);\n- the known side effect for other unbranded Chromiums;\n- the `?view=web` opt-out;\n- how to re-check after a Claude app update, for example by reading the `[cockpit] item page loaded from this Mac` log entry."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/open-in-app.ts",
+   "line": 138,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the placeholder-brand regex miss Chromium versions that send `Not_A Brand` or `Not?A_Brand`, leaving the pane white again?",
+   "details": "The placeholder check is `/^\\W*Not\\W?A\\W?Brand$/i`. In JavaScript `\\W` excludes `_`, so `\"Not_A Brand\"` and `\"Not?A_Brand\"` do not match. Either one is then treated as a real browser name, `isUnnamedChromium()` returns false, and the pane gets the normal page, which is the white page this PR is meant to fix.\n\nFrom my knowledge of Chromium, not from anything in this repository, the two separators are picked by major version from an 11-character list that includes `_`. Chrome 120 and 131 sent `\"Not_A Brand\"`, and Chrome 130 sent `\"Not?A_Brand\"`. The PR's own Chrome 159 sample, `\"Not/A)Brand\";v=\"8\"`, fits that rule. If it still holds, 2 of every 11 major versions fail, including 152, 153, 163 and 164. The feature would then break and recover as the Claude app updates its Electron.\n\nI could not ground the Chromium behavior in a repo-declared version, so this is not blocking. The regex gap itself is certain from the code, and the fix is tiny:\n\n```ts\n/^[\\W_]*Not[\\W_]?A[\\W_]?Brand$/i\n```\n\nPlease also add test cases for `\"Not_A Brand\"` and `\"Not?A_Brand\"`. The current tests use only `\"Not)A;Brand\"`, so they cannot catch this."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/open-in-app.ts",
+   "line": 137,
+   "side": "RIGHT",
+   "summary": "A missing or unparseable `Sec-CH-UA` header counts as an unnamed Chromium, which contradicts the stated rule that unclear requests get the normal page.",
+   "details": "`readBrands()` returns `[]` when the header is absent or when nothing in it matches the pattern. `[].every(...)` is `true`, so any request with `Chrome/` in its user agent and no readable brand list opens the app, provided the other checks pass.\n\nThe module header says a request that \"cannot be judged\" goes to the normal page, and describes the pane as a Chromium \"that names no brand in `Sec-CH-UA`\". An absent header is a case that cannot be judged: a branded browser whose client hints are stripped by an extension or privacy setting would look the same.\n\nThe test `works over the Mac's IPv6 address, and when the browser sends no brand list` shows this is deliberate, but neither the code nor the PR explains why. Either require at least one brand (for example, that `Chromium` is present), or state in the `isUnnamedChromium` comment that an absent list is accepted and why the pane might omit it."
+  }
+ ],
+ "summary": "The implementation is careful: ids are validated strictly, `open` is called without a shell, the check is mounted before the SPA fallback and only on the local server, and the tests cover many negative cases. One blocking item remains: five existing page addresses now behave differently on this Mac, and `docs/rules-rationale/cockpit-deeplinks.md`, which has a section on this case, does not say so. Please also check the placeholder-brand regex in the same round, because it cannot match names containing `_` and may miss the pane on some Chromium versions. Coverage gaps: no task spec was supplied, so its criteria were not checked, `docs/architecture/cockpit.md` was only partly readable, and the PR itself says the real Claude pane and Tailscale Serve path are untested.",
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 326524,
+  "completionTokens": 7103,
+  "cachedTokens": 227492,
+  "totalTokens": 333627
+ },
+ "promptChars": 76213
+}

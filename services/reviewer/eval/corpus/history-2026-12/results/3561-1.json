@@ -1,0 +1,109 @@
+{
+ "pr": 3561,
+ "merge": "ef573683b186dca59898e349ae50a6a101abd993",
+ "run": 1,
+ "at": "2026-12-23T02:45:19.259Z",
+ "seconds": 89,
+ "files": 10,
+ "additions": 1826,
+ "deletions": 63,
+ "diffChars": 88223,
+ "event": "REQUEST_CHANGES",
+ "summary": "The diagnosis is sound and pairing the outcome write with the alert is a good seam, but the suppression logic can silence the failures this PR exists to surface. Concurrent failures suppress each other (a simultaneous outage can yield zero asks), dedup keys on prior failures rather than prior alerts, any tracker row at the same HEAD suppresses unrelated errors, and skip rows pollute the `unclassified` key. Separately, thrown boot-recovery failures still publish no check run, although the README says they do. The sequential tests and the totally ordered replay do not exercise the concurrency case, so the 37-ask figure does not rule it out. These five BLOCKING findings need fixing before merge; no task spec was provided, so no criteria were verified.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/failure-alert.ts",
+   "line": 346,
+   "lineEnd": 355,
+   "side": "RIGHT",
+   "summary": "Concurrent failures suppress each other, so a simultaneous repo-wide outage can produce zero asks.",
+   "details": "`recordReviewFailure` first awaits `updateOutcome` (writing its own row), then queries priors with only `ne(deliveryId, currentDeliveryId)` and `processedAt > cutoff`. There is no \"earlier than me\" bound, so a failure that landed at the same moment counts as a prior.\n\n**Failure scenarios:**\n- Four or more PRs fail together with the same class. All four rows are written before any of the prior queries run. Each caller then sees 3 other distinct PRs, so `alreadySystemic` is true for every one and all return `suppressed_duplicate`. No failure is ever the \"tipping\" one, and the operator gets **zero** asks.\n- Two deliveries for the same PR fail together. Each sees the other as `priorOccurrencesOnPr = 1`, and both are suppressed.\n\nThis is a realistic path. `recoverPendingReviews` in `boot-recovery.ts` dispatches up to 20 rows detached in one loop, so a credits or TLS outage at boot makes them fail nearly together. By the PR's own count, boot recovery is 33 of the 88 failures.\n\nThe tests and the replay cannot catch this. AT4 feeds strictly sequential priors, and `replay-failure-alerting.ts` uses `rows.slice(0, index++)`, which imposes a total order that production does not have. The 37-ask figure therefore does not cover this case.\n\n**Fix:** impose a total order. Count only rows whose `(processedAt, deliveryId)` sorts strictly before the current row's persisted value, or claim the alert key atomically. Add a test where N rows are all visible to all N callers and assert that at least one ask is emitted."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/failure-alert.ts",
+   "line": 487,
+   "lineEnd": 498,
+   "side": "RIGHT",
+   "summary": "Suppression keys on prior failures rather than prior alerts, so a failed emit or an ongoing condition silences later alerts.",
+   "details": "The module header says the query answers \"have I already alerted for this key?\". It actually answers \"did this key already *fail*?\". Those differ in two cases:\n\n1. **The first emit did not land.** `emitReviewFailureAlert` can return `\"failed\"` or `\"skipped\"`, and `askEmitter` can be absent (`\"no_emitter\"`). The `failed_at_reviewer` row exists regardless, so each repeat inside the window is suppressed as a duplicate of an ask that was never created. The sibling path guards against exactly this: the dedup comment in `sweeper.ts` says it must not mark the circuit `alerted` when the emit failed transiently, because that \"would permanently suppress surfacing once the substrate recovers\".\n2. **The window slides.** Suppressed failures also count as priors. A PR that fails every 50 minutes produces one ask and then none, for as long as the condition lasts. A systemic outage with 3 or more PRs always in the trailing hour likewise goes silent after the tipping ask.\n\nThis contradicts the new README text, \"One Ask per `(owner, repo, PR, error_class)` per 60 minutes\", which promises a re-alert each window.\n\n**Fix:** record the alert outcome durably (for example an `alerted` marker in the row's `errorDetails`) and suppress only on priors that produced an ask inside the window. Add tests for \"first emit failed, second failure still alerts\" and \"condition persists past 60 minutes, re-alerts\"."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/failure-alert.ts",
+   "line": 380,
+   "lineEnd": 399,
+   "side": "RIGHT",
+   "summary": "`isOwnedByCircuitBreaker` matches any tracker row at the head SHA, so failures the breaker will never alert on are suppressed.",
+   "details": "The probe filters only on `(owner, repo, prNumber, headSha)`. It ignores `circuitOpen`, `lastFailureAt` and whether the current error is a submission failure at all. Two gaps follow:\n\n- **Unrelated failure on the same HEAD.** A 422 on submit writes a row with `consecutive_count = 1` and `circuit_open = false` (`CIRCUIT_BREAKER_THRESHOLD` is 2 in `submission-failure-tracker.ts`). If a later review of that HEAD dies on `provider_credits_exhausted` or a timeout, this returns `suppressed_circuit_breaker`. The breaker does not own that failure: pre-submit errors never increment the count, so the circuit may never open. The row is deleted only by a successful submission on that HEAD, so the suppression has no time limit.\n- **Breaker never trips.** A single submit failure followed by a new push leaves the row at count 1. `listOpenCircuitsForPRs` selects only `circuitOpen = true`, so no breaker alert fires, and this path has already declined to alert.\n\nThis recreates the silent failure the PR sets out to remove. The AT5 test stubs a bare `{ id }` row, so it cannot distinguish these cases.\n\n**Fix:** establish that the tracker row records *this* failure, for example by matching its `lastMessage` (stored truncated to 500 characters) and a recent `lastFailureAt`. Also decide explicitly what happens when the circuit is not open. Add a test with a stale 422 row plus a credits failure, expecting `emitted`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/failure-alert.ts",
+   "line": 357,
+   "lineEnd": 365,
+   "side": "RIGHT",
+   "summary": "Skips stored as `failed_at_reviewer` and unrelated unknown errors share the `unclassified` key, so they can suppress real novel failures.",
+   "details": "`fetchPriorFailures` counts every `failed_at_reviewer` row. In `server.ts`, this PR deliberately keeps writing `result.status === \"skipped\"` as `failed_at_reviewer` with the skip reason as its message, and its comment names `concurrent_inflight` as the common case. That string matches no rule, so it is classified as `unclassified`.\n\n**Consequences:**\n- A `concurrent_inflight` skip on PR X, followed within the hour by a real unrecognized error on PR X, gives `priorOccurrencesOnPr = 1`. The real failure is suppressed.\n- Skips on 3 PRs make `unclassified` \"already systemic\", which suppresses every unrecognized failure on every PR.\n- Even without skips, three *different* unknown errors on three PRs are reported as one \"repo-wide condition\", and the fourth is dropped. `unclassified` is a catch-all, not a single condition, and novel errors are the ones an operator most needs to see.\n\n**Fix:** exclude skip rows from the priors, for example by persisting a distinguishing field in `errorDetails` on the skip branch and filtering on it. For `unclassified`, include a normalized message fingerprint in the dedup key and do not apply the systemic rule across differing messages. Add a test with a `concurrent_inflight` prior and a genuine unknown error."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/boot-recovery.ts",
+   "line": 366,
+   "lineEnd": 379,
+   "side": "RIGHT",
+   "summary": "Thrown boot-recovery failures still publish no failing check run, contrary to the README and the PR's stated SC7 goal.",
+   "details": "`publishFailureCheckRunSafe` is a closure inside `createApp` and is called only from the `.catch` of the live webhook path in `server.ts`. The boot-recovery `.catch` calls `recordReviewFailure` and nothing else, and `runReview` rethrows without reaching `finalizeReviewError`. A recovered review that throws therefore leaves no durable mark on the PR.\n\nThe PR itself argues that a seam covering only `server.ts` leaves about 38% of the class dark (33 of 88 rows are `boot_recovery`), and then ships the check-run half with that same gap.\n\nThe new README text is false for this path: \"A review that throws now also publishes a failing `minsky-reviewer/findings` check run on the PR head\". It goes on to tell operators that the check run is \"the signal that survives\" when they wonder whether the reviewer ran.\n\n**Fix:** move the helper out of `createApp` into a shared module and call it from the boot-recovery `.catch` too, using `target.headSha`. Inject the publisher so both call sites can be tested."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/server.ts",
+   "line": 248,
+   "side": "RIGHT",
+   "summary": "The new call-site wiring in `server.ts` and `boot-recovery.ts` has no tests; SC7 is tested only at the pure payload builder.",
+   "details": "The tests cited for AT7/SC7 call `buildCheckRunPayload` directly. They would still pass if the `publishFailureCheckRunSafe` call were deleted from the `.catch`. The diff also adds no test that the `skipped` branch avoids alerting, or that `recoverPendingReviews` forwards `askEmitter` (`boot-recovery.test.ts` is unchanged and never passes one).\n\nPassing an emitter and a check-run publisher as injected dependencies would let tests assert on what they receive, without patching modules."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/failure-alert.ts",
+   "line": 526,
+   "side": "RIGHT",
+   "summary": "An emitter outcome of `\"skipped\"` is reported as `\"failed\"`.",
+   "details": "`return emitted === \"created\" ? \"emitted\" : \"failed\"` collapses `\"skipped\"` (asks repository unavailable) into `\"failed\"`. `ReviewFailureAlertOutcome` is documented as explaining why an alert did or did not fire, and the sweeper treats these two outcomes differently. Mapping `\"skipped\"` to `\"no_emitter\"` or to its own value would keep a degraded boot distinguishable from a create error."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/failure-alert.ts",
+   "line": 346,
+   "side": "RIGHT",
+   "summary": "The prior-failure query loads each full webhook `body` to read three fields.",
+   "details": "`fetchPriorFailures` selects the whole `body` JSONB for every failure in the window, though `extractPrCoordinates` needs only the repo name and PR number. The 60-minute window bounds the row count, so this is not a growth problem, but each stored `pull_request` payload is transferred and parsed in full on every failure. Projecting the needed paths in SQL would avoid that."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/db/client.ts",
+   "line": 12,
+   "lineEnd": 20,
+   "side": "RIGHT",
+   "summary": "The JSDoc for `resolveConnectionString` is now detached from its function.",
+   "details": "The new exports were inserted between the existing \"Resolve Postgres connection string from environment variables\" block and `resolveConnectionString()`. That leaves two consecutive JSDoc blocks above `CONNECTION_STRING_ENV_VARS` and none on the function. Move the original block back down to the function."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "services/reviewer/src/failure-alert.ts",
+   "line": 20,
+   "lineEnd": 31,
+   "side": "RIGHT",
+   "summary": "Sweeper-retriggered reviews that die before submission still reach nobody.",
+   "details": "`retriggerViaRunReview` in `sweeper.ts` calls `runReview` directly. On a throw it only logs `sweeper.retrigger_failed`: no `failed_at_reviewer` row, no ask, no check run. On a returned `error` status it logs `sweeper.retrigger_success`.\n\nThe four sites covered here are therefore all the `failed_at_reviewer` *writers*, not all the pre-submission failure paths, and the 88-row measurement cannot see the sweeper's share. This predates the PR. It deserves a follow-up task and a sentence in the new module header or README so the coverage claim is not over-read."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 446356,
+  "completionTokens": 10979,
+  "cachedTokens": 308458,
+  "totalTokens": 457335
+ }
+}

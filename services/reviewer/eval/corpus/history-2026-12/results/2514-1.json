@@ -1,0 +1,65 @@
+{
+ "pr": 2514,
+ "merge": "dc526fe5e36862e619715a24da7e0a6b66e241b0",
+ "run": 1,
+ "at": "2026-12-23T03:28:14.328Z",
+ "seconds": 86,
+ "files": 5,
+ "additions": 364,
+ "deletions": 5,
+ "diffChars": 23181,
+ "event": "REQUEST_CHANGES",
+ "summary": "Walking the `cause` chain is the right approach for the Drizzle-wrapped error, and the route-level 503/500 tests are useful. Three issues block merge. The classifier omits `ECIRCUITBREAKER` and `EDBHANDLEREXITED`, which this daemon already treats as DB-down, so those outages still return 500. `retry: false` lets one failed poll unmount the composer and lose the operator's draft, including right after a 503 on send. The self-healing claim is untested, although a panel-level test is feasible in the existing file. No task spec was provided, so no criteria were verified, and I did not review the first 479 lines of `docs/architecture/cockpit.md`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/persistence/postgres-retry.ts",
+   "line": 213,
+   "lineEnd": 223,
+   "side": "RIGHT",
+   "summary": "`isDatabaseUnavailableError` misses outage codes the cockpit daemon already treats as DB-down (`ECIRCUITBREAKER`, `EDBHANDLEREXITED`), so those outages still return 500.",
+   "details": "The new predicate delegates each link to `isPgRetryableConnectionError`. Its code list (`PG_RETRYABLE_CONNECTION_CODES`, plus `53300`) contains only `CONNECTION_CLOSED`, `CONNECTION_ENDED`, `CONNECTION_DESTROYED`, `ECONNRESET` and `EPIPE`.\n\nThe same daemon already has a DB-down classifier: `isDbDegradationError` in `src/commands/cockpit/start-command.ts`, whose `DB_ERROR_CODES` also includes `ECIRCUITBREAKER` and `EDBHANDLEREXITED`. `docs/persistence-configuration.md` (section on circuit-breaker degradation mode) documents these as DB-layer errors.\n\n**Failure scenario:** the Supavisor circuit breaker trips and a thread query rejects with a Drizzle wrapper whose cause has code `ECIRCUITBREAKER`. The predicate returns `false`, the route answers 500, and the panel shows the misleading \"Failed to load discussion\" copy this PR is meant to remove.\n\nConnect-phase codes such as `CONNECT_TIMEOUT`, `ECONNREFUSED` and `ETIMEDOUT` are absent too, although they plainly mean the database cannot be reached.\n\nThe docblock argues that \"safe to retry\" and \"database is down\" are independent questions, but the code still answers the second with the first question's allow-list.\n\n**Fix:** give the availability predicate its own positive code set: the retry codes plus the circuit-breaker and connect-phase codes. Share it with `isDbDegradationError` so the daemon does not hold two divergent definitions of the same condition. Add a wrapped-error test for each added code."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/widgets/EntityThreadPanel.tsx",
+   "line": 288,
+   "side": "RIGHT",
+   "summary": "`retry: false` combined with the `isError` early return means one failed poll unmounts the composer and destroys the operator's draft.",
+   "details": "When a refetch fails after an earlier success, the query enters the error state while `query.data` is still cached. The panel checks `query.isError` first and returns either the notice or `ErrorState`, so the conversation and `DrivenSessionComposer` both unmount. The composer keeps its draft in local `useState`, so the typed text is lost.\n\nThe early return existed before, but this PR makes it much easier to hit. The `QueryClient` in `src/cockpit/web/main.tsx` sets no `retry`, so the library's default retries previously absorbed brief failures. Now a single failed 3-second poll is enough. `retry: false` also applies to every error, including 500s and network blips, while its comment only justifies the 503 case.\n\n**The send path is hit directly:**\n1. The operator presses Send during an outage and the POST returns 503.\n2. `onSettled` invalidates the thread query, and the refetch also returns 503.\n3. The panel switches to the notice and the composer unmounts.\n\nThe comment added in `postEntityThreadMessage` says the composer copy tells the operator their message is preserved. In this flow both that error copy and the draft disappear. The existing draft-preservation test does not catch it because its GET stub keeps succeeding.\n\n**Fix:** when `query.data` exists, keep rendering the thread and composer and show the outage notice inline. Use the full-panel notice or error only when there is no cached data. Add a test where the thread loads, a draft is typed, POST and GET both return 503, and the draft survives."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/widgets/EntityThreadPanel.test.tsx",
+   "line": 322,
+   "lineEnd": 361,
+   "side": "RIGHT",
+   "summary": "The self-healing behavior has no test, and the stated reason for deferring it does not hold.",
+   "details": "The PR claims the thread returns by itself once the daemon recovers. No test makes a 503 clear: each new panel test stubs one constant status and checks the first render.\n\nThe description defers this to mt#3452 because it \"needs an `AskPage`-level render\". It does not. `renderPanel()` in this file already mounts `EntityThreadPanel` alone with a real `QueryClient`, and the polling lives in that component.\n\n**Fix:** add a panel-level test whose fetch stub returns 503 first and a valid thread afterwards. Assert that the database notice appears and is then replaced by the thread without a remount. The poll interval is 3 seconds and the component suite runs with a 15-second timeout, so this fits with a longer `waitFor` timeout."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/widgets/EntityThreadPanel.tsx",
+   "line": 317,
+   "lineEnd": 331,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the database notice flicker back to \"Loading discussion…\" on every poll when no data was ever loaded?",
+   "details": "In TanStack Query v5, my understanding is that starting a fetch with no cached data resets the query from `error` to `pending`. I could not check the installed library source with the tools available.\n\nIf that is right, a panel first opened during an outage would alternate between the notice and the loading spinner every 3 seconds. If queries hang before failing, the spinner would be on screen most of the time. The new test would not notice, because it only waits for the notice to appear once.\n\nPlease check this with a delayed 503 stub across two polls. If it reproduces, keep the last unavailable state visible while refetching."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/routes/entity-threads.ts",
+   "line": 366,
+   "lineEnd": 367,
+   "summary": "If the task service cannot be built during an outage, the route answers 404 \"not found\" instead of 503.",
+   "details": "`getServerTaskService()` in `src/cockpit/db-providers.ts` catches every construction error and returns `null`. `buildSeedForEntity` turns that into a `null` seed, and the handler answers 404 `task <id> not found`. The ask branch does the same when `getServerAskRepository()` returns `null`.\n\nThese paths never throw, so the new 503 classification cannot see them. They predate this PR, but they mislabel the same condition. A follow-up could throw a typed unavailable error when the service or repository is missing, and keep `null` for an entity that really does not exist."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 579489,
+  "completionTokens": 10781,
+  "cachedTokens": 460069,
+  "totalTokens": 590270
+ }
+}

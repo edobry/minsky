@@ -1,0 +1,48 @@
+{
+ "pr": 4125,
+ "merge": "44d01194bb4d9bc73beb2a4b441dc43a16f18441",
+ "run": 1,
+ "at": "2026-12-23T03:12:34.355Z",
+ "seconds": 76,
+ "files": 13,
+ "additions": 1234,
+ "deletions": 119,
+ "diffChars": 79516,
+ "event": "REQUEST_CHANGES",
+ "summary": "The single-claim receipt design is sound: the consuming update is conditional, and stale metadata writes cannot restore a consumed receipt. Two in-scope defects block merge. A `blocking: true` Ask that policy closes, or that routes to a non-operator target, returns a misleading `unarmed` result, which the new rules turn into a dead stop. The scope digest also hashes object-valued `option.value` without canonicalizing it, so `jsonb` key reordering can disarm a valid wait in Postgres, and the fake repository hides this. No task spec was supplied, so no success criteria were verified. I did not run the tests or the replay script, and I read the `callerActorId` injection site in `src/mcp/server.ts` only through the diff.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/ask/blocking-wait.ts",
+   "line": 124,
+   "lineEnd": 130,
+   "side": "RIGHT",
+   "summary": "A blocking Ask that policy closes, or that routes to a non-operator target, returns a misleading `unarmed` result that the new rules treat as a hard stop.",
+   "details": "`owns()` requires `ask.routingTarget === \"operator\"`. Any other target returns `unarmed(\"Missing Ask or wrong owner or route\")`. `createAskWithFormLint` calls `waitForBlockingAsk` for every `blocking: true` create except `coordination.notify`, without checking where the Ask was routed.\n\n**1. Policy-covered authorization.** `policyFirstRoute` (`packages/domain/src/ask/router.ts`) closes a covered `authorization.approve` with `routingTarget: \"policy\"` and `response.responder: \"policy\"`. `isCovered` (`packages/domain/src/ask/policy.ts`) allows this whenever the Ask has no `options`, and `options` is not required on `asks.create`. So `asks_create({kind: \"authorization.approve\", blocking: true, waiterId})` can be resolved by policy at creation and still return `wait: {status: \"unarmed\", approved: false, reason: \"Missing Ask or wrong owner or route\"}`.\n\nThe rule text added in this PR then says: \"On a missing receipt, lost claim reply, error or unarmed wait, stop... Require a received successful claim or separate explicit operator confirmation\". It also says \"Never create a second Ask\". The row is already closed, so it never reaches the operator inbox and no answer can arrive. The agent stops on a request that policy had already resolved.\n\n**2. Non-operator kinds.** `pickTransport` sends non-incident `capability.escalate`, `stuck.unblock`, `information.retrieve` and `quality.review` Asks to `subagent`, `retriever` or `reviewer`. `blocking: true` is accepted for all of them. The Ask is persisted first, and only then does the caller get the same generic `unarmed`.\n\n**3. `coordination.notify`.** With `blocking: true` the flag is silently ignored. The result has no `wait` and no explanation.\n\nThe new tests cover only operator-routed kinds and `coordination.notify`. Neither the policy path nor the other kinds are exercised.\n\nSuggested fix:\n- In `createAskWithFormLint`, inspect the routed Ask before waiting. For a policy closure, return a distinct outcome (for example `status: \"policy-closed\"` with the citation) and describe it in the rule text.\n- Reject `blocking: true` in `validate` for kinds that cannot route to the operator, before anything is inserted. Allow for `severity: \"incident\"`, which forces operator routing.\n- Add tests for both paths."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/ask/blocking-wait.ts",
+   "line": 86,
+   "side": "RIGHT",
+   "summary": "The scope digest serializes `option.value` as a raw object, so `jsonb` key reordering can make a valid waiter permanently `unarmed` in Postgres.",
+   "details": "The comment above `Scope` says \"Compare tuples rather than object serialization (jsonb can reorder keys)\". The tuple at this line still embeds `option.value` directly: `[option.value, option.label, option.description]`.\n\n`askOptionSchema` in `src/adapters/shared/commands/asks.ts` declares `value: z.unknown().optional()`, and `AskOption.value` is `unknown`, so object values are accepted. `asks.options` is a `jsonb` column (`packages/domain/src/storage/schemas/ask-schema.ts`), and `jsonb` does not preserve object key order.\n\nFailure scenario:\n1. A `direction.decide` Ask is created with an option value such as `{\"region\": \"us\", \"id\": 1}`.\n2. `createAskWithFormLint` computes the digest from the caller's in-memory object, in the order `region`, `id`.\n3. `waitForBlockingAsk` reads the row back and recomputes the digest. `jsonb` stores shorter keys first, so the order is now `id`, `region`.\n4. The digests differ, and the first wait returns `unarmed(\"Receipt absent, already consumed or scope changed\")` although nothing changed.\n\nThat receipt can never be claimed, and the rules forbid filing a second Ask. `FakeAskRepository` keeps the original object, so none of the new tests can detect this.\n\nSuggested fix: canonicalize nested values with a recursive key sort before hashing. Add a unit test asserting that `blockingWaitDigest` is equal for two scopes whose option values differ only in key order."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/repository.ts",
+   "line": 229,
+   "lineEnd": 232,
+   "side": "RIGHT",
+   "summary": "The new helpers were inserted between the `CreateAskInput` docblock and its interface, so the docblock now sits above the wrong symbol.",
+   "details": "The docblock `/** Input for creating a new Ask. id and createdAt are auto-assigned. All Asks start in \"detected\". */` is now followed by the comment and body of `replaceEditableMetadata`. `CreateAskInput` is left undocumented, and the text misdescribes the metadata helper. Move `replaceEditableMetadata` and `initialAskMetadata` above the docblock, or below the interface."
+  }
+ ],
+ "fileToolCalls": 26,
+ "usage": {
+  "promptTokens": 697333,
+  "completionTokens": 9330,
+  "cachedTokens": 542003,
+  "totalTokens": 706663
+ }
+}

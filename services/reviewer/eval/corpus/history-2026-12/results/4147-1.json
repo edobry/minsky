@@ -1,0 +1,65 @@
+{
+ "pr": 4147,
+ "merge": "eba28581531f40937887edbbebf90e138278404e",
+ "run": 1,
+ "at": "2026-12-23T03:18:53.686Z",
+ "seconds": 66,
+ "files": 10,
+ "additions": 431,
+ "deletions": 8,
+ "diffChars": 25594,
+ "event": "REQUEST_CHANGES",
+ "summary": "The opt-in flag, the TLS requirement and the forwarding to scheduled Ops children are implemented as described, and unset or `false` keeps legacy behavior. One finding blocks merge: the startup-parameter allowlist runs only inside `createPostgresClientWithOptionalTls`, so the primary pool (`buildPostgresClient`), `withLocalHistoryStore` and `scripts/calibrate-capacity.ts` skip it, while the new docs say they are covered. No path sends a forbidden key today, so the fix is small: check the final options on those paths and test each one, or narrow the docs. Non-blocking notes cover the narrow `PGOPTIONS` match, two tests that cannot detect a nested override, the tray not setting the flag, and a duplicated constant. No task spec was available, and I did not review the project provisioner source, the other standalone scripts, or the driver's handling of `PGOPTIONS`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/persistence-configuration.md",
+   "line": 150,
+   "lineEnd": 172,
+   "side": "RIGHT",
+   "summary": "The startup-parameter allowlist is not enforced on the primary pool or the capacity clients, although the docs and PR description say it is.",
+   "details": "`assertSyncCommitProfile` checks `options.connection` only when a caller passes `options`. The only call site that does is `createPostgresClientWithOptionalTls`. `resolvePostgresTlsConnection` calls it with `{ env }` alone, so any client built from the resolver and then `postgres({...})` never gets the allowlist check.\n\nPaths I read at HEAD that skip it:\n- **Primary pool:** `buildPostgresClient` in `packages/domain/src/persistence/providers/postgres-provider.ts` calls `resolvePostgresTlsConnection(...)`, then `factory({ ...options, ...verifiedTls })` directly.\n- **Capacity writer:** `withLocalHistoryStore` in `packages/domain/src/capacity/local-history-store.ts` calls `postgres({ ...localHistoryOptions(...), ... })` directly.\n- **Calibration reader:** `evaluate` in `scripts/calibrate-capacity.ts` passes `connection: { default_transaction_read_only: true, statement_timeout: 30000 }` straight to `postgres(...)`.\n\nThe new docs state otherwise:\n- \"The shared pool builders, ... local capacity history ... refuse to start when ... the driver requests a startup parameter outside `application_name`, `default_transaction_read_only` and `statement_timeout`.\"\n- \"Read-only capacity connections set only `default_transaction_read_only` and `statement_timeout`, and still go through the same checks.\"\n\n**Failure scenario:** someone adds `connection: { synchronous_commit: \"on\" }` (or `options`) to `buildPostgresClient` or the calibration client. Nothing rejects it, and the override hides role-default drift from the login guard, which is the case this PR exists to prevent. None of these paths sends a forbidden key today, so this is a missing guard plus a false doc claim, not a live bypass. The tests miss it because they exercise the allowlist only through `assertSyncCommitProfile` and `createPostgresClientWithOptionalTls`.\n\n**Fix:** call `assertSyncCommitProfile({ env, options })` on the final options in `buildPostgresClient`, `withLocalHistoryStore` and `calibrate-capacity.ts`, or route them through one checked constructor. Add a test per path that a forbidden `connection` key is refused before the factory runs. Otherwise, narrow both doc passages to the paths that are really checked."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/postgres-sync-commit.ts",
+   "line": 28,
+   "side": "RIGHT",
+   "summary": "The `PGOPTIONS` check is narrower than the startup-key allowlist and than the docs describe.",
+   "details": "`SYNC_COMMIT_PATTERN` rejects only a literal `synchronous_commit` assignment. The same module rejects `role`, `event_triggers` and `options` as driver startup keys, yet `PGOPTIONS=\"-c event_triggers=off\"` or `PGOPTIONS=\"-c role=other\"` passes. A backslash-escaped spelling such as `-c synchronous\\_commit=off` also does not match the regex.\n\nThe docs say startup is refused when `PGOPTIONS` *names* `synchronous_commit`, but the new test deliberately accepts `-c application_name=synchronous_commit_probe`. \"Sets\" would be accurate.\n\nNEEDS VERIFICATION: does the pinned `postgres` driver read `PGOPTIONS` at all? I could not read its source (`node_modules` is not in the repo). If it does not, this check is only defense in depth for libpq tools, and the docs should say so. If it does, apply the same allowlist to the parsed `PGOPTIONS` settings."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/db/client.test.ts",
+   "line": 69,
+   "lineEnd": 76,
+   "side": "RIGHT",
+   "summary": "The \"carries no synchronous_commit startup override\" assertions inspect only top-level keys, so they cannot detect a real override.",
+   "details": "A startup override lives at `options.connection.synchronous_commit`. The assertion stringifies `Object.keys(options)`, which yields `\"connection\"` and never the nested key. If the client were built with `{ connection: { synchronous_commit: \"on\" } }`, this test would still pass.\n\nThe same pattern appears in `packages/domain/src/capacity/history-preview.test.ts` (\"capacity local options follow the managed commit-durability profile\") and at the end of `postgres-sync-commit.test.ts`. The last one is rescued by its separate `connection` `toBeUndefined()` assertion.\n\nAssert `options.connection` is undefined, or inspect its keys, in the other two."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/local-history-store.ts",
+   "line": 99,
+   "lineEnd": 103,
+   "side": "RIGHT",
+   "summary": "The tray that launches the managed native services has no way to set the new flag, so each daemon depends on an inherited variable.",
+   "details": "`opsDatabaseEnvironment` forwards the flag from the Ops daemon to its children, but the Ops daemon must already have it. The tray builds the managed environment in `cockpit-tray/src-tauri/src/supervisor/service_db.rs`. Its `validate()` emits the DSN, TLS directory and migration policy, not `MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT`. `SCRUBBED_ENV` does not list the flag or `PGOPTIONS` either.\n\nIf the tray's own environment lacks the flag, cockpit, MCP, Ops and Reviewer all start with verified TLS and the client check silently off. The PR says it enables no settings, so this is follow-up work. The docs should state where the flag must be set for tray-launched services, and a follow-up task should add it to the tray's managed environment."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/postgres-sync-commit.ts",
+   "line": 21,
+   "side": "RIGHT",
+   "summary": "`TLS_DIR_ENV_NAME` duplicates the exported `POSTGRES_TLS_DIR_ENV` constant.",
+   "details": "`packages/domain/src/persistence/postgres-tls.ts` already exports `POSTGRES_TLS_DIR_ENV` with the same string. The copy probably avoids an import cycle, since `postgres-tls.ts` imports this module, but nothing says so and nothing ties the two together. If one is renamed, the managed check would look at a different variable from the resolver.\n\nMove the env names to a small shared constants module, or define the constant here and re-export it from `postgres-tls.ts`."
+  }
+ ],
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 409486,
+  "completionTokens": 8424,
+  "cachedTokens": 280815,
+  "totalTokens": 417910
+ }
+}

@@ -1,0 +1,58 @@
+{
+ "pr": 4046,
+ "merge": "47c5bd158b7f5d3150a082aa4aebbe5b1511a904",
+ "run": 1,
+ "at": "2026-12-23T04:50:18.654Z",
+ "seconds": 62,
+ "files": 24,
+ "additions": 196,
+ "deletions": 1006,
+ "diffChars": 84271,
+ "event": "REQUEST_CHANGES",
+ "summary": "The removal is mostly clean: the cockpit wiring is gone, unmatched `/api/*` paths do return 404, and the port agrees across the daemon, tray and deploy config. One issue blocks merge. `isOpsDaemonHealthBody` is left without a production caller, and its test comment wrongly says the deployment check identifies the daemon; the local adapter reports `SUCCESS` for any 200 on port 48767, a case the old cockpit route rejected. Three non-blocking findings cover the state-lock rationale, error handling in `--tick-once`, and a duplicate test group name. No task spec was provided, so no criteria were verified. The file-tool budget ran out before I could read `reported-runtime.ts`, most of `docs/architecture/cockpit.md`, or the tray's `supervisor.rs`, so leftover references there are unchecked.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/commands/ops/local-daemon.ts",
+   "line": 52,
+   "lineEnd": 57,
+   "side": "RIGHT",
+   "summary": "`isOpsDaemonHealthBody` lost its only production caller, and the identity check it performed is gone from the deploy path, although the test comment says the deployment check still does it.",
+   "details": "This PR deletes `probeOpsDaemon`, the only production caller of `isOpsDaemonHealthBody`, but moves the predicate into `local-daemon.ts` as an export. `local-daemon.ts` never calls it. In the files I read, the only remaining use is `local-daemon.test.ts`, so this is residue of the removed hand-over feature.\n\nThe comment beside that test is also wrong. `src/commands/ops/local-daemon.test.ts` now says: \"The tray and the deployment check identify the daemon from this body.\" The tray is Rust and cannot use this function. The deployment check does not look at identity: `observe()` in `packages/domain/src/deployment/local/adapter.ts` returns `SUCCESS` for any `response.ok`, and passes the body to `readReportedRuntime` only for `commit`, `startedAt`, `schema` and `pid`. It reads neither `service` nor `host`.\n\nThis changes behavior:\n\n- **Before:** the health URL was the cockpit's `/api/ops/health`, which forwarded a body from port 48767 only after `isOpsDaemonHealthBody` accepted it. A foreign program on that port was rejected.\n- **After:** the adapter reads 48767 directly. If another program holds the port and answers `/health` with a 200, `deployment_status` reports `minsky-ops` as `SUCCESS`. The PR's own docs say that no loop runs in that case.\n- **Not affected:** `deployment_wait-for-latest` with `notBefore` or `expectCommitSha` should still fail, because a foreign body would not normally carry those fields.\n\nThe PR documents the port-held case as realistic (`cockpit-tray/README.md`, and the `OPS_LOCAL_DAEMON_PORT` docblock).\n\nSuggested fix, either of:\n\n1. Have the local adapter verify the service identity before returning `SUCCESS`. `assertServiceIdentity` already exists in `packages/domain/src/deployment/health-identity.ts`. Add a test with a foreign 200 body.\n2. If that is out of scope, delete `isOpsDaemonHealthBody` and its assertion (the `toEqual` above it already pins `service` and `host`), correct the comment, and file a follow-up for the adapter gap."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/deployment-platforms.md",
+   "line": 537,
+   "lineEnd": 551,
+   "side": "RIGHT",
+   "summary": "The new justification for the state lock points to a paragraph that says the described sharing is refused.",
+   "details": "The rewritten paragraph says: \"two daemons that share one record (see the next paragraph) cannot both start the same loop\". The next paragraph says a daemon on another port \"is refused unless `--state-file` names a record of its own\". `resolveOpsDaemonSettings` enforces this: a non-default port with the machine's state path throws, and a test covers it.\n\nA reader is therefore sent to a paragraph that appears to rule the case out. Sharing is still reachable, but only when two daemons are given the same non-default `--state-file`.\n\nThe same loose wording appears in:\n\n- the `src/commands/ops/loop-host.ts` header (\"can still share the state file if it is told to\")\n- the `tryLockState` docblock in the same file (\"pointed at the same record\")\n- the `scripts/verify-ops-start-lock.ts` header\n\nSuggested fix: state the reachable case in each place, for example \"two hand-run daemons given the same `--state-file`; the machine's own record is refused on any other port\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-ops-loops-local.ts",
+   "line": 100,
+   "lineEnd": 103,
+   "side": "RIGHT",
+   "summary": "In `--tick-once`, a failure in `container.close()` discards the tick's result.",
+   "details": "The new `await container.close()` runs before `report(...)` with no error handling. If closing the container throws, the script ends with an uncaught error and never prints whether the tick passed. The daemon treats this failure as real: `startOpsLocalDaemon.shutdown` catches it and logs `ops_daemon.close_error`.\n\nSimilarly, if the new `createDomainContainer()` or `container.initialize()` rejects, for example because the database is unavailable, the uncaught error does not map to the header's documented exit code `2` (\"the check could not run\").\n\nSuggested fix: catch the close error and report it as its own check beside the tick result, and exit `2` when the container cannot be built."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/local-daemon.test.ts",
+   "line": 296,
+   "lineEnd": 309,
+   "side": "RIGHT",
+   "summary": "The file now has two top-level `describe(\"the daemon's port\")` blocks.",
+   "details": "An existing `describe(\"the daemon's port\")` covers the failure when a second daemon starts on a taken port. The added block has the same name but covers constant parity with the tray and the deploy target. Test output and name filters cannot tell the two groups apart. Merge them, or rename the new one, for example \"the daemon's port constant\"."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 822942,
+  "completionTokens": 7826,
+  "cachedTokens": 610470,
+  "totalTokens": 830768
+ }
+}

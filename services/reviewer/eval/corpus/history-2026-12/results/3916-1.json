@@ -1,0 +1,73 @@
+{
+ "pr": 3916,
+ "merge": "f7358b164bff95677b26f7ccc2e61edcc9c0b376",
+ "run": 1,
+ "at": "2026-12-23T02:50:47.595Z",
+ "seconds": 75,
+ "files": 6,
+ "additions": 481,
+ "deletions": 49,
+ "diffChars": 27926,
+ "event": "REQUEST_CHANGES",
+ "summary": "Both fixes look sound: a failed lookup now writes no label and names its cause, and the first-prompt-prefix rule for the app's placeholder title is well argued. One issue blocks merge: no test covers `run()` or the CLI passing `input.transcript_path` to the title check, so fix 2 could be disconnected in production with the whole suite still green. Non-blocking findings cover first-prompt detection when the first record has no leading text block, a direct transcript read that bypasses the dispatcher context, an empty-`PATH` edge case, and a misleading diagnostic for JSON `null`. The cockpit label writer can still produce the same `X — X` title; that is pre-existing and suits a follow-up. I reviewed the full diff but did not see the `auto-session-title` entry in `interceptor-descriptions.ts`, and I did not run the tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/auto-session-title.ts",
+   "line": 234,
+   "lineEnd": 247,
+   "side": "RIGHT",
+   "summary": "The production wiring of `input.transcript_path` into the title check is untested at both entry points, so fix 2 can be disconnected with every test still green.",
+   "details": "Fix 2 only works in production because `run()` (dispatcher) and `main()` (CLI) now pass `transcript: input.transcript_path`. No test exercises either line:\n\n- AT2, AT3 and AT4 in `auto-session-title.test.ts` call `consumeSessionTitle(sid, { label, marker, transcript })` directly and supply `transcript` themselves. That file does not import `run`.\n- `dispatch-userpromptsubmit.phase2b-parity.test.ts` does call `run()` and the CLI. Its `makeInput({ session_id })` sets no `transcript_path`, so `transcriptHasDeliberateTitle(undefined)` returns `false` before reading anything.\n- The registry canary input is `{ session_id: \"mt2889-canary-autotitle\" }`, also without a transcript.\n\n**Failure scenario:** `transcript` is optional on `SessionTitlePaths`. Someone drops or misspells the field, or reverts `run()` to `consumeSessionTitle(input.session_id)`. It still typechecks, all the tests above pass, and the relay goes back to overwriting deliberate titles. The PR's negative control removes the check inside `consumeSessionTitle`, so it does not cover this.\n\n**Fix:** add a test that calls `run({ session_id, transcript_path, cwd, hook_event_name }, ctx)` with a label file and a transcript holding a deliberate title, and assert the return value is `null`. Extending the existing parity test with a `transcript_path` case would cover `run()` and the CLI together. Both have a return value or stdout to assert on, so no patching is needed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/auto-session-title.ts",
+   "line": 119,
+   "lineEnd": 121,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: when the first user record has no leading text block, `firstPrompt` silently becomes a later prompt. Can the desktop app write such a record?",
+   "details": "`promptText()` returns `null` unless `content` is a string or `content[0]` is a `text` block. The loop condition is `firstPrompt === null`, so a first non-meta user record whose content starts with another block (for example an image) is skipped, and the next text-bearing user record is taken as the \"first prompt\".\n\nThe app's placeholder is then compared with the wrong text. `hasDeliberateTitle` returns `true`, the placeholder is kept, and the relay stays off for that conversation. In the other direction, a real title that happens to prefix a later prompt would be treated as replaceable.\n\nThis also contradicts the field's doc comment, \"The first user prompt's text, skipping harness meta records\". I could not verify the block order the desktop app writes for prompts with attachments.\n\nIf it can occur, take the first `text` block anywhere in the array, and stop at the first non-meta user record that is not a tool result."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/auto-session-title.ts",
+   "line": 144,
+   "lineEnd": 154,
+   "side": "RIGHT",
+   "summary": "The guard reads `transcript_path` itself, bypassing the dispatcher's shared transcript context.",
+   "details": "`docs/architecture/hooks/guard-dispatcher-framework.md` says of the shared D6 context: \"Guards receive this as their `ctx` parameter and never call these primitives themselves — this closes the ENTIRE CLASS of \\\"guard reads `transcript_path` naively...\\\" bugs at the framework boundary\". `run()` still ignores `_ctx` and does its own `readFileSync` and JSONL scan of the whole transcript, which the dispatcher has already parsed for that prompt.\n\nThe cost is bounded, because the read happens only when a label file was claimed and no marker exists. That is why this does not block.\n\nI did not verify whether `ctx.transcriptLines` keeps `custom-title` records or merges other transcripts. If it is usable, pass those lines in from `run()`. If not, say so in the header, since this is a deliberate exception to the documented contract."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/post-session-start.ts",
+   "line": 219,
+   "side": "RIGHT",
+   "summary": "With an unset or empty `PATH`, `lookupPath` starts with `:`, which puts the current directory first in the search.",
+   "details": "`${process.env.PATH || \"\"}:/opt/homebrew/bin:/usr/local/bin` becomes `:/opt/homebrew/bin:/usr/local/bin` when `PATH` is empty. POSIX lookup treats an empty element as the current directory, so a `./minsky` in the project directory could be chosen ahead of the installed one.\n\nThe old code had the empty element last, after the Homebrew directories. Moving the caller's `PATH` to the front moves this edge case to the front too. The comment names a \"minimal hook PATH\" as the reason for the fallback, so the near-empty case is in view.\n\nSuggested fix: `[process.env.PATH, \"/opt/homebrew/bin\", \"/usr/local/bin\"].filter(Boolean).join(\":\")`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/post-session-start.ts",
+   "line": 158,
+   "lineEnd": 164,
+   "side": "RIGHT",
+   "summary": "`parseTaskTitleLookup` throws on JSON `null` output, and the caller then reports it as `spawn failed`.",
+   "details": "`JSON.parse(\"null\")` succeeds and returns `null`, so `data.task?.title` throws a `TypeError`. The optional chaining guards `task`, not `data`.\n\nThe outer `catch` in `main()` still prevents a junk label. The diagnostic, however, reads `spawn failed: null is not an object...` although the spawn succeeded. That is misleading in the one line this PR adds to explain failures, and it breaks the function's documented contract that any other outcome \"is a failure with a reason\".\n\nUse `data?.task?.title ?? data?.title` and add a `\"null\"` case to the parser test."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/harness-session-label.ts",
+   "line": 146,
+   "summary": "The cockpit label writer can still produce the same `X — X` junk title this PR removes from the hook writer.",
+   "details": "`buildHarnessSessionLabel` returns `{ taskId: ref, title: ref }` when an entity has no title. Its comment says this avoids rendering `ask#9257 — ask#9257` by collapsing to \"the ref alone\". The consumer always returns `${taskId} — ${title}`, so the rendered title is exactly `ask#9257 — ask#9257`. `askToEntitySeed` and `taskToEntitySeed` both fall back to the id as the title, so untitled entities reach this path.\n\nThis PR does not touch that file, so it does not block. It is the same defect as `mt#5326 — mt#5326` from the label file's second writer. A follow-up could have `consumeSessionTitle` reject or collapse labels where `title === taskId`, which would cover both writers.\n\nThe same module's header also says \"There is no path where the write is made and the title never appears\". The applied marker already made that false, and the new deliberate-title check adds another such path."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 584788,
+  "completionTokens": 9012,
+  "cachedTokens": 454588,
+  "totalTokens": 593800
+ }
+}

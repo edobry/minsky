@@ -1,0 +1,58 @@
+{
+ "pr": 3953,
+ "merge": "d84cb1d2962a6a019eb096f8acf3245c9cf1eb04",
+ "run": 1,
+ "at": "2026-12-23T06:28:44.043Z",
+ "seconds": 67,
+ "files": 15,
+ "additions": 1294,
+ "deletions": 24,
+ "diffChars": 70358,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects. The snapshot never waits on the database, the manifest is fixed at boot, and the local deploy check fails closed on both `behind` and `unknown`. Four non-blocking findings remain: re-reads happen only when `/health` is polled, so an unpolled daemon gives one stale `behind` after a migration is applied; the `behind` advice omits the documented case where `migrate()` skips a hash-missing migration; a cached `behind` hides a later missing-ledger diagnosis; and the postgres.js `.cancel()` failure path needs checking for an unhandled rejection. No task spec was supplied, so no success criteria were verified. I did not read all of `start-command.ts` outside the diff, and three docs were only partly read or not read, as listed in the documentation assessment.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/schema-status.ts",
+   "line": 196,
+   "lineEnd": 204,
+   "side": "RIGHT",
+   "summary": "The ledger is re-read only when something polls `/health`, so without a poller the first check after applying a migration still reports the old `behind`.",
+   "details": "`snapshot()` is the only caller of `startRead()`, and it returns the old `known` value in the same call that starts the refresh. No timer drives a re-read.\n\nThe operator-facing text says otherwise:\n- `LocalSchemaNotCurrentError`: \"the instance re-reads the ledger within about 30 seconds; no restart is needed\"\n- `docs/local-mcp-daemon.md`: \"The daemon re-reads the ledger within about 30 seconds\" and \"`current` is re-read every 5 minutes\"\n\n**Failure scenario:** the daemon runs with no tray polling it.\n1. `deployment_wait-for-latest` fails with `behind`.\n2. The operator runs `minsky persistence migrate --execute`, waits a minute and re-runs the check.\n3. That request starts the refresh but is answered from the cached `behind`. The check fails again, naming migrations that are already applied.\n4. Only a further call passes.\n\nThe same lag applies to a cached `unknown`. It fails closed and clears on the next call, and a polling tray hides it, so I am not blocking on it.\n\n**Suggested fix:** schedule an unref'd re-read while the state is not `current`. Alternatively, have the local adapter re-probe once after a short delay when `schema.checkedAt` is older than the 30s window. At minimum, say in the error and the docs that the re-read is triggered by a `/health` request. A test should assert what the first `snapshot()` after the window returns; the current `h.read()` helper always takes a second snapshot, which hides this."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/deployment/local/adapter.ts",
+   "line": 124,
+   "lineEnd": 127,
+   "side": "RIGHT",
+   "summary": "`behind` is presented as confirmed drift that the apply command fixes, but the repo documents that hash-missing migrations can be skipped by `migrate()`.",
+   "details": "`pendingMigrationTags` reports the hash-missing set. The docblock on `formatPendingMigrationsListing` in `postgres-migration-operations.ts` and `docs/persistence-configuration.md` both warn that this differs from what drizzle applies. Drizzle uses a timestamp high-water mark, so a listed migration \"may be silently skipped by drizzle (permanently shadowed)\". The docs say every CLI listing of pending migrations is labeled accordingly.\n\nThe new surfaces drop that caveat. The `LocalSchemaNotCurrentError` docblock says `behind` \"is confirmed drift and is fixed by applying the migrations\". The new docs say \"`behind` is confirmed\" and give only the apply command.\n\n**Failure scenario:** a migration is shadowed by a later `created_at`, or an already-applied file's content changed so its hash no longer matches. `/health` then stays `behind`, `migrate --execute` does not clear it, and every `deployment_wait-for-latest` for `minsky-mcp` fails with advice that cannot work.\n\n**Suggested fix:** add a sentence to the error and to the `behind` docs. If the state persists after applying, the ledger has an anomaly: run `minsky persistence check` and see the pending-migration section of `docs/persistence-configuration.md`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/schema-status-reader.ts",
+   "line": 79,
+   "lineEnd": 84,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can the fire-and-forget postgres.js `.cancel()` produce an unhandled rejection in the daemon when the cancel connection itself fails?",
+   "details": "`cancellable()` calls `(query as { cancel?: () => unknown }).cancel?.()` and discards the result. For a query already on the wire, a Postgres cancel needs a separate connection carrying the cancel request. My recollection is that postgres.js creates an internal promise for this which rejects on a socket error, and that `Query.cancel()` does not return it. I could not confirm that: `node_modules/postgres/src/query.js` is not readable through the review tools.\n\nThe timing makes it worth checking. The cancel fires only when a ledger read has hung for 5s, which includes the network and pooler outages in which a new connection is also likely to fail. If the rejection escapes, its effect depends on the MCP process's unhandled-rejection behaviour, which I also did not establish.\n\nThe existing test uses a fake whose `cancel` only increments a counter, and the PR body says the stalled-read path was not exercised live. Could you check the installed postgres.js version, or run one stalled read with the database host unreachable, and confirm the daemon survives?\n\nRelated: `readiness-probe.ts` and `raw-sql-pooler-guard.ts` both state that postgres.js exposes no cancellation, which this code contradicts. One side should be corrected."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/schema-status.ts",
+   "line": 151,
+   "lineEnd": 155,
+   "side": "RIGHT",
+   "summary": "A cached `behind` survives a completed read that found the ledger missing, so `/health` keeps recommending an apply that `MigrationLedgerMissingError` warns against.",
+   "details": "`failed()` returns early when `known?.state === \"behind\"`, even when `observedIndeterminate` is true. If the ledger table disappears after a `behind` reading, `/health` keeps emitting `apply: \"minsky persistence migrate --execute\"`, and the deploy check tells the operator to run it.\n\n`MigrationLedgerMissingError` says the opposite for that database: \"applying would be refused or would re-run DDL, so restore the ledger first\". That newer diagnosis is discarded. `onChange` does not fire either, so it is not logged.\n\nThe deploy check still fails, so this is not a false pass, and a test pins the behaviour as intended. The problem is the remedy shown.\n\nMore generally, once a state is `known`, a failed refresh leaves no trace in the payload except an ageing `checkedAt`.\n\n**Suggested fix:** let a `SchemaIndeterminateError` replace `behind` with `unknown`, which also fails the deploy check. Or carry the last refresh failure as a structured field on the status, for example `lastRefreshError: { reason, at }`."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 561983,
+  "completionTokens": 8073,
+  "cachedTokens": 404442,
+  "totalTokens": 570056
+ }
+}

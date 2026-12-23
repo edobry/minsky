@@ -1,0 +1,39 @@
+{
+ "pr": "4149",
+ "merge": "20113a24f",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/test-shard-weights.json",
+   "line": 2,
+   "summary": "The `history-preview.test.ts` weight (9289 ms) looks far too low for hosted runners, and its worker is the slowest in every hosted weighted run reported.",
+   "details": "The weights are medians of three local runs, but only CI consumes them. This entry appears not to transfer to the hosted runner.\n\n**Placement.** `binPackFiles` sorts by descending weight, and the first eight files each land on an empty worker. `history-preview.test.ts` is seventh (after 14214, 13421, 10510, 9953, 9951 and 9580), so it always goes to `shard-6`.\n\n**Observed result.** The seventh worker is the slowest in all four successful weighted rows in the PR description:\n\n| Run | Worker 7 | Next slowest |\n| --- | ---: | ---: |\n| Weighted, normal | 47.42s | 41.24s |\n| Weighted, forced TZ | 55.35s | 45.81s |\n| PR normal (after history change) | 63.31s | 39.52s |\n| PR forced (after history change) | 79.42s | 53.74s |\n\nThis file also contains the 2,000,000-observation test. The description says that test took 67.65s and 64.22s in the two failed hosted attempts, about seven times the checked-in weight. Those attempts predate the history optimization, so the current cost may be lower.\n\nBecause LPT believes the file costs about 9s, it keeps adding other weighted files to that worker. The remaining imbalance is therefore concentrated on the worker this PR aims to shorten.\n\nI could not see per-file hosted timings, so the attribution to this file is an inference from placement and the reported totals. It is non-blocking because test selection and pass/fail behavior are unaffected, and the right value needs a new hosted measurement.\n\n**Suggested follow-up:** take per-file JUnit durations from a hosted run that includes the history optimization, then update this weight and any others that scale differently on the runner."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/testing-patterns.md",
+   "line": 482,
+   "lineEnd": 493,
+   "summary": "The refresh procedure samples only on a local machine, so following it would reproduce weights that do not match hosted-runner costs.",
+   "details": "The guide says to take three successful local runs of `TEST_SHARD_COUNT=8 bun run test:sharded` and commit the median. The resulting table is used only with `--ci-shards`, on a four-core hosted runner with different CPU, memory and subprocess costs.\n\nLPT needs correct *relative* costs. A uniformly slower host would be harmless, but CPU- or memory-heavy files can scale differently from timer-bound ones. The `history-preview.test.ts` finding is a likely example.\n\nThe guide does say to compare the slowest worker in both time zones, but it does not say to do that on a hosted runner or what to do when one worker stays slowest.\n\n**Suggested fix:** either derive the samples from hosted JUnit output, or add a step that checks hosted worker durations and corrects the weights of files on a persistently slow worker."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-main-sharded.ts",
+   "line": 577,
+   "lineEnd": 587,
+   "summary": "Weights that no longer match a discovered file are silently ignored, so a rename loses its balancing without any signal.",
+   "details": "`planShards` looks up `profile.durations[path] ?? 0`. If one of the 42 weighted files is renamed or moved, its new path has no weight and falls into the round-robin group, while the old JSON key stays behind unused.\n\nIgnoring obsolete keys is documented and safe for test selection. The gap is that the performance benefit can decay unnoticed: renaming a file such as `tests/mcp/stdio-proxy/child-memory-restart.test.ts` (14214 ms) would remove the largest weight from the plan.\n\n**Suggested follow-up:** have `planShards` return the unmatched weight keys, for example as `unmatchedWeights: string[]`. The caller can then report them, and a test can assert on the returned value. This need not fail the build."
+  }
+ ],
+ "summary": "I found no blocking defects. Test discovery alone still decides which files run, the completeness assertion still wraps bin-packing, `--ci-shards` is stripped before arguments reach `bun test`, and the local cache is neither read nor written in CI mode. The main concern is weight quality: `history-preview.test.ts` is always placed on the seventh worker, which is the slowest in all four successful hosted weighted runs reported, so its local 9289 ms weight is probably too low for CI. Two smaller follow-ups cover the local-only refresh procedure and silently unmatched weights. No task spec was supplied, so I reviewed against the PR description, and I could not inspect the linked CI runs or per-file hosted timings.",
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 226929,
+  "completionTokens": 4746,
+  "cachedTokens": 118229,
+  "totalTokens": 231675
+ },
+ "promptChars": 69819
+}

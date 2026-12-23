@@ -1,0 +1,53 @@
+{
+ "pr": 3932,
+ "merge": "b1ba615c466d5164d70d3d9f4f4a4ebc9c500e5c",
+ "run": 1,
+ "at": "2026-12-23T05:48:32.048Z",
+ "seconds": 35,
+ "files": 5,
+ "additions": 41,
+ "deletions": 45,
+ "diffChars": 5594,
+ "event": "APPROVE",
+ "summary": "The extraction preserves behavior: URL construction, `?project=` encoding, error text, query keys and counting logic all match the removed code in `useReadyCount`, `useWorkLoopCounts` and `useTaskBacklogCounts`. The `scope-census.ts` allowlist entry satisfies the census test's rules as written, and `test:components` covers that test's directory. I found no blocking issues. The most useful follow-up is making `fetchTaskList`'s project argument required but nullable, because the allowlist entry means the census will no longer catch a caller that forgets it. The other non-blocking notes cover an overstated `apiFetch` comment, two remaining `/api/tasks` fetchers, and exported names that collide with `TaskList.tsx`. No task spec was provided, so I reviewed against the PR description only, and I did not check `docs/`.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/tasks-client.ts",
+   "line": 20,
+   "summary": "The optional `queryParam` plus the file-level allowlist entry means a future caller that forgets the project scope is no longer caught by the census.",
+   "details": "Before this PR, each file with a raw `/api/tasks` fetch needed its own evidence in `scope-census.ts`, such as a `useProject(` call. The raw fetch now lives in `lib/tasks-client.ts`, which is permanently allowlisted as \"scope decided by the caller\". Nothing checks that claim for later callers.\n\nFailure scenario: a new hook calls `fetchTaskList()` with no argument.\n- It compiles, because the parameter is optional.\n- It has no literal `fetch(\"/api/...\")`, so `listRawApiFetchFiles()` never lists it.\n- It silently returns tasks from all projects. This is the \"forgot to spread queryParam\" failure that the `api-client.ts` header says mt#4730 was built to stop.\n\nAll three current callers pass `queryParam` from `useProject()`, so nothing is wrong today.\n\nSuggested change: make the argument required but nullable, `fetchTaskList(queryParam: { project: string } | undefined)`. Omitting the scope then becomes a type error, and the three hooks need no edits."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/tasks-client.ts",
+   "line": 7,
+   "lineEnd": 8,
+   "summary": "The comment explaining why `apiFetch` is not used overstates how `apiFetch` behaves.",
+   "details": "The header says `apiFetch` \"appends the persisted project, which would change which project param is sent\". In `src/cockpit/web/lib/api-client.ts`, `resolveParams` returns the caller's params untouched when `project` is set, and its docblock says \"explicit always wins\". So nothing changes when a project is selected.\n\nThe two can differ only when `queryParam` is `undefined` while `localStorage` still holds a slug. `ProjectProvider` clears storage in an effect, so this can happen briefly after switching to \"All projects\".\n\nAs written, the comment suggests `apiFetch` is unsafe for any caller that passes a project explicitly. That contradicts the guidance in `api-client.ts` that every cockpit fetch should go through it.\n\nSuggested wording: \"when no project is passed, `apiFetch` falls back to the persisted slug, which can lag the `useProject()` selection.\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/tasks-client.ts",
+   "line": 10,
+   "lineEnd": 27,
+   "summary": "Two other `/api/tasks` list fetchers with the same row shape remain, although the PR body marks \"redundant siblings\" as a pass.",
+   "details": "Sweeping for the same pattern found two more copies:\n- `fetchPaletteTasks` in `src/cockpit/web/components/CommandPalette.tsx` has the identical `?project=` construction and the same `/api/tasks` URL.\n- `fetchTaskIndex` in `src/cockpit/web/lib/entity-labels.ts` fetches `/api/tasks` unscoped. Its exported `TaskIndexRow` is `{ id, title, status }`, field for field the same as the new `TaskListItem`.\n\nBoth differ in error handling: they return `[]` on failure, while `fetchTaskList` throws. They are also outside the stated scope of the three count hooks, so this does not block. A follow-up could wrap `fetchTaskList` in their existing `try/catch` and reuse one row type. The Q4 \"redundant siblings: pass\" claim should be qualified."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/tasks-client.ts",
+   "line": 10,
+   "lineEnd": 20,
+   "summary": "The new exports `TaskListItem` and `fetchTaskList` reuse names that already mean something different in the cockpit web code.",
+   "details": "`src/cockpit/web/widgets/TaskList.tsx` already re-exports a `TaskListItem` from `../../widgets/task-list`, which also carries `kind`, `parentId` and `project`. It also has a local `fetchTaskList(queryParam?, includeTerminal)` that calls the `task-list` widget endpoint and returns `WidgetData`.\n\nThe old hook-local interfaces were private, so they could not be confused with these. Now that the names are exported, auto-import offers two different `TaskListItem` types, and a search for `fetchTaskList` finds two functions that hit different endpoints.\n\nConsider names tied to the endpoint, such as `ApiTaskRow` and `fetchApiTasks`. `TaskListItem` and `TaskListResponse` could also stay unexported, since no file in this diff imports them."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 371362,
+  "completionTokens": 4277,
+  "cachedTokens": 258508,
+  "totalTokens": 375639
+ }
+}

@@ -1,0 +1,28 @@
+{
+ "id": 76,
+ "variant": "full",
+ "pr": 4238,
+ "at": "2026-12-23T07:06:22.963Z",
+ "seconds": 19,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | enforcement-lint-mappings.ts line 107 still lists `bun-test-patterns` for the CLI-execution check and the `no-jest-patterns` entry still lists `test-infrastructure`, but the rewritten .minsky/rules files no longer state either ban, which breaks the `RuleBacking` definition in enforcement-types.ts. That the old text did state them rests on the reporter's quotes, since the pre-change files were not readable here; the change did rewrite both rule files. The effect is small: `testing-boundaries.mdc` still bans testing through the CLI, `bun-test-patterns.mdc` still bans Jest patterns, and both rule files keep other valid checks, so `getEnforcedRules` and `getUnenforced` in enforcement-mapping.ts return the same results. Only `getChecksForRule` over-reports one check for each of the two rules, and `auditReferences` in enforcement-audit.ts checks only that the named rule exists, so no test catches it.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/enforcement-lint-mappings.ts",
+   "line": 107,
+   "side": "RIGHT",
+   "summary": "Two `backs` entries name rule files that no longer state what the lint rule enforces.",
+   "details": "`RuleBacking` in enforcement-types.ts says an entry backs a rule only if the rule's own text tells an agent to do, or not do, what the check enforces. At this commit `bun-test-patterns.mdc` says nothing about running the CLI from a test, yet the `no-cli-execution-in-tests` entry (line 107) still lists it. `test-infrastructure.mdc` says nothing about Jest and only points to `bun-test-patterns` for \"the other lint bans\", yet the `no-jest-patterns` entry still lists it. The effect is limited to extra results from `getChecksForRule`: each check keeps another valid backing rule, both rule files are still backed by other checks, so `getEnforcedRules` and `getUnenforced` do not change, and lint behaviour does not depend on this list. Fix: drop `bun-test-patterns` from the `no-cli-execution-in-tests` entry and `test-infrastructure` from the `no-jest-patterns` entry, or restore a short statement in each rule."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 142868,
+  "completionTokens": 2433,
+  "cachedTokens": 83274,
+  "totalTokens": 145301
+ }
+}

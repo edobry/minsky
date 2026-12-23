@@ -1,0 +1,43 @@
+{
+ "pr": "4244",
+ "merge": "868c22b5a",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.test.ts",
+   "line": 319,
+   "lineEnd": 323,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can the `afterAll` wait exceed Bun's default 5 s limit when a filtered run selects only a fast test?",
+   "details": "`beforeEach` starts all seven overlapped runs even when a filter selects one unrelated test. `afterAll` then waits for every one of them, with no timeout of its own. An exit-grace run needs at least `LINGER_INSIDE_MS` (5250 ms), or `SLOW_USAGE_MS + NARROW_GRACE_MS` (5500 ms), plus checker and sign-in start-up.\n\nIf the only selected test takes a few hundred milliseconds (for example `-t \"rearm refuses\"`), almost all of that wait falls inside the hook. That is more than 5 s.\n\nThe PR's runs without `--timeout` do not cover this case. They select one of the seven overlapped cases, the exit-grace block, or the whole file. In those runs the selected test absorbs some or all of the wait, and every one ended by 5.91 s except the whole-file runs.\n\nI could not verify whether the repo's Bun version applies the default per-test limit to `afterAll`. If it does, a developer running one fast case would see a hook timeout, and `rmSync(base)` would be skipped, leaving the temporary directory behind. The main runner passes its own `--timeout`, so this concerns ad hoc runs.\n\nPlease run one fast, non-overlapped case alone without `--timeout`. If it fails, give the hook an explicit limit, as the three exit-grace cases already have (`}, 40_000)`)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.test.ts",
+   "line": 219,
+   "lineEnd": 229,
+   "side": "RIGHT",
+   "summary": "A failed checker build is reported only once; later tests fail with a different, misleading error.",
+   "details": "`newHome()` assigns `base` before it runs `bun build`. If the build exits nonzero, the first `beforeEach` throws `checker build failed: ...`. On the next test `base` is already defined, so the build block is skipped and `enterEnabledHome()` runs `--enable` against a `checker.js` that does not exist. Every later test then reports `fixture enable failed: ...` with a missing-file error instead of the build error.\n\nThe suite still fails, so no defect is hidden. The real cause appears once, among about 45 unrelated-looking failures.\n\nSuggested fix: create the directory in a local variable and assign `base` only after the build succeeds, removing the directory on failure. Alternatively, store the build error and rethrow it on each call."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.test.ts",
+   "line": 335,
+   "lineEnd": 341,
+   "side": "RIGHT",
+   "summary": "The new `dirname(root)` assertion in `noLeaks` makes the existing `root` assertion redundant.",
+   "details": "Every HOME is `mkdtempSync(join(base, \"home-\"))`, so `root` always starts with `dirname(root)`. Any text that contains `root` therefore also contains `dirname(root)`, and `not.toContain(root)` can no longer fail unless the new assertion fails too.\n\nThe leak check itself is correct and slightly stronger than before. However, the 8 assertions the PR description counts as added by the extra `noLeaks` check replace the old ones rather than add to them. Keeping only the `dirname(root)` check, with a comment that it covers both the HOME and the shared client, would say this more clearly."
+  }
+ ],
+ "summary": "I found no blocking issues, and the PR can proceed. I read the full diff, the checker source and its deadline constants: the overlapped runs each use their own HOME, and the new 5000/5250 ms deadline and linger values still leave the exit-grace phase to decide those cases. The main open question is whether `afterAll` can pass Bun's default 5 s limit when only one fast test is selected, a case the PR's evidence does not cover. Two smaller points are a build failure that is reported misleadingly after the first test and a now-redundant leak assertion. No task spec was provided, so I checked against the PR description only; I did not run the tests or independently confirm the timing and fault-injection figures.",
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 193349,
+  "completionTokens": 5590,
+  "cachedTokens": 119678,
+  "totalTokens": 198939
+ },
+ "promptChars": 75878
+}

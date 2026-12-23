@@ -1,0 +1,66 @@
+{
+ "pr": 2983,
+ "merge": "7c7ed912b11483fbec9140ab6636e8e298062bea",
+ "run": 1,
+ "at": "2026-12-23T03:40:20.671Z",
+ "seconds": 56,
+ "files": 7,
+ "additions": 476,
+ "deletions": 57,
+ "diffChars": 27382,
+ "event": "REQUEST_CHANGES",
+ "summary": "The component reuse is mostly sound: `OverviewTab` and `InterceptorDetail` are genuinely shared with their pages, and the per-pane `ErrorBoundary` is a good addition. Two issues block merge. `docs/cockpit-ui.md` still tells operators that these four types have no peek body, and the ask peek omits the page's `TerminalAskNotice`, so expired, cancelled and auto-closed asks look open. Non-blocking findings cover conversation local-id aliases, untyped fixtures with a weak conversation assertion, and the untested error boundary. No task spec was supplied, so I recorded no criterion verdicts, and I did not review most of `docs/architecture/cockpit.md`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/cockpit-ui.md",
+   "line": 95,
+   "lineEnd": 100,
+   "summary": "The operator guide still says asks, sessions, conversations and interceptors have no peek body, which this PR makes false.",
+   "details": "The `## The side peek (mt#3694)` section of `docs/cockpit-ui.md` still reads at HEAD:\n\n> Four entity types — asks, sessions, conversations and interceptors — do not have a peek body yet and show an \"open as page\" link instead of their details (mt#4069).\n\nThis PR implements mt#4069, deletes `OpenAsPageOnly`, and gives all four types a body. The paragraph is now wrong, and it cites this very task as the pending work. The PR does not touch the file.\n\n**Fix:** replace the paragraph with the new behavior:\n- All seven routable types render their page's detail body.\n- Ask peeks are read-only; settle an ask from its page.\n- Session and conversation peeks show the Overview only, not the transcript.\n\nThe sentence about never rendering a separate compact copy is still accurate and worth keeping."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/components/PeekBody.tsx",
+   "line": 116,
+   "lineEnd": 118,
+   "side": "RIGHT",
+   "summary": "The ask peek drops the page's terminal-state notice, so an expired, cancelled or auto-closed ask looks like an open one.",
+   "details": "`AskPeekBody` renders only `<AskDetail ask={query.data} readOnly />` for every ask state. For a terminal ask, `AskPage` renders `<TerminalAskNotice ask={ask} />` **and** `<AskDetail readOnly>`.\n\n`AskDetail` never renders `ask.state`, `closedAt`, or the recorded response. Its only trace of an answer is the `chosen` badge, which appears only when the payload matches one of the ask's options.\n\n**What the operator sees in the peek:**\n- An `expired` or `cancelled` ask looks the same as a pending one: question, options and no status. If it has a past deadline, it also shows a red `overdue`.\n- An ask closed by `system:pr-merged`, a policy citation, a free-text `message` or an `{approved}` payload shows no sign that it was closed or how. The census in `lib/ask-response.ts` says these shapes are the large majority of terminal asks; option choices are about 2%.\n- The auto-closed versus answered distinction (mt#3215, the ask#6024 incident documented in `TerminalAskNotice.tsx`) is lost on this surface.\n\nThis also breaks the PR's own rule that a peek shows what the page shows. The new test uses a `state: \"closed\"` ask but never asserts that closure is visible, so it misses the gap.\n\n**Fix:** when `isTerminal(query.data.state)`, render `<TerminalAskNotice ask={query.data} />` above `AskDetail`, as `AskPage` does. Ideally extract that pair into one shared body. Add a test for an `expired` ask and an auto-closed ask."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/PeekBody.tsx",
+   "line": 138,
+   "lineEnd": 144,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a conversation peek be opened with an actuator local id, which this adapter does not resolve?",
+   "details": "`ConversationPage` runs the id through `useConversationAddress` and fetches the overview under the **resolved** conversation id (`resolvedConversationId` / `dataId` in `RunDetail`). `docs/cockpit-ui.md` describes the local id as a \"permanently valid alias\" for the conversation route.\n\n`RunOverviewPeekBody` passes the raw id to both the query key and `fetchConversationOverview`. For a local id, the client therefore requests the overview under an id the page would have translated first. The query key also differs from the page's, so the claimed dedupe does not hold in that case. A not-yet-linked actuator would not get the page's \"Starting\" state either.\n\nI did not find out whether any `EntityRef` or link emits a `conversation` ref carrying a local id, or whether the overview endpoint resolves aliases on the server. If either id can reach this pane unresolved, reuse `useConversationAddress` here. Otherwise, state the constraint in the adapter's doc comment."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/PeekBody.test.tsx",
+   "line": 226,
+   "lineEnd": 252,
+   "side": "RIGHT",
+   "summary": "The conversation and ask fixtures are still untyped, and the conversation test never asserts on `ConversationOverviewPanel`.",
+   "details": "The PR presents typed fixtures as the fix for the defect class that caused the blank pane, but only the interceptor and session fixtures are typed. The conversation fixture is an inline literal passed as `unknown`, and it already omits two required `ConversationOverviewPayload` fields, `agentSessionId` and `label`. The ask fixture is also untyped.\n\nThe only positive conversation assertion is `\"Harness\"`, which comes from `ConversationMetaBody`. The PR description names `ConversationOverviewPanel` as the overview body the criterion requires, yet removing that panel from `OverviewTab` would leave this test green. The fixture's timestamps already give a one-hour duration, so the panel should emit a `\"Duration\"` label.\n\n**Suggested change:** annotate the fixtures as `ConversationOverviewPayload` and `AskItem`, and assert on `\"Duration\"`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/PeekHost.tsx",
+   "line": 169,
+   "lineEnd": 171,
+   "side": "RIGHT",
+   "summary": "No test covers the new per-pane `ErrorBoundary`, so removing it would go unnoticed.",
+   "details": "The PR description relies on this boundary to stop a throwing body from blanking the host page. Neither `PeekBody.test.tsx` nor the `PeekHost.test.tsx` changes in this diff render a body that throws. `PeekBody.test.tsx` mounts `PeekBody` directly, so it bypasses the boundary entirely.\n\nA suitable test would render `PeekHost` next to some host content and serve a malformed interceptor entry, such as the original one without `familyState` and `families`. It would then assert on the rendered result: the host content is still present and the pane shows `Widget peek-interceptor crashed`."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 392349,
+  "completionTokens": 6963,
+  "cachedTokens": 266056,
+  "totalTokens": 399312
+ }
+}

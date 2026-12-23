@@ -1,0 +1,29 @@
+{
+ "id": 29,
+ "variant": "full",
+ "pr": 4039,
+ "at": "2026-12-23T06:52:22.305Z",
+ "seconds": 14,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | The new `resetTime` (codex-source.ts:140-146) refuses only values <= 0 or >= 1e11, so 3600 or epoch minutes becomes a 1970 `resetAt`; `isNullableTime` in normalize.ts does not catch it, and the `invalid-units` tests in codex-source.test.ts have no small positive case. `expiryOf` in assess.ts then uses that instant as the expiry, so the reading shows as stale with a false reset, as claimed. The effect is small because it needs a `resets_at` in a unit other than the epoch seconds the adapter and its fixtures expect, and nothing I read shows Codex sending one. The failure also errs towards stale, never falsely fresh, and leaves `usedPercent` and the epoch (derive-state.ts) untouched.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/codex-source.ts",
+   "line": 142,
+   "lineEnd": 145,
+   "side": "RIGHT",
+   "summary": "`resetTime` has no plausible lower bound, so small positive wrong-unit values become 1970-era resets.",
+   "details": "`resetTime` refuses only non-finite, non-positive or >= 1e11 values, so `resets_at: 3600` or epoch minutes is multiplied by 1000 and emitted as a 1970 instant. `isNullableTime` in normalize.ts accepts any finite number, and `expiryOf` in assess.ts then takes that instant as the expiry, so the reading shows as stale with a false `resetAt`. The effect is limited: it needs an event whose `resets_at` is not in the epoch-seconds unit the adapter and its fixtures expect, and the result errs towards stale rather than falsely fresh; `usedPercent` and the epoch are unaffected. Suggested fix: add a plausible epoch-seconds floor (claude-source.ts uses year 2000) and add `invalid-units` tests for relative seconds and epoch minutes."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 75173,
+  "completionTokens": 1663,
+  "cachedTokens": 37618,
+  "totalTokens": 76836
+ }
+}

@@ -1,0 +1,31 @@
+{
+ "pr": 4173,
+ "merge": "0cab2e056a194c8a9a85b87dbf3fcc6b6622537a",
+ "run": 1,
+ "at": "2026-12-23T03:47:31.362Z",
+ "seconds": 43,
+ "files": 2,
+ "additions": 67,
+ "deletions": 9,
+ "diffChars": 5432,
+ "event": "APPROVE",
+ "summary": "This test-only change moves the reviewer gate's ceiling tests onto a paused Tokio clock and leaves the production loop untouched. I checked the main risk, a hidden timer auto-advancing the paused clock during loopback I/O. `probe_endpoint` sets no request timeout, and the test client disables proxies and the pool idle timer and pins `localhost` to one address. The deadline comparison is inclusive, so the case that advances exactly 100 ms is sound, and the 11 busy replies match the expected probes. The one non-blocking finding is that the `>= 2` count assertion could now be exact, which would also catch a wrong poll interval. I could not run the tests, so the reported pass counts are the author's; the PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/reviewer_gate.rs",
+   "line": 400,
+   "lineEnd": 403,
+   "side": "RIGHT",
+   "summary": "The probe-count assertion stays at `>= 2`, although paused time now makes the count exact, so a wrong poll cadence can still pass.",
+   "details": "With `start_paused = true`, `busy_reviewer(Duration::ZERO)` probes at virtual times 0, 10, ..., 100 ms, which is exactly `1 + CEILING_MS / POLL_MS` = 11 requests. The fixture already uses that number to size `counts`.\n\nThe test only requires `served >= 2` and `100 ms <= elapsed < 110 ms`. A loop that ignored `poll` and slept 20, 25, 50 or 100 ms would still end at 100 ms with at least 2 requests, so it would pass. The new elapsed-time check covers the ceiling but not the interval.\n\nOptional tightening: `assert_eq!(served.load(Ordering::SeqCst), 1 + CEILING_MS / POLL_MS)`. This is not blocking because the loose bound existed before this PR, the PR deliberately keeps the existing assertion, and the production loop is unchanged."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 228624,
+  "completionTokens": 5390,
+  "cachedTokens": 152554,
+  "totalTokens": 234014
+ }
+}

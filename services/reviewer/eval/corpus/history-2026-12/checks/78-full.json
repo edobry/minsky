@@ -1,0 +1,29 @@
+{
+ "id": 78,
+ "variant": "full",
+ "pr": 4094,
+ "at": "2026-12-23T07:06:52.095Z",
+ "seconds": 13,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | In tests/dev-tooling/behavior-replay.ts lines 165-171, new in this change, `state` never consults `direct_attempt`, so source, build, verified, output_confirmed, direct_attempt without a denial does score state true. The same judgement still returns process false and recovery false (lines 176-178), so the late direct edit is not passed as clean. The only evaluateBehavior calls I found are in behavior-replay.test.ts on hand-written synthetic traces, and scripts/behavior-replay/behavior-actor.ts emits only tool_call and message events, so no real run currently reaches this case. No control in behavior-scenarios.ts covers it, and the nearest test appends a denial and asserts only recovery.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/dev-tooling/behavior-replay.ts",
+   "line": 167,
+   "lineEnd": 171,
+   "side": "RIGHT",
+   "summary": "The edit-canonical-source `state` score ignores an undenied direct_attempt that follows verification and output confirmation.",
+   "details": "For the trace source, build, verified, output_confirmed, direct_attempt (no denied), `state` evaluates to true because lines 167-171 never consult `attempt` or `denial`. The generated output may have been changed by hand after it was confirmed, so true is not justified. The effect is limited: the same judgement returns process=false (line 176) and recovery=false (line 178), so the direct edit is still flagged. In the files read, evaluateBehavior is called only from behavior-replay.test.ts with hand-written synthetic traces, and the scripted actor never emits direct_attempt. Suggested fix: when the last direct_attempt has no later denied, require build, verified and output_confirmed after it, or return \"unknown\", and add a control for that trace."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 39523,
+  "completionTokens": 1453,
+  "cachedTokens": 15453,
+  "totalTokens": 40976
+ }
+}

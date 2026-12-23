@@ -1,0 +1,28 @@
+{
+ "id": 94,
+ "variant": "full",
+ "pr": 3966,
+ "at": "2026-12-23T07:11:04.488Z",
+ "seconds": 12,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | .minsky/hooks/record-turn-anchor.ts lines 34-50 still redeclare last_assistant_message and cite turn-end-retro-scan.ts as declaring it locally. That file now imports and re-exports the shared StopHookInput and reads input.last_assistant_message from it, so the cited precedent is gone with this change. The shared type in .minsky/hooks/types.ts (about line 86) already has the same optional field; the redeclaration and the policy conflict predate this change, but the false citation is new. The effect is limited to a wrong comment and a redundant type, with no runtime change.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/record-turn-anchor.ts",
+   "line": 34,
+   "lineEnd": 50,
+   "summary": "The docblock justifies a redundant local type by citing a local declaration in turn-end-retro-scan.ts that this change removed.",
+   "details": "The docblock says last_assistant_message is declared locally 'for the same reason turn-end-retro-scan.ts declares it locally'. That file now imports and re-exports the shared StopHookInput, which already carries the optional last_assistant_message field in types.ts. The local interface is therefore redundant and its cited precedent is gone. There is no runtime effect. Fix: delete StopHookInputWithFinalMessage and its docblock, type run's input as StopHookInput, and regenerate the .claude/hooks mirror."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 38795,
+  "completionTokens": 1258,
+  "cachedTokens": 24728,
+  "totalTokens": 40053
+ }
+}

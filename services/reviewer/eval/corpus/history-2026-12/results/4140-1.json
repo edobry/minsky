@@ -1,0 +1,73 @@
+{
+ "pr": 4140,
+ "merge": "88dee4fffe0f19947c46912674a4524e8092ce9c",
+ "run": 1,
+ "at": "2026-12-23T06:34:34.286Z",
+ "seconds": 71,
+ "files": 2,
+ "additions": 145,
+ "deletions": 46,
+ "diffChars": 9871,
+ "event": "REQUEST_CHANGES",
+ "summary": "The permission scoping is sound: `contents: write` is limited to a tag-guarded job that does no checkout and depends on the test, build and migration jobs. Two issues block merge. The packaged-binary verification runs with the build checkout and `node_modules` still in place, so it cannot detect the baked build-host path failure that `scripts/cli-entry.ts` records as having broken published 0.2.0. ADR-033 also still says the `release.yml` binaries carry no assets and fail on `init`, which this PR makes false. Non-blocking notes cover the missing `--help`/`--version` probes on the original CLI, the narrow PR path filter, and missing concurrency and timeout limits. I could not read workflow runs, so the matrix result on the head commit is unconfirmed, and no task spec was available to check against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".github/workflows/release.yml",
+   "line": 75,
+   "lineEnd": 96,
+   "side": "RIGHT",
+   "summary": "The \"extracted\" verification runs on the build runner with the checkout and `node_modules` still at their build paths, so it cannot detect build-host paths baked into the binaries.",
+   "details": "The verify step extracts to a temp directory, but it runs in the same job that compiled the binaries. `$GITHUB_WORKSPACE/node_modules` is still at the exact path used at build time.\n\nThis repo has already shipped the defect this setup hides. `scripts/cli-entry.ts` (`bunBuildArgs()`, the mt#5063 / mt#5067 comments) records two cases:\n- `bun build` replaces `__dirname` in bundled CJS with a build-time literal. Published 0.2.0 carried `/home/runner/work/minsky/minsky/node_modules/tiktoken`, so `minsky --help` exited 1 with `Missing tiktoken_bg.wasm` for every user.\n- Bundled `typescript` had a baked `__filename`, so `ts.createProgram` looked for `lib.*.d.ts` on the build host.\n\nThe JS build avoids both by marking `tiktoken`, `@pnpm/tabtab` and `typescript` external. The two compile commands at lines 64-67 embed all three. If `--compile` bakes the same paths, `verifyProjectModules()` (including its `context generate` TypeScript check) and `--help` still pass here, because the baked paths resolve on this runner. They would then fail on a user's machine.\n\nThe `migrations` job does not close the gap. It also checks out the repo and runs `bun install`, normally at the same `/home/runner/work/minsky/minsky` path. The local macOS run described in the PR has the same limitation if the checkout stayed in place.\n\nI have not confirmed that Bun 1.5.0 `--compile` bakes these paths. The blocking issue is that this release gate cannot tell either way, for a failure the repo has already shipped.\n\n**Suggested fix:** make the build-host paths unavailable while probing. For example, move `node_modules/tiktoken`, `node_modules/typescript` and `node_modules/@pnpm/tabtab` aside before the probes, if the smoke helpers do not need them. Alternatively, verify the downloaded artifact in a job whose checkout and dependencies live at a different path from the build."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-033-cli-install-channel.md",
+   "line": 31,
+   "summary": "ADR-033 still says the `release.yml` binaries carry no runtime assets and fail on `init` and `persistence migrate`, which this PR makes false.",
+   "details": "ADR-033 is the in-repo record of what `release.yml` produces. This PR changes that behavior without updating it. These statements are now wrong:\n\n- \"The compiled binaries `release.yml` already publishes carry NO runtime assets (no migrations, no hook sources) and would fail loudly on first `init` or `persistence migrate`; they are demoted to \\\"experimental artifact\\\" until an embedding design exists.\"\n- \"**`release.yml` + `justfile`** already cross-compile 5 platform binaries per `v*` tag and attach them to GitHub releases. Those binaries embed nothing ... neither `build:copy-migrations` nor `build:copy-hooks` runs on that path — so a released binary fails migrations resolution and hook provisioning by construction.\"\n\nAfter this PR, each release asset is a `.tar.gz` built on a native runner. It holds the original CLI plus a `runtime-*` launcher with migrations, rules, hooks and Cockpit assets, and `release.yml` no longer calls `just`.\n\nThe ADR's Decision also says the binaries are not the supported channel \"until its asset story is built\". This PR builds one, so the ADR should say whether their status changes or they remain experimental.\n\n**Suggested fix:** amend those passages to describe the two-executable tarball, state that the plain `minsky-<platform>` binary still has no assets, and restate the channel status."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/release.yml",
+   "line": 90,
+   "lineEnd": 93,
+   "side": "RIGHT",
+   "summary": "`--version` and `--help` are probed only on the runtime launcher, never on the original `minsky-<platform>` CLI in the same tarball.",
+   "details": "The loop calls `runNativeProbe([exe, arg], ...)`, where `exe` is `runtime-$OUTPUT`. The original CLI (`cli`) is exercised only by `verifyProjectModules()`, which runs `compile`, `deployment status` and `context generate`.\n\nIn `src/cli.ts`, `--help` sets `needsAll` and imports every non-shared command group (mcp, github, lint, setup, cockpit, completions, ops and others). None of the three project commands loads all of them. The two binaries are also compiled with different flags: only the runtime launcher gets `--external vite`. A passing runtime `--help` therefore does not prove that the original CLI's `--help` works.\n\n**Suggested fix:** loop over `[cli, exe]` for both arguments."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/release.yml",
+   "line": 7,
+   "lineEnd": 9,
+   "side": "RIGHT",
+   "summary": "The PR trigger covers only `release.yml`, so changes to the scripts and entry point it depends on are not tested until a tag is pushed.",
+   "details": "The workflow now runs code from `scripts/build-aot.ts`, `scripts/lib/native-distribution-build.ts`, `scripts/lib/native-distribution-smoke.ts`, `scripts/lib/native-module-smoke.ts`, `src/native-cli.ts` and `packages/shared/src/native-distribution.ts`. A later PR that breaks one of these without touching `release.yml` gets no signal from this workflow. The break would first appear on a `v*` tag, where it blocks the release.\n\nThis PR shows the coupling: its Windows fix is in `scripts/lib/native-module-smoke.ts`.\n\nThe PR description states the narrow trigger as intended, so this is a scope question rather than a blocker. Consider adding those paths to the filter."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/release.yml",
+   "line": 14,
+   "lineEnd": 30,
+   "side": "RIGHT",
+   "summary": "The new PR-triggered matrix has no `concurrency` group and no `timeout-minutes`, unlike the repo's other PR workflows.",
+   "details": "`ci.yml` and `cold-start-migrate.yml` both cancel superseded PR runs with a `concurrency` block (mt#5285), added after measured queueing. `ci.yml` also bounds its jobs and network steps with `timeout-minutes` because installs have hung (mt#4300).\n\nThis workflow now runs on pull requests with the full suite, five OS runners and a Postgres job, but has neither protection. Repeated pushes to a PR that touches `release.yml` will each run the whole matrix, and a hung `apt-get` or `bun install` holds a runner until GitHub's default job limit.\n\n**Suggested fix:** add the same `concurrency` block, cancelling only for `pull_request`, and set job-level `timeout-minutes`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/native-module-smoke.ts",
+   "line": 72,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: has the full matrix, including `windows-2025`, passed with this path fix?",
+   "details": "The PR description links the Windows run that failed on the backslash path. For the fix, it cites only path fixtures and extracted macOS commands passing locally. It links no completed run in which `minsky-windows-x64.exe` or the `migrations` job passed.\n\nThis check throws before `verifyNativeAssets()` runs, so the failing Windows run never reached `init`, Cockpit or the missing-asset probes on that platform. I cannot read workflow runs with the tools available here. Please link a green run of all five matrix legs and `migrations` on the head commit."
+  }
+ ],
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 303558,
+  "completionTokens": 9078,
+  "cachedTokens": 190389,
+  "totalTokens": 312636
+ }
+}

@@ -1,0 +1,84 @@
+{
+ "pr": 4045,
+ "merge": "863fb9529e9aeca06b28252b8852713a3f1ce471",
+ "run": 2,
+ "at": "2026-12-23T03:34:57.878Z",
+ "seconds": 66,
+ "files": 5,
+ "additions": 1692,
+ "deletions": 0,
+ "diffChars": 66117,
+ "event": "REQUEST_CHANGES",
+ "summary": "The preview is well bounded, and I found no path by which it persists data or prints account ids, session ids or paths. One issue blocks merge: logs without a session id are deduplicated by account and reading, while the new operator doc says they cannot be matched as copies and the module header says equal values are not evidence of a copy. Observations can therefore be dropped as \"duplicates\" without established provenance, and a test locks that behavior in. Non-blocking findings cover later `session_meta` records, silently skipped symlink roots, duplicate counts from overlapping inputs, the meaning of `totalsComplete`, and PR evidence that does not match the script's output shape. No task spec was supplied, so I reviewed against the PR description, module header and new doc.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/history-preview.ts",
+   "line": 549,
+   "lineEnd": 551,
+   "side": "RIGHT",
+   "summary": "Logs without a session id are merged as copies of each other, which contradicts both the module contract and the operator doc.",
+   "details": "When `payload.id` is absent, `identityOf` still returns `status: \"verified\"` with `sessionId: null`, and the dedupe key becomes `[\"account\", accountId, print]`. Any two such files on the same account with an equal reading at the same timestamp collapse into one unit. The second is counted in `duplicates.total` and dropped from `acceptedEvents` and `series.observations`.\n\nThe stated contract says otherwise:\n- `docs/conductor-history.md`: \"A log with no session id cannot be matched as a copy, so it never counts as a conflict.\" The code does match it as a copy.\n- `docs/conductor-history.md`, `duplicates`: \"repeat occurrences of an accepted reading from the same session and account\". With no session id, sameness of session was never established.\n- Module header: \"Equal readings in independent sessions are kept: equal values are not evidence of a copy.\" In this branch, equal values plus account are the only evidence used.\n\nThe test `counts an event duplicated across active and archived logs once` uses `meta(ACCOUNT_A)` with no session id and asserts `duplicates.total === 1`. The suite therefore locks in the behavior the doc denies.\n\n**Failure scenario:** two independent id-less logs for one account share a reading. The report shows one accepted event and one \"duplicate\" with no sign that provenance was unknown. The same reading under two accounts is accepted twice with no conflict flag.\n\n**Fix (choose one):**\n1. Keep id-less events distinct per file by adding a per-file discriminator that does not depend on file order, or quarantine or count them separately. Then give the duplicate test a session id.\n2. Keep the account-level merge, but correct the doc and header to say id-less logs are deduplicated by account and reading, and expose a count of events matched that way."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/history-preview.ts",
+   "line": 511,
+   "lineEnd": 517,
+   "side": "RIGHT",
+   "summary": "A later `session_meta` with a different session id is ignored, so its events are keyed to the first session.",
+   "details": "The in-file conflict check compares only `status` and `accountId`. If a log contains a second `session_meta` for the same account but a different `payload.id`, `conflict` stays false and `identity.sessionId` keeps the first id. Later events are then keyed to the wrong session.\n\nCopies of those events in the other session's own log would not dedupe against them, so both would be accepted. This inflates `acceptedEvents`.\n\nNEEDS VERIFICATION: I could not confirm from the repository whether real Codex logs (for example forked or resumed sessions) contain more than one `session_meta` with different ids. If they do, switch the session id at that record or count the mismatch in the report. No test covers this case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/history-preview.ts",
+   "line": 500,
+   "lineEnd": 509,
+   "side": "RIGHT",
+   "summary": "An oversized or corrupt later `session_meta` cannot trigger the identity-conflict check.",
+   "details": "Oversized and unparseable lines are counted and skipped before the `session_meta` comparison. If a mid-file `session_meta` that changes the account is corrupt or over the line cap, the file remains `verified` and every later event is attributed to the first account.\n\nThe report shows only a global `corrupt` or `oversized` count, so a reader cannot tell that a verified file's attribution may be unsafe. A designed observable would help, such as a count of verified files that contain an unreadable record naming `session_meta`. Oversized text is discarded, so those lines would need a more general count."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/history-preview.ts",
+   "line": 182,
+   "lineEnd": 186,
+   "side": "RIGHT",
+   "summary": "An explicitly passed Codex root that is a symlink is silently skipped and the script exits 0 with an empty report.",
+   "details": "`localTree.kind` uses `lstat`, so a symlinked root is `\"other\"`. `collectJsonlFiles` then neither takes nor walks it and raises nothing. For `--codex-active ~/.codex/sessions` where `sessions` is a symlink, the result is exit 0 with `files.active: 0`, which looks like a genuine absence of history.\n\n`--claude-cost` handles the same situation differently: a symlink there fails with `claude-not-a-regular-file` and exit 2. The doc says symlinks are not followed, but only in the sentence about walking directories. It does not say an explicit root can be ignored.\n\nSuggested fix: return or throw a fixed-code result for a root that is neither a file nor a directory, for example `codex-root-not-readable`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/history-preview.ts",
+   "line": 172,
+   "lineEnd": 186,
+   "side": "RIGHT",
+   "summary": "The same file reached through two path spellings or both origins is read twice and reported as duplicates.",
+   "details": "`found` deduplicates by raw path string, and separately for each `collectJsonlFiles` call. A file root such as `./logs/a.jsonl` is stored as given, while walking `./logs` yields `logs/a.jsonl` through `join`. A relative and an absolute root for the same directory also never match.\n\nPassing the same directory to both `--codex-active` and `--codex-archived` reads every file twice and raises `acrossActiveAndArchived` for each accepted event, although no archived copy exists.\n\nThe duplicate counts are a main output of this preview, so overlapping inputs produce misleading evidence. Resolving roots to absolute paths, and rejecting or deduplicating overlap between origins, would prevent it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/history-preview.ts",
+   "line": 646,
+   "side": "RIGHT",
+   "summary": "`totalsComplete` combines missing data with sub-microdollar rounding, so it may rarely be true on real cost data.",
+   "details": "`wholeMicros` requires `micros / MICRO === cost` exactly. Ordinary floating-point results fail this: `0.1 + 0.2` gives `0.30000000000000004`, while the rounded value is `0.3`. One such slice sets `totalsComplete: false` for the whole report.\n\nThe doc describes this rule, but the single boolean cannot distinguish \"a slice is missing cost data\" from \"rounding dropped a fraction of a microdollar\". With `incompleteCostSlices`, `incompleteTokenSlices` and `malformedSlices` all at 0 and non-null totals, a reader must infer the cause.\n\nConsider a separate field such as `roundedCostSlices`, leaving `totalsComplete` to describe data completeness."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/preview-capacity-history.ts",
+   "line": 118,
+   "lineEnd": 126,
+   "side": "RIGHT",
+   "summary": "The live-verification and test evidence in the PR body do not match the shapes visible at HEAD.",
+   "details": "The script prints `{ mode, persisted, codex, claudeConsumption }`, with Codex counts nested under `codex` and Claude counts under `claudeConsumption.report`. The PR body shows `acceptedEvents`, `duplicates` and `quarantined` at the top level, plus a `claudeSlices` key that the script never emits. The block was reshaped by hand, although it is introduced as \"Redacted dry-run output\".\n\nThe hand-picked fields also omit `conflictingAccountEvents`, `excludedOverLimit`, `refused`, `unknownLimitIds` and `totalsComplete`, which are the fields that would show problems.\n\nNEEDS VERIFICATION: the test evidence reports \"325 tests across 8 files\" for `packages/domain/src/capacity`, but that directory has 12 `*.test.ts` files at HEAD. Was the run made before the branch was updated? Please paste the real output shape with values redacted and rerun the directory's tests at HEAD."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 365488,
+  "completionTokens": 7951,
+  "cachedTokens": 319676,
+  "totalTokens": 373439
+ }
+}

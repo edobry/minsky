@@ -1,0 +1,42 @@
+{
+ "pr": "4384",
+ "merge": "8f53c2eff",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/hooks/useDrivenSession.ts",
+   "line": 203,
+   "lineEnd": 228,
+   "side": "RIGHT",
+   "summary": "The \"asked for\" notice does not appear on a chat resumed after a daemon restart, because `askedModel` is read once, before the resume puts `--model` into `argv`.",
+   "details": "`askedModel` comes from a single `GET /api/driven-session` that runs only when `localId` changes (`[localId]` deps). `harnessKind` and `authMode` are static for a record, so one read was enough for them. `argv` is not static.\n\nFailure sequence, checked against HEAD:\n\n1. The daemon restarts. `reconcilePersistedDrivenSessions` either registers the row through `buildReconnectingDrivenSessionRecord`, which sets `argv: []`, or retires it as driver-gone and does not register it at all.\n2. The operator opens `/driven/:id`. The registry effect is declared before the WebSocket effect, so its fetch is sent first. It returns `argv: []` or no matching row, and `askedModelFromArgv` gives `null`.\n3. The WebSocket upgrade then calls `orchestrateDrivenSessionResume` (DB read, advisory lock, spawn). That installs a new record whose `argv` does contain `--model opus`.\n4. Nothing reads the registry again. `askedModel` stays `null`, `modelMismatch(null, ...)` returns `undefined`, and no notice is shown.\n\nThis is the case the PR description promises: \"A chat stored with `opus` resumes with `opus` ... The notice then shows if it resolves to another version.\" Resumed legacy chats are where a mismatch is most likely, and there the UI shows only \"Opus 5.5\" with no warning.\n\nThe new tests miss this because `stubAsked` always returns a populated `argv` on the first fetch.\n\n**Suggested fix:** read the registry again once the driver is known to be live, for example when `accState.reportedModel` first becomes non-null or when `connectionState` becomes `\"open\"`. Another option is to expose the stored model on the session summary so it does not depend on `argv`. Add a test where the first registry response has `argv: []` and a later one has `[\"--model\", \"opus\"]`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/cockpit-ui.md",
+   "line": 706,
+   "lineEnd": 707,
+   "summary": "The operator guide still says the launch `model` is resolved to `--model <alias>`, which this PR makes false.",
+   "details": "The `POST /api/driven-session` section says:\n\n> When present it is resolved to the spawned binary's `--model <alias>` argument; an unrecognized id is rejected with `400`\n\nAfter this PR the route resolves the id to a full versioned name (`\"opus\"` becomes `claude-opus-5-6`), and no longer passing an alias is the purpose of the change. The same endpoint returns `argv`, so a reader who follows this doc will expect a value that no longer appears there. The file is not in the diff.\n\n**Suggested fix:** say that the id is resolved to the full model name listed in the registry (for example `--model claude-opus-5-6`), and that a resume passes the stored value unchanged. The sentence just before it points to `src/cockpit/web/lib/dispatch-models.ts`, while the registry this PR edits is `packages/domain/src/ai/dispatch-models.ts`. Correct that path in the same edit. The drive view's new model label and \"asked for\" notice could also be described in this guide."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/claude-argv.ts",
+   "line": 33,
+   "lineEnd": 36,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does a supervised child resumed by the same daemon really get the short id, as the PR description says?",
+   "details": "The new comment says a resume passes the stored value \"so a chat keeps the model it was started with\". The PR description says the opposite for one path: a supervised child resumed without a daemon restart \"still gets the short id\", because `task-supervision-sweep.ts` \"keeps it on the record\".\n\nIf the description is right, this PR introduces a mid-conversation model change. The child starts on `claude-sonnet-5-6` and resumes on whatever `sonnet` means to the client. Before this PR both spawns used the same alias. In that case the comment is wrong and the gap should be fixed here.\n\nThe code I could read does not clearly support the description. `startDrivenSession` builds a record with no `model` field, and `orchestrateDrivenSessionResume` takes `model` from the persisted row (`row.model`), not from the in-memory record. I could not read the body of `createDrivenSessionPersistObserver`, so I could not confirm which value is stored for a supervised child.\n\nPlease confirm which statement is true and correct the other. A test that starts with `model: \"sonnet\"` and checks the persisted `model` would settle it."
+  }
+ ],
+ "summary": "The registry change and fresh-spawn resolution look sound, and `tasks_dispatch` still hands out short ids (checked in `dispatch-command.ts` and `prompt-generation.ts`). Two issues block merge. The \"asked for\" notice does not appear on chats resumed after a daemon restart, because `useDrivenSession` reads `argv` once, before the resume fills it in, and the PR description promises the notice for that case. `docs/cockpit-ui.md` also still documents `--model <alias>`, which is now false. One non-blocking question asks whether a supervised child changes model on resume, since the PR description and the new code comment disagree.\n\nCoverage gaps: no task spec was available, so no criteria were verified. I had no text search, so I did not sweep the repo for leftover uses of the removed `modelArg`, `canonicalId` and `dispatchModelLabelForCanonicalId`. I also could not read `createDrivenSessionPersistObserver` or all of the cockpit docs, and I did not view the screenshots.",
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 918523,
+  "completionTokens": 7607,
+  "cachedTokens": 677686,
+  "totalTokens": 926130
+ },
+ "promptChars": 91916
+}

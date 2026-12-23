@@ -1,0 +1,80 @@
+{
+ "pr": 4065,
+ "merge": "01e98ddc1023f9756bc788aa60c2d2a6db91b0ba",
+ "run": 1,
+ "at": "2026-12-23T03:04:36.627Z",
+ "seconds": 48,
+ "files": 3,
+ "additions": 157,
+ "deletions": 6,
+ "diffChars": 10665,
+ "event": "REQUEST_CHANGES",
+ "summary": "The code fix is sound. I confirmed that both task backends and `TaskServiceImpl.listTasks` propagate read failures, so the new `catch` is reachable, and the tick rejects only after the rest of the batch is processed. One small fix is needed before merge: the new operator-guide bullet is listed under \"These differ from the hosted service\", but the behavior is shared by both hosts. Non-blocking notes cover the missing failure cause in the event, the untested degraded-completion branch and a possible `Deploy verification:` line. Pre-existing follow-ups include the same duplicate-filing defect in `services/reviewer/src/adoption-sweeper.ts`. No task spec was supplied, so the SC1/SC2 claims could not be checked against their source.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/deployment-platforms.md",
+   "line": 596,
+   "lineEnd": 600,
+   "side": "RIGHT",
+   "summary": "The new bullet sits under \"These differ from the hosted service:\", but the behavior is the same in both hosts, so the doc is false as placed.",
+   "details": "The bullet was added to the list introduced by `These differ from the hosted service:`. The other bullets there describe real differences made by `src/commands/ops/loop-host.ts`: due-time scheduling, the 15-minute abandonment and the local default-enabled prefixes.\n\nThis behavior is inside `adoptionSweeperTick`. That function is registered once in `OPS_LOOP_DEFINITIONS`, which both plain `ops start` (through `registerLoop`) and `--local-daemon` read. The table's own doc comment says \"A loop added here runs in both.\"\n\nAs written, the guide tells an operator that partial filing after a failed sweep, and the `adoption_sweeper.follow_up_lookup_unavailable` event, are specific to the local daemon. That is wrong for `ops start`.\n\n**Fix:** move the text out of the list. For example, make it a standalone paragraph after the list and before `Not handled yet:`, or place it beside the health-field description where `lastErrorAt` and `errorCount` are explained. No code change is needed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/start-command.ts",
+   "line": 750,
+   "lineEnd": 760,
+   "side": "RIGHT",
+   "summary": "The bare `catch` discards the failure cause, so the new event cannot tell an operator why the lookup failed.",
+   "details": "The emitted payload has only `taskId`, `signalKind` and `signalName`, and the thrown tick error points back to that same event. For the Minsky backend, neither `MinskyTaskBackend.listTasks` nor `TaskServiceImpl.listTasks` logs a failure, so a timeout, a pool exhaustion and a `TaskBackendUnavailableError` all look the same. The sibling `adoption_sweeper.callsite_check_unavailable` event does carry a `reason`.\n\nThe PR says it omits backend exception details on purpose, so this is a design trade-off and not a defect. Consider adding a bounded, non-sensitive field to the structured event, such as the error class name or a small `reason` enum. That keeps message text out and still makes the event diagnosable. The existing injected `emitEvent` collector can assert it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/start-command.ts",
+   "line": 827,
+   "lineEnd": 842,
+   "side": "RIGHT",
+   "summary": "No test covers the changed `run_completed_degraded` selection or the new `followUpLookupUnavailableCount` field.",
+   "details": "The PR description says a lookup failure marks the run degraded. That choice is emitted through `log.info`, not the injected `emitEvent`, so none of the six new tests can observe it. Reverting `|| followUpLookupUnavailableCount > 0` would leave them all passing.\n\nThe tick rejection is tested, and that is what drives loop health, so the risk is limited to log consumers. A clean seam would be to extract a pure function that returns the completion event name and payload from the counters, or to route this event through the existing `emitEvent` sink. Please do not add a logger spy."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/start-command.ts",
+   "line": 741,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does this PR need a `Deploy verification:` commitment in its body?",
+   "details": "`docs/deployment-platforms.md` says a PR touching root `src/` redeploys minsky-mcp on merge and \"therefore requires a `Deploy verification:` commitment in its body\". This PR changes `src/commands/ops/start-command.ts`, and the supplied description has no such line. I did not read the gate hook (`.minsky/hooks/require-deploy-verification-before-merge.ts`), so I cannot say whether it would reject this PR. Please confirm before merging."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/commands/ops/start-command.ts",
+   "line": 645,
+   "lineEnd": 655,
+   "summary": "A failure of the initial DONE-task listing still returns normally, so a full task-backend outage is recorded as a successful sweep.",
+   "details": "When `taskService.listTasks({ status: \"DONE\" })` throws, the tick logs `adoption_sweeper.list_error` and then does `return;`. The loop host treats a resolved tick as success: it sets `lastRunAt` and does not increment `errorCount`.\n\nAfter this PR, an intermittent failure on the second `listTasks` call marks the loop as errored, while a complete outage on the first call reports it healthy. This PR did not introduce the behavior and it files no duplicates, but it is the same class of hidden read failure. Suggest a follow-up task to reject the tick here too."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "services/reviewer/src/adoption-sweeper.ts",
+   "line": 290,
+   "lineEnd": 318,
+   "summary": "The reviewer service's sibling sweeper has the same defect: a failed follow-up lookup is treated as no existing task.",
+   "details": "`findExistingAdoptionTask` returns `null` when `callMcpTool` fails (`if (!searchText) return null;`) and again when the response cannot be parsed (`catch { return null; }`). `checkTaskAdoption` reads `null` as a confirmed miss and calls `tasks_create`, so a retry can file a duplicate exactly as described in this PR.\n\nThe code is still wired: `services/reviewer/src/server.ts` calls `startAdoptionSweeper(config, loadAdoptionSweeperConfig())`. It is disabled unless `ADOPTION_SWEEPER_ENABLED=true`, which limits exposure. The file is outside this diff, so please file a follow-up to fix or retire it."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/commands/ops/start-command.ts",
+   "line": 743,
+   "summary": "The follow-up lookup reads every visible task row once per zero-callsite signal, and it cannot see DONE or CLOSED follow-ups.",
+   "details": "`taskService.listTasks()` runs inside the per-signal loop. `MinskyTaskBackend.listTasks` selects all columns of every non-hidden task, so each daily sweep costs one full listing per unadopted signal and grows with the backlog. The query and its placement predate this PR, which only changes the error branch.\n\nThe default listing also excludes `DEFAULT_HIDDEN_STATUSES` (`DONE`, `CLOSED`). A follow-up closed as \"extracted in error\", which the generated spec tells people to do, is invisible to the check and can be filed again while the parent stays in the lookback window. The PR explicitly keeps default visibility.\n\nA follow-up could load the titles once per tick with `{ all: true }` and add newly filed titles to that set. That would address both issues."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 621792,
+  "completionTokens": 5844,
+  "cachedTokens": 474856,
+  "totalTokens": 627636
+ }
+}

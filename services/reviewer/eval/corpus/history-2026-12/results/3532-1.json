@@ -1,0 +1,74 @@
+{
+ "pr": 3532,
+ "merge": "4428424471a6bce42933e88c9733923bca906d03",
+ "run": 1,
+ "at": "2026-12-23T03:33:50.862Z",
+ "seconds": 77,
+ "files": 5,
+ "additions": 265,
+ "deletions": 29,
+ "diffChars": 19565,
+ "event": "REQUEST_CHANGES",
+ "summary": "Resolving the tool name at the call site is the right fix, and `addTool` does map both spellings to the same `ToolDefinition`. The problem is what the fix switches on: the session-keyed wake leg now runs for normal clients, and its session lookup was never hardened for that. The lookup is awaited without the mt#4526 deadline, and for task-keyed calls it goes through `getSessionByTaskId`, which reads the entire `sessions` table each time. Both need fixing before merge; the non-blocking notes cover wakes consumed by other callers, leftover overclaims in comments, test coverage and a private-map cast. Coverage gaps: I ran out of file-tool budget before reading the body of `buildWakeServiceForBridge`, `server.test.ts`, or the full CallTool handler in `server.ts` beyond the diff, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 1613,
+   "lineEnd": 1614,
+   "side": "RIGHT",
+   "summary": "Activating the session-keyed wake leg puts an unfiltered read of the whole `sessions` table on the awaited response path of every task-keyed `tasks.get` / `tasks.status.get` call.",
+   "details": "Passing `tool.name` makes `shouldEnrichWake()` true for the first time for normal clients, so `enrichWakeResponse` now awaits `sessionResolver.resolveParentSessionId(args)` on every allowlisted call.\n\n**What the resolver does.** `docs/background-polling.md` §5.6 says it maps `args.task`/`args.taskId` \"via the existing `sessionProvider.getSessionByTaskId` primitive\". I read that primitive in `packages/domain/src/session/drizzle-session-repository.ts`:\n\n```ts\nconst sessions = await this.listSessions();\nconst found = sessions.find((session) => session.taskId === validatedTaskId);\n```\n\n`listSessions()` with no options is `select().from(postgresSessions)`: every column of every session row, with no `WHERE` or `LIMIT`, to find one id.\n\n**How often it runs.** The PR body counts 11,097 recorded calls to the five allowlisted tools, and the allowlist docblock says agents poll them. The cost per call grows with the number of stored sessions. The read happens even when `wake_pending` is empty, which the code calls the common case.\n\n**Extra cost on a miss.** `SessionAutoRepairProvider.getSessionByTaskId` also awaits `attemptSessionAutoRepair` the first time a task has no session. A plain `tasks.get` on a session-less task would then wait for a workspace repair attempt.\n\n`writeSessionAttachment` in `server.ts` already uses the same lookup, but its docblock says it is fire-and-forget. This PR adds a second scan that the caller waits for.\n\n**Suggested fix:** use a targeted lookup. `listSessions({ taskId, limit: 1 })` already pushes the predicate into SQL, so either `getSessionByTaskId` or the wake resolver can use it.\n\n**Limit of my check:** I ran out of file-tool budget before reading the body of `buildWakeServiceForBridge` in `src/commands/mcp/start-command.ts`. The link from resolver to `getSessionByTaskId` rests on the repo doc above. The scan itself I read directly."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 1613,
+   "lineEnd": 1614,
+   "side": "RIGHT",
+   "summary": "The newly reachable `resolveParentSessionId` await has no deadline, so a slow or hung database can now hang the five allowlisted tools after their handler has finished.",
+   "details": "mt#4526 set the rule that every awaited enrichment step on this response path is bounded. The comment just above the memory-enrichment call in `server.ts` restates it: \"mt#4526 SC2 asks that EVERY awaited enrichment step on this path be bounded\".\n\nIn `src/mcp/middleware/wake-enrichment.ts`, both drains go through `raceEnrichmentDeadline(..., deadlineMs)`. The step before the session drain does not:\n\n```ts\nif (shouldEnrichWake(toolName) && sessionResolver) {\n  ...\n  parentSessionId = await sessionResolver.resolveParentSessionId(args);\n```\n\nThe surrounding `try/catch` handles a rejection but not a promise that never settles or settles late. For underscore-calling clients this line was unreachable, because `shouldEnrichWake(\"tasks_get\")` was false. This PR makes it live for all of them.\n\n**Failure scenario:** the pool is saturated. The `tasks.get` handler has already produced its result, but the response waits on the resolver's database query. The 1600 ms `ENRICHMENT_DEADLINE_MS` never applies because the drain has not started. That is the hang mt#4526 set out to remove.\n\nThe existing tests in `wake-enrichment.test.ts` cover hanging drains only (`hangingService()`). No test uses a hanging resolver.\n\n**Suggested fix:** wrap the resolver call in `raceEnrichmentDeadline`, treat `DEADLINE_EXCEEDED` as unresolved and emit the existing timeout event. Add a test with a never-settling `SessionResolver` and a small `deadlineMs`, asserting that the function returns `null`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 1607,
+   "lineEnd": 1614,
+   "side": "RIGHT",
+   "summary": "With this leg live, any caller that reads a task can consume another agent's `pr.watch` wake, which the PR says has no other delivery route.",
+   "details": "The session leg is addressed by the tool's arguments, not by the caller's identity. `drainBySession` marks rows drained for whichever session the arguments resolve to. An orchestrator or sibling agent calling `tasks.get({ taskId: X })` therefore resolves X's session and drains the wake meant for the agent working in it. That agent never sees it, because the row is already marked delivered.\n\nThe allowlist docblock in `wake-enrichment.ts` gives as a criterion that adding a tool \"does not open a delivery path to unrelated callers\". `tasks.get` and `tasks.status.get` are the tools other agents are most likely to call about someone else's task.\n\nThis is the documented v0 addressing design (mt#1661, with mt#1506 as the long-term fix), so I am not blocking on it. It had no effect while the leg was dead and becomes a real loss mode on merge. Please mention it in the PR's behavior-change section and track it. One option is to drain by session only when the caller's identity matches the session's recorded `agentId`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/tasks/claims-release.test.ts",
+   "line": 157,
+   "lineEnd": 161,
+   "side": "RIGHT",
+   "summary": "The overclaim that the R1 response says was removed is still present in this test comment, and related comments overstate the wire-name behavior.",
+   "details": "The PR body says the comments no longer claim that the resolved `tool.name` is always dotted. This added comment still says it: \"exact-match on the RESOLVED `tool.name`, which is always the canonical dotted form (mt#4827)\". The PR's own new test shows this is false, since `addTool(\"plain_name\")` is legal.\n\nTwo middleware comments make a similar overstatement:\n- `wake-enrichment.ts` and `memory-enrichment.ts` say the raw wire name \"is UNDERSCORED for every client\", and the former calls the allowlist \"a Set that can never match\".\n- `shouldEmitDesktopAliases` in `src/mcp/tool-name.ts` supports `dotted` and `auto` modes.\n- The `addTool` docblock names the Reviewer service as a consumer that calls dotted names.\n\nSuggested wording: \"the registered name, never the alias\" and \"underscored by default\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 1477,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does any behavioral test cover the changed `callerActorId` injection and memory-enrichment call sites?",
+   "details": "The new suite exercises only the wake call site. The PR body says the negative control does not cover the other two and points to the related-test gate instead.\n\nFor `CALLER_ACTOR_ID_TOOL_NAMES`, the updated `claims-release.test.ts` checks source text: `expect(source).toContain(\"CALLER_ACTOR_ID_TOOL_NAMES.has(tool.name)\")`. That does not show an alias-calling client receives `callerActorId`. This path worked before the PR and has now lost its alias entries, so it carries regression risk.\n\nI did not read `server.test.ts`, so coverage may exist there. If it does not, the new `connectTransport` seam makes the test cheap: register `tasks.claims.release` with a handler that returns its arguments, call `tasks_claims_release`, and assert on `callerActorId` in the result. The memory call site can be checked the same way with an injected `memoryService` and the opt-in environment variable set."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server-tool-name-resolution.test.ts",
+   "line": 131,
+   "side": "RIGHT",
+   "summary": "The invariant test casts into the private `tools` map although a public `getTools()` accessor exists.",
+   "details": "The test uses `(server as unknown as { tools: Map<string, { name: string }> }).tools`. `MinskyMCPServer.getTools()` is public and returns the same `Map<string, ToolDefinition>`. Using it removes the double cast and fits the suite's stated aim of avoiding private internals:\n\n```ts\nconst tools = server.getTools();\n```"
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 747745,
+  "completionTokens": 9502,
+  "cachedTokens": 600429,
+  "totalTokens": 757247
+ }
+}

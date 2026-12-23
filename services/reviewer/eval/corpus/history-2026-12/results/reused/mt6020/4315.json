@@ -1,0 +1,32 @@
+{
+ "pr": "4315",
+ "merge": "71d7c89e7",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/widgets/MemorySearch.tsx",
+   "line": 131,
+   "lineEnd": 136,
+   "summary": "`MemorySearch` result rows carry the same key-swallowing handler this PR fixes in `MemoriesList`.",
+   "details": "Each result `<li>` handles every bubbled Enter or Space: when `onResultClick` is set, it calls `e.preventDefault()` and `onResultClick(record)` with no `e.target !== e.currentTarget` check. The row also renders `<LinkifiedText>` for `record.description`, so it can contain focusable entity links. Pressing Enter on one of those links would open the memory instead of following or peeking the link.\n\nThis PR does not touch the file, and the defect only shows when a caller passes `onResultClick`. I did not trace the callers. Suggest a follow-up task that applies the same two guards there, ideally through a shared row-activation helper so the `detail === 0` rule is not copied by hand."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/widgets/MemoriesList.tsx",
+   "line": 941,
+   "lineEnd": 946,
+   "summary": "A mouse click on a description link still triggers both the link's action and row navigation.",
+   "details": "`EntityRef`'s `onClick` opens a peek and calls `event.preventDefault()`, but does not stop propagation. A click with `detail === 1` therefore also reaches `onRowClick(row.id)` and navigates to the memory. By the same path, a Cmd/Ctrl-click meant to open the link in a new tab also navigates the current tab.\n\nThe PR discloses the plain-click case under \"Noticed, not changed\" and pins it with the test `a mouse click on a description link still opens the row, as before`. Keyboard and mouse now behave differently on the same link. A follow-up could drop the `e.detail === 0` condition so that any click inside an `a` belongs to the link, and that test would then need to be inverted."
+  }
+ ],
+ "summary": "The change is small and I found no blocking defects. The `e.target !== e.currentTarget` guard leaves Enter and Space on the row itself working, and the checkbox and tag handlers already stop click propagation, so their keyboard-made clicks do not reach the row. The `detail === 0` guard covers the description links, which `LinkifiedText` always renders as anchors. Two pre-existing issues merit follow-up: `MemorySearch.tsx` has the same unguarded key handler, and mouse clicks on description links still also open the memory. No task spec was supplied, so intent was judged from the PR description alone, and the reported browser results were not independently reproduced.",
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 314122,
+  "completionTokens": 3076,
+  "cachedTokens": 231025,
+  "totalTokens": 317198
+ },
+ "promptChars": 50330
+}

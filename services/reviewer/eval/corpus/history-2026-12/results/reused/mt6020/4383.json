@@ -1,0 +1,50 @@
+{
+ "pr": "4383",
+ "merge": "594f91cc7",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/compile/loaded-definitions.ts",
+   "line": 18,
+   "lineEnd": 20,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does a definition whose first import failed get read again after it is fixed?",
+   "details": "`forgetLoadedDefinitions()` can only evict paths that appear in `Object.keys(loaded)`. Every test in `recompile.test.ts` starts from a definition that loaded successfully.\n\nThe untested sequence is:\n1. `agent.ts` or a helper has a syntax error, a throwing top level (for example `loadMarkdown` on a missing `prompt.md`), or merge-conflict markers.\n2. `compile` records a skip, because the targets catch the import error (`agent-target.ts`, `claude-skills.ts`, `rule-loader.ts`).\n3. The file is fixed and `compile` runs again in the same server.\n\nIf Bun keeps the failed module in its ESM registry without listing it in `require.cache`, the definition would keep being skipped until restart. That is the same class of staleness this PR fixes. I could not run Bun here, so this is a question and not a claim that it breaks.\n\nSuggested check: add one case that writes a throwing definition, compiles, writes a valid one, compiles again, and asserts on the output file."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/compile/compile-service.ts",
+   "line": 100,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: is evicting modules process-wide safe while another `compile` in the same server is still importing them?",
+   "details": "The module cache is shared by the whole process, and `forgetLoadedDefinitions()` matches definitions from every workspace, not only `workspacePath`. The targets import definitions one at a time with `await dynamicImport(...)`. A second `compile` call can therefore start between those awaits and delete entries that the first call is still loading, including a definition whose helper import is in flight.\n\nThe likely result is only an extra read from disk. However, neither the code nor the tests establish how Bun behaves when an in-flight module is removed from the cache. I could not verify this, or whether the MCP server serializes `compile` calls.\n\nA test that runs two `compile` calls with `Promise.all` on a workspace with a helper import would settle it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/compile/loaded-definitions.ts",
+   "line": 11,
+   "side": "RIGHT",
+   "summary": "Modules that a definition imports from outside `.minsky/{agents,skills,rules}/` stay cached, and the PR's \"Not covered\" section does not say so for shared content.",
+   "details": "`DEFINITION_FILE` matches only paths under `.minsky/agents/`, `.minsky/skills/` and `.minsky/rules/`. A definition that imports shared text or constants from elsewhere, such as `.minsky/shared/x.ts` or a constants module under `packages/`, would be evaluated again but would still receive the old value of that import. The output would be stale with no warning.\n\nThe five definitions I read (`cleaner`, `refactorer`, `reviewer`, `auditor`, `implement-task`) import only `packages/domain/src/definitions/factories`, so I found no current case. The function comment limits its promise to files imported \"from their own folders\", which is accurate. The PR description's opening claim, \"every compile reads the definition files as they are at that moment\", is broader than that.\n\nThis is worth one sentence in the module comment, so that a future author who adds a shared helper knows it will not be refreshed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/compile/recompile.test.ts",
+   "line": 52,
+   "lineEnd": 58,
+   "side": "RIGHT",
+   "summary": "The `claude-rules` target is missing from the recompile table, although the PR says all targets are covered.",
+   "details": "The table covers `claude-agents`, `codex-agents`, `cursor-rules-ts`, `claude.md` and `agents.md`, and `claude-skills` has its own test. `claude-rules` also loads `rule.ts` modules, through `loadAdaptedRules` in `targets/rule-loader.ts`, but has no case.\n\nThe risk is low because it shares that loader with `claude.md` and `agents.md`, and eviction happens in `MinskyCompileService.compile` before any target runs. Adding a row would make the \"all targets\" claim tested. The hook targets read source with `fs.readFile`, so they do not need one."
+  }
+ ],
+ "summary": "The fix sits at the right point: `MinskyCompileService.compile` is the shared path for normal, dry-run and `--check` compiles, and eviction runs before any target imports a definition. The tests use real files and real imports, and the PR includes before-and-after output from a real server. I found no blocking defect. Four non-blocking points remain: recovery after a failed import and concurrent compiles are both unverified, imports from outside the definition folders stay cached, and `claude-rules` has no recompile test. Coverage gaps: I could not run Bun, directory listings under `.minsky/` came back empty so I sampled five definitions by path, and my file-read budget ran out before I could read the `compile` command adapter.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 323484,
+  "completionTokens": 5776,
+  "cachedTokens": 232927,
+  "totalTokens": 329260
+ },
+ "promptChars": 52106
+}

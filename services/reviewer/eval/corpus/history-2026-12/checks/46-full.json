@@ -1,0 +1,28 @@
+{
+ "id": 46,
+ "variant": "full",
+ "pr": 4230,
+ "at": "2026-12-23T06:56:50.754Z",
+ "seconds": 18,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | This change appends the reason line at session-pr-operations.ts:343-344 and then passes it through `preparePrContent` at line 444, where `sanitizePrBody` in packages/domain/src/session/pr-validation.ts drops any line that contains the normalized title. I found no guard in pr-create-command.ts, pr-create-subcommand.ts or pr-command.ts, line 541 returns the unsanitized `prBody`, and the test in pr-create-draft.test.ts uses a reason without the title. The effect is small because the reason must contain the entire title description verbatim, which is unlikely for normal descriptive titles. When it does happen, the PR is still correctly a draft and only the explanatory line is lost, with a generic warning logged.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/session-pr-operations.ts",
+   "line": 444,
+   "side": "RIGHT",
+   "summary": "The `Draft requested:` line goes through title de-duplication and is dropped when the draft reason contains the full PR title.",
+   "details": "Lines 343-344 append `Draft requested: <reason>` to the body, and line 444 passes that body to `preparePrContent`. `sanitizePrBody` in pr-validation.ts drops every line for which `isDuplicateContent(line, title)` is true, and that check is a case-insensitive substring test after the title's conventional prefix is stripped. A reason that quotes the whole title description therefore loses its line. The PR is still opened as a draft, only a generic warning is logged, and line 541 returns the unsanitized `prBody`, so the caller sees a reason GitHub never received. The effect is small: the reason must contain the complete title description verbatim (ignoring case and whitespace), and only an explanatory line is lost. Fix: sanitize the author's body first, append the reason line to `preparedContent.body`, and return that same body. Add a test whose reason contains the title."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 76839,
+  "completionTokens": 2096,
+  "cachedTokens": 35741,
+  "totalTokens": 78935
+ }
+}

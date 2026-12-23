@@ -1,0 +1,66 @@
+{
+ "pr": 2968,
+ "merge": "d6c50fa93c939b37ac760b696c36b547f16a1b22",
+ "run": 1,
+ "at": "2026-12-23T02:54:30.037Z",
+ "seconds": 72,
+ "files": 12,
+ "additions": 577,
+ "deletions": 42,
+ "diffChars": 39055,
+ "event": "REQUEST_CHANGES",
+ "summary": "The pid-taking primitive and its discriminated union are sound, and replacing RSS is well motivated, but the unit change was not carried through everything that depends on it. Four issues block merge: `measured: false` is never surfaced by `server.ts`, the synchronous `footprint` spawn has no timeout and can freeze the guards it feeds, the heap-snapshot guard applies an RSS-calibrated 10x to footprint values, and the docs table is wrong for Linux. Two comment issues are non-blocking. No task spec was provided, so I reviewed against the PR description. I read `server.ts` only in part (the session-admission path and the end of the file), and I did not run the tests or check whether other code still reads RSS.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/daemon/memory-admission.ts",
+   "line": 97,
+   "summary": "`measured: false` is never read or emitted by production code, so an unmeasurable reading is invisible to operators, contrary to the new docs.",
+   "details": "The PR calls `measured` \"the genuinely new observable\", and `docs/mcp-memory-forensics.md` tells operators: \"If you see admissions with `measured: false`, memory is not being read\". Nothing makes that visible.\n\nThe only production consumer of the gate is `handleHttpPost` in `src/mcp/server.ts` (around line 938). It calls `this.sessionAdmissionGate()` and inspects only `decision.admit`. It logs decision fields only inside `if (!decision.admit)`. A fail-open decision has `admit: true`, so it is dropped without a trace. The later `mcp_session_admit` debug event carries only `sessionId`, `currentCount` and `cap`.\n\nBoth watchers also `return` silently on every `null`, and `getCurrentProcessMemoryBytes()` discards the failure `reason`. If `footprint(1)` is blocked or `/proc` is unreadable, the ceiling, the capture and the admission gate are all disarmed for the life of the process with no signal. Before this PR the RSS reader always returned a number, so this is a new silent failure mode. The PR body itself names it: \"guardrails silently disarmed rather than a crash\".\n\n**Fix:** surface the state as a designed observable:\n- Have `server.ts` consume `decision.measured` and emit a structured admission event (or expose it in health output) when it is false.\n- Give the watchers an injected callback such as `onUnmeasurable(reason)`, fired on the transition into the unmeasurable state, and carry the `reason` through."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/shared/src/process-memory.ts",
+   "line": 110,
+   "lineEnd": 113,
+   "summary": "`Bun.spawnSync([\"footprint\", ...])` has no timeout, so a stalled probe freezes the server's event loop and the ceiling watcher with it.",
+   "details": "The old reader was an in-process `process.memoryUsage.rss()` call. The new macOS reader forks a subprocess and blocks synchronously, with no `timeout` option. It runs from two independent 30s timers in every `mcp start` and `mcp proxy`, from the cockpit timer, and on the request path for every new shared-daemon session (`server.ts` `handleHttpPost`).\n\nThe 88ms cost was measured on a healthy machine. These guards exist for the opposite case: a process holding tens of GB on a host that is swapping heavily. There, spawning and running an external tool can take arbitrarily long. While it stalls:\n- No MCP request is served.\n- The parent-death and ceiling timers cannot run.\n- The self-terminate never fires.\n\nThis also breaks the independence stated in the `src/mcp/memory-capture.ts` header, that the capture watcher \"never calls, blocks, or shares state with the ceiling watcher\". A hung probe in the capture tick now blocks the ceiling tick.\n\nThe PR's \"Limits\" section covers a loop that is already wedged. It does not cover the guard itself wedging the loop.\n\n**Fix:** pass a bounded `timeout` (and a `killSignal`) to `Bun.spawnSync`, and return the existing `ok: false` result on expiry. Add a test for the timeout path. For the admission gate, consider reusing a recent cached reading instead of spawning per session."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/memory-capture.ts",
+   "line": 330,
+   "summary": "The heap-snapshot safety guard still multiplies by an RSS-calibrated 10x but now receives a footprint value, so it can permit snapshots it was built to refuse.",
+   "details": "`onWatermarkCrossed` computes `projectedPeakBytes = residentBytes * HEAP_SNAPSHOT_RSS_MULTIPLIER`. That constant was measured against RSS: its docblock says \"a process at 422 MB RSS peaked at 4620 MB\". This PR changes `residentBytes` to `phys_footprint` on macOS without re-deriving the multiplier. The PR's own docs say the two units are not interconvertible.\n\nThe error is in the unsafe direction whenever footprint is below RSS, which the PR's table shows for 9 of 11 processes. The cockpit row is the concrete case, at 1113 MB RSS and 413 MB footprint:\n\n| Reading | Projection | Against the 8 GB budget (1/8 of 64 GB) |\n| --- | --- | --- |\n| RSS (before) | ~11.1 GB | refused |\n| Footprint (now) | ~4.1 GB | **permitted** |\n\nThe heap being snapshotted is the same in both rows. The docblock on `HEAP_SNAPSHOT_MAX_TOTAL_MEMORY_FRACTION` says the cap exists specifically to refuse the cockpit's ~13 GB projection. This is reachable when an operator sets `MINSKY_MCP_CAPTURE_HEAP_SNAPSHOT=1` and lowers `MINSKY_MCP_MEMORY_CAPTURE_MB`, which is the procedure the docs recommend.\n\nThe docs' safety rule, `watermark x 10 < ceiling`, has the same unit error.\n\n**Fix:** re-measure the ratio in footprint units (`scripts/verify-memory-capture.ts --at3` still reads `process.memoryUsage.rss()`), or feed this projection a separate RSS reading. Then update the constant's docblock and the snapshot section of the docs."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/mcp-memory-forensics.md",
+   "line": 27,
+   "summary": "The new table says the measured quantity does not see shared file pages, which is false for the Linux `VmRSS + VmSwap` path.",
+   "details": "The row reads \"Sees shared file pages? | Yes … | **No**\", under a \"Now\" column that covers both macOS `phys_footprint` and Linux `VmRSS + VmSwap`. On Linux, `VmRSS` is the sum of `RssAnon`, `RssFile` and `RssShmem` per `proc_pid_status(5)`, so resident file-backed pages are still counted. The code adds the full `VmRSS`, not `RssAnon`.\n\nAn operator tuning the hosted Linux service from this table would wrongly expect mapped binaries to be excluded. The restated comment on `DEFAULT_MEMORY_CEILING_MB` in `src/mcp/orphan-exit.ts` has the same problem: it contrasts RSS with both new quantities as if each excluded clean file-backed pages.\n\n**Fix:** split the cell by platform (macOS: No; Linux: Yes, via `RssFile`) and correct the comment. If exclusion was the intent, use `RssAnon + VmSwap` instead."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/cockpit/start-command.ts",
+   "line": 566,
+   "lineEnd": 568,
+   "summary": "The cockpit watermark's rationale still cites the 1.31 GB RSS baseline, although the PR measured the cockpit at 413 MB in the new unit.",
+   "details": "The comment \"Above the 1.31 GB measured baseline\" justifies `defaultWatermarkMb: 2048` in RSS terms, but the value is now compared with footprint. By the PR's own table the cockpit reads 413 MB, so 2048 is about 5x baseline rather than about 1.5x, and the capture will fire much later than designed.\n\nThe PR re-derives the 2048 ceiling explicitly but not this watermark. The `defaultWatermarkMb` docblock and module header in `src/mcp/memory-capture.ts` also still quote the 427-644 MB and 1.31 GB RSS figures. Please restate these, or say that the later trigger is intended."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/orphan-exit.ts",
+   "line": 350,
+   "summary": "The docblock says the function \"Was `getCurrentProcessMemoryBytes`\", which is its current name.",
+   "details": "This looks like a find-and-replace casualty. It should read \"Was `getCurrentProcessResidentBytes`\", otherwise the rename history it is meant to record is lost."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 289453,
+  "completionTokens": 8935,
+  "cachedTokens": 210427,
+  "totalTokens": 298388
+ }
+}

@@ -1,0 +1,90 @@
+{
+ "pr": 4131,
+ "merge": "ad51083f6715605ec742ea0819692162639ba8ab",
+ "run": 1,
+ "at": "2026-12-23T04:13:52.137Z",
+ "seconds": 90,
+ "files": 8,
+ "additions": 1841,
+ "deletions": 0,
+ "diffChars": 106743,
+ "event": "REQUEST_CHANGES",
+ "summary": "The handoff, sealing and join logic is careful, and the residual trust limits are stated openly, but two defects produce wrong grading outcomes. Teardown errors turn real failures into unscored holds, and `patch_paths` can fail a valid source-only patch because it reads hunk content as file headers. The six control replays reported in the PR would not necessarily expose either one. The replay CLI also mishandles relative `--evidence` and `--lock-root` paths, which can put the locks in the wrong directory. These three need fixes, with regression tests for the two grading defects, before merge. I reviewed by reading only: I ran no tests, and no task spec was available to check against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/blind_runner.py",
+   "line": 219,
+   "lineEnd": 221,
+   "side": "RIGHT",
+   "summary": "A candidate whose tests hit a teardown error is recorded as an unscored `hold` instead of a scored `fail`.",
+   "details": "`parse_report_log` collapses each node to one status. A node with a `call` record of `passed` (or `failed`) and a failed `teardown` record becomes just `error` (`evals/agent/blind_grader.py`: `'error' if 'error' in seen`). Pytest counts those outcomes separately in its summary, as `1 passed, 1 error` or `1 failed, 1 error`.\n\nTrace for one test that passes and then errors in teardown:\n- The session finishes with exit status 1 and `failing` is true, so `complete` is true.\n- `observed` counts are `{error: 1}` and the summary is `{passed: 1, error: 1}`.\n- `cross_check` returns `passed:0!=1`, and `collect` raises `EvidenceError`.\n- `grade_job` seals `hold`.\n\nThe evidence here is complete and internally consistent. The mismatch comes only from the collapse. This contradicts the `collect` docstring and `BLIND_GRADER.md`, which say real failures in complete, consistent evidence stay scored. A candidate that breaks fixture cleanup drops out of scoring instead of failing, which biases the benchmark. No test covers a teardown record: the `rows()` helper emits only `when: 'call'`.\n\n**Fix:** have `cross_check` compare the summary with counts taken from the raw phase records (call outcomes plus setup/teardown errors), and keep the collapsed per-node map for `grade`. Add tests for passed-call plus failed-teardown and failed-call plus failed-teardown, both expecting `fail`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/blind_runner.py",
+   "line": 269,
+   "lineEnd": 275,
+   "side": "RIGHT",
+   "summary": "`patch_paths` reads hunk content as file headers, so a valid source-only patch can be sealed as a scored `fail` without running.",
+   "details": "The loop checks every line of the patch for `--- ` and `+++ ` prefixes and does not track whether it is inside a hunk. In a unified diff, a removed source line starting with `-- ` is written as `--- ...`, and an added line starting with `++ ` is written as `+++ ...`.\n\nExample: a candidate edits an allowed file and deletes a column-0 line `-- old query` from a triple-quoted SQL string. The patch then contains `--- old query`. The regex `(?:---|\\+\\+\\+) [ab]/(\\S+)` does not match, so `<unparseable>` is added. `patch_outside_source` reports it, and `grade_job` seals `fail` with `path-outside-source-set:<unparseable>` before any execution.\n\nThis is a wrong scored result, not a hold, for a patch that touches only permitted files. The tests use header-only patches with no `@@` hunks, so they cannot catch it.\n\n**Fix:** parse the `@@ -a,b +c,d @@` counts and skip that many body lines before looking for headers again. Alternatively, get the paths from git itself (`git apply --numstat -z`). The existing `sneaky` cases have no hunks, so they would still be rejected. Add a test with a real hunk that removes a `-- ` line."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/blind_replay.py",
+   "line": 232,
+   "lineEnd": 234,
+   "side": "RIGHT",
+   "summary": "Relative `--evidence` and `--lock-root` values are used after `os.chdir`, which breaks the replay or takes the locks in the wrong directory.",
+   "details": "`main` resolves `--out`, `--descriptors` and `--archives` to absolute paths but leaves `args.evidence` and `args.lock_root` as given. `mt5546(args.evidence)` then calls `os.chdir(evidence)`.\n\n- **`--evidence copy`:** after the chdir, `sys.path.insert(0, str(Path(evidence) / 'bin'))` points at `copy/copy/bin`, so `import trial, prep` does not find the intended modules. `spec_for(Path(args.evidence), ...)` later has the same problem.\n- **`--lock-root locks`:** `held_locks(root)` runs after the chdir and opens the lock files with mode `'a'`, which creates them. If that relative directory also exists under the evidence tree, the process silently locks new files that no other agent uses. That defeats the cross-agent exclusion `BLIND_GRADER.md` promises for every Docker operation.\n\n**Fix:** resolve both arguments next to the other three, before calling `mt5546`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/blind_replay.py",
+   "line": 166,
+   "lineEnd": 169,
+   "side": "RIGHT",
+   "summary": "A cleanup failure discards the task's evidence file, and failures just after `docker image load` leak the image.",
+   "details": "In the `finally` block, `mt['cleanup'](image, done)` runs before `evidence.json` is written. If `docker image rm` raises, the per-node maps, seals and join are never saved, and the new exception replaces the original one. Writing the evidence first would avoid this.\n\nSeparately, the `graderImage` check in `replay_task`, and the assertions in `load` that follow a successful `docker image load`, all run before the `try` begins. A failure there leaves the tagged image loaded. The next run then trips `assert image not in trial.docker('image', 'ls', ...)`. This only affects failure paths of a tool an operator runs by hand."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/blind_runner.py",
+   "line": 351,
+   "side": "RIGHT",
+   "summary": "`Grader.grade_candidate` accepts the same `blindId` repeatedly, so a duplicate is noticed only at the join.",
+   "details": "The method checks the task, the closed flag and the image, but never checks whether `blindId` is already in `self.ledger`. A controller retry after a `hold` or a flaky `fail` runs again and appends a second seal. `commit()` then covers both seals.\n\n`join` does report `duplicate-blind-id`, but only after labels are used, and by then the whole batch is spoiled. Consider refusing a repeated `blindId` with `HandoffError`, or documenting the retry rule in the controller contract. The wiring is deferred to mt#5652, so this does not block here."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/BLIND_GRADER.md",
+   "line": 50,
+   "side": "RIGHT",
+   "summary": "The doc says every Docker operation holds the two locks, but the controller-facing `Grader` neither takes nor checks them.",
+   "details": "`held_locks` is entered only in `blind_replay.main`. `Grader.__init__` and `Grader.grade_candidate` run `docker image inspect/create/start/cp/rm` without taking the locks. The requirement appears only in the `blind_runner.py` module docstring. The sentence sits under the replay section, but a controller author reading the `Grader` description in this file gets no hint that the caller must hold the locks. State that precondition in the `grade_candidate` docstring and in the Modules section."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/test_blind_runner.py",
+   "line": 252,
+   "side": "RIGHT",
+   "summary": "Two tests depend on a hard-coded personal path and skip silently on every other machine.",
+   "details": "`REAL = Path('/Users/edobry/.local/share/minsky-eval-runs')` gates `test_all_six_real_frozen_archives_match_their_reviewed_descriptors` and `test_real_freeze_manifests_have_the_prefixed_shape_the_loader_returns`. Anywhere else both skip, so the suite reports OK without checking real archives or the real manifest shape. `evals/agent/test_portability.py` already forbids `/Users/` in configs and launchers, though it does not scan test files. Read the directory from an environment variable and skip with a message naming that variable."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/blind_grader.py",
+   "line": 68,
+   "side": "RIGHT",
+   "summary": "`path_denied` and the `env` audit in `isolation_violations` are never used outside tests.",
+   "details": "No runner, handoff or replay code in this PR calls `path_denied`. The only production call to `isolation_violations`, in `run_container`, does not pass `env`, so the `SECRET_ENV` check never runs. Since the argv must match the canonical form exactly, there is no live hole. The passing tests do suggest path and secret enforcement that the grader does not perform. Either wire these in where the controller supplies storage paths, or remove them."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 280872,
+  "completionTokens": 10492,
+  "cachedTokens": 176912,
+  "totalTokens": 291364
+ }
+}

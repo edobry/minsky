@@ -1,0 +1,72 @@
+{
+ "pr": 3250,
+ "merge": "403ec28a4b1875574e153e2bd6b6985b05b07f9b",
+ "run": 1,
+ "at": "2026-12-23T03:00:21.070Z",
+ "seconds": 74,
+ "files": 2,
+ "additions": 141,
+ "deletions": 60,
+ "diffChars": 19486,
+ "event": "REQUEST_CHANGES",
+ "summary": "The matrix change is small and the class-level test over every kind is a good guard, but two issues should be fixed before merge. First, moving `direction.decide` to `asap` is not record-only: with an elicitation-capable client, `asks_create` now opens a blocking dialog for up to 5 minutes, and declining it terminally cancels the escalation. The PR does not disclose this, and no test covers it without `forceImmediate`. Second, the docblock in `src/cockpit/routes/asks.ts` still says `direction.decide` asks are born into an `ask-hours` window, which this PR makes false. Coverage gaps: no task spec was provided, and my file-tool budget ran out before I could read `form-lint.ts`, `AsksPage.tsx`, the rule sources, or the part of `createAsk` that calls the elicitation transport; I inferred that call from the router, `advancement.ts`, `elicitation.ts` and the PR's own test comments.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/ask/service-window-defaults.ts",
+   "line": 99,
+   "lineEnd": 101,
+   "side": "RIGHT",
+   "summary": "Defaulting `direction.decide` to `asap` turns on synchronous elicitation dispatch for elicitation-capable clients, a behavior change the PR neither discloses nor tests.",
+   "details": "The PR presents this as a record-only fix (\"What was wrong was the RECORD\", \"This is a dead contract\"). For a client that advertises elicitation, it also changes how the ask is delivered.\n\n**Before:** `pickTransport` selected `{ kind: \"elicitation\" }` for `direction.decide`, because `isSyncKind` returns true only for that kind. Phase 3 in `router.ts` then saw `strategy === \"scheduled\"` and returned a `SuspendedAsk`. The ask went to the async inbox and no dialog was issued.\n\n**After:** Phase 3 is skipped and the router returns a `RoutedAsk` with the elicitation transport. `advancement.ts` documents that \"a live elicitation dispatch is handled synchronously by createAsk\". The production `asks.create` handler passes `clientCapabilityRegistry` into the router options, so this path is wired.\n\nConsequences, from `transports/elicitation.ts`:\n- `asks_create` awaits `server.elicitInput(...)` for up to `DEFAULT_ELICITATION_TIMEOUT_MS` (5 minutes) instead of returning immediately.\n- If the operator declines or dismisses the dialog, `repo.transition(id, \"cancelled\")` runs. That state is **terminal**, so a dismissed popup removes a principal escalation from the queue. Previously it would have stayed `suspended` in the inbox.\n\nThe PR's own test edit confirms the change. The comment on `dispatches end-to-end through elicitation when an active server is present` says `forceImmediate` \"was needed to bypass Phase 3 windowing when direction.decide defaulted to scheduled; after mt#4421 it is not\". Keeping `forceImmediate: true` there means no test covers the new default path. The other changed `createAsk` tests pass no capability registry, so they only exercise the inbox fallback.\n\nI did not verify which production clients advertise elicitation. The code path is reachable for any that do, and the PR itself calls this kind the default path for reaching the operator.\n\n**Fix:** decide explicitly whether default `direction.decide` asks should open a blocking dialog.\n- If yes, state it in the module docblock and PR body, and add a `createAsk` test with an elicitation-capable registry and **no** `forceImmediate`, covering both accept and decline.\n- If no, keep the default on the inbox transport, for example by requiring an explicit opt-in for elicitation."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/routes/asks.ts",
+   "line": 201,
+   "lineEnd": 204,
+   "summary": "The `asks.ts` route docblock becomes false when this PR merges, although the PR body reports that criterion as already discharged.",
+   "details": "At the PR head, the docblock on `makeDeferOrEscalateHandler` still reads:\n\n> What that retirement did NOT reach is the create-time defaults, so a `direction.decide` ask is still born into an `ask-hours` window nothing will open; that residue is mt#4421's.\n\nThis PR **is** mt#4421, and it removes exactly that behavior. The PR body says criterion 3 (this docblock) \"was already discharged by mt#4361's PR #3246\". That PR described the state before this fix, so merging this one invalidates the sentence. The file is not in the diff.\n\nThe next reader would be told that a fixed defect is still live, in the docblock that explains why asks go missing.\n\n**Fix:** update the sentence to say that mt#4421 moved the create-time defaults to `asap` with no window."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/asks.test.ts",
+   "line": 694,
+   "lineEnd": 699,
+   "side": "RIGHT",
+   "summary": "The comment explaining why `suspendedForWindowKey` is not asserted overlooks that `createAsk` returns that field.",
+   "details": "The comment says the field \"is not asserted here because it lives on `SuspendedAsk`, not the base `Ask` this repository returns\", and then argues that `windowKey` being unset is enough.\n\n`createAsk`'s **return value** does carry it. The suspended branch in `src/adapters/shared/commands/asks.ts` builds `suspendedForWindowKey: isSuspendedAsk(routed) ? routed.suspendedForWindowKey : undefined`. This test discards that return value (`await createAsk(...)`).\n\nThe comment calls this the field that made ask#9750's record \"actively misleading\", so it is worth asserting directly. Capture the result, narrow on `state === \"suspended\"`, and expect `suspendedForWindowKey` to be undefined. No spy or new seam is needed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/service-window-defaults.ts",
+   "line": 10,
+   "lineEnd": 11,
+   "side": "RIGHT",
+   "summary": "The docblock's claim that Phase 3 is the only live consumer and \"Nothing else acts on the values\" is broader than the code supports.",
+   "details": "`isEligibleForWindow` in `packages/domain/src/ask/pending-asks-for-window.ts` also branches on `serviceStrategy` (`\"scheduled\"` and `\"deadline-bound\"`) and on `windowKey`. It is reached through `pendingAsksForWindow`, which `loadCohort` in `src/cockpit/widgets/attention.ts` still calls whenever the SSE broker reports an open window.\n\nWith the sweeper unwired, that branch is probably dormant, but it is still wired code in a registered widget. The same docblock also names `AsksPage.tsx` as reading `windowKey`.\n\nSuggested wording: Phase 3 is the only consumer that runs today, and `pendingAsksForWindow` (attention widget, reaper) also reads these values but only when a window-open event arrives."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/asks.ts",
+   "line": 838,
+   "lineEnd": 858,
+   "summary": "The `asks.create` parameter descriptions still advertise `scheduled` and `ask-hours` to agents.",
+   "details": "The schema agents read still offers `'scheduled'` as a strategy, gives `'ask-hours'` as the example `windowKey`, and describes `forceImmediate` as \"bypass the window check\". An agent following it can still create an ask against a window that nothing opens, which is the outcome this PR's title says it stops.\n\nThe new module docblock assigns explicit `scheduled` use to mt#4304, so I am not blocking on it. Please confirm that mt#4304 covers these descriptions, or note here that `scheduled` currently has no opener."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/form-lint.ts",
+   "line": 1,
+   "summary": "NEEDS VERIFICATION: does the `missing-force-immediate` form-lint check still make sense now that no kind defaults to `scheduled`?",
+   "details": "`src/adapters/shared/commands/asks.ts` passes `forceImmediate` into form-lint to feed an advisory `missing-force-immediate` check (mt#3436) and records its matches in the calibration log.\n\nIf that check's rationale or message is that an urgent `direction.decide` ask would otherwise wait for a window, this PR makes the advice wrong and the calibration data noisy. I could not read `form-lint.ts` before my file-tool budget ran out, so this is a question. Please check the check's trigger and message text against the new defaults."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 461779,
+  "completionTokens": 9698,
+  "cachedTokens": 316358,
+  "totalTokens": 471477
+ }
+}

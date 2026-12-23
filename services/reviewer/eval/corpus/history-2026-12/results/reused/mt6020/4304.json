@@ -1,0 +1,43 @@
+{
+ "pr": "4304",
+ "merge": "f71525e9c",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/session/commands/pr-wait-for-review-subcommand.ts",
+   "line": 1396,
+   "lineEnd": 1402,
+   "side": "RIGHT",
+   "summary": "A rate limit on the final check's head-time lookup is still swallowed, so `githubRateLimit` is missing in the case where a candidate review exists.",
+   "details": "The PR says a rate limit on the final re-read is \"reported as `githubRateLimit` ... instead of being dropped\", and the new field's doc says it is \"set when GitHub's rate limit stopped the final re-read\". The new detection sits only in the outer `catch (finalError)`. The final re-read makes three calls, and the third, `refreshHeadSince(freshReviews, ...)`, has its own inner `catch (headSinceError)` that only writes a `log.debug`. A rate limit there never reaches the new code.\n\n**Failure scenario**\n1. The final `listReviews` and `getHeadSha` succeed, and a review of the current head is listed.\n2. Because a candidate exists, `refreshHeadSince` calls `getPullRequestHeadSince`, which makes at least two more requests, and the limit is hit.\n3. In `github-pr-review.ts`, a rate-limited `listActivities` falls back to `getCommit`. That is limited too, so `handleOctokitError` throws a `GitHubApiError` with `kind: \"rate-limit\"`.\n4. The inner catch discards it. The result has `finalCheckPerformed: true` and no `githubRateLimit`.\n5. `formatTimeoutMessage` prints \"re-read reviews list immediately before timing out — still no match\". The only hint is a generic `head-since-unresolved` rejection reason, with no mention of the limit or its reset time.\n\nWith this PR's skip, the lookup runs only when a review could match. So the dropped case is always one where a review that passes the other filters is already posted.\n\n**Fix:** extract the rate-limit check into a small helper, for example `rateLimitHeadline(error): string | undefined`, and assign `githubRateLimit` from both catches. Add a test where `listReviews` returns a current-head review and `getPullRequestHeadSince` throws the rate-limit error on the final read, asserting on the returned `githubRateLimit`. The existing test only covers `listReviews` throwing."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/session/session-parameters.ts",
+   "line": 895,
+   "lineEnd": 897,
+   "side": "RIGHT",
+   "summary": "The 15s to 30s default change makes `docs/background-polling.md` false, and its canonical example still tells agents to poll every 15s.",
+   "details": "`docs/background-polling.md` documents this tool and was not updated.\n\n1. **Now false (§2.13a, `asks_wait-for-response`):** \"clamps mirror `session_pr_wait-for-review` (timeout default 600s / [1, 1800]; interval default 15s / [5, 60])\". `askWaitForResponse` still defaults to 15s (`params.intervalSeconds ?? 15`), while the review wait now defaults to 30s, so the defaults no longer mirror each other.\n2. **Works against this PR (§6.1):** the worked example, described as \"the canonical answer cited by `/implement-task §9`\", passes `intervalSeconds: 15` explicitly. Agents that copy it bypass the new default and use twice the requests per hour that the PR's table budgets for.\n3. **Missing (§2.11):** the entry describes the timeout result as carrying `lastSeenReviews` and `sinceUsed` for diagnosis. It does not mention that a setup timeout now returns `setupStalledAt` with `sinceUsed: \"unresolved\"`, that `githubRateLimit` can appear, or that `timeoutSeconds` covers setup and a progress message is sent first. The sibling §2.11b documents these same setup semantics for `session_pr_checks`.\n\n**Fix:** correct the §2.13a sentence, remove `intervalSeconds: 15` from the §6.1 example or set it to 30, and add the setup-timeout and rate-limit fields to §2.11."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/commands/pr-wait-for-review-subcommand.ts",
+   "line": 1042,
+   "lineEnd": 1050,
+   "side": "RIGHT",
+   "summary": "The contract JSDoc on `sessionPrWaitForReview` still says `sinceUsed` is always the applied threshold and `lastSeenReviews` is always the latest poll.",
+   "details": "The function's contract block says that on timeout \"`lastSeenReviews` is the most recent poll's reviews\" and \"`sinceUsed` is the actual `since` threshold applied\". After this PR, a setup timeout returns `sinceUsed: \"unresolved\"`, an empty `lastSeenReviews` and `pollCount: 0`, with no poll having run. The field-level docs on `SessionPrWaitForReviewTimeout` were updated, but this block was not. Add a bullet describing the setup-timeout result and `setupStalledAt`."
+  }
+ ],
+ "summary": "The setup deadline is sound: all four pre-loop lookups share the wait's deadline, setup errors still propagate, and skipping the head-time lookup when no review could match does not change match results. Two issues block merge. A rate limit on the final check's head-time lookup is still swallowed by an inner catch, so `githubRateLimit` is missing exactly when a candidate review is already posted. The new 30s default also makes `docs/background-polling.md` false, and its canonical example still passes `intervalSeconds: 15`. No task spec was provided, so I reviewed against the PR description only.",
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 376155,
+  "completionTokens": 5750,
+  "cachedTokens": 230894,
+  "totalTokens": 381905
+ },
+ "promptChars": 83575
+}

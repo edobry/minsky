@@ -1,0 +1,28 @@
+{
+ "id": 5,
+ "variant": "full",
+ "pr": 4233,
+ "at": "2026-12-23T06:42:54.490Z",
+ "seconds": 12,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | In packages/domain/src/capacity/transcript-usage.ts, new in this change, `dedupeMessages` takes the largest `cacheWrite` but the smallest `cacheWriteUnsplit` (line 285), and `usageOf` keeps a partial line with non-zero input and zero cache write, so the claimed example does merge to 100 and 0. The only consumer of the merged value is the disclosure field `weighting.cacheWriteWithoutLifetimeAssumedFiveMinute` in `buildUsageReport`; `weighMessage` uses only `cacheWrite` and `cacheWrite1h`, so token and weighted totals stay correct. The fault needs lines without the `cache_creation` split and a cache-write count that differs between non-zero lines of one message, and nothing I read shows that this combination occurs in practice. No test in transcript-usage.test.ts asserts on the field.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/transcript-usage.ts",
+   "line": 285,
+   "side": "RIGHT",
+   "summary": "Merging `cacheWriteUnsplit` with `Math.min` can under-report the disclosed count of cache writes with no stated lifetime.",
+   "details": "`dedupeMessages` merges `cacheWrite` with `Math.max` but `cacheWriteUnsplit` with `Math.min`. If two usage-bearing lines of one message both lack the `cache_creation` split and the earlier has a smaller `cacheWrite`, the merged unsplit count is too low. For example, 0 then 100 gives `cacheWrite = 100` and `cacheWriteUnsplit = 0`. `weighting.cacheWriteWithoutLifetimeAssumedFiveMinute` then understates the assumption.\n\nThe effect is limited to that one diagnostic field. `weighMessage` never reads `cacheWriteUnsplit`, so token totals and weighted totals do not change. The case also needs both a missing split and a cache-write count that differs between non-zero lines.\n\nSuggested fix: carry the five-minute count as its own field, merge it with `Math.max`, and derive the unsplit part after merging as `Math.max(0, cacheWrite - cacheWrite1h - cacheWrite5m)`. Add a test for the partial-then-final case."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 51398,
+  "completionTokens": 1551,
+  "cachedTokens": 16769,
+  "totalTokens": 52949
+ }
+}

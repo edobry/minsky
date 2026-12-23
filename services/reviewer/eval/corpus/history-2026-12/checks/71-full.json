@@ -1,0 +1,19 @@
+{
+ "id": 71,
+ "variant": "full",
+ "pr": 4033,
+ "at": "2026-12-23T07:04:45.142Z",
+ "seconds": 45,
+ "verdict": "UNDECIDED",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: UNDECIDED | KIND: docs-or-comment-wrong | The code path is as claimed: executed_tests() in evals/agent/development.py counts only passed/failed/xfailed/xpassed, and run_tests() in evals/agent/task_preflight.py raises on 0, so a lone collection error could not reach the recorded 'Verifier executed no tests for nop'. But the record (lines 17-23) shows exit 1, while pytest normally exits 2 when a collection error interrupts the run, and exit 1 with executed 1 also fits the new counting if one test body ran and the other tests errored in setup. The drop from 65 to 1 is suspicious and would fit the old counting if the image's pytest config continues past collection errors. The raw pytest output, the image's pytest config and the task's patches are not in the repository (evals/suite is empty), so what that run printed, and which code version produced the record, cannot be established.",
+ "findings": [],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 323657,
+  "completionTokens": 5021,
+  "cachedTokens": 222834,
+  "totalTokens": 328678
+ }
+}

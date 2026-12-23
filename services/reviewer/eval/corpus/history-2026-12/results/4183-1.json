@@ -1,0 +1,49 @@
+{
+ "pr": 4183,
+ "merge": "4b6fa80e77059c332dc275649f2d7b596678126d",
+ "run": 1,
+ "at": "2026-12-23T06:11:15.892Z",
+ "seconds": 26,
+ "files": 7,
+ "additions": 56,
+ "deletions": 0,
+ "diffChars": 6759,
+ "event": "APPROVE",
+ "summary": "This test-only PR adds seven boundary regression tests, and I found no blocking issues. I traced each new expectation against its production function by reading the code; I could not run the tests or reproduce the mutation results reported in the PR description. Two non-blocking notes: the workspace-lookup test could become vacuous because enrichment errors are swallowed, and the Gource test name refers to an adapter it does not run. One pre-existing gap is also noted: a blank `subagent_type` hides a valid `agentType`. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/transcript-list-service.test.ts",
+   "line": 108,
+   "lineEnd": 122,
+   "side": "RIGHT",
+   "summary": "The zero-query assertion would also pass if enrichment failed before reaching the guarded lookup.",
+   "details": "`fetchEnrichment()` catches every error and returns an empty map. If any of the five parallel enrichment queries threw, `linkedTaskId` would still be `null` and `taskReads` would still be `0`, so both assertions would hold without the `minskySessionIds.length > 0` guard being evaluated.\n\nThe test does discriminate today: the fake resolves all five queries, and removing the guard would read `sessionTaskRows`. The weakness is that a later change to the fake or to the enrichment queries could make it vacuous without any failure.\n\nSuggested hardening: supply a `turnStatsRows` entry for `conv-a` and assert its `turnCount` in the same test, which proves enrichment completed. A linked-conversation control expecting `taskReads` to be `1` would also prove the counter is wired to the lookup."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/gource-exporter.test.ts",
+   "line": 36,
+   "lineEnd": 39,
+   "side": "RIGHT",
+   "summary": "The test name describes adapter behavior, but the adapter is never run.",
+   "details": "The test is named `strips the separator when the adapter receives an empty repo root`, yet it passes a hand-written `file::src/index.ts` id straight to `eventsToGourceLines()`. It does not call `adaptTranscriptToEvents()` with `repoRoot: \"\"`.\n\nI checked that the id shape is reachable: `pathTargetExtractor` in `packages/domain/src/transcripts/event-adapter.ts` builds `file:${context.repoRoot ?? \"workspace\"}:${path}`, and `??` keeps an empty string. The fixture is therefore accurate now, but this test would not notice if the adapter's id format changed. A name such as `strips the separator from a file id with an empty repo root` would match what is covered."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/transcripts/conversation-elements.test.ts",
+   "line": 394,
+   "lineEnd": 397,
+   "side": "RIGHT",
+   "summary": "A blank `subagent_type` hides a valid `agentType`, and the new test does not cover that combination.",
+   "details": "`spawnAgentKindFromInput()` selects its candidate with `i[\"subagent_type\"] ?? i[\"agentType\"]` before checking for blankness. For `{ subagent_type: \" \", agentType: \"reviewer\" }` it returns `undefined`, although the function's doc comment describes `agentType` as an accepted fallback.\n\nThe new test checks a blank `subagent_type` and a padded `agentType` in separate inputs, so this interaction stays unpinned. The production behavior predates this PR, which changes no production code. If the fallback should apply to blank values, that belongs in a follow-up task."
+  }
+ ],
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 197721,
+  "completionTokens": 3376,
+  "cachedTokens": 118452,
+  "totalTokens": 201097
+ }
+}

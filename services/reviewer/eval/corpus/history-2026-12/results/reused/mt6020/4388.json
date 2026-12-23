@@ -1,0 +1,40 @@
+{
+ "pr": "4388",
+ "merge": "19b64d18c",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-recommend.md",
+   "line": 52,
+   "side": "RIGHT",
+   "summary": "The new doc line and `--models` help say an unknown name is refused, but without a readable Codex list a typo such as `sonet` is still accepted.",
+   "details": "The added doc sentence is unconditional: \"a name no model has is refused with the known names.\" The help text at `src/adapters/shared/commands/capacity-recommend.ts:190-191` says the same (\"A name no model has is refused\"), and `src/generated/completion-manifest.json` copies it.\n\nThe code does something narrower. In `assertKnownModels`, a name counts as unknown only when `codex !== null || !MODEL_SLUG.test(m)`. `readCodexModels` returns `null` whenever `models_cache.json` is missing, so this is the normal state on a Claude-only machine, not a rare failure. `MODEL_SLUG` is `/^[a-z][a-z0-9.-]{0,31}$/`, which matches almost any lowercase typo.\n\nOn such a machine:\n- `--models sonet` passes the check and excludes every Claude model. `buildRecommendation` then answers `none` with \"No assignment is available: catalog-unavailable, no-eligible-assignment\". This is the misleading answer the PR sets out to remove.\n- `--models sonnet,sonet` drops the typo with no message naming it.\n\nLetting these names through is a defensible choice, and the PR description and the code comment both state it. The user-facing docs and help do not, so a reader will trust a typo check that is not running.\n\n**Fix:** qualify the doc line and the parameter description, then regenerate the manifest. For example: \"a name no model has is refused with the known names; when the local Codex model list cannot be read, a name that could be a Codex slug is accepted and the answer reports `catalog-unavailable`.\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/capacity-recommend.ts",
+   "line": 468,
+   "side": "RIGHT",
+   "summary": "The new throw also reaches `scripts/offer-delegation.ts`, which reduces it to `offer-failed` and hides the bad name and the known names.",
+   "details": "`recommendFromLocal` has a second caller: `liveFlow().recommend` in `scripts/offer-delegation.ts`. Before this PR, `offer --request '{\"models\":[\"sonet\"]}'` printed an offer with a `none` decision and its reasons. Now `assertKnownModels` throws a `ValidationError`, the bare `catch` in `runOfferCommand` swallows it, and the supervisor sees only `offer-failed` with exit code 2.\n\nRefusing is right, but the useful part of the message is lost on this path, and `capacity-delegation-offer.test.ts` has no case for it. The blanket catch exists because collector errors can carry paths. This `ValidationError` holds only the caller's own input and model names.\n\nA follow-up could have the script recognise `ValidationError` and return its message, or a fixed code such as `unknown-model`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/capacity-recommend.ts",
+   "line": 188,
+   "side": "RIGHT",
+   "summary": "The 32-character element limit applies before `modelNames` rejoins the JSON pieces, so brackets and quotes count toward it.",
+   "details": "The schema is still `z.array(z.string().max(32)).max(16)`, and `normalizeCliParameters` parses it before the command runs. For `'[\"<slug>\"]'` the single piece includes four extra characters, so a slug of 29 to 32 characters is valid in the plain form (and under `MODEL_SLUG`) but fails in the JSON form with a generic length error.\n\nThe same limit affects a whole JSON list arriving as one element, which the test \"a JSON list arriving as one element is read too\" presents as supported. That test calls `command.execute` directly and skips the schema. `[\"fable\",\"opus\",\"sonnet\",\"haiku\"]` is 33 characters, so callers that validate with the schema, such as `parseRecommendParams`, would reject it.\n\nNo model name visible in this repo is that long, so the impact today is small. Consider a looser raw element limit with the 32-character check applied after `modelNames`."
+  }
+ ],
+ "summary": "The JSON-list parsing is sound: it is confined to this command, runs before any provider probe, and the normalized names also reach the telemetry record. One issue blocks merge: the new doc line and `--models` help say unknown names are always refused, but on a machine without a readable Codex list a typo like `sonet` is still accepted and answers \"No assignment is available\". Qualifying that wording and regenerating the manifest resolves it. Two non-blocking notes cover `scripts/offer-delegation.ts` hiding the new error behind `offer-failed`, and the 32-character limit counting JSON punctuation. No task spec was provided, so no criteria were verified, and I did not run the tests.",
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 322111,
+  "completionTokens": 4302,
+  "cachedTokens": 206515,
+  "totalTokens": 326413
+ },
+ "promptChars": 58241
+}

@@ -1,0 +1,58 @@
+{
+ "pr": 3889,
+ "merge": "8460e4c74ce91b040864f8d83edb95f3c07ca60f",
+ "run": 1,
+ "at": "2026-12-23T05:11:31.633Z",
+ "seconds": 26,
+ "files": 4,
+ "additions": 148,
+ "deletions": 58,
+ "diffChars": 9723,
+ "event": "APPROVE",
+ "summary": "The extraction preserves behavior: `resolveSessionByIdOrTask` matches both deleted blocks in branch order, error types, messages and arguments, and both callers use it with no leftover `ResourceNotFoundError` references. There are no blocking findings, so the PR can proceed. Two pre-existing weaknesses now sit in one place and merit follow-up: the helper returns the raw session input rather than the canonical id, and its task lookup gives no signal when several sessions match. Two non-blocking notes cover the undocumented overlap with `resolveSessionIdForCommand` and the hand-rolled test double. I could not run the tests or verify the PR's claim about disabled deploy workflows, and no task spec was available to check against.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/session/resolve-session-by-id-or-task.ts",
+   "line": 52,
+   "lineEnd": 57,
+   "side": "RIGHT",
+   "summary": "The helper returns the caller's raw `params.session` as `sessionId`, not the canonical `sessionRecord.sessionId`.",
+   "details": "`getSession` accepts `ws#N` short ids and hex prefixes as well as full uuids, per the mt#2967 comments in `packages/domain/src/session/session-context-resolver.ts`. That file's `resolveSessionContext` and `resolveSessionIdForCommand` therefore return `sessionRecord.sessionId`, noting that downstream consumers need the real id.\n\nThis helper returns the raw input. If `mergeSessionPr` or `approveSessionPr` receives a short id, that token is then passed to:\n- `sessionDB.updateSession(...)`\n- `getSessionWorkdir(...)`\n- `cleanupLocalBranches(...)`\n- `applyPostMergeStateSync({ sessionId })`\n\nThe deleted inline blocks did the same thing, so this PR does not introduce it. I did not check whether upstream command layers canonicalize the id first.\n\nSuggested follow-up task: return `sessionRecord.sessionId` from this helper, which is now the single place to fix it, and add a test where the input id differs from the record's id."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/session/resolve-session-by-id-or-task.ts",
+   "line": 36,
+   "lineEnd": 46,
+   "side": "RIGHT",
+   "summary": "Task lookup uses `getSessionByTaskId`, which gives no signal when several sessions match the task.",
+   "details": "The docblock of `resolveSessionIdForCommand` in `packages/domain/src/session/session-context-resolver.ts` says mutating commands should raise an ambiguity error when several sessions match a task. It describes `getSessionByTaskId` as a legacy lookup that returns the first match with no signal to the caller.\n\nMerge and approve are both mutating operations, and both use the legacy lookup through this helper. The deleted inline code behaved identically, so this is not a regression. Consider a follow-up task to decide whether merge and approve should reject ambiguous task ids."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/resolve-session-by-id-or-task.ts",
+   "line": 4,
+   "lineEnd": 7,
+   "side": "RIGHT",
+   "summary": "The header distinguishes the helper from `resolveSessionRecord` but not from its closer sibling, `resolveSessionIdForCommand`.",
+   "details": "The header explains why this is not `resolveSessionRecord`, citing cwd auto-detection and different errors. A nearer sibling already exists: `resolveSessionIdForCommand` in `packages/domain/src/session/session-context-resolver.ts`. It also takes an explicit session or task, does no auto-detection, and is documented as the resolver for mutating commands.\n\nIt differs in these ways:\n- It canonicalizes the session id.\n- It validates the task id with `taskIdSchema`.\n- It errors on multiple matches.\n- It uses resource type `\"task\"` rather than `\"session\"` for a missing task session.\n- It returns `undefined` when neither input is given.\n\nThose differences justify keeping a separate helper in a behavior-preserving refactor. However, the PR's \"Q4 redundant siblings: pass\" does not mention this function, and a future reader could easily pick the wrong one. Suggest adding a sentence to the header naming it and the differences."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/resolve-session-by-id-or-task.test.ts",
+   "line": 6,
+   "lineEnd": 21,
+   "side": "RIGHT",
+   "summary": "The test hand-rolls a partial session DB with an `as unknown as` cast although `FakeSessionProvider` exists.",
+   "details": "`packages/domain/src/session/fake-session-provider.ts` is the repo's typed in-memory double for `SessionProviderInterface`. The new `makeSessionDB` casts a two-method object through `unknown`, so changes to the interface will not surface here at compile time. It also skips the fake's task-id normalization.\n\nThe local stub does record calls, which the fake does not. A small subclass of `FakeSessionProvider` that records calls would keep those assertions and restore type checking. This is a maintainability suggestion only; the current assertions are valid."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 157538,
+  "completionTokens": 3249,
+  "cachedTokens": 103082,
+  "totalTokens": 160787
+ }
+}

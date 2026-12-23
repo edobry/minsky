@@ -1,0 +1,50 @@
+{
+ "pr": "4265",
+ "merge": "f881b23d9",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/doctor/rule-check.ts",
+   "line": 57,
+   "lineEnd": 60,
+   "side": "RIGHT",
+   "summary": "The command `config doctor` prints is incomplete: it can switch the project's recorded harness, and it fails for `github-issues` projects in non-interactive use.",
+   "details": "`updateCommand()` is documented as \"`init --overwrite` as this project would run it\", but it only adds `--backend`. I checked it against the `init` code it points to and found two failures.\n\n**1. It omits `--client`, so the recorded harness can be replaced.** `init` never reads the recorded `workspace.harness`. `src/adapters/shared/commands/init.ts` calls `resolveClientForCommand({ explicit: params.client, ... })`, which resolves from the flag, the MCP caller, the environment or the installed clients. `initializeProject` then calls `performSetup`, which writes `workspace: { mainPath, harness: client, harnessSource }` to `.minsky/config.local.yaml`. With `--overwrite`, `mergeProjectConfigYaml` replaces the whole `workspace` key.\n\nExample: a project is recorded as `cursor` with `harnessSource: flag`, and doctor's command is run from a Claude Code shell. The rules are refreshed, but the project is also re-registered as `claude-code`. In a non-interactive shell with no harness signal and several clients installed, the command refuses to run. The recorded value is already available as `input.config.workspace?.harness`.\n\n**2. It fails for `github-issues` projects in non-interactive use.** With that backend, `init.ts` throws `GitHub owner is required when using github-issues backend. Use --github-owner to specify.` unless `--github-owner` is given, and then does the same for `--github-repo`. An agent or CI job that runs the printed `minsky init --overwrite --backend github-issues` gets an error. This contradicts the file header's \"one command clears it\". `input.config.repository?.github` already holds the owner and repo.\n\n**Suggested fix:** add `--client <recorded harness>` when one is recorded. For `github-issues`, also add `--github-owner` and `--github-repo` from the recorded repository. Test the returned `suggestion` for a `cursor` project, a `github-issues` project and a project with no backend. The new tests cover only `backend: \"minsky\"`, and they check `message`, not `suggestion`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/doctor/rule-check.ts",
+   "line": 90,
+   "lineEnd": 99,
+   "side": "RIGHT",
+   "summary": "Doctor presents `init --overwrite` as a plain rule update without saying that it also resets project and machine-local config sections.",
+   "details": "The new warning says only `Update with \\`minsky init --overwrite ...\\``. That command does more than refresh rules:\n\n- `getMinskyConfigContentYaml()` emits `tasks: { backend }`, `persistence: { backend: \"postgres\" }` and a fixed `logger` block. `mergeProjectConfigYaml()` is top-level only and the fresh value wins outright, so sub-keys under those sections in `.minsky/config.yaml` are dropped.\n- One of those sub-keys is `tasks.githubBackend.enabled: true`. `docs/configuration-guide.md` says the GitHub backend is disabled without it. If a `github-issues` project sets it in the project file, following doctor's advice turns off its own task backend.\n- A `persistence.postgres` block or custom `logger` settings in that file are lost in the same way.\n- When no MCP flags are passed, `initializeProject` hands `performSetup` an `mcp` object with an undefined transport. That resolves to `stdio` and replaces the `mcp` section in `.minsky/config.local.yaml`.\n\nThe merge behavior existed before this PR. What is new is a diagnostic that sends every project with an outdated rule to it. The PR description tells reviewers about the `config.yaml` regeneration and says flotato and chitin are unaffected because they contain only the generated keys. The user reading the warning is told nothing, and other projects do not have that guarantee.\n\n**Suggested fix:** say in the message that the command also regenerates the `tasks`, `persistence`, `logger` and `repository` sections of `.minsky/config.yaml` and the local MCP settings. Alternatively, point to a path that only refreshes rules."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/doctor/rule-check.ts",
+   "line": 94,
+   "side": "RIGHT",
+   "summary": "`docs/configuration-guide.md` describes the \"Rule Checks\" line, and this PR changes its behavior without updating that section.",
+   "details": "The section \"Rules without their check (`config doctor`)\" in `docs/configuration-guide.md` documents this exact row. It says:\n\n> The check passes even when a hook is missing, so plain `minsky config doctor` does not print it. Run with `--verbose` or `--json` to see it. A settings file it cannot read, or whose hooks have the wrong shape, makes it a warning.\n\nAfter this PR the row also becomes a warning in two more cases: when installed rules are an older shipped version, and when the comparison with shipped versions fails. A project with a missing hook and an outdated rule now gets a warning, so the statement that the check passes and is not printed is no longer reliable. The section title and its list of warning causes are also out of date.\n\nThe guide's rule-selection section does not explain how a corrected rule reaches an existing project, or that edited rules are kept. That is the user-facing purpose of this PR.\n\n**Suggested fix:** update the section with the outdated-rule warning, the update command and its side effects, and the fact that edited and turned-off rules are not reported."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/doctor/rule-check.ts",
+   "line": 74,
+   "side": "RIGHT",
+   "summary": "`readRuleSelectionConfig()` can return a `parseError`, which `addOutdatedRules` ignores.",
+   "details": "`readRuleSelectionConfig()` does not throw on an unreadable or malformed `.minsky/config.yaml`. It returns an empty selection with `parseError` set, so that callers can report it. `addOutdatedRules` passes the selection straight to `selectScaffoldableRules()`, so the `catch` below never sees this case.\n\nIf the row is reached with such a file, rules the project turned off are treated as active and may be reported as outdated. The suggested `init --overwrite` would then refresh rule files before throwing `UnmergeableConfigError` on the same config. The loader may report a malformed file earlier, so this is an edge case. Checking `selection.parseError` and returning the existing \"were not compared\" warning would cover it."
+  }
+ ],
+ "summary": "The version table, the retired-rule sweep guard and the line-ending normalization look sound, and I found no defect in the replace-or-keep decision. The problems are in the new `config doctor` advice. The printed command omits `--client`, so it can overwrite the recorded harness, and it fails non-interactively for `github-issues` projects. The warning also does not say that `init --overwrite` resets config sections such as `tasks` and `persistence`, and `docs/configuration-guide.md` still describes the old \"Rule Checks\" behavior. These three issues should be fixed before merge. No task spec was available, and I could not check the generated hashes against git history.",
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 370878,
+  "completionTokens": 7732,
+  "cachedTokens": 234306,
+  "totalTokens": 378610
+ },
+ "promptChars": 81328
+}

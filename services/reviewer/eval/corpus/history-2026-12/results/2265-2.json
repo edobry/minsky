@@ -1,0 +1,71 @@
+{
+ "pr": 2265,
+ "merge": "a9a2951da4f343243c5e10735540d6515a07e92d",
+ "run": 2,
+ "at": "2026-12-23T03:16:22.188Z",
+ "seconds": 55,
+ "files": 9,
+ "additions": 79,
+ "deletions": 4,
+ "diffChars": 23071,
+ "event": "REQUEST_CHANGES",
+ "summary": "The direction is sound, and the rule text shown in the diff matches across the source and generated files, but the new recovery path has two gaps that could recreate the incident. Step 3 forces a fresh deploy from the \"CURRENT source\" without first verifying that source, although `services/reviewer/DEPLOY.md` documents a state where the live source is still wrong. The skill's own webhook-miss example also still omits the new check and leads straight to an empty commit and bypass merge. Non-blocking notes cover the loosely defined health signature, the missing health URL, asynchronous operations under the new strike rule, and lost trailing newlines. No task spec was supplied, so no criteria were verified; I also could not check `mem#700`, the `railway:use-railway` skill, or the `/health` handler source.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/merge-coordination/skill.ts",
+   "line": 110,
+   "side": "RIGHT",
+   "summary": "The wrong-app recovery forces a fresh deploy \"from the CURRENT source\" without first checking that the current source is correct, so it can rebuild the same wrong app.",
+   "details": "Step 3 describes a service left \"**building** a DIFFERENT app from the repo\". It then prescribes a fresh deploy from the CURRENT source via a throwaway variable change. That only works if the live Source setting has already been corrected. If the source is still wrong, a variable change just redeploys the wrong app.\n\nThe repo documents that this state is reachable:\n\n- `services/reviewer/DEPLOY.md` (\"Operator follow-up required after this PR merges\") says the live Source flip from \"GitHub Repo\" to \"Docker Image\" is a separate manual step. It adds that until the flip happens \"Railway's native repo-source auto-trigger may still be live\", even though `services/reviewer/railway.json` is gone.\n- `docs/deploy-minsky-railway.md` says Railway auto-detects the `Dockerfile` at repo root, and that Dockerfile builds the Minsky MCP server. A repo-source reviewer service that has lost its Dockerfile path would therefore plausibly build exactly the wrong app named here.\n\nAn agent following this text could make the variable change, see a successful deploy, and still have the wrong app. That is the success-without-effect loop this PR aims to eliminate.\n\n**Fix** (apply in `skill.ts` and regenerate `SKILL.md`):\n1. Before forcing a deploy, read the live service source and confirm it is `ghcr.io/edobry/minsky-reviewer:latest`, as declared in `services/reviewer/deploy.config.ts` and `infra/index.ts`.\n2. If it is not, correct the source first, per `services/reviewer/DEPLOY.md`.\n3. Then force the fresh deploy.\n4. Re-read the `/health` body to confirm the reviewer is serving. The step currently has no post-recovery check."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/merge-coordination/skill.ts",
+   "line": 238,
+   "side": "RIGHT",
+   "summary": "The skill's own worked example still describes the old §7a ladder, skipping the new wrong-app check and going straight to an empty commit and bypass merge.",
+   "details": "The \"Variation: webhook miss\" walkthrough was not updated:\n\n> 4. **Agent runs §7a diagnosis**: confirms push reached GitHub, checks CI fired, waits 5 min, tries empty commit to wake webhook.\n> 5. **If still silent**: bypass merge per §8 with audit trail.\n\nThis enumerates the ladder's steps and omits the new step 3. An agent following the example during a wrong-app outage would push an empty commit and then bypass-merge. Step 3 says neither action addresses the problem. The same file now gives two contradictory procedures, and the example is the more concrete one to copy.\n\nThe §7a intro has the same framing problem. It still says silence is \"almost certainly the **webhook-miss-on-subsequent-push** reliability class\", which is the assumption the PR description says it is correcting.\n\n**Fix:** add \"reads the reviewer `/health` body to confirm the right app is serving (stop here if not)\" to example step 4. Soften the §7a intro to name the wrong-app class as an alternative. Then recompile `.claude/skills/merge-coordination/SKILL.md`, which is generated from this source."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/merge-coordination/skill.ts",
+   "line": 107,
+   "lineEnd": 110,
+   "side": "RIGHT",
+   "summary": "\"Reviewer signature\" is undefined: the sample body contains configuration values, and a missing or non-200 body is also routed to the wrong-app recovery.",
+   "details": "The discriminator is given as the literal `{\"provider\":\"openai\",\"model\":\"gpt-5\",\"tier2Enabled\":true}`, followed by \"If the body lacks the reviewer signature…\". There are two problems:\n\n- **The values are configuration, not identity.** `services/reviewer/DEPLOY.md` documents Google and Anthropic as supported providers and shows `MINSKY_REVIEWER_TIER2_ENABLED=false`. A model or provider change would make a healthy reviewer fail a literal comparison. The documented response also has a `status` field that the sample omits.\n- **Absence is treated as wrong-app.** A crashed or unreachable reviewer (502, timeout, empty body) also \"lacks the reviewer signature\". It would be diagnosed as a source problem when it needs log inspection.\n\nSuggested wording: identify the reviewer by the *presence* of the `provider` and `model` keys, whatever their values. Identify the wrong app by a `server` key. Handle no response or a non-200 as a separate service-down branch.\n\nI did not view the `/health` handler in `services/reviewer/src/server.ts`; this rests on `DEPLOY.md`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/merge-coordination/skill.ts",
+   "line": 106,
+   "side": "RIGHT",
+   "summary": "Step 3 tells the agent to read the reviewer's health body but gives neither the URL nor a pointer to it.",
+   "details": "The step refers only to \"the reviewer host\" and `/health`, whereas steps 1 and 2 name the exact tool to call. An agent mid-incident has to find the host itself.\n\nThe URL is declared as `healthUrl` in `services/reviewer/deploy.config.ts`, which calls itself the source of truth. Point to that field, for example: \"`curl -s` the `healthUrl` from `services/reviewer/deploy.config.ts`\". This makes the check a single command without copying the URL into a second place."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/error-investigation.mdc",
+   "line": 12,
+   "side": "RIGHT",
+   "summary": "The wrong-outcome strike rule has no allowance for asynchronous operations, so polling or an in-progress deploy can be counted as strikes.",
+   "details": "The rule says any successful call that \"leaves the target state unchanged is a strike\" and that two on the same objective force a stop. Many operations here are asynchronous: deploys, CI runs, and waits for a review. Re-reading state before the operation settles will show it unchanged even when the action is working.\n\nThe skill itself prescribes an empty commit followed by another wait. Read literally, this always-loaded rule could stop an agent during normal propagation.\n\nSuggested addition: count a strike only for a state-changing action, and only once it has reached a terminal state (for example, after `deployment_wait-for-latest` returns)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/error-investigation.mdc",
+   "line": 15,
+   "side": "RIGHT",
+   "summary": "Two rule source files lost their trailing newline, which adds unrelated churn to the diff.",
+   "details": "The diff shows `\\ No newline at end of file` newly introduced on the last line of both `.minsky/rules/error-investigation.mdc` and `.minsky/rules/user-preferences.mdc`. The text of those last lines is otherwise unchanged. Restore the final newline in both source files."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 402135,
+  "completionTokens": 6731,
+  "cachedTokens": 304089,
+  "totalTokens": 408866
+ }
+}

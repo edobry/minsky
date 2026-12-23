@@ -1,0 +1,72 @@
+{
+ "pr": 3919,
+ "merge": "cea0650dc5f5e96692159f024949449e14d70578",
+ "run": 1,
+ "at": "2026-12-23T02:50:57.530Z",
+ "seconds": 62,
+ "files": 11,
+ "additions": 422,
+ "deletions": 494,
+ "diffChars": 187499,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ID and history removal is mostly careful, and the claims I checked about the bun-build drift check and the reviewer's MCP client hold up. One rewrite must be fixed before merge: the CI playbook turns a dated incident observation into a standing claim that `ci.yml` and `bundle-boot-smoke.yml` have no `concurrency:` group, and both have one with `cancel-in-progress` for pull requests. The same false claim appears in §2 of that file. Non-blocking items are a stray `>` in a blockquote, a missing as-of date on measurements, and a dangling \"the spec's\" reference. I reviewed the whole diff but did not check every statement against code; the cockpit UI behavior, the open-task-status claims and the `session-commands.ts` line citation are unverified.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/ci-check-never-ran-playbook.md",
+   "line": 165,
+   "lineEnd": 167,
+   "side": "RIGHT",
+   "summary": "The rewritten Root cause section says neither CI workflow has a `concurrency:` group, but both do.",
+   "details": "The new text says: \"No `concurrency:` group exists on `ci.yml` or `bundle-boot-smoke.yml`, so a cancellation-based explanation is ruled out\". At this PR's HEAD that is false. Both `.github/workflows/ci.yml` and `.github/workflows/bundle-boot-smoke.yml` declare:\n\n```yaml\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n```\n\n**Why this PR owns it.** The old bullet sat under \"Confirmed via direct evidence\" for a dated July incident, so it read as a record of that investigation. This PR removed the incident framing and recast it as a standing diagnostic check (\"Checks that separate the explanations\"). That makes it a current claim about the workflow files, and it is wrong.\n\n**Failure scenario.** Someone pushes twice in quick succession, and the first commit's run is cancelled as superseded. The playbook tells them cancellation is impossible in this repo, so they pursue a webhook miss or credential fallback. They may also spend an empty-commit wake, which invalidates a standing APPROVE.\n\n**Same defect elsewhere in this file.** §2, lines 44-46, says \"neither has a `paths:` filter and neither has a `concurrency:` group, so a path-filter miss or a same-group cancellation are ruled out\". Fix both places together.\n\n**Suggested fix.** State that both workflows cancel superseded `pull_request` runs. Keep the distinction that still holds: a cancelled run leaves a `cancelled` record, while this class shows zero records. Add that the SHA being checked must be the PR's current HEAD. The `paths:` half of the claim is still correct."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/deploy-minsky-railway.md",
+   "line": 36,
+   "side": "RIGHT",
+   "summary": "Dropping the task ID left a stray literal `>` in the middle of the Railway dashboard-URL blockquote.",
+   "details": "The line now reads `> **Getting a Railway dashboard URL: ... not a hand-composed URL.** > `railway open --print` prints ...`. The second `>` is mid-line, so it renders as a literal character. In the old text the bold span ended on the next quoted line, after `(mt#3142).**`, and there was no stray marker. This PR introduced it.\n\nRemove the inner `>`, or put a real line break before it. The same artifact was already present in two other blockquotes this PR edits: \"Two Postgres credentials (least-privilege role split):** >\" in this file, and \"live in the same local file.** >\" in `docs/configuration-guide.md`. All three can be fixed in one pass. `prettier --check` does not catch this."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/context-bandwidth.md",
+   "line": 3,
+   "side": "RIGHT",
+   "summary": "The measurement date was removed from a point-in-time corpus snapshot that the doc still calls reproducible.",
+   "details": "\"Measured 2026-08-26 over 662 local session transcripts\" became \"Measured over 662 local session transcripts\", followed by \"Everything below is reproducible\". The script reads a live, growing `~/.claude/projects/...` directory, so a rerun will not return 662 sessions or 384.6 MB. The date told a reader why the numbers differ and how old they are. It is measurement metadata, not change history.\n\nThe doc also tells readers to revisit RTK \"if shell output's share rises materially\", which needs a dated baseline.\n\nConsider restoring an as-of date here. The same applies to the ~57 MB RSS figure and the \"billing split is paused\" note in `docs/cockpit-ui.md`. The latter is a vendor policy state that can change, and it now has no as-of marker."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/context-bandwidth.md",
+   "line": 220,
+   "side": "RIGHT",
+   "summary": "\"the spec's live `nettop` two-point measurement\" no longer refers to anything identifiable.",
+   "details": "This PR removed every mention of the originating task and its spec, including the Origin line and the \"mt#3842's spec used...\" sentence. The \"What is not measured here\" section still says the uncompressed-body assumption is supported by \"the spec's live `nettop` two-point measurement\". A reader can no longer tell which spec that is.\n\nReword it to stand alone, for example: \"which a live `nettop` two-point measurement supports (532 KB/request marginal, ...)\"."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/ci-check-never-ran-playbook.md",
+   "line": 178,
+   "lineEnd": 179,
+   "side": "RIGHT",
+   "summary": "The `push-operations.ts` \"lines 105–108\" citation points at unrelated code.",
+   "details": "The quoted comment (\"triggers pull_request workflows (unlike GITHUB_TOKEN or system-keychain credentials)\") is no longer at lines 105–108 of `packages/domain/src/git/push-operations.ts`. It now sits inside `pushImpl`, at the \"Build push command\" step, well below that range. The earlier lines hold the redaction helpers and their doc comments.\n\nThe stale range predates this PR, but the sentence was edited here and lost the task ID that also helped locate the comment. Cite the symbol (`pushImpl`) instead of line numbers. I did not check the neighbouring `session-commands.ts` \"~lines 383–401\" citation."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/deploy-minsky-railway.md",
+   "line": 853,
+   "side": "RIGHT",
+   "summary": "\"Reviewer tier lookup is the first consumer\" of the HTTP transport is out of date.",
+   "details": "The header of `services/reviewer/src/mcp-client.ts` lists `tier-routing.ts` under \"Former callers migrated to direct domain imports\", noting that it \"uses ProvenanceService directly\". The active callers it lists are `adoption-sweeper.ts` and `review-events.ts`.\n\nThe claim was already stale, and this PR only removed its task ID. Since the goal is to keep present-tense facts, consider naming a current consumer, such as `pr.review_posted` event emission."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 340759,
+  "completionTokens": 7648,
+  "cachedTokens": 216161,
+  "totalTokens": 348407
+ }
+}

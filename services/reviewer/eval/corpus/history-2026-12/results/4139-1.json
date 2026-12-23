@@ -1,0 +1,48 @@
+{
+ "pr": 4139,
+ "merge": "242b4ac25febb5769f38a70808a3b0cafb7b5bce",
+ "run": 1,
+ "at": "2026-12-23T03:35:39.734Z",
+ "seconds": 46,
+ "files": 3,
+ "additions": 274,
+ "deletions": 0,
+ "diffChars": 11532,
+ "event": "APPROVE",
+ "summary": "This PR adds an opt-in macOS pilot script, two unit tests for its pure helpers, and a report; no production, packaging or CI files change. I checked the shutdown probe against `src/mcp/server.ts` and `src/commands/mcp/start-command.ts`: SIGTERM runs `drain()`, which rejects new tool calls while waiting for in-flight ones, consistent with what the pilot asserts. I found no blocking issues. The non-blocking notes cover possible JIT warmup bias, missing build and Bun version identity in the output, and a missing link from the AOT build guide. No task spec was supplied, so I could not verify the SC1, SC2 and AT1 claims against their source text, and I could not re-run the pilot to confirm the reported measurements.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/pilot-mcp-aot.ts",
+   "line": 171,
+   "lineEnd": 175,
+   "side": "RIGHT",
+   "summary": "Thirty warmup calls (ten per tool) may leave JS JIT tier-up inside the measured interval, a bias the report does not name.",
+   "details": "The warmup loop at line 171 issues 30 calls cycling through three tools, so each handler gets only ten warm invocations before the 3,000 measured calls start. AOT code is precompiled, while the JS bundle can still be tiering up. Any such cost would count against JS in the `Calls/s`, `CPU ms` and latency columns.\n\n`docs/mcp-aot-pilot.md` states the warmup count but attributes the spread only to host load and cache state. The recommendation to keep JS is unaffected, because it does not rest on a speed win. A follow-up run should use a longer warmup or report first-half and second-half percentiles separately. At minimum, the limitations paragraph should mention JIT warmup."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/pilot-mcp-aot.ts",
+   "line": 183,
+   "lineEnd": 191,
+   "side": "RIGHT",
+   "summary": "The pilot output does not identify the Bun version or the builds under test, so a stale or mismatched pair can be reported as a valid comparison.",
+   "details": "The script runs whatever exists at `dist/minsky.js` and `dist-native/minsky-aot`. The result object contains no `Bun.version`, source revision or artifact identity. The JS variant also runs under `process.execPath`, so its runtime is whichever Bun launched the script, and nothing checks for the documented 1.5.0.\n\nMatching tool schemas and results would not reveal a stale build whose internals changed. The doc openly says the pilot \"trusts the local build outputs\", so this is a disclosed limitation. It still means the published table cannot be tied to a revision. Consider returning the Bun version and an artifact hash or commit in the result object, and recording the measured revision in the report."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/mcp-aot-pilot.md",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The new report links to the AOT build guide, but the guide does not link back.",
+   "details": "I read `docs/cli-aot-build.md`. Its \"Measured startup\" section ends by saying its numbers are \"not a projection for long-running services\", which is the question this pilot starts to answer. That guide has no pointer to `docs/mcp-aot-pilot.md`, so a reader of the main AOT doc will not learn that MCP workload measurements exist. A one-line link there would fix it. The existing text remains accurate."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 190255,
+  "completionTokens": 5338,
+  "cachedTokens": 134464,
+  "totalTokens": 195593
+ }
+}

@@ -1,0 +1,97 @@
+{
+ "pr": 2427,
+ "merge": "b383720a6fa13ccd4dcdaa07cef3573a83c8013d",
+ "run": 2,
+ "at": "2026-12-23T02:22:03.775Z",
+ "seconds": 93,
+ "files": 13,
+ "additions": 6085,
+ "deletions": 0,
+ "diffChars": 81124,
+ "event": "REQUEST_CHANGES",
+ "summary": "The render projection, seed builder and validate-before-write ordering look sound, but the session lifecycle and persistence paths have several merge-blocking defects. The spawn passes no persistence observers, so the promised single `driven_sessions` row across restarts is never written, and a crashed or exited session leaves its thread unable to reply until the daemon restarts. The `max(seq)+1` allocation races under READ COMMITTED and can silently drop agent replies, and `ask#N` versus uuid addressing splits one ask into two threads that share an agent. The recorder is also not re-attached after an actuator swap, despite a comment saying it is, and the new endpoints are undocumented. No test covers `startEntityThreadSession`, and the new SQL has not run against a real database. No task spec was supplied, so I reviewed against the PR description only.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/entity-thread-launch.ts",
+   "line": 220,
+   "lineEnd": 227,
+   "side": "RIGHT",
+   "summary": "The spawn wires none of the persistence observers, so no `driven_sessions` row is ever written and the PR's central identity/restart claim is false.",
+   "details": "`startEntityThreadSession` calls `startDrivenSession` without `onStateChange`, `onResultSummary`, or `onHarnessSessionLinked`.\n\nThe host does not default these. `notifyStateChange` in `src/cockpit/driven-session-host.ts` returns immediately when `onStateChange` is undefined, and its docs say \"The CALLER owns persistence\". `src/cockpit/routes/driven-sessions.ts` therefore passes `createDrivenResultObserver()` and `createDrivenSessionPersistObserver()` for **every** launch shape.\n\nConsequences:\n\n- No `driven_sessions` row exists for a thread. The module docblock (\"upserts `driven_sessions` on that key, so an entity occupies exactly ONE driven-session row across restarts\"), the schema docblock and the PR description all describe behavior that does not happen.\n- After a daemon restart, `loadPersistedDrivenSessions` finds nothing to reconcile, and `orchestrateDrivenSessionResume` returns `not-found`. The next message spawns a **new** conversation with no memory of the earlier turns, while the UI shows a continuous history. The new agent is not given the stored turns either.\n- Thread spend is never written to `driven_session_cost`, although `docs/cockpit-ui.md` says every turn's `result` event is persisted.\n\n**Fix:** pass `createDrivenSessionPersistObserver()` and `createDrivenResultObserver()`, with injectable overrides as in `DrivenSessionRoutesOptions`. Add a fake-`spawnFn` test asserting that the injected observer receives a record with the thread's `localId`. Fix this together with the dead-record finding below: once rows persist, a restart will register `reconnecting` placeholders under this id."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/entity-thread-launch.ts",
+   "line": 214,
+   "lineEnd": 217,
+   "side": "RIGHT",
+   "summary": "Any registered record is treated as live, so once the child exits or crashes the thread can never get another reply until the daemon restarts.",
+   "details": "The guard is `const existing = registry.get(localId); if (existing) return { ..., spawned: false, seeded: true }`. The docblock says it returns \"the live driven session\", but the code never checks `existing.status`.\n\nIn `src/cockpit/driven-session-host.ts`, the `exit` and `error` handlers only set `record.status`. They do not remove the record from the registry.\n\n**Terminal record (`exited` / `crashed` / `unrecoverable`):**\n1. The child crashes, is stopped through `/api/driven-session/:id/stop`, or fails to spawn (for example, `claude` is not on PATH, which arrives as an async `error` event).\n2. Every later POST gets the dead record back.\n3. `sendDrivenSessionInput` returns `false` because of `isTerminalStatus`.\n4. The route still answers HTTP 200 with `seeded: true, delivered: false`. Nothing respawns or resumes.\n\n**`reconnecting` record (reachable once persistence is wired):** the placeholder's stdin is an inert `PassThrough`, and `reconnecting` is not terminal. `sendDrivenSessionInput` therefore returns `true`, and the route reports `delivered: true` for a message that went nowhere.\n\n`seeded: true` is also hardcoded for existing records, so a session whose original seed failed is later reported as seeded. That contradicts the field's own contract.\n\n**Fix:** branch on status.\n- Reuse only live records.\n- For `reconnecting`, or a terminal record with a `harnessSessionId`, go through `orchestrateDrivenSessionResume`.\n- Otherwise respawn and reseed.\n- Track the real seeded state.\n\nAdd tests using a fake `spawnFn` and a hermetic registry. Both seams already exist, but no test calls `startEntityThreadSession`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/transcripts/entity-thread-store.ts",
+   "line": 246,
+   "lineEnd": 260,
+   "side": "RIGHT",
+   "summary": "The `max(seq)+1` insert is not atomic under concurrency; colliding appends hit a unique violation, and the recorder then silently drops the agent's reply.",
+   "details": "The docblock says that computing `COALESCE(MAX(seq),0)+1` inside the INSERT means \"two concurrent appends cannot both claim the same slot\". Under Postgres's default READ COMMITTED isolation that is wrong. Two concurrent statements each take a snapshot, both read the same max, and both try to insert the same `seq`. The second fails on the primary key or `idx_ett_thread_seq_unique`.\n\nThis repo already documents the same hazard: `DrizzleAskRepository.create` notes that its SELECT-max proposal and INSERT are not atomic, and it uses a retry loop.\n\nThe race is reachable in normal use:\n\n- `createEntityThreadReplyRecorder.onEvent` fires `void appendEntityThreadTurn(...)` per assistant event without awaiting the previous one. `wireChildProcess` processes all lines in a stdout chunk synchronously, so two assistant text events in one chunk start two overlapping INSERTs.\n- `postgres-provider.ts` defaults to a pool of 15 connections, so those INSERTs run in parallel.\n- An operator POST can also overlap a streaming reply.\n\nWhen they collide, the recorder's `.catch` logs and swallows the error, so the agent's text is **permanently lost** from the durable history. On the POST side the operator gets a 500 and the message is not stored, which defeats the \"never loses what was typed\" guarantee. Even without a collision, unserialized appends can commit in the wrong order.\n\n**Fix:** serialize per thread in the database, for example a transaction taking `pg_advisory_xact_lock(hashtext(local_id))` or `SELECT ... FOR UPDATE` on the `entity_threads` row, or a bounded retry on unique violation. Also chain the recorder's writes on a promise queue to preserve event order. Correct the docblock and PR text. The smoke script only appends sequentially, so it cannot detect this; add a `Promise.all` append case."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/routes/entity-threads.ts",
+   "line": 193,
+   "side": "RIGHT",
+   "summary": "Threads are keyed by the raw URL id while the session is keyed by the resolved ask uuid, so `ask#N` and the uuid give one ask two threads sharing one agent.",
+   "details": "`buildSeedForEntity` calls `repo.getById(entityId)`. `DrizzleAskRepository.getById` resolves through `askIdWhere`, which accepts **both** a uuid and an `ask#N` short id. The returned seed carries the canonical `ask.id`.\n\nThe route then ignores that canonical id:\n\n- `getOrCreateEntityThread(db, { entityType, entityId })` uses the raw path parameter.\n- `findEntityThread(db, entityType, entityId)` in the GET handler does the same.\n- `startEntityThreadSession` derives its `localId` from `seed.entityId`, the uuid.\n\n**Failure scenario:**\n1. A request to `/api/entity-thread/ask/ask%236512/message` creates thread `entity-thread:ask:ask%236512`, but spawns session `entity-thread:ask:<uuid>`. The shared-`localId` invariant is already broken.\n2. The recorder is bound to the short-id thread.\n3. A later request by uuid creates a second `entity_threads` row and reuses the existing session. Since `spawned` is false, no recorder is added.\n4. Agent replies to the uuid thread's questions are written into the **other** thread, and the uuid thread never shows an answer.\n\nAn uppercase uuid causes the same split, because `UUID_RE` is case-insensitive.\n\n**Fix:** after `loadSeed`, use `seed.entityId` for every thread lookup, write and response in both handlers. Add a test where `loadSeed` returns a canonical id different from the path id."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/entity-thread-launch.ts",
+   "line": 309,
+   "lineEnd": 313,
+   "side": "RIGHT",
+   "summary": "The `onSwap` comment says the route re-registers a recorder after an actuator swap, but the route only registers when `spawned` is true, so replies after a resume are never persisted.",
+   "details": "The no-op `onSwap` is justified by: \"the route re-registers a recorder against the new record on the next message.\" The route does not do that. `src/cockpit/routes/entity-threads.ts:219` adds a recorder only `if (session.spawned)`.\n\nAfter a swap, `DrivenSessionRegistry.replace` installs a new record with `subscribers: new Set()`. The next POST finds that record through `registry.get`, returns `spawned: false`, and attaches nothing. Every later agent reply is missing from `entity_thread_turns`.\n\nThe missing persistence observers currently hide this, because a thread session has no row to resume from. It becomes live as soon as that defect is fixed. A WebSocket connection from the panel (mt#3365) calls `orchestrateDrivenSessionResume`, which resumes the session without any thread recorder. Replies produced before the next POST would be lost too.\n\nThe existing test only asserts that `onSwap()` does not throw, so it does not test the claim.\n\n**Fix:** make recorder attachment idempotent per record and independent of `spawned`, for example with a `WeakSet<DrivenSessionRecord>` guard. Also attach it on the resume path, not only on the next message. Test that a replaced record ends up with exactly one recorder."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/cockpit.md",
+   "line": 566,
+   "summary": "The two new `/api/entity-thread` endpoints and their spawn behavior are undocumented, although the cockpit docs list the sibling driven-session endpoints.",
+   "details": "This PR adds `GET /api/entity-thread/:entityType/:entityId` and `POST /api/entity-thread/:entityType/:entityId/message`. The POST is a second way to spawn a genuine `claude` child, and it runs with `DEFAULT_PERMISSION_MODE` (`bypassPermissions`) in the daemon's own cwd.\n\n`docs/architecture/cockpit.md` §\"Driven-session host and WS channel\" has an endpoint table for this local-only surface. `docs/cockpit-ui.md` §\"Operator endpoints\" and §\"Launching\" describe the ways to launch a driven session. I read both sections and neither mentions entity threads.\n\n`docs/cockpit-ui.md` also says \"Every turn's terminal `result` event ... is captured in the daemon host's event path and persisted to Postgres\". That is false for thread sessions until the cost observer is wired.\n\n**Fix:** document both routes (request and response shapes, ask-only support, 400/404/502/503 behavior, the local-daemon-only constraint, and permission mode/cwd). The line anchor is approximate."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/routes/entity-threads.ts",
+   "line": 247,
+   "side": "RIGHT",
+   "summary": "An unavailable ask repository is reported as 404 \"not found\" instead of 503.",
+   "details": "`if (!repo) return null` merges \"the ask store is unavailable\" with \"the ask does not exist\", and both handlers turn `null` into a 404. `getServerAskRepository` uses its own cached getter and swallows errors into `null`, so it can fail while `getEntityThreadDb()` still returns a cached handle.\n\nThe handler itself argues that transient unavailability should be a 503 so the panel retries. Consider throwing a typed unavailable error, or returning a discriminated result from `loadSeed`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/entity-thread-launch.ts",
+   "line": 233,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the seed prompt produce its own assistant turn that gets recorded as the reply to the operator's first question?",
+   "details": "The seed is sent as a complete stream-json user message ending in \"Wait for the principal's question.\", and the real question follows as a second user message. If the binary answers the seed as its own turn (for example, \"Ready when you are\"), the recorder will store that text as an agent turn right after the operator's question.\n\nI could not verify the binary's behavior from the repo, and the PR states that AT3 (seeded spawn) was not exercised. If this happens, one option is to combine the seed and first question into a single message. Another is to have the recorder skip output until the seed turn's `result` event."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-entity-thread.ts",
+   "line": 72,
+   "side": "RIGHT",
+   "summary": "The only live evidence is a SKIP, so none of the new SQL has run against a real Postgres.",
+   "details": "The PR discloses this honestly: the smoke run printed `SKIP: mt#3364 migration (0079) not applied`. The unit tests use a `db.execute` fake that ignores its query, so the INSERT ... SELECT, the migration DDL and the upsert are all unexecuted.\n\nShared prod is not the only option. `PostgresPersistenceProvider.runMigrations` supports bootstrapping a fresh database, so a throwaway local Postgres with `MINSKY_AUTO_MIGRATE=1` could exercise this before merge without touching shared state. That run would be most useful with the concurrent-append case added."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 558376,
+  "completionTokens": 10908,
+  "cachedTokens": 407235,
+  "totalTokens": 569284
+ }
+}

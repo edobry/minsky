@@ -1,0 +1,29 @@
+{
+ "id": 95,
+ "variant": "full",
+ "pr": 4121,
+ "at": "2026-12-23T07:11:20.382Z",
+ "seconds": 16,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | scripts/run-worker-interval.ts:74-81 spawns the worker without `detached`, so it shares the terminal's foreground process group, and lines 91-99 (new in this change) forward SIGINT again with no TTY check. packages/domain/src/capacity/worker-interval-recorder.ts calls `deps.forwardSignals((signal) => child.kill(signal))` unconditionally, so this also happens with recording off, and the only forwarding test uses a fake child. The effect is small: the documented worker is one-shot `claude -p`, which Ctrl-C is meant to end anyway, and raw-mode interactive agents normally receive Ctrl-C as input, not as SIGINT. Harm is limited to workers that keep terminal signals enabled and force-quit on a second SIGINT; I inferred this from standard terminal and Bun behaviour and did not run it.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-worker-interval.ts",
+   "line": 91,
+   "lineEnd": 99,
+   "side": "RIGHT",
+   "summary": "A terminal Ctrl-C is delivered to the worker by the TTY and then sent again by the wrapper's SIGINT forwarding.",
+   "details": "The spawn at lines 74-81 passes no `detached`, so the worker stays in the wrapper's foreground process group and gets the terminal's SIGINT directly. The handler at lines 91-99 then calls `child.kill(\"SIGINT\")` through captureWorker, with no TTY or process-group check. captureWorker installs this forwarding even when recording is off. The practical effect is limited: the documented worker is the one-shot `claude -p`, where Ctrl-C is already meant to end the run, and full-screen interactive agents normally put the terminal in raw mode, where Ctrl-C arrives as input and not as a signal. Harm needs a worker that leaves terminal signals enabled and treats a second SIGINT as force quit. Suggested fix: when attached to a controlling terminal, keep a no-op SIGINT handler so the wrapper survives, and forward only signals aimed at the wrapper alone, such as SIGTERM. Cover it with a real-process test that counts received signals."
+  }
+ ],
+ "fileToolCalls": 4,
+ "usage": {
+  "promptTokens": 51003,
+  "completionTokens": 1777,
+  "cachedTokens": 11395,
+  "totalTokens": 52780
+ }
+}

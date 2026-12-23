@@ -1,0 +1,39 @@
+{
+ "pr": 4168,
+ "merge": "3e3c8a858c90be90c15d04f2a57f5c89be21cd15",
+ "run": 1,
+ "at": "2026-12-23T05:47:56.613Z",
+ "seconds": 44,
+ "files": 4,
+ "additions": 145,
+ "deletions": 0,
+ "diffChars": 7512,
+ "event": "APPROVE",
+ "summary": "The change is narrow, and I found no blocking defect. `isCapacityRecommendInvocation()` matches the full command ancestry, the handler never reads `context.container`, and `container.close()` is safe when nothing was initialized. One question remains: neither the fixture nor the smoke run exercises the handler's real `withRecentHistory()` connection under a denied socket, so uncaught exceptions may still be possible there; please confirm mt#5714 covers it. A minor test issue is that the `uncaughtException` assertion checks stderr, while the PR reports that text on stdout. No task spec was available, so I reviewed against the PR description only, and I did not run any tests.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/fixtures/capacity-cli.ts",
+   "line": 61,
+   "lineEnd": 64,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does a denied socket inside the handler's own history connection still escape as an uncaught exception?",
+   "details": "The PR removes the eager connection, but the handler still opens its own `postgres.js` client. `liveRecommendDeps().recent` calls `withRecentHistory()` in `packages/domain/src/capacity/recent-history.ts`, which runs `postgres({... max: 1, connect_timeout: 5 })`. The fallback in `storedReadings()` only catches a **rejected promise**. The PR says the original failure was *uncaught* socket exceptions from the Postgres provider, which a `try/catch` around an awaited query would not contain.\n\nNeither piece of evidence covers this path:\n- The fixture replaces `recent` with a function that rejects cleanly, so `withRecentHistory()` and `postgres.js` never run.\n- The live smoke reports \"zero socket attempts\", so the real history connection was never opened there either.\n\nA user with a verified account, a configured local history database and denied loopback would reach the unexercised path. I could not inspect the `postgres.js` source or run it, so this is a question. The description defers a \"shared socket issue\" to mt#5714.\n\nPlease confirm that mt#5714 covers `withRecentHistory()`, or run the restricted-loopback smoke with a verified account and a configured history URL. Until then, the claim that this prevents uncaught exceptions during local recommendations is only shown for the startup connection."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cli-discriminators.test.ts",
+   "line": 58,
+   "side": "RIGHT",
+   "summary": "The `uncaughtException` assertion checks stderr, but the PR's own negative control reports that text on stdout.",
+   "details": "The test asserts `expect(result.stderr).not.toContain(\"uncaughtException\")`. The PR description says removing the startup return produced `uncaughtException: EPERM during eager initialization` **on stdout**. This assertion would therefore pass in the regression it names.\n\nThe regression is still caught by the `status` check and by `JSON.parse(result.stdout)`, so this is not a coverage hole. The line does suggest protection it does not provide. Check `result.stdout` as well, or drop the line and rely on the exit status and parsed output."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 261852,
+  "completionTokens": 5489,
+  "cachedTokens": 165621,
+  "totalTokens": 267341
+ }
+}

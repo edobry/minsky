@@ -1,0 +1,75 @@
+{
+ "pr": "4227",
+ "merge": "a2871513c",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/rules/enforcement-lint-mappings.ts",
+   "line": 146,
+   "lineEnd": 159,
+   "side": "RIGHT",
+   "summary": "`max-lines` is an active ESLint error that `code-style` states outright, but the list omits it and the new audit cannot notice.",
+   "details": "`.minsky/rules/code-style.mdc` tells agents: \"Max 400 lines per file (warn), 1500 (error)\". `eslint.config.js` enforces this. `max-lines` is `\"error\"` at 1500 for `**/*.ts` and `**/*.js`, and again for `**/*.tsx` and `**/*.jsx`.\n\nThis meets the PR's own backing test (\"the rule's own text tells an agent to do, or not do, what the check enforces\"). Yet no entry carries `max-lines`, so `getChecksForRule(\"code-style\")` gives an incomplete answer. Its docblock promises \"Every check that backs the named rule\".\n\nThe PR also deletes the old header note, which said `file-size` enforcement was deliberately unmapped because its rule file was gone. The remaining gap is therefore no longer documented.\n\nThe audit cannot catch this. `auditLintList` checks completeness only over `registeredCustomRules`, so an active non-`custom/*` rule missing from the list is never reported.\n\n**Fix:** add an entry backing `code-style` with `eslintRuleId: \"max-lines\"`, `severity: \"error\"` and `configPath: ESLINT_CONFIG`. The later error block replaces the 400-line warn tier for the same files (the config comments say so), so the description should say that only the 1500 limit is in force. Also state in the `auditLintList` docblock that completeness covers `custom/*` rules only."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/rules/enforcement-lint-mappings.ts",
+   "line": 87,
+   "lineEnd": 131,
+   "side": "RIGHT",
+   "summary": "`bun-test-patterns` is missing from two entries whose checks its own text requires: `no-real-fs-in-tests` and `no-magic-string-duplication`.",
+   "details": "The PR's criterion is that an entry backs a rule when that rule's own text tells an agent to do, or not do, what the check enforces. It is applied inconsistently to `.minsky/rules/bun-test-patterns.mdc`, which I read at HEAD:\n\n- **Filesystem:** \"**REQUIRED: Use createMockFileSystem() for all filesystem operations**\", with real `fs.existsSync` shown as INCORRECT. `custom/no-real-fs-in-tests` enforces this, but the `testing-boundaries` entry (lines 87-95) backs only `testing-boundaries`.\n- **Magic strings:** \"### 4. **Magic String Duplication**\" under \"CRITICAL ANTI-PATTERNS TO AVOID\", with \"❌ AVOID: Repeated hardcoded strings\". `custom/no-magic-string-duplication` enforces this, but the `constants-management` entry (lines 123-131) backs only `constants-management`.\n\nThe sibling anti-patterns in that same section (global module mocks, CLI execution, unreliable factories) are all credited to `bun-test-patterns`, so these look like omissions rather than a decision. As a result, `getChecksForRule(\"bun-test-patterns\")` leaves out two active checks. `auditReferences` cannot detect a missing backing, only an unknown rule name.\n\n**Same pattern elsewhere:** `.minsky/rules/tests.mdc` §Correct Mocking Approaches marks `jest.fn()` and `mock.module(...)` as \"❌ INCORRECT\". The `no-jest-patterns` and `test-infrastructure` entries do not list `tests`.\n\n**Fix:** add `bun-test-patterns` to the first two entries and `tests` to the latter two, or record why they are excluded."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/enforcement-audit.ts",
+   "line": 98,
+   "lineEnd": 101,
+   "side": "RIGHT",
+   "summary": "A custom rule enabled only in an unsampled directory cannot be listed truthfully: the audit demands it be listed, then fails it as \"off for every file kind\".",
+   "details": "`registeredCustomRules` reads every config block, so a rule scoped to a folder no sample sits in must be listed or set aside. The test \"finds a rule registered only for a folder no sample sits in\" pins this.\n\nIf the author then lists the rule, `lintCoverage` sees only the six sample files, finds it off everywhere, and reports `listed, but off for every file kind`. That message is false for such a rule. The only passing route left is to set aside an active, enforced rule, which makes the list less true.\n\nNo current rule appears to hit this, since the PR reports the audit passing, so it is not blocking.\n\n**Suggestion:** have the message say \"off for every sampled file kind; add a sample to `FILE_KIND_SAMPLES` if it is scoped elsewhere\". Add a test that lists the `only-elsewhere` rule so the behaviour is explicit."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/enforcement-mapping.ts",
+   "line": 104,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: should the pre-commit/CI type checks and the CI placeholder-test check also be listed for `dont-ignore-errors` and `tests`?",
+   "details": "`PIPELINE_MAPPINGS` lists only ESLint steps for `dont-ignore-errors`. That rule's text also names \"type errors\", and the PR credits it to the two harness-only `tsgo` hooks for that reason.\n\nPortable type checks exist too. This file's own header records that the pre-commit hook \"ran tsgo, detected TS2322, and blocked the commit\", and `.github/workflows/ci.yml` has a `Type check (infra)` step. Without them, the list suggests type errors are caught only inside Claude Code.\n\nSimilarly, `tests.mdc` requires `bun lint:tests` and calls it \"the same placeholder check as CI\", but no entry mentions that check.\n\nI did not read the first 903 lines of `ci.yml` or the pre-commit typecheck step itself, so I could not confirm the exact step names. Are these omissions intentional?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/enforcement-mapping.test.ts",
+   "line": 242,
+   "lineEnd": 246,
+   "side": "RIGHT",
+   "summary": "The test \"has an entry for each PostToolUse hook\" still includes `task-spec-validation`, which this PR relabels as PreToolUse.",
+   "details": "The PR corrects the `task-spec-validation` entry to `PreToolUse[tasks_create]`, matching the header of `.minsky/hooks/validate-task-spec.ts` (converted by mt#2653). The sibling test still asserts it under \"has an entry for each PostToolUse hook in settings.json\". The assertion passes because it only checks that the id exists, so the stale label goes unnoticed. Move that line into the PreToolUse case above it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/enforcement-audit.ts",
+   "line": 60,
+   "side": "RIGHT",
+   "summary": "The new query surface (`getChecksForRule` plus `withCoverage`) has no consumer outside tests.",
+   "details": "The PR description says the list's only readers are tests, and the diff adds no other caller for `getChecksForRule`, `withCoverage` or `lintCoverage`. The question they answer (\"for this rule, which checks exist and which files does each reach\") is therefore not reachable by an agent or operator. The PR calls itself Part 1 of mt#572, so confirm that a later part owns the consumer, or file a follow-up."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/rules/code-style.mdc",
+   "line": 17,
+   "summary": "Rule files that the new list cites as backed still say their lint rules are `off`.",
+   "details": "`code-style.mdc` says of `custom/prefer-loggable-error-summary`: \"`off`: 590 sites; flip at mt#4639\". `eslint-custom-rules.mdc` says it is \"**Registered `off`, not yet active**\". `eslint.config.js` now sets it to `\"error\"`, and this PR lists it as an error backing both rules.\n\nLikewise, `bun-test-patterns.mdc` §ESLint Integration says `no-jest-patterns` is \"**Currently disabled**\", while this PR lists it as an active error for that rule.\n\nThis PR did not cause the drift. The list is correct and the rule text is stale. A follow-up should update the three rule files."
+  }
+ ],
+ "summary": "The restructuring is sound: entries now separate their own key from the rules they back, and the lint half is tested against the resolved ESLint config. However, the list is still not true by the PR's own criterion. `max-lines` is an active error that `code-style` states outright but is not listed, and `bun-test-patterns` is missing from two entries whose checks its text requires, with `tests` missing from two more. Both gaps are small data fixes, and the new audit cannot detect either kind.\n\nCoverage gaps: my file-read budget ran out before I could read `subagent-routing`, `test-infrastructure`, `constants-management`, `hook-files`, most individual ESLint rule and hook sources, the first part of `ci.yml`, or `docs/`. Most of the reworded descriptions, and several \"no rule file states...\" reasons, are therefore unchecked.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 477738,
+  "completionTokens": 10781,
+  "cachedTokens": 291031,
+  "totalTokens": 488519
+ },
+ "promptChars": 113862
+}

@@ -1,0 +1,93 @@
+{
+ "pr": 2538,
+ "merge": "035e7380b98d8c2c62d91ff5ff445fa4068f2bf7",
+ "run": 1,
+ "at": "2026-12-23T02:34:14.623Z",
+ "seconds": 53,
+ "files": 12,
+ "additions": 1508,
+ "deletions": 40,
+ "diffChars": 74263,
+ "event": "REQUEST_CHANGES",
+ "summary": "The edit transport's envelope handling and the options-object refactor look sound, but settling a split stream can lose the reply. Once a turn has streamed past one message, `finish()` applies an offset from the accumulated text to the different final text, so short answers and error messages are never shown and longer answers can lose content, all while delivery is reported. No test covers that case, and the `--streaming` probe's latency assertion cannot fail because it compares against the duration of both turns. These three issues need fixing before merge; the remaining findings are non-blocking. No task spec was supplied, so I could not verify the success criteria independently.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/principal-channel-reply-stream.ts",
+   "line": 303,
+   "lineEnd": 314,
+   "side": "RIGHT",
+   "summary": "After a chunk split, `finish()` applies an offset measured in the streamed text to a different string, so it can drop the start of the answer or the whole reply while reporting delivery.",
+   "details": "`offset` counts characters of the **accumulated stream** already committed to closed messages. `finish()` sets `pending = finalText` and either returns early when `finalText.length <= offset` or drains `finalText.slice(offset)`. That is only valid if `finalText` starts with the committed text. The PR's own comments say it often does not: `awaitTurnResult` accumulates text across all tool rounds, while `result` carries only the final answer.\n\nOnce a turn has streamed past `MAX_REPLY_CHARS` (so `offset > 0`), there are three failures:\n\n1. **Short final answer or error is never shown.** With `finalText.length <= offset`, `finish()` returns `currentMessageId` without writing anything. `handleRoute` treats that id as the delivery receipt and skips `sendReply`. This also swallows every short synthesized reply: `Could not carry that out: ...` from the `catch` in `handleRoute`, `The turn failed (...)` from `resultText`, the `Still working on that...` timeout text, and `The conversation was restarted mid-turn; ask again.` from `onSwap`. On a resolved turn the message even gets 👌.\n2. **Unflushed tail is lost.** `finish()` clears the pending throttle timer first, so up to 1.5s of streamed text was never drawn. The early return discards it, and that is normally the end of the answer.\n3. **Long final answer loses its head.** Suppose 3,000 chars of tool-round narration precede a 4,000-char answer and `offset` is about 3,500. The tail message is overwritten with only the last ~500 chars of the answer. The closed message holds the narration plus only the first ~500 chars, so the middle of the answer appears nowhere.\n\nThis breaks the module's stated guarantee that \"Delivery never regresses\" and the doc's \"Streaming can never cost you the reply\". Before this PR, `sendReply` always sent the resolved text, truncated at worst.\n\n**Suggested fix:** keep the committed prefix (`pending.slice(0, offset)` before overwriting `pending`). Continue from `offset` only if `finalText.startsWith(committedPrefix)`. Otherwise deliver `finalText` in full, by resetting `offset` and `currentMessageId` and draining it as new messages, or by returning `undefined` so the caller sends it. Remove the early return that claims delivery."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/principal-channel-reply-stream.test.ts",
+   "line": 213,
+   "lineEnd": 235,
+   "side": "RIGHT",
+   "summary": "No test settles a split stream on a final text that differs from the accumulation, which is the case that loses the reply.",
+   "details": "AT3 is the only test that reaches `offset > 0`, and it calls `stream.finish(overflow)` with exactly the string that was streamed. The \"settles on the resolved text, which can differ from what streamed\" test uses a short stream, so `offset` stays 0. The intersection, a split stream plus a divergent final text, is untested, and that is where `finish()` misbehaves.\n\nAdd stream-level cases that push past `MAX` and then finish with:\n\n- a short unrelated answer or error, asserting that its full text appears in `sends`/`edits` or that `finish()` returns `undefined`\n- an unrelated answer longer than `offset`, asserting that its beginning is delivered\n\nAlso add a `runPollCycle` case where `converse` emits a long partial and then rejects, asserting that `Could not carry that out: ...` reaches the chat."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/principal-channel/verify-conversation.ts",
+   "line": 147,
+   "lineEnd": 156,
+   "side": "RIGHT",
+   "summary": "The `--streaming` latency assertion cannot fail, because it compares the first cold partial with the elapsed time of both turns plus the reset.",
+   "details": "The comment says this asserts \"against the turn's OWN duration\". But `elapsedMs` is computed after the cold turn, the entire warm turn, and `actuator.reset()`. `firstPartialAtMs` is measured from the same `startedAt` during the cold turn, so `firstPartialAtMs >= elapsedMs` is effectively impossible. If the first partial landed at the same moment as the cold answer, which is the failure the script says makes the feature \"worthless\", the probe would still pass.\n\nThe warm turn is never asserted at all: `warmPartials === 0` passes silently. `status: \"PASS\"` is also printed before any streaming check runs, so a failing run emits both PASS and FAIL.\n\nThe PR cites this probe as its SC1/AT1 evidence. The printed numbers are informative, but the gate is vacuous.\n\n**Suggested fix:** capture `coldElapsedMs` immediately after the first `converse` resolves. Require a meaningful margin for each turn, such as first partial at or below a set fraction of that turn's duration. Assert `warmPartials > 0`, and print PASS only after the checks succeed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/principal-channel-poller.ts",
+   "line": 879,
+   "lineEnd": 886,
+   "side": "RIGHT",
+   "summary": "The \"reply too long once rendered\" log now reports the plain length as `htmlChars`, losing the measurement it exists to record.",
+   "details": "When `renderTelegramPayload` falls back, it returns `{ text: markdown }`, so `payload.text.length` equals `plain.length`. This log only fires on that fallback, so `plainChars` and `htmlChars` are now always identical. The old code logged the real rendered `html.length`. The added comment says this is the \"same quantity\" as the later rejection warning, but on this branch it is not.\n\nHave `renderTelegramPayload` return the rendered length as a field (e.g. `renderedChars`) and use that here."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/principal-channel-poller.ts",
+   "line": 559,
+   "lineEnd": 564,
+   "side": "RIGHT",
+   "summary": "The \"turn produced no streamed partials\" log also fires when partials arrived but the placeholder failed or never flushed.",
+   "details": "`hasDelivered()` reports whether a message exists, not whether partials arrived. It is false in two other cases:\n\n- `transport.send` returned `undefined`, so the stream degraded after receiving partials\n- the turn resolved before the 0ms flush timer fired, and `finish()` cleared that timer\n\nThe log is meant to detect a changed event shape, so these cases create misleading signals. Consider exposing a distinct value on `ReplyStream`, such as a received-partial count or an outcome of `no-partials | placeholder-failed | settled | degraded`, and branching on that."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/principal-channel-reply-stream.test.ts",
+   "line": 237,
+   "lineEnd": 253,
+   "side": "RIGHT",
+   "summary": "The AT4 test is titled \"still delivers the complete final reply\" but only checks that `finish()` returns `undefined`.",
+   "details": "The assertions are `settled` is `undefined` and `sends` equals `[\"partial\"]`, so the complete reply is never delivered within the test. The delivery happens in `handleRoute`, and none of the new `runPollCycle` streaming tests make an edit fail. Removing the poller's `sendReply` fallback for a degraded stream that had already placed a message would not fail this test.\n\nAdd a poll-cycle test where `editMessageText` returns 400 and assert that the full final answer appears in `sentTexts`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/principal-channel-poller.test.ts",
+   "line": 1201,
+   "lineEnd": 1208,
+   "side": "RIGHT",
+   "summary": "The new describe block was inserted between the typing-loop docblock and the `startTypingLoop` suite it documents.",
+   "details": "The comment beginning \"The typing loop's lifetime (PR #2525 R2)\" now sits directly above the streaming docblock, and `describe(\"startTypingLoop\")` has no comment. Move the streaming block above that docblock so each comment stays with its suite."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/principal-channel.md",
+   "line": 67,
+   "side": "RIGHT",
+   "summary": "The doc says edits happen \"roughly once a second\", but the shipped throttle is 1.5s and the PR measured slower, batched updates.",
+   "details": "`EDIT_THROTTLE_MS` is `1_500`, and the PR description states that a ~1s cadence is \"not achievable\" because deltas arrive in batches. Say \"every couple of seconds\" or \"at most every 1.5 seconds\" instead."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 137586,
+  "completionTokens": 6260,
+  "cachedTokens": 71175,
+  "totalTokens": 143846
+ }
+}

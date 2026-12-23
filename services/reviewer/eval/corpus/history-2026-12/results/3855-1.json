@@ -1,0 +1,57 @@
+{
+ "pr": 3855,
+ "merge": "1dd12aa7daf6c79633539c26d21c81c75d9fb138",
+ "run": 1,
+ "at": "2026-12-23T04:16:13.024Z",
+ "seconds": 32,
+ "files": 4,
+ "additions": 175,
+ "deletions": 2,
+ "diffChars": 11026,
+ "event": "APPROVE",
+ "summary": "The session id, cache key and turn-state replay are wired correctly on the plan route, the API-key route is untouched, and I found no blocking defects. The non-blocking findings cover token capture from HTTP 200 streams that later fail, replaying the sticky token on retries, possible loss of cache reuse between reviews, a causal README claim resting on 5 reviews per model, and a negative control that omits one of the five new tests. Coverage gaps: no task spec was provided, so criteria were not checked. Tool output was also cut to a preview for `providers.ts` lines 1150-1979 and most of README lines 1-741, so I did not check where the caller builds its shared `prompt_cache_key` or whether comments there are now stale. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/openai-responses-client.ts",
+   "line": 419,
+   "summary": "`noteResponse()` runs before the stream is folded, so an HTTP 200 whose stream then reports failure still pins its turn-state token and uses up `onFirstResponse`.",
+   "details": "`create()` calls `noteResponse(outcome.headers)` and only then `foldResponsesStream(...)`. On this route an HTTP 200 can carry `response.failed`, `error`, or no terminal event; `foldResponsesStream` throws for each, and the existing tests cover them. In that case the token from the failed response is kept for the client's whole life, because `turnState` is only set while null. The one `onFirstResponse` call also reports on a round that failed, although its doc comment says \"first successful response\".\n\nKeeping the token may be intended, since affinity is assigned when the turn starts. If so, reword the doc comment to \"first HTTP-OK response\". Otherwise fold first and note the response afterwards. No test covers a failed 200 stream that carries a token."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/openai-responses-client.ts",
+   "line": 382,
+   "summary": "NEEDS VERIFICATION: is it safe to replay the sticky-routing token on retries after a 5xx or connection failure, given that it is never dropped?",
+   "details": "Once `turnState` is set, every later `send()` includes it, including the in-client retries after 408/409/429/5xx or a dropped connection. If the token pins requests to one backend, a retry may return to the backend that just failed. The reviewer README credits timeout recovery to retries landing \"on a fresh connection\".\n\nExposure looks limited: the README also says every observed timeout is at `round=0`, before a token exists. I could not verify how the server treats a token for an unhealthy backend, or whether the token can expire during a long review. The new tests have no case combining a captured token with a retry. Consider a test that states the intended behavior: token kept, or dropped after a failed attempt."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/README.md",
+   "line": 124,
+   "summary": "The README states as fact that the headers \"raised the cached share\", but the evidence is an uncontrolled before/after with 5 reviews per model.",
+   "details": "The text says \"Sending these raised the cached share of input tokens on the plan\", and the header comment in `openai-responses-client.ts` says this \"was measured\". The comparison uses different pull requests at different times, and average rounds also changed: 6.6 to 5.8 for `gpt-6.2-sol`, and 4.3 to 3.4 for `gpt-6.1-terra`. The cached share depends on round count and prompt size. The change also bundles three things (`session-id`, a per-review `prompt_cache_key`, and turn-state replay), so no single one can be credited.\n\nThe README does call the after-figures early, which helps. Wording such as \"the cached share was higher after this change\" would match the evidence until mt#5287 reports."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/openai-responses-client.ts",
+   "line": 405,
+   "summary": "Replacing the shared `prompt_cache_key` may give up cache reuse between reviews on the plan route, and the PR does not measure that cost.",
+   "details": "`{ ...toResponsesRequest(params), prompt_cache_key: sessionId }` always overrides the caller's key. The shared key let different reviews, and the chunks of one chunked review, be routed to a cache holding the common system prompt and tool definitions. With a random id per client, the first round of each call or chunk may start cold. Short reviews and chunked reviews would be affected most.\n\nThe README notes that API-key mode shares the key \"instead\", but neither it nor the PR mentions this trade-off. The follow-up measurement (mt#5287) should report first-round cached tokens separately, and chunked reviews separately, so that a loss there is not hidden by the overall average."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/openai-responses-client.test.ts",
+   "line": 676,
+   "summary": "The PR's negative control covers four new tests, but the diff adds five; the late-token test is missing from it.",
+   "details": "The PR body says \"the four new tests run against the unchanged client ... all fail; the other 32 pass\", which totals 36. The diff adds five tests, and the reported passing run has 37. The one missing from the negative-control output is `a token first sent on a later response is captured, and the first token is kept`, which suggests the control was run before that test was added.\n\nThe test does look discriminating: the old client never sends the header, so its `sentTokens` assertion would fail. Please re-run the control or correct the count so the recorded evidence matches the merged code."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 195159,
+  "completionTokens": 3769,
+  "cachedTokens": 138373,
+  "totalTokens": 198928
+ }
+}

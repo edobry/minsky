@@ -1,0 +1,56 @@
+{
+ "pr": 3991,
+ "merge": "5007857ce0724d5ddf0c7fde375658eb60c15245",
+ "run": 1,
+ "at": "2026-12-23T04:00:57.621Z",
+ "seconds": 56,
+ "files": 4,
+ "additions": 894,
+ "deletions": 106,
+ "diffChars": 42625,
+ "event": "REQUEST_CHANGES",
+ "summary": "The quoting work looks sound: every string parameter in the new `repo.search`, `git.search`, `git.diff` and `git.blame` builders goes through `safeShellQuote`, paths follow `--`, and the MCP bridge does run `validate` before `execute`. One issue blocks merge: no committed test covers the wiring of the option-shaped-revision rejection in the four `validate` hooks or the four handlers, so removing or mis-wiring one would silently reopen the `--output=<file>` write. Non-blocking: the PR body omits that a no-match `git.search` now succeeds, `~` in `repo` no longer expands, and the no-match check is duplicated in `repo.ts`. No task spec was supplied, so no criteria were verified, and `docs/architecture/` was not checked.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/git.ts",
+   "line": 1430,
+   "lineEnd": 1443,
+   "side": "RIGHT",
+   "summary": "No committed test exercises the wiring of the option-shaped-revision rejection: neither the four `validate` hooks nor the four in-handler refusals.",
+   "details": "The PR adds eight enforcement points: a `validate` hook and an in-`execute` refusal on each of `git.log`, `git.search`, `git.diff` and `git.blame`. `git.test.ts` imports only pure helpers from `./git`. It never calls `registerGitCommands()`, looks up a registered command, or calls `validate` or `execute`.\n\n**Failure scenario:** delete any `validate:` block, delete any `if (optionLike) return ...`, or pass the wrong name list (for example `GIT_LOG_REVISION_PARAMS` to `git.diff`, which would check `ref` and ignore `from`/`to`). Every test in this PR still passes, while `git.diff` with `from=--output=<file>` writes a file again from a command classified as a read. That is the vulnerability this PR closes.\n\nThe PR body concedes the gap. It says the value is rejected \"by the pure decision function that both `validate` and the handler call\", and the script that drove the real handlers is \"not committed\". `GIT_SEARCH_REVISION_PARAMS` and `GIT_BLAME_REVISION_PARAMS` are not referenced by any test in the diff.\n\n**Fix:** `repo.test.ts` already shows the pattern of getting a command from the registry and calling it. Add a table test over the four commands and their revision parameters that asserts:\n- `command.validate({ [param]: \"--output=X\" }, ctx)` rejects with `ValidationError`\n- `command.execute(...)` returns `{ success: false, error: /'<param>'/ }`\n\nBoth are return-value or throw assertions, need no spy, and return before git is spawned. One temp-repo no-match call to `git.search` would also cover the `isGitGrepNoMatch` wiring at line 1509."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/git.ts",
+   "line": 1509,
+   "side": "RIGHT",
+   "summary": "The PR body says revision rejection is the only newly visible behavior, but `git.search` with no match also changes from failure to empty success.",
+   "details": "The description states: \"The one behavior a caller can newly see is the rejection of a revision that begins with `-`.\" The diff contradicts this. The old handler checked `error.message.includes(\"exit code 1\")`, and the new docblock on `isGitGrepNoMatch` says the exec layer never writes that text, \"so a content search with no match was reported as a failure\".\n\nA `content` search with no match therefore used to return `{ success: false, error }` and now returns `{ success: true, output: \"\" }`. The new behavior is right, and it is documented in code and unit-tested at the helper level. Any caller that branches on `success` will still see a different result, so please correct the PR body to list this change."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/git.ts",
+   "line": 1499,
+   "side": "RIGHT",
+   "summary": "Quoting `repo` stops shell tilde and variable expansion, so `repo: \"~/project\"` stops working for `git.search`, `git.diff` and `git.blame`.",
+   "details": "These three handlers previously put `repoPath` into the command unquoted, so `/bin/sh` expanded `~/project` or `$HOME/project` before git saw it. With `safeShellQuote`, git receives the literal `~/project`, and `git -C '~/project'` fails because no such directory exists. An MCP caller has no shell of its own to expand the path first.\n\nQuoting is the correct choice, and `git.log` already behaved this way. The change is still visible to callers and is not mentioned in the PR body. Either note it there, or expand a leading `~/` explicitly in `resolveGitRepoPath`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/repo.ts",
+   "line": 212,
+   "lineEnd": 221,
+   "side": "RIGHT",
+   "summary": "`repo.search` keeps an inline copy of the `git grep` no-match check that this PR extracts as `isGitGrepNoMatch` in `git.ts`.",
+   "details": "The new `isGitGrepNoMatch` in `git.ts` tests for a non-null object with `code === 1`. The `repo.search` catch block has the same condition inline. The two definitions of \"git grep found nothing\" had already diverged before this PR: `repo.ts` was correct while `git.ts` matched on text. Sharing one helper would prevent a repeat. The `repo.ts` copy predates this PR and works correctly, so this is a follow-up suggestion."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 328139,
+  "completionTokens": 6500,
+  "cachedTokens": 206836,
+  "totalTokens": 334639
+ }
+}

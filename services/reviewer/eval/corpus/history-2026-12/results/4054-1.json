@@ -1,0 +1,66 @@
+{
+ "pr": 4054,
+ "merge": "ac543ea21ee0e412011da6cfc9880e6e126234e5",
+ "run": 1,
+ "at": "2026-12-23T04:15:39.988Z",
+ "seconds": 80,
+ "files": 26,
+ "additions": 5093,
+ "deletions": 0,
+ "diffChars": 228236,
+ "event": "REQUEST_CHANGES",
+ "summary": "The probe is carefully contained and openly labels most of what it simulates, but several of its measurements and gates do not support what the report says. The npm survey detects the probe's own shim, so \"npm absent\" is false for NodeBB by the PR's own negative control. The container-credential assertion skips the two login tokens, and aborted login turns are recorded as `completed` with no errors. Checkpoint fingerprints also omit adapter versions and task content, so a later run could publish stale results under new version labels. These four need fixing, with `summary.json` and the README regenerated, before merge. No task spec was available, so I reviewed against the PR description only; I did not read the sibling Vercel probes or `bun.lock`, which is present at HEAD but not shown in the diff.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/vercel_harbor/probe.ts",
+   "line": 137,
+   "summary": "The image survey looks up the probe's own npm shim, so the reported \"npm absent in every image\" is an artifact, and the PR's own negative control contradicts it.",
+   "details": "`npm_in_image` runs `command -v npm >/dev/null && npm --version 2>/dev/null || echo absent` in a sandbox made by `withSandbox(t, {}, ...)`. `offlineNpm` is not set to `false` there, so `DockerTaskSandbox.env()` puts `/opt/mt5496/bin` first on `PATH`. `command -v npm` finds the shim. The shim rejects `--version` with exit 2 (`only 'install' is supported`), so the fallback prints `absent` for any image, whether or not it has npm.\n\nThe committed evidence contradicts the result:\n- `summary.json` reports `npm_in_image: \"absent\"` for NodeBB.\n- `network_negative_control` on the same NodeBB image, with `offlineNpm: false`, reports `npm: \"image's own\"` and `npm error code EAI_AGAIN`. Only a real npm prints that.\n\n`README.md` repeats both claims in one paragraph (line 82): \"no npm in any image\", then \"The image's own npm ... fails with `EAI_AGAIN`\". The npm column at lines 78-80 is therefore false for NodeBB and unmeasured for Element and Ansible.\n\n**Fix:** run the survey, or at least this query, with `{ offlineNpm: false }`. Regenerate `summary.json`, then correct the README table and the sentence. An assertion that the survey agrees with the negative control would catch a recurrence."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/vercel_harbor/probe.ts",
+   "line": 258,
+   "summary": "The \"no synthetic credential in container env\" assertion excludes `access` and `rotated`, the two login tokens it most needs to catch.",
+   "details": "The check is:\n\n```ts\n(r.synthetic_values_in_sandbox_env ?? []).filter((k: string) => k !== \"access\" && k !== \"rotated\").length === 0\n```\n\n`access` is the subscription token used by the `login-env-*` cases. `rotated` is the refreshed token in `login-host-store-refresh`. If an adapter put the real login token in `CLAUDE_CODE_OAUTH_TOKEN` or `CODEX_API_KEY` instead of a placeholder, this assertion would still pass and the probe would exit 0. No comment explains the exclusion.\n\nThis is the central safety property of the login path. `README.md:91` claims \"No synthetic value appeared in the container's environment or files in any case\", and the matrix says \"rotated token stays host-side\". The committed data does show empty arrays, so the current result holds, but the gate counted among the \"132 passed\" does not enforce it.\n\nRelated gap: `login-host-store-refresh` has no assertion on `token_endpoint_calls`, `host_store.now_holds_rotated_token`, or the rule injecting `rotated`. A run where the refresh was never written back would also pass.\n\n**Fix:** remove the filter, since the recorded values already satisfy the strict check, and add a dedicated assertion for the refresh case."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/vercel_harbor/auth-case.ts",
+   "line": 130,
+   "lineEnd": 143,
+   "summary": "Login cases abort the turn 3 seconds after any CONNECT, record it as `completed` with no errors, and for Claude cannot tell a refused model request from background traffic.",
+   "details": "The `watch` interval schedules `abort.abort(new Error(\"egress refused; aborting\"))` 3 s after `up.connects` becomes non-empty. `out.outcome` is then `errors.length ? \"error\" : \"completed\"`, and only `error` and `tool-error` stream parts are collected. An abort that ends the stream without such a part is recorded as success.\n\n`summary.json` shows this shape. For both providers, `login-env-base-url-override`, `login-env-vendor-host` and `login-host-store-refresh` have `outcome: \"completed\"`, `errors: []` and `requests_reaching_upstream: []`. A turn that got no model response cannot have completed. The README and matrix describe these same cases as refused or blocked.\n\nFor Claude Code the refusal evidence is also confounded. `direct-no-gateway`, where the base URL is honoured and requests reach the upstream, also lists `egress_refused: [\"api.anthropic.com:443\"]`. The CLI therefore contacts that host for something other than the routed model request. The assertions for the base-URL and vendor-host cases accept any CONNECT to that host as proof that the login request was refused, and that same CONNECT starts the 3 s abort timer. The registered rule's host does support the pinning claim, but the refusal is not shown independently.\n\n**Fix:**\n- Record a distinct outcome, such as `aborted_after_egress_refusal`, whenever `abort.signal.aborted` is true, and assert it.\n- Separate the background CONNECT from the model request. For example, compare CONNECT counts with the direct-mode baseline, or let the CLI exhaust its retries and capture its own connection error."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/vercel_harbor/probe.ts",
+   "line": 42,
+   "lineEnd": 55,
+   "summary": "Checkpoint fingerprints omit the adapter and CLI versions, the task directory and the lease memory, so stale results can be published under new version labels.",
+   "details": "`RUNTIME_FILES` covers only `*.ts`, `*.py` and `incontainer/*`. The per-item inputs are only the image id and the compat hash. Several things that determine a result are missing:\n\n- **Adapter and CLI versions.** `package.json` and `bun.lock` are not hashed. After an `@ai-sdk/harness*` bump and reinstall, every checkpoint still matches. `summary.environment.adapters` and `clis` are read fresh from `node_modules`, so the new summary would label old measurements with the new versions.\n- **Task directory content.** `tests/` and `solution/gold_patch.diff` drive grading but are not hashed.\n- **`MT5496_MEMORY_MB`.** This sets the container limit. The documented values already differ: 4096 in the README, 3072 in the `package.json` script and 2048 in the `probe.ts` header.\n- **The chosen variant for `auth:*` and `harbor-exec:*` items.** It appears in neither the key nor the inputs.\n\nThe committed run reports `reused_checkpoints: 0`, so its numbers are unaffected. The defect affects the next run, and the mechanism is presented as the safeguard against exactly this.\n\n**Fix:** add `package.json`, `bun.lock`, the resolved recipe versions, the memory limit, the variant, and a hash of the task's `task.toml`, `tests/` and `solution/` to the fingerprint."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/vercel_harbor/README.md",
+   "line": 44,
+   "summary": "\"Placeholder revoked\" is marked M (measured), but the revocation is done by the probe's own simulated proxy.",
+   "details": "`DockerTaskSandbox.destroy()` sets `this.transformations = []`. `trial.ts` then replays the placeholder against the probe's `Upstream`, which returns 401 because that array is empty. The 401 shows that the probe cleared its own list. It says nothing about revocation by an adapter or a real egress provider.\n\nThe legend defines S as simulated, and the API-key row already uses S for the same stand-in proxy. Consider splitting this row: container removal as M, placeholder revocation as S. The row is generated in `report.ts`, so the change belongs there."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/vercel_harbor/README.md",
+   "line": 106,
+   "summary": "The line counts in the one-time-cost section are out of date.",
+   "details": "The README gives variant staging as 137 lines and the offline npm shim as 17, and line 82 also says \"17-line offline shim\". In this diff `stage.ts` is 143 lines and `incontainer/npm` is 18. These counts are presented as the adapter-work cost, and the README consistency test covers only the two generated tables. Update them, or use approximate figures."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 278398,
+  "completionTokens": 9460,
+  "cachedTokens": 138334,
+  "totalTokens": 287858
+ }
+}

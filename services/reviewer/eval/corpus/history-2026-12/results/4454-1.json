@@ -1,0 +1,74 @@
+{
+ "pr": 4454,
+ "merge": "a1352c5c2aff9680ea07c1e962d175b1dfb4d8b7",
+ "run": 1,
+ "at": "2026-12-23T03:41:47.375Z",
+ "seconds": 85,
+ "files": 12,
+ "additions": 1681,
+ "deletions": 68,
+ "diffChars": 108103,
+ "event": "REQUEST_CHANGES",
+ "summary": "The pure planning module is clean and well tested, and the older-reading and by-room rules match the PR description, but four issues should be fixed before merge. The \"nearly full\" wait sentence can name a renewal days earlier than `decision.waitUntil` when the session and the week are both nearly full. Answers with a stated estimate on an aged reading print unrounded percentages. The docs wrongly say telemetry keeps its 90-second meaning, and the documented eligibility contract omits `keepExhausted`. No task spec was supplied, so I checked intent against the PR description only; I read the code and did not run the tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/recommendation-summary.ts",
+   "line": 157,
+   "lineEnd": 166,
+   "side": "RIGHT",
+   "summary": "The \"nearly full\" wait sentence gives the renewal of the binding allowance, which can be days earlier than `decision.waitUntil`.",
+   "details": "`waitNearlyFull()` prints `b.resetAt` / `b.remainingMs` of `top.binding` and never reads `r.decision.waitUntil`. The two differ whenever more than one allowance is nearly full.\n\nExample: the 5-hour session is at 98% and renews in 1h. The shared week is at 95% and renews in 4 days. No estimate is given.\n\n- Both windows are `exceeds` / `nearly-full`. `bindingWithRoom()` breaks the severity tie by least room, so the session binds.\n- `buildRecommendation()` computes `waitUntil` as the `Math.max` of the exceeding windows' resets, which is 4 days.\n- The summary reads `Wait: every Claude model is nearly full. The 5-hour session has 2% left (under 6 points), renews in 1h0m at ...` and does not mention the week.\n\nA reader retries in an hour and is blocked again. The delegation offer shows only this text as `reason` and does not render `waitUntil`, so its reader has nothing to correct the sentence with. The earlier wording took its time from `d.waitUntil`, so this is a regression.\n\nThe opposite error is possible with two accounts. `waitUntil` is the minimum over options, but the sentence uses the top option's binding, so it can name a later time than the real one.\n\nEvery wait test uses only a weekly window, so none covers this.\n\n**Fix:** take the stated time from `r.decision.waitUntil`, or name the allowance that clears last in the option that clears first. Add a test with the session and the week both nearly full, and one with two accounts."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/recommendation.ts",
+   "line": 783,
+   "side": "RIGHT",
+   "summary": "With a stated estimate on an aged reading, the summary prints an unrounded floating-point percentage.",
+   "details": "`summaryOf()` interpolates `${b.projectedPercent?.high}%` raw. Before this PR that value was the provider's percent plus the stated demand, so it was normally short. Now `evaluateWindow()` builds it from `plan.plannedUsedPercent`, which is `usedPercent + ratePerHour * (ageMs / HOUR_MS)` and is rarely a short decimal.\n\nExample: 60% used, 10 minutes old, 7 points an hour, demand 3. The projection is 60 + 7/6 + 3, so the sentence reads about `at 64.16666666666667% projected`.\n\nReadings arrive about every ten minutes, so this is the usual case for callers who pass `--demand`. The existing test passes only because its numbers (8 minutes at 12 points an hour) come out to `64.6`. The extra digits also use up the 240-character budget this PR set out to protect.\n\n**Fix:** round for display, as `num()` in `recommendation-summary.ts` already does. Integers and one-decimal values keep their text, so the fresh wording for those stays the same. Add a test with a pace that does not divide evenly."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-recommend.md",
+   "line": 416,
+   "lineEnd": 420,
+   "side": "RIGHT",
+   "summary": "The docs say decision telemetry keeps the 90-second meaning of \"current\", but this PR changes what telemetry counts as stale.",
+   "details": "The new text says: \"The freshness horizon is the same provisional 90 seconds `capacity.assess` uses, and \\\"current\\\" keeps that meaning for `capacity.assess`, eligibility and decision telemetry.\" For telemetry this is false.\n\n`projectOptions()` in `decision-telemetry.ts` counts an option as stale only when a window carries `evidence-stale`. Aged windows now carry `evidence-aged` instead. The PR's own test records an 8-minute-old reading as `staleness: \"none\"`, `staleOptions: 0`, while `horizonMs` is still stored as 90 s.\n\n`docs/conductor-decision-telemetry.md` is not updated and is affected in two places:\n\n- It defines class `none` as \"no considered option had stale evidence\" beside a stored \"policy horizon (90 s, provisional)\". Readings from 90 seconds to 30 minutes old now land in that class.\n- It describes `sensitivity` as a what-if over horizons of 90, 180, 300 and 600 s. A reading that is merely that old is no longer stale, so new attempts in those buckets are only ones refused for another reason, such as a renewal or a conflict. A longer horizon would not have made those usable.\n\nStale rates from before and after the merge are therefore not comparable, and nothing tells the reader.\n\n**Fix:** correct the sentence here. In the telemetry doc, state that readings up to 30 minutes old that are planned with count as not stale (`evidence-aged`), and what `sensitivity` means from now on."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/eligibility.ts",
+   "line": 447,
+   "lineEnd": 449,
+   "side": "RIGHT",
+   "summary": "`keepExhausted` changes the documented eligibility contract, but `docs/conductor-capacity.md` still describes the old one.",
+   "details": "`docs/conductor-capacity.md`, section \"Routing eligibility policy (domain contract)\", lists the optional policy inputs as `exclusions`, `preferences`, \"a `pin`, and `allowPaidFallback`\". Under \"Behavior an agent can rely on\" it says: \"Only fresh, applicable, exhausted evidence that was observed and received by `assessedAt` excludes\".\n\nWith `keepExhausted: true` that evidence no longer excludes, and `capacity.recommend` now always sets the flag. The section is presented as the contract to rely on, and it leaves out both the input and the exception.\n\n**Fix:** add `keepExhausted` (default false) to the optional inputs. Qualify the exclusion sentence: with the flag, a full assignment stays eligible and the ranker must treat it as exceeding."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/recommendation-summary.ts",
+   "line": 132,
+   "lineEnd": 135,
+   "side": "RIGHT",
+   "summary": "When the top option is tight, the sentence says both \"room is short\" and \"Also with room: ...\".",
+   "details": "`peers` keeps alternatives with `o.fit === top.fit`, so a tight top option lists other tight options. With the shared week short, every model is tight and the text reads `Use claude/sonnet for routine work, but room is short: ... Judged by room. Also with room: opus, haiku.` Those models draw on the same short week.\n\nUse different wording for the tight case, such as `Equally short: ...`, or leave the clause out."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/capacity-recommend.ts",
+   "line": 793,
+   "side": "RIGHT",
+   "summary": "The sentence explaining a reset-backed Fable lead now usually falls past the 240-character cut in the delegation offer.",
+   "details": "`explainResetBacked()` appends `RESET_BACKED_SENTENCE` at the end of the summary. Its comment in `reset-strategy.ts` says it is \"Short on purpose: a delegation offer cuts the summary it ends at 240 characters\".\n\nThe by-room sentence for Fable is much longer than the old wording. It lists the binding allowance, the reading age, every other allowance, `Judged by room.` and `Also with room: ...`. With session, shared and Fable weeks and an older reading, that is already close to 240 characters before the reset sentence starts. The offer then names Fable without the reason it leads.\n\nConsider placing the reason before the list of peers. The new `RESET_HINT` is also appended last and deserves the same check."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 818361,
+  "completionTokens": 10294,
+  "cachedTokens": 611929,
+  "totalTokens": 828655
+ }
+}

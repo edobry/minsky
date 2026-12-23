@@ -1,0 +1,63 @@
+{
+ "pr": 3579,
+ "merge": "c18aef50107839a07f0561f499d42c47c2b97e0c",
+ "run": 1,
+ "at": "2026-12-23T03:19:51.985Z",
+ "seconds": 57,
+ "files": 4,
+ "additions": 118,
+ "deletions": 23,
+ "diffChars": 14711,
+ "event": "REQUEST_CHANGES",
+ "summary": "The functional fix is correct: `execution-evidence-consumer-account` is now in the gate's `calibrationLog`, matching its `effects` list and the writer constant, and the new test fails if the two diverge in that direction. One blocking issue remains: the skill's lead-in sentence still says no coverage verdict applies to `Unmapped` logs, which contradicts the correction this PR adds directly below it. Two non-blocking findings cover the invariant, which assumes every named recorder effect is a calibration log and whose comments overstate its coverage. No task spec was supplied, so I could not check the PR's SC/AT claims or its spec amendments against the source, and I did not run the tests or scripts. The fix is a one-sentence rewording plus a recompile.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/calibration-review/SKILL.md",
+   "line": 240,
+   "lineEnd": 241,
+   "side": "RIGHT",
+   "summary": "The sentence introducing the corrected bullet still says no coverage verdict applies to `Unmapped` logs, which contradicts the correction directly beneath it.",
+   "details": "This PR sets out to remove the skill's false claims about unmapped logs so that \"the next spec written from this skill does not inherit the same one\". The lead-in to the edited bullet still reads:\n\n> Two lines below the per-detector report name logs that no coverage verdict applies to (mt#3519).\n\nThat is false for `Unmapped`. In `scripts/check-coverage-receipts.ts`, `checked` subtracts only the `NON_GUARD_CALIBRATION_PRODUCERS` and `RETIRED_CALIBRATION_PRODUCERS` entries. Every unmapped log therefore goes through `checkDetectorCoverage` and gets an `[OK]` or `[FLAGGED]` row. The new bullet says exactly this: live fires earn `[OK]`, and the log is not excluded from `Checked:`.\n\nThe section now contradicts itself, and a reader who starts at the top gets the wrong half of the PR's own correction (that unmapped logs sit outside the verdicts).\n\n**Fix:** reword the lead-in, for example: \"Two lines below the per-detector report call out logs whose coverage verdict needs qualification: `Unmapped` logs still get a verdict but can never be `[DORMANT]`; `[NON-GUARD]` logs get none.\" Then recompile so `.claude/skills/calibration-review/SKILL.md` carries the same change."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/calibration-log-declarations.test.ts",
+   "line": 257,
+   "lineEnd": 260,
+   "side": "RIGHT",
+   "summary": "The invariant treats every recorder effect not named `\"calibration\"` as a calibration-log stream, but the effect contract also allows other named writes.",
+   "details": "`namedRecorderStreams` keeps any effect where `verdictShape === \"recorder\" && effect !== \"calibration\"`. In `.minsky/hooks/registry.ts`, `GuardEffectDeclaration.effect` is documented as a `GuardOutcome` field \"or named out-of-band write\", and `VerdictShape` describes `\"recorder\"` as including \"an out-of-band store write, e.g. the turn-anchor\".\n\nThat form is already in use. `record-turn-anchor` in `.minsky/hooks/registry-turn-end-guards.ts` declares `recorderEffect(\"turnAnchorWrite\", \"writes the turn-anchor store (ADR-031), not a calibration log ...\")`.\n\nIt passes today only because that guard is in `GUARD_REGISTRY`, which this test does not iterate. If a standalone canary declares a similar non-calibration recorder, the test will fail and push its author to add a false `calibrationLog` entry. That entry would then feed `buildCalibrationLogToGuards()` and the sweep.\n\nThe comment above the filter explains only the bare `recorderEffect()` exception. Please document the assumption that a named recorder on a standalone canary is a calibration stream, or give non-log recorders an explicit way to opt out."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/calibration-log-declarations.test.ts",
+   "line": 234,
+   "lineEnd": 251,
+   "side": "RIGHT",
+   "summary": "The new comments overstate what the invariant covers and misdescribe the first of the three historical instances.",
+   "details": "Two claims in the new comments do not hold up:\n\n1. **\"So the general check no longer lives in a pinned list or in a glob: it is the `effects`-vs-`calibrationLog` invariant below.\"** The invariant fires only when the author has already added the stream to `effects`. A sixth surface added to neither list passes it. For this gate, the check that would notice a new `logCalibrationRecord(` call is the pinned mt#4755 test later in this file (`expect(calls.length).toBe(5)`), which is a pinned list. The comment therefore directs readers away from the check that covers that case. The matching comment in `standalone-guard-canaries.ts` (\"the obligation is now checked\") has the same gap.\n\n2. **\"Every instance was an author updating one and not the other.\"** This is not true of mt#3519 (0→2). The canary's own header comment says the gate then had \"no canary\" at all, so there were no two adjacent lists to disagree. This invariant would not have caught that instance.\n\nSuggested wording: the invariant catches a stream named in `effects` but missing from `calibrationLog`, and the mt#4755 call-site test catches a new writer in this gate."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/check-coverage-receipts.ts",
+   "line": 215,
+   "summary": "The same \"can only ever flag\" claim this PR corrects in the skill remains in three code comments, including one in the script that disproves it.",
+   "details": "Other instances of the retired claim, all on lines this PR did not change (the line anchor here is approximate):\n\n- `scripts/check-coverage-receipts.ts`, in the comment above `const nonGuard`: \"A detector whose log maps to no guard gets NO invocation evidence, which means it can only ever come back flagged.\"\n- `scripts/lib/standalone-guard-canaries.ts`, in the `coverage-claim-path-detector` entry: \"`check-coverage-receipts.ts` can only ever report it FLAGGED.\"\n- `scripts/lib/calibration-log-declarations.test.ts`, in the `gate-walk-provenance` block: \"the coverage receipt could only ever FLAG.\"\n\n`checkCoverageReceipt` tests `hasCoverage` first, so an unmapped log with live records returns `covered`. Two of these three files are already edited in this PR, so correcting all three here, or in a follow-up, would remove the remaining sources of the claim."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/evaluation-loop-fire-log.md",
+   "line": 504,
+   "summary": "The architecture doc still describes the execution-evidence merge gate as writing two logs, but it writes five.",
+   "details": "The \"join is many-to-many in BOTH directions (mt#3519)\" bullet says the gate \"writes `execution-evidence-at-coverage` itself and `execution-evidence-test-first` through `test-first-evidence.ts`\". It does not mention `-render-path`, `-sc-coverage` or `-consumer-account`. (The line anchor is approximate.)\n\nThe list was already incomplete before this PR, and the PR does not change what the gate writes. As a follow-up, consider citing the canary declaration instead of listing the logs in prose, since this list has gone stale repeatedly."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 325121,
+  "completionTokens": 6844,
+  "cachedTokens": 207338,
+  "totalTokens": 331965
+ }
+}

@@ -1,0 +1,33 @@
+{
+ "pr": "4197",
+ "merge": "72711abe9",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/boot-persistence-test-fixtures.ts",
+   "line": 128,
+   "side": "RIGHT",
+   "summary": "The skipped-retry check covers only the held-rebuild path; a skipped retry on every other path still settles silently.",
+   "details": "`if (!(up && gate)) return settle();` returns before the `persistenceCalls === callsBefore` check. When no rebuild is held, a clock step that fails to admit a retry goes unreported.\n\nThe case this affects is `\"every site makes its boot attempt during the outage and is live after recovery\"`. It calls `boot.retryNow()` twice while persistence is down and says the outage outlasts \"two container retries\". All of its assertions at that point are negative (`toEqual([])`, `pending`), so they would also pass if neither retry ran.\n\nThe corrected clock step does admit those retries today, and the docstring limits the throw to the held case, so this is not a current failure or a hang. As an optional follow-up, `retryNow()` could return whether an attempt was admitted, so the outage test can assert it directly. An unconditional throw would need care, because a call made after recovery legitimately makes no attempt."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/boot-persistence-test-fixtures.ts",
+   "line": 81,
+   "lineEnd": 82,
+   "side": "RIGHT",
+   "summary": "The docstring's \"10 s after the first attempt\" does not match the container's delay after a failed first attempt.",
+   "details": "The new text says retries are throttled \"10 s after the first attempt, widened to a 20 s cap by each failed one\". In `packages/domain/src/composition/container.ts`, `retryDeferred()` starts with `delayMs = RETRY_MIN_INTERVAL_MS` (10 s), and `widenBackoff()` doubles it when an attempt fails. The first failure therefore sets the delay to the 20 s cap (`RETRY_MAX_INTERVAL_MS`) before any later attempt is gated on it.\n\nThe 10 s value applies only while the first attempt is still unresolved, and `retryInFlight` already blocks a second attempt then. The wait after a failed first attempt is 20 s, which is what the new test's own comment says. Suggested wording: \"20 s after any failed attempt\". This is comment accuracy only; the clock arithmetic is correct."
+  }
+ ],
+ "summary": "I found no blocking issues in this test-only change. I checked the clock fix against `retryDeferred()` in `packages/domain/src/composition/container.ts`: a failed boot-time read sets the delay to 20 s, so the old step of 20,001 ms from fixture start was skipped whenever the read came more than 1 ms later. Stepping from `Math.max(clockMs, Date.now())` clears that window, and the factory is called synchronously on an admitted retry, so the call-count check is valid for the current callers. Two non-blocking notes: skipped retries are still silent when no rebuild is held, and the docstring's 10 s figure is imprecise. No task spec was provided, and I could not run the tests, so the pass counts and negative control are the author's reported results.",
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 172553,
+  "completionTokens": 3033,
+  "cachedTokens": 129193,
+  "totalTokens": 175586
+ },
+ "promptChars": 51209
+}

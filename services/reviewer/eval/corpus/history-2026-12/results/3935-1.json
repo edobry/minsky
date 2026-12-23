@@ -1,0 +1,47 @@
+{
+ "pr": 3935,
+ "merge": "ed8a932bbbed44707c4127013334ab8cae61a743",
+ "run": 1,
+ "at": "2026-12-23T05:18:02.965Z",
+ "seconds": 28,
+ "files": 4,
+ "additions": 12,
+ "deletions": 40,
+ "diffChars": 6530,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior: I compared each removed resolver with `getMinskyStateDirWithOverride` and found the same precedence, the same `HOME`-before-`homedir()` order and the same empty-string handling. The `./paths` export exists, `@minsky/domain` declares the `@minsky/shared` dependency, and `inject-ask-responses.ts` is not among the self-containment `BASELINE_ROOTS`. There are no blocking findings. Two non-blocking notes cover a garbled precedence comment in `lifecycle.ts` and a docblock in `paths.ts` that still lists `lifecycle.ts` as hand-rolled; a pre-existing note records that local resolvers remain in `daemon-state.ts` and `credential-scrub-log.ts` despite the title's \"three remaining\". Not covered: I did not run the tests, check the six cockpit importers of `getStateDir` individually, or read `docs/architecture/cockpit.md`. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/lifecycle.ts",
+   "line": 29,
+   "lineEnd": 31,
+   "side": "RIGHT",
+   "summary": "The updated precedence comment is garbled: the inserted parenthetical splits step 2 mid-sentence.",
+   "details": "The comment now reads: `XDG_STATE_HOME-aware fallback via paths.ts:getMinskyStateDir(), (both steps are paths.ts:getMinskyStateDirWithOverride(); getStateDir aliases it) which uses XDG_STATE_HOME if set, else $HOME/.local/state/minsky`. The clause `which uses XDG_STATE_HOME...` belonged to `getMinskyStateDir()`, but now follows the parenthetical about the override function and the alias. A note about both steps is also buried inside step 2.\n\nSuggested fix: restore step 2 to its original two lines and put a separate sentence after the list, e.g. `Both steps are implemented by paths.ts:getMinskyStateDirWithOverride(); getStateDir is an alias for it.` This is comment wording only, with no runtime effect."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/paths.ts",
+   "line": 27,
+   "lineEnd": 32,
+   "summary": "The `getMinskyStateDir` docblock still names `src/cockpit/lifecycle.ts` as a hand-rolled resolver that reads `MINSKY_STATE_DIR` inline, which this PR makes false.",
+   "details": "The docblock says: `~10 hand-rolled resolvers (src/mcp/daemon-state.ts, src/cockpit/lifecycle.ts, packages/domain/src/transcripts/credential-scrub-log.ts, …) that read MINSKY_STATE_DIR inline, and this shared function`. After this diff, `src/cockpit/lifecycle.ts:40` is `export const getStateDir = getMinskyStateDirWithOverride`, so it no longer reads the variable inline. The other two named examples still do.\n\nThis list is where a maintainer would look to find the remaining copies, so a stale entry misdirects the next consolidation. Suggested fix: drop `src/cockpit/lifecycle.ts` from the examples and refresh the approximate count. The rationale for not adding the override to `getMinskyStateDir()` still holds."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/mcp/daemon-state.ts",
+   "line": 48,
+   "lineEnd": 52,
+   "summary": "The PR title says \"the three remaining getStateDir copies\", but at least two more local resolvers exist, and they ignore `XDG_STATE_HOME`.",
+   "details": "`src/mcp/daemon-state.ts:48` still defines a local `function getStateDir()` that checks `MINSKY_STATE_DIR` and then falls back to `path.join(os.homedir(), \".local\", \"state\", \"minsky\")`. `resolveStateDir` in `packages/domain/src/transcripts/credential-scrub-log.ts` has the same shape. Neither honors `XDG_STATE_HOME`, and both use `os.homedir()` without consulting `process.env.HOME` first.\n\nThey are not behavior-equivalent to `getMinskyStateDirWithOverride`, which may be why they were left out, but the PR does not say so. With `XDG_STATE_HOME` set and `MINSKY_STATE_DIR` unset, these files land in a different directory from the state resolved by the shared function.\n\nThis PR does not touch or worsen them. Suggested follow-up: a separate task to decide whether to migrate them, checking the readers of `mcp-daemon-state.json` at the same time, since migration would move the file for XDG users. Clarifying \"remaining\" in the PR title or description would avoid implying the consolidation is complete. I read only these two files; I did not enumerate every resolver in the repo."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 149662,
+  "completionTokens": 3567,
+  "cachedTokens": 84274,
+  "totalTokens": 153229
+ }
+}

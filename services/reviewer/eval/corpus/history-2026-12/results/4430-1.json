@@ -1,0 +1,45 @@
+{
+ "pr": 4430,
+ "merge": "5c263d7216b68042ad659a2668eca64fdef67817",
+ "run": 1,
+ "at": "2026-12-23T03:36:49.057Z",
+ "seconds": 69,
+ "files": 17,
+ "additions": 6203,
+ "deletions": 0,
+ "diffChars": 227970,
+ "event": "REQUEST_CHANGES",
+ "summary": "The design is careful: readers never turn a failure into \"clear\", the decisions are pure, and the database work per look is three bounded bulk queries. Two defects can still make the watch silently miss a night. An older run can overwrite the state of a newer `--start` run, after which the new run stops with \"Do nothing\" while no run is active. An ask-wait redirected with `> file` is classified as unlimited `work`, which hides the stalled chat the feature is meant to find. Both fixes are small and need tests before merge. No task spec was provided, so I verified no criteria, and I did not read all of `docs/background-polling.md` outside the added section.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/hourly-watch.ts",
+   "line": 211,
+   "lineEnd": 225,
+   "summary": "An older run overwrites the state of a newer `--start` run, which can switch the watch off for the whole night while the new run says \"Do nothing\".",
+   "details": "`runWatch()` compares `runMs` with the stored state only once, at line 221, just before a look. The two later writes do not check ownership:\n\n- line 213: `deps.save(options, ended)` when the principal is back\n- line 225: `deps.save(options, result.state)` after a look. `look()` can sleep for `RETRY_MS` (5 minutes) between the check and this write.\n\n**Failure scenario, using the flow the skill prescribes** (step 3: \"If his message only answered the list ... start the watch again with `--start`\"):\n\n1. Run A is on. Eugene types an answer. A only notices at its next 30 s tick, or up to 5 minutes later if it is in a retry.\n2. The chat reacts to that message and starts run B with `--start`. B saves `{sinceMs: new, endedMs: null, runMs: B}`.\n3. A then sees the typed message against its own old `sinceMs`. It saves `ended`, which carries A's `runMs` and a non-null `endedMs`, over B's state.\n4. An hour later B loads the state, sees `runMs !== B`, and returns \"The hourly watch was started a second time, and that run goes on. Do nothing.\" No run is going on.\n\nA's own report also says \"Don't start it again until he signs off\". Nobody looks for the rest of the night and nothing reports it, which is the outcome this feature exists to prevent.\n\nThe existing test, \"an older run gives way to a second one\", only covers a takeover before the check at line 221. It covers neither the `back` path nor a takeover during `look()`.\n\n**Fix:** re-check ownership (`(await deps.load(options))?.runMs === runMs`) immediately before both writes and give way if it is lost. Add tests for a takeover (a) while the principal's message is pending and (b) during the five-minute retry."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/watch/stalled-chats.ts",
+   "line": 121,
+   "summary": "An ask-wait whose output is redirected with a space (`> /tmp/x`) is classified as `work`, so that chat is never reported as stalled.",
+   "details": "The redirection stripper is `/\\d?>(?:&\\d|\\S+)/g`. It needs a non-space character directly after `>`, so `> /tmp/out.log`, `2> /dev/null` and `>> file` are not removed cleanly.\n\nTrace for `minsky tools asks wait-for-response ask#9 --until-answered > /tmp/out.log`:\n\n- The stripper finds nothing to remove, because `>` is followed by a space.\n- `ASK_WAIT_RE` is anchored with `$`. Its option group can take ` >` as the value of `--until-answered`, but ` /tmp/out.log` is left over, so there is no match.\n- `WAIT_RE` has no alternative for `asks wait-for-response`.\n- The result is `{ kind: \"work\" }`.\n\n`notStalledReason()` then returns \"a background command is running\" with no time limit. The module's own rule is the opposite: \"Waiting for an ask and this watch itself never count\". A chat parked all night on an ask while it owns startable work is the main case (AT2), and an ordinary spelling of the redirect hides it.\n\nThe PR lists unrecognized commands as a known limit, but this command is meant to be recognized. The tests only cover `2>&1`, and only on the PR wait.\n\n**Fix:** allow whitespace and append redirects, for example `/(?:\\d|&)?>>?\\s*(?:&\\d|[^\\s;&|]+)/g`. Add `classifyCommand` cases for `> file`, `>> file` and `2> /dev/null` on an ask-wait."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/watch/stalled-chats.ts",
+   "line": 5,
+   "lineEnd": 7,
+   "summary": "NEEDS VERIFICATION: the check these comments say they share patterns with is not at the path the PR names. Is mt#4658 still unmerged?",
+   "details": "The header says that two questions \"are shared with the check that runs when a single chat stops (mt#4658)\" and that \"Both use the same patterns on purpose\". `chat-record.ts` says the same of its pause and defer patterns. The PR description places that check in `.minsky/hooks/turn-end-own-work-check.ts`.\n\n`read_file` on that path returns `not_found` at this PR's head. I could not tell whether the check lives elsewhere or in an unmerged branch.\n\nIf it is unmerged, the comments describe code a reader cannot find, and nothing keeps the two pattern sets equal. Consider saying in the comment that the other copy is pending, and having mt#4658 import `classifyCommand` and `ChatRecordReader` instead of landing a second copy."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 266655,
+  "completionTokens": 7985,
+  "cachedTokens": 140829,
+  "totalTokens": 274640
+ }
+}

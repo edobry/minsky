@@ -1,0 +1,64 @@
+{
+ "pr": 4151,
+ "merge": "dcd8caaae1384fbea3aa557c7110f11c75b7973b",
+ "run": 1,
+ "at": "2026-12-23T03:40:53.762Z",
+ "seconds": 68,
+ "files": 18,
+ "additions": 2531,
+ "deletions": 76,
+ "diffChars": 133987,
+ "event": "REQUEST_CHANGES",
+ "summary": "The diagnosis gate is well built: the ledger keeps `unexpected-command` through failed, killed and foreign-account diagnoses, the watchdog covers every inner deadline, and process-level tests exercise these paths. One issue blocks merge. `--rearm` now refuses any changed pin or account for every halt code, so reinstalling the same client version or switching accounts leaves the ledger halted for good, while `docs/conductor-history.md` still describes recovery steps that end in `binding-mismatch`. Add a supported rebind path, or correct the runbook to state the dead end and what the operator should do. The non-blocking items are an uncaught `binary()` throw in `diagnose()`, ungated `incomplete` halts for unparseable or oversized output, and stale `pending` comments. No task spec was provided, so I reviewed against the PR description, and I did not run any tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/refresh-claude-usage.ts",
+   "line": 744,
+   "lineEnd": 753,
+   "side": "RIGHT",
+   "summary": "`--rearm` now refuses any pin or account change for every halt code, which leaves no recovery after a client reinstall or account switch, and the runbook still describes recovery steps that no longer work.",
+   "details": "The old guard had `mode !== \"--rearm\" &&`, so an explicit rearm could adopt the current account and Ops pin. This diff removes that condition for **all** halts, not only `unexpected-command`.\n\n**Failure scenario**\n1. The pin is `dev-ino-size-mtime` (see `binary()`), so reinstalling the *same* supported 2.1.353 client changes it.\n2. The next tick halts with `client-changed`.\n3. The operator re-runs `prepare-capacity-sampler.sh --ops` and restarts Ops, as documented.\n4. `--rearm` prints `binding-mismatch` and exits 1. `--enable` throws `halted`. `--diagnose` refuses because this is not a gated halt.\n5. The ledger can never recover, and every Ops tick now fails each minute. The runbook also forbids deleting the ledger.\n\nA legitimate account switch ends the same way through `account-changed`. The smoke script has to edit `.pin[1]` in the ledger with `jq` to continue, and labels that \"not an operator recovery path\".\n\n**The docs are now false.** `docs/conductor-history.md` still says:\n- \"Verify the signed-in account and client and resolve the cause before explicitly running\" `--rearm`, in the paragraph that lists \"changed client\" and \"mismatched identity\" as causes.\n- \"A changed client also requires a verified compatible version, a fresh Ops pin and a daemon restart.\"\n\nFollowing both leads to `binding-mismatch`. The new `binding-mismatch` paragraph does not say that this state is terminal. The PR body lists the dead end under Open issues, but an operator reading the runbook will not see it.\n\n**Fix (either one)**\n- Provide a supported rebind that keeps `attempts` and any pending zero-turn requirement. For example, allow an explicit rebind for `client-changed` and `account-changed` halts that have no pending requirement.\n- If the dead end is accepted, correct both passages. State that a changed pin or account currently has no rearm path, and tell the operator what to do (for example `--disable`, which stops the failing ticks)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.ts",
+   "line": 647,
+   "side": "RIGHT",
+   "summary": "In `diagnose()`, a client replaced during the sign-in preflight makes `binary()` throw, so the documented `result: \"halted\"`, `reason: \"client-changed\"` answer is never printed.",
+   "details": "`binary()` throws `client-changed` when the file stamp differs. It returns a different path only if the symlink target changed while still matching the pinned stamp. So `if (binary(prior.pin) !== client) return halt(reserved, \"client-changed\")` almost never reaches `halt`.\n\nThe exception goes to the top-level catch instead, which prints only `Claude refresh unavailable` on stderr. The ledger keeps the stale `clientPid` written by `command()`. The first pin check in the same function is wrapped in `try/catch`, but this one is not.\n\nThe state still fails closed, because the halt stays `unexpected-command`. The runbook's promise that a failed pin check \"stops the diagnosis with `result: \"halted\"` and that check's code as `reason`\" does not hold here, though.\n\nSuggested fix: wrap the second check the same way as the first and return `halt(reserved, \"client-changed\")`. `tick()` has the same shape from before this PR."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.ts",
+   "line": 479,
+   "lineEnd": 484,
+   "side": "RIGHT",
+   "summary": "A check with unparseable or oversized output halts as `incomplete` with no `pending`, so it can be rearmed without any zero-turn diagnosis.",
+   "details": "When `parsed()` throws (`not-json` with exit 0, or `output-limit`), `noteFailure` is called without `{ pending: started }` and the ledger stays `incomplete`. `requiresDiagnosis(\"incomplete\", log)` is then false. As a result `--rearm` succeeds immediately and `--diagnose` refuses with `not-unexpected-command`.\n\nThese results attest zero model turns no better than a `timeout` or `schema` result, and both of those are gated. The `incomplete` code predates this PR and the docs say other halts keep the old procedure, so this is not a regression. It does leave the new guarantee dependent on how the output failed.\n\nIs that intended? If not, pass `pending` here as well. If it is, note in the runbook that these two categories are recorded but not gated. The runbook currently says only that `unexpected-command` halts are recorded."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/refresh-diagnostic.ts",
+   "line": 78,
+   "lineEnd": 84,
+   "side": "RIGHT",
+   "summary": "Comments still describe the round-1 design, in which a failed diagnosis rewrites the halt code and only a rearm clears `pending`.",
+   "details": "The `pending` doc comment says \"a diagnosis whose preflight fails rewrites the halt code (`auth`, `client-changed`, `incomplete`, ...)\" and \"Cleared only by a rearm\". Neither is true at this head:\n- `diagnose()` always persists `unexpected-command`.\n- A successful `--enable` also runs `clearPending`, as the runbook says.\n\nThe same stale rationale appears in three other places:\n- the `tick()` comment above `noteFailure(..., { pending: started })`\n- the comment \"A successful rearm is the only transition that lifts a pending requirement\" in `runRefresh`\n- the `rearmVerified` doc comment, which says \"Only `unexpected-command` is gated\" although `requiresDiagnosis` also gates pending and unreadable logs\n\nThis is safety-gate code, so the comments should describe `pending` as the secondary, legacy layer it now is."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/conductor-capacity.md",
+   "line": 249,
+   "summary": "The verification section still gives `earliestIfActiveAt` as T0+5min, but the background activity interval is 10 minutes.",
+   "details": "Under \"Reproducible verification\" the doc says a Claude check is `waiting` with \"`earliestIfActiveAt` = T0+5min\". `activityInterval` in `packages/domain/src/capacity/claude-refresh.ts` is `10 * MINUTE_MS`, and `docs/conductor-history.md` describes ten-minute spacing. This PR did not introduce the mismatch, so a follow-up correction is enough. The line number is approximate."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 377904,
+  "completionTokens": 8225,
+  "cachedTokens": 218420,
+  "totalTokens": 386129
+ }
+}

@@ -1,0 +1,41 @@
+{
+ "pr": "4338",
+ "merge": "7ed7a8fef",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/pre-commit.ts",
+   "line": 638,
+   "summary": "Two comments in the gate's caller still name the removed `evaluateBunTestSummary`.",
+   "details": "The comments at `src/hooks/pre-commit.ts:638` and `src/hooks/pre-commit.ts:871` say that the related-test gate's fail-closed check reuses `evaluateBunTestSummary` from `scripts/run-tests-gated.ts`. This PR deletes that function, so both comments point to a symbol that no longer exists. The PR description discloses this and says the file was reserved for other work.\n\nThere is no runtime effect. Please track the two-line rename to `evaluateReportedRun` in a follow-up, so that it is not lost when the other work lands."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-gated.ts",
+   "line": 98,
+   "lineEnd": 109,
+   "side": "RIGHT",
+   "summary": "`runWithBunReport` duplicates the report lifecycle that this file's own entry point still writes out by hand, without the cleanup guarantee.",
+   "details": "The new helper creates a private folder, passes `bunReportArgs(path)`, reads the report and removes the folder in a `finally`. The `import.meta.main` block of the same file still does these steps inline: `mkdtempSync(join(tmpdir(), \"run-tests-gated-\"))`, `bunReportArgs(reportPath)`, `readBunRunReport(reportPath)`, `rmSync(reportDir, ...)`. If `runStep` or the read throws, that inline version leaves its folder behind. It also does not apply the `resolve(tmpdir())` hardening.\n\nSuggested follow-up:\n\n```ts\nconst { result: main, report } = await runWithBunReport((reportArgs) =>\n  runStep(\"scripts/run-tests-main.ts\", [...scopeArgs, ...reportArgs])\n);\n```\n\nThis is not blocking, because the full-suite gate was not part of the stated change and its current behavior is correct on the normal path."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/run-tests-clock-shifted.ts",
+   "line": 264,
+   "lineEnd": 272,
+   "side": "RIGHT",
+   "summary": "A clock-shifted run that is truncated or omits a file exits 1 and is described as a time bomb, although the documented code for a broken run is 2.",
+   "details": "The script header and the exit-code table in `docs/testing-patterns.md` reserve exit `1` for \"A test's outcome depends on the shift\" and exit `2` for \"The run itself is broken\". A phase with no JUnit report, or whose report omits a file it was given, is a broken run. It is still returned as an ordinary `ok: false` phase, so the script exits 1 and prints \"A test's outcome depends on the clock being ...\". The job summary similarly suggests a fixture that will expire.\n\nTruncated runs that printed no nested summary, and watchdog timeouts, already behaved this way before this PR, and the PR description states that exit 1 is kept. The change does send more broken-run cases down this path: nested-summary truncation and omitted files. The per-phase reason is printed, so the cause can still be found.\n\nConsider a follow-up that makes the phase result distinguish \"tests failed\" from \"run incomplete\" and maps the second to exit 2."
+  }
+ ],
+ "summary": "I found no blocking defects. Both runners now judge each `bun test` process by a private JUnit report, and the related-test gate still decides a timeout before it reads the report. The file lists passed to `evaluateReportedRun` are relative to each run's directory in the root, cockpit-web, service and clock-shifted cases, and end-to-end fixtures cover all of these. Two non-blocking follow-ups remain: stale comments in `src/hooks/pre-commit.ts`, and a hand-written copy of the report lifecycle in the gated runner's entry point. One pre-existing issue is that broken clock-shifted runs exit 1 instead of the documented 2. No task spec was supplied, so no criteria were verified; I could not run the tests, and I saw only part of `.github/workflows/ci.yml` and `src/hooks/pre-commit.ts`.",
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 434250,
+  "completionTokens": 5378,
+  "cachedTokens": 285604,
+  "totalTokens": 439628
+ },
+ "promptChars": 93832
+}

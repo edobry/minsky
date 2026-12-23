@@ -1,0 +1,73 @@
+{
+ "pr": 3504,
+ "merge": "ce383929cc526e3130a547ab0becffcc61743b41",
+ "run": 1,
+ "at": "2026-12-23T03:24:51.833Z",
+ "seconds": 67,
+ "files": 12,
+ "additions": 47,
+ "deletions": 44,
+ "diffChars": 23547,
+ "event": "REQUEST_CHANGES",
+ "summary": "The path rewrites I checked are correct at file level, including the `repository-backend-detection.ts` move, and leaving the PR #743 quotation untouched is the right call. Two gaps in the same drift need fixing before merge. `interface-agnostic-commands.md` still imports from the dead `../../domain/tasks.js` in both adapter snippets, and four rewritten citations in ADR-012 and ADR-006 keep line anchors that now land on unrelated code. The existence check could not catch either one.\n\nCoverage gaps: my tool budget ran out before I could open `docs/architecture/hooks/` or list the `repository/`, `runtime/`, `session/commands/`, `ask/attention-windows/` and top-level `configuration/` target directories. For the targets there that I did not open directly, I am relying on the PR's own existence check. No task spec was provided, so there are no criterion verdicts.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/interface-agnostic-commands.md",
+   "line": 78,
+   "lineEnd": 108,
+   "side": "RIGHT",
+   "summary": "The worked example is only half repointed: the domain file moved to `packages/domain/src/tasks.ts`, but both adapter snippets still import from the dead `../../domain/tasks.js`.",
+   "details": "The PR changes the step 1 comment (line 64) to `// packages/domain/src/tasks.ts`. Steps 2 and 3 of the same example still contain:\n\n```ts\n// src/adapters/cli/tasks.ts\nimport { listTasks } from \"../../domain/tasks.js\";   // line 78\n// src/adapters/mcp/tasks.ts\nimport { listTasks } from \"../../domain/tasks.js\";   // line 108\n```\n\nFrom `src/adapters/{cli,mcp}/`, that specifier resolves to `src/domain/tasks.js`. I listed `src/domain` at HEAD and it contains only `calibration/`, so the import is dead.\n\nThis is the same extraction drift the PR sets out to fix. The SC1 regex requires a literal `src/domain/` prefix, so it cannot see relative specifiers, and the reported count of 1 is silent about these two.\n\nBefore the PR the example was stale but self-consistent. Now it contradicts itself: the function is defined in one package and imported from a location that does not exist.\n\n**Fix:** change both imports to the package specifier, `@minsky/domain/tasks`. `packages/domain/package.json` exports `./tasks`, and `src/adapters/mcp/tasks.ts` already uses the `@minsky/domain/...` form. Then grep the corpus for relative `domain/` imports."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-012-memory-entity-associations.md",
+   "line": 72,
+   "lineEnd": 75,
+   "side": "RIGHT",
+   "summary": "Rewritten pointers keep stale line anchors, so they now resolve to unrelated code (also at `adr-006-agent-identity.md:259`).",
+   "details": "The PR says every rewritten pointer resolves, but that was tested with `[ -e ]` on the path only. Four of the rewritten citations carry line anchors, and I checked each against HEAD:\n\n- `memory-service.ts:488-548` is cited as the `supersededBy` implementation pattern. Those lines now hold `getMemoryRecordById`, the class header and the `nextMemoryShortId` doc comment. `supersede()` is hundreds of lines later.\n- `memory-embeddings.ts:40-56` is cited for the same `supersededBy` pattern. It now holds the `PROJECT_BOUND_MEMORY_SCOPE` / `PROJECT_AGNOSTIC_MEMORY_SCOPES` constants and docs. The `supersededBy` column is much further down.\n- `memory-embeddings.ts:59-81` is cited as the embeddings companion table. It now covers the scope filter and the start of `memoriesTable`. `memoriesEmbeddingsTable` is near the end of the file.\n- `adr-006-agent-identity.md:259` cites `session/types.ts:35` as the `SessionRecord` type. Line 35 is inside `enum SessionStatus`. `SessionRecord` is declared well below it.\n\nThe anchors were stale before this PR, but the PR edits these exact lines and changes the failure mode. A dead path fails visibly, while a live path with a wrong anchor sends the reader to the wrong code. The PR's own rationale is that agents are instructed to traverse these pointers.\n\n**Fix:** replace the line anchors with symbol names, for example `memory-service.ts` (`MemoryService.supersede`), `memory-embeddings.ts` (`memoriesTable.supersededBy`, `memoriesEmbeddingsTable`) and `session/types.ts` (`SessionRecord`)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-003-project-level-repository-backend.md",
+   "line": 142,
+   "lineEnd": 145,
+   "side": "RIGHT",
+   "summary": "The \"Files Changed in This ADR\" list is arguably a historical record, yet it was rewritten without being dispositioned under the PR's own history rule.",
+   "details": "The PR says a path cited as history must not be rewritten (SC4) and reports exactly one history case. This section is a past-tense change log (\"Added `repoBackendType` enum\", \"Updated ...\"). Per the PR, the files moved to `packages/domain/src/` later, in mt#2108, so the list now names paths that change did not touch.\n\nThe PR explicitly dispositions the two `repository-backend-detection.ts` mentions in this ADR as live pointers, but does not mention this list. Repointing may still be the more useful choice for readers. If so, record that decision, or add a short note such as \"paths updated after the mt#2108 extraction\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/critic-constitution-reliability.md",
+   "line": 49,
+   "lineEnd": 52,
+   "side": "RIGHT",
+   "summary": "The four-line parenthetical separates \"This is distinct from the empty-output class\" from what \"This\" refers to.",
+   "details": "\"This\" refers to the leaked-scratch failure described just before it. With the annotation inserted mid-paragraph, it now reads as if it refers to the mt#4716 quotation note. Moving the annotation to its own paragraph or a footnote directly after the blockquote would keep the protection against later sweeps and restore the original flow."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/main-workspace-ops.md",
+   "line": 378,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: was `docs/architecture/hooks/` checked for the same dead pointers?",
+   "details": "The SC1 command globs `docs/architecture/*.md`, which is non-recursive. `docs/architecture/hooks/` holds more than 80 further markdown files that the command never reads, while the PR describes the surface as `docs/architecture/`. I ran out of tool budget before I could open any of them, so I am not claiming that dead pointers exist there.\n\nCould you run the check recursively (`grep -rohE ... docs/architecture --include='*.md'`) and either report the result or state that the subdirectory is out of scope?"
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/adr-018-domain-persistence-pattern.md",
+   "line": 1,
+   "summary": "The dead `session-db-adapter.ts` citation in ADR-018 is disclosed as \"filed separately\", but no task id is given.",
+   "details": "ADR-018's \"Key code (evidence)\" entry still cites `packages/domain/src/session/session-db-adapter.ts`, which the PR description reports as non-resolving, along with `corpus-loader.ts` in ADR-042. Leaving both out of this PR is reasonable because they come from a different kind of drift. The description says they were filed separately but names no task, so the follow-up cannot be traced. Please add the task id."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 455446,
+  "completionTokens": 8766,
+  "cachedTokens": 305403,
+  "totalTokens": 464212
+ }
+}

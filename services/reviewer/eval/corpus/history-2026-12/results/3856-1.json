@@ -1,0 +1,38 @@
+{
+ "pr": 3856,
+ "merge": "88f484cfd6e9f382eb653ff233501c90ba6a37d7",
+ "run": 1,
+ "at": "2026-12-23T05:26:15.069Z",
+ "seconds": 52,
+ "files": 14,
+ "additions": 403,
+ "deletions": 85,
+ "diffChars": 40659,
+ "event": "REQUEST_CHANGES",
+ "summary": "I found no functional defect in the workflow changes: the `build` gate fails closed on any non-`success` leg, main pushes get per-SHA concurrency groups, and `classifyCondition` accepts only the exact `!cancelled()` expression. One issue blocks merge: `docs/ci-check-never-ran-playbook.md` still says `ci.yml` and `bundle-boot-smoke.yml` have no `concurrency:` group and rules out cancellation on that basis, which this PR makes false. A non-blocking finding covers stale job-layout comments in `ci.yml`. Not covered: I did not see the part of `eslint.config.js` that sets the `prettier/prettier` options, I could not check the CI run numbers quoted in the PR body, and I did not sweep the `.minsky/rules` corpus or the merge-gate hook source for assumptions about the old `build` job. No task spec was provided, so no criteria were verified.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/ci-check-never-ran-playbook.md",
+   "line": 43,
+   "lineEnd": 49,
+   "summary": "The PR adds `concurrency:` groups to `ci.yml` and `bundle-boot-smoke.yml`, but the CI diagnostic playbook still says neither has one and rules out cancellation on that basis.",
+   "details": "I read this doc at HEAD. The diff does not touch it. Section 2 says:\n\n> For this repo's `ci.yml` and `bundle-boot-smoke.yml`, neither has a `paths:` filter and neither has a `concurrency:` group, so a path-filter miss or a same-group cancellation are ruled out as explanations here\n\nThis PR adds a `concurrency:` block with `cancel-in-progress` to both named workflows, so the statement is now false. The `## Root cause` section repeats it in the present tense:\n\n> No `concurrency:` group exists on `ci.yml` or `bundle-boot-smoke.yml` — a cancellation-based explanation is ruled out\n\n**Failure scenario:** an agent or operator is diagnosing a missing or non-green `build` or `bundle-boot-smoke` check. They follow the playbook and dismiss supersession, which this PR has just made a routine cause. They then move on to the nudges in section 3 (repush, empty commit). Those invalidate a standing reviewer APPROVE, and each new push now also cancels the PR's in-flight run.\n\n**Fix:**\n- In section 2, say that since mt#5285 both workflows cancel superseded `pull_request` runs. Tell the reader to confirm the SHA is still the PR HEAD and to look for a `cancelled` run before treating it as a webhook miss.\n- Keep the existing \"zero runs is a different symptom from a cancelled run\" tell.\n- In `## Root cause`, date the bullet, e.g. \"no `concurrency:` group existed at the time of the incident (added later by mt#5285)\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/ci.yml",
+   "line": 820,
+   "lineEnd": 823,
+   "summary": "Some job comments still describe the old single-job layout, including the count of ripgrep install copies.",
+   "details": "The diff edits the first line of the `test-forced-tz` cap comment (`build` to `test-unit`). The next sentence still says the job \"carries the SECOND copy of the ripgrep install\". After the split there are three copies: `test-unit`, `test-suites` and `test-forced-tz`. These steps are meant to be \"kept identical\", so someone syncing a change could stop at two and miss one.\n\nThe headers of `typecheck-infra` (\"not a step in `build`\") and `test-forced-tz` (\"not folded into `build`\") also describe `build` as the job that holds the work. It is now only the gate.\n\nSuggested fix: update the count to three and name the jobs, and reword the two headers to refer to the CI legs."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 433999,
+  "completionTokens": 6418,
+  "cachedTokens": 282249,
+  "totalTokens": 440417
+ }
+}

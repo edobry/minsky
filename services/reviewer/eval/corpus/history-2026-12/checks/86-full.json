@@ -1,0 +1,29 @@
+{
+ "id": 86,
+ "variant": "full",
+ "pr": 4130,
+ "at": "2026-12-23T07:08:52.776Z",
+ "seconds": 16,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | evals/agent/paired_controller.py lines 45-81 (new in this change) never read the value of `ready`, and run_entry in evals/agent/paired_runner.py has no other check on it, so a `ready: false` record with valid digests and inputs would be staged and run. No test covers this: the fixtures in both test files use ready=True, and the frozen-record test asserts that every record has an image or tree pin gap, which alone causes rejection. The effect is small because the only in-repo code that fills the digests, main in evals/agent/paired_exercise.py, sets ready=True in the same step and only after the controls pass. Reaching the fault needs a hand-filled record still marked not ready, and run_plan additionally requires manifest launch, a schedule-bound approval and complete evidence, with the client always in probe mode.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_controller.py",
+   "line": 45,
+   "lineEnd": 81,
+   "side": "RIGHT",
+   "summary": "stage_worker accepts a record with ready: false when its other fields are valid.",
+   "details": "`ready` is only an allowed key (WORKER_FIELDS) and is dropped from the returned view; its value is never read. run_entry in paired_runner.py relies on stage_worker alone for record validation, so an otherwise valid record with ready=False reaches the client. The effect is limited: the only in-repo code that fills the digests (paired_exercise.py main) sets ready=True in the same step, after the controls pass; run_plan also needs manifest launch, a schedule-bound approval and evidence; and the client is always called in probe mode. Fix: append a reason when `record.get('ready') is not True`, and test an otherwise valid record with ready=False."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 47560,
+  "completionTokens": 1850,
+  "cachedTokens": 13965,
+  "totalTokens": 49410
+ }
+}

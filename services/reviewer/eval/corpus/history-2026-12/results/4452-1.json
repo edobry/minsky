@@ -1,0 +1,56 @@
+{
+ "pr": 4452,
+ "merge": "b6095f5b9fd2fd0c9a3fec3ae698d0b94e11ce24",
+ "run": 1,
+ "at": "2026-12-23T02:19:52.341Z",
+ "seconds": 62,
+ "files": 42,
+ "additions": 388,
+ "deletions": 682,
+ "diffChars": 134861,
+ "event": "APPROVE",
+ "summary": "The waiver is removed from the command parameters, the domain check and the final pre-merge review read, and the guard's text fallback no longer counts the PR author's review. I confirmed that the retired-parameter refusal matches the registered command id `session.pr.merge`, and that an unknown author or reviewer account leads to refusal. There are no blocking findings. Four non-blocking points remain: the missing-reviewer note now shows on PRs where no reviewer bot applies, the fallback still accepts an agent review from a non-opener account, the `forceBypass` text names a person and a grant the command does not check, and one skill sentence still lists silence. No task spec was supplied, so criteria were not verified; `docs/configuration-guide.md`, the full `AGENTS.md` and `CLAUDE.md`, and the reviewer service's comments were not checked.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/session-merge-conflict-detection.ts",
+   "line": 282,
+   "lineEnd": 285,
+   "side": "RIGHT",
+   "summary": "The missing-reviewer note now appears on every unapproved PR, including human-authored PRs and projects without a reviewer bot.",
+   "details": "The old note was gated on `isPrAuthorBot && !hasReviewerBotReview`. The new one checks only `!hasReviewerBotReview`.\n\n`resolveBotIdentities()` falls back to `minsky-reviewer[bot]` when nothing is configured. So an external project with no reviewer App, whose human-authored PR only lacks a normal GitHub approval, is now told: \"`minsky-reviewer[bot]` has not reviewed this PR. If it stays silent, leave the PR open and report it; no one waives the review.\" That bot will never review there, and the correct action is the existing step 2, \"Request required reviews\".\n\nThe refusal itself is correct; only the guidance is wrong. The PR description does not mention the wider scope, and no test covers it. Suggested fix: show the note only when the reviewer's approval is actually required. `approvalStatus.metadata?.github?.reviewerHeadSha` is set only when `requiresReviewer` is true, and `headSha` already holds it in this function. Then assert the thrown message for both cases."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/require-review-before-merge.ts",
+   "line": 1273,
+   "lineEnd": 1275,
+   "side": "RIGHT",
+   "summary": "The text fallback excludes only the account that opened the PR, so an agent review from a different account than the opener still counts.",
+   "details": "`independent` keeps any review whose account differs from `prAuthor`. If a PR is opened under a personal token (`edobry`) and the agent posts a `COMMENT` review through `session_pr_review_submit` as `minsky-ai[bot]`, the names differ. A body with both headings then satisfies the spec-verification and documentation-impact checks in this hook.\n\nThis is not blocking. For `edobry/minsky` main, `getPullRequestApprovalStatus` separately requires `hasCurrentReviewerApproval`, so the merge is still refused there. The hook alone does not fully deliver \"an agent cannot merge on its own review\".\n\nThe structured path was tightened to `EXPECTED_REVIEWER_LOGIN` in this same PR. Was leaving the fallback open to any non-author account deliberate, for example to admit human reviews? If so, state that in the comment. If not, also exclude the implementer bot's account."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/session/session-parameters.ts",
+   "line": 410,
+   "side": "RIGHT",
+   "summary": "The `forceBypass` description names an individual and states a grant requirement that the command itself does not check.",
+   "details": "The text `NEEDS AN APPROVED GRANT FROM EUGENE` ships in the CLI help, the MCP schema and `completion-manifest.json`, so every project using Minsky sees it. In `checkGitHubMergeApprovalBlockers`, the `forceBypass` branch checks the reason, prior reviews, failing checks, other blockers and a present `CHANGES_REQUESTED` review. It never checks a grant. The grant is consulted only in the local `require-review-before-merge` hook, so a CLI call or a client without the hook proceeds without one.\n\nSuggested wording: say that an operator-approved grant is required and that the merge hook enforces it, without a personal name."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/merge-coordination/skill.ts",
+   "line": 230,
+   "side": "RIGHT",
+   "summary": "The skill still lists \"silence\" among the conditions to verify before an override.",
+   "details": "The \"Before any override\" paragraph still reads: a name-level match to \"self-reversal,\" \"CoT-leakage,\" or \"silence\" is not sufficient. This implies that a properly verified silence would be sufficient. That contradicts the new condition 3 (\"Silence is not a condition\") and the PR's claim that silence is no longer a bypass condition in any skill.\n\nRemove \"silence\" from this sentence and recompile `.claude/skills/merge-coordination/SKILL.md`, which carries the same text. Step 5 of §7a has a similar leftover: \"Do not skip it to reach the bypass\"."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 559841,
+  "completionTokens": 7261,
+  "cachedTokens": 380103,
+  "totalTokens": 567102
+ }
+}

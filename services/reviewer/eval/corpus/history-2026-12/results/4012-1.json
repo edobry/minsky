@@ -1,0 +1,47 @@
+{
+ "pr": 4012,
+ "merge": "59eff9dbddc3a70da988d7e3b4a5cf38137739f8",
+ "run": 1,
+ "at": "2026-12-23T05:36:08.049Z",
+ "seconds": 31,
+ "files": 6,
+ "additions": 100,
+ "deletions": 2,
+ "diffChars": 8310,
+ "event": "APPROVE",
+ "summary": "No blocking defects found, so this can proceed. I confirmed that `#020202` is the correct sRGB value for the `.dark` `--background` token, that the splash vector matches `assets/icon/minsky-icon.svg`, and that the `FileProvider` is non-exported, limited to `files/twa_splash/`, and uses the same `${applicationId}` authority as the launcher metadata. The three non-blocking findings are missing evidence for Android 15+ with current Chrome given `targetSdk = 36`, an outdated comment in `themes.xml`, and no drift check on the copied colour and icon path. No task spec was supplied, so the PR's claims about SC1–5 and AT1–3 could not be checked against their source text. I also could not inspect the android-browser-helper 2.8.0 sources, so the metadata key names rest on the PR's emulator evidence.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/main/AndroidManifest.xml",
+   "line": 41,
+   "lineEnd": 59,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do the bars and splash also render dark on Android 15+ with a current Chrome?",
+   "details": "The PR's evidence comes from one environment: Android 14 with Chrome 113. The app declares `targetSdk = 36` (`cockpit-android/app/build.gradle.kts`). For apps targeting SDK 35+ running on Android 15+, edge-to-edge is enforced and `Window.setStatusBarColor` / `setNavigationBarColor` are deprecated and largely ignored.\n\nTwo surfaces could therefore differ from the tested result:\n- the splash drawn in this app's own `CockpitLauncherActivity` window, which is subject to this app's `targetSdk`\n- the bars Chrome draws around the TWA, which depend on Chrome's version and its own target SDK\n\nI could not check either from the repository. Does an Android 15 or 16 image with current Chrome give the same dark samples, both during the splash and after the page loads? If the principal's phone runs Android 15+, a check there would settle it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/main/res/values/themes.xml",
+   "line": 3,
+   "lineEnd": 4,
+   "summary": "The `Theme.Cockpit` comment describes the pre-splash launcher and is now out of date.",
+   "details": "The comment says: \"The launcher activity hands off to the browser immediately; keep it invisible so no blank screen flashes before the Cockpit appears.\" This PR adds `SPLASH_IMAGE_DRAWABLE`, so the launcher activity is meant to show a visible splash while the browser starts. It is no longer a purely invisible handoff.\n\nThe translucent theme may still be right for the moment before the splash is drawn, and for launches that show no splash. The comment should say that, so a later reader does not treat the splash as a bug or change the theme on a false premise. This is comment-only and has no runtime effect."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/main/res/values/colors.xml",
+   "line": 9,
+   "side": "RIGHT",
+   "summary": "`#020202` is a hand-converted copy of the `.dark` `--background` token, and nothing detects drift between them.",
+   "details": "I checked the conversion: `oklch(0.078 0 0)` gives linear 0.078³ ≈ 0.000475, which is about 1.56/255 in sRGB and rounds to `#020202`. The value is correct today.\n\nThe link between the two files is documented only on the Android side (`colors.xml` and the README). `src/cockpit/web/index.css` has no pointer back at `--background: 0.078 0 0`, so someone changing that token has no cue that the Android bars and splash need a matching change and a new APK.\n\n`splash_mark.xml` has the same pattern: it is a manual copy of the path and fill in `assets/icon/minsky-icon.svg`. I compared the two and they match.\n\nA possible follow-up is a small repo test that converts the CSS token and compares it with `cockpit_background`, and compares the SVG path data with the vector drawable."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 114678,
+  "completionTokens": 3770,
+  "cachedTokens": 86144,
+  "totalTokens": 118448
+ }
+}

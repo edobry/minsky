@@ -1,0 +1,36 @@
+{
+ "pr": 3850,
+ "merge": "67c86d479ed510bba014f0c2d4ee08a402d05ba5",
+ "run": 2,
+ "at": "2026-12-23T02:39:35.594Z",
+ "seconds": 19,
+ "files": 4,
+ "additions": 5,
+ "deletions": 34,
+ "diffChars": 3730,
+ "event": "APPROVE",
+ "summary": "The two helper moves (`getAllTsFiles` and `percentile`) preserve behavior: the removed bodies match the retained ones, and `check-variable-naming.ts` guards `main()` with `import.meta.main`, so importing it does not run the checker. `seeded-bug-harness.ts` still has its local `computeMedian`, consistent with the round 2 scope change. There are no blocking findings. The title and the top of the description still claim three pairs and should be corrected before merge. Separately, the fixer has a pre-existing gap: it lacks the checker's false-positive fixes, which merits a follow-up. No task spec was supplied, so I could not check the claimed amendment to mt#5280, and I did not run the tests.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/check-variable-naming.ts",
+   "line": 15,
+   "summary": "The PR title and the top of the description still claim three deduplicated pairs, but the diff delivers two.",
+   "details": "The title says \"Share three identical private helper pairs\". The body says \"Pairs done (all 3)\", states that `seeded-bug-harness.ts` now re-exports `computeMedian`, and says \"Pairs skipped: None\". The later \"Scope change (review round 2)\" section contradicts this.\n\nAt HEAD, `services/reviewer/scripts/seeded-bug-harness.ts` still defines its own `computeMedian`, so the scope-change section is the accurate one. If the title becomes the merge commit subject, history will record a change that did not happen. Suggested fix: retitle to \"two\" and correct the \"Pairs done\" and \"Pairs skipped\" sections."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/fix-variable-naming.ts",
+   "line": 43,
+   "summary": "The fixer still uses the raw `\\bname\\b` match that the checker replaced, so it can rewrite code the checker considers clean.",
+   "details": "`scripts/check-variable-naming.ts` now detects uses through `referencesIdentifier()`, `stripNonCode()` and `declaresParameter()`. Its comments say these fix false positives from comments, string literals, object keys, property accesses and sibling lambdas (mt#4719).\n\n`fixFile()` in `scripts/fix-variable-naming.ts` still builds an unescaped `new RegExp(`\\\\b${...}\\\\b(?!_)`)` in all three of its scans (catch, function and arrow). Because this script writes files, those false positives become unwanted renames of parameters that really are unused.\n\nThis PR did not introduce the problem. However, the fixer now imports from the checker module, and both `referencesIdentifier` and `declaresParameter` are already exported there. A follow-up task could reuse them."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 69510,
+  "completionTokens": 2183,
+  "cachedTokens": 38205,
+  "totalTokens": 71693
+ }
+}

@@ -1,0 +1,92 @@
+{
+ "pr": 4070,
+ "merge": "017f68d3809660f782af5c35123334a2172860bd",
+ "run": 1,
+ "at": "2026-12-23T04:33:59.314Z",
+ "seconds": 112,
+ "files": 7,
+ "additions": 1176,
+ "deletions": 0,
+ "diffChars": 60158,
+ "event": "REQUEST_CHANGES",
+ "summary": "The preflight is carefully isolated and rejects live mode, but one teardown defect should be fixed before merge. `bridge()` raises from its `finally` block even when another exception is in flight, so a treatment-arm timeout after the scripted TypeScript edit is reported as `invalid` with `\"unconsumed typecheck ledger\"`. `overlays()` in the same PR already guards against this.\n\nNon-blocking findings cover unobserved effort passing as `completed`, a possible 30-second limit on the Codex `./dev` step, a possible Docker removal race, misleading overlay evidence and duplicated launch configuration. This was a static review: I did not run the native clients, Docker or the sandbox profiles, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/paired_client_hooks.py",
+   "line": 150,
+   "lineEnd": 157,
+   "side": "RIGHT",
+   "summary": "`bridge()` teardown raises unconditionally, so a treatment-arm timeout can be reported as `invalid` with a misleading reason.",
+   "details": "The `finally` block calls `require(evidence[\"ledger_clear\"], ...)` and `require(not relay.errors, ...)` even while another exception is propagating.\n\nFailure scenario (minsky arm, TS fixture):\n1. The scripted `BAD` edit runs. `typecheck-on-edit.ts` appends the project root to the ledger with `appendFileSync(stateFile, ...)`, so the ledger is non-empty.\n2. The client hits the 180s limit before a clean Stop. Only a passing `typecheck-on-stop.ts` run removes the ledger.\n3. `sp.TimeoutExpired` unwinds through `ExitStack` into `bridge()`. `consumed` is false, so `require(...)` raises `Invalid(\"unconsumed typecheck ledger\")` and replaces the timeout.\n4. `run_client` catches `Invalid` first and returns `status=\"invalid\"`, not `\"timeout\"`.\n\nThe same masking hits any other failure in that window: `\"native client failed\"` is replaced by the ledger message. Killing the client during a relay call can also add a transport error to `relay.errors`, which hides the cause as `\"relay failure\"`.\n\n`run_client` and the README treat `timeout` and `invalid` as separate outcomes and tell callers to inspect `reason`. `overlays()` in this PR already handles this with `if sys.exception() is None:`.\n\n**Fix:** always record `ledger_clear` and `relay_errors` in `evidence`, but raise only when no exception is in flight. Add a test that raises `TimeoutError` inside `bridge()` with a non-empty ledger and checks that it survives. The existing timeout test covers only `reset_typescript`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_client_protocol.py",
+   "line": 21,
+   "lineEnd": 23,
+   "side": "RIGHT",
+   "summary": "A run in which no effort value was ever observed still ends as `completed`, although the PR says observed effort is verified.",
+   "details": "`require(set(efforts) <= {effort}, ...)` is true for an empty list, and `verify_trace` passes `[]` whenever `accounting` returns `UNVERIFIED`. `Probe.verify` also drops requests that carry no effort. If a client silently ignores `--effort`, both checks pass and the reason is `\"offline protocol verified\"`. `test_require_observed_settings_and_reject_fallback` codifies this with `verify_settings(\"m\", \"high\", [\"m\"], [])`.\n\nThe only trace is `evidence[\"effort\"]` being `None`, taken from the last request. This is non-blocking because the value is exposed and I could not verify whether Claude Code sends an effort for `claude-haiku-5-5`.\n\nSuggestion: return an explicit field such as `effort_observed: false`, and state in the README that `completed` does not imply a confirmed effort. If both clients do send effort, require a non-empty observation."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_client_protocol.py",
+   "line": 190,
+   "lineEnd": 191,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can the Codex `./dev` step pass when the command takes longer than its 30-second yield?",
+   "details": "The Codex step uses `yield_time_ms=30000` and the script never polls a running session. If `./dev` is still running at that point, the result is `Process running with session ID ...`. `dev_success` treats that as failure, and `test_dev_checks_the_tool_result_even_when_client_exits_cleanly` asserts it. The trial becomes `invalid` with `\"public command unavailable\"`.\n\nThe FeatureBench `./dev` path looks exposed. `public_check` calls `run`, which calls `admit` (one `alpine:3` container) and then starts a `linux/amd64` container with a 270s allowance. The PR's live fixtures used only a Bun version check or a Python source read, and it defers family-specific commands.\n\nEither script a poll step for a running session or document the 30s limit in the README's `dev=True` paragraph."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_client_service.py",
+   "line": 76,
+   "lineEnd": 79,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the immediate `present()` check after `docker stop` race with `--rm` auto-removal?",
+   "details": "The container is started with `--rm`, and cleanup runs `docker stop` followed at once by a single `docker ps -aq` check. If the daemon removes the container asynchronously after `stop` returns, `ps -a` may still list it. `require(evidence[\"removed\"], \"database cleanup\")` would then invalidate a good trial. It would also replace any exception already in flight, as in the `bridge()` finding.\n\nI could not run Docker to confirm this, and the PR reports all four services removed. A short bounded poll before setting `evidence[\"removed\"]` would remove the risk. The existing `project.py` makes no such post-stop check."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_client_boundary.py",
+   "line": 110,
+   "lineEnd": 124,
+   "side": "RIGHT",
+   "summary": "`overlay_changes` is recorded as `[]` when the overlay snapshot itself fails.",
+   "details": "`conflict` starts as `[]`. If a client deletes a reserved top-level path, `snapshot()` raises `FileNotFoundError` from `lstat()`. If it adds a symlink, `snapshot()` raises `Invalid`. In both cases the inner `finally` still runs `evidence[\"overlay_changes\"] = conflict`, so the receipt says nothing changed in exactly the cases where something did. That exception also replaces an in-flight timeout, because it bypasses the `sys.exception()` guard.\n\nRecord a distinct value such as `None` or `\"unreadable\"` when the comparison did not finish. `overlays()` is plain filesystem code but has no test. Collision, conflict retention and deletion could all be covered with a temporary directory."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_client.py",
+   "line": 123,
+   "side": "RIGHT",
+   "summary": "A missing client binary resolves to the current directory instead of failing clearly.",
+   "details": "`Path(shutil.which(provider) or \"\").resolve(strict=True)` becomes `Path(\"\")` when the CLI is not on `PATH`. That resolves to the existing current directory, so `strict=True` does not reject it. The directory is then passed to `sandbox([binary], ...)` as a readable subpath. The treatment arm also starts its database before anything fails.\n\nWhen run from the runner checkout root, the likely result is `\"outside access check failed\"`, because `ROOT / \"AGENTS.md\"` became readable. That points the operator at the sandbox rather than the missing prerequisite. Add `require(shutil.which(provider), \"missing native client\")` first."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_client.py",
+   "line": 172,
+   "lineEnd": 177,
+   "side": "RIGHT",
+   "summary": "The `try/except sp.TimeoutExpired: raise` block does nothing.",
+   "details": "The handler only re-raises, so it can be deleted without changing behavior. It suggests partial-output handling that does not exist: on timeout, `usage`, `rc`, `event_types` and `stderr_bytes` are never recorded. Either remove it or use it to keep the partial evidence, as `client.runproc` does for timed-out trials."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_client.py",
+   "line": 120,
+   "side": "RIGHT",
+   "summary": "The preflight re-implements the real runner's staging and launch options, so the two can drift apart.",
+   "details": "Several pieces are parallel copies of `evals/agent/client.py`:\n- `options()` repeats the Claude argument list from `claude_options()` and the Codex `config.toml` from `setup()`.\n- `stage()` repeats the Codex agents and skills staging, including the symlink check.\n- `service()` repeats the init/setup sequence in `project.py`.\n\nThe launch settings already differ: this path uses `-s danger-full-access` under an outer sandbox, while the real runner uses `-s workspace-write`. That difference is explained in the PR, but later edits to `client.py` will not reach the preflight and no test compares them. Consider a follow-up that extracts shared builders or adds a parity test for the settings meant to match."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 427249,
+  "completionTokens": 13250,
+  "cachedTokens": 334580,
+  "totalTokens": 440499
+ }
+}

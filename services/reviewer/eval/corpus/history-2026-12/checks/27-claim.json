@@ -1,0 +1,28 @@
+{
+ "id": 27,
+ "variant": "claim",
+ "pr": 4087,
+ "at": "2026-12-23T07:24:39.383Z",
+ "seconds": 23,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | In packages/domain/src/capacity/burst-calibration.ts, a validly received row with `resetAt <= observedAt` is counted at line 359 in `observe` and again at line 494 in `receive`, and `evaluateSeries` adds both into `evidence.excluded`. A missing reset does not reach line 494 (line 491 skips it); it is counted twice only when the receipt is also missing or invalid, via the `!a.eligible` count in `evaluateBursts` plus line 359. The schema in history-store.ts does not reject expired resets, and no test in burst-calibration.test.ts checks this count for such rows. The file is new in this change, but the count is only a diagnostic in a silent report and does not affect windows, warnings or scores.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/burst-calibration.ts",
+   "line": 494,
+   "side": "RIGHT",
+   "summary": "A row whose reset had already expired when it was observed is added to `evidence.excluded` twice.",
+   "details": "For a row with non-null usage, a valid receipt and `resetAt <= observedAt`, `observe` increments `ev.excluded` (line 359). Because a valid arrival satisfies `at >= observedAt`, `receive` also finds `resetAt <= at` and increments `replay.excluded` (line 494). `evaluateSeries` then adds the `break` replay's count to the same `tally.evidence.excluded`. In the `observed` basis `at` equals `observedAt`, so every such undisputed row is counted twice.\n\nThe missing-reset half of the claim is wrong for this line: `receive` skips a null reset before reaching it. A null-reset row is counted twice only when its receipt is also missing or invalid, through the `!a.eligible` count in `evaluateBursts` plus `observe`.\n\nThe effect is limited to an inflated diagnostic count. Windows, warnings and outcome scores do not use it. Suggested fix: in `receive`, count only rows with `resetAt > observedAt && resetAt <= at`, and avoid counting ineligible rows again in `observe`, or report the causes in separate counters."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 75978,
+  "completionTokens": 2883,
+  "cachedTokens": 23023,
+  "totalTokens": 78861
+ }
+}

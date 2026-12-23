@@ -1,0 +1,40 @@
+{
+ "pr": 4459,
+ "merge": "913aa10e1afd76720d6b16de43401301709591f7",
+ "run": 1,
+ "at": "2026-12-23T03:07:08.541Z",
+ "seconds": 64,
+ "files": 22,
+ "additions": 322,
+ "deletions": 59,
+ "diffChars": 39286,
+ "event": "REQUEST_CHANGES",
+ "summary": "Most of the repairs are small and hold up against the surrounding code: the refusal to overwrite an unparseable settings file, the `records-unavailable` result, the kept caller `task`, and the reported rate limit. One is incomplete. A re-dispatch now inserts a new row, but the Stop hook's `current-invocation-id` marker can still name the ended row and takes precedence, so the new row can stay open and trigger false watchdog reports. That needs a fix and a test before merge; a smaller note covers the now-inaccurate retry-chain ordering contract. No task spec was supplied, so no criteria were verified. The file-read budget ran out before I could check the full `asks-respond.ts`, the rest of the asks command reference, or any `rules` and dispatch docs, and I did not independently verify the PR's claim that the `Draft requested:` finding no longer holds.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/subagent-dispatch-tracker.ts",
+   "line": 415,
+   "lineEnd": 423,
+   "side": "RIGHT",
+   "summary": "A re-dispatch now gets a new row, but the workspace's `current-invocation-id` marker still names the ended row, so the Stop event can bind to the old row and leave the new one open.",
+   "details": "The new branch INSERTs a row when the workspace has only ended rows. Before this PR, the same write reused the ended row. The Stop side was not adapted.\n\n**How Stop chooses its row**\n- `.minsky/hooks/record-subagent-invocation.ts` reads `readCurrentInvocationMarker(cwd, subagentSessionId)` and passes the result as `id`.\n- `recordSubagentInvocation` tries `input.id` first, ahead of both the parent key and the open-row heuristic. It does not check whether that row has already ended.\n\n**Who writes the marker**\n- In the files I read, `tasks.dispatch` (`dispatch-command.ts`, Step 5) and `tasks.dispatch-recover` write it.\n- `session.generate_prompt` (`prompt-command.ts`) does not, although its own comments call it the primary dispatch path.\n- The `Agent` PreToolUse writer (`.minsky/hooks/record-agent-dispatch.ts`) does not either.\n- `closeDispatch` neither clears nor updates it.\n\n**Failure scenario**\n1. `tasks.dispatch` or `tasks.dispatch-recover` creates row A and sets marker = A.\n2. A is closed by hand, or ends normally.\n3. The owner re-dispatches into the same workspace with `session.generate_prompt` + `Agent`. This PR now inserts row B. The marker still says A.\n4. The worker stops with its cwd inside the session workspace, which is the case where the hook reads the marker. Stop strong-binds to A.\n5. If the Stop carries the parent key, `_buildUpdateFields` also tries to set `(parentAgentSessionId, parentToolUseId)` on A. B already holds that pair, and `idx_subagent_invocations_parent_tool_use_id` is UNIQUE. The UPDATE fails, is swallowed, and returns null. Without the key, A is silently overwritten with B's outcome.\n\nIn both cases B stays `pending` with `ended_at IS NULL`. The watchdog reads open rows only, so it will report a finished dispatch as silent, and `tasks.dispatch-recover` can then spend an attempt on it. Before this PR there was no B, so the Stop landed on the one existing row.\n\nThe new tests cover only marker-less writes, so they cannot show this.\n\n**Suggested fix**\n- In the tracker, do not let an `id` that resolves to an ended row win when the parent key matches another row, or when the workspace has an open row.\n- And/or have `session.generate_prompt` write the marker with the id returned by `recordSubagentInvocation`. This alone does not cover a raw `Agent` call that inserts its own row.\n- Add a test: closed row A, new dispatch B, then a Stop write with `id: A` plus B's parent key. Expect B to be ended and A unchanged."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/subagent-dispatch-tracker.ts",
+   "line": 765,
+   "lineEnd": 767,
+   "side": "RIGHT",
+   "summary": "The documented ordering contract of `getInvocationChainForTask` (`attemptNumber` rises with the index, `chain[0]` is the original) does not hold once a re-dispatch inserts a fresh attempt-1 row.",
+   "details": "The docblock above this method calls the contract load-bearing: `attemptNumber` increases monotonically with array index, and the array is one retry chain. With this PR, a re-dispatch in the same workspace adds a row with the default `attemptNumber` of 1 after the earlier rows, so a task can read `1, 2, 1, 2`.\n\n`tasks.dispatch-recover` maps the whole array into `escalation.attempts` when the latest row is at attempt 2 or higher. An escalation for the second dispatch would therefore also list the settled attempts of the first as if they belonged to the same chain. The 2-attempt bound itself reads only `latest.attemptNumber`, so it is not affected.\n\nSuggested follow-up: correct the docblock, and have the escalation builder follow `resumedFromInvocationId` instead of using every row of the task."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 686335,
+  "completionTokens": 7859,
+  "cachedTokens": 532342,
+  "totalTokens": 694194
+ }
+}

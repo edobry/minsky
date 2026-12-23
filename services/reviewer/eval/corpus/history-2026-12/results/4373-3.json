@@ -1,0 +1,57 @@
+{
+ "pr": 4373,
+ "merge": "39aea626fac4ec349e72697549d3b895e67cb114",
+ "run": 3,
+ "at": "2026-12-23T02:38:41.365Z",
+ "seconds": 49,
+ "files": 25,
+ "additions": 859,
+ "deletions": 162,
+ "diffChars": 73795,
+ "event": "REQUEST_CHANGES",
+ "summary": "The pure transform change is clean, and moving `buildEntityLink` and `normalizeLinkBase` preserves their behaviour. Two issues block the merge. The address cache is a single machine-wide file although the address is resolved per working directory, so one project's address, or lack of one, is applied to other projects for up to 10 minutes. Several existing documentation sentences also still say the hook loads no domain code, which is now false in Claude app chats. Two non-blocking notes cover a failed refresh discarding a good address and whether the stdout guard catches `console.log` under Bun. No task spec was provided, so I checked no success criteria, and I did not read the `mcp` configuration schema or the compiled-hook build.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/linkify-message-display.ts",
+   "line": 486,
+   "lineEnd": 510,
+   "side": "RIGHT",
+   "summary": "The link-address cache is one file for the whole machine, but the address it stores is resolved per working directory, so one project's address (or lack of one) is served to every other project for 10 minutes.",
+   "details": "`readCachedOrLoadLinkBases()` always uses `<stateDir>/entity-link-bases.json`, and the record holds only `{ refreshedAt, bases }`. Nothing in it says which configuration it came from.\n\nThe value depends on the working directory:\n- `loadLinkBasesFromConfig()` calls `ensureHookDomainBootstrap()`, which calls `setupConfiguration()` with `workingDirectory: process.cwd()` (`packages/domain/src/config-setup.ts`).\n- `ConfigurationLoader` merges the `project` source for that directory: `.minsky/config.yaml`, `.minsky/config.local.yaml` or the legacy paths (`packages/domain/src/configuration/loader.ts`, `sources/project.ts`).\n- `mcp.entityLinks` can therefore come from a project file whenever user config and environment do not override it.\n\n**Failure scenarios** with two desktop chats open in different projects:\n1. Project A sets `mcp.entityLinks.cockpitUrl` in its project config and project B sets a different one. A's delta fills the cache, and B's ids then link to A's cockpit for up to 10 minutes. That is a wrong target. `entity-links.ts` says \"A wrong target is never emitted\", and this hook's own page makes the same promise.\n2. Project B has no address. Its delta stores `bases: {}`, and `cachedLinkBases` accepts that as a fresh record. Project A's ids then stay bare for 10 minutes, which is the defect this PR fixes. With activity in both projects, whichever one refreshes first after expiry decides for both.\n\nThe result also stops matching the `link` the Minsky tools return in that project, which is the equivalence the PR claims. The `cachedLinkBases` tests cannot show this because the record has no scope to test.\n\n**Suggested fix:** store the resolution scope (for example `process.cwd()` or the project root) in the record and treat a mismatch as a miss, or put a hash of it in the filename. Per-scope filenames also stop two projects from evicting each other. Add a `cachedLinkBases` test in which a fresh record from another scope is reloaded."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/linkify-message-display.md",
+   "line": 67,
+   "side": "RIGHT",
+   "summary": "Existing documentation still says this hook loads no domain code, which this PR makes false for Claude app chats.",
+   "details": "The PR updates the hot-path paragraph and adds a Claude app section, but leaves the same claim elsewhere:\n\n- `docs/architecture/hooks/linkify-message-display.md`, §The fired-evidence channel: \"The hook is deliberately invisible for the DISPLAY: off the guard dispatcher, no fire-log record, no domain code, and every failure path is a no-op.\" This now contradicts the new section on the same page.\n- `docs/rules-rationale/cockpit-deeplinks.md`: \"The hook sits in the display hot path, so it loads no domain code and touches no DB or network.\"\n- `.claude/settings.json`, `MessageDisplay` `_comment`: \"the hook itself loads no domain code\". The PR description admits this one is stale and leaves it.\n\nOn a cache miss in a desktop chat, `loadLinkBasesFromConfig()` imports `./domain-bootstrap` and runs the domain configuration setup. A maintainer who relies on these sentences when budgeting the hot path or the 5-second timeout would be misled.\n\n**Suggested fix:** qualify each sentence, for example \"in a terminal loads no domain code; in a Claude app chat it loads configuration when the cached address is missing or expired\", and link to §Claude app chats."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/linkify-message-display.ts",
+   "line": 455,
+   "lineEnd": 466,
+   "side": "RIGHT",
+   "summary": "A failed refresh discards the last known address and leaves ids bare for 10 minutes, even when the failure is brief.",
+   "details": "When a record has expired and `deps.load()` throws, `cachedLinkBases` overwrites the old record with `bases: {}` and a new `refreshedAt`. A single brief failure therefore disables links for the full 10 minutes, although a usable address was on disk.\n\nOne trigger is unrelated to links. `ensureHookDomainBootstrap()` returns `{ ok: false }` while the local database maintenance hold is active (`applyLocalCliSelectionForHook`), yet building links needs no database. Links stay off during the hold and for up to 10 minutes after it ends.\n\nThe page documents that a failure is cached as no address, so this is a design observation. Consider keeping the previous address when a refresh fails, or giving failures a much shorter lifetime. Either one still avoids a retry on every delta."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/linkify-message-display.ts",
+   "line": 470,
+   "lineEnd": 484,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does replacing `process.stdout.write` also catch direct `console.log` output under Bun during the configuration load?",
+   "details": "The guard replaces only `process.stdout.write`. I could not verify whether Bun's native `console.log` goes through that property or writes to file descriptor 1 directly. If it writes directly, a `console.log` reached during the load would still add bytes to stdout, and the client would discard the hook's output.\n\nThe loader paths I read use the shared winston logger, and the PR reports a clean stdout with a configuration warning, so I have no failing case. Did that run include a plain `console.log`? If not, a subprocess check that stdout parses as exactly one JSON object with such a call in the load path would settle it."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 420206,
+  "completionTokens": 6123,
+  "cachedTokens": 281368,
+  "totalTokens": 426329
+ }
+}

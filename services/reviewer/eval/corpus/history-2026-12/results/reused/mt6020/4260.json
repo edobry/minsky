@@ -1,0 +1,51 @@
+{
+ "pr": "4260",
+ "merge": "84e49ac25",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-components.ts",
+   "line": 17,
+   "lineEnd": 18,
+   "side": "RIGHT",
+   "summary": "`runTogether: []` rests on a one-time trace; only the import half of the claim is enforced by a test.",
+   "details": "The comment says every file was traced and that none writes outside its own temporary folder or opens a port. That was true on the day of the trace, but nothing checks it afterwards. The new `runTogether` test in `scripts/run-tests-hooks.test.ts` only detects test files that import other test files.\n\nThe PR description says \"None writes outside its own temporary folder or uses a port, and none imports another test file. A test fails if one starts to.\" This reads as if all three properties were guarded. A future component test that binds a fixed port or writes a fixed `/tmp` path would show up as an intermittent cross-process failure, not as a failure of that test.\n\nSuggested fix: say in the comment that the file and port part is a dated observation, and that only imports are checked automatically. `docs/testing-patterns.md` already tells authors to list such files in `runTogether`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-hooks.test.ts",
+   "line": 51,
+   "lineEnd": 60,
+   "side": "RIGHT",
+   "summary": "The import guard recognises only relative `*.test` specifiers, while discovery accepts `_test`, `.spec` and `_spec` files too.",
+   "details": "`TEST_FILES` in `scripts/run-tests-hooks.ts` discovers `{.test,_test,.spec,_spec}` files with eight extensions. The `relativeTest` regex matches only specifiers that start with `.` and end in `.test`, `.test.ts` or `.test.tsx`. An import of `./foo.spec` or `./foo_test`, or an import through a path alias, is therefore not reported. The imported file's tests would then run a second time in the importing file's process, which is the case this guard exists to catch.\n\nI did not find such a file, so this is a gap in the guard and not a present failure. Widening the suffix part of the regex to the same four forms would keep the guard and the discovery in step."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/ci.yml",
+   "line": 957,
+   "lineEnd": 965,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: the PR says its 20 second target is not reached; is the remainder recorded in the task or in a follow-up?",
+   "details": "The description states that \"the 20 second target is not reached\" and lists the remaining work under \"What remains\": `post-merge-pull.test.ts`, `ConductorPage.test.tsx`, `ConversationView.windowing.test.tsx`, the 3.3 s real-time wait in `Credentials.test.tsx`, and the runner's own overhead. It names no follow-up task for any of them.\n\nNo task specification was supplied for this review, so I could not check whether 20 seconds is a success criterion of mt#5867 or only an aim. If it is a criterion, the task should record the actual result, or follow-up tasks should be filed for the remaining items."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/widgets/ConversationView.windowing.test.tsx",
+   "line": 245,
+   "lineEnd": 255,
+   "summary": "`scrollTo()` redefines scroll geometry on `document.scrollingElement` and never restores it, so the file depends on its own test order.",
+   "details": "`scrollTo()` calls `Object.defineProperty` for `scrollHeight`, `clientHeight` and `scrollTop` on the shared `document.scrollingElement`. The `afterEach` in that `describe` only runs `cleanup`, so the values stay for later tests, and for later files in the same process.\n\nThe PR description reports the consequence: with random order, \"a reader who never scrolls\" can start scrolled up, and the file fails alone under all 12 seeds tried. This PR neither causes it nor changes the file. File order hides it, because `bunfig.toml` sets `randomize = false`.\n\nThe description identifies the fix, an `afterEach` that removes the three own properties, but names no task for it. Please file one so the finding is not lost."
+  }
+ ],
+ "summary": "I found no blocking defect. The component suite now goes through `runShardedSuite`, which fails on killed, truncated, missing or leaked files, and the reachability check, preload order, ignore patterns and CI wiring agree with the new runner. The three non-blocking findings are a one-time trace whose file and port part no test enforces, an import guard narrower than test discovery, and an open question about where the missed 20 second target is recorded. One pre-existing order dependence in `ConversationView.windowing.test.tsx` deserves its own task. No task spec was supplied, so success criteria were not checked, and the timing and fault-injection results in the description were read but not reproduced.",
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 467819,
+  "completionTokens": 5534,
+  "cachedTokens": 298300,
+  "totalTokens": 473353
+ },
+ "promptChars": 85727
+}

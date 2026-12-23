@@ -1,0 +1,19 @@
+{
+ "id": 98,
+ "variant": "full",
+ "pr": 4014,
+ "at": "2026-12-23T07:12:15.532Z",
+ "seconds": 15,
+ "verdict": "FALSE",
+ "kind": "other",
+ "event": "APPROVE",
+ "summary": "VERDICT: FALSE | KIND: other | The claim names no defect in the merged code, only missing live output in the PR body, which I could not read; the technical risk it raises does not hold on reading the path. evals/agent/adapter.py child_environment sets HARBOR_DEV_PROTOCOL from development.PROTOCOL when HARBOR_DEV is 1 (which pilot/matrix.py launch_env sets), and run() passes that environment and the prompt to the client subprocess; evals/agent/offline.py then records environment.dev_protocol and grading_tests_in_prompt in session.metrics, under the keys verify_matrix_launch.py lines 96-98 read. evals/agent/test_matrix.py covers the adapter setting the protocol, an empty leak result for the real composed prompt of every supported task, and the verifier rejecting a wrong protocol, a leaked test or a missing observation. The reporter is right that no test runs the whole subprocess-to-metrics path and the verifier fixture is hand-written, but the code read shows no break there, and nothing was executed for this check.",
+ "findings": [],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 153422,
+  "completionTokens": 1789,
+  "cachedTokens": 76040,
+  "totalTokens": 155211
+ }
+}

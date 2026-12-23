@@ -1,0 +1,49 @@
+{
+ "pr": 4136,
+ "merge": "76a954cf81acedb79d5a6555f9ae4b66e008b58c",
+ "run": 1,
+ "at": "2026-12-23T03:45:27.086Z",
+ "seconds": 27,
+ "files": 3,
+ "additions": 99,
+ "deletions": 17,
+ "diffChars": 5774,
+ "event": "APPROVE",
+ "summary": "The change correctly gives `ETIMEDOUT` precedence over its accompanying signal, fails closed on spawn errors and missing statuses, and preserves the 300-second bound, isolated prefix and failing exit path. I found no blocking defects. The main tradeoff is that ordinary nonzero global-install failures now show only a status code, losing the stderr line that the sibling local install still prints. Non-timeout runtime kills may also be reported as independent signals, and the local install retains the original timeout ambiguity. No task spec was supplied, so I reviewed against the PR description only; I did not independently check the linked CI runs, and the `.github/workflows` listing came back empty, so I could not inspect the calling workflow.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-npm-pack-install.ts",
+   "line": 414,
+   "lineEnd": 423,
+   "side": "RIGHT",
+   "summary": "Ordinary nonzero global-install failures become less diagnosable, because the last stderr line is dropped with no replacement.",
+   "details": "Before this PR, a failed `bun add -g` recorded `lastLine(globalAdd.stderr)`. It now records only `exited with status N`. That improves the timeout case but loses information for resolution errors, registry 4xx responses, integrity failures and bin-link failures, which can all collapse to `exited with status 1`. The PR's own negative run shows this: `FAIL  bun add -g <tarball> — exited with status 1` gives no hint that the empty Bun path overrides were the cause.\n\nThe PR description declares the omission as intentional, so this is not blocking. However, it gives no reason for treating this output as sensitive, and the sibling `bun add <tarball>` step in the same script still prints `lastLine(localAdd.stderr)` from the same installer and tarball. Either document in `installResult` why global output must be withheld, or return a safe classification of the failure in the result's `detail`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/pack-install.ts",
+   "line": 12,
+   "lineEnd": 13,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a runtime-initiated kill other than a timeout, such as `ENOBUFS`, be reported as an independent signal?",
+   "details": "The `if (signal)` branch runs before `if (error)`, so any non-`ETIMEDOUT` error that arrives with a signal is reported as `terminated by <signal>` and the error is discarded. In Node, `spawnSync` kills the child when `maxBuffer` is exceeded and returns `error.code === \"ENOBUFS\"` along with the kill signal. `spawnStep` sets no `maxBuffer`. If Bun behaves the same way, that case would look like an external SIGTERM, which is the ambiguity this PR sets out to remove. I could not verify Bun's behavior from the repository.\n\nSimilarly, a spawn failure such as `ENOENT` becomes the generic `subprocess error`. `error.code` is a fixed token, not a message, argument or output, so it could be included without breaking the privacy goal, for example `subprocess error (ENOENT)` and `terminated by SIGTERM (ENOBUFS)`. No test covers a non-timeout error combined with a signal."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/verify-npm-pack-install.ts",
+   "line": 91,
+   "lineEnd": 99,
+   "side": "RIGHT",
+   "summary": "`run()` still discards `signal` and `error`, so the local install and every other step keep the same timeout ambiguity.",
+   "details": "The local `bun add <tarball>` step uses the same installer, registry resolution and `STEP_TIMEOUT_MS` bound as the global step. It still goes through `run()`, which returns only `ok`, `stdout` and `stderr`. If it times out, it will report the last stderr line, possibly just `Resolving dependencies`, exactly as in the incident described in the PR. `npm pack`, the migration step and the bin probes also lose their termination metadata.\n\nThe PR limits itself to the global install, so this is a follow-up. `installResult` could be applied directly to the local install step."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 155244,
+  "completionTokens": 2973,
+  "cachedTokens": 126398,
+  "totalTokens": 158217
+ }
+}

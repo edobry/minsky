@@ -1,0 +1,51 @@
+{
+ "pr": "4378",
+ "merge": "4edc18341",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/widgets/MemoriesList.tsx",
+   "line": 1109,
+   "summary": "Memory bulk selection survives a project switch, so Retag and hard Delete can act on the previous project's now-invisible rows.",
+   "details": "`selectedIds` is component state in `MemoriesListInner`, and nothing clears it when `selectedSlug` changes. `MemoriesList` does not key the inner component by project, so the state is retained.\n\nScenario: select three rows in project A, switch to B, and `BulkActionsBar` still reads \"3 selected\" above B's rows. Selecting one row of B and pressing Delete submits four ids, three of them from A. `BulkDeleteDialog` describes this as a hard delete. Its preview lists names but not projects, so it is only a partial safeguard.\n\nThe PR body discloses this as \"Noticed, not fixed\", and the code confirms it. This PR did not introduce it, so it does not block. Because the consequence is destructive, it should have a tracked follow-up. A small fix is to render `<MemoriesListInner key={selectedSlug ?? \"\"} …>`, though that also resets the local search input state. Alternatively, clear only the selection when `selectedSlug` changes."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/components/CommandPalette.tsx",
+   "line": 440,
+   "summary": "NEEDS VERIFICATION: the palette's Conversations query sends the selected project but does not name it in its key, the same mismatch this PR fixes for Work packages.",
+   "details": "The line number is approximate; see `conversationsQuery`. It uses `queryKey: [\"context-inspector\", \"sessions\"]` with `fetchWidgetData(\"context-inspector\")`. `fetchWidgetData` goes through `apiFetch`, which appends `?project=<currentProjectSlug()>` unless `{ global: true }` is passed. The request therefore varies by project while the cache entry does not.\n\nIf the server's `context-inspector` widget honors `project`, then after switching A to B the palette can offer A's conversations until the entry is refetched. I did not check the server side, so the user-visible effect is a question.\n\nThe same shape appears in `src/cockpit/web/lib/use-entity-index.ts`, in both `useEntityIndex` and `useEntityLabels`:\n- `[\"agents\"]`\n- `[\"attention\"]`\n- `[\"widget\", \"memories-list\", \"\", \"\", true]`\n- `[\"context-inspector\", \"sessions\"]`\n\nThat file's header calls these fetches \"DELIBERATELY GLOBAL\", yet none passes `{ global: true }`, so they are scoped by default. Where the server honors the parameter, cross-project references may stop linkifying.\n\nThe PR statement that per-tab selection \"covers every list at once\" holds for which project is requested, but not for which project a cache entry belongs to. Suggested follow-up: pass `{ global: true }` where global is intended, and add the project to the key elsewhere."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/App.tsx",
+   "line": 336,
+   "summary": "The task graph keeps the previous project's data after a switch until `/api/widgets` answers, and indefinitely if that request rejects.",
+   "details": "The line number is approximate; see `init()` inside the polling effect keyed on `[selectedSlug]`. On a switch, the effect cleanup clears the old intervals, then `init()` awaits `fetchWidgets()` before calling `setWidgets(metas.map((meta) => ({ meta, data: null })))`. Until that resolves, `taskGraphData` is still project A's payload while the selector says B.\n\nIf `fetchWidgets()` rejects, the `catch { return; }` branch leaves A's graph in state with no polling left to replace it.\n\nThis is another surface showing one project's data under another. The PR neither touches nor mentions it, so it is suitable for a follow-up: clear `data` synchronously at the start of the effect, or store the slug beside the data and ignore mismatches."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/WorkPackagesPage.tsx",
+   "line": 82,
+   "summary": "A claim or release error from one project stays on screen after switching to another.",
+   "details": "`actionError` is local state, cleared only by a later successful claim or release. The page now loads project B's packages immediately on a switch, but a message such as a 409 naming the holder of A's package remains above B's list, with nothing linking it to A.\n\nThis is not a row leak and the state predates the PR, so it does not block. Resetting `actionError` when `selectedSlug` changes would complete the switch behavior."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/project-switch.test.tsx",
+   "line": 179,
+   "summary": "The pending-switch test covers only the Memories list query, not the search query that received the same `placeholderData` change.",
+   "details": "`MemoriesList` applies `keepRowsOfProject(selectedSlug)` to both `listQuery` and `searchQuery`. The new pending-switch test mounts without a search term, so it exercises only `memories-list`.\n\nThe helper depends on the project being the last element of each key. The list key has a comment warning about that, but the search key, `[\"widget\", \"memories-search\", urlState.filters.q, selectedSlug]`, has none. If someone appends an element there, `previous?.queryKey.at(-1) === selectedSlug` would normally become false. Previous rows would then be dropped on every new search, and no test in this diff would catch it.\n\nThe current code is correct on reading. A search-mode variant of this test, plus one for keeping rows within a project, would protect the positional contract."
+  }
+ ],
+ "summary": "I found no blocking defects. The per-tab `currentProjectSlug()`, the project-keyed Work packages query and the project-aware `placeholderData` all read as correct, including under `StrictMode` effect replay and when re-sorting while a switch is pending. The most serious item is pre-existing and disclosed in the PR: the Memories bulk selection survives a switch, so a hard delete can include the previous project's rows, and it needs a tracked follow-up. Two other pre-existing surfaces have related problems: the task graph in `App.tsx`, and unkeyed queries in `CommandPalette.tsx` and `use-entity-index.ts`. Coverage gaps: no task spec was supplied, I ran no tests, and my file-read budget ran out before I could check `HomePage.tsx`, `MemorySearch.tsx`, `use-workstreams-data.ts`, `ProjectSelector.tsx`, `project-context.test.ts` and the full `WorkPackagesPage.test.tsx`; `Agents.tsx` and the two Cockpit docs were only partly visible.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 425513,
+  "completionTokens": 7883,
+  "cachedTokens": 265110,
+  "totalTokens": 433396
+ },
+ "promptChars": 68599
+}

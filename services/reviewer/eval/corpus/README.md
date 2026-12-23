@@ -5,6 +5,7 @@ Committed inputs for the reviewer benchmark.
 | File                     | What it is                                                                                                                                      |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ground-truth-v1.jsonl`  | 374 mined rows across 174 PRs. Each carries a reviewer finding, its ±80-line code-context window, and a deterministic outcome label.            |
+| `history-2026-12/`       | A record of one measurement of merged pull requests (second reviews and checks of their findings), with its own README.                         |
 | `judge-verdicts-v1.json` | A **verbatim record of what a judge panel said** about the candidate rows, plus which rows were selected into the disagreement-weighted subset. |
 
 ## `judge-verdicts-v1.json` is a measurement record, not a reference document

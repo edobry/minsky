@@ -1,0 +1,47 @@
+{
+ "pr": "4240",
+ "merge": "15760cbea",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/conductor.ts",
+   "line": 444,
+   "lineEnd": 462,
+   "summary": "The Fable row can say \"All 20% usable\" while the five-hour limit is exhausted or nearly empty.",
+   "details": "`fableNote()` and `fableUsable()` look only at the two weekly rows. If the `All models · 5h` row has `left: 0`, `headline()` takes its `empty` branch and says that limit \"is exhausted\". The Fable weekly row below, and the one in the renewal comparison, still say `\"All 20% usable. Fable’s own limit is the lower one.\"` in the present tense. With the five-hour balance at, say, 1%, the headline itself says `\"All 20% of the Fable allowance is usable.\"`\n\nThe old word \"remains\" did not make this claim; \"is usable\" does. `ResetChoice` already warns that its answer covers \"Weekly limits only\", but the new lines carry no such qualifier. The new tests cover a five-hour row only at 70% left.\n\nThis is non-blocking because the PR scopes the amount to the shared week, and whether to qualify it is a wording decision. Suggested change: say \"usable this week\" or \"under the weekly limits\", and add a test with an exhausted five-hour row."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/conductor.ts",
+   "line": 399,
+   "summary": "A reported Fable share of zero is described as \"no Fable share was reported\".",
+   "details": "The check `!fable.share || fable.share > 1` returns `\"no-share\"` for `null`, `undefined` and `0`. The parser accepts zero (`share: z.number().min(0).max(1).nullish()`), so an assessment with `share: 0` leads the page to say `\"no Fable share was reported\"`, which is false. Withholding the amount is right, but the stated reason is not.\n\nThe unit test includes `pair(20, 40, { share: 0 })` but only checks that some `unknown` value exists, so it does not catch the wording. Consider mapping a non-null unusable share to `\"unusable\"`, or wording the reason as \"no usable Fable share was reported\". I did not check whether a real source ever emits zero."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ConductorBrief.tsx",
+   "line": 297,
+   "lineEnd": 301,
+   "summary": "\"All N%\" is rounded down while the balance beside it is rounded to nearest, so the two can disagree.",
+   "details": "When Fable's own limit binds, the headline shows `percent(answer.usable)`, which has been through `roundDown`. The row balance shows `percent(row.left)`, which rounds to nearest. For `left = 20.006` the row reads \"20.01% left\" while the headline and note say \"All 20% ... usable\". For `left = 0.004` the note reads \"All 0% usable\".\n\n\"All\" claims equality with the displayed balance, so the mismatch looks like an error. It needs balances with more than two decimals, so the impact is small. One fix is to omit the number when Fable's own limit binds, for example \"All of the remaining Fable allowance is usable\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/conductor.test.ts",
+   "line": 567,
+   "lineEnd": 577,
+   "summary": "The test named \"is unknown exactly when the reset comparison is withheld\" checks only the withheld direction.",
+   "details": "Every case in the loop is an unknown one, asserting that `fableUsable` has `unknown` and `compareReset` is null. No case asserts that a known usable amount goes with a non-null comparison, so the \"exactly when\" in the title is not tested here. If `compareReset` later gained an extra precondition, this test would still pass while the documented claim that the amount is worked out only from readings the reset comparison accepts became false.\n\nAdd computable pairs such as `pair(90, 10)`, `pair(20, 40)` and `pair(20, 10)`, and assert that `compareReset(...)` is not null and that its `maxBefore` matches the usable amount."
+  }
+ ],
+ "summary": "I found no blocking defects. Extracting `weeklyPair()` preserves the preconditions of `compareReset()`, and the headline now reads the shared week from the same account as the Fable balance. Four non-blocking findings remain: \"All N% usable\" ignores an exhausted five-hour limit, a reported share of zero is described as unreported, the usable amount and the balance beside it round differently, and one equivalence test checks only one direction. No task spec was available, so I reviewed against the PR description and could not verify the success criteria independently. I read the changed source files in full but did not run the tests.",
+ "fileToolCalls": 4,
+ "usage": {
+  "promptTokens": 89874,
+  "completionTokens": 4656,
+  "cachedTokens": 50011,
+  "totalTokens": 94530
+ },
+ "promptChars": 77731
+}

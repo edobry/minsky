@@ -1,0 +1,49 @@
+{
+ "pr": 3943,
+ "merge": "611db4ec13896cc8e885bde0498f3810be2a9f96",
+ "run": 1,
+ "at": "2026-12-23T02:37:31.357Z",
+ "seconds": 27,
+ "files": 5,
+ "additions": 49,
+ "deletions": 61,
+ "diffChars": 8970,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behaviour: the shared `parsePositiveIntEnv` and `envFlag` match every deleted copy, all call sites in the touched files are updated, and `env.ts` has no imports, so the no-cycle claim holds. There are no blocking findings. Three non-blocking points remain: two inline copies of the `envFlag` rule in `start-command.ts`, no direct test for the strict `envFlag` contract that gates execute mode, and a re-export that appears to serve only a test. No task spec was available, so intent was judged from the PR description; I did not search the whole repository for other importers or read individual files under `docs/`.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/start-command.ts",
+   "line": 120,
+   "lineEnd": 121,
+   "side": "RIGHT",
+   "summary": "Two inline copies of the `envFlag` predicate remain in `start-command.ts`, so the consolidation is incomplete.",
+   "details": "The PR makes `envFlag` in `src/commands/ops/env.ts` the shared reader, but `start-command.ts` still derives the same exact `\"true\"`/`\"1\"` rule by hand in two places:\n\n1. `registerLoop()`: `const enabledStr = process.env[`${envPrefix}_ENABLED`] ?? \"false\"; const enabled = enabledStr === \"true\" || enabledStr === \"1\";`\n2. `adoptionSweeperTick()`: `process.env[\"ADOPTION_SWEEPER_EXECUTE\"] === \"true\" || process.env[\"ADOPTION_SWEEPER_EXECUTE\"] === \"1\"`\n\nThe PR's grep evidence only matches named `function` declarations, so it cannot see these. If `envFlag` is later changed, `*_ENABLED` and `ADOPTION_SWEEPER_EXECUTE` would diverge from the other execute flags.\n\nBoth can be replaced without changing behaviour: `envFlag(`${envPrefix}_ENABLED`)` and `!envFlag(\"ADOPTION_SWEEPER_EXECUTE\")`. This is non-blocking because the lines predate this PR, are untouched by it, and the description scopes the work to the duplicated named functions."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/env.ts",
+   "line": 30,
+   "lineEnd": 33,
+   "side": "RIGHT",
+   "summary": "The deliberately strict `envFlag` contract is now shared and exported, but has no direct test.",
+   "details": "The docblock says `envFlag` must stay stricter than `isTruthyEnvValue` so that existing deployments behave identically. It gates the write mode of two loops, `PACKAGE_LIFECYCLE_EXECUTE` and `REMAINDER_EXPIRY_EXECUTE`. A later cleanup that swaps in `isTruthyEnvValue` would make values such as `yes` or `TRUE` switch a shadow loop to execute.\n\n`src/commands/ops/` contains only `start-command.test.ts`, which covers `parsePositiveIntEnv` but not `envFlag`. The PR's 31 passing tests therefore do not directly exercise this contract. A small return-value test would pin it: `\"true\"` and `\"1\"` give true; `\"TRUE\"`, `\"yes\"`, `\"\"` and unset give false. The function body itself is unchanged from the two deleted copies, so there is no regression here."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/start-command.ts",
+   "line": 55,
+   "lineEnd": 56,
+   "side": "RIGHT",
+   "summary": "The `parsePositiveIntEnv` re-export appears to exist only so a test can keep its old import path.",
+   "details": "The comment says the re-export is kept \"for existing importers\", but the only importer the PR description names is `start-command.test.ts`. Within `src/commands/ops/`, `index.ts` imports only `createOpsStartCommand`, and `toil-miner-tick.ts` imports from `./env`. I did not search the whole repository for other importers.\n\nIf there are none, importing `parsePositiveIntEnv` from `./env` in the test (or moving its `describe` block to an `env.test.ts`) would let the re-export be deleted and leave one import path for the helper."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 145456,
+  "completionTokens": 3257,
+  "cachedTokens": 91432,
+  "totalTokens": 148713
+ }
+}

@@ -1,0 +1,29 @@
+{
+ "id": 19,
+ "variant": "full",
+ "pr": 3905,
+ "at": "2026-12-23T06:48:04.355Z",
+ "seconds": 9,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | docs/architecture/hooks/context-fill-gauge.md lines 190-191 say in the present tense that the id appends `assumed (model <id> not in the window table)`, but `buildGaugeLine()` in .minsky/hooks/context-fill-gauge.ts emits `% ESTIMATED — <id> is not in the window table, so this is ... over an assumed ...`, and its comment names the quoted form as the replaced one. Lines 194-195 say the branch is 'long enough that' the marker reaches the percentage, while the code comment says the marker was deliberately moved onto the figure because a downstream caveat was read past. The diff shows this change introduced both: the old text used the past tense 'appended' and said the branch was lengthened 'so' the marker reaches the percentage. Only documentation is wrong; the id cap, the render probe and runtime behaviour are unaffected.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/context-fill-gauge.md",
+   "line": 190,
+   "lineEnd": 195,
+   "side": "RIGHT",
+   "summary": "The registration bullet presents a retired rendering as current and inverts why the ESTIMATED marker sits on the percentage.",
+   "details": "The doc says the rendered id 'appends `assumed (model <id> not in the window table)`' in the present tense. `buildGaugeLine()` in `.minsky/hooks/context-fill-gauge.ts` now emits `<pct>% ESTIMATED — <id> is not in the window table, so this is <n> tokens over an assumed <window>; ...`, and its comment names the quoted form as the one it replaced. The doc also says the branch is 'long enough that the ESTIMATED marker reaches the PERCENTAGE'; the old text said the branch was lengthened so that the marker would reach it, and the code comment gives the reason: a caveat downstream of the number was read past. Fix: quote the current rendering and state that the marker sits on the percentage because a caveat placed after the number was ignored. Runtime behaviour is unaffected."
+  }
+ ],
+ "fileToolCalls": 2,
+ "usage": {
+  "promptTokens": 35109,
+  "completionTokens": 1077,
+  "cachedTokens": 15410,
+  "totalTokens": 36186
+ }
+}

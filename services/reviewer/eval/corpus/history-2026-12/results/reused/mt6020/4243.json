@@ -1,0 +1,30 @@
+{
+ "pr": "4243",
+ "merge": "206f23e88",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/transcript-usage.ts",
+   "line": 357,
+   "summary": "The comment in `buildUsageReport` still says a record is listed \"for any line in the range\", which this PR makes false.",
+   "details": "The `records` step in `buildUsageReport` is commented `// Listed for any line in the range, or for owning a counted message`. With the new condition in `push()`, a file whose only in-range lines are `attachment` lines is no longer listed. The new test \"a range holding only the copied line lists no worker\" asserts exactly that.\n\nThe PR corrected the same sentence in `docs/conductor-demand.md` (\"any line\" became \"any activity\") and the `activityMs` doc comment, but missed this one. Suggested wording: `Listed for any activity in the range, or for owning a counted message`. This affects a comment only, not runtime behaviour. The line number is approximate because the comment is outside the diff hunks."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/transcript-usage.ts",
+   "line": 226,
+   "summary": "NEEDS VERIFICATION: can worker files also begin with copied `user` or `assistant` lines that keep the parent's old times?",
+   "details": "The guard excludes only `entry.type === \"attachment\"`. Any other timestamped line copied from a parent still sets `startMs` and still counts as presence in a range.\n\nThe module itself anticipates copied messages. The `dedupeMessages` comment says \"A main chat owns a message ahead of a worker that copied it\", and `\"fork\"` is in `BUILT_IN_AGENT_TYPES`. If such a worker file holds copied `user` or `assistant` lines with their original timestamps, it would still show an early `start`, the same symptom this PR fixes for attachments.\n\nI cannot read real transcripts, so I could not confirm that this happens. The PR says 41 worker records now start later, but does not say whether any worker still starts before its own first prompt. Could the author check that on the same fixed range? If some do, a follow-up task would fit, since the PR's stated scope is attachment lines."
+  }
+ ],
+ "summary": "The one-condition change does what the PR claims: `attachment` lines no longer affect `start`, `lastActivity` or presence in a range. Reading `push()` and `buildUsageReport` in full, I found that token counting, ownership, `cutOff` and `turnEnded` do not depend on the guarded block, and a record that owns messages still gets a non-null start. There are two non-blocking findings: a stale comment in `buildUsageReport`, and an open question about whether other copied line types can still make a worker appear to start early. No task spec was available, so I reviewed against the PR description only, and I could not independently check the test runs or real-transcript figures. The PR can proceed.",
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 66114,
+  "completionTokens": 2040,
+  "cachedTokens": 38267,
+  "totalTokens": 68154
+ },
+ "promptChars": 49464
+}

@@ -1,0 +1,48 @@
+{
+ "pr": "4299",
+ "merge": "6682e01a7",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/cockpit-ui.md",
+   "line": 202,
+   "lineEnd": 204,
+   "summary": "The operator guide documents which services turn the plant board header to degraded, and this PR changes that set without updating it.",
+   "details": "`docs/cockpit-ui.md` §Plant Board → \"Reviewer bot status dot\" explains how a dot gets its state and which services drive the header:\n\n> an unhealthy reviewer turns the board header to degraded, like the MCP server, embeddings and Postgres.\n\nAfter this PR, `useSystemHealth.ts` also includes `opsDaemonHealthy` in `anyUnhealthy`, so that list is incomplete. The new dot is not described anywhere in the Plant Board section. The guide's only ops daemon description is the Services page card.\n\nThe missing semantics are not guessable from the board:\n- **Amber covers four card states:** `Loop needs attention`, `Out of date`, `Unreachable` and `Down`. A failing background loop on a running daemon therefore reads as \"system degraded\".\n- **\"Down\" differs by page:** it is amber on the board and red on the Services page.\n- **The exact state is only in the hover text.**\n\n**Fix:** add a short \"Ops daemon status dot\" subsection beside the reviewer one, covering the source widget, the state mapping, the header effect, the meaning of unknown and the hover text. Add the ops daemon to the header list in the existing sentence."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/hooks/useSystemHealth.ts",
+   "line": 179,
+   "side": "RIGHT",
+   "summary": "A single missed probe during a routine ops daemon restart turns the whole-board header to \"system degraded\".",
+   "details": "`overallStatus` returns `\"unreachable\"` as soon as `payload.health.ok` is false. The hook maps that to `\"unhealthy\"`, which sets the header to `degraded`.\n\nThe server widget deliberately debounces this case. `src/cockpit/widgets/daemon-status.ts` defines `DOWN_ANOMALY_AFTER_MS = 60_000` with the rationale: \"A daemon restarting itself onto new code is away for a few seconds, and one poll landing in that gap is not an outage.\" The board header bypasses that grace period, so a poll landing in a restart gap shows a system-level warning until the next 15s poll.\n\nThis matches how the MCP and reviewer sources behave, and the PR description discloses that any non-healthy state degrades the header, so it is not blocking. Consider whether the header should ignore a not-yet-`daemonDown` `unreachable` while the dot still shows it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/plant-flow/SupportNodes.tsx",
+   "line": 250,
+   "side": "RIGHT",
+   "summary": "The ops daemon's actual state is exposed only through a `title` on a non-focusable `div`, so keyboard and touch users cannot reach it.",
+   "details": "The code comment says the hover text exists because three dot colors cannot express the card's five states. That text is a `title` attribute on a plain, non-focusable `div`, and the colored dot is `aria-hidden=\"true\"`. Keyboard and touch users cannot distinguish `Down` from `Out of date`, and assistive technology support for `title` on a generic element is unreliable.\n\n`src/cockpit/CLAUDE.md` calls for accessibility-first primitives. The `aria-hidden` dot with no text alternative predates this PR for the other five services, so a shared fix would suit a follow-up. One option is visually hidden state text for every service row."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/hooks/useSystemHealth.ts",
+   "line": 60,
+   "side": "RIGHT",
+   "summary": "`opsDaemonStatus` is added to the public snapshot, but the plant board, the feature's consumer, never reads it.",
+   "details": "`PlantFlowPage.tsx` passes only `infra.opsDaemon` and `opsDaemonLabel` to the node. In the files reviewed, `opsDaemonStatus` is read only by `useSystemHealth.test.ts`. The snapshot therefore carries three representations of one fact: status, label and health.\n\nConsider dropping either `opsDaemonStatus` or `opsDaemonLabel`. For example, keep the status and derive the label from `STATUS_LABEL` at the render site. I did not sweep every `useSystemHealth` consumer in the repository."
+  }
+ ],
+ "summary": "The code is sound: it reuses the Services card's `overallStatus`, guards malformed payloads, and tests all five card states plus the unknown cases. One blocking issue remains: `docs/cockpit-ui.md` documents the plant board's dot semantics and which services degrade the header, and this PR changes both without updating it. Non-blocking notes cover header flicker during routine daemon restarts, hover-only access to the exact state, and a redundant snapshot field. No task spec was available, `docs/architecture/cockpit.md` was only partly read, and the screenshot was not inspected. The PR can proceed once the guide is updated.",
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 278446,
+  "completionTokens": 5224,
+  "cachedTokens": 172387,
+  "totalTokens": 283670
+ },
+ "promptChars": 59788
+}

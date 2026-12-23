@@ -1,0 +1,50 @@
+{
+ "pr": "4410",
+ "merge": "bf8f65f9e",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/backup.ts",
+   "line": 205,
+   "side": "RIGHT",
+   "summary": "When the database is unreachable, `assess` trusts another cluster's report again, so an active \"no full backup\" warning clears and the status reads healthy.",
+   "details": "`const report = database ? reportOf(sample.report, database.system) : sample.report;` filters the report only while the database answers. When `database` is `null`, the raw report is used, even though `before.system` already records which cluster was last seen.\n\nFailure sequence, starting from the PR's own scenario (cluster replaced while the backup container is stopped):\n\n1. `watch` sees cluster `8`, while `report.json` is still about cluster `7`. After four looks the problems are `[\"stopped\",\"none\"]`.\n2. One look fails to reach the database, so `database` is `null`.\n3. `report` is now cluster 7's report, so `newest` is defined and `found.none` is `false`. `stopped` is also `false`, because it requires `database !== null`.\n4. `database` needs four looks before it warns. If cluster 7's report has no problem of its own, `warnings` is `[]` for up to three looks. `healthy()` returns `true` and `watch` logs `Backup OK`, although cluster 8 has no backup.\n5. The `none` count was dropped, so it needs four consecutive reachable looks again. A flapping connection can keep suppressing it.\n\nThis contradicts the PR's claim that \"A report about another cluster counts as no report, in the warnings\". The new test `a report about another database counts as no report` only covers a reachable database.\n\n**Suggested fix:** use the last known cluster when the database does not answer:\n\n```ts\nconst system = database?.system ?? before?.system;\nconst report = system ? reportOf(sample.report, system) : sample.report;\n```\n\nAdd a test that observes four looks of cluster `8` with cluster `7`'s report, then `{ database: null }`, and expects the `none` problem to remain."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/backup.ts",
+   "line": 120,
+   "lineEnd": 121,
+   "side": "RIGHT",
+   "summary": "The comment says removal happens here only for lack of room, but it also happens while a failed backup is in its retry backoff.",
+   "details": "The line above returns only when `room && retry`. The fallthrough `return expired ?? { kind: \"wait\" }` is therefore also reached when `room` is true and `retry` is false. The comment `Without room for the new copy, removing what has expired is what makes some` describes only one of the two cases.\n\nThe removal itself looks safe, because `expired` still requires a proven newest backup and keeps the two newest that passed. It is still a behavior change: previously nothing was removed during the backoff. No test covers it, and `BACKUP.md` mentions only the disk limit and missing room. Either state both cases in the comment or return `expired` only when `!room`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/BACKUP.md",
+   "line": 114,
+   "lineEnd": 115,
+   "side": "RIGHT",
+   "summary": "The new disk-limit bullet reads against the unchanged sentence \"No finished backup is removed to make room\".",
+   "details": "The same list still says \"At either limit the backup stops and warns. No finished backup is removed to make room.\" The new bullet says that at the disk limit \"what has expired is still removed\". An expired backup is a finished backup, so someone reading this during a disk-full incident gets two answers.\n\nThe PR description acknowledges the tension, but a reader of the runbook does not see that explanation. Changing the old sentence to \"No backup that is still needed is removed to make room\" would settle it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/backup.ts",
+   "line": 654,
+   "side": "RIGHT",
+   "summary": "No repeatable check covers the wiring that ends the process on a cluster change; `backup-rehearsal.ts` has no phase for it.",
+   "details": "The unit tests exercise `ownCluster` with injected functions. The behavior that matters is in `run()`, `receive()` and `cycle()`: `process.exit(1)`, the container restart, and the new folder being used. Only the one-off manual run in the PR description covers that.\n\n`backup-rehearsal.ts` lists the phases `stop`, `fail`, `sleep`, `limit`, `idle`, `interrupt`, `crash` and `full`. None replaces the database with a new `initdb` cluster. Since the PR calls this a condition for the Minikube move, a follow-up phase that swaps the cluster and checks that the old folder stops growing while the new one gets a tested backup would keep it from regressing."
+  }
+ ],
+ "summary": "The main mechanism holds up on reading: the backup process re-checks the cluster identifier before it writes, filters foreign backups, and records restore tests before starting them. One blocking gap remains in `assess`: when the database is unreachable, another cluster's report is trusted again. An active \"no full backup\" warning then clears, and the status can read healthy for up to three looks. The fix is small: fall back to `before.system`, and add a test. The non-blocking findings cover a comment narrower than its code, two sentences in `BACKUP.md` that read against each other, and the lack of a rehearsal phase for a cluster swap. No task spec was provided, so I reviewed against the PR description, and I ran nothing.",
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 159769,
+  "completionTokens": 6492,
+  "cachedTokens": 94624,
+  "totalTokens": 166261
+ },
+ "promptChars": 68525
+}

@@ -1,0 +1,34 @@
+{
+ "pr": "4213",
+ "merge": "fb6bb0909",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/sweepers.test.ts",
+   "line": 756,
+   "lineEnd": 757,
+   "side": "RIGHT",
+   "summary": "The dropped-timer watchdog test has the same stall sensitivity this PR fixes, and the PR's Known limitation section does not list it.",
+   "details": "`force-restarts a sweep whose underlying timer was silently dropped, within one meta-cadence` still uses real timers. It sleeps 10 ms, then asserts `expect(callCount).toBe(countAfterBoot)`. Its comment says the window is \"well under the 30ms/20ms stall/scan thresholds\", so the check \"doesn't race the watchdog's own recovery\". That holds only if the event loop is not stalled.\n\nFailure scenario, from reading the code (I did not execute it):\n1. `startSweepMetaWatchdog(20)` arms a scan due at about 20 ms.\n2. The process pauses for about 40 ms before the 10 ms sleep is armed, so the sleep becomes due at about 50 ms.\n3. The overdue scan runs first and sees `lastAttemptAt` more than 30 ms old.\n4. It calls `entry.restart(\"meta-watchdog\")`, which fires an immediate tick, so `callCount` increases and the assertion fails.\n\nThe PR body names only `AT3: a registrant reporting progress inside its budget is never restarted` as a remaining weak test. This one has a much smaller margin (tens of ms, against 400 ms for AT3).\n\nThe test is unchanged here, so this does not block. Suggested follow-up: convert it to `createVirtualTime()` with the parameters this PR adds, and track it together with AT3."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/sweepers.ts",
+   "line": 1075,
+   "lineEnd": 1080,
+   "side": "RIGHT",
+   "summary": "The watchdog's injected `nowMs` is compared with stamps from every registrant, but `registerSelfSchedulingSweep` still stamps from `Date.now()`, so a mixed-clock test would pass vacuously.",
+   "details": "`runCheck` scans the whole `sweepLivenessRegistry` using the injected `nowMs`. Only `createIntervalSweeper` gained a matching clock (`watchdogNowMs`). `registerSelfSchedulingSweep` still uses `Date.now()` for `registeredAtMs`, for `lastAttemptAtMs` in `restart`, and in `noteProgress`, `noteSuccess` and `noteFailure`.\n\nIf a test passes a virtual `nowMs` starting at 0 while a self-scheduling entry is registered, `staleMs` is hugely negative and the entry can never be flagged. A \"never restarted\" assertion would then pass without checking anything. The same happens to an interval sweep whose author passes `timers` and `guardNowMs` but forgets `watchdogNowMs`. The new healthy-watchdog test acknowledges this hazard in a comment and guards against it with exact stamp assertions, but the `SweepMetaWatchdogOptions.nowMs` doc does not mention it.\n\nProduction is unaffected when the defaults are used. Suggested follow-up: when AT3 is converted, add the same optional clock to `SelfSchedulingSweepOptions`. Also state in the `nowMs` doc that every active registrant must be stamped from the same clock."
+  }
+ ],
+ "summary": "I found no blocking issues. I traced both converted tests and the new stall test against the guard, timeout and watchdog code in `src/cockpit/sweepers.ts`, and their exact assertions match the implementation; the production change is limited to optional parameters with system defaults. Two follow-ups are worth tracking: the dropped-timer watchdog test has the same stall sensitivity and is missing from the Known limitation section, and self-scheduling registrants still stamp from `Date.now()`, so they cannot be tested safely with the new `nowMs`. No task spec was supplied, so I could not check the success criteria and acceptance tests the PR body cites. I also did not run the tests, check the CI figures, or inspect the production callers of `startSweepMetaWatchdog`.",
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 245677,
+  "completionTokens": 6275,
+  "cachedTokens": 153877,
+  "totalTokens": 251952
+ },
+ "promptChars": 63188
+}

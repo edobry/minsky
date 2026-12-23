@@ -1,0 +1,32 @@
+{
+ "pr": "4300",
+ "merge": "6955588c9",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.test.ts",
+   "line": 45,
+   "lineEnd": 48,
+   "side": "RIGHT",
+   "summary": "The comment says the fake client \"gets no variable from the checker\", which is not literally true.",
+   "details": "`command()` in `scripts/refresh-claude-usage.ts` starts the client through `env -i` with `HOME`, `PATH` and `USER`, and the fake client reads `process.env.HOME` on its second statement. The real reason for writing the shift into the source is that only those three variables are forwarded, so `MINSKY_TEST_CLOCK_SHIFT_DAYS` never arrives.\n\nSuggested wording: \"the checker passes the fake client only `HOME`, `PATH` and `USER`, so the shift is written into the source\". The code itself is correct."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/run-tests-clock-shifted.ts",
+   "line": 350,
+   "summary": "The runner's failure message gives only two causes for a red shifted run and omits the one this PR fixes: a child process left on the real clock.",
+   "details": "The final `::error::` text says each failure is \"either a fixture pinned to an absolute instant that will detonate\" or \"a case the shim cannot represent — in which case add it to `tests/clock-shift-exemptions.ts`\". The job summary says the same.\n\nThe mt#5885 failure was neither. The test process was shifted and its children were not, and the fix was to call `installClockShift` in each child. Someone following the current message could exempt such a file and lose its coverage.\n\nThis PR documents the remedy in the `tests/clock-shift.ts` header, but the nightly log does not point there. A follow-up could add this third cause to the message. The line number is approximate; the text is in the `failures.length > 0` branch."
+  }
+ ],
+ "summary": "I found no blocking defect. The shift is installed before the checker's modules load in both checker snippets, and before the fake client's body runs. The prefix is empty when the variable is unset, and the pin is computed after the fake client file is written, so its changed size does not matter. The two findings are an imprecise comment and a pre-existing gap in the nightly runner's failure message. I could not run the tests, so the pass/fail table is the author's evidence. No task spec was supplied, so no criteria were verified; by the PR's own account, criterion 4 (one whole clock-shifted run) is still open and needs a manual dispatch on the branch or after the merge.",
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 266579,
+  "completionTokens": 3137,
+  "cachedTokens": 183091,
+  "totalTokens": 269716
+ },
+ "promptChars": 50412
+}

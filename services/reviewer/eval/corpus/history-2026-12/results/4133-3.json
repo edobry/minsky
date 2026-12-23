@@ -1,0 +1,49 @@
+{
+ "pr": 4133,
+ "merge": "dd30e03054e2f50520dd7d432601168b48ac5f3e",
+ "run": 3,
+ "at": "2026-12-23T03:12:11.763Z",
+ "seconds": 51,
+ "files": 9,
+ "additions": 227,
+ "deletions": 102,
+ "diffChars": 33562,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues, and the PR can proceed. The planning skill, escalation skill and work-completion rule now consistently keep the turn active on a blocking Ask, and the source and generated hunks match in the diff. The guidance agrees with the `asks.create` and `asks.wait-for-response` handlers I read and with `docs/background-polling.md`. Three non-blocking points remain: the missing-support path leaves the decision only in chat, the closeout is ambiguous for Asks filed by another conversation, and the new tests do not pin the claim-before-acting text. No task spec was supplied, so I could not verify the SC/AT claims, and I did not independently confirm the reported test runs, the native-caller evidence or the `waiterId` parameter on `asks.list`.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/work-completion.mdc",
+   "line": 21,
+   "lineEnd": 22,
+   "side": "RIGHT",
+   "summary": "When tool support is missing, the operator decision is reported only in chat and no Ask is filed. This conflicts with the planning closeout's requirement to use the Ask substrate.",
+   "details": "The new text says that if a schema field is still missing after reconnecting, the agent should \"pause the gated action and report the missing support\". It does not say what happens to the decision itself.\n\n`.minsky/skills/plan-task/act-on-results.ts` still says the closeout MUST route a principal-owned decision through the Ask substrate, because \"chat prose evaporates and never reaches the attention surface\". That same paragraph now tells the agent to follow this rule before filing.\n\n**Failure scenario:** a pre-existing conversation holds stale schemas, which is the case the PR description cites as motivation. A principal decision gates everything, so the agent files nothing and leaves a chat message. Before this PR it would have filed a normal Ask that appeared in the operator inbox.\n\nThe PR description says no filing in this case is deliberate (AT2), so I am raising this as a question. Would an ordinary asynchronous Ask, explicitly marked as unable to authorize continuation, be better than none? If not, please state in the skill that this case is an exception to the Ask-or-cite-ask requirement."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/plan-task/act-on-results.ts",
+   "line": 176,
+   "lineEnd": 180,
+   "side": "RIGHT",
+   "summary": "The closeout tells the agent to renew the wait on a cited existing Ask, but an Ask filed by another conversation has no receipt this agent can use.",
+   "details": "The closeout allows citing \"the id of an existing open ask that covers it\", then says to \"keep the turn active and renew the wait on that same Ask\". Step 4 of the failure branch similarly says to keep an existing Ask's \"id and original receipt\". Both assume the current agent filed the Ask.\n\nAn existing Ask may instead have been filed by another conversation. In that case `work-completion.mdc §Blocking operator Asks` says a read-only wait cannot claim a decision and that the agent should stop on a missing receipt. `docs/background-polling.md` §2.13a also limits adoption to the owner. Read literally, the skill could keep an agent polling a wait whose answer it can never act on.\n\nThe referenced rule does resolve the conflict, so this does not block. A short clause here would remove the ambiguity, for example: \"If you do not hold its receipt, cite the Ask, report the gap and do not wait on it.\" `escalation-packaging/SKILL.md` already carries the equivalent sentence."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/domain/plan-task-halt-citation.test.ts",
+   "line": 69,
+   "lineEnd": 83,
+   "side": "RIGHT",
+   "summary": "The new tests check for isolated phrases and leave the claim-before-acting and missing-receipt safety text unpinned.",
+   "details": "The new `describe` block mostly asserts short substrings such as `\"renew\"`, `\"reconnect\"`, `\"before filing\"` and `\"progress update\"`. Text with the opposite meaning could still satisfy several of them.\n\nThe safety-critical parts of the protocol are not asserted on any surface:\n\n- `claim: true` is required before acting.\n- Read-only results never authorize continuation.\n- The schema check names the required fields (`blocking`, `waiterId`, `claim`).\n\nDeleting any of these from the rule and recompiling would leave this block green. Consider pinning those policy phrases, as the file already does for `CITATION_MARKER` and `NON_PROVENANCE_MARKER`.\n\nThe file header also still says \"Two distinct guards live here\" and labels them `describe` #1 and #2. Inserting this block first makes those ordinals wrong."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 322157,
+  "completionTokens": 6088,
+  "cachedTokens": 228347,
+  "totalTokens": 328245
+ }
+}

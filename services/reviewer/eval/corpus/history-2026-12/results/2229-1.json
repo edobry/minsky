@@ -1,0 +1,83 @@
+{
+ "pr": 2229,
+ "merge": "af411c9d04ee412be39cccf6413bf9c2d6adc29b",
+ "run": 1,
+ "at": "2026-12-23T03:32:17.615Z",
+ "seconds": 44,
+ "files": 2,
+ "additions": 222,
+ "deletions": 3,
+ "diffChars": 11438,
+ "event": "REQUEST_CHANGES",
+ "summary": "The `needsAll` change is small and correct for printing the version, but it breaks an unexamined dependency: `scripts/measure-compile-compat.ts` uses `--version` specifically to force-load every lazy command group, and will now report a false green. The new harness's header also asserts the ~660ms eval premise that this PR refutes. In addition, the harness never times the composition and shared-command graphs loaded on every invocation, so the \"no large eval lever\" conclusion is not supported by its data. These three issues should be fixed before merge. No task spec was available, so spec criteria were not verified, and most files under `docs/` were not checked.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cli.ts",
+   "line": 185,
+   "lineEnd": 189,
+   "side": "RIGHT",
+   "summary": "Dropping `--version` from `needsAll` silently guts the `--compile` regression probe in `scripts/measure-compile-compat.ts`, which relies on `--version` loading every lazy command group.",
+   "details": "`scripts/measure-compile-compat.ts` (not touched by this PR) depends explicitly on the behavior removed here. Its header says:\n\n> `--version` sets `needsAll=true` in cli.ts (src/cli.ts ~L144-150), which force-runs EVERY lazy command-group `await import(...)` ... so this is the MOST comprehensive dynamic-import probe, not the weakest.\n\nThe code repeats the assumption: the comment `` `--version` force-loads every lazy command-group import (needsAll=true) `` and the probe label `\"A binary '--version' (loads all lazy imports)\"`.\n\n**Failure scenario:** a lazy import such as `./commands/mcp/index` or `./commands/context/index` stops resolving or crashes in a compiled binary. Before this PR, Run 1 failed. After it, `--version` imports none of the ten groups, prints `1.0.0`, and the script reports `[OK] ... (loads all lazy imports)` with exit 0. Run 2 (`tasks --help`) does not cover the gap, because `argv[2] === \"tasks\"` loads only the shared commands. The probe is now a false green.\n\nThe PR body notes that `scripts/smoke-*` and `scripts/measure-*` use `--version`, but uses that only to argue the hot path is unaffected. It does not check what those scripts relied on. `scripts/smoke-cli-outside-repo.ts` also runs `--version`, so its check from a non-git directory no longer exercises the ten groups either.\n\n**Fix:** switch the Run 1 probe to `--help`, which still sets `needsAll`, with a suitable output check (for example, that the `mcp` and `cockpit` commands are listed). Update the header, inline comment and label. Consider adding a `--help` check to `smoke-cli-outside-repo.ts`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/measure-eval-attribution.ts",
+   "line": 7,
+   "lineEnd": 18,
+   "side": "RIGHT",
+   "summary": "The new harness's header states as fact the ~660ms eval-layer premise that this same PR says it refuted.",
+   "details": "The header says mt#3006 \"proved it is EVAL-bound\" and that \"the remaining ~660ms is module top-level EVALUATION that runs during bun's evaluation of the module graph\". It then says the harness \"attributes that uninstrumented eval cost\".\n\nThe PR description concludes the opposite: the ~780ms layer was \"largely a measurement artifact\" of `--version` tripping `needsAll`, eager module EVAL is ~114ms, and \"**There is no ~660ms eval lever.**\" The `~775ms` `version - runtime` figure is also out of date after this change (the PR reports 385ms).\n\nThis is the permanent documentation of a reusable tool. A future reader will be sent after the same non-existent lever, which is the mistake the task was meant to end.\n\n**Fix:** rewrite the section to present ~660ms as the original hypothesis, state that it was refuted and why (`needsAll`), and give the measured result."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/measure-eval-attribution.ts",
+   "line": 100,
+   "lineEnd": 109,
+   "side": "RIGHT",
+   "summary": "The harness stops at `setupConfiguration()` and never measures the module graphs that every CLI invocation loads next, so its fidelity claim and the \"no large eval lever\" conclusion are unsupported.",
+   "details": "The header claims the measured deltas are \"exactly what the real boot pays, in the real order\". The sequence ends at `call:setupConfiguration()`, but in `src/cli.ts` every narrow command, and `--version`, then unconditionally runs:\n\n1. `await import(\"./composition/cli\")` and `createCliContainer()` in `main()`. This statically imports `@minsky/domain/composition/domain`.\n2. `await import(\"./adapters/shared/commands/index\")` in `createCli()`. That file statically imports about 40 command-group modules (git, tasks, session, ai, knowledge, memory, transcripts, observability and others).\n3. `registerAllSharedCommands(container)` and `cliFactory.registerAllCommands(cli)`.\n\nNone of this is timed. The PR body nevertheless says that within the narrow ~365ms, app-graph EVAL is \"only ~114ms; the rest is bun-startup + bundle-parse before `cli_top`\". That does not follow: the remaining ~250ms also contains the evaluation of the shared-command and composition graphs, which occurs after `cli_top`. A substantial eval lever on the path hooks actually use could sit there, and this tool would not show it.\n\n**Fix:** add steps for `../src/composition/cli`, `../src/adapters/shared/commands/index` and the registration calls, then re-run and correct the conclusion if the numbers change. If the scope is meant to be static imports only, say so in the header and output title, and withdraw the claim that the remainder is startup and parse."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cli.ts",
+   "line": 172,
+   "lineEnd": 179,
+   "side": "RIGHT",
+   "summary": "The comment says `--version` needs \"zero commands registered\", but `--version` still loads and registers every shared command and builds the DI container.",
+   "details": "The guard changed here only skips the ten non-shared groups. Before reaching it, `main()` has already run `createCliContainer()`, and `createCli()` has awaited `import(\"./adapters/shared/commands/index\")`, `registerAllSharedCommands(container)` and `cliFactory.registerAllCommands(cli)`.\n\nBy the comment's own reasoning, that work is also unnecessary for printing `1.0.0`. The PR title (\"stop --version loading every command\") overstates the result in the same way. Consider rewording the comment to say shared commands are still loaded, or tracking an early version exit as a follow-up."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-eval-attribution.ts",
+   "line": 200,
+   "lineEnd": 208,
+   "side": "RIGHT",
+   "summary": "`--n` is not validated, so invalid values are reported as \"no successful iterations\".",
+   "details": "`parseInt(\"abc\", 10)` gives `NaN`. The loop condition `i < NaN` is false, so nothing runs, and the script prints `NaN cold iterations` followed by `no successful iterations` and exits 1. `--n=0` and negative values behave similarly. This looks like a measurement failure instead of a bad argument.\n\nThe sibling `scripts/benchmark-cold-boot.ts` rejects these with `Invalid --n`. Mirroring that check would be consistent."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-eval-attribution.ts",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The new script is not listed in the `scripts/README.md` index.",
+   "details": "`scripts/README.md` has a \"Measurement / benchmark / monitoring\" table that lists sibling scripts such as `measure-adapter-costs.ts` and `measure-source-only.ts`. The new harness is described as reusable but has no entry. The index is a dated audit and already omits `benchmark-cold-boot.ts` and `measure-compile-compat.ts`, so this is a discoverability note, not a merge blocker."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cli.ts",
+   "line": 171,
+   "side": "RIGHT",
+   "summary": "Command detection reads only `process.argv[2]`, so a leading global option prevents non-shared command groups from being registered.",
+   "details": "With `minsky --non-interactive mcp start`, `requestedCommand` is `\"--non-interactive\"`. `needsAll` is false and no group matches, so the `mcp` group from `./commands/mcp/index` is never added. `minsky --non-interactive --help` likewise renders help without the ten non-shared groups. `--non-interactive` is a declared root option, so this is a valid invocation shape.\n\nThis PR did not introduce the behavior. Suggest a follow-up that finds the first non-option argument."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 161264,
+  "completionTokens": 5772,
+  "cachedTokens": 97319,
+  "totalTokens": 167036
+ }
+}

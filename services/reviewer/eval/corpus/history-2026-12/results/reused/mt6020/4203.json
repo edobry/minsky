@@ -1,0 +1,52 @@
+{
+ "pr": "4203",
+ "merge": "8ccdb6871",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/plan-task/gate-battery.ts",
+   "line": 112,
+   "lineEnd": 115,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: the skills stop only on `truncated: true`, so would a server that predates or drops `summary` pass the sweep on a silent 30-PR cut?",
+   "details": "Both skills (`.minsky/skills/plan-task/gate-battery.ts:112` and `.minsky/skills/implement-task/skill.ts:72`) treat the sweep as incomplete only when the result has `truncated: true`.\n\nThe default (non-summary) result in `executeChangesetList` has no `truncated`, `limit` or `summary` field, and it is capped at 30 PRs (`limit: ... || 30`). If the connected MCP server predates this change and ignores the unknown `summary` argument, the agent gets at most 30 PRs and no truncation signal. By the skill's literal text, the check then passes. The skill text and the hosted server deploy separately, so this window can occur right after merge.\n\nI could not verify whether the MCP layer rejects or strips unknown arguments. If it rejects them, this risk does not exist.\n\nThe result already echoes `summary: true`, but neither skill uses it. Suggested wording: require `summary: true` and `truncated: false` in the result, and treat anything else, including `success: false`, as an incomplete sweep."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/changeset/changeset-commands.ts",
+   "line": 299,
+   "lineEnd": 327,
+   "side": "RIGHT",
+   "summary": "No test covers the new summary branch in `executeChangesetList`, including its override of the default limit of 30.",
+   "details": "The new tests cover `GitHubChangesetAdapter.listSummaries` and the pure `toChangesetSummaryResult`, but not the handler code that joins them. That code does one subtle thing: it spreads `listOptions`, where `limit` is already defaulted to 30, and then overrides it with the raw `params.limit` so the adapter can apply 100.\n\nIf a later cleanup passes `listOptions` directly, summary mode falls back to 30 PRs and every current test still passes. The live run in the PR body would not catch it either: it had 22 PRs, below both limits, and the reported evidence does not state the returned `limit`.\n\nReading the code, the current behavior is correct, so this is a regression-protection gap and not a defect. A small pure function that builds the summary list options from `params` could be tested by its return value, without patching the service."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/implement-task/skill.ts",
+   "line": 72,
+   "lineEnd": 74,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: with `repo` omitted, does `changeset_list` always resolve to the repository of the task being checked?",
+   "details": "The new skill text names only `status` and `summary`. Without `repo`, `resolveChangesetRepoUrl` falls back to `getRepositoryBackendFromConfig()`, which is the server's ambient repository.\n\nOn a server that handles tasks from more than one project, or whose configured repository differs from the task's, the sweep could return a clean list for the wrong repository. The same applies to `.minsky/skills/plan-task/gate-battery.ts:112`.\n\nI did not verify how hosted or multi-project servers set the ambient repository. The result includes `repository`, so one option is to tell the agent to confirm that field, or to pass `repo` when the task belongs to another project."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/changeset/adapters/github-adapter.ts",
+   "line": 411,
+   "lineEnd": 439,
+   "side": "RIGHT",
+   "summary": "The `merged`, `closed` and `draft` status filters are not applied precisely, and summary mode inherits this.",
+   "details": "`listPulls` only maps `status` to GitHub's `open`/`closed`/`all` state and never filters the returned PRs by their computed status:\n\n- `status: \"merged\"` also returns PRs that were closed without merging.\n- `status: \"closed\"` also returns merged PRs.\n- `status: \"draft\"` returns every open PR.\n- `includeClosed` is accepted by the command but never read here.\n\nThis logic was moved unchanged from `list()`, so this PR did not introduce it. The `status: \"open\"` call used by the skills is not harmed: it returns open PRs including drafts, which is what a collision sweep needs. Summary mode does make the mismatch easier to see, because each row now shows a `status` that can contradict the requested filter. A follow-up task could filter on `changesetStatusOfPR(pr)`."
+  }
+ ],
+ "summary": "I found no blocking defects. Summary mode makes one `pulls.list` request with no per-PR requests, measures truncation before the client-side filters, and the `listPulls` extraction keeps the previous filtering behavior of `list()`. The non-blocking findings are that the skills never check the echoed `summary` flag, the handler's limit override is untested, and the sweep relies on the server's ambient repository; the imprecise status filters are pre-existing. No task spec was available, so I verified no success criteria. I also could not sweep the repository for other `list_pull_requests` references, because directory listings came back empty and large skill files were returned only as previews.",
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 169324,
+  "completionTokens": 4854,
+  "cachedTokens": 112658,
+  "totalTokens": 174178
+ },
+ "promptChars": 74919
+}

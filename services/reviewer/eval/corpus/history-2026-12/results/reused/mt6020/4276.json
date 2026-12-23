@@ -1,0 +1,50 @@
+{
+ "pr": "4276",
+ "merge": "876cdff4c",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/hooks/pre-commit-typecheck.ts",
+   "line": 42,
+   "lineEnd": 53,
+   "side": "RIGHT",
+   "summary": "Editing `tsconfig.scripts.json` or `tsconfig.hooks.json` does not type-check the project that file defines, and the root `bun.lock` input can never select anything.",
+   "details": "`selectTypecheckTargets` adds a project only when a staged path starts with one of its `OWN_FOLDERS` prefixes. The entries for the two root-level projects omit their own config files:\n\n- `\"tsconfig.scripts.json\"` lists `scripts/` and four build configs, but not `tsconfig.scripts.json`.\n- `\"tsconfig.hooks.json\"` lists three `.minsky/` folders, but not `tsconfig.hooks.json`.\n\n**Failure scenario:** a commit stages only `tsconfig.hooks.json`, for example changing `types` or adding a directory to `include`. `isTypecheckInput` returns true because it is JSON, but no prefix matches. The step runs only root and cockpit-web, neither of which reads that file, and prints `TypeScript compilation passed`. CI then fails `typecheck:hooks`. This is the local-pass/CI-fail gap the PR sets out to close. The package projects do not have it, because `packages/domain/tsconfig.json` falls under `packages/domain/`.\n\nThe documented \"Left to CI\" exception does not cover this. It describes a change in one folder breaking a project *elsewhere*, whereas this is the project's own definition. `docs/development-workflow.md` also promises a check when the commit \"stages a file of theirs\".\n\nThe same prefix filter makes the `bun.lock` branch of `isTypecheckInput` (line 70) ineffective for the root lockfile. `\"bun.lock\"` starts with none of the listed prefixes, so a dependency bump adds no project, although the header comment and the PR table name `bun.lock` as a trigger. The unit test checks `isTypecheckInput(\"bun.lock\")` in isolation, so it does not reveal this. The root `package.json` and the base `tsconfig.json`, which all four projects extend, behave the same way.\n\n**Fix:** always treat a project's own tsconfig as its input, e.g. `file === p.tsconfig || folders.some((f) => file.startsWith(f))`. For the shared inputs (`bun.lock`, `package.json`, `tsconfig.json`), either select every added project or remove `bun.lock` from the predicate and the docs and list these files under \"Left to CI\". Add `tsconfig.hooks.json`, `tsconfig.scripts.json` and `bun.lock` rows to the `test.each` table in `pre-commit-typecheck.test.ts`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/pre-commit-typecheck.ts",
+   "line": 138,
+   "side": "RIGHT",
+   "summary": "Running checkers in parallel keeps the 60 s per-check timeout, and the PR's own loaded-machine timings come close to it.",
+   "details": "Each checker still gets `TYPECHECK_TIMEOUT_MS`, which is `60_000` in `src/hooks/pre-commit-subprocess-failure.ts`. Previously the two checks ran one after the other, each with the machine's cores to itself. Now up to three compete for them.\n\nThe PR reports step times of 44 to 51 s under load, with 50.6 s for a `packages/domain` commit. If one checker accounts for most of that, it has roughly 10 s of margin, and a timeout blocks the commit with no override. The step time does not show how long each checker took, so I could not determine the actual margin.\n\nThe new `label: ok (Ns)` output already gives per-project durations. Could those be recorded for the loaded runs and used to confirm or raise the budget?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/pre-commit-typecheck.ts",
+   "line": 89,
+   "side": "RIGHT",
+   "summary": "`selectTypecheckTargets` discards the `skipped` list, so a project that could not be checked is dropped without a message.",
+   "details": "`listTypecheckProjects` returns `{ projects, skipped }`, and `validate.typecheck` reports the skips to its caller. The hook destructures only `projects`. Today the only expected skip is `infra/`, which `EXCLUDED_PREFIXES` leaves to CI anyway, so nothing is lost yet.\n\nA future standalone project with its own uninstalled `package.json`, outside the excluded prefixes, would silently not run. That contradicts the comment on `EXCLUDED_PREFIXES` (\"a new project is checked unless someone says otherwise\"). The `OWN_FOLDERS` completeness test would not catch it either, because it only sees returned targets.\n\nConsider returning the non-excluded skips alongside the targets, so the caller can report them and a test can assert on the returned value."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/pre-commit-typecheck.test.ts",
+   "line": 61,
+   "lineEnd": 67,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can `withRepo`'s git commands reach the real repository when the suite runs from pre-push with `GIT_DIR` set?",
+   "details": "`withRepo` runs `git init` and `git add` through `execFileSync` with only `cwd` set, so the child inherits any repo-local git variables. An inherited `GIT_DIR` or `GIT_INDEX_FILE` takes precedence over `cwd`, and the fixture files would then be staged somewhere other than the temporary repo.\n\nThe pre-commit related-test path is safe, because `relatedTestEnv()` in `scripts/run-related-tests.ts` unsets these variables (mt#5381). The pre-push path is not scrubbed the same way: `scripts/run-tests-gated.ts` passes only `{ AGENT: \"1\" }` over `process.env`, and `machineSettings` does not remove `GIT_*`.\n\nI could not verify whether git exports `GIT_DIR` to pre-push in the checkouts used here (a linked worktree is the likely case), or whether other git-using tests already have this exposure. Passing an `env` without the `GIT_REPO_LOCAL_ENV_VARS` names to the fixture's git calls would protect the setup. The step's own `runGitArgv` call would need the same variables absent."
+  }
+ ],
+ "summary": "The shared project list, the parallel runner and the nested-test timeout fix look sound, and the folder table matches the source folders in the tsconfigs. One gap blocks merge: staging `tsconfig.scripts.json` or `tsconfig.hooks.json` never checks the project it defines, and a root `bun.lock` change selects nothing although it is documented as a trigger. The fix is small: match each project's own tsconfig, decide how shared inputs behave, and add test rows. Three non-blocking points cover the 60 s timeout margin under parallel load, silently discarded skips, and possible git environment leakage in the new test fixture. No task spec was available, so I reviewed against the PR description, and I did not verify the reported test runs or timings.",
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 413646,
+  "completionTokens": 7322,
+  "cachedTokens": 278826,
+  "totalTokens": 420968
+ },
+ "promptChars": 112771
+}

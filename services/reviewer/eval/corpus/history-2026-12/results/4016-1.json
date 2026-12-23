@@ -1,0 +1,75 @@
+{
+ "pr": 4016,
+ "merge": "3df5edf9166bdd20ec3615238f0ffcc7aa8c741f",
+ "run": 1,
+ "at": "2026-12-23T05:58:19.223Z",
+ "seconds": 87,
+ "files": 10,
+ "additions": 994,
+ "deletions": 133,
+ "diffChars": 96314,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ledger design is sound: sizing and granting happen under one lock, and `flock`-based crash recovery with inherited descriptors is well tested. Two problems should be fixed before merge. With the default `wait_s=0`, `reserve()` refuses whenever another process briefly holds the admission lock, which can abandon a matrix midway or defer a completed preflight on a host with free capacity. `matrix.py --wait-s` also launches after a wait of any length without repeating the evidence, subscription and unmanaged-Harbor checks. The non-blocking findings cover an inaccurate module docstring with an unreachable label path, misclassified orphaned jobs, over-reserved `./dev-pilot` sessions and a duplicated cap constant. No task spec was provided, so I reviewed against the PR description. I ran no tests and did not read `adapter.py`, `./screen` or `./live`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/capacity.py",
+   "line": 654,
+   "lineEnd": 666,
+   "side": "RIGHT",
+   "summary": "With the default `wait_s=0`, `reserve()` refuses a launch whenever another process momentarily holds the admission lock, even if the host has ample capacity.",
+   "details": "`reserve()` takes the admission lock with the non-blocking `_try_lock(a)`. When `wait_s=0` and the lock is busy, `clock() > deadline` is already true, so the loop goes straight to `raise CapacityError(... 'the host admission lock was held by another process')`.\n\nThis regresses the code it replaces. `launch_lock()` takes the same admission lock with a blocking `fcntl.flock(a, fcntl.LOCK_EX)`, and so does `_holding()`. Only a real capacity conflict used to refuse.\n\nThe lock is often busy in exactly the scenario this PR enables. `admitted()` holds it across `docker info/ps/stats/inspect` and then across the caller's `docker run`, which is bounded at 120s. A waiting `admitted()` retakes it every 5s for another set of Docker reads. `task_ceiling()` holds it for `docker update`. Other `reserve()` and `observe_view()` calls hold it for a full snapshot.\n\n**Failure scenarios, all with the default wait and plenty of free memory:**\n- A two-job `matrix.py --execute` finishes job 1. Job 2 calls `reserve()` while a neighbouring job admits a development container. Job 2 is refused and `run_jobs` returns 1, abandoning the rest of the matrix.\n- A task preflight completes its long `container_checks`, then `run_controls` hits the busy lock. The task is recorded `deferred` and the work is lost.\n- `./dev-pilot` refuses for the same reason.\n\nThe README and docstrings say a launch refuses when its reservation does not *fit*. This path refuses without looking at capacity.\n\n**Fix:** treat acquiring the lock separately from waiting for capacity. For example, give lock acquisition its own bounded grace, as `READ_S` already does for the Docker read, and count an attempt only once `_grant` has run. Add a test in which another holder releases the admission lock shortly after a `wait_s=0` reservation starts, and assert that the reservation is granted. No current test covers a contended admission lock with `wait_s=0`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/pilot/matrix.py",
+   "line": 409,
+   "lineEnd": 423,
+   "side": "RIGHT",
+   "summary": "Evidence, subscription and unmanaged-Harbor checks run before the new `--wait-s` wait and are never repeated, so a job can launch on stale checks.",
+   "details": "`run_jobs` calls `assess(...)` and `subscription(a.provider)` first. It then enters `capacity.reserve(..., wait_s=a.wait_s)`, which can block for as long as the user asked. Once granted, it calls `launch(...)` without checking again.\n\nThe comment above the check gives its purpose: \"Evidence can age past its 24-hour limit while an earlier job runs; check again before each one.\" The module docstring also promises that `--execute` \"re-checks the evidence before each job\". This PR adds a second unbounded delay after that check, which reopens the gap it was written to close.\n\n**Failure scenarios with, for example, `--wait-s 7200` behind another matrix job:**\n- The harness report passes 24h during the wait, and the job still launches and spends quota.\n- Claude paid extra usage is turned on, or an API-key login replaces the subscription, during the wait. The subscription-only gate is bypassed.\n- `./screen`, `./live` or a hand-run `harbor run` starts during the wait. These reserve nothing, so the ledger cannot see their sessions. `unmanaged_harbor()` is the only guard and it ran before the wait, so the provider cap can be exceeded.\n\n**Fix:** repeat `assess` and `subscription` after the reservation is granted and before `launch`, inside the `with` block, and release and refuse if blocked. Keeping the early check as a fast failure is fine. Add a test whose injected `sleep` expires the evidence during the wait, and assert that `launch.calls == []`. `test_wait_s_lets_a_job_start_when_the_host_is_full_at_planning` covers only the case where nothing changes. `hold --wait-s` has the same ordering for its `unmanaged_harbor` check."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/capacity.py",
+   "line": 26,
+   "lineEnd": 29,
+   "side": "RIGHT",
+   "summary": "The module docstring says a preflight reserves its development container, but it does not, and the `RESERVATION_LABEL` path has no production trigger.",
+   "details": "The docstring says \"every launcher reserves its whole peak before it starts anything\", including \"a task preflight its development container or its two Harbor controls, whichever is larger\". In `evals/agent/task_preflight.py`, `preflight()` runs `container_checks(...)` with no reservation. Only `run_controls` reserves, and it reserves `CONTROL_TRIALS * task_memory_mb`. The PR description confirms this was deliberate, so the docstring describes a design that was not shipped.\n\nThe same leftover design explains some unreachable code. `current_reservation()` is a `ContextVar` set only inside `reserve()`. The three callers of `reserve()` (`run_jobs`, `hold`, `run_controls`) each start Harbor or a script as a subprocess inside the block, and a `ContextVar` does not cross a process boundary. No caller starts `development.instance()` in-process under a reservation.\n\nSo the label branch in `development.instance()`, `Snapshot.owners`, and the `owner` argument in `admitted()` and `View.charged()` are exercised only by tests. Either correct the docstring and remove this path, or pass the reservation id to the child through the environment so that it works."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/capacity.py",
+   "line": 789,
+   "lineEnd": 799,
+   "side": "RIGHT",
+   "summary": "An orphaned Harbor job whose reservation is still live is reported as running \"outside any capacity reservation\".",
+   "details": "`unmanaged_harbor()` decides ownership by walking parent pids up to the `pid` stored in the reservation, which is the launcher's. The `inherited_fds` work exists so that a job keeps its reservation after its launcher dies. In that case the Harbor process is reparented, the walk never reaches the recorded pid, and the job is classed as unmanaged.\n\n`matrix.preflight` and `hold` then refuse, saying its sessions are not counted, although the ledger does count them. This errs on the safe side, but it blocks every matrix and `./dev-pilot` launch until the orphan exits, and the message is misleading.\n\nMatching the `--job-name` in the process arguments against the live reservation's `label` or `job_dir` would identify these jobs correctly."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/capacity.py",
+   "line": 838,
+   "lineEnd": 840,
+   "side": "RIGHT",
+   "summary": "`./dev-pilot` reserves `n` sessions for each provider, but its job can never use more than two per provider.",
+   "details": "`hold` reserves `{p: n for p in DEV_PILOT_PROVIDERS}` with `n` up to 4. The job written by `evals/dev-pilot` has `n_samples: 1`, one task and four agents: two in the `claude` group and two in `codex`. Its true maximum is therefore `min(n, 2)` sessions per provider.\n\nAt `n = 4` it takes all four slots of both providers, which shuts out every matrix job although two slots per provider stay idle. In the other direction, `plan()` lowers `n` using the full per-provider count. This is conservative, but it works against the PR's goal of running side by side. Reserving `min(n, 2)` per provider would match the job."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/capacity.py",
+   "line": 51,
+   "side": "RIGHT",
+   "summary": "The new `PROVIDER_CAP = 4` duplicates `CAP = 4` in `evals/pilot/matrix.py`.",
+   "details": "`evals/pilot/matrix.py` still defines `CAP = 4  # concurrent sessions per provider subscription`. It uses that value for `check_plan`, the `--concurrency` default and the `cap` argument to `capacity.plan`. The ledger enforces the separate `PROVIDER_CAP`.\n\nIf only one is changed, the plan output and the enforced cap will disagree without any error. Deriving the matrix value from `capacity.PROVIDER_CAP` leaves a single definition."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 164270,
+  "completionTokens": 10908,
+  "cachedTokens": 78194,
+  "totalTokens": 175178
+ }
+}

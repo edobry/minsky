@@ -1,0 +1,37 @@
+{
+ "pr": "4255",
+ "merge": "2c808ec90",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-hooks.ts",
+   "line": 52,
+   "summary": "NEEDS VERIFICATION: does `bun run test:hooks -t <name>` still pass when the matching test is in only one of several processes?",
+   "details": "`parseHookArgs` special-cases `-t`, and the header advertises it. `runShardedSuite` then sends the filter to every process. With the default of up to four processes, a filter for one test name matches nothing in most of them.\n\nAs I recall, `bun test -t X` with zero matches prints a \"matched 0 tests\" error and exits non-zero, possibly without a `Ran N tests across M files` line. I could not run the pinned Bun to confirm this. If it holds, `evaluateReportedRun` (`scripts/run-tests-gated.ts`) fails those shards, either for the missing summary or for `exitCode !== 0`. The whole command would then fail although the requested test passed. The old single-process `test:hooks` did not have this problem.\n\nNo test covers the case. The existing `-t` case in `scripts/run-tests-nested-summary.test.ts` uses exactly **one** shard, and the new `run-tests-hooks.ts` cases never pass `-t`. `parseHookArgs` is only checked for splitting the arguments.\n\nSuggested check: run `runHooks({}, [\"--shards=2\", \"-t\", \"passes\"])` over the fixture and assert exit code 0. If it fails, use one process whenever a name filter is given, or treat a filtered shard with no matches as empty while still failing if no shard matched."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-hooks.ts",
+   "line": 54,
+   "summary": "Every other flag is forwarded, including `--watch`, which cannot work under the captured, time-limited runner.",
+   "details": "`test:hooks` used to be a plain `bun test`, so `bun run test:hooks --watch` worked. The flag is now forwarded to each process. `runShardsConcurrently` buffers stdout and stderr until the process exits, and kills it with `SIGKILL` after `DEFAULT_SHARD_TIMEOUT_MS` (5 minutes). A watch run would therefore show no test results and then be reported as a timed-out shard.\n\nThe header says \"Other flags go to `bun test`\" without this exception. `test:sharded` has the same limit, but it was never the plain command for its suite. Consider refusing `--watch` with a message that names the direct `bun test --preload ./tests/setup.ts --timeout=15000 --watch <path>` form, as is already done for `--reporter`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/testing-patterns.md",
+   "line": 571,
+   "summary": "The sections on judging by report, refused reporter flags and environment overrides do not mention the new hook runner.",
+   "details": "\"A printed summary is not a result\" lists `run-tests-main-sharded.ts`, `run-tests-mcp-isolated.ts` and `run-tests-gated.ts` as the runners that judge by a private JUnit report. It says that \"`test:sharded` refuses `--reporter` and `--reporter-outfile`\". `test:hooks` now does both, and a caller who used `bun run test:hooks --reporter=junit ...` will now get exit code 1.\n\nThe environment section also does not say that `TEST_SHARD_TIMEOUT_MS` applies to `test:hooks` while `TEST_SHARD_COUNT` does not. That matters in `test-forced-tz`, where `TEST_SHARD_COUNT: \"8\"` is set for the step that starts both suites.\n\nThe existing sentences are still true, and the new \"Hook tests\" paragraph says that the processes are judged like the main suite's shards, so this is a completeness gap. One added sentence there would cover it."
+  }
+ ],
+ "summary": "I found no blocking defect. Extracting `runShardedSuite` keeps the main runner's checks (complete plan, report-based verdict, scope and missing-file checks), and the hook runner reuses them, so a process that is killed or stops early now fails the run. The `post-merge-pull` and `typecheck-on-stop` test changes keep their assertions. The main open question is whether `bun run test:hooks -t <name>` fails when some processes match no test: I could not run Bun to check, and no test covers a filter with several shards. The other two findings are the forwarded `--watch` flag, which cannot work under this runner, and a small documentation gap. No task spec was available, so I reviewed against the PR description only, and I did not independently verify the hosted timings or the fault-injection tables.",
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 307051,
+  "completionTokens": 7849,
+  "cachedTokens": 165391,
+  "totalTokens": 314900
+ },
+ "promptChars": 90496
+}

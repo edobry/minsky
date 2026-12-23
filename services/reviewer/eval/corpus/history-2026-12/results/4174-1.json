@@ -1,0 +1,36 @@
+{
+ "pr": 4174,
+ "merge": "880bb05cf947d52ebc7c35c105ac836c364e6210",
+ "run": 1,
+ "at": "2026-12-23T04:21:08.418Z",
+ "seconds": 29,
+ "files": 4,
+ "additions": 85,
+ "deletions": 35,
+ "diffChars": 14014,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects. The new classifier branch requires the exact code, the exact message and an own `query` set to `undefined`, so a sent statement that raises the same error is not replayed. The extracted `hasPreSendQueryShape` is equivalent to the inline check it replaces in `isPgStaleConnectionError`. The vector case now fails on a probe error or missing pgvector, and the testcontainer wrapper's `pgvector/pgvector:pg16` image is chosen to supply the extension. Two non-blocking items remain: no loop-level recovery test for the new error shape, and stale harness and module header comments. No task spec was supplied, so I could not check the SC/AT claims against their source, and the live-run results in the PR description are the author's report, not something I reproduced.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/postgres-retry.test.ts",
+   "line": 298,
+   "summary": "No unit test drives `withPgPoolRetry` to recovery with the new session-limit error shape.",
+   "details": "The new branch has one positive test, on the predicate `isPgPoolExhaustionError` (around line 38). The only new `withPgPoolRetry` test is the negative case, a sent mutation that is not replayed. The existing recovery tests use `max clients reached` or `53300`, so they do not take the new branch.\n\nRecovery through the retry loop for `XX000` / `Max client connections reached` with an own `query: undefined` is therefore covered only by the env-gated Supabase harness and the manual smoke run in the PR description. mt#1461, documented in `postgres-retry.ts`, was a case where the guard made the retry a silent no-op, and it got a loop-level regression test for that reason.\n\nSuggested fix: add a sibling test that throws `{ ...SESSION_LIMIT, query: undefined }` once, then returns. Assert on the returned value, two calls, and `getPgRetryCounters().saturationRetries === 1`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/integration/postgres-pool-saturation.supabase.integration.test.ts",
+   "line": 8,
+   "summary": "Harness header comments still name only the old Supavisor message, which this PR corrected in the docs.",
+   "details": "The header says the harness validates that the retry path observes `genuine Supavisor XX000 \"max clients reached\" error shapes`. The PR reports that Supavisor 1.1.56 returns `Max client connections reached`, which the old regex does not match, and it removes the equivalent claim from `docs/persistence-configuration.md`.\n\nThe same stale wording is in `tests/integration/postgres-pool-saturation.testcontainer.integration.test.ts` (header: `exercises the XX000 \"max clients reached\" shape`, and the coverage list entry `Supavisor XX000 max clients`). The module header of `packages/domain/src/persistence/postgres-retry.ts` also lists only `53300` and `\"max clients reached\"` for Supavisor.\n\nThis affects comments only, not behavior. Suggested fix: describe the shape as version-dependent and point to the retry-conditions table in the docs."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 246891,
+  "completionTokens": 3392,
+  "cachedTokens": 168074,
+  "totalTokens": 250283
+ }
+}

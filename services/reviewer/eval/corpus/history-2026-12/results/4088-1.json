@@ -1,0 +1,39 @@
+{
+ "pr": 4088,
+ "merge": "8826ca55f24c7efcca60369a9b3dce89060659e2",
+ "run": 1,
+ "at": "2026-12-23T04:04:36.659Z",
+ "seconds": 43,
+ "files": 3,
+ "additions": 554,
+ "deletions": 0,
+ "diffChars": 21390,
+ "event": "REQUEST_CHANGES",
+ "summary": "The renderer is tightly scoped, and I found no blocking defect in its manifests, HBA rules or Cilium policies from reading the diff. The recovery procedure is broken as written: on PostgreSQL 17, `pg_dump -n public` archives `CREATE SCHEMA public`, so `pg_restore --single-transaction --exit-on-error` aborts on both the `restore` and `rollback` disks. The PR defers runtime testing, so its evidence does not exercise this path. Fix the dump/restore commands and show one disposable round trip before merging. No task spec was available, I ran nothing, and I did not read `HANDOFF.md` or the sibling renderers and tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/POSTGRES.md",
+   "line": 102,
+   "lineEnd": 112,
+   "side": "RIGHT",
+   "summary": "The documented restore aborts: `pg_dump -n public` archives `CREATE SCHEMA public`, which already exists on every fresh disk, and `pg_restore` runs with `--single-transaction --exit-on-error`.",
+   "details": "`save_fixture` runs `pg_dump -U postgres -d trialdb -Fc -n public`. The fixture is pinned to PostgreSQL 17: the readiness query in `postgres.ts` requires `server_version_num` 170000-179999, and the runbook requires a PG17 image. In that version `pg_dump` only suppresses `CREATE SCHEMA public` when no schema filter is given. An explicit `-n public` selects the schema through the include list, so its definition is dumped like any user schema.\n\nFailure path:\n\n1. `save_fixture before` succeeds, and `pg_restore --list` prints a `SCHEMA - public` entry without complaint.\n2. `switch_disk restore before` deletes the StatefulSet and initializes a fresh disk. `initdb` has already created `public` there, and `init.sql` installs `vector` into it.\n3. `pg_restore --single-transaction --exit-on-error` reaches `CREATE SCHEMA public;` and fails with `ERROR: schema \"public\" already exists`. The whole restore rolls back.\n\nThe `rollback` transition has the same defect. Recovery and preserving later writes are the main purpose of this section, and neither can complete as written. The PR body says runtime tests are still pending in mt#5593, so nothing in this PR has exercised these commands.\n\nSuggested fix, either of:\n\n- Drop `-n public` and dump the whole disposable `trialdb`. The default path omits creation of `public`, and the extension is emitted as `CREATE EXTENSION IF NOT EXISTS`. Update the closing \"public-schema exercise\" wording to match.\n- Keep `-n public`, remove the `SCHEMA - public` entry from the `pg_restore --list` output, and restore with `--use-list`. The list file must be readable inside the pod, for example under `/tmp`.\n\nDo not use `--clean`: it would try to drop the `public` schema that contains the `vector` extension. Please run one dump and restore against a disposable PG17 container and include the redacted result."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/POSTGRES.md",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The new runbook is not linked from `deploy/minikube/README.md`, the directory's entry point.",
+   "details": "I read `deploy/minikube/README.md` at HEAD. It links `HANDOFF.md` but never mentions `POSTGRES.md`, `postgres.ts` or the `minsky-pg-lab` profile. An operator starting from the README will not find this rehearsal. They also will not learn that `minsky-pg-lab` is a fixed name for this fixture.\n\nThe staging parser in `inputs.ts` reserves only `minsky-handoff`, so `render.ts` would still accept `minsky-pg-lab` as its own profile and namespace. A one-line README pointer that names the profile as dedicated to this exercise would cover both points."
+  }
+ ],
+ "fileToolCalls": 4,
+ "usage": {
+  "promptTokens": 69020,
+  "completionTokens": 5336,
+  "cachedTokens": 46351,
+  "totalTokens": 74356
+ }
+}

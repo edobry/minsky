@@ -1,0 +1,28 @@
+{
+ "id": 28,
+ "variant": "full",
+ "pr": 3986,
+ "at": "2026-12-23T06:52:08.197Z",
+ "seconds": 16,
+ "verdict": "REAL-SERIOUS",
+ "kind": "logic",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: logic | evals/agent/client.py line 181 adds `instructions_max_bytes` (262144 for Minsky, 0 for stock) to the limits that `freeze()` stores in `harness_fingerprint.parts.limits`, and adapter.py copies that record into the trial metadata. `comparisonKey` in evals/pilot/summary.ts (lines 17-24) filters out only `tools` and `delegation`, so the arms get different keys and every new Codex group is reported `unpaired`. Before this change those two filtered keys were the only Codex limits that differed by arm, so the change introduced the fault. `test_codex_limits_match_table` in evals/agent/test_accounting.py checks only keys listed in pilot/arms.json, which omits the new one, so no test there catches it.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/client.py",
+   "line": 181,
+   "side": "RIGHT",
+   "summary": "The new arm-dependent `instructions_max_bytes` limit enters the pairing key, so Codex stock and Minsky trials never pair.",
+   "details": "`codex_limits(full)` now returns `instructions_max_bytes` as 262144 for Minsky and 0 for stock. `codex()` passes these limits to `freeze()`, which stores them in `harness_fingerprint.parts.limits`. `comparisonKey` in evals/pilot/summary.ts (lines 17-24) includes every limit except `tools` and `delegation`, so the two arms get different keys. Trials are grouped by that key, so every new Codex group holds one arm and `compareArms` marks it `unpaired`. Before this change, the only Codex limits that differed by arm were the two filtered ones. `test_codex_limits_match_table` checks only keys listed in pilot/arms.json, so it does not catch this.\n\nFix: exclude `instructions_max_bytes` in `comparisonKey`, or record it outside `limits`. Declare it under the Codex `differences` in pilot/arms.json, and test that the arms' limits are equal apart from declared differences."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 80279,
+  "completionTokens": 1702,
+  "cachedTokens": 41367,
+  "totalTokens": 81981
+ }
+}

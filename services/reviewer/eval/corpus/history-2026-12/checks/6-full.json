@@ -1,0 +1,28 @@
+{
+ "id": 6,
+ "variant": "full",
+ "pr": 3904,
+ "at": "2026-12-23T06:43:10.183Z",
+ "seconds": 16,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | docs/architecture/hooks/ask-routing-deferral-detector.md:14-17 says in the present tense that an ungated main() kills \"all 15 UserPromptSubmit guards\", while the removed text gave that number inside a correction dated 2026-07-15. The registry now has at least 20 such guards: 10 in .minsky/hooks/registry-prompt-injection-guards.ts, 8 in registry-prompt-scan-guards.ts from line 450 on, this detector, and calibration-review-cadence-detector inline in registry.ts. Comments in registry.ts and registry-prompt-scan-guards.ts also speak of a 24-guard sequence. This change made the count a wrong current fact, but it is only a number in a document and changes no behaviour.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/ask-routing-deferral-detector.md",
+   "line": 16,
+   "side": "RIGHT",
+   "summary": "The present-tense \"all 15 UserPromptSubmit guards\" is a stale count from the July 2026 incident; the registry now holds more than 15.",
+   "details": "The removed text gave the 15 inside a correction dated 2026-07-15, describing a past outage. The rewrite moves it into a present-tense \"Dispatcher note\", so it now reads as the current count. The registry has grown: registry-prompt-injection-guards.ts alone registers 10 UserPromptSubmit guards, lines 450-1013 of registry-prompt-scan-guards.ts register 8 more, and registry.ts adds calibration-review-cadence-detector inline. With this detector itself, that is at least 20. Only the number is wrong, and no behaviour depends on it. Suggested fix: drop the number, e.g. \"every UserPromptSubmit guard, this one included\"."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 153141,
+  "completionTokens": 1795,
+  "cachedTokens": 79869,
+  "totalTokens": 154936
+ }
+}

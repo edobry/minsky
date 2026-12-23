@@ -1,0 +1,57 @@
+{
+ "pr": 4445,
+ "merge": "fe095a8abda24e092a4741caf88e7b02d7afa3f2",
+ "run": 1,
+ "at": "2026-12-23T02:20:36.864Z",
+ "seconds": 108,
+ "files": 27,
+ "additions": 2825,
+ "deletions": 92,
+ "diffChars": 140051,
+ "event": "REQUEST_CHANGES",
+ "summary": "The split between deciding and sending is sound, and the once-only rules are well tested, but two problems should be fixed before merge. The outbox refreshes a waiting notice's text but not its `triggered_at`, so a still-true \"use a reset now\" message is dropped for good when delivery is delayed by a day. `readFableShare` scans the account's whole growing history every five minutes for one number, even when no week is near 95%. Please also check which error codes Bun's `fetch` gives when no connection opens, because the retry rule depends on them. Not covered: my file-read budget ran out before I could open `promotions.ts`, the Ops loop host or other code that handles Bun network errors, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/notice-outbox.ts",
+   "line": 127,
+   "lineEnd": 132,
+   "side": "RIGHT",
+   "summary": "A waiting notice gets new figures but keeps its first `triggered_at`, so a still-true ringing notice is dropped for good as `too-old` once delivery has been delayed for a day.",
+   "details": "The upsert in `record()` refreshes `text`, `ring`, `covers` and `true_until`, but not `triggered_at`. `claim()` then runs `UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < dayAgo`.\n\nFor `reset-due` and `shared-due`, `dueNotices()` in `plan-notices.ts` sets `triggeredAt: answer.observedAt`, the time of the **newest** reading. Every check therefore supplies a fresh value, and the outbox discards it.\n\n**Failure scenario**\n1. Fable reaches 95% on Tuesday with an unused reset. The row is filed with `triggered_at` = Tuesday.\n2. Sending returns `retry`, for example because the Pulumi read is cut off (`not-configured`), Telegram answers 429, or the Mac sleeps soon after.\n3. The channel works again 25 hours later. The child has just stored a reading from minutes ago, and the row text says `Fable is at 96%`.\n4. `claim()` marks the row `too-old` and does not send it.\n5. The key `reset-due/<renewal>/0` is now used up, so the owner is never told that week, although the notice is true and `true_until` may be days away.\n\nThis contradicts two statements:\n- `docs/conductor-notices.md`: \"A message whose reading is more than a day old is not sent.\" Here the reading is minutes old.\n- The PR text: a database that was away, sleep or a restart \"delays a message and never repeats it\". Here it is lost.\n\nThe existing test `a reading over a day old is not told` files the row only once, so it does not see this.\n\n**Fix:** add `triggered_at = excluded.triggered_at` to the `SET` list and to the change comparison. `renewed` and `stopped` pass a stable `triggeredAt`, so their age limit is unchanged. Add a test that files a due notice, settles it as `retry`, records it again 25 hours later with a fresh `triggeredAt`, and expects it to be sent."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/notice-capacity.ts",
+   "line": 94,
+   "lineEnd": 103,
+   "side": "RIGHT",
+   "summary": "`readFableShare` looks through the account's whole stored history on every five-minute check to get one number, with no time bound and no usable index.",
+   "details": "`readWeekly()` calls `readFableShare()` unconditionally, and the `capacity-notices` loop in `src/commands/ops/conductor.ts` runs it every 5 minutes. The query is `order by h.observed_at_ms desc limit 1` with no lower time bound.\n\nI read the migrations that touch this table (`0122` to `0125`, `0127`). The only series index is `capacity_quota_series_idx (provider, account_ref, limit_id, scope, duration_minutes, observed_at_ms)`. This query filters by `subscription_id` and does not constrain `account_ref` or `limit_id`, so no index gives it the time order. Postgres must visit all stored rows of the provider or account and sort them to return one value. **What grows** is `capacity_quota_history`, which the sampler appends to all the time.\n\nThe PR description admits the missing index for the falls query and the weekly read, but says the falls query is gated so that \"most checks do not run it\". This query has no such gate, and the description does not mention it. The value is used only in `dueNotices()`, which matters only when a week is at 95%.\n\n**Fix, any of these:**\n- Read the share only when `fallsSince(readings)` is not null or a week is at `RESET_AT_PERCENT`.\n- Take `share` from the bounded weekly rows that were just read, by selecting `h.share` there.\n- Add an index on `(subscription_id, duration_minutes, observed_at_ms)`. This also bounds `readWeeklyReadings`, which this loop now runs every five minutes and which scans the same rows."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/conductor-notices.ts",
+   "line": 20,
+   "lineEnd": 27,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does Bun's `fetch` really report these Node-style codes when a connection never opens? If not, an offline Mac loses the message instead of retrying it.",
+   "details": "`NEVER_CONNECTED` lists `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN` and similar codes. Ops runs on Bun and sends with `globalThis.fetch`. As far as I know, Bun's `fetch` has reported its own codes for these failures, such as `ConnectionRefused` and `FailedToOpenSocket`, rather than the Node names. I could not run Bun here and found nothing in the repo that settles it.\n\nIf the codes differ, every failure without a network sets `mayHaveArrived = true`. The notice is then settled as `unconfirmed` and never sent, which is the opposite of the stated rule that \"a connection that never opened or a refusal is tried again\". Being offline is the most likely failure on a laptop.\n\nThe test does not answer the question. `failing(\"ENOTFOUND\")` throws a hand-made error that carries the expected code.\n\nPlease check the real `code` for a closed loopback port and for an unresolvable host on the Bun version Ops uses. A test with a real `fetch` to a closed loopback port would pin it without reaching any outside network."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/conductor-history.md",
+   "line": 334,
+   "side": "RIGHT",
+   "summary": "The adaptive refresh section still speaks of \"the original two jobs\", but an enrolled Mac now has three.",
+   "details": "The PR updates the loop list and the rollback text, but the section on optional adaptive refresh still says: \"Check for `capacity-claude-refresh` in `/health` alongside the original two jobs.\" With `capacity-notices` there are three.\n\nThe rollback section has a similar leftover: \"wait for any remaining sampler or calibration children to exit\" does not mention the notices child. Both are small wording fixes."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 879894,
+  "completionTokens": 12616,
+  "cachedTokens": 669263,
+  "totalTokens": 892510
+ }
+}

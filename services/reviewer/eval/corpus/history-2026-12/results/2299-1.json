@@ -1,0 +1,81 @@
+{
+ "pr": 2299,
+ "merge": "92582860a8b6d851811290749015e2d0b6f6fa24",
+ "run": 1,
+ "at": "2026-12-23T02:24:49.876Z",
+ "seconds": 69,
+ "files": 4,
+ "additions": 523,
+ "deletions": 54,
+ "diffChars": 32193,
+ "event": "REQUEST_CHANGES",
+ "summary": "The three-case recovery contract is sound, and surfacing fetch/checkout failures instead of falling back to main is the right call, but three issues block merge. The remote probe falls back to an unverified `currentDir` origin when `--repo` is passed or the origin mismatches, so it can miss an existing branch, delete the stale record and start off main, which is the bug being fixed. `--recover --description` slips past the \"requires --task\" check and leaves an orphan READY task before failing, and the CLI/MCP `recover` parameter descriptions still promise a fresh session. Non-blocking notes cover custom branches on stale records, probe ordering, fixtures that exercise the wrong path, and a PR description that no longer matches the code. No task spec was supplied, so no criteria were verified, and docs outside the session files I read were not checked for stale `--recover` text.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/session/start-session-operations.ts",
+   "line": 343,
+   "lineEnd": 344,
+   "side": "RIGHT",
+   "summary": "The recover probe falls back to `currentDir`'s `origin` exactly when that directory has not been verified to be the target repo, so it can report a false \"branch absent\", delete the stale record and start off main.",
+   "details": "`const probeDir = referenceRepo ?? currentDir;` feeds `git ls-remote --heads origin ...`. The `remoteBranchExists` docstring says both candidates \"are real git repositories with this repo as `origin`\". The code above it does not support that for `currentDir`.\n\n`referenceRepo` is `undefined` in these cases:\n\n1. **`--repo` was passed.** Detection is skipped by `if (!repo)`. The probe then queries `currentDir`'s origin, while the clone and later `git fetch origin` use `cloneSource = repo`. Probe and fetch can target different repositories.\n2. **The candidate's origin did not match the configured `repoUrl`** (`localName !== configName`). When `workspace.mainPath` is unset, the candidate is `currentDir`, so the code probes the directory it just determined is the wrong repo.\n3. **Detection threw**, for example because the directory is not a git repo or has no `origin`.\n\nIn cases 1 and 2, `ls-remote` succeeds against the wrong remote and returns empty output. The fail-closed `catch` never fires:\n\n- With no session record, the user gets a false \"Nothing to recover ... no remote branch on `<repoUrl>`\", naming a URL that was never queried.\n- With a stale record, `recoverFromRemoteBranch` is false, the record is deleted, and the session silently branches off main while the real `task/<id>` branch exists. That is the substitution this PR sets out to remove.\n\nIn case 3, clearing a stale record used to need no git repo in the cwd. It is now refused with \"Re-run once the remote is reachable\", which will not help.\n\nThe tests cannot catch this. `createDepsWithRemote` returns `\"\"` for `git remote get-url origin`, so every recovery test takes the `currentDir` fallback, and the fake ignores `_workdir`.\n\n**Suggested fix:** probe the source that will be cloned. Use `origin` from `referenceRepo` when it is verified, otherwise run `ls-remote` against `cloneSource` (shell-quoted). The clone already authenticates to that same bare source, so this needs no credentials the clone does not. Add tests asserting the probe target for `--repo` and for a mismatched origin."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/session/start-session-operations.ts",
+   "line": 335,
+   "lineEnd": 356,
+   "side": "RIGHT",
+   "summary": "`--recover --description` bypasses the \"requires --task\" refusal, creates a new READY task, then fails with \"Nothing to recover\", leaving an orphan task.",
+   "details": "The gate checks the local `taskId`, not the caller's `task` param. Earlier in `validatePreconditions`, `if (description && !taskId)` calls `createTaskFromTitleAndSpec`, moves the task to PLANNING and then READY, and assigns `taskId = createdTask.id`.\n\nFor `{ description: \"...\", recover: true }`, which `sessionStartParamsSchema` accepts because its refine requires only `task` or `description`:\n\n1. A new task is created and set to READY.\n2. `if (!taskId)` is false, so the `--recover requires --task` error does not fire.\n3. A brand-new task normally has no session record and no remote branch, so the new `Nothing to recover` error is thrown.\n\nThe user gets a failure saying the just-created task \"may already be merged\", and each retry creates another orphan READY task. Before this PR the same call ignored `recover` and started a session, so this failure is new. It also contradicts `docs/session-recovery.md` (\"`--recover` requires `--task`\") and the function's stated invariant that a throw leaves system state unchanged.\n\n**Suggested fix:** at the top of `validatePreconditions`, before auto-creation, refuse when `params.recover && !task`. Add a test asserting that `createTaskFromTitleAndSpec` was not called. The existing test covers only `sessionId` without a task."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/session/session-parameters.ts",
+   "line": 184,
+   "summary": "The user-facing `recover` parameter description is now false: it still promises to delete the session and \"create a fresh one\".",
+   "details": "The `recover` description in `sessionStartCommandParams` still reads:\n\n> Recover abandoned session: if existing session for this task is stale/orphaned, delete it and create a fresh one\n\nThe same stale contract is in `packages/domain/src/schemas/session.ts` (`sessionStartParamsSchema.recover`):\n\n> Delete existing stale/orphaned session for this task and create fresh (use with caution)\n\nAfter this PR, when `task/<id>` exists remotely the session is based on that branch's tip, not created fresh. Recovery also works with no session record, and it refuses when there is neither a record nor a branch. A caller reading the parameter description would pass `recover: true` expecting a clean start and get the old branch's commits instead, or would not learn that the flag can reclaim a branch.\n\nThe PR adds `docs/session-recovery.md` but leaves the description at the point of use contradicting it.\n\n**Suggested fix:** update both strings to describe the new contract: reclaim the task's remote branch if it exists, otherwise clear a stale/orphaned record and start fresh, and refuse if neither exists.\n\nThe abandoned-session error in `start-session-operations.ts` has the same problem. It says \"To recover and start fresh: ... --recover\", which is not what happens when the branch exists."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/start-session-operations.ts",
+   "line": 344,
+   "side": "RIGHT",
+   "summary": "Recovery ignores the stale record's own `branch`, so a session started with `--branch foo` is cleared and restarted off main without mentioning `foo`.",
+   "details": "`SessionRecord.branch` stores the branch the session was created with, and `executeMutations` writes it. The probe uses only `branchName`, which is `branch || taskIdToBranchName(taskId)` from the current call.\n\nIf the abandoned session was started with a custom `--branch`, plain `--recover` probes `task/<id>`, finds nothing, deletes the record (the only pointer to the custom branch) and starts off main. The documented contract is written in terms of `task/<id>`, so this may be intended.\n\nConsider defaulting to `branch || taskSession?.branch || taskIdToBranchName(taskId)`, or naming the recorded branch in the output when it differs."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/start-session-operations.ts",
+   "line": 343,
+   "lineEnd": 363,
+   "side": "RIGHT",
+   "summary": "The network probe runs before the merged/healthy/idle refusals, so an unreachable remote masks those errors.",
+   "details": "With `--recover` and an existing record that is merged, healthy or idle, the outcome is always a refusal regardless of the remote. The new gate still runs `ls-remote` first. If that fails, the user sees \"Could not determine whether the remote branch exists ... Re-run once the remote is reachable\" instead of \"actively in use\" or \"PR was merged\".\n\n`docs/session-recovery.md` lists these rows as \"Refused (unchanged)\", which is not true when the probe fails. Evaluating the merged and liveness refusals first, then probing, and deleting only after the probe succeeds would preserve the old messages and avoid a needless network call."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/session-start-operations.test.ts",
+   "line": 223,
+   "side": "RIGHT",
+   "summary": "The mt#2895 recovery tests accidentally run the branch-present path, because `FakeGitService` returns non-empty output for `ls-remote`.",
+   "details": "These tests use plain `createDeps`, whose `FakeGitService.execInRepository` falls through to `return \"mock git output\"` for `ls-remote --heads origin 'refs/heads/task/md-999'` (its `ls-remote` special case matches only `pr/`). `remoteBranchExists` therefore returns true, and \"with --recover, succeeds in ONE call\" exercises fetch and checkout rather than the no-branch, clear-and-restart shape the suite describes.\n\nThe later \"branches off main (no fetch)\" test does cover that shape, so this is a clarity problem and not a coverage hole. Building these deps with `createDepsWithRemote({ branchOnRemote: false })` would make them test what they say.\n\nIt also shows that `output.trim().length > 0` accepts any text as proof of presence. Matching the expected `refs/heads/<branch>` in the output would be stricter."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/start-session-operations.ts",
+   "line": 610,
+   "lineEnd": 641,
+   "side": "RIGHT",
+   "summary": "The PR description documents a different implementation from the one in the diff (by-URL fetch and `FETCH_HEAD`).",
+   "details": "The PR body says recovery runs `git fetch <url> refs/heads/<branch>` plus `checkout -b <branch> FETCH_HEAD`, and that \"Fetch is **by URL, not remote name**\". It also says AT2 asserts that \"the checkout uses `FETCH_HEAD`\". The diff fetches from `origin` into `refs/remotes/origin/<branch>`, checks out `origin/<branch>` and sets an upstream, and the test asserts the fetch does not contain `https://`.\n\nThe live verification likewise ran `ls-remote` against a URL, not the shipped `origin`-from-`probeDir` form. Please update the description and re-run the live probe in the shipped form so the merge record matches the code."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 324447,
+  "completionTokens": 8378,
+  "cachedTokens": 206035,
+  "totalTokens": 332825
+ }
+}

@@ -1,0 +1,78 @@
+{
+ "pr": "4250",
+ "merge": "88135c67d",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/mcp/registration-entry.ts",
+   "line": 95,
+   "lineEnd": 104,
+   "side": "RIGHT",
+   "summary": "`startsLocalDaemonShim` has the URL precedence backwards: the real shim lets `--url` override `MINSKY_SHIM_DAEMON_URL`, but this code lets the environment variable win.",
+   "details": "The comment says \"The shim reads the environment variable first, then `--url` (`parseArgs`)\", and the code computes `env[\"MINSKY_SHIM_DAEMON_URL\"] ?? --url ?? default`.\n\nI read `parseArgs` in `src/mcp/shim/main.ts`. It does this:\n\n```ts\nlet url = env[\"MINSKY_SHIM_DAEMON_URL\"] ?? DEFAULT_DAEMON_URL;\n...\nif (argv[i] === \"--url\" && argv[i + 1] !== undefined) { url = argv[++i] as string; }\n```\n\nThe environment value is only the initial default, and `--url` overwrites it. When both are present, `--url` wins.\n\nThis predicate decides whether anything gets written, so both directions go wrong:\n\n- **`--url` is the default daemon, env names another URL:** the entry really connects to the default daemon. It is classified as \"different daemon\", so a second `minsky` entry for the same daemon is added. That is the duplicate this PR sets out to prevent.\n- **`--url` names another daemon, env names the default:** the entry really connects elsewhere. It is classified as the local daemon, so registration reports `already-registered` and writes nothing.\n\nThe test `localhost, --overwrite and the environment override are all accounted for` locks in the wrong behavior. It uses `SHIM` (explicit default `--url`) plus the env variable and expects `added`.\n\n**Fix:** resolve as `--url ?? env ?? default`, correct the comment, and change the test. Cover env-only, flag-only and both.\n\nThe rewritten `ClaudeCodeRegistrar` doc comment in `registration.ts` has the same mistake. It says an operator can \"set `MINSKY_SHIM_DAEMON_URL`\" afterward, but the generated entry always passes `--url`, so the variable has no effect. Its other suggestion, `minsky setup local-http --url <custom>`, does not work either: `planMigration` in `src/mcp/setup/local-http-config.ts` puts shim-form entries in `alreadyMigrated` and never rewrites them."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/mcp/toml-text.ts",
+   "line": 187,
+   "lineEnd": 191,
+   "side": "RIGHT",
+   "summary": "Adding to a compact single-line OpenHands array such as `stdio_servers = [{name = \"other\", command = \"other\"}]` puts the comma after the new element, so registration fails on a valid, ordinary layout.",
+   "details": "In `arrayEdits` (`registration-toml.ts`), the append path pushes two zero-width edits:\n\n1. a `,` at `last.end`\n2. the new items at `found.close`, when `]` is not on its own line\n\nFor `[{...}]` with no space before `]`, `last.end === found.close`, so both edits have the same `start` and `end`.\n\n`applyEdits` sorts by `b.start - a.start || b.end - a.end`, which is `0` here. The stable sort keeps the push order, so the comma goes in first and the items are then inserted at the same offset, *before* the comma:\n\n```toml\nstdio_servers = [{name = \"other\", command = \"other\"}\n  {name = \"minsky\", command = \"minsky\", args = [\"mcp\", \"start\"]}\n,]\n```\n\nThis is invalid TOML. `assertOnlyIntendedChange` should reject it, so the user's file survives. But the user is told the file \"cannot be edited safely\", and `setup`/`init` abort. The same happens for `shttp_servers = [{url = \"...\"}]` when registering over HTTP.\n\nThe tests miss it. `adds to an existing array, with or without a trailing comma` only uses the multi-line helper. The one single-line array test uses a dotted `mcp.stdio_servers` key and expects refusal for a different reason.\n\n**Fix:** when the two offsets coincide, emit a single edit (`,` + items), or give `applyEdits` a defined order for insertions at the same offset. Add a test with a single-line array under `[mcp]`, both with and without a space before `]`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/setup.ts",
+   "line": 239,
+   "lineEnd": 244,
+   "side": "RIGHT",
+   "summary": "When registration ends in `left-alone`, `init` over MCP returns \"Project initialized successfully.\" with no sign that Minsky was not registered.",
+   "details": "The `left-alone` outcome is reported only through `log.cliWarn(...)` and `SetupResult.registration`. The comment says it is \"Printed here because `init` and `setup` both come through this function\", but printing does not reach every caller.\n\nI read `packages/domain/src/init.ts`:\n\n- It calls `await performSetup(...)` and discards the result.\n- It returns `{ declinable, withheld, notices }`. Its own comment explains why operator lines are collected in `notices`: \"The MCP path has no stdout, so the caller needs the lines as data\".\n\nThe adapter (`src/adapters/shared/commands/init.ts`) then returns `success: true` with `formatInitMessage(...)`, which never mentions registration.\n\n**Failure scenario:** `.cursor/mcp.json` has a non-Minsky entry named `minsky`, and an agent calls the `init` MCP tool. Nothing is registered, and the agent is told initialization succeeded. Before this PR the existing file caused a thrown \"already exists\" error, so the caller did find out. This is a new silent failure.\n\n`setup` is only slightly better. It returns `success: true` and \"Setup complete. ... (left-alone)\", without the explanation or the remedy. `mcp register` treats the same outcome as `success: false`, so the three commands disagree.\n\n**Fix:**\n\n- Have `initializeProject` use the returned `registration`: put its message in `notices` and carry it into the adapter's returned message.\n- Include the full `registration.message` in `SetupResult.message` when the outcome is `left-alone`.\n- Assert on the returned values, not on log output."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/mcp/registration-entry.ts",
+   "line": 68,
+   "lineEnd": 78,
+   "side": "RIGHT",
+   "summary": "Entries running `minsky mcp proxy` are Minsky's own but are treated as foreign; is that what the plan intends?",
+   "details": "`isOwnEntry` accepts only `mcp start` and `mcp shim`. `docs/local-mcp-daemon.md` documents `command: minsky  args: [mcp, proxy, --child-args, ...]` as a Minsky entry form and says \"`minsky mcp proxy` is unchanged and keeps working\". `src/mcp/setup/local-http-config.ts` also classifies `proxy` as a Minsky form.\n\nWhat happens to such entries now:\n\n- **`minsky` running `mcp proxy`:** registration reports \"exists that is not Minsky's own ... Minsky was NOT registered\". Both statements are false.\n- **`minsky-server` running `mcp proxy`:** it is left in place and a second `minsky` entry is added, so the client loads Minsky twice.\n- **`minsky` running `mcp proxy`, with `--overwrite`:** `composeEntry` gets no `base`, so the entry's `env` and absolute command path are dropped. Other Minsky entries keep both.\n\nThe mt#5163 plan was not available to me, so I could not check whether this exclusion is deliberate. If it is not, add `proxy` to the predicate with tests. If it is, change the message so it does not say the entry isn't Minsky's."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/mcp/registration-entry.ts",
+   "line": 120,
+   "lineEnd": 135,
+   "side": "RIGHT",
+   "summary": "Renaming a `minsky-server` shim that points at a custom daemon URL also resets its arguments to the default, but the message reports only a rename.",
+   "details": "Take `minsky-server: {command: \"minsky\", args: [\"mcp\", \"shim\", \"--url\", \"http://127.0.0.1:9999/mcp\"]}` with the `claude-code` client. `startsLocalDaemonShim(base)` is false, so `composeEntry` replaces `args` with the default-URL form. A `--token-file` flag would be dropped too.\n\nThe plan then takes the `removeLegacy` branch, and the user sees only `renamed the \"minsky-server\" entry to \"minsky\".` Their client now talks to a different daemon and nothing says so.\n\nThe PR description discloses that arguments are updated for an entry already named `minsky`, and that case reports `replaced`. The rename case hides the same change. Suggested fix: when `args` differ, say so in `detail`, for example \"renamed ... and updated its arguments\", and assert it on the returned plan."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/mcp/registration-toml.ts",
+   "line": 330,
+   "side": "RIGHT",
+   "summary": "Re-registering OpenHands over HTTP with a different host or port adds another endpoint and leaves the old one, without saying so.",
+   "details": "`editOpenHandsHttp` recognizes an existing registration only when the URL matches exactly. After registering `http://localhost:3000/mcp`, registering on port 4000 appends a second `shttp_servers` element and reports `added`. The dead endpoint stays configured.\n\nSwitching from HTTP back to stdio has the same effect: the stdio path never looks at `shttp_servers`, so both remain. The opposite switch, stdio to HTTP, does remove the old entry.\n\nThese elements have no name, so refusing to delete them is reasonable under the \"only Minsky's own entry\" rule. The result should still mention that other HTTP endpoints exist and may be stale, so the user can remove them."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup.ts",
+   "line": 229,
+   "lineEnd": 238,
+   "side": "RIGHT",
+   "summary": "The `setup` and `init` help for `--overwrite` does not say it now permits replacing a non-Minsky entry named `minsky`.",
+   "details": "This PR updates the `--overwrite` description for `mcp register`, but the same permission is passed through `setup --overwrite` and `init --overwrite`.\n\n- `src/adapters/shared/commands/setup.ts` still says \"Re-register the MCP client and refresh the workspace and mcp sections...\".\n- `init` still uses the generic `CommonParameters.overwrite` text.\n\nFor `claude-code` the affected file is the user-level `.claude.json`, so a project-level `init --overwrite` can replace a user-wide server entry. The comment above `overwrite` in `setup.ts` says a user \"should be able to predict what happens to their file\" from this text. Add the same sentence that `mcp register` received."
+  }
+ ],
+ "summary": "Limiting edits to Minsky's own entry, and comparing parsed TOML before writing, is a sound fix for the settings loss. Three defects need fixing before merge. `startsLocalDaemonShim` reverses the shim's real `--url`/environment precedence, and a test locks that in. Adding to a compact single-line OpenHands array misplaces the comma, so a valid file is refused. `init` over MCP reports success when registration was `left-alone`. Coverage limits: no task spec was available, so I could not check the PR against the mt#5163 plan; I ran no tests, and I read only some of the docs.",
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 386963,
+  "completionTokens": 13628,
+  "cachedTokens": 224634,
+  "totalTokens": 400591
+ },
+ "promptChars": 167913
+}

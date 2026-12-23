@@ -1,0 +1,94 @@
+{
+ "pr": 4013,
+ "merge": "880932bd4756a4a66966b0c5f2fd7a3a29c6bc85",
+ "run": 1,
+ "at": "2026-12-23T05:47:12.326Z",
+ "seconds": 99,
+ "files": 33,
+ "additions": 2578,
+ "deletions": 6,
+ "diffChars": 126450,
+ "event": "REQUEST_CHANGES",
+ "summary": "The verification chain is careful: the installed signer is the trust anchor, the download origin is pinned, and a private snapshot is re-verified before commit. I found no way to install an untrusted APK. Three issues block merge. With `targetSdk = 36`, Back on the prompt exits the app on Android 16 instead of opening the Cockpit. The \"Update available\" notification ignores the \"Not now\" snooze. The README's existing migration steps now build an app with the updater silently disabled. Non-blocking findings cover the fallback for users who opted into automatic installs, activity recreation, leftover snapshots, a stage that is not discarded on a parse failure, and untested manifest-script parsing. No task spec was provided, so I could not check acceptance criteria, and the emulator results are the author's claims.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-android/app/src/main/java/dev/minsky/cockpit/update/UpdateActivity.java",
+   "line": 80,
+   "lineEnd": 84,
+   "side": "RIGHT",
+   "summary": "On Android 16, Back on the update prompt exits the app instead of continuing to the Cockpit, because `onBackPressed()` is not called for apps targeting SDK 36.",
+   "details": "`app/build.gradle.kts` sets `targetSdk = 36`. For apps targeting 36 on an Android 16+ device, predictive back is on by default: the platform no longer calls `Activity.onBackPressed()` or dispatches `KEYCODE_BACK`, unless the app opts out with `android:enableOnBackInvokedCallback=\"false\"`. I read `AndroidManifest.xml` at HEAD: neither `<application>` nor the `UpdateActivity` entry sets it, and `UpdateActivity` registers no `OnBackInvokedCallback`.\n\n**Failure scenario:** on Android 16, a cold icon launch with an update staged shows the prompt. `CockpitLauncherActivity` has already called `finish()`. The user swipes back, the system finishes `UpdateActivity`, and `notNow()` never runs. The user lands on the home screen, no snooze is recorded, and the next icon tap shows the prompt again.\n\nThis breaks the class's stated invariant: \"Every way out — Not now, Back, a failure — continues to the Cockpit, so the prompt can delay a launch by one tap but never block it.\" Verification ran only on an Android 14 emulator, which cannot show this.\n\n**Fix:** on API 33+, register an `OnBackInvokedCallback` through `getOnBackInvokedDispatcher()` that calls `notNow()`, and keep `onBackPressed()` for older versions. Alternatively set `android:enableOnBackInvokedCallback=\"false\"` on this activity. Then check Back on an API 36 emulator."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-android/app/src/main/java/dev/minsky/cockpit/update/UpdateNotifier.java",
+   "line": 40,
+   "lineEnd": 47,
+   "side": "RIGHT",
+   "summary": "The notification ignores the \"Not now\" snooze, so a user who defers an update can be notified about that same version within hours.",
+   "details": "`notifyStaged()` checks only `stagedVersionCode()`, `notifiedVersionCode()` and `canPost()`. It never reads `store.snoozedUntil()`, and neither does its caller `UpdateJobService.runOnce()`.\n\n**Failure scenario (the normal first-use flow on Android 13+):**\n1. An update is staged. `canPost()` is false, so `notifyStaged()` returns before `setNotifiedVersionCode()`.\n2. On a cold launch the user taps **Not now**. `notNow()` sets a 24h snooze and asks for notification permission, which the user grants.\n3. The next periodic check (every 6 hours) returns `ALREADY_STAGED` and calls `notifyStaged()`. `canPost()` is now true and the version was never marked as notified, so \"Update available\" is posted for the version just deferred.\n\nThe README says \"Not now waits a day\". The `notNow()` Javadoc says the permission is for announcing \"a **later** update\". Granting the permission instead triggers a reminder about the current one.\n\n**Fix:** return early from `notifyStaged()` while the snooze is active, or record the deferred version as notified in `notNow()`. Put the decision in `UpdatePolicy` as a pure `shouldNotify(staged, notified, snoozedUntil, now)` so JVM tests cover it. The notification decision currently has no test, although `UpdatePolicy` is documented as holding \"every decision the updater makes\"."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-android/README.md",
+   "line": 266,
+   "lineEnd": 269,
+   "side": "RIGHT",
+   "summary": "The existing \"Changing where the Cockpit lives\" steps now produce an APK with the updater compiled off, while the README still says \"Nothing else changes\".",
+   "details": "Step 3 still reads: \"Rebuild the app with `-PcockpitOrigin=https://<railway-domain>` and install it over the old one.\" It is followed by \"Nothing else changes\".\n\nWith this PR, a build without `-PcockpitUpdateManifestUrl` sets `UPDATE_MANIFEST_URL` to an empty string, and `UpdateChecker.enabled()` returns false. Someone who follows the migration steps installs an app that never checks for updates again. There is no error, and the only recovery is another manual install.\n\n**Fix:** add `-PcockpitUpdateManifestUrl=…` to step 3. Say the manifest URL must also be kept, or changed if the install page moves. Mention raising the version so the rebuilt APK can be delivered through the updater."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/main/java/dev/minsky/cockpit/update/InstallResultReceiver.java",
+   "line": 19,
+   "lineEnd": 38,
+   "side": "RIGHT",
+   "summary": "For users who opt into automatic installs, the notification fallback is often unavailable, and failed unattended installs never notify.",
+   "details": "There are two gaps in the same fallback path:\n\n1. `notNow()` asks for `POST_NOTIFICATIONS` only when `!store.autoInstallConsented()`. Take an Android 13+ user with a browser-installed copy and \"Install unknown apps\" enabled, who ticks the checkbox and taps **Not now**. Each background run gets `STATUS_PENDING_USER_ACTION`, because the app is not installer of record. The receiver abandons the session and calls `notifyStaged()`, which does nothing without the permission. This repeats on each eligible check. The receiver's Javadoc says the notification offers the update in this case.\n2. For any other failure status (blocked, aborted, storage), the receiver records a string and returns without calling `notifyStaged()`. The next eligible job tries the same install again with no backoff.\n\nThe cold-launch prompt still works, and the README documents when permission is requested, so this is not blocking. Consider requesting the permission for consenting users too, and calling `notifyStaged()` on terminal failures."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/main/java/dev/minsky/cockpit/update/UpdateActivity.java",
+   "line": 41,
+   "lineEnd": 62,
+   "side": "RIGHT",
+   "summary": "The prompt's state is lost when the activity is recreated, so rotating mid-install re-enables Update and can start a second session.",
+   "details": "`awaitingPermission` and the \"installing\" state exist only as instance and view state. There is no `onSaveInstanceState`, and the manifest entry has no `configChanges`. `onCreate()` always calls `showOffer()`.\n\n- **Rotation during `startInstall()`:** the new instance shows an enabled **Update** button while the old thread is still copying or committing. A second tap creates a concurrent install session. If the first thread fails, it posts `showFailed()` to the destroyed instance, so the user never sees the error.\n- **Recreation while in the \"Install unknown apps\" setting:** `awaitingPermission` resets to false, so returning does not carry on as the `onResume()` comment says. The user has to tap Update again.\n- **Recreation of an instance created from `ACTION_STATUS`:** `getIntent()` is unchanged, so `onStatus()` handles the old status again.\n\nSave the phase in the instance state, and process a status intent only when `savedInstanceState == null`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/main/java/dev/minsky/cockpit/update/UpdateInstaller.java",
+   "line": 125,
+   "lineEnd": 130,
+   "side": "RIGHT",
+   "summary": "Install snapshots left behind by a killed process are never cleaned up.",
+   "details": "Each install copies the APK to `install-snapshots/install-<nanoTime>.apk`, and only the `finally` block in `install()` deletes it. If the process is killed during the copy, verification or session write, that block does not run. The file name is unique, so nothing overwrites it later. `clearStagedLocked()` lists only `updatesDir()`, and `PackageReplacedReceiver` does not touch this directory. Each interruption can leave a full APK copy (up to the 64 MB cap) in `noBackupFilesDir` permanently.\n\nDelete the contents of `install-snapshots/` in `PackageReplacedReceiver`, or remove old snapshots before creating a new one in a way that is safe with concurrent installs."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/main/java/dev/minsky/cockpit/update/UpdateInstaller.java",
+   "line": 78,
+   "lineEnd": 99,
+   "side": "RIGHT",
+   "summary": "`install()` does not discard the stage when the stored manifest fails to parse, although its Javadoc and the UI say the update was deleted.",
+   "details": "The Javadoc says that on `UpdateRejected` \"the installer has already discarded that stage\". However, `UpdateManifest.parse(store.stagedManifestJson(), …)` runs inside the `synchronized` block, before the inner `try` that calls `clearStagedIf()`. A rejection there leaves the stage in place.\n\nThis can happen if a manually installed build uses a different manifest origin while a newer stage with an absolute `apkUrl` remains: the stored JSON then fails the same-origin check. The user sees \"did not pass its checks and was deleted\", but the stage is still there and Try again fails the same way. Clear the stage on a parse failure while still holding the lock."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/android/make-update-manifest.ts",
+   "line": 65,
+   "lineEnd": 88,
+   "side": "RIGHT",
+   "summary": "The tests cover only `defaultApkUrl`; the parsing of `aapt2` and `apksigner` output that fills the security-relevant fields is untested.",
+   "details": "`badging()` and `signerDigests()` run regular expressions over tool output to produce `packageName`, `versionCode`, `minSdk` and `signingCertSha256`. Neither has a test. A change in build-tools output format would only show up when publishing a release.\n\nExtract pure functions such as `parseBadging(output)` and `parseSignerDigests(output)`, and test them against captured output, including the missing-minSdk and no-certificate cases."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 172500,
+  "completionTokens": 12407,
+  "cachedTokens": 90412,
+  "totalTokens": 184907
+ }
+}

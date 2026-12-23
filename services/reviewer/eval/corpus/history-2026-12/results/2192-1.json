@@ -1,0 +1,75 @@
+{
+ "pr": 2192,
+ "merge": "30e31214ae0a702361d6a9913752d8b1dfec1da7",
+ "run": 1,
+ "at": "2026-12-23T03:10:32.363Z",
+ "seconds": 59,
+ "files": 11,
+ "additions": 808,
+ "deletions": 6,
+ "diffChars": 52987,
+ "event": "REQUEST_CHANGES",
+ "summary": "The guard correctly denies an undeclared nested `fork` call and reuses the sibling gate's helpers cleanly, but its ways of unblocking a fork do not work as described. Following the denial message puts a session-wide read-only declaration on the calling implementer, which blocks its own commits and edits for up to 30 minutes with no working way to undo it. The advertised `implementation` declaration path is unreachable because no production code writes that record, and `dispatch-intent-write-gate.md` still says this kind of hook cannot exist. These three issues need fixing before merge. Two harness assumptions remain unverified: the subagent's hook `cwd`, and what happens when `subagent_type` is omitted. No task spec was available, so I could not check the PR against its success criteria.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/block-nested-fork-dispatch.ts",
+   "line": 165,
+   "lineEnd": 177,
+   "side": "RIGHT",
+   "summary": "The denial message's unblock path locks the calling implementer out of its own session writes for up to 30 minutes, with no working way to undo it.",
+   "details": "The denial tells the calling subagent to declare `intent: \"read-only\"` **for this session** before forking. The write gate is session-scoped, not agent-scoped, so that declaration also applies to the caller.\n\nScenario, using the mem#665 shape this PR targets:\n1. An implementer subagent (`agent_id` set, working in session S) tries to fork and is denied.\n2. It follows the message and calls `session.generate_prompt` with `intent: \"read-only\"`. `declareReadOnlyIntent` writes a declaration for S with `DEFAULT_DISPATCH_INTENT_TTL_MS` (30 minutes).\n3. The fork is allowed, does its lookup and returns.\n4. The implementer calls `session_commit` or `session_edit_file` on S. In `dispatch-intent-write-gate.ts`, `isSubagentContext` is true and `findLiveReadOnlyDeclaration` matches S, so the implementer's own writes are **denied** until the TTL expires.\n\nThe documented recovery does not work either. The write gate's denial says to issue a fresh `intent: \"implementation\"` declaration. However, `prompt-command.ts` and `dispatch-command.ts` only write to the store when `intent === \"read-only\"`. Even if an implementation record existed, `findLiveReadOnlyDeclaration` would still match the older live read-only entry.\n\nThe advice existed before as optional guidance. This PR makes it the enforced path and presents it to the agent at the moment of denial. The message does not mention the side effect, and no test covers the caller's next write.\n\n**Suggested fix:** either\n- make the denial steer only to `Explore` / `general-purpose` and stop recommending a session-wide read-only declaration from inside an active implementer, or\n- provide a release or supersede mechanism (latest declaration wins, plus a real `implementation` write) so the caller can resume writing.\n\nAdd a test that composes both gates: declare, allow the fork, then check the caller's `session_commit`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/block-nested-fork-dispatch.ts",
+   "line": 141,
+   "lineEnd": 160,
+   "side": "RIGHT",
+   "summary": "The advertised \"implementation\" declaration path cannot be reached, because no production code writes an `implementation` declaration.",
+   "details": "The guard's header, the `hasLiveDeclaration` docblock, `hook-files.mdc`, `subagent-routing.mdc` and the PR body all say a live declaration of **either** intent (\"read-only OR implementation\") unblocks a nested fork. The docblock says declaring `\"implementation\"` \"only unblocks the DISPATCH\".\n\nI read both issuance surfaces and the writer:\n- `src/adapters/shared/commands/session/prompt-command.ts` writes only inside `if (intent === \"read-only\")`.\n- `src/adapters/shared/commands/tasks/dispatch-command.ts` writes only inside `if (p.intent === \"read-only\")`.\n- `packages/domain/src/session/dispatch-intent-writer.ts` exposes a single convenience wrapper, `declareReadOnlyIntent`, which hardcodes `intent: \"read-only\"`.\n- `hook-files.mdc` itself describes `\"implementation\"` as the default and a \"no-op\".\n\nAn agent that follows the new rule and declares `intent: \"implementation\"` will therefore still be denied, with no explanation. The test `ALLOW: nested fork dispatch with an explicit implementation-intent declaration` passes only because it hand-builds a record that production never creates.\n\nA write-capable nested fork is left with only the launch-time env var, which cannot be set mid-session.\n\n**Suggested fix:** either write a declaration when `intent: \"implementation\"` is passed explicitly, or remove the claim from the guard comments, both rule files and their compiled outputs. If you choose the first, do not write on the omitted default. Otherwise every ordinary implementer dispatch would carry a live declaration and defeat this guard."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/subagent-routing.mdc",
+   "line": 50,
+   "lineEnd": 58,
+   "side": "RIGHT",
+   "summary": "`docs/architecture/hooks/dispatch-intent-write-gate.md` still says the extension point this PR uses does not exist.",
+   "details": "The \"Known limitations\" section of `docs/architecture/hooks/dispatch-intent-write-gate.md` has a bullet titled \"No automatic coverage for a fork dispatched with no Minsky-side intent declaration\". It says closing the gap requires guidance discipline or:\n\n> (b) a harness-level hook into fork-dispatch itself, which does not exist as an extension point today.\n\nThis PR registers exactly that kind of hook, a PreToolUse guard on `Agent`, so the sentence is now false. The rule corpus names this file as the durable detail for the write gate, so readers will be told the gap is still open and cannot be closed.\n\n**Suggested fix:** update that bullet to point to `block-nested-fork-dispatch.ts` and mt#3045. State what remains uncovered: top-level forks from the main agent with no declaration."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/block-nested-fork-dispatch.ts",
+   "line": 203,
+   "lineEnd": 211,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does a dispatched subagent's hook `cwd` actually resolve to the session directory?",
+   "details": "The `Agent` tool input has no `sessionId`, so the guard depends entirely on `input.cwd` matching `.../state/minsky/sessions/<id>`. The sibling write gate usually gets `tool_input.sessionId` directly, so it is much less exposed to this.\n\nGenerated prompts tell subagents to use absolute paths under the session directory and `session_exec`, and to avoid `cd`. I could not confirm from the repo whether the harness reports the session directory or the main workspace as `cwd` for such a subagent.\n\nIf it is the main workspace, `resolveSessionIdFromInput` returns `null` and `hasLiveDeclaration` is always false. The fork is then denied even with a valid declaration, and the message tells the agent to repeat a step that cannot succeed. That `null` behavior is confirmed by the code; only the real `cwd` value is unverified.\n\nCan you capture a real hook payload from a nested `Agent` call? Either way, a separate denial message for the unresolvable-session case would avoid a retry loop. The decision matrix also has no test for a non-session `cwd`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/block-nested-fork-dispatch.ts",
+   "line": 131,
+   "lineEnd": 134,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can the harness create a fork when `subagent_type` is omitted?",
+   "details": "`isForkDispatch` matches only the exact string `\"fork\"`, and the tests assert that an absent `subagent_type` is not a fork. If any supported harness version or configuration treats an omitted `subagent_type` as a context-inheriting fork, an undeclared nested fork would bypass this guard entirely, which is the failure mt#3045 is meant to close.\n\nI could not determine the harness's default from the repo. What did the `tool_input` of the mem#665 incident dispatch contain? The test is described as a reproduction, but nothing in the PR shows that the recorded call carried `subagent_type: \"fork\"`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/subagent-routing.mdc",
+   "line": 32,
+   "side": "RIGHT",
+   "summary": "The \"mt#2828 incident\" citation looks correct, and the change to \"mt#2865 incident\" makes the rule disagree with the detailed doc.",
+   "details": "The PR calls `mt#2828` a wrong citation because that task concerns the reviewer's empty-findings bug. `docs/architecture/hooks/dispatch-intent-write-gate.md` explains the link: \"During mt#2828, the implementing agent dispatched a `fork` subagent...\". It lists mt#2828 as \"the originating incident\" and mt#2865 as the guard's tracking task. `dispatch-intent-store.ts` says the same.\n\nThe incident happened **while implementing** mt#2828, and mt#2865 was filed in response. After this edit the rule names the follow-up task as the incident.\n\nConsider wording such as \"incident during mt#2828, tracked in mt#2865\". Also reconsider the follow-up mt#3064, which would spread the same change into the hook sources. I have kept this non-blocking because the PR says its spec asked for the edit, and I could not read that spec."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 418401,
+  "completionTokens": 7458,
+  "cachedTokens": 273957,
+  "totalTokens": 425859
+ }
+}

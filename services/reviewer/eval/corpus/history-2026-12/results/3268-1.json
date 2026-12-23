@@ -1,0 +1,91 @@
+{
+ "pr": 3268,
+ "merge": "0084418e92f41a0a0ca791df512e03ed2bf2c117",
+ "run": 1,
+ "at": "2026-12-23T02:55:46.758Z",
+ "seconds": 95,
+ "files": 13,
+ "additions": 1216,
+ "deletions": 12,
+ "diffChars": 61073,
+ "event": "REQUEST_CHANGES",
+ "summary": "The pure decision core and the identity-checked kill are sound, but the new control surface gives wrong answers in the situations it was built for. `mcp restart` refuses a hung-but-alive daemon because a `/health` timeout is treated as nothing listening, and `mcp status` can report that no daemon was ever started during the restart window it is meant to confirm. The shim's typed failures miss body-phase timeouts and mislabel accepted-then-dropped calls, and the shared-fate note is wrong about in-flight calls, which are drained and may be re-sent. The doc insertion also orphans existing readiness guidance. Five blocking findings need fixing before merge. Coverage gaps: tool output was truncated for `daemon_core.rs` and parts of `supervisor.rs`, `server.ts` and `start-command.ts`, so the respawn delay for adopted daemons is raised as a question, and no task spec was supplied to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/daemon/control.ts",
+   "line": 276,
+   "lineEnd": 284,
+   "summary": "`mcp restart` refuses to restart a hung-but-alive daemon, because a `/health` timeout is classified the same as nothing listening.",
+   "details": "`probeHealthIdentity` (`src/mcp/daemon/local-daemon.ts`) aborts after 2000ms and returns `{ kind: \"unreachable\" }` for every thrown error, so a timeout and an ECONNREFUSED look alike. `classifyDaemonProbe` maps that to `absent`, and `planRestart` then refuses with \"nothing is answering on port N, so there is nothing to restart. If the tray is running it should already be respawning\".\n\n**Failure scenario:** the event loop is blocked, or `/health` takes longer than 2s. The pid is alive and holds the port, but `minsky mcp restart --execute` refuses.\n\nThe refusal's reassurance is also false here. In `cockpit-tray/src-tauri/src/supervisor.rs`, the `ChildState::Alive` arm (process alive, health failing) only sends a \"possible hang\" notification and sets the status to `starting`. It does not kill or respawn. The operator is back to the tray menu, which is the gap this PR says it closes.\n\nThis is also the \"opposite conditions flattened\" defect the PR fixes in the shim, reintroduced in the control surface. `src/mcp/daemon/discovery-liveness.ts` already separates the two cases: `pid-dead` versus `not-serving` (\"pid N is running but ... did not answer /health\").\n\n**Fix:** add pid liveness/identity to `DaemonSnapshot`, for example via `probeProcessIdentity(pid, LOCAL_DAEMON_CMD_MARKER)` or `classifyDiscoveryLiveness`. Report an alive, identity-matching, unresponsive pid as its own state and let `planRestart` authorize it. `killIfIdentityMatches` already guards the kill. Add a test for a timed-out probe with a live pid."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/daemon/control.ts",
+   "line": 100,
+   "lineEnd": 116,
+   "summary": "Right after a restart, `mcp status` can claim that nothing has ever started a daemon on this machine and recommend `minsky setup local-http`.",
+   "details": "The first thing the daemon's SIGTERM handler does is `removeDiscoveryRecord(process.pid)` (`cleanup` → `drainAndClose` in `src/commands/mcp/start-command.ts`). It then drains for up to 5s and exits. The record is therefore missing for the drain plus the respawn and cold start.\n\n`mcp restart --execute` tells the user to \"Confirm with `minsky mcp status`\". During that window `describeDaemon` takes the `!record` branch and prints:\n\n- detail: \"no local MCP daemon discovery record found — nothing has started one on this machine\"\n- remedy: \"run `minsky setup local-http` ... or start one directly with `minsky mcp start --local-daemon`\"\n\nThe detail is false. The remedy is harmful: following it starts a hand-run daemon that races the tray's respawn for the port. The same output appears after any graceful exit where the tray is not running.\n\n`readDiscoveryRecord`'s docstring rules out this inference: \"A null NEVER means 'no daemon is running' — only 'no record was readable'\".\n\n**Fix:** when the record is null, probe the contract endpoint (`localDaemonHealthUrl()` defaults) before deciding. Reword the state to say that no record is readable, that a restart may be in progress, and that the reader should retry in a few seconds or check the tray. Make the `verify` text mention this window too."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/shim/client.ts",
+   "line": 510,
+   "summary": "Timeouts and connection drops while reading the response body bypass the new `kind` classification and still surface as the generic `daemon request failed`.",
+   "details": "Only the `fetchImpl(...)` call in `postOnce` sits inside the `try` that maps `isRequestTimeout` to `kind: \"timeout\"`. The success-path `const bodyText = await response.text()` is outside it. The same `AbortSignal.timeout` covers the body read, so once response headers have arrived, a stall rejects here with a raw `TimeoutError`. `sendWithRetry` rethrows it, and `describeDaemonFailure` sees a non-`DaemonRequestError`, giving `unknown` and `\"daemon request failed\"`.\n\nThis path is reachable. The client handles `text/event-stream` responses, and `REQUEST_TIMEOUT_MS`'s own comment describes long waits emitting progress activity. Any call that has emitted progress has already sent its headers. If it then wedges, it gets the pre-PR string, not \"this is NOT a transport failure\".\n\nThere is a mirror-image misclassification before headers arrive. `DEFAULT_IS_CONNECTION_REFUSED` returns true for every throw. If a call has been in flight for more than 15s when the daemon is restarted, the reset arrives after `deadline` and is thrown immediately as `unreachable`: \"nothing answered — it is down or was never started\". The daemon had in fact accepted the request and then went away. `mcp restart` makes this case routine.\n\nThe new tests only pass hand-built `DaemonRequestError`s to `describeDaemonFailure`. None drives `DaemonClient.send` through either path.\n\n**Fix:** wrap the body read in the same classification, and give an accepted-then-dropped connection its own kind or wording. Add `send()`-level tests using a `Response` whose body stream errors with `TimeoutError` and with a reset."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/daemon/control.ts",
+   "line": 309,
+   "lineEnd": 313,
+   "summary": "`SHARED_FATE_NOTE` tells operators that in-flight calls \"WILL fail and are not retried\", which contradicts both the daemon's drain and the shim's retry logic.",
+   "details": "The note appears in every preview and execute result and is repeated in `docs/local-mcp-daemon.md`. Both halves are wrong:\n\n1. **\"WILL fail\"**: SIGTERM runs `cleanup`, which calls `server.drain()` (`src/mcp/server.ts`). That waits up to 5s for in-flight requests to finish before closing, so short in-flight calls can complete normally.\n2. **\"are not retried\"**: in `src/mcp/shim/client.ts`, `DEFAULT_IS_CONNECTION_REFUSED` returns `true` for any network-level throw, and its docstring explicitly includes connection reset. If a request is dropped before headers arrive and is less than 15s old, it becomes `ConnectionRefusedError`. `sendWithRetry` then loops, re-initializes on the 404, and **re-sends the original message**.\n\nThe second error matters for safety. The operator is told a dropped call simply failed, when a mutating tool call may have partly executed and then been replayed against the new daemon. That is the risk a restart preview should disclose.\n\nThe test `states the cost that is NOT covered by the retry window` only checks for the substring `already in flight`, so it pins the wording rather than the behaviour.\n\n**Fix:** describe the actual behaviour: drained for up to 5s; after that, calls may fail, or may be automatically re-sent if they were dropped before a response began, so mutating calls should be checked. Correct the matching doc text. The replay behaviour itself predates this PR."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/local-mcp-daemon.md",
+   "line": 285,
+   "summary": "The new sections were inserted in the middle of §Liveness is not readiness, orphaning its last three paragraphs under \"Restart cadence, measured\".",
+   "details": "Before this PR, \"...which is why `ready` exists as a separate field.\" was followed directly by \"The gap that produced it (mt#4297): a tray-supervised daemon ran for 31 hours...\". About 100 lines now separate them.\n\n\"The gap that produced it\" now follows \"That measurement is the precondition the ask was waiting on, and it is still owed\", so \"it\" appears to refer to the restart census. The operator-facing paragraphs on `minsky setup local-http --execute` refusing a not-ready daemon, and on its ordering guarantee (mt#4337), are now nested under a `####` heading about restart cadence. The Troubleshooting section still sends readers to \"§Liveness is not readiness\" for that material, and it is no longer there.\n\n**Fix:** move the new `### Reading and restarting...` and `### Decision record...` sections below the mt#4337 paragraph, just before `### Which repo the daemon binds`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/mcp/control-commands.ts",
+   "line": 182,
+   "lineEnd": 184,
+   "summary": "NEEDS VERIFICATION: does the \"~5s\" respawn hold when the tray adopted the daemon rather than spawning it?",
+   "details": "The output, the docs and the shared-fate note all say the tray respawns in about 5s, inside the shim's 15s retry window. `supervisor.rs` has two paths. A child the tray spawned goes through `ChildState::Exited`. An adopted daemon has no child handle and goes through `ChildState::Unknown` → `handle_health_down_no_child`.\n\nA comment in `cockpit-tray/src-tauri/src/supervisor/registry.rs` says the \"sustained-outage takeover respawns it ~2 minutes later\". `minsky setup local-http --execute` spawns a detached daemon that the tray would adopt. If that takeover delay applies, a restart would exceed the 15s retry window and surface errors in every conversation.\n\nI could not read the relevant part of `daemon_core.rs` because the tool output was truncated, so this is a question. The PR's live run shows the new pid's uptime but not the elapsed outage, and does not say whether the daemon was spawned or adopted. `mcp restart` also never checks that a tray is running before it kills the daemon."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/daemon/control.ts",
+   "line": 290,
+   "lineEnd": 293,
+   "summary": "The restart rationale for a not-ready daemon always prints `db: unknown` and drops the real reason in `persistence.reason`.",
+   "details": "`McpHealthPayload` in `src/mcp/health-payload.ts` has no `db` or `dbCheck` field, so `report.db` is always null against the daemon at this commit. The rationale therefore always reads \"cannot serve DB-backed work (db: unknown)\". The useful explanation is only embedded in `detail`. Consider carrying `reason` on `DaemonReport` and using it here.\n\nRelated: `describeDaemon` ignores `persistence.mode`. A daemon that booted `unconfigured` is also `ready: false`, and it gets the pool-wedge text (\"this daemon's pool is the fault, not the database\") although it has no pool. A restart will not fix missing configuration, so that mode deserves its own remedy.\n\nThe `wedgedBody` fixture uses `status: \"degraded\"` plus `db`, a shape the current daemon cannot emit."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/local-mcp-daemon.md",
+   "line": 235,
+   "summary": "The claim that these are \"the first `minsky` commands\" to use the discovery file to find a daemon they did not spawn is inaccurate.",
+   "details": "`stopLocalDaemon` in `src/mcp/setup/local-http-apply.ts` already reads the discovery record and SIGTERMs the pid through `killIfIdentityMatches`. The same doc describes it as `minsky setup local-http --revert --execute` (\"restore + stop the daemon\").\n\nThis also undercuts \"the only start/stop/restart affordance was the cockpit tray's GUI menu\" in the preceding section. Because this is presented as a decision record, it should name the existing CLI stop path and explain why it was not enough: it also reverts config."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/mcp/control-commands.ts",
+   "line": 41,
+   "lineEnd": 48,
+   "summary": "The command shell has no tests and no injection seam, so preview-by-default and the kill-refusal path are not covered by automated tests.",
+   "details": "`control.test.ts` covers only `describeDaemon`, `planRestart` and `SHARED_FATE_NOTE`. Nothing in the diff checks that `mcp.restart` without `execute` never calls the kill function, that a refused plan never reaches it, or that `killed === false` returns `success: false`. The CLI's non-zero exit when the daemon is not serving, which the docs promise for scripting, is also untested.\n\n`snapshotDaemon` and the restart `execute` hard-wire `readDiscoveryRecord`, `probeHealthIdentity` and `killIfIdentityMatches`. `DaemonProcessDeps` in `local-http-apply.ts` already shows the injected pattern (`probe`, `killIfOurs`, `readRecord`). Extracting a `runRestart({ execute }, deps)` that returns the result object would make these checks return-value assertions."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 673307,
+  "completionTokens": 12037,
+  "cachedTokens": 511071,
+  "totalTokens": 685344
+ }
+}

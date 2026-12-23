@@ -1,0 +1,25 @@
+{
+ "pr": "4354",
+ "merge": "4d62d5a94",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/refresh-diagnostic.ts",
+   "line": 69,
+   "lineEnd": 72,
+   "side": "RIGHT",
+   "summary": "`DIAGNOSIS_LIMIT = 8` now uses half of the shared 16-row log, so fewer `check` rows can evict diagnoses that the limit still needs to count.",
+   "details": "`recentDiagnoses()` counts only the rows left in the log, and `recordDiagnostic()` keeps the newest `MAX_RECORDS = 16` rows of either source (`slice(-MAX_RECORDS)`). At a limit of 3, hiding a diagnosis from the count took 14 later `check` rows. At 8 it takes 9.\n\nThe usual path is safe. Each `unexpected-command` halt needs a verified diagnosis before `--rearm`, so alternating checks and diagnoses keep at least 8 diagnoses in the log.\n\nThe remaining path is a check with unparseable or oversized output:\n- `parsed()` throws, `noteFailure()` writes a `check` row without `pending`, and the ledger stays `incomplete`.\n- `--rearm` then clears that halt with no diagnosis.\n- Nine such rows after eight diagnoses in the same day would evict the oldest diagnosis, so the gate could allow a ninth.\n\nThis needs repeated manual rearms, and the 150-attempt cap and 15-minute spacing still hold because they come from the ledger. It is therefore not merge-blocking. The mechanism also predates this PR.\n\nA follow-up could trim `check` rows before in-window `diagnosis` rows. It could also document the relationship between the two constants and test `recordDiagnostic()` with mixed sources. The new tests seed only `diagnosis` rows, so they do not cover this interaction."
+  }
+ ],
+ "summary": "The change raises `DIAGNOSIS_LIMIT` from 3 to 8, and I found no blocking defects. The gate still checks the shared cap and the 15-minute spacing before the diagnosis limit, and the `--rearm` verification is untouched. The new tests use literal counts on both sides of the limit, in the gate and through the script. One non-blocking concern: the 16-row log is shared with `check` rows, so the higher limit leaves less room before an unusual run of manually rearmed failures could undercount diagnoses. No task spec was supplied, I did not run the tests, and I did not check the other `docs/conductor-*.md` files for mentions of the old limit.",
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 203800,
+  "completionTokens": 3282,
+  "cachedTokens": 109245,
+  "totalTokens": 207082
+ },
+ "promptChars": 52037
+}

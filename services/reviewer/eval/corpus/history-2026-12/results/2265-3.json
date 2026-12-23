@@ -1,0 +1,64 @@
+{
+ "pr": 2265,
+ "merge": "a9a2951da4f343243c5e10735540d6515a07e92d",
+ "run": 3,
+ "at": "2026-12-23T02:37:12.510Z",
+ "seconds": 55,
+ "files": 9,
+ "additions": 79,
+ "deletions": 4,
+ "diffChars": 23071,
+ "event": "REQUEST_CHANGES",
+ "summary": "The wrong-app branch and the wrong-outcome strike rule address a real gap, and the health-body keys they rely on match the reviewer's `/health` handler and the documented MCP server response. Two issues block merge. The prescribed recovery deploys from the current source without checking that source, and `services/reviewer/DEPLOY.md` documents a state where that could rebuild the MCP server again. The skill's own webhook-miss worked example also still skips the new check and leads to a bypass merge. Non-blocking notes cover the over-broad health discriminator, the conflict with the Pulumi variable policy, and dropped trailing newlines. No task spec was provided, and I could not read mem#700, mem#707 or the `railway:use-railway` skill, so claims about their contents are unverified.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/merge-coordination/skill.ts",
+   "line": 110,
+   "side": "RIGHT",
+   "summary": "The wrong-app recovery deploys from the CURRENT source without first checking that the source is correct, so it can rebuild the same wrong app.",
+   "details": "Step 3 says to recover \"by forcing a fresh deploy from the CURRENT source via a service-VARIABLE change\". That only works if the live Source setting already points at the reviewer image. The ladder never says to check it.\n\nThe repo documents a state where it does not:\n\n- `services/reviewer/DEPLOY.md` §\"Operator follow-up required after this PR merges\" says the live Source flip to `ghcr.io/edobry/minsky-reviewer:latest` is a separate manual operator step. It also says the native repo-source trigger may still be live until then.\n- The same section says `services/reviewer/railway.json` is retired and the service's `configPath` has been observed drifted to null in production.\n- The repo-root `Dockerfile` builds the Minsky MCP server (its header reads \"Minsky MCP Server image\", and its `CMD` runs `mcp start --http`).\n\nA service still on repo-source without the reviewer's Dockerfile config can therefore build the root `Dockerfile`. In that state, a fresh deploy from current source builds the MCP server again. This step's own text describes the service \"building a DIFFERENT app from the repo\", which is that shape.\n\nThe agent would then see a successful deploy that leaves the wrong app serving, which is the exit-0/no-change trap this PR is meant to close.\n\n**Suggested fix:**\n1. Read the live service source and confirm it is the image declared in `services/reviewer/deploy.config.ts` (`source.image`).\n2. If it is not, correct the source first, per `services/reviewer/DEPLOY.md`.\n3. Only then force the fresh deploy.\n4. Re-read the `/health` body to confirm the reviewer signature before resuming.\n\nRecompile `.claude/skills/merge-coordination/SKILL.md` afterwards. The one-line recovery in `docs/rules-rationale/user-preferences.md` should carry the same precondition."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/merge-coordination/skill.ts",
+   "line": 238,
+   "lineEnd": 239,
+   "side": "RIGHT",
+   "summary": "The skill's \"Variation: webhook miss\" worked example still describes the old ladder and goes straight to bypass without the new health-body check.",
+   "details": "The PR adds a mandatory wrong-app check to §7a, but the worked example in the same file still summarises the ladder as:\n\n> **Agent runs §7a diagnosis**: confirms push reached GitHub, checks CI fired, waits 5 min, tries empty commit to wake webhook.\n> **If still silent**: bypass merge per §8 with audit trail.\n\nThis is now false, because it omits step 3. An agent following the condensed flow would push an empty commit and then bypass-merge during a wrong-app outage. The new step 3 says neither retriggering nor bypassing addresses that case.\n\n**Suggested fix:** add \"reads the reviewer `/health` body to confirm the right app is serving (if not, stop and go to deploy recovery)\" to the example's step 4. Make step 5's bypass conditional on that check passing. Then recompile `.claude/skills/merge-coordination/SKILL.md`, which is generated from this source."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/merge-coordination/skill.ts",
+   "line": 106,
+   "lineEnd": 110,
+   "side": "RIGHT",
+   "summary": "The health discriminator uses config-dependent literal bodies, gives no URL, and treats any missing signature as a wrong app.",
+   "details": "Three gaps make the check less mechanical than intended:\n\n- **Literal bodies are partial and config-dependent.** The reviewer's `/health` handler in `services/reviewer/src/server.ts` also returns `status` and `inflightCount`. `provider` and `model` come from config, and `services/reviewer/DEPLOY.md` documents Google and Anthropic as supported providers. A healthy reviewer on another provider would not match `\"openai\"`/`\"gpt-5\"`. Discriminate on the presence of the `provider` and `tier2Enabled` keys instead.\n- **\"Lacks the reviewer signature\" is too broad.** A timeout, a Railway edge error page or a crashed container also lacks it, yet the text diagnoses a deploy/source problem and prescribes a fresh deploy. Give no-response and non-200 results their own branch (check deployment status and logs). Keep the wrong-app branch for a positive match on another app.\n- **No URL is given.** The step says only \"the reviewer host\". The source of truth is `healthUrl` in `services/reviewer/deploy.config.ts`, so point to it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/merge-coordination/skill.ts",
+   "line": 110,
+   "side": "RIGHT",
+   "summary": "The throwaway-variable recovery does not acknowledge the repo's rule that Railway variables are managed through Pulumi.",
+   "details": "`docs/deploy-minsky-railway.md` §\"Managing environment variables (canonical path)\" says to use Pulumi, \"not `railway variables --set`\", and that direct calls \"should not be used for ongoing management\". The new step tells agents to set and then remove a variable directly on a production service.\n\nA temporary variable may be a reasonable incident exception, but an agent that has read both documents gets conflicting instructions. State that this is a deliberate exception, and that the variable must be removed so it leaves no drift. It is also worth noting that removing it may trigger a second deploy, so the `/health` body should be verified after the last one."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/error-investigation.mdc",
+   "line": 15,
+   "side": "RIGHT",
+   "summary": "Both edited rule sources lose their trailing newline, which is unrelated churn.",
+   "details": "The diff shows `\\ No newline at end of file` newly introduced on the last line of `.minsky/rules/error-investigation.mdc` and `.minsky/rules/user-preferences.mdc`. The final bullet in each file appears as changed although its text is identical. These are the hand-edited sources, not generated output. Restore the trailing newlines so the diff contains only the intended additions."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 292644,
+  "completionTokens": 6795,
+  "cachedTokens": 194641,
+  "totalTokens": 299439
+ }
+}

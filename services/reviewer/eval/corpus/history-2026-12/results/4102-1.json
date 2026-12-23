@@ -1,0 +1,65 @@
+{
+ "pr": 4102,
+ "merge": "b4d760f032fe462b2dd92e8040f76d16e8d9d35a",
+ "run": 1,
+ "at": "2026-12-23T03:39:44.144Z",
+ "seconds": 55,
+ "files": 10,
+ "additions": 481,
+ "deletions": 18,
+ "diffChars": 31421,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues, so this PR can proceed. HTTPS trust is empty by default, requires the `Origin` to be listed and to match the request's `Host`, and uses one resolved set for both HTTP mutations and the driven-session WebSocket; bearer auth and off-box cookie withholding are unchanged. The five non-blocking findings are led by two undocumented effects on plain HTTP: trusting `:443` also blocks mutations from `http://<host>` on port 80, and the stricter `Origin` format check now applies to every HTTP request. The rest are a stale security docblock, a misplaced docs bullet and a misleading log message. No task spec was available, so I reviewed against the PR description only, and I did not run the tests or verify the reported live results.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/auth.ts",
+   "line": 277,
+   "lineEnd": 282,
+   "side": "RIGHT",
+   "summary": "Trusting `https://<host>:443` also disables plain-HTTP mutations on `http://<host>` (port 80), which is neither documented nor tested.",
+   "details": "`buildTrustedHttpsOriginSet` canonicalizes `https://node:443` to `https://node`. For a request with `Origin: http://node` and `Host: node` (HTTP on port 80), the second check, `trustedHttpsOrigins.has(`https://${host}`)`, matches that entry and returns `false`. Before this PR, that request passed the origin check.\n\nFailing closed is defensible: a bare `Host: node` cannot tell port 80 from a TLS proxy on 443. But the effect goes beyond what the docs state. `docs/configuration-guide.md` says only that `http://` to *that authority* stays rejected, and `node:80` is a different authority from `node:443`. An operator serving both HTTP :80 and HTTPS :443 would lose HTTP mutations and the driven-session WebSocket, with only a generic 403.\n\nThe code comment explains the `:80` and `:443` serialization but not this ambiguity. The tests cover `http://node:443` and a trusted `:80`, but not `http://node` with `:443` trusted.\n\nSuggested fix: add that test case, and add one sentence to the comment and the guide."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/auth.ts",
+   "line": 267,
+   "side": "RIGHT",
+   "summary": "The new serialized-origin check also tightens the existing HTTP path, even with no trusted origins configured, and the PR description does not mention it.",
+   "details": "`if (origin.toLowerCase() !== originUrl.origin) return false;` runs before the scheme branch, so it applies to every HTTP request that carries an `Origin`.\n\nPreviously only `protocol` and `host` were compared. `Origin: http://localhost:3737/` (trailing slash) with `Host: localhost:3737` was accepted, and now gets 403. The same applies to an origin that includes a path.\n\nBrowsers never send these forms, so the SPA is unaffected. However, `mutationAuthMiddleware`'s own docblock names non-browser clients that set `Origin` manually as an audience for this check. The new tests cover the stricter rule only for `https:` origins.\n\nSuggested fix: mention the change in the PR description and add an HTTP case to the `HTTPS origin validation` tests, so the narrowing is visibly intentional."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/auth.ts",
+   "line": 258,
+   "lineEnd": 262,
+   "side": "RIGHT",
+   "summary": "The `isSameOrigin` docblock still says the scheme must be plain HTTP, which this PR makes false.",
+   "details": "The docblock directly above this function still reads: \"the request's Origin authority must equal the request's own Host authority (host + port), and the scheme must be the plain-HTTP the daemon actually serves.\"\n\nThe function now accepts `https:` origins listed in `trustedHttpsOrigins`, and rejects some `http:` origins whose authority is reserved for TLS. This comment is the stated rationale for a CSRF defense, so a later reader could treat the HTTPS branch as a bug or miss the HTTP exclusion.\n\nSuggested fix: update the docblock to describe the new `trustedHttpsOrigins` parameter and both branches."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/configuration-guide.md",
+   "line": 449,
+   "side": "RIGHT",
+   "summary": "The new subsection was inserted in the middle of the existing `cockpit.allowedHosts` bullet list, stranding its last bullet.",
+   "details": "`- Per the precedence order above, environment variables override the config-file value.` was the final bullet of the general Cockpit settings list. The new `### Trusted HTTPS origin` section was inserted before it, so the bullet now follows the paragraph on revoking trust. It reads as a stray note about `trustedHttpsOrigins` and no longer closes the `port`/`allowedHosts` list.\n\nSuggested fix: move the new subsection below this bullet, just before `### Pairing the Android app`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/server.ts",
+   "line": 166,
+   "lineEnd": 171,
+   "side": "RIGHT",
+   "summary": "An unreadable configuration is logged as an invalid `cockpit.trustedHttpsOrigins` value.",
+   "details": "The `try` block covers both `getConfiguration()` and `buildTrustedHttpsOriginSet()`, and the `catch` always logs `invalid cockpit.trustedHttpsOrigins; no HTTPS origin is trusted` at error level.\n\nIf `getConfiguration()` throws, an operator who never set this key is told that its value is invalid. The sibling `resolveExtraAllowedHosts` words the same failure as \"could not read ... config\" and logs it as a warning.\n\nFailing closed is correct; only the diagnosis is misleading. Suggested fix: read the configuration in its own step, so a read failure and a validation failure are reported separately."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 437831,
+  "completionTokens": 6859,
+  "cachedTokens": 292530,
+  "totalTokens": 444690
+ }
+}

@@ -1,0 +1,38 @@
+{
+ "pr": 4181,
+ "merge": "37f5ad170d10a0b590f49c6c145a4b263ae9cabf",
+ "run": 1,
+ "at": "2026-12-23T02:45:09.640Z",
+ "seconds": 29,
+ "files": 6,
+ "additions": 129,
+ "deletions": 16,
+ "diffChars": 13429,
+ "event": "REQUEST_CHANGES",
+ "summary": "The stopped signal is projected narrowly, kept out of serialized readings and imports, and matches the server's `automaticChecks` contract. However, `useConductorReading` retains the Claude snapshot on `network` and `unavailable` failures without retaining `checksStopped`. One failed poll therefore removes a confirmed stop notice while the same balances stay visible, and an aged reading can return to copy suggesting automatic recovery. Carry the flag with the retained snapshot and add a test for stopped followed by a transient failure. The task spec was not available, so the cited success criteria could not be verified.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/lib/use-conductor-reading.ts",
+   "line": 39,
+   "side": "RIGHT",
+   "summary": "A transient re-read failure keeps the Claude snapshot but silently drops the confirmed stopped notice attached to it.",
+   "details": "For Claude `network` and `unavailable` failures, the hook deliberately retains the prior observation:\n\n```ts\nreturn { at, snapshot: prior?.snapshot ?? null, reason };\n```\n\nThis PR adds `checksStopped` to `Receipt` but does not carry it through this branch. The hook then returns `query.data?.checksStopped === true`, which is `false`, while `claude.snapshot` is still the same object.\n\n**Failure scenario:**\n1. A read returns `automaticChecks: \"stopped\"` and the notice appears.\n2. The next 30-second poll times out or gets a 500/503 `unavailable`.\n3. The same balances stay on screen, but \"Automatic Claude checks have stopped.\" disappears.\n4. If the reading is aged and complete, `ReadingStamp` falls into `aged && !checksStopped`. It then says \"Saved readings are checked in the background. Automatic time-based comparisons resume with a current reading.\"\n\nThat brings back recovery-flavoured copy during a known halt, which is what the PR sets out to remove. A failed local read is no evidence that checks restarted. `docs/conductor-history.md` says a halted checker needs an explicit `--rearm`. The PR description also says the signal is rendered for the matching observation, and here that observation is still displayed.\n\nNo test covers this. The new tests cover a successful re-read that clears the notice and a `denied` response, but not stopped followed by `network` or `unavailable`.\n\n**Suggested fix:** carry the flag with the retained snapshot, for example:\n\n```ts\nreturn {\n  at,\n  snapshot: prior?.snapshot ?? null,\n  reason,\n  checksStopped: prior?.checksStopped === true,\n};\n```\n\n`prior` is already `null` for Codex and for access loss, so those paths still clear. Add a component test for stopped followed by `network`, asserting that both the balances and the notice remain. If dropping the notice is intentional because the state is now unknown, the aged copy must not suggest automatic recovery, and the **Failures** bullet in `docs/conductor-capacity.md` should say the notice is lost."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ConductorPage.test.tsx",
+   "line": 954,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: the PR cites acceptance tests and success criteria from mt#5743, but no task spec was available to this review.",
+   "details": "The description maps its evidence to `AT1 / SC1` and `AT2 / SC2 / SC3`, but the criterion text was not provided. I could not check whether these tests satisfy the criteria, or whether the spec defines what should happen to the stopped state when a re-read fails. Does mt#5743 specify that case?"
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 171127,
+  "completionTokens": 3451,
+  "cachedTokens": 91317,
+  "totalTokens": 174578
+ }
+}

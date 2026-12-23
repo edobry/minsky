@@ -1,0 +1,49 @@
+{
+ "pr": 4143,
+ "merge": "e1e2977bdd0c9e112e6414e7eb34d93dfea7153d",
+ "run": 1,
+ "at": "2026-12-23T03:00:09.899Z",
+ "seconds": 55,
+ "files": 6,
+ "additions": 526,
+ "deletions": 4,
+ "diffChars": 26194,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects, and the PR can proceed. The native targets are opt-in, the default Dockerfiles are not in the diff, and the `process.execPath` override matches how `buildMcpConfig()` launches the file helper. The three non-blocking findings are Bun upgrade comments that omit the new fifth pin, a pin-drift check that fails without a message, and a readiness probe that aborts on a single slow request. No task spec was supplied, so SC1, SC2 and AT1 from the PR description could not be checked against their source text. I relied on the PR's quoted CI results without opening the job logs, and I did not read all of `services/reviewer/src/server.ts` or `docs/deploy-minsky-railway.md`.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docker/aot.Dockerfile",
+   "line": 1,
+   "lineEnd": 3,
+   "side": "RIGHT",
+   "summary": "This adds a fifth `oven/bun` pin, but the existing Bun upgrade instructions still list only the original four.",
+   "details": "The new header says to keep the pin aligned with the default images. Someone upgrading Bun will follow the instructions in the existing Dockerfiles, which are now incomplete:\n\n- Root `Dockerfile`: \"Update the tag and digest in this file, both stages of services/cockpit/Dockerfile and the base in services/reviewer/Dockerfile.\"\n- `services/reviewer/Dockerfile` and `services/cockpit/Dockerfile`: \"rotate all four `FROM oven/bun` lines together\".\n\nThe smoke workflow catches drift on a PR that triggers it, so this cannot ship silently. I kept it non-blocking for that reason, and because the PR deliberately leaves the production Dockerfiles alone to avoid triggering a deployment.\n\nSuggested fix: add `docker/aot.Dockerfile` to those three comments in the next change that already touches the default Dockerfiles, such as the next Bun bump. Until then, add a short Bun upgrade note to `docs/native-service-images.md`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/docker-build-smoke.yml",
+   "line": 129,
+   "lineEnd": 131,
+   "side": "RIGHT",
+   "summary": "The pin-drift check fails without any message, although it is the only thing that tells an upgrader about the new Dockerfile.",
+   "details": "Under `set -euo pipefail`, a mismatch in `test \"$(...)\" = \"$(...)\"` ends the step with exit code 1 and no explanation. The existing upgrade comments do not mention `docker/aot.Dockerfile`, so a Bun bump that follows them will hit this failure with nothing naming the file to update.\n\nSuggested fix: capture both values and, on mismatch, emit a GitHub `::error file=docker/aot.Dockerfile::` annotation showing the two references before exiting. The helper `scripts/ci/bun-base-refs.sh` also exits 0 with empty output when it finds no Bun base. Requiring a non-empty value would stop two empty results from comparing equal."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/probe-service-image.ts",
+   "line": 29,
+   "lineEnd": 32,
+   "side": "RIGHT",
+   "summary": "The readiness loop retries only `ECONNREFUSED`, so one slow or reset request aborts the probe long before its 60-second deadline.",
+   "details": "`request()` applies `AbortSignal.timeout(5000)`. If the service accepts the connection but takes more than five seconds to answer `/health` or `/ready` during startup, `fetch` rejects with a timeout error. That error does not have the code `ECONNREFUSED`, so the `catch` rethrows it. A connection reset during startup takes the same path. Either way the probe exits, despite the 60-second `deadline`, and the error does not include `lastStatus`.\n\nThe recorded startup times (210 to 1190 ms) make this unlikely today, so the risk is an occasional CI flake on a loaded runner.\n\nSuggested fix: also retry timeouts and connection resets until the deadline, recording the error name in `lastStatus`. Keep rethrowing assertion failures, such as a wrong `service` value, immediately."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 327120,
+  "completionTokens": 6872,
+  "cachedTokens": 219079,
+  "totalTokens": 333992
+ }
+}

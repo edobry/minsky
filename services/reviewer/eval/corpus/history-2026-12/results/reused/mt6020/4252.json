@@ -1,0 +1,46 @@
+{
+ "pr": "4252",
+ "merge": "f411aacde",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/mcp/start-command.test.ts",
+   "line": 222,
+   "summary": "Moving the servers' `cwd` out of the checkout also changes the input to hosted-mode detection for the HTTP servers, and nothing in the PR says so.",
+   "details": "`startServer` now spawns with `cwd: home`, a temp folder with no `.git` ancestor. For HTTP transport, `start-command.ts` calls `setHostedMode(isHostedMcpServer({ ...options, hasLocalWorkspace: hasLocalGitCapability(options.repo ?? process.cwd()) }))`. The tests pass no `--repo`, so the probe used to ascend from the checkout and now ascends from the temp folder.\n\nThe comment there (mt#4342) says a plain `--http --port N` server is classified by exactly this probe. The seven existing HTTP tests therefore probably moved from the local classification to the hosted one. `resolveProjectContext(options.repo)` also no longer resolves to the checkout.\n\nThe OAuth routes may not care, but the `cwd` rationale and the PR description only mention `.env` and `.minsky/config.local.yaml`. I did not read `isHostedMcpServer` itself, so please confirm the resulting mode.\n\nSuggested fix: either state in the `startServer` comment that HTTP servers now run as hosted, or run `git init` in the private home so the earlier classification is kept."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/mcp/start-command.test.ts",
+   "line": 1071,
+   "summary": "With persistence now guaranteed absent, the forwarded-headers test cannot check forwarded headers, its dedicated server has no reachable purpose, and the replacement coverage has no task id.",
+   "details": "The isolation makes the no-provider path the only reachable one, and the new `/health` case enforces that. Three things follow:\n\n- The forwarded-headers test keeps its own server because \"an OAuth provider takes its issuer from the first request and keeps it\". No server in this file can have a provider any more, so this start (about 0.9 s of CPU by the PR's own figure) protects an unreachable case.\n- The issuer assertions in the 200 branch are dead. The test name still promises a forwarded-header contract, but removing `trust proxy` passes, as the PR description admits.\n- The assertions still accept `[200, 500, 503]` although the outcome is now deterministic. A regression from a clean 503 to a 500 `server_error` passes unnoticed.\n\nThe description says \"A separate task will cover these without a database\" but gives no id. CI never reached the 200 branches, so this does not block. Please file the task and cite its id in the comment above the `describe`. It could inject a mock `OAuthIdentityProvider`, as the unit tests in this file already do. That task can also tighten the no-database assertions to exactly 503."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/mcp/start-command.test.ts",
+   "line": 1118,
+   "lineEnd": 1121,
+   "summary": "A leftover comment still says the provider is absent \"Without a DATABASE_URL\", which contradicts this PR's own correction.",
+   "details": "The comment above the `/oauth/authorize` test still reads: \"Without a DATABASE_URL the provider is not wired, so the endpoints return 503\". The new `startServer` doc says Minsky never reads that variable, and the PR rewrote the same claim at the top of this `describe`. This copy was missed.\n\nThe `/oauth/authorize` test comment also still calls the provider-wired 400 the \"common dev case\", which the isolation has made unreachable.\n\nSuggested fix: reword both to say that `startServer` gives the server no database."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/mcp/start-command.test.ts",
+   "line": 974,
+   "lineEnd": 982,
+   "summary": "NEEDS VERIFICATION: can the new `afterAll` hooks exceed the hook timeout on a slow or filtered run?",
+   "details": "Server startup and shutdown waits now sit partly in hooks, and none of the `afterAll` hooks sets a timeout:\n\n- The HTTP `afterAll` waits for both `spawnHttpMcp()` promises, each of which can retry. It then stops the servers one after another, with up to 10 s allowed for each.\n- The shutdown `afterAll` waits for three complete start, signal and exit runs.\n\nThe tests themselves carry explicit 30 s limits. The pre-commit gate passes `--timeout=15000`, and a plain `bun test <file>` passes nothing. I could not verify how the pinned Bun version applies its default or `--timeout` value to hooks.\n\nIf hooks are bounded by that value, a filtered run on a loaded machine could fail in teardown after its selected test passed. Can you confirm the behaviour, or give these hooks an explicit timeout? Stopping the two HTTP servers in parallel would also halve the worst case."
+  }
+ ],
+ "summary": "The restructuring is sound: servers are tracked and killed centrally, early-start rejections are handled, and the mt#3771 source guard still matches the readiness deadline. I found no blocking defect. Four non-blocking points remain: the new `cwd` also feeds hosted-mode detection for the HTTP servers, the forwarded-headers test and its dedicated server no longer check what they claim and the follow-up has no task id, one `DATABASE_URL` comment is stale, and hook timeouts need confirming. Coverage gaps: no task spec was available. I could not view the `/health` handler, so the `unconfigured` versus `unavailable` distinction rests on the PR's own fault-injection evidence, and I did not reproduce the timing or CI figures.",
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 275155,
+  "completionTokens": 7702,
+  "cachedTokens": 166536,
+  "totalTokens": 282857
+ },
+ "promptChars": 81763
+}

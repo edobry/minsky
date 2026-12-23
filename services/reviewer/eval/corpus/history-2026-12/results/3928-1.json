@@ -1,0 +1,56 @@
+{
+ "pr": 3928,
+ "merge": "97f96b58727e593263d0d21cfa9259cbeb347ebf",
+ "run": 1,
+ "at": "2026-12-23T03:32:32.095Z",
+ "seconds": 59,
+ "files": 13,
+ "additions": 111,
+ "deletions": 45,
+ "diffChars": 20411,
+ "event": "REQUEST_CHANGES",
+ "summary": "The type consolidation looks sound: the unions are identical, the hook imports are type-only, same-name re-exports are kept, and the `@minsky/domain/*` export map resolves the new path. Two BLOCKING findings remain, both about documentation this PR makes false. The `fire-log.ts` header still says it has no `packages/domain` imports directly above the new one, with the same stale rationale in three sibling comments, and `evaluation-loop-fire-log.md` makes the same claim. Two NON-BLOCKING notes cover the overstated \"type error at every consumer\" claim and the inventory's \"no import\" heading. I did not run the tests; the pass counts and negative controls are taken from the PR description, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/fire-log.ts",
+   "line": 22,
+   "lineEnd": 25,
+   "side": "RIGHT",
+   "summary": "The module header still says \"no `src/` or `packages/domain` imports\", and this PR adds a `packages/domain` import directly below it.",
+   "details": "`.minsky/hooks/fire-log.ts:22-25` reads:\n\n> Dependency-free (per `.minsky/hooks/SPEC.md`'s invariant): no `src/` or `packages/domain` imports.\n\nThe PR adds `import type { FireDecision, OverrideClassification } from \"../../packages/domain/src/guard-events/fire-log-vocabulary\"` in the same file, so the header is now false. The invariant it cites is also gone. `SPEC.md` §System Overview says a hook module MAY import `packages/domain` and that the old convention is RETIRED (mt#4373). The PR's stated purpose includes rewriting stale duplication comments, but it missed this one. A later reader could remove the import to restore the documented invariant and bring the duplicates back.\n\nThe same stale rationale appears in these places, all describing the boundary this PR crosses:\n- `src/domain/calibration/rationalization-review.ts`, module doc. The PR edited this paragraph but kept \"do not cross-import in EITHER direction\" and \"`.minsky/hooks/` stays dependency-free (SPEC.md invariant)\".\n- `src/domain/calibration/calibration-sweep.ts:4225-4233`, just above the edited `FireLogDecision`. It says the hooks tree has \"no `packages/domain`/`src` imports\" and that \"there is no established precedent for reaching across that boundary\". This PR is such a precedent.\n- `.minsky/hooks/merge-gate-fire-log.ts`, header: \"only imports the sibling `fire-log.ts`, itself dependency-free\".\n\n**Fix:** state the real constraint: `fire-log.ts` has no *runtime* imports outside node stdlib and same-directory files, and the vocabulary import is type-only and erased. Drop the citation of the retired invariant, correct the sibling comments, and regenerate `.claude/hooks/`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/evaluation-loop-fire-log.md",
+   "line": 126,
+   "lineEnd": 130,
+   "summary": "The fire-log architecture doc still says the hooks tree has no `packages/domain` imports, which this PR makes false for `fire-log.ts` itself.",
+   "details": "The **Dependency boundary** paragraph says:\n\n> `.minsky/hooks/` is dependency-free (`SPEC.md`'s invariant — no `packages/domain` imports, so the hooks tree keeps working even when the main codebase has type errors).\n\nThis is the main reference for the module being changed. The tree-wide claim was already out of date after mt#4373, but until this PR it was still true of `fire-log.ts`. Now `.minsky/hooks/fire-log.ts` and `.minsky/hooks/registry.ts` both import from `packages/domain`. The doc also never says that the decision and classification unions have a single shared definition.\n\n**Fix:** update the paragraph to say that the `FireDecision` / `OverrideClassification` / `TuningOwnership` vocabulary comes from `packages/domain/src/guard-events/fire-log-vocabulary.ts` through type-only imports. Say that `known-override-env-vars.ts` remains a checked copy by choice, and that only the observability-baseline closure is barred from domain imports."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/guard-events/fire-log-vocabulary.ts",
+   "line": 6,
+   "lineEnd": 7,
+   "side": "RIGHT",
+   "summary": "The claim that a vocabulary change is \"a type error at every consumer\" does not hold for the runtime validators, which would silently drop a new value.",
+   "details": "The header says a vocabulary change is \"a type error at every consumer rather than silent drift\". That holds for the `Record<FireLogDecision, number>` initializers in `summarizeFireLog`, but not for hand-written literal checks:\n\n- `isValidEntry` in `.minsky/hooks/fire-log.ts` tests `r.decision === \"allow\" || r.decision === \"warn\" || r.decision === \"deny\"` on a `Record<string, unknown>`. If `FireDecision` gained a member, this would still compile, and `readFireLogEntries` would skip every record carrying the new value.\n- `bucketDecision` in `packages/domain/src/guard-events/aggregates.ts`, in the same directory as the new module, repeats the three literals over a `string | null` and would put a new value in `\"other\"`.\n\nThese are the remaining parallel enumerations of the same union. Either narrow the comment to type-level consumers, or follow up by exporting a `FIRE_DECISIONS` const tuple, deriving the type from it, and having the domain-side check use it. The hooks side would need a runtime import for that, so it is a separate decision."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hook-module-inventory.md",
+   "line": 354,
+   "side": "RIGHT",
+   "summary": "The Divergence table is headed \"no import\", but `registry.ts` and `fire-log.ts` now have type-only domain imports.",
+   "details": "The section is titled \"matched by the pinned grep, no import (37)\". Earlier prose explains such matches as \"a comment, an `@see` pointer, or fixture data\". After this PR, `registry.ts` (added here) and `fire-log.ts` (already listed) match because of a real `import type` statement, which the census test's `Bun.Transpiler.scanImports` check erases. The PR description explains this, but the document does not.\n\nAdd a sentence saying that type-only imports are erased and therefore count as \"no import\" here. Without it, a reader who opens `registry.ts` will think the row is wrong."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 414850,
+  "completionTokens": 7622,
+  "cachedTokens": 254880,
+  "totalTokens": 422472
+ }
+}

@@ -1,0 +1,67 @@
+{
+ "pr": 2355,
+ "merge": "cba40564b1b13339905b17877783f01acee32bcb",
+ "run": 1,
+ "at": "2026-12-23T02:39:15.478Z",
+ "seconds": 39,
+ "files": 3,
+ "additions": 207,
+ "deletions": 8,
+ "diffChars": 18034,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core fix is sound: double-quoted trigger phrases are now elided in prose, quoted ask labels now match, and the source and generated copies carry the same changes. Two small in-scope issues should be fixed before merge. The detector re-implements `elideQuotedAndCodeContexts`, which `elision.ts` already exports, and the \"apostrophe-bearing label\" test has no apostrophe in its fixture, so it verifies nothing it claims. Non-blocking notes cover option descriptions being treated as labels, whitespace elision creating new matches, and a missing assertion on the reported label. No task spec was supplied, so the PR's SC/AT claims could not be checked against their source, and I did not sweep `docs/` subdirectories or every sibling detector.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/operator-deferral-detector.ts",
+   "line": 246,
+   "summary": "The change hand-composes the two elision helpers although `elision.ts` already exports that exact composition as `elideQuotedAndCodeContexts`.",
+   "details": "`.minsky/hooks/elision.ts` ends with:\n\n```ts\n/**\n * Composed elision: code/fence/blockquote contexts first (so quotes inside\n * code don't confuse quote pairing), then double-quoted prose spans.\n */\nexport function elideQuotedAndCodeContexts(text: string): string {\n  return elideDoubleQuotedSpans(elideQuotedContexts(text));\n}\n```\n\nThe new line, `elideDoubleQuotedSpans(elideQuotedContexts(text))`, is a second copy of that function body. The PR's own root-cause analysis is that this detector picked the wrong building block when the shared module already had the solution. This fix repeats that shape: if a further elision class is added to the canonical composition, this detector will silently miss it again. The ordering constraint is also documented only on the shared helper.\n\n**Fix:** import and call `elideQuotedAndCodeContexts(text)`, drop the two separate imports, shorten the doc comment to refer to it, and regenerate `.claude/hooks/operator-deferral-detector.ts`. Runtime behavior is identical today. This is blocking because it is an in-scope duplicate definition with a known one-line fix (Principle 9)."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/operator-deferral-detector.test.ts",
+   "line": 363,
+   "lineEnd": 373,
+   "summary": "The test \"an apostrophe-bearing label is matched on its real words, not a rewrite\" contains no apostrophe in any label, so it does not test what it claims.",
+   "details": "The fixture labels are `\"You restart the reviewer service\"` and `\"Hold the PR\"`. Neither has an apostrophe, and neither does the question text. The test would pass if `stripQuoteChars` removed every apostrophe, and it would pass on the pre-PR code too. It therefore gives false assurance about the `detectAskDeferral` integration behavior its name describes. Only the direct `stripQuoteChars` unit test covers apostrophes.\n\n**Fix:** use a label whose match result depends on apostrophes being preserved. For example, `\"Don't wait: it's you'restart the service\"` is contrived, but a natural negative control works: `\"Share the operator's token\"` does not match today, because the filler `[\\w-]+` cannot cross the apostrophe. It would match as `operators token` if apostrophes were stripped. Assert `toHaveLength(0)` for that label if this is the intended contract. If it is not intended, that label is a remaining false negative that should be decided explicitly. Otherwise, delete the test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/operator-deferral-detector.ts",
+   "line": 355,
+   "lineEnd": 360,
+   "summary": "The comment says an option label cannot quote a trigger phrase, but the loop also scans option descriptions, which are free prose.",
+   "details": "The rationale for stripping rather than eliding is that a label \"does not quote a deferral, it IS one\". However, `extractAskTexts` pushes both `label` and `description` into `optionTexts`, and `detectAskDeferral` applies `stripQuoteChars` to all of them. A description can merely mention a phrase, for example `Tune the pattern that matches \"provide me the token\"`. That is the same self-referential false-positive class this PR fixes on the prose surface.\n\nThat example already fired before this PR, so it is not a regression, but the audit conclusion is broader than the code supports. Either limit the claim to labels and note descriptions as a known false-positive source, or treat the two fields differently (strip labels, elide descriptions). Choosing between them probably needs calibration data, so this is non-blocking."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/operator-deferral-detector.ts",
+   "line": 246,
+   "summary": "Blanking quoted spans with spaces lets `\\s+` in the patterns bridge the gap, creating matches that did not exist before.",
+   "details": "`elideDoubleQuotedSpans` replaces a span with same-length whitespace. `CAPABILITY_DEFERRAL_PATTERNS[1]` is `/\\brequires?\\s+(?:\\w+[\\s-]){0,3}(access|credentials?|permissions?|token|secret)\\b/i`.\n\nFor `The grammar requires \"identifier\" token here`, the old scan did not match because `\"` stopped it. After elision the text is `requires` followed by a run of spaces and then `token`, so `\\s+` consumes the run and the pattern fires. The direction is therefore not purely false-positive-reducing, and no test covers it. The surface is log-only, and a robust fix (a non-whitespace, same-length filler) belongs in the shared `elision.ts` and would affect its other callers, so a follow-up is appropriate."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/operator-deferral-detector.test.ts",
+   "line": 377,
+   "lineEnd": 388,
+   "summary": "No test asserts that the calibration record keeps the original quoted label.",
+   "details": "The PR description and the code comment both state that matching uses the stripped form while `matchedPhrase` reports the original label. The quoted-label test only asserts `toHaveLength(1)`. If someone later passes `matchable` to `safeTruncate`, nothing fails. Adding `expect(matches[0]?.matchedPhrase).toBe('Provide me the \"MCP auth token\"')` would pin the contract through the existing return value."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/hooks/ask-routing-deferral-detector.ts",
+   "line": 152,
+   "summary": "The sibling `ask-routing-deferral-detector` has the same missing double-quote elision, and it injects reminders live.",
+   "details": "`detectDeferralPhrases` still calls only `elideQuotedContexts(text)`. A turn that discusses the detector and quotes `\"needs your call\"` or `\"say the word\"` in double quotes will match. Unlike the detector in this PR, that one has `INJECTION_ENABLED = true`, so the false positive reaches the agent's context rather than only a log. The file is not touched here. I suggest a follow-up task to move it to `elideQuotedAndCodeContexts` and to check the other detectors in the family, which I did not sweep."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 142075,
+  "completionTokens": 4687,
+  "cachedTokens": 94915,
+  "totalTokens": 146762
+ }
+}

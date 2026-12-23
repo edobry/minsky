@@ -1,0 +1,67 @@
+{
+ "pr": 3535,
+ "merge": "4431f89f7541d4479365e4a6d79569dd0b3a29f7",
+ "run": 1,
+ "at": "2026-12-23T02:46:12.016Z",
+ "seconds": 83,
+ "files": 3,
+ "additions": 788,
+ "deletions": 0,
+ "diffChars": 33230,
+ "event": "REQUEST_CHANGES",
+ "summary": "The idea of a measured negative is sound, but the measurement does not support the claim as written. Tracing the mt#4804 fixture through `citationCarriesQuantity()` shows it stops at L2, because the 60-character slice after `undefined` picks up the `0` in \"offset 0\". The \"26 of 26 FP at L3\" figure therefore comes from a layer with 0/1 recall on the only known positive, and the AT1 test hides this by accepting `L2 || L3`. In addition, the script's `## Egress` header is false for `--corpus specs`, and the labeled rate cannot be audited or reproduced because neither the labels nor the corpus ids are recorded. No task spec was supplied, so SC/AT compliance was not independently verified; the mem#1087 edits are also outside what I could check, and I reviewed by reading only, without running the tests or the script.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/lib/citation-scope-matcher.ts",
+   "line": 301,
+   "lineEnd": 313,
+   "side": "RIGHT",
+   "summary": "The mt#4804 known positive only reaches L2, not L3, so the headline \"26 of 26 FP at L3\" was labeled on a layer that excludes the one true positive.",
+   "details": "Tracing the mt#4804 SC3 fixture through the code shows that `citationCarriesQuantity()` demotes it from L3 to L2.\n\n1. `claimWindows()` yields the window ``Registering **is** the backfill: `ingest-service.ts` reads `hwm[source.stream]?.byteOffset`, `undefined` for a new stream, so it reads from offset 0.``\n2. `symbolsNear()` admits `ingest-service.ts`, `undefined` and `byteOffset`. I checked the detector source. `BACKTICK_SYMBOL_RE` is ``/`([A-Za-z_$][\\w.$/-]*)`/g``, which matches `undefined`. `SYMBOL_STOPLIST` does not contain `undefined`, and `CAMEL_CASE_RE` matches `byteOffset`.\n3. `citationCarriesQuantity()` slices 60 characters past each symbol. After `undefined`, the text ``` ` for a new stream, so it\\n  reads from offset 0``` is about 47 characters, so the slice includes the `0`.\n4. `QUANTITY_RE` matches `0`, the function returns `true`, and the layer stays `L2`.\n\n**Consequences**\n- The module header calls L3 \"the tightest reading of the mt#4804 instance\". L3 rejects that instance.\n- The PR body reports \"recall on the citation-bearing sub-class is 1 of 1, against 26 labeled false positives\". These come from different layers. Recall is 1/1 at L2, while the 26 labels are from L3, where recall is 0/1. L2-only matches (76 vs 56 on PRs, 36 vs 24 on specs) have no reported labels.\n- The negative answer therefore rests on a filter that drops the target. The conclusion may still hold at L2, but that was not measured.\n\n**The function also contradicts its docblock.** The docblock says a quantity \"inside the conclusion\" does not count. A fixed 60-character slice regularly crosses the connective into the conclusion, as it does here. The slice also starts at the symbol itself, so digits within a symbol name can count.\n\n**Fix:** bound the slice at the next connective or clause boundary and start it after the symbol. Assert the exact layer for SC3, then re-run and re-label. Alternatively, label an L2 sample and report precision and recall for the same layer."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/lib/citation-scope-matcher.test.ts",
+   "line": 48,
+   "lineEnd": 49,
+   "side": "RIGHT",
+   "summary": "The AT1 assertion accepts `L2 || L3`, which hides that the motivating instance never reaches L3.",
+   "details": "`matches.some((m) => m.layer === \"L2\" || m.layer === \"L3\")` passes whichever layer SC3 reaches. The PR body repeats the ambiguity: \"IS caught at L2/L3\". The precision claim is made specifically at L3, so the fixture has to pin the layer. By the trace in the `citationCarriesQuantity()` finding, `expect(layer).toBe(\"L3\")` would fail today and expose the mismatch.\n\nThere is also no test for the L2/L3 boundary at all. No case covers a quantified citation staying at L2, or a quantity in the conclusion being ignored, although the docblock promises the latter.\n\n**Fix:** assert the exact layer for SC3, and add one test for each side of the quantity rule."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/measure-citation-scope-detectability.ts",
+   "line": 34,
+   "lineEnd": 39,
+   "side": "RIGHT",
+   "summary": "The `## Egress` header is false for `--corpus specs`: it names `gh pr list` as the only subprocess and says all excerpts come from public PR bodies.",
+   "details": "The header states: \"The single subprocess is `gh pr list`\" and \"Excerpts printed to stdout come from already-public merged PR bodies\".\n\nThe same file's `minskyJson()` spawns `minsky tasks list`, and `fetchTaskSpecs()` spawns `minsky tasks spec get <id>` once per task. With `--corpus specs`, the printed excerpts are task-spec text from the Minsky task backend, not public PR bodies.\n\nThe PR description says the header documents this (\"subprocesses are `gh pr list` and the Minsky CLI\"), but it does not. A reader who relies on this section to decide whether output is safe to paste publicly would be misled in the unsafe direction.\n\n**Fix:** list both subprocess families, and state that spec excerpts are not necessarily public."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/measure-citation-scope-detectability.ts",
+   "line": 148,
+   "lineEnd": 167,
+   "side": "RIGHT",
+   "summary": "The FP rate cannot be reproduced: the corpus is a moving \"latest N\" window, and the 26 labels are not recorded in the diff or itemized in the PR body.",
+   "details": "The PR says the modules ship as \"reproducible evidence\" so the next agent \"re-runs one command instead of re-deriving the finding\". Two things prevent that:\n\n- `gh pr list --state merged --limit N` and `minsky tasks list --limit N` return whatever is current. After more merges, the same command measures different documents. No PR numbers, task ids or date bounds are pinned or recorded.\n- The deliverable is the *labeled* rate, which the script's own header says it cannot produce. The labels (16/16 and 10/10) appear only as totals. The PR body quotes two of the 26 excerpts and does not identify the \"two structurally-arguable\" cases, so nobody can audit the judgments.\n\nThe sibling `scripts/measure-cma-fp-attribution.ts` handles this by freezing its default window \"deliberately so the ADR's quoted figures stay reproducible\".\n\n**Fix:** commit a small labels fixture (document id, excerpt, label, one-line reason), and record or accept the measured document ids as an input."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-citation-scope-detectability.ts",
+   "line": 27,
+   "lineEnd": 32,
+   "side": "RIGHT",
+   "summary": "The PR body compares document hit rates to the 10% FP bar, which this header explicitly says not to do.",
+   "details": "The header says \"The hit counts are NOT a false-positive rate\". The PR body then says L3 \"fires on 61.7% of PR bodies and 30.0% of specs — 6x and 3x over\" the 10% bar. ADR-034's bar is \"a measured FP rate above 10% on a classified corpus\", meaning false fires over classified fires. The share of documents with at least one hit is a different quantity. Only the labeled rate can be compared to that bar.\n\nSimilarly, \"moved L3 from 63.3% to 61.7% of PRs — a 6.7% reduction\" mixes two measures. The 6.7% is the change in match count (60 to 56), not in document share. Please correct both before these figures are cited elsewhere, including in the mem#1087 resolution note."
+  }
+ ],
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 449726,
+  "completionTokens": 10514,
+  "cachedTokens": 351822,
+  "totalTokens": 460240
+ }
+}

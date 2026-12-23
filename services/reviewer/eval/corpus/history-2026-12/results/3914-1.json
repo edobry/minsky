@@ -1,0 +1,66 @@
+{
+ "pr": 3914,
+ "merge": "d488d31afdc65c7201931b1deeb67bbac5fba94f",
+ "run": 1,
+ "at": "2026-12-23T06:30:20.122Z",
+ "seconds": 51,
+ "files": 17,
+ "additions": 680,
+ "deletions": 789,
+ "diffChars": 210222,
+ "event": "REQUEST_CHANGES",
+ "summary": "Most of the rewrite preserves meaning, and the corrected `presence-claims.md` rules match `src/mcp/presence-claim-policy.ts`. However, removing IDs and history reversed the facts in three places. `interceptors.md` says `interceptor-catalog-regen` has no authored coordinates when it does, `warn-unwired-task-relationship.md` says a fixed blind spot still exists, and `background-polling.md` §6.1 names two different defaults for `since`. These also contradict the PR description's statement that no other implementation claims were altered. Each is a small wording fix, but they should land before merge. Coverage gap: I read the full diff, but checked code only for the presence, workspace-copy, interceptor-coordinate and relationship/deferral-detector claims; implementation claims in the other docs, including `stdio-proxy.md`, `main-workspace-ops.md` and `transcript-archive.md`, were not verified against source.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/interceptors.md",
+   "line": 276,
+   "lineEnd": 279,
+   "side": "RIGHT",
+   "summary": "The rewrite turns a resolved past condition into a false present-tense claim that `interceptor-catalog-regen` has no authored coordinates.",
+   "details": "The new text says `interceptor-catalog-regen` \"fires but carries no authored coordinates, so it resolves into no family for the mundane reason that nothing has classified it.\"\n\nThis is false at HEAD. `.minsky/hooks/interceptor-coordinates.ts` authors it in the pre-commit stratum as `[\"interceptor-catalog-regen\", regenStep]`, and lists it in `OUT_OF_MODEL_NAMES`, whose docblock describes \"authored entities that land in NO computed family\".\n\nThe original described history: the step *had been* firing without coordinates until it *joined* the class. Converting that to present tense reversed the fact.\n\nIt also contradicts the next paragraph, which says a blank meaning \"we never classified this\" is \"a different and false claim\" for this class. `classifyFamilies` keeps `outOfModel` and `unclassified` apart for the same reason, and this text puts the entity in the wrong one.\n\n**Fix:** say it is a pre-commit regeneration step with authored `mutate`-only coordinates, so it lands outside the three family filters like the other regen steps. Also avoid calling it the current \"ninth member\" as though the class has nine: `OUT_OF_MODEL_NAMES` now has 24 entries. Either label the count as measured at the time or drop it."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/warn-unwired-task-relationship.md",
+   "line": 104,
+   "lineEnd": 106,
+   "side": "RIGHT",
+   "summary": "The doc now says a blind spot \"exists\" in `ask-routing-deferral-detector.ts`, but the original said it was fixed there, and the code confirms the fix.",
+   "details": "Old text: \"Precedent: mt#4483 **fixed** the same blind spot in `ask-routing-deferral-detector.ts`\". New text: \"The same blind spot **exists** in `ask-routing-deferral-detector.ts`, whose own constant is module-private...\". Dropping the task ID reversed the meaning.\n\nEvidence at HEAD:\n- `detectDeferralPhrases` in `.minsky/hooks/ask-routing-deferral-detector.ts` calls `firstUnnegatedMatch(pattern, scanned)` for the `principal-reserved` class, with a comment that this class \"consults the negating complement\".\n- The docblock on `NEGATING_COMPLEMENT_RE` in `.minsky/hooks/warn-unwired-task-relationship.ts` still says the sibling's blind spot was fixed.\n\nThe new sentence also undercuts itself, since the \"own constant\" it cites is the fix. A reader would go looking for a defect that is not there.\n\n**Fix:** for example, \"`ask-routing-deferral-detector.ts` handles the same blind spot with its own constant, which is module-private and tuned to that detector's verbs, so this one is re-derived rather than imported.\""
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/background-polling.md",
+   "line": 573,
+   "lineEnd": 574,
+   "side": "RIGHT",
+   "summary": "§6.1 now calls call-start \"the default\" for `since`, contradicting the same paragraph and §2.11, which say the default is the PR's `created_at`.",
+   "details": "The original read \"fall back to call-start (the **pre-mt#2043** default)\", meaning the former default. Removing only the ID left \"fall back to call-start (the default), in which case a manual pre-fetch is still required.\"\n\nThree lines earlier the paragraph says \"the default `since` is the PR's `created_at` timestamp\", and §2.11 says the same. The worked example therefore names two different defaults. A reader who takes the second will do the manual pre-fetch that this paragraph says is unnecessary.\n\nThe same phrase was handled correctly in §2.11, where the parenthetical was removed entirely.\n\n**Fix:** delete \"(the default)\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/warn-unwired-task-relationship.md",
+   "line": 135,
+   "lineEnd": 138,
+   "side": "RIGHT",
+   "summary": "Changing \"asks for\" to \"asks to avoid\" flips what is attributed to the family memory.",
+   "details": "The original said an author who wired the *other* axis did \"exactly what mem#530 asks for\". The code comment in `isDischarged` agrees: \"an author who wired a different one did exactly what mem#530 asks.\"\n\nThe rewrite says firing at that author \"is exactly what the family memory asks to avoid\". That attributes a false-positive policy to the memory, when the source says the memory asks authors to wire the edge.\n\nSuggested wording: \"...would fire at someone who wired the other, and wiring an edge is exactly what the family memory asks for.\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/interceptors.md",
+   "line": 8,
+   "side": "RIGHT",
+   "summary": "The opening paragraph lost its time anchor and now mixes tenses confusingly.",
+   "details": "\"Until 2026-08-11 they had no shared name and five partially-overlapping ones\" became \"They had no shared name, only five partially-overlapping ones\", directly after the present-tense \"Minsky runs roughly ninety distinct entities\". Nothing now says when this was true or that it has changed until the following sentence.\n\n\"Before this vocabulary was chosen, they had no shared name...\" would restore the meaning without a date or an ID."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 422461,
+  "completionTokens": 6422,
+  "cachedTokens": 250113,
+  "totalTokens": 428883
+ }
+}

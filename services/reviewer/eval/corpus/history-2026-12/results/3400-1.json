@@ -1,0 +1,65 @@
+{
+ "pr": 3400,
+ "merge": "619d7b4d6656a13ac5d9cd5a3aec2216e42953f2",
+ "run": 1,
+ "at": "2026-12-23T03:28:27.841Z",
+ "seconds": 57,
+ "files": 6,
+ "additions": 274,
+ "deletions": 45,
+ "diffChars": 22614,
+ "event": "REQUEST_CHANGES",
+ "summary": "The per-session bound matches what `pickSubstantiveUserText` consumes, and the skip predicate agrees with `computeConversationLabel`, so I found no label regression by reading. Two issues block merge. The context-inspector widget (50 conversations, polled every 15s) and `labelConversationCandidates` both hold generated titles but never pass them, so they still transfer user text that is discarded. No test covers the skip-when-titled behaviour, and the new double's header wrongly claims it would catch that filter breaking. I also ask for one live run of the new raw SQL, since neither the tests nor the reported live check executed it. Coverage gap: I saw only the opening of `docs/architecture/cockpit.md`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/conversation-label-enrichment.ts",
+   "line": 205,
+   "side": "RIGHT",
+   "summary": "`generatedTitleById` is optional and two of the three `fetchEnrichment` callers never pass it, so the polled 50-conversation picker still fetches user text it discards.",
+   "details": "I read all three `fetchEnrichment` callers I could find at HEAD. Only `src/cockpit/routes/conversations.ts` passes titles. The other two already hold the title and omit it:\n\n1. **`src/cockpit/widgets/context-inspector.ts`**, in `getEnrichment`: `await fetchEnrichment(db, ids, titleCache)`. The widget has already selected `title: agentTranscriptsTable.title` for each row and later passes it as `generatedTitle: r.title`. It covers `MAX_SESSIONS = 50` conversations with `updateMode: { type: \"polling\", intervalMs: 15000 }`, and its enrichment cache TTL is also 15s, so consecutive polls will commonly miss the cache.\n2. **`src/cockpit/conversation-candidate-labels.ts`**, in `labelConversationCandidates`: `fetchEnrichment(db, candidates.map((c) => c.agentSessionId), titleCache)`. Each candidate carries `generatedTitle`. This runs on every `GET /api/agents/:id`.\n\nOn these paths `needsUserText` equals `ids`, so up to 5 full `user_text` values per conversation (up to 250 rows per picker poll) are transferred. `computeConversationLabel` then returns at the generated title for about 98% of them. The PR reports `user_text` p95 at 85,961 and max at 690,167 characters, so the row bound alone does not make this cheap. It is the same large-column-for-a-small-answer read the PR title says is removed, left in place on a repeating path.\n\nThe optional parameter also hides the omission: the doc comment says it exists \"so existing call sites keep compiling\", so nothing flags a caller that forgot.\n\n**Fix:** pass `new Map(rows.map((r) => [r.agentSessionId, r.title]))` from the widget (threaded through `getEnrichment`) and the equivalent map from `candidates`. Then make the parameter required. In the widget, include title presence in the enrichment cache key, or accept up to 15s of staleness if a title is cleared."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/testing/bounded-user-turns-double.ts",
+   "line": 13,
+   "lineEnd": 15,
+   "side": "RIGHT",
+   "summary": "No test exercises the new skip-when-titled behaviour, although this header claims the double would catch that filter breaking.",
+   "details": "The central change is that a conversation with a generated title does not trigger the user-text read. No test I read covers it:\n\n- In `src/cockpit/widgets/context-inspector.test.ts`, `SelectRow` has no `title` field, and the widget never passes titles.\n- In `src/cockpit/widgets/run-merge.test.ts`, `TranscriptRow` has no `title` field, so `!r.title?.trim()` is true for every fixture row.\n- `src/cockpit/server-conversation-overview.test.ts` only covers the no-DB 503 path.\n- `src/cockpit/conversation-candidate-labels.test.ts` uses a `db` whose `select` throws.\n\nThis header says the id subset is reproduced because otherwise a double \"would let that filter break silently\". It still would. If production requested text for titled ids, the label would be identical because tier 2 wins, and no test inspects which ids were requested. Deleting either `needsUserText` or the filter in `mergeConversationRows` would leave the suite green.\n\n**Fix:** assert through values already exposed. `fetchEnrichment` takes `db` as a parameter and returns `firstUserText`. With turns present for a titled id and an untitled id, call it with `generatedTitleById` and assert `firstUserText` is `null` for the titled one and populated for the untitled one. Include a whitespace-only title, which must still read. For `mergeConversationRows`, use the injected `db` to record the requested ids, with a mix of titled and untitled rows."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/conversation-label-enrichment.ts",
+   "line": 155,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: has the new raw `row_number()` statement ever been executed against Postgres?",
+   "details": "The evidence in the PR does not show this SQL running:\n\n- The code comment above it says \"no test executes this statement\".\n- The live verification says both measured conversations carry a generated title, \"so the 557 kB read does not execute\".\n- The PR body calls the four tier-3 tests \"the label-identity evidence\", but they run against `boundedUserTurnsExecute`, a JavaScript reimplementation of the bound. They say nothing about the SQL.\n\nThe statement looks correct on reading, so this is a question rather than a defect claim. The cost of being wrong is high and quiet, though. `fetchEnrichment` catches any failure and returns an empty map, dropping linked-task titles and subagent descriptors too. `mergeConversationRows` catches and returns `EMPTY_RESULT`, removing every standalone conversation row from the agents list.\n\nPlease run it once for an untitled conversation, and for a batch of at least two ids, and include the redacted result in the PR body."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/widgets/run-merge.ts",
+   "line": 94,
+   "lineEnd": 96,
+   "side": "RIGHT",
+   "summary": "The new import was inserted between the mt#2818 comment and the import that comment describes.",
+   "details": "The comment \"lifted to the domain layer so both cockpit and the transcripts_list shared command import the SAME mt#2770 precedence decision\" now sits directly above `import { fetchBoundedFirstUserTurns } from \"../conversation-label-enrichment\"`. That is a cockpit module, not the domain one, so the comment now reads as a false statement about it. Move the new import above the comment.\n\nIn the same file, the `pickFirstUserText` docblock still says it \"Collects every non-null-userText turn per conversation\", but its input is now limited to five turns and to untitled conversations."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/testing/bounded-user-turns-double.ts",
+   "line": 4,
+   "lineEnd": 9,
+   "side": "RIGHT",
+   "summary": "The header says three test files use this double, but the diff wires it into two, and one of those keeps a dead table branch.",
+   "details": "The diff adds `boundedUserTurnsExecute` to `context-inspector.test.ts` and `run-merge.test.ts` only. The other label-related tests I read, `conversation-candidate-labels.test.ts` and `server-conversation-overview.test.ts`, do not use it. Correct the count, or name the third file if one was meant to be updated.\n\n`mockMultiTableDb` in `context-inspector.test.ts` also still has its `table === agentTranscriptTurnsTable` branch. Production no longer issues that `.select().from()` there, and the equivalent branch was removed from `run-merge.test.ts`. Leaving it means a regression to the unbounded select would still pass."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 354133,
+  "completionTokens": 6851,
+  "cachedTokens": 236388,
+  "totalTokens": 360984
+ }
+}

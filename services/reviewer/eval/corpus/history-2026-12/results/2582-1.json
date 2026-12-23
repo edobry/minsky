@@ -1,0 +1,79 @@
+{
+ "pr": 2582,
+ "merge": "1636c603dcbe83144a1747e9b45110645eee6ffc",
+ "run": 1,
+ "at": "2026-12-23T02:26:04.615Z",
+ "seconds": 64,
+ "files": 8,
+ "additions": 621,
+ "deletions": 30,
+ "diffChars": 37392,
+ "event": "REQUEST_CHANGES",
+ "summary": "The retry loop and health states are a sound design, but the fix does not reach the real token reader. `telegramProvider.read()` returns `null` on any non-zero Pulumi exit, so a token-only failure is still reported as `unconfigured`, is never retried, and leaves the channel off permanently. The new docs table also misdescribes `starting` and `failed` relative to the R1 fix. Non-blocking notes cover the unverified \"key unset\" stderr regex, repeated synchronous spawns without a token timeout, a misleading \"will retry\" message, raw stderr in `/api/health`, and untested startup paths. No task spec was provided, so there were no criteria to verify, and I did not check docs beyond `docs/principal-channel.md`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/notify/principal-channel.ts",
+   "line": 244,
+   "summary": "The real token reader still turns a failed Pulumi read into \"absent\", so a transient token failure still turns the channel off permanently.",
+   "details": "`readPulumiToken()` reports a failure only when `telegramProvider.read()` **throws**. The production implementation, `readFromPulumi()` in `packages/domain/src/credentials/providers/telegram.ts`, does not throw when Pulumi fails:\n\n```ts\nif (proc.exitCode !== 0) return null;\n```\n\nIt discards stderr and returns `null`, which line 244 wraps as `{ ok: true, value: null }`, a definite absence. This PR's own comment in `readPulumiChatId` says Pulumi exits non-zero both for \"key not set\" and for \"could not reach the backend\". The catch comment here (\"This throw is what a DNS blip against the Pulumi backend looks like\") is therefore wrong for the non-zero-exit case.\n\n**Failure scenarios**\n- The token read hits a blip and exits non-zero, then the chat-id read succeeds. The result is `transient: false`, \"has a chat id but no bot token\". `resolveWithRetry` returns on the first attempt, health reports `unconfigured`, and the channel stays off for the life of the process. This is the bug the PR sets out to fix.\n- `TELEGRAM_CHAT_ID` is set in env and the token comes from Pulumi. The chat-id read is skipped, so nothing marks the outage transient, and every non-zero token exit is permanent.\n\nThe PR description's claim that \"Both readers now report failures as failures\" is false for the token. The tests miss this because they inject a `readPulumiToken` that rejects, which the real reader does not do on a non-zero exit. The live probe only exercised success.\n\n**Suggested fix:** have the token path expose exit code and stderr, using one classifier shared with the chat-id reader. Either make `readFromPulumi` throw on a non-zero exit that is not \"key unset\" (after checking its recheck/401 callers), or add a discriminated read function. Add a test that drives a non-zero exit through that classifier."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/principal-channel.md",
+   "line": 70,
+   "lineEnd": 72,
+   "summary": "The new state table describes `starting` and `failed` incorrectly for the code this PR ships.",
+   "details": "Two rows contradict `src/cockpit/principal-channel-launch.ts`:\n\n- `starting`: \"a value that persists here means startup threw.\" The R1 fix wraps `startResolvedChannel` in a `try/catch` that sets `state: \"failed\"` on a throw, specifically so `starting` does not persist.\n- `failed`: \"Credentials could not be read after retries.\" The same catch block also sets `failed` when credentials resolved fine and a later startup step threw, with `attempts: 1`. The paragraph below the table repeats the credentials-only meaning.\n\nAn operator who sees `failed` after an actuator or poller startup error is sent to debug Pulumi credentials. That is the kind of misdirection this PR aims to remove.\n\n**Suggested fix:** drop the \"startup threw\" clause from `starting`, and document `failed` as either credential reads exhausted or startup threw after credentials resolved, with `reason` telling them apart. The `PrincipalChannelStatus` docblock has the same credentials-only description of `failed` and should change too."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/notify/principal-channel.ts",
+   "line": 291,
+   "summary": "NEEDS VERIFICATION: does the `keyIsUnset` regex match what `pulumi config get` prints for a missing key?",
+   "details": "The regex accepts `missing required configuration`, `has no value` and `no configuration value`. My recollection is that `pulumi config get <key>` on an unset key prints `error: configuration key '<key>' not found for stack '<stack>'`, which none of these match. I could not confirm this from the repository, so it is a question rather than a blocker.\n\nIf that is the wording, an unset chat id is classified as `transient: true`. The channel then retries for about two minutes and ends as `failed`, never `unconfigured`. The operator also loses the \"Message the bot once, then run discover-chat-id\" guidance.\n\nNothing in the PR covers this branch. The unit tests inject `readPulumiPlain`, bypassing the regex, and the live probe output shows only the configured path, although the script's docblock says it exists to check how the real strings are classified. Please run `pulumi -C infra config get some-unset-key`, paste the stderr, and extract the classifier into a pure function (exit code and stderr in, `CredentialRead` out) tested against captured strings."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/principal-channel-launch.ts",
+   "line": 504,
+   "summary": "Retries repeat synchronous Pulumi spawns on the daemon's event loop, and the token spawn has no timeout.",
+   "details": "Each attempt can call `readFromPulumi()`, which uses `Bun.spawnSync` without a `timeout`. A comment in `telegram.ts` already notes this gap. The chat-id read is also `spawnSync`, capped at 5s.\n\nBefore this PR that blocking happened once at boot. It can now happen up to seven times over about two minutes while the daemon is serving requests, and precisely when the network is unhealthy. While a spawn blocks, `/api/health` cannot answer, so `retrying` is unreadable and the tray's liveness poll stalls. If the token spawn hangs, the retry loop never advances at all.\n\nAdding a `timeout` to the token read, or using async `Bun.spawn` for both, fits naturally with the fix for the token-reader finding."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/notify/principal-channel.ts",
+   "line": 181,
+   "summary": "The resolver's reason always says \"The channel will retry.\", which is false in the final `failed` state and for `notifyPrincipal` callers.",
+   "details": "The resolver does not know whether its caller retries:\n\n- `resolveWithRetry` copies this `reason` into the terminal `failed` status and `startPrincipalChannel` logs it. The log then reads \"channel NOT running\" alongside \"The channel will retry.\" `/api/health` shows the same contradiction.\n- `notifyPrincipal` makes one attempt and returns the string as `detail`, so an agent is told a retry is coming when none is.\n\n`notifyPrincipal` also still maps `transient: true` to `reason: \"not-configured\"`, so the failure/absence conflation survives in that consumer's machine-readable field. Remove the retry sentence from the resolver and let the retry loop describe its own behaviour. Consider a distinct `notifyPrincipal` reason for unreadable credentials."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/principal-channel-launch.ts",
+   "line": 498,
+   "summary": "The comment says six attempts, but the loop makes seven.",
+   "details": "`CREDENTIAL_RETRY_DELAYS_MS` has six delays, and `resolveWithRetry` makes one more attempt after the last one. The AT2 test asserts this as `NO_WAIT.length + 1`. Production therefore makes seven attempts and reports `attempts: 7`, while this docblock and the PR description say six. Say \"six retries (seven attempts)\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/routes/health.ts",
+   "line": 180,
+   "summary": "The health response now includes raw Pulumi stderr and the chat id, despite this handler's stated redaction policy.",
+   "details": "The same handler documents its trackers as \"Aggregate counters only; no raw error strings (redaction policy ...)\". `getPrincipalChannelStatus()` returns `reason`, which can contain unfiltered `pulumi` stderr or any exception message from startup, and `running` includes `chatId`. GET routes are exempt from the bearer token, so this is readable by any local process, or by the LAN when `--host` is non-loopback.\n\nConsider exposing a bounded reason code here (for example `token-read-failed`, `chat-id-read-failed`, `startup-threw`) and keeping the raw text in the daemon log. The golden fixture and docs example also use the same chat id shown in the PR's live-probe output; a placeholder would serve equally well."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/principal-channel-launch.test.ts",
+   "line": 562,
+   "summary": "No test covers `startPrincipalChannel` beyond the disabled path, including the new post-resolution `failed` branch.",
+   "details": "The PR description says the scan's second instance, a throw after resolution, is \"now covered\". The added tests exercise `resolveWithRetry` directly plus `startPrincipalChannel` with `enabled: false`. None reaches the `catch` that sets `failed` after `startResolvedChannel` throws, the `unconfigured` assignment, or the `running` assignment.\n\n`startPrincipalChannel` hardcodes `resolve: resolvePrincipalChannel`, so these paths are hard to reach. Accepting an injected `resolve` alongside the existing `sleep` and `retryDelaysMs` options would let tests assert the resulting status, for example with an `onStarted` that throws."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 328405,
+  "completionTokens": 7736,
+  "cachedTokens": 229457,
+  "totalTokens": 336141
+ }
+}

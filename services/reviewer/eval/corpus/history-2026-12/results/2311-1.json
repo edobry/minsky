@@ -1,0 +1,60 @@
+{
+ "pr": 2311,
+ "merge": "a6623ff63933ce9b17e5e70bdcb1df6f41e882d5",
+ "run": 1,
+ "at": "2026-12-23T03:26:04.599Z",
+ "seconds": 71,
+ "files": 6,
+ "additions": 341,
+ "deletions": 31,
+ "diffChars": 35621,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core `COMMENT` to `APPROVE` promotion works for the single-pass output-tools path, but the change does not hold across the rest of the reviewer. `extractProvenance` still uses the new promote-by-default behavior, so service-demoted COMMENT reviews embed `APPROVE` in their provenance. The prose-path prompt promises an auto-clear that `parseReviewEvent` does not implement. In chunked reviews, an earlier chunk's unstructured `REQUEST_CHANGES` can now end as `APPROVE`, which contradicts the PR's genuine-reservation guarantee. These three issues need fixing before merge. No task spec was supplied, so I checked against the PR description only, and I did not run the tests or trace merge gates beyond the review hook.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/review-provenance.ts",
+   "line": 129,
+   "summary": "`extractProvenance` also calls `reconcileEventWithBlockingCount`, with the new promote-by-default behavior, so a service-demoted COMMENT is recorded as `APPROVE` in the provenance blob.",
+   "details": "This PR changes the default behavior of `reconcileEventWithBlockingCount`, but its second production caller was not updated. `extractProvenance` still runs `reconcileEventWithBlockingCount(conclusion.event, blocking)` with no options, so `allowApprovePromotion` defaults to `true`.\n\n**Failure scenario** (requires `REVIEWER_MONOTONICITY_RECOVERY_ENABLED` or `REVIEWER_REFUTATION_RECOVERY_ENABLED`):\n1. The model emits a BLOCKING finding and `REQUEST_CHANGES`.\n2. Step 3 or Step 3d downgrades the finding and rewrites the `conclude_review` call to `COMMENT`.\n3. `composeReviewBody` receives `allowApprovePromotion: false`, so the posted event is `COMMENT`.\n4. `review-worker.ts` passes the same rewritten `recoveryResult.toolCalls` to `annotateReviewBody`, which calls `extractProvenance(toolCalls)`.\n5. Provenance sees `COMMENT` with 0 blocking findings, promotes it, and embeds `conclusion.event: \"APPROVE\"`.\n\nThe posted review says COMMENT while its machine-readable provenance says APPROVE. That is the promotion this PR says it prevents (\"does not silently expand into that pipeline stage\"). It also breaks the invariant documented in both files that the two callers \"reconcile to the identical event\". `.claude/hooks/require-review-before-merge.ts` reads `provenance.conclusion.event`. It only denies on `REQUEST_CHANGES` today, so the immediate harm is a false audit record rather than a gate bypass.\n\nThe new doc comment at `compose-review.ts:149-151` contains the same mistake. It says every caller with an explicit conclusion, \"including one rewritten by an upstream downgrade-recovery pass\", uses the default. `recovery-compose.ts` does the opposite.\n\n**Suggested fix:** make the composed event the single source of truth by passing the final posted event (or the same `allowApprovePromotion` value) through `annotateReviewBody` into `extractProvenance`. Correct the doc comment. Add a test asserting that `extractProvenance` agrees with `composed.event` for a Step 3 and a Step 3d demotion. No current test covers this agreement."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/prompt.ts",
+   "line": 322,
+   "summary": "The prose-path prompt says a zero-BLOCKING COMMENT is \"treated identically to APPROVE\", but the prose path has no such reconciliation.",
+   "details": "`CRITIC_CONSTITUTION_OUTPUT_FORMAT` is the free-text variant, used when output tools are inactive: Gemini, Anthropic, or a fork whose access probe failed. This PR adds: \"A zero-BLOCKING-findings review clears automatically regardless of which event you write here — a COMMENT you write with zero blocking findings is treated identically to APPROVE.\"\n\nThat is false on this path. `runReviewBody` calls `decidePostSanitizeOutcome`, which calls `parseReviewEvent` in `review-log-builders.ts`. That function matches `REQUEST_CHANGES` or `APPROVE` in the last 400 characters and otherwise returns `\"COMMENT\"`. It never consults a blocking count, and `composeReviewBody` / `reconcileEventWithBlockingCount` are never reached.\n\n**Consequences:**\n- The mt#3202 defect (COMMENT with zero blockers) remains unfixed on the prose path, although the PR title and description state the behavior without that limit.\n- The model is told its choice of event does not matter, on the one path where that choice is the only thing that decides the outcome.\n\n**Suggested fix:** either reconcile on the prose path, using `countBlockingFindings(sanitized.body)` (already computed there) and respecting `isSelfReview` and the missing-event case, or remove the auto-clear claim from this variant and state that the prose path is out of scope."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/compose-review.ts",
+   "line": 305,
+   "lineEnd": 307,
+   "summary": "In chunked reviews, an earlier chunk's unstructured `REQUEST_CHANGES` is now turned into `APPROVE` when the last chunk concludes `COMMENT`.",
+   "details": "Promotion looks only at the last `conclude_review` call and the BLOCKING count. `runChunkedReview` concatenates every chunk's tool calls, so there are several `conclude_review` calls per review.\n\n**Failure scenario:**\n1. Chunk 1 concludes `REQUEST_CHANGES` with a prose concern and no BLOCKING `submit_finding`. `conclude-review-guard.ts` accepts this after 2 rejections, and its header says the forced-conclude pass is not guarded at all.\n2. The last chunk concludes `COMMENT` with no blockers.\n3. `applyEmptyFindingsRecovery` inspects only the last conclusion, sees `COMMENT`, and synthesizes nothing.\n4. With `REVIEWER_MONOTONICITY_RECOVERY_ENABLED` off (the default), Step 3 does not run, so `demotedRequestChangesToComment` stays `false`.\n5. `composeReviewBody` sees `COMMENT` with 0 blocking and promotes to `APPROVE`.\n\nChunk 1's summary is not rendered either, because only the last summary is pushed to the body. The posted review is therefore an approval that hides a chunk's request for changes. Before this PR the same input posted `COMMENT`.\n\nThis contradicts the PR's claim that the genuine-reservation case \"still blocks\". Both AT2 tests use a single `conclude_review` call, so they cannot detect it.\n\n**Suggested fix:** do not promote when any `conclude_review` call in the list is `REQUEST_CHANGES`. Preferably, also run the empty-findings synthesis per chunk so the concern becomes a BLOCKING finding. In single-pass mode, a superseded earlier `REQUEST_CHANGES` may be legitimate self-correction, so per-chunk handling is the more precise option. Add a multi-conclusion test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/compose-review.ts",
+   "line": 340,
+   "lineEnd": 358,
+   "summary": "On self-reviews the body announces a reconciliation to `APPROVE` that clears the merge gate, while the posted event is `COMMENT`.",
+   "details": "`isSelfReview` is applied in `review-worker.ts` after composition (`const event = isSelfReview ? \"COMMENT\" : composed.event`), and `composeReviewBody` is not told about it. The updated prompt tells the model to write `COMMENT` precisely in the self-review case, so a clean self-review always triggers the new notice: \"Event reconciled from `COMMENT` to `APPROVE` ... clears the merge gate automatically\".\n\nThe same body also carries the `annotateReviewBody` header saying the event was forced to COMMENT, and the provenance blob records `APPROVE`. The review contradicts itself.\n\nThis is rated non-blocking because self-review is documented as a misconfiguration and the posted event is still correct. Passing `allowApprovePromotion: false` for self-reviews, through both composition and provenance, would resolve it alongside the provenance fix."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/compose-review.ts",
+   "line": 128,
+   "lineEnd": 132,
+   "summary": "NEEDS VERIFICATION: which gate rejects a COMMENT review? The repo's review hook does not.",
+   "details": "The new doc comment says the merge gate treats COMMENT as \"not approved\". However, `validateReviewContent` in `.claude/hooks/require-review-before-merge.ts` denies on event only when `provenance.conclusion?.event === \"REQUEST_CHANGES\"`. The retained comment in `recovery-compose.ts` Step 3d says the same: a valid zero-BLOCKING COMMENT \"already passes it\", citing PR #1978.\n\nThe two comments now give opposite accounts of \"the merge gate\". Another gate, such as branch protection or an approval check inside `session_pr_merge`, may be the one that blocks. I did not trace those.\n\nCould the comment name the specific gate? If COMMENT really does block there, the Step 3d rationale that demotion to COMMENT \"does not silently block convergence\" is out of date, and demoted reviews would still need the extra round this PR aims to remove."
+  }
+ ],
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 554838,
+  "completionTokens": 9044,
+  "cachedTokens": 387027,
+  "totalTokens": 563882
+ }
+}

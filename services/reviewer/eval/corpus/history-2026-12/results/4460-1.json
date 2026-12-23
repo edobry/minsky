@@ -1,0 +1,46 @@
+{
+ "pr": 4460,
+ "merge": "a5c7dae776e30ff26e1f63bf2405040a33dc0098",
+ "run": 1,
+ "at": "2026-12-23T02:52:48.173Z",
+ "seconds": 57,
+ "files": 7,
+ "additions": 551,
+ "deletions": 21,
+ "diffChars": 29982,
+ "event": "REQUEST_CHANGES",
+ "summary": "The PR removes provider free text from the refresh and in-stream error messages, and the subprocess test exercises the real fetcher, SDK and CLI handler. One blocking problem: refresh failures without an HTTP status now read only `ModelCacheError REFRESH_FAILED`, because the diagnostics are taken from the cache wrapper instead of the original error. That hides real Morph and Anthropic timeouts, malformed responses and disk errors, even though safe bounded fields for them are already computed in `doRefreshProvider`. Two non-blocking notes cover the error-code mapping for structured in-stream errors and a mismatch between the message and the log context for numeric codes. No task spec was supplied, so mt#5779 and mt#5780 criteria were not verified, and I did not run the tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/ai/error-utils.ts",
+   "line": 30,
+   "lineEnd": 43,
+   "summary": "Refresh failures without an HTTP status collapse to the constant `ModelCacheError REFRESH_FAILED`, which hides timeouts, malformed responses and disk errors.",
+   "details": "`toBoundedRefreshError` and the final `else` of `handleRefreshError` both call `formatModelFetchDiagnostics(error)` on the **wrapper** built by `doRefreshProvider` in `cache-service.ts`. That wrapper is always a `ModelCacheError` with code `REFRESH_FAILED`, and it copies only `statusCode` from the original error. Without a status, the output is therefore always `ModelCacheError REFRESH_FAILED`, whatever went wrong.\n\nFailures affected, traced through the source at HEAD:\n\n- **Real Morph and Anthropic listing timeouts.** Both fetchers call `controller.abort()` with no reason. Neither translates the abort into a message containing `timeout`; only `openai-fetcher.ts` does, via `REQUEST_TIMEOUT`. The `mentions(\"timeout\")` branch is not reached, so the user now sees only `REFRESH_FAILED`, where the abort text was printed before. The new test covers only a synthetic `new Error(\"request timeout\")`, so it does not show this.\n- **Malformed responses.** `\"Invalid response format from Morph API\"` and OpenAI's `INVALID_RESPONSE_FORMAT` are written by this codebase and contain no provider text, yet they are now hidden.\n- **Cache write failures** such as `ENOSPC` and `EACCES`. `LOGGABLE_ERROR_CODES` lists these so they can be shown safely, but the wrapper hides them.\n\nThe single-provider rethrow is worse. Even for a recognised network error or OpenAI timeout, the thrown message is `Failed to refresh provider openai: ModelCacheError REFRESH_FAILED`. The friendly text goes only to `log.cliError`, so a caller that receives just the rejection loses the cause.\n\nThe PR description mentions only \"a non-HTTP refresh failure such as a cache write error\". It does not mention timeouts or malformed responses.\n\n**Suggested fix:** `doRefreshProvider` already computes safe `diagnostics` from the original error, for example `ModelFetchError REQUEST_TIMEOUT` or `Error ENOSPC`. Carry those bounded fields on the wrapper as it already does for `statusCode`, and use them in both `handleRefreshError` and `toBoundedRefreshError`. Map `AbortError` and `REQUEST_TIMEOUT` to the timeout message. Add cases for a real aborted listing, an invalid response body and a filesystem code, asserting on the returned or thrown error."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ai/completion-transforms.ts",
+   "line": 154,
+   "lineEnd": 170,
+   "summary": "Structured in-stream auth, rate-limit and model-not-found errors still map to `COMPLETION_ERROR`, although the code now recognises their types.",
+   "details": "The mapping reads only `searchable`, which is `\"\"` for a plain object. As a result:\n\n- `{ type: \"rate_limit_error\" }`, `{ type: \"authentication_error\" }`, `{ code: \"invalid_api_key\" }` and `{ code: \"model_not_found\" }` all become `AICompletionError` with code `COMPLETION_ERROR`.\n- The bare string `\"rate limit …\"` becomes `AIProviderError` with code `RATE_LIMIT_ERROR`.\n\nThis is not a regression, because these objects previously stringified to `[object Object]` and also fell through. However, `getModelFetchDiagnostics` now identifies these values from a closed allow-list, so a caller branching on `error.code` gets a less accurate answer than the message text gives. Consider choosing the mapping from the recognised `type`, `code` and status when the error is provider data."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ai/model-cache/fetchers/validate-bearer-connection.ts",
+   "line": 105,
+   "lineEnd": 109,
+   "summary": "A numeric `code` is now read as the HTTP status for the message, but `getAIErrorLogContext` does not do the same, so the log and the message disagree.",
+   "details": "For `{ code: 429, message: … }`, the message now reads `provider error (HTTP 429)`. `getAIErrorLogContext` in `completion-transforms.ts` uses its own `httpErrorStatus`, which reads only `statusCode`. The `AI streaming completion failed` log entry for the same failure therefore has no `statusCode` and reports category `unknown` instead of `rate-limit`.\n\n`completion-transforms.ts` keeps private copies of `ownValue` and the 4xx/5xx status check that also live in this file, which is how the two drifted apart. Sharing one status reader would fix the mismatch. The new test for the numeric code asserts only the message, and the log-context test uses `statusCode: 503`, so neither catches it."
+  }
+ ],
+ "fileToolCalls": 26,
+ "usage": {
+  "promptTokens": 308378,
+  "completionTokens": 7311,
+  "cachedTokens": 208790,
+  "totalTokens": 315689
+ }
+}

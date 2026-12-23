@@ -1,0 +1,61 @@
+{
+ "pr": "4217",
+ "merge": "07808bbfc",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/run-tests-main-sharded.ts",
+   "line": 492,
+   "lineEnd": 501,
+   "side": "RIGHT",
+   "summary": "The new report checks make `test:sharded` fail a healthy run when a forwarded flag narrows file selection (e.g. `--changed`), and this is neither handled nor documented.",
+   "details": "The file header still promises that \"extra CLI args are forwarded to every shard's `bun test` invocation, mirroring run-tests-main.ts -- EXCEPT `--reporter`/`--reporter-outfile`\". The PR description names only those two flags as a behaviour change. `--changed=<ref>` is a real forwarded flag in this runner chain: `run-tests-gated.ts` passes it to `run-tests-main.ts` together with an explicit file list.\n\nWith `bun run test:sharded --changed=<ref>`, two new checks now reject healthy shards:\n\n1. **A shard with no affected file.** This PR states that Bun writes no JUnit report in that case and prints `0 pass / 0 fail / Ran 0 tests across 0 files`. `attachShardReport` then leaves `report` undefined, so `evaluateReportedRun` fails the shard as \"the silent-truncation signature\". The old text check accepted that output with exit 0. The gated runner got a `selectedNothing` carve-out for this case; the sharded runner did not.\n2. **A shard with some affected files.** The report lists only the files Bun loaded. Every assigned file that was not selected therefore lands in `missingFiles`, and lines 492-501 fail the shard with \"bun reported no result for N file(s)\".\n\nThe failure is closed, not a false green, and I found no use of this flag with `test:sharded` in `package.json` or in the part of `ci.yml` I read. It is still an undocumented regression of a documented pass-through, and its error message wrongly diagnoses truncation.\n\n**Suggested fix:** refuse `--changed` (and any other file-narrowing flag) up front with a clear message, as is already done for `--reporter`, and correct the header and `docs/testing-patterns.md`. Alternatively, support it by relaxing `missingFiles` and applying `selectedNothing` per shard. Add an end-to-end case either way."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-gated.ts",
+   "line": 268,
+   "lineEnd": 274,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does Bun 1.5.0's JUnit report count a test file that fails to load, or an unhandled error between tests, as a failure?",
+   "details": "I could not run Bun, so this is a question. The PR says report counts matched the printed summary \"in every case tried except a `-t` filter\", but it does not say whether a file that throws at import, has a syntax error, or raises an unhandled error between tests was among those cases. No test in the diff covers it.\n\nIf Bun prints `1 fail` / `1 error` for such a file while the report's root says `failures=\"0\"`, then:\n\n- `report.failures > 0` is false and `own` is undefined, because the printed fail count differs. The run fails with \"counts N test(s) ... with 0 failures, but the output has no completion summary and \\\"0 fail\\\" line that agree\", which hides the real cause.\n- `counts.failures` is 0, so `aggregateShardResults` prints `0 fail` for a run with a real failure. That is the first symptom this PR sets out to remove. The old parser would have read the printed `1 fail` when no nested summary came first.\n\nThe exit code stays non-zero, so this cannot produce a false pass. Please add a fixture such as `throw new Error(\"boom\")` at module top level to `run-tests-nested-summary.test.ts` and assert the reason and the final `N fail` line. If the counts do diverge, return a verdict that says the printed and reported failure counts disagree and includes both."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-gated.ts",
+   "line": 504,
+   "lineEnd": 507,
+   "side": "RIGHT",
+   "summary": "The one branch that still passes a run from printed text has no end-to-end test.",
+   "details": "The `plan.base !== null && !report && main.exitCode === 0 && selectedNothing(main.combined)` branch is the only route to a pass without a report. Every end-to-end gated case sets `MINSKY_PREPUSH_FULL_SUITE=1` through `runGated`, so `plan.base` is always `null` and the branch never runs there. `selectedNothing` is tested only against a hand-assembled string.\n\n`EMPTY_SELECTION_OUTPUT` is anchored to the whole output, so any change in Bun's banner, stream order or wording would make each push with no affected main-suite tests fail as \"silent truncation\". A docs-only push is one example. A case over a temporary git repository with an `origin/main` ref and a docs-only change would pin the real contract, including the `${stdout}\\n${stderr}` join."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-main-sharded.ts",
+   "line": 66,
+   "lineEnd": 67,
+   "side": "RIGHT",
+   "summary": "The header still says the pre-push gate uses `evaluateBunTestSummary`, which this PR makes false.",
+   "details": "Hardening item 6 in the header says the synthesized lines satisfy the patterns that `.husky/pre-push` greps for \"via scripts/run-tests-gated.ts's `evaluateBunTestSummary`\". After this PR, `run-tests-gated.ts` judges the main suite with `evaluateReportedRun` and no longer calls `evaluateBunTestSummary` in its entry point. The new paragraph directly below describes the new mechanism, so the header now contradicts itself.\n\nThe `aggregateShardResults` docstring has a related stale claim: it says a gate \"mirrored by .husky/pre-push via scripts/run-tests-gated.ts\" would keep matching if this output were piped through it. That gate now also requires a JUnit report. Please update both comments."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/run-tests-mcp-isolated.ts",
+   "line": 137,
+   "lineEnd": 138,
+   "side": "RIGHT",
+   "summary": "The isolated runner still does not check that exactly the requested file ran, although the report now makes that a small check.",
+   "details": "The file header admits that a substring-collision leak \"would go undetected\", because the check verifies completion and not \"exactly one file ran\". That gap predates this PR, and the `./` prefix is the primary mitigation.\n\n`verifyIsolatedRun` now receives both `file` and `report.files`, so comparing `report.files` with `[file]` would close it and match the sharded runner's scope check. This would suit a follow-up."
+  }
+ ],
+ "summary": "Judging each `bun test` process by its own JUnit report is a sound fix, and the new end-to-end tests cover the nested-summary and early-exit cases well. One regression blocks: `test:sharded` still documents that it forwards extra flags, but the new missing-report and missing-file checks fail healthy shards under a file-narrowing flag such as `--changed`, with a misleading truncation message. Refusing the flag or supporting it would resolve this. Non-blocking points are an open question about how load-time errors are counted in the report, no end-to-end test for the empty `--changed` selection, and stale header comments. Not covered: I read `ci.yml` only from line 904, so I did not check the `test-unit` step's grep, and I did not check whether `scripts/test-reachability.ts` is affected by the new test file; no task spec was available and I could not run the tests.",
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 311210,
+  "completionTokens": 9206,
+  "cachedTokens": 170125,
+  "totalTokens": 320416
+ },
+ "promptChars": 125467
+}

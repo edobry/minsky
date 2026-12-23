@@ -1,0 +1,49 @@
+{
+ "pr": 2428,
+ "merge": "bde9e62ad634b71a620a4ca693b6420218b56e38",
+ "run": 1,
+ "at": "2026-12-23T03:12:45.737Z",
+ "seconds": 33,
+ "files": 2,
+ "additions": 34,
+ "deletions": 0,
+ "diffChars": 3998,
+ "event": "REQUEST_CHANGES",
+ "summary": "The HTML prohibition is well motivated, and the source and generated copies match, but the new paragraph contradicts unchanged instructions in the same Step 4. It tells the agent to write the audit trail into the spec, while the gate-fail branch says not to patch the spec automatically. It also leaves in place the \"append the structured detail beneath it\" instruction that the PR names as the root cause, so long audit trails can still land in chat without the tags. Both need small wording changes and a regenerated `SKILL.md` before merge. Coverage gaps: no task spec was available to verify against, and I did not fully read the skill's earlier sections (Steps 2.5 and 3) for related output instructions.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 901,
+   "lineEnd": 903,
+   "side": "RIGHT",
+   "summary": "The new instruction to write the audit trail into the spec via `tasks_spec_patch` contradicts the gate-fail branch's \"Do not attempt to patch the spec automatically\".",
+   "details": "The added paragraph sits above both Step 4 branches and unconditionally says to write \"the premise-audit answers and per-criterion verdicts into the spec via `tasks_spec_patch` (under `## Planning finding`)\".\n\nThe **One or more gate criteria fail** branch of the same step, left unchanged, ends with:\n\n> 4. Stop. Do not attempt to patch the spec automatically unless the user explicitly asks.\n\nOn a failed gate, an agent now has two opposite instructions. If it follows step 4, the audit trail has no home except chat, which is the pressure that produced the collapsibles. If it follows the new paragraph, it breaks an explicit prohibition.\n\n**Suggested fix:** narrow step 4 in this PR, e.g. \"Do not attempt to *fix the gaps* in the spec automatically unless the user explicitly asks; recording the audit trail under `## Planning finding` is expected.\" Then regenerate `.claude/skills/plan-task/SKILL.md`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 896,
+   "lineEnd": 911,
+   "side": "RIGHT",
+   "summary": "The instructions that cause long audit trails in chat are left in place and now conflict with the new paragraph.",
+   "details": "The PR description names the root cause as Step 4 requiring structured detail \"beneath\" the plain-language lead. That text is unchanged directly above the addition:\n\n> THEN append the structured detail (premise-audit answers, per-criterion results, gap report) beneath it.\n\nThe new paragraph says the reverse: this content goes in the task record, and \"Only detail short enough to belong in chat on its own renders there\".\n\nTwo later passages also keep the old behavior:\n- **Pass branch, step 1:** verdicts \"render beneath the plain-language lead — or in the task record\".\n- **Fail branch, step 3:** \"THEN present the structured gap report for the audit trail\", followed by a full template.\n\nAn agent that follows the older, more specific steps still puts the full audit trail inline. The likely result is that the tags disappear but the wall of text remains, now uncollapsed. The planned AT3 watch only counts `<details>` occurrences, so it would report success in that case.\n\n**Suggested fix:** amend the Output-altitude sentence and the two branch steps to match the new routing. For example: put premise-audit answers and per-criterion verdicts in the task record and link to it, and state explicitly whether the gap report's blocking gaps and required actions still render in chat. Then regenerate `SKILL.md`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 908,
+   "lineEnd": 910,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: was the failure observed for `<br>`, `<sub>` and `<table>`, or inferred from `<details>`?",
+   "details": "The paragraph states as fact that \"the same renderer means the same failure for every other HTML affordance\". The PR description gives evidence only for `<details>`/`<summary>` (19 occurrences). I cannot check the terminal renderer from this repository.\n\nThe prohibition is a sensible default either way. If the other tags were not tested, wording such as \"assume the same for other HTML tags\" would avoid recording an inference as an observed fact."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 107806,
+  "completionTokens": 3848,
+  "cachedTokens": 78247,
+  "totalTokens": 111654
+ }
+}

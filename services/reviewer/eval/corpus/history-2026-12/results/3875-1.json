@@ -1,0 +1,49 @@
+{
+ "pr": 3875,
+ "merge": "7538988e7a2ecbb7888d3f28ac47099c7059f384",
+ "run": 1,
+ "at": "2026-12-23T05:45:33.141Z",
+ "seconds": 38,
+ "files": 8,
+ "additions": 111,
+ "deletions": 106,
+ "diffChars": 18371,
+ "event": "APPROVE",
+ "summary": "The extraction preserves behavior: `trySqlDatabase` reproduces the guard, cast, null handling and warn payload of the six removed lookups, and each caller keeps its original warn text. Moving repository construction outside the `try` is safe for `DrizzlePrWatchRepository`, whose constructor is a plain field assignment; I did not see the `DrizzleAskRepository` constructor in the output I read, so that half of the PR's claim is unconfirmed. I found no blocking issues. Three non-blocking points: two undisclosed copies of the lookup remain in `pr-watch.ts`, the module header misdescribes when to use the helper, and the failure-path test patches the global logger. No task spec was supplied, so there were no criteria to verify, and I did not run the tests or type checker.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/pr-watch.ts",
+   "line": 134,
+   "lineEnd": 148,
+   "side": "RIGHT",
+   "summary": "The same lookup remains duplicated twice in `pr-watch.ts`, and the PR's \"left alone deliberately\" list does not mention either copy.",
+   "details": "The PR body lists only `tasks/registry-setup.ts` and `asks.ts` `buildCompositeWakeSink` as deliberately left alone. `pr-watch.ts` still has two inline copies of the has/get/`getDatabaseConnection`/warn-and-continue sequence:\n\n1. `buildCompositeWakeSink` (lines 134-148) is the direct twin of the `asks.ts` function the PR does name.\n2. The `eventEmitter` resolution block inside `pr.watch.run`'s `execute` has the same shape, with an inline `import(...)` type cast.\n\nThe first would reduce to:\n\n```ts\nconst db = await trySqlDatabase(\n  container,\n  \"pr.watch.run: could not initialize PersistentWakeSignalSink\"\n);\nif (db) sinks.push(new PersistentWakeSignalSink(new DrizzleWakePendingRepository(db)));\n```\n\nThe second needs more care. Its `try` also covers the dynamic `import(\"@minsky/domain/events/emitter\")` and `createEventEmitter(db)`, so a direct swap would let failures there escape.\n\nThis does not block because the PR's stated scope is six named lookups and there is no regression. Either adopt the helper here or record these two sites as intentional exclusions with a follow-up."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/resolve-sql-database.ts",
+   "line": 9,
+   "lineEnd": 10,
+   "side": "RIGHT",
+   "summary": "The module header says `trySqlDatabase` is for commands where the database is optional, but most adopters require it and throw on null.",
+   "details": "The header says: \"`trySqlDatabase` is the non-throwing sibling for commands where the database is optional\". Among the callers in this PR, only `events.ts` degrades on null, returning an empty list or `success: false`. `attention.report`, all four `pr.watch.*` commands, `epic-decomposition.audit` and the three `refs.ts` resolvers throw when the result is null.\n\nThe real reason to choose this helper is that the caller owns the null-case error, for example through `describeContainerPersistenceUnavailability`. The function's own JSDoc already says so: \"Callers surface their own error for the null case\". The header contradicts it and could steer a future author to the wrong helper.\n\nSuggested wording: \"for callers that handle the unavailable case themselves, by degrading or by throwing their own diagnostic\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/resolve-sql-database.test.ts",
+   "line": 85,
+   "lineEnd": 107,
+   "side": "RIGHT",
+   "summary": "The new failure-path test reassigns the global `log.warn` and asserts on logger output instead of using an injected observable.",
+   "details": "The test overwrites `log.warn` on the shared `@minsky/shared/logger` singleton, then asserts the exact message and metadata. This is the patched-collaborator shape described in `testing-standards.mdc §Testable Design`. The `finally` block restores the method, but the patch is process-global while the awaited call runs, and the assertion is tied to the logging call itself.\n\nA cheap seam exists because the helper is new. It could accept an optional failure callback, such as `onError: (err: unknown) => void`, that defaults to the current warn call. The test would then pass a recorder and assert on the received error. This is advisory only."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 303412,
+  "completionTokens": 4677,
+  "cachedTokens": 207995,
+  "totalTokens": 308089
+ }
+}

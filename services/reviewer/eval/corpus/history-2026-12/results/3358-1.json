@@ -1,0 +1,57 @@
+{
+ "pr": 3358,
+ "merge": "010b31f7376ed692001d3c6bf6948d1f754caa7f",
+ "run": 1,
+ "at": "2026-12-23T02:44:48.297Z",
+ "seconds": 55,
+ "files": 2,
+ "additions": 172,
+ "deletions": 16,
+ "diffChars": 19874,
+ "event": "REQUEST_CHANGES",
+ "summary": "The amendment closes a real gap in gate (o), and the source and generated skill files carry matching changes with gate letters intact. One issue blocks merge: the new cross-reference assigns a \"mechanizable slice\" of gate (o) to mt#2755, while ADR-042, which this same skill names as the record, classifies gate (o) as discipline-tier because prose-parsing checks reintroduce the paraphrase arms race. Three non-blocking findings cover an ADR-032 citation that does not support its sentence, a contradiction over which discharges apply to inherited claims, and no test pinning the new half of the gate. No task spec was supplied, so no success criteria were verified, and I could not check the mt#/mem# incident claims. Removing or correcting the mt#2755 sentence and recompiling would clear the block.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 1146,
+   "lineEnd": 1148,
+   "side": "RIGHT",
+   "summary": "The new text assigns a \"mechanizable slice\" of gate (o) to mt#2755, but ADR-042 classifies gate (o) as discipline-tier and not mechanizable.",
+   "details": "The added cross-reference says: *\"The narrower mechanizable slice of THIS gate — a hedge marker whose Scope names a derived fix — belongs to **mt#2755**, and must be added only AFTER this amendment\"*.\n\nI read `docs/architecture/adr-042-gate-battery-enforcement-shape.md`, and it decides the opposite:\n\n- **Its per-gate table row:** `(o) problem statement | a causal claim in prose | discipline — paraphrase axis, ADR-024 | — | n/a`.\n- **Its discriminator:** *\"A checker that parses the agent's PROSE to decide whether a gate was discharged re-introduces the paraphrase axis\"*. It adds that for judgment-discharged gates *\"no amount of effort moves them\"*.\n- **Its Consequences:** the discipline-tier gates *\"stop being read as unbuilt backlog: they are terminal, by a stated criterion\"*.\n\nMatching hedge phrases (`not yet proven`, `unverified`, `localized`) and then judging whether the Scope names a *derived* fix is that prose-parsing shape. ADR-042 also scopes mt#2755's backstops to gates (h), (n) and (p), not (o).\n\nThe same skill file, in gate (n), tells readers: *\"Read ADR-042 before speccing any backstop for this battery; its per-gate table is the record, and mt#2755's children implement against it.\"* After this PR the skill both names that table as the record and contradicts it. ADR-042's status is `Proposed`, but the skill already treats it as governing, and the PR neither cites it nor justifies a deviation.\n\n**Failure scenario:** an agent working mt#2755 follows this sentence and specs a hedge-regex detector, which is the arms race ADR-024 and ADR-042 exist to prevent.\n\n**Fix:** drop the mechanization sentence, or replace it with a statement that gate (o), including the hedge-versus-Scope tell, stays discipline-tier per ADR-042. If you do intend a deviation, amend ADR-042's (o) row with the argument. Regenerate `.claude/skills/plan-task/SKILL.md`, which carries the same text, and correct the matching \"mt#2755 ordering constraint\" claim in the PR body."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 1039,
+   "lineEnd": 1042,
+   "side": "RIGHT",
+   "summary": "The no-over-fire clause cites ADR-032, which does not address over-firing of prose gates.",
+   "details": "The clause ends: *\"it is not a license to object to every plan (ADR-032).\"* I read `docs/architecture/adr-032-guard-threshold-tuning-loop.md`. It decides how numeric guard thresholds are tuned from a labeled response signal: decider bounds, the `heeded`/`dismissed`/`unknown` emitter, and fleet aggregation. It says nothing about when a planning gate should or should not object, so it does not support the sentence it is attached to.\n\nThis is the citation-does-not-support-the-claim shape that gate (m) in this same file exists to catch. Drop the parenthetical or cite a source that states the principle. The clause stands without it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 1004,
+   "lineEnd": 1005,
+   "side": "RIGHT",
+   "summary": "\"Everything below applies to both\" contradicts the later discharge section, which gives AUTHORED claims an option that INHERITED claims do not get.",
+   "details": "Lines 1004-1005 say a claim is INHERITED or AUTHORED *\"and everything below applies to both\"*. Lines 1078-1080 then say *\"The inherited case is discharged by reproducing the claim. An authored claim admits a second, cheaper discharge\"*, which is writing the Scope to finding the cause.\n\nThis leaves a common case unclear. A spec may arrive with a cause that cannot be cheaply falsified at plan time, and the pass may want to re-scope it to \"identify the cause\".\n\n- Read by the discharge section, that plan fails gate (o), although it relies on no unverified cause.\n- Read by line 1005, it passes.\n\nThe unconditional \"Required when triggered. Reproduce the asserted failure\" at line 1044 also conflicts with discharge 2 for authored claims.\n\nSuggested fix: either open discharge 2 to any unreproduced cause regardless of source, or narrow line 1005 to say the trigger and steps 1-4 apply to both while the discharge options differ."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 1078,
+   "side": "RIGHT",
+   "summary": "No test pins the authored-claim half of gate (o), so a later edit could delete it silently.",
+   "details": "`tests/domain/plan-task-gate-letters.test.ts` exists because gate content was once silently deleted (mt#2445 / mt#2964). Its third test pins gate (o)'s inherited half with `toMatch(/reproduce the asserted failure/i)`. Nothing equivalent covers the amendment. Removing the whole INHERITED/AUTHORED distinction and the discharge section would leave all three tests green, because the manifest checks only letters and headings.\n\nThe PR's evidence for the new passages is a one-time `grep`, which does not protect against regression. Consider one more assertion beside the existing one, for example matching `Discharging an AUTHORED claim` in `planTaskSkill.content`."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 338092,
+  "completionTokens": 6448,
+  "cachedTokens": 249006,
+  "totalTokens": 344540
+ }
+}

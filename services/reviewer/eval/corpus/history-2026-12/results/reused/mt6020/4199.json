@@ -1,0 +1,67 @@
+{
+ "pr": "4199",
+ "merge": "059fdca19",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/paired_runner.py",
+   "line": 137,
+   "lineEnd": 140,
+   "side": "RIGHT",
+   "summary": "`real_adapters()` was not updated, so the runner's own published real-adapter seams are now always refused by `run_entry`, and they still lack exact-task mode.",
+   "details": "`real_adapters()` is documented as \"The merged adapters (#4068 open_case, #4070 run_client) as run_entry seams\", but it still returns the bare `paired_featurebench.open_case` and `paired_client.run_client`.\n\n**Failure 1: every entry is invalid.**\n- `open_case` defaults to `exact_prompt=False`, so `Case.prompt` is `artifact.prompt + \"\\nEdit the source files... ./dev ...\"`.\n- `run_entry` now returns `invalid` with `case prompt differs from frozen task bytes` whenever `case.prompt != frozen`.\n- Therefore `run_plan(..., **real_adapters(), ...)` can never complete an entry.\n\n**Failure 2: fixing only the opener is not enough, and fails silently.**\n- `run_client` defaults to `exact_task=False`, and `run_entry` defaults `client_extra` to `{}`.\n- On the `minsky` arm, `task_argument()` then appends the workspace ID to the native argument. The stock arm gets the frozen bytes.\n- `run_entry` only compares `case.prompt`, so it would report `completed` with unequal task text across arms. The check on the native argument exists only in `checked_client` inside `paired_exercise.py`.\n\nThe PR says \"The study path now launches the exact frozen task bytes on both arms\", but only the hand-wired exercise (`STUDY_OPENER` plus `client_extra`) does. `RealAdapters` in `test_paired_runner.py` checks parameter names only, so it does not catch this.\n\n**Fix:** make `real_adapters()` return the study configuration, for example `functools.partial(open_case, exact_prompt=True)` and `functools.partial(run_client, exact_task=True)`. Have `paired_exercise.py` use those same seams so there is one definition. Add a test that the returned adapters carry both exact settings."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_exercise.py",
+   "line": 146,
+   "side": "RIGHT",
+   "summary": "The F6 negative control accepts any `evidence:` hold, including infrastructure failures unrelated to the deletion.",
+   "details": "`ok` requires only `verdict == 'hold'` and some reason starting with `evidence:`. In `blind_runner.grade_job`, every `EvidenceError` gets that prefix. That includes `container timed out or was OOM-killed`, `setup did not complete (no baseline tree)`, and `baseline tree differs from the handoff treeOid`.\n\nA Docker timeout or a setup failure would therefore satisfy the control without showing that the deletion candidate was held because pytest could not start and no report existed, which is the rationale given in the code comment.\n\nThe PR description states the `evidence:` prefix as the intended criterion, so this is not blocking. Consider also requiring the expected cause, such as a `report unusable` reason from `collect()`, and adding a timeout reason to the rejected cases in `test_only_an_evidence_hold_satisfies_the_negative_control`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_featurebench.py",
+   "line": 96,
+   "lineEnd": 99,
+   "side": "RIGHT",
+   "summary": "The comment says the client is not granted `./dev` in exact mode, but that holds only for Claude; Codex can still run it.",
+   "details": "`dev=False` removes `Bash(./dev:*)` from Claude's allowed tools in `paired_client.options()`. The Codex branch never uses `dev`: it always runs with `-s danger-full-access` inside the outer sandbox.\n\n`populate()` still writes an executable `dev` helper into the workspace, and `Case.serve()` still answers its requests. So a Codex client that lists the workspace can discover and run `./dev`, while a Claude client cannot. The offline scripted probes never try this, so the evidence table cannot show it.\n\nThe arms within one provider stay matched, so this does not break the paired comparison. It is an undocumented difference between providers. Please correct the comment, and decide before launch whether exact mode should also stop serving the helper."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_exercise.py",
+   "line": 172,
+   "lineEnd": 184,
+   "side": "RIGHT",
+   "summary": "`paired_client.process` is replaced globally and restored without `try/finally`.",
+   "details": "`probes()` assigns `paired_client.process = recording_process` and restores it only after the loop finishes normally. `run_entry` can raise outside its own `try`: `check_env` and `_private_root` both run before it. `KeyboardInterrupt` also passes through its `except Exception`. In those cases the wrapper stays installed.\n\nThe impact is small because `main()` exits soon afterwards. A `try/finally` would fix it. A cleaner design is for `run_client` to return the hash of the task argument it launched in its `evidence`. That would remove the module patch and the `CURRENT`/`ARGV_PROMPTS` globals, and would let `run_entry` enforce the native-argument check for every caller."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_exercise.py",
+   "line": 163,
+   "lineEnd": 170,
+   "side": "RIGHT",
+   "summary": "The new fail-closed paths in the exercise have no tests: argument mismatch refusal, teardown failure, and the stricter success condition.",
+   "details": "The PR describes three new guarantees:\n- The native argument hash is checked before grading or joining (`checked_client`).\n- A teardown failure fails the run.\n- Success requires a valid join of every probe pair.\n\nThe added tests cover `preflight`, `negative_control`, the variant tables and `code_revision`, but none of these three. The live table shows only successful runs, so it does not show that any of these refusals works. `checked_client` is a closure and the success condition is inline in `main()`, which makes both hard to test. Extracting them as functions that return a result would allow direct tests without patching."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "evals/agent/blind_replay.py",
+   "line": 17,
+   "summary": "By this PR's own analysis, the standalone replay still joins F6 with `deletion`, which holds, so its six-task batch cannot succeed.",
+   "details": "`VARIANT['F6']` is still `'deletion'`. This PR states that the deletion candidate always seals `hold`, and `blind_grader.join` reports `hold:<label>` as a problem. So `replay_task('F6')` cannot join cleanly, and the batch exits 1.\n\nSwitching the table to `semantic` would not fix it either, because `batch_problems` requires `deletion` to be exercised by a successful join. `BLIND_GRADER.md` still says exit code 0 needs all six tasks joined and `deletion` exercised.\n\nThis PR deliberately leaves the `blind_*` files unchanged, so it belongs in a follow-up task that applies the same split between joined and negative controls to the replay tool."
+  }
+ ],
+ "summary": "The exercise path is carefully bound to the frozen prompt and the current grader contract, and the record-identity and pin-path checks are sound. However, `real_adapters()` in `paired_runner.py` still returns the default opener and client. `run_entry` now refuses every case from that opener, and the client would still append the workspace ID on the `minsky` arm, so the exact-prompt guarantee holds only in the hand-wired exercise. That must be fixed before merge. Non-blocking findings cover the broad F6 negative-control check, Codex's remaining access to `./dev`, the unguarded global patch and untested fail-closed paths. No task spec was supplied, so I reviewed against the PR description only, and I could not verify the private evidence files.",
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 430671,
+  "completionTokens": 7824,
+  "cachedTokens": 295941,
+  "totalTokens": 438495
+ },
+ "promptChars": 97072
+}

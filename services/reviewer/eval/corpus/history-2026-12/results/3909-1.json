@@ -1,0 +1,92 @@
+{
+ "pr": 3909,
+ "merge": "8cd9a91de34058c581319b693538efa749bb14a9",
+ "run": 1,
+ "at": "2026-12-23T05:53:07.063Z",
+ "seconds": 90,
+ "files": 28,
+ "additions": 637,
+ "deletions": 78,
+ "diffChars": 64341,
+ "event": "REQUEST_CHANGES",
+ "summary": "The retarget is well constructed: the config, the `/health` identity fields, the loopback handling in the monitor and the credential-classifier fix are coherent, and the PR body includes live-run output. Two issues block merge. `session.pr.drive`'s post-merge watch still duplicates the platform dispatch and omits `expectCommitSha`, which contradicts the new helper's claim that every caller goes through it, and `docs/deployment-platforms.md` still shows `minsky-mcp`'s config as `platform: \"railway\"`. Non-blocking notes cover a cold-start race in the reported `commit`, misleading \"waiting will not help\" guidance for a self-restarting daemon, an un-updated smoke script, a possibly stranded P0 issue and two stale comments. The file-tool budget ran out before I could read `monitor-p0-resolution.ts` or the full monitor script, and I did not sweep cockpit or infra consumers of the old `minsky-mcp` URL. No task spec was supplied, so no criteria were verified.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/deployment/build-identity.ts",
+   "line": 222,
+   "lineEnd": 242,
+   "side": "RIGHT",
+   "summary": "`assessBuildIdentityForPlatform` claims every deployment-verifying caller goes through it, but `session.pr.drive`'s post-merge watch still has its own copy of the platform dispatch and omits `expectCommitSha`.",
+   "details": "The new docblock says: \"Every caller that verifies a deployment goes through here, so the MCP tool and `scripts/verify-deploy.ts` cannot reach different verdicts\". That is false at this commit.\n\n`packages/domain/src/session/commands/pr-drive-post-merge-subcommand.ts` is the third verifier. It still imports `assessBuildIdentity` and `assessBuildIdentityContaining` directly, and its `defaultAssessIdentity` hand-rolls the same `platform === \"local\" ? ... : ...` ternary this PR set out to centralise. The PR removed the copy in `deployment.ts` and left this sibling.\n\nThe drift already affects behaviour:\n\n- `defaultWaitForDeployment` and its caller pass only `timeoutSeconds`, `pollIntervalSeconds` and `notBefore`. `expectCommitSha` is not passed, although `params.mergedCommitSha` is available.\n- Take a daemon restarted after the merge from a checkout that was not updated. `deployment_wait-for-latest` and `verify-deploy` throw `LocalRestartRequiredError` with the restart command. `session.pr.drive --postMerge` returns a `SUCCESS` record with `buildIdentity: \"mismatch\"` and no restart command.\n\nThis PR makes `minsky-mcp` local, and `DEPLOY_SURFACE_SERVICE_MAP` maps all of `src/` and `packages/domain/src/` to it. The divergent path is therefore now the normal one for most merges.\n\n**Fix:** have `defaultAssessIdentity` call `assessBuildIdentityForPlatform` (keeping its exact-match fallback when the config cannot load), and thread `mergedCommitSha` into the wait as `expectCommitSha`.\n\nWhile there, note that the `for (const service of services)` loop aborts on the first throw. Services are sorted, so a restart-required `minsky-mcp` hides the `reviewer` result."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/deployment-platforms.md",
+   "line": 41,
+   "lineEnd": 53,
+   "side": "RIGHT",
+   "summary": "The doc's primary config example still shows `services/minsky-mcp/deploy.config.ts` declaring `platform: \"railway\"`, which this PR makes false.",
+   "details": "The PR edits the Local adapter section of this file but leaves the canonical example under \"Service-level, platform-agnostic declaration\" unchanged:\n\n```ts\n// services/minsky-mcp/deploy.config.ts\nimport { defineDeployment } from \"@minsky/shared/deployment-config\";\n\nexport default defineDeployment({\n  platform: \"railway\",\n```\n\nThe block is labelled with the real path of the file this PR switches to `platform: \"local\"`. The same document now says further down that `minsky-mcp` is \"the shared local daemon on `http://127.0.0.1:48765`\", so it contradicts itself. A reader who starts at the top learns the retired target.\n\n**Fix:** relabel the Railway example with a service that is still on Railway (for example `services/site/deploy.config.ts`, with its ids), or mark it as a generic `services/<svc>/deploy.config.ts` example."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/mcp/start-command.ts",
+   "line": 715,
+   "lineEnd": 724,
+   "side": "RIGHT",
+   "summary": "For the tray-spawned daemon, `commit` is HEAD read after the modules have loaded, so a checkout update during cold start can falsely confirm a merge.",
+   "details": "The tray launches the daemon from source: `mcp_spawn_args()` in `cockpit-tray/src-tauri/src/supervisor/registry.rs` is `bun run src/cli.ts mcp start --local-daemon`. That bypasses `cli-entry.ts`, so `resolveLoadedBuildCommit` normally takes its third branch, `gitRevParseHead(moduleDir)`. The docblock justifies this as \"the checkout's HEAD, which is what was loaded\".\n\nHEAD is actually read inside `startHttpServer`, after `src/cli.ts` and its static imports have been evaluated. `docs/local-mcp-daemon.md` puts cold start at about 5.1s. Consider this order:\n\n1. The merge lands on the remote.\n2. The daemon starts and loads the old source.\n3. The checkout is pulled.\n4. HEAD is read.\n\n`/health` then reports the new commit with a `startedAt` later than the merge, so verification returns `confirmed` for code the process does not contain. `StalenessDetector` also takes its baseline from HEAD at construction, so it may not correct this.\n\nThe window is narrow, but this is the false confirmation the bundle branch was written to prevent. Capturing HEAD at the very start of the entry point would shrink it. Reading HEAD at both points and omitting `commit` when they differ would detect most cases."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/deployment/local/adapter.ts",
+   "line": 70,
+   "lineEnd": 73,
+   "side": "RIGHT",
+   "summary": "The restart error says \"waiting will not help\" and prescribes a forced restart, which is wrong for a daemon that restarts itself.",
+   "details": "The updated comment in this file and `docs/deployment-platforms.md` both say the MCP daemon restarts itself once its checkout moves and a server source file changed. `StalenessDetector` re-checks at most every 60s, on tool calls. So for `minsky-mcp`, a verification run just after the checkout updates fails with \"waiting will not help\" when a short wait would in fact succeed.\n\nThe prescribed remedy is costly. `SHARED_FATE_NOTE` in `src/mcp/daemon/control.ts` says a restart drops every conversation's transport session and fails calls in flight.\n\nThe opposite case matters too. `package.json`, `bun.lock`, `.minsky/config.yaml`, the root `Dockerfile` and `infra/` are all `minsky-mcp` deploy surface but are not staleness source roots. Those merges never trigger a self-restart, so verification always demands a manual one. `docs/local-mcp-daemon.md` meanwhile describes the resulting `commit` lag as \"correct\".\n\nConsider letting the target declare that it self-restarts, so the message can say \"update the checkout and retry shortly; force a restart only if it stays stale\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-post-deploy-health-monitor.ts",
+   "line": 1,
+   "summary": "The monitor's smoke script was not updated: it still probes the loopback URL and still treats `minsky-mcp` as a live Railway service.",
+   "details": "The script's header says it probes \"the same service list as the production monitor\", but it has no platform or loopback handling.\n\n- **Phase 1** selects every service with a `healthUrl` and a non-empty `railway.serviceId`. `minsky-mcp` still qualifies because its Railway block is retained, so the script fetches `http://127.0.0.1:48765/health`. On any machine without the daemon that is a connection refusal, which calls `fail()` and exits 1. The retired Railway URL answered 404, which this phase counted as a pass, so this is a new failure.\n- **Phase 2** hardcodes `minsky-mcp` as its Railway API subject and fails with \"unexpected for a live service\" when no deployments come back.\n- **Phase 4** still runs the image-digest check for it.\n\nReuse `isLoopbackUrl` to skip the Phase 1 probe, and choose a service whose `platform` is `\"railway\"` for Phase 2."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/post-deploy-health-monitor.ts",
+   "line": 1648,
+   "lineEnd": 1660,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: will an already-open `minsky-mcp` \"Health check DOWN\" P0 issue now stay open forever?",
+   "details": "The new comment says `not-applicable` \"raises no alert and observes no recovery\". `docs/deploy-minsky-railway.md` says a P0 auto-closes only once the detecting check \"RAN and found no problem\", and that \"a check that could not RUN is not a recovery\".\n\nThe PR description says the hosted URL has been answering 404, so the scheduled monitor has probably already opened a health-down P0 for `minsky-mcp`. After this change the health check never runs for that service, so nothing can close the issue automatically.\n\nI could not check whether such an issue exists, and I ran out of tool budget before reading `monitor-p0-resolution.ts`. If one is open, close it by hand as part of this rollout and note that in the PR."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/health-payload.ts",
+   "line": 139,
+   "lineEnd": 145,
+   "side": "RIGHT",
+   "summary": "The `commit` field's doc comment describes the semantics this PR deliberately rejected.",
+   "details": "The comment reads \"Git HEAD of the Minsky checkout when this process started (mt#5336), omitted when git could not answer.\" The implementation, `resolveLoadedBuildCommit`, reports the commit of the loaded build: the launcher's build stamp, a bundle's `.build-stamp`, or HEAD only for a direct source run. It also omits the field for an unstamped bundle, where git was never asked.\n\nThe contract note in `contract/mcp-health-shape.json` and the docs table both describe it correctly, so the type definition is the odd one out. The header of `packages/domain/src/deployment/local/adapter.ts` has the same stale phrase, \"`commit` (git HEAD when it started)\". Update both to say \"commit the loaded build was made from\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-deploy.ts",
+   "line": 196,
+   "lineEnd": 202,
+   "side": "RIGHT",
+   "summary": "Removing `looksLikeMissingCredentials` left its JSDoc behind, where it now documents `fail()`.",
+   "details": "The block beginning \"Railway credentials come from `~/.railway/config.json` ... Recognise it by shape.\" described the deleted function. It now sits directly above `function fail(message: string): never`, so editors and readers will take it as that function's documentation.\n\nMove the text to `isRailwayCredentialError` in `scripts/lib/deploy-credential-error.ts`, which lacks the explanation of why the error is matched by shape, or delete it."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 859427,
+  "completionTokens": 11460,
+  "cachedTokens": 674507,
+  "totalTokens": 870887
+ }
+}

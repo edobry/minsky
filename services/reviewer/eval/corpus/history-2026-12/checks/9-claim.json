@@ -1,0 +1,27 @@
+{
+ "id": 9,
+ "variant": "claim",
+ "pr": 3925,
+ "at": "2026-12-23T07:17:18.003Z",
+ "seconds": 13,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | The field table in docs/local-mcp-daemon.md (about lines 149-162, introduced by \"The fields:\") ends at `commit` and has no `bootWiring` row. This change added `bootWiring` to the body in src/mcp/health-payload.ts and to `conditionalFields` in contract/mcp-health-shape.json, so the omission came with it. The effect is small: the same document describes the field's shape, states, absence rule and lack of effect on `status` and `ready` at about lines 244-247, and no runtime behaviour depends on the table.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/local-mcp-daemon.md",
+   "line": 162,
+   "summary": "The `/health` field table omits the new `bootWiring` field.",
+   "details": "The table introduced by \"The fields:\" under \"The response shape is pinned\" lists the other conditional fields (`db`, `dbCheck`, `dbRetry`, `startedAt`, `commit`) but has no `bootWiring` row, although this change added that field to the payload and the contract. The effect is small, because the same document fully describes the field in \"Liveness is not readiness\". Suggested fix: add a `bootWiring` row after `commit` that points to that section."
+  }
+ ],
+ "fileToolCalls": 3,
+ "usage": {
+  "promptTokens": 31650,
+  "completionTokens": 1625,
+  "cachedTokens": 9187,
+  "totalTokens": 33275
+ }
+}

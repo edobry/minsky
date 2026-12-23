@@ -1,0 +1,64 @@
+{
+ "pr": "4342",
+ "merge": "327972a80",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/rules/operations/config-operations.ts",
+   "line": 47,
+   "summary": "`writeRulesSelectionConfig` still parses `.minsky/config.yaml` with the raw `yaml` `parse`, so the warning leak this PR fixes remains on `rules enable` and `rules disable`.",
+   "details": "At HEAD this file still has `import { parse as parseYaml, stringify as stringifyYaml } from \"yaml\"` (line 10) and `raw = parseYaml(content) || {}` (line 47). It reads `.minsky/config.yaml`, the same file the PR converts in `selection-resolution.ts`, `identity.ts`, `workspace/info.ts` and `setup.ts`. `docs/configuration-guide.md` says this file may hold `mcp.auth.token`.\n\nThe surrounding `catch {}` hides thrown errors, but not warnings. The PR description says `yaml` \"prints warnings that quote the file, including when parsing succeeds\", and the new test covers that path for `loadConfigFile`.\n\n**Failure scenario:** `.minsky/config.yaml` contains an unresolved tag such as `token: !something value`.\n1. `enableRule` / `disableRule` first call `readRulesSelectionConfig`, which is now safe.\n2. They then call `writeRulesSelectionConfig`, which parses the same text with the raw parser.\n3. The library emits the warning with the quoted source line.\n\n**Fix:** use `parseYamlText(content)` here, as in the sibling reader. The description says the task spec lists what was left alone, but no spec was available to me. If this site was excluded on purpose, note that a rationale of \"the catch swallows the error\" does not cover warnings."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/driven-session-mcp-config.ts",
+   "line": 53,
+   "side": "RIGHT",
+   "summary": "The new `@minsky/domain` import breaks this module's documented invariant that it imports no domain code, and leaves two docblocks false.",
+   "details": "The module header has an `## Invariant` section: \"this module imports no domain code — only `node:fs`. It builds a config from process-level and filesystem facts, so the host can build spawn argv without reaching into the domain layer.\" It adds that rejections are returned rather than logged because \"a logger would be the first import to erode the invariant\".\n\nThe docblock on `resolveDrivenSessionMcpConfig` repeats it: \"keeping this module free of every import but `node:fs` — the same no-domain-imports invariant the module docblock states\".\n\nLine 53 now imports `parseJsonText` from `@minsky/domain/configuration/parse-config-text`, which also loads the `yaml` package. The diff changes neither docblock, and the PR description does not mention the invariant. The code and its stated design now contradict each other.\n\n**Fix, either:**\n- Keep the invariant. Catch the `JSON.parse` failure locally and return a fixed message without parser text, as this PR does in `claude-file-tools-mcp.ts`.\n- Relax the invariant on purpose. Update both docblocks to say which import is allowed and why, including the reasoning that rests on it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup.ts",
+   "line": 189,
+   "side": "RIGHT",
+   "summary": "Some converted call sites let `ConfigParseError` escape without naming the file or variable, so the user sees a position but not what it refers to.",
+   "details": "`performSetup` calls `parseYamlText(configContent)` with no wrapper. A broken `.minsky/config.yaml` now surfaces as, for example, `YAML syntax error (BAD_INDENT) at line 2, column 10`, with no path. The old message did not name the file either, but its quoted excerpt let the user recognise it. Removing the excerpt makes the missing path matter.\n\nThe same shape appears in:\n- `resolveSigningKey` in `packages/domain/src/oauth/providers/in-process.ts`, for both the `env:` and raw JWK branches. The error does not mention `oauth.signingKey` or the env var.\n- `createFileTokenStore().read()` in `services/reviewer/src/openai-subscription-auth.ts`.\n- `readYamlPath` in `scripts/deploy-minsky-mcp.ts`.\n\nThe loader, config writer, Railway and driven-session sites already add the path. An optional `source` label on `ConfigParseError`, passed by the caller, would fix all of these in one place and is safe to print."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/claude-file-tools-mcp.ts",
+   "line": 103,
+   "lineEnd": 108,
+   "side": "RIGHT",
+   "summary": "The catch also covers file-read failures, so a missing or unreadable relay file is reported as a JSON problem.",
+   "details": "`await Bun.file(targetPath).json()` rejects both when the file cannot be read (missing, permissions) and when its content is not JSON. The bare `catch` maps both to `the relay file could not be read as JSON`. Previously a missing file surfaced its own error.\n\nOnly the parser message can quote the token. Reading with `.text()` outside the guarded block and wrapping only `JSON.parse` would keep the read error, including its code and path, without exposing content. It needs no new import, so the image constraint still holds."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/deployment/railway/graphql-client.ts",
+   "line": 264,
+   "lineEnd": 270,
+   "summary": "A non-JSON Railway token-refresh response is still put in the error message, with the parser error as `cause`.",
+   "details": "In `refreshRailwayToken`, when `JSON.parse(text)` fails on a successful OAuth response, the code throws `Railway token refresh returned non-JSON response: ${truncated}` with up to 300 characters of the body and `{ cause: err }`. A truncated or malformed success body from this endpoint can contain `access_token` or `refresh_token`.\n\nThis PR does not touch these lines, and the input is a network response rather than a file. It is the same class of leak in a file the PR edits, so it is worth a follow-up task."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/rules/operations/config-operations.ts",
+   "line": 48,
+   "lineEnd": 50,
+   "summary": "`writeRulesSelectionConfig` treats an unparseable config as a missing file and then overwrites it with only a `rules` block.",
+   "details": "The bare `catch` is commented `File doesn't exist — create fresh`, but it also catches YAML syntax errors. `raw` then stays `{}`, and the function writes `stringifyYaml(raw)` over `.minsky/config.yaml`, dropping every other key.\n\nThe diff context for `readRuleSelectionConfig` shows it returning an `...empty` result on a parse error instead of throwing. `enableRule` and `disableRule` do not check for an error before writing, so nothing in this file stops the overwrite. `init/config-merge.ts` fails closed for this same case.\n\nThis PR did not introduce it. A follow-up should separate `ENOENT` from parse failure and refuse to write on the latter."
+  }
+ ],
+ "summary": "The shared parser is sound on reading: errors and warnings carry only a code and position, no `cause` is kept, and the tests cover token placement before, on and after the broken line. Two issues block the merge. `writeRulesSelectionConfig` still parses `.minsky/config.yaml` with the raw `yaml` parser, so the warning leak remains on `rules enable` and `rules disable`; and the new domain import in `driven-session-mcp-config.ts` breaks that module's documented no-domain-imports invariant and leaves two docblocks false. Non-blocking notes cover errors that no longer identify their file and a relay-file message that hides read failures. Coverage gaps: no task spec was available, and my file-read budget ran out before I could check `packages/domain/src/credentials`, the full `selection-resolution.ts`, or most of `scripts/deploy-minsky-mcp.ts` beyond the diff, so other unconverted parse sites may exist.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 623846,
+  "completionTokens": 9135,
+  "cachedTokens": 458673,
+  "totalTokens": 632981
+ },
+ "promptChars": 77448
+}

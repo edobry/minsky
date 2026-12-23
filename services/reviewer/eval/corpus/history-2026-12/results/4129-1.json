@@ -1,0 +1,56 @@
+{
+ "pr": 4129,
+ "merge": "193fb5ff565e42f67a46e6752ba93f4fd9df793c",
+ "run": 1,
+ "at": "2026-12-23T03:01:18.150Z",
+ "seconds": 39,
+ "files": 3,
+ "additions": 72,
+ "deletions": 5,
+ "diffChars": 7095,
+ "event": "APPROVE",
+ "summary": "The tri-state `codex_paid_credits` closes the reported hole: missing, null or malformed credit flags no longer lead to `actual_spend_usd=0`. The extracted client gate keeps its original position and behavior, and the new tests cover the path from session records through to metrics. I found no blocking defects, so this can proceed. The main open question is whether healthy Codex sessions ever write `rate_limits: null`, because one such record now invalidates the whole trial. The PR description should also be corrected, since it says `client.py` is unchanged and that null records are dropped, and its test count does not match the head commit. No task spec was available, so I reviewed against the PR description only, and I did not read `evals/agent/adapter.py`, `evals/pilot/screen_collect.py` or the middle of `evals/agent/harness_preflight.py`.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/accounting.py",
+   "line": 71,
+   "lineEnd": 72,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the pinned Codex CLI ever write `rate_limits: null` in a healthy session? If so, every such trial now becomes `harness_invalid`.",
+   "details": "The old truthiness filter dropped `null` and `{}`. The new code keeps both, and `codex_paid_credits` returns `None` if any single record lacks the flag. One `token_count` event with `\"rate_limits\": null` (for example, one written before the first rate-limit snapshot arrives) therefore makes `confirm_codex_subscription_only` raise `HarnessInvalid`. The trial goes unscored after its quota is spent, even if every later meter says `has_credits: false`.\n\nThe committed samples do not settle this. `evals/pilot/probe/result.limits` and `evals/pilot/probe-v2/result.limits` each show two complete meters with `has_credits: false`. Those files come from the client's already collected meter list, and the pre-PR collector discarded null records, so nulls would not appear there. The PR states that no provider calls were run.\n\nFailing closed is a defensible policy. Before the next matrix run, please check the raw `rate_limits` values in an existing `codex-home/sessions/**/*.jsonl`. If nulls are routine, treat `null` (no snapshot reported) differently from an incomplete snapshot such as `{}`, while still requiring at least one explicit `false`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/client.py",
+   "line": 319,
+   "lineEnd": 322,
+   "side": "RIGHT",
+   "summary": "The PR description contradicts the diff in two places, and its test evidence appears to predate the final code.",
+   "details": "- The description says \"`client.py` unchanged\". The diff extracts a new `confirm_codex_subscription_only()` helper, changes the error message and replaces the inline gate in `codex()`.\n- It says `codex_observed` \"now keeps any non-null record\". The code at `evals/agent/accounting.py:71` tests `'rate_limits' in p`, so it also keeps `null`, and the new test asserts that.\n- It reports `Ran 34 tests` for `agent.test_accounting agent.test_screen_collect`. At HEAD I count 23 test methods in the first file and 12 in the second, 35 in total. The quoted run therefore seems to come from an earlier revision.\n\nThe null handling is the riskiest behavior in this PR, and the description states the opposite of what ships. Please update the description and paste a fresh run from the head commit."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "evals/agent/accounting.py",
+   "line": 78,
+   "lineEnd": 96,
+   "side": "RIGHT",
+   "summary": "The credit check ignores the `unlimited` field that real Codex meters report next to `has_credits`.",
+   "details": "Recorded meters have the shape `\"credits\": {\"has_credits\": false, \"unlimited\": false, \"balance\": \"0\"}` (`evals/pilot/probe/result.limits`). `codex_paid_credits` reads only `has_credits`, so `{\"has_credits\": false, \"unlimited\": true}` or a nonzero `balance` would still return `False` and lead to `actual_spend_usd=0`.\n\nI could not verify whether Codex ever emits that combination. The old code ignored these fields too, so this is not a regression. As a follow-up, consider treating `unlimited is True` or a contradictory balance as a veto or as unknown."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "evals/pilot/dev/audit.py",
+   "line": 42,
+   "summary": "The development audit still treats a missing `has_credits` as proof of no credits.",
+   "details": "`assert rates and all(not (r.get('credits') or {}).get('has_credits') for r in rates)` accepts `[{}]`, which is the same defect this PR fixes in `accounting.py`. The PR names it as out of scope. The audit only checks completed trials and does not compute spend, so the impact is limited.\n\nA follow-up could make it assert `codex_paid_credits(rates) is False`, so the rule has one definition."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 344677,
+  "completionTokens": 4791,
+  "cachedTokens": 265251,
+  "totalTokens": 349468
+ }
+}

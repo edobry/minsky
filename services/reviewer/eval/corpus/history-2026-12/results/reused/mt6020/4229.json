@@ -1,0 +1,48 @@
+{
+ "pr": "4229",
+ "merge": "fc5dad299",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/run-tests-main-sharded.ts",
+   "line": 719,
+   "side": "RIGHT",
+   "summary": "Every test file is parsed as TSX, so valid `.ts` syntax (generic arrows, angle-bracket assertions) breaks the parse and hides the limits of later cases.",
+   "details": "`ownTimeoutsOf()` hardcodes the file name:\n\n```ts\nconst file = ts.createSourceFile(\"case.test.tsx\", source, ts.ScriptTarget.Latest, true);\n```\n\nThe extension selects the grammar, and the sharded suite's inputs are mostly `.ts` files. `const id = <T>(x: T) => x;` and `<Foo>value` are valid in `.ts`, but the TSX grammar reads `<T>` as an opening JSX element. `createSourceFile` does not throw on syntax errors. It returns a recovered tree in which the following source can be swallowed as JSX text.\n\n**Failure scenario:** a `.ts` test file has a generic arrow helper near the top and, further down, `test(\"x\", fn, 5000)`. That call may never appear as a `CallExpression`, so the lookup returns `undefined` and the case is compared against 100s. At 4s of its 5s limit it gets no `!`, and outside the slowest ten it is not listed at all. That is the case this PR exists to reveal. If the case is listed, it says `own limit not read`, which `docs/testing-patterns.md` attributes only to a computed test name or an imported or reused constant name. The `catch` in `formatSlowReport` does not help, because nothing throws.\n\nI could not search the repo for how many test files use this syntax. The wrong grammar selection itself is visible in the diff, and no test covers it.\n\n**Fix:** pass the real path through, e.g. `ownTimeoutsOf(source, fileName)` with `ts.createSourceFile(fileName, ...)`, called with `tc.file`. Add a case to the `ownTimeoutsOf` tests with `const id = <T>(x: T) => x;` before a `test(..., 5000)`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-main-sharded.ts",
+   "line": 755,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does any test file call `setDefaultTimeout()`? If so, its cases are labelled `default` against the wrong limit.",
+   "details": "`limitOf` returns `null` (\"sets none\") when a case has no third argument, and `formatSlowReport` then prints `(default)` against the run's `--timeout`. `bun:test` also offers `setDefaultTimeout(ms)`, which changes the limit for cases without their own. `ownTimeoutsOf` does not look for it.\n\nIn such a file, the report would state a confident `of 100s (default)` for a case with a shorter limit. That contradicts the documented promise that `own limit not read` appears when a shorter limit could not be ruled out.\n\nI could not search the repo for uses, so this is a question. A cheap safeguard is to return `undefined` instead of `null` when the file contains a `setDefaultTimeout` call."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-main-sharded.ts",
+   "line": 803,
+   "side": "RIGHT",
+   "summary": "A declared limit of `0` marks any case with a non-zero time as over half of its limit.",
+   "details": "`numberOf` returns `0` for `test(\"x\", fn, 0)` or `{ timeout: 0 }`. `own ?? defaultLimitMs` keeps that `0`, so `overHalf` becomes `tc.timeSec * 1000 > 0`. The row prints as `! 0.01s of 0s (own)`, although a zero timeout conventionally means no limit.\n\n`resolveCaseTimeoutMs` has the related gap: `parsed > 0` ignores a forwarded `--timeout=0`, so the report still shows 100s.\n\nI did not find a use of a zero limit in the files I read. Treating `0` as unlimited, never over half, would settle both."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-main-sharded.ts",
+   "line": 801,
+   "side": "RIGHT",
+   "summary": "Each run parses every test file's AST synchronously, and the runner's own wall-clock line does not include that cost.",
+   "details": "`ownLimit(tc)` is called for every case before the `shown`/`overHalf` check, so every file in every shard is parsed. The PR description measures this at 4.5s for 1364 files on a 16-CPU Mac.\n\n- `docs/testing-patterns.md` gives local `test:sharded` time as ~11-17s, so 4.5s is a noticeable addition to each local run.\n- `wallClockMs` is computed before `printSlowReports` runs, so the printed `wall-clock` line leaves the new cost out. The hosted cost is not reported in the PR either.\n\nMost cases finish in about a millisecond and could only be over half of an implausibly small limit. Skipping the lookup for unlisted cases below a small floor (for example 50ms), or for files whose cases are all below it, should avoid many of the parses. The trade-off is that a case with a limit under twice the floor would no longer be flagged."
+  }
+ ],
+ "summary": "The reporting is well isolated: `printSlowReports` runs after the shard verdicts are computed, catches its own errors, and leaves the final summary lines last. One defect should be fixed before merge: `ownTimeoutsOf()` parses every test file as TSX, so valid `.ts` generics or angle-bracket assertions can silently hide a case's own limit and suppress the `!` warning this PR adds. Three non-blocking points cover `setDefaultTimeout`, a limit of `0`, and the uncounted cost of parsing every file on each run. No task spec was provided, so I could not verify the success criteria; the PR itself states that criterion 3 is one `test-unit` reading short and deferred to mt#5775. I also did not independently check the new shard weights against hosted logs, and I could not search the repo for how often the affected syntax occurs.",
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 233052,
+  "completionTokens": 7302,
+  "cachedTokens": 120319,
+  "totalTokens": 240354
+ },
+ "promptChars": 70746
+}

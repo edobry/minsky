@@ -1,0 +1,78 @@
+{
+ "pr": 4106,
+ "merge": "f4c9d53f93925d46062ee4e40baa9876de6fd939",
+ "run": 1,
+ "at": "2026-12-23T03:27:55.159Z",
+ "seconds": 109,
+ "files": 33,
+ "additions": 8400,
+ "deletions": 48,
+ "diffChars": 106288,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core plan-timeline logic is careful and well tested, but the change is not carried through to everything that depends on the new column. Three existing smoke scripts (`smoke-capacity-sampler.sh`, `smoke-capacity-calibration.sh`, `smoke-capacity-subscriptions.sh`) still build a 0124 schema and will fail against code that now requires `plan_type`. Plan splitting also makes the conditional replay undercount `unprovenancedRows`, and three reference docs are now wrong or incomplete about migration prerequisites, the replay decision range and the `plan` output field. No task spec was provided, so there were no criteria to verify. My file-tool budget ran out before I could read `scripts/smoke-capacity-ops.ts`, `scripts/migrate-capacity-identity.ts` and `scripts/estimate-capacity-demand.ts`, so their compatibility with this change is unchecked.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/smoke-capacity-sampler.sh",
+   "line": 11,
+   "summary": "Three existing capacity smoke scripts still build a schema that stops at migration 0124, so this PR's code breaks them.",
+   "details": "The PR makes the sampler, importer, calibration query and identity migrator depend on `plan_type`, but only `scripts/smoke-capacity-history.ts` was moved to 0125. I read the other three at HEAD:\n\n- `scripts/smoke-capacity-sampler.sh` builds its schema from `cat .../pg/012{2,3,4}_capacity*.sql`, then runs the bundled sampler and importer. Both write through `createPostgresHistoryStore`, whose Drizzle table now includes `plan_type`. The insert therefore names a missing column, and the first `--import-local` run fails.\n- `scripts/smoke-capacity-calibration.sh` uses the same `012{2,3,4}` glob, then runs `calibrate.js`, which now selects `plan_type`. The run exits nonzero.\n- `scripts/smoke-capacity-subscriptions.sh` applies 0122, 0123 and 0124 individually, then runs `migrate-capacity-identity.ts`. `migrateIdentity` selects `getTableColumns(quotaHistory)`, which now includes `plan_type`. It then also runs the replay, sampler and calibration paths.\n\nThe docs name these scripts as the disposable verification for these jobs (`docs/conductor-history.md`, `docs/conductor-calibration.md`). The PR's execution evidence covers only `smoke-capacity-history.ts`, so the breakage is not visible there.\n\n**Fix:** apply `0125_capacity_plan_evidence.sql` in all three (extend the glob to `012{2,3,4,5}_capacity*.sql`; in the subscriptions script, apply it after 0124 and before `migrate`). Then run them and include the output."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/conditional-replay.ts",
+   "line": 395,
+   "summary": "Splitting a series by plan silently drops receipt-less rows from `unprovenancedRows` when their segment has no received reading.",
+   "details": "`totals.unprovenanced` is accumulated only while iterating `plans`, which derives from `ordered`. `ordered` discards any series with no usable receipt (`if (firstReceipt == null || lastReceipt == null) return [];`).\n\nBefore this PR the unit was the whole allowance series, so one received row was enough for all of its receipt-less rows to be counted. `separatePlanSeries` now re-keys rows into `lead` / `runN` / `gapN`, and places receipt-less rows by `observedAt`. A segment can now consist only of receipt-less rows, and it is dropped along with its count.\n\n**Failure scenario:** `plus` is received at t=0, imported rows with `receivedAt: null` are observed at t=10 and t=20, and `pro` is received at t=30. The imported rows land in `gap0`, which has no receipt, so `unprovenancedRows` is 0. The same input without plan labels reports 2. Imported history always has a null receipt, so this is an ordinary data mix. The same happens to `lead` once the first labelled reading is preceded only by imports.\n\n`docs/conductor-conditional-replay.md` says rows with no receipt time \"are counted in `unprovenancedRows`\". The new test for receipt-less rows checks only `totals.decisions`, so it misses this.\n\n**Fix:** count receipt-less rows independently of plan segments, for example per base series before the split, and add a test asserting `unprovenancedRows` is the same with and without plan labels."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-conditional-replay.md",
+   "line": 29,
+   "summary": "The conditional replay's own doc still describes the old decision range and series identity, which this PR changes.",
+   "details": "The Method section says: \"Decisions fall on a fixed 10-minute grid per series (verified subscription, source, limit, scope, window), from the first receipt until 60 minutes after the last receipt or the cutoff.\"\n\nBoth halves are now false when plan evidence exists. A series is further split by plan segment, and a segment ends one millisecond before the subscription's next plan run begins, on any allowance (`nextStart - 1` in `replayConditional`). This changes the `decisions` denominator behind every coverage figure in the report: the PR's own test goes from 22 to 17.\n\nThe PR documents the split in `conductor-calibration.md`, but the early stop is described in neither that file nor this one.\n\n**Fix:** update this bullet to describe plan segmentation and the early stop, and link to the plan-change section."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-history.md",
+   "line": 48,
+   "summary": "The operator guide still says migration 0124 is sufficient, but the importer and sampler now fail without 0125.",
+   "details": "`docs/conductor-history.md` is the runbook for import and sampling. It still states:\n\n- \"The target needs migration `0124_capacity_native_identity`\" (import)\n- \"For a fresh installation apply migrations through 0124.\"\n- \"Use migration 0124 and user-level Minsky configuration\" (tray-managed)\n- \"It requires migration 0124\" (LaunchAgent)\n- \"`persistence-failed` means the history write could not be confirmed. Check local Postgres and migration 0124.\"\n\nAfter this PR an operator at 0124 gets `persistence-failed` on every tick, and the troubleshooting text sends them to a migration they already have. The tray-managed path runs scripts directly from the checkout, so updating the checkout is enough to trigger this. The new deployment-order note is only in `conductor-history-storage.md`, which these instructions do not link to at the point of use.\n\nThe same file says `unchanged` means existing evidence, \"possibly adding a first receipt to an imported row\". It can now also mean a plan was filled in.\n\n`docs/conductor-calibration.md` has the same problem: \"The evaluator reads `public.capacity_quota_history` in a read-only session after the 0124 cutover.\"\n\n**Fix:** update these prerequisites to 0125 and link the deployment-order section."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-capacity.md",
+   "line": 47,
+   "summary": "`capacity assess` gains a `plan` field, but the command's reference doc does not list it.",
+   "details": "The \"Reading the result\" section lists what \"An assessment carries\": `observations`, `scenario`, `action`, `collection` and `freshness`, with `resets` covered further down. This PR adds `plan: { observed, observedAt }` to the CLI and MCP output, but documents it only in `conductor-history-storage.md`, a storage document that a `capacity_assess` consumer would not consult.\n\nThe caveats matter to that consumer: the field is an observation rather than an entitlement, it is not a forecast input, and absence means unknown.\n\n**Fix:** add a `plan` bullet with those semantics to `docs/conductor-capacity.md`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/calibration.ts",
+   "line": 295,
+   "summary": "Evaluation semantics change under an unchanged `policyVersion`, and one reset window can now be counted more than once.",
+   "details": "`docs/conductor-calibration.md` calls `quota-v1` a \"Frozen policy\" and says \"Changing policy after looking requires a new version and fresh holdout.\" This PR changes grouping, history and scoring whenever plan evidence exists, yet the report still says `quota-v1` (and `burst-v1`, `conditional-replay-v1`). A stored report cannot be identified as pre- or post-split.\n\nThe split also contradicts \"Count each account and scheduled reset once within its allowance.\" Each segment gets its own `replay()` call and so its own `episodes` map. `lead`, `gapN` and legacy series all merge into the same unlabeled group, so one scheduled reset can add several entries to `distinctWindows`, `scoredWindows` and `exhaustions`. Those last two feed `sufficientEvidence`. A plan that returns under the same reset does the same inside its own plan group.\n\nI left this non-blocking because I cannot tell whether scores have already been inspected, which is what triggers the versioning rule. Please either bump the versions or record why it does not apply, and correct the \"once\" sentence."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/sqlite-snapshot-store.ts",
+   "line": 223,
+   "summary": "The in-place cache upgrade is an unguarded check-then-`ALTER`, so two processes opening an old cache together can make one fail.",
+   "details": "The constructor reads `PRAGMA table_info`, then runs `ALTER TABLE ... ADD COLUMN` outside any transaction. If two processes both see the column missing, the second `ALTER` throws a duplicate-column error. `openPrivateStore` closes the database and rethrows, and `collectCapacityBounded` turns that into `unknown` / `store-unavailable`.\n\nThe module header explicitly designs for concurrent writers, so overlapping CLI and stdio MCP callers are expected. The effect is limited to one failed call per upgrade and the next open succeeds, hence non-blocking.\n\n**Fix:** run the check and the `ALTER` inside one immediate transaction, or re-read `table_info` after a failure and continue if the column now exists."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/plan-evidence.ts",
+   "line": 94,
+   "summary": "`planTransitions` and `latestKnownPlan` have no production consumer in the diff, and the PR description lists exports that do not exist.",
+   "details": "In the diff, `planTransitions` and `latestKnownPlan` are used only by `plan-evidence.test.ts`, and `plansConflict` only by `planTransitions` and tests. `docs/conductor-history-storage.md` says \"A change is reported only as an interval ... (`planTransitions`)\", but no command, report or script shown here emits a transition. Segmentation uses the separate `planTimeline` / `placeInPlanTimeline` implementation.\n\nThe two also differ on contradictory instants: `knownInstants` drops them, while `planTimeline` makes them a run of their own. A future consumer of `planTransitions` would therefore disagree with the segmentation actually applied.\n\nThe PR description advertises `segmentByPlan` and `PlanSegment<T>` as exports for the demand work. Neither exists in `plan-evidence.ts`.\n\nSuggested follow-up: derive transitions from the timeline or drop the unused functions, and correct the description. The doc's statement that \"Groups for a known plan carry `planType`\" should also be limited to `quota-v1`, since burst and conditional-replay groups never carry it."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 848940,
+  "completionTokens": 13337,
+  "cachedTokens": 629992,
+  "totalTokens": 862277
+ }
+}

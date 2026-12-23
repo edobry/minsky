@@ -1,0 +1,65 @@
+{
+ "pr": "4251",
+ "merge": "0043d77ef",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/canary-runner.ts",
+   "line": 404,
+   "lineEnd": 412,
+   "side": "RIGHT",
+   "summary": "A throwing `canary.cleanup` replaces the guard's real result, so a healthy guard is reported as broken and a real guard error is lost.",
+   "details": "`canary.cleanup?.(input)` runs inside the inner `finally`. In JavaScript, a throw from `finally` discards the pending `return`. The outer `catch` then returns `passed: false` with the cleanup error.\n\nTwo consequences:\n- A guard whose `run()` produced the expected outcome is reported `FAIL`, and `scripts/run-guard-canaries.ts` persists that to `guard_canary_runs`, which exists to derive \"broken since\".\n- If the guard itself threw, its error message is overwritten by the cleanup message.\n\nThe old `rmSync(sandbox)` had the same exposure. This PR widens it to arbitrary per-guard code that touches `~/.claude` and `/tmp`. Both current cleanups use `rmSync` with `force: true`, so this needs a permission or I/O error to trigger today, hence non-blocking.\n\nSuggested fix: compute the `CanaryResult` first, then run cleanup, and carry a cleanup failure in a separate structured field such as `cleanupError?: string` on `CanaryResult`. Decision-logic failure and housekeeping failure then stay distinguishable."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/canary-runner.ts",
+   "line": 405,
+   "side": "RIGHT",
+   "summary": "`cleanup` is skipped when `setup` throws, although the skill-staleness `setup` has already written outside the sandbox by then.",
+   "details": "The guard `if (input)` means cleanup runs only once `input` has been assigned, which happens after `canary.setup` resolves. The `skill-staleness-detector` setup calls `mod.run(primeInput, ctx)`, which writes a baseline under `~/.claude/skill-staleness/<encoded cwd>/`, and only then calls `utimesSync`. If anything after the priming call throws, that folder stays in the real home directory. Its `cwd` is new on each run, so such leftovers accumulate.\n\nThe doc comment in `registry.ts` says cleanup also runs \"when the guard threw\", but it does not mention that a failing `setup` skips it. The window is narrow, so this is not blocking. Either document the exception, or let `setup` register its own cleanup before it writes (for example through a callback argument)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/canary-runner.test.ts",
+   "line": 578,
+   "side": "RIGHT",
+   "summary": "No test covers the documented contract that `cleanup` also runs when the guard throws, or what happens when `cleanup` itself throws.",
+   "details": "`GuardCanary.cleanup` promises to run \"after the checked invocation, with the input it was given, also when the guard threw\". The new case in this file only checks that setup folders are inside the sandbox and gone afterwards. The CLI test checks the skill-staleness folder on the success path only. The `auto-session-title` cleanup in `/tmp` is not asserted anywhere in the diff.\n\nA synthetic registration, like the others in this file, could record the input its `cleanup` receives while its `run()` throws, then assert on that recorded input and on `result.error`. That needs no patching of collaborators."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-guard-canaries.ts",
+   "line": 97,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a failed `rmSync` in the `exit` handler change this script's documented exit code?",
+   "details": "The handler is `process.once(\"exit\", () => rmSync(CANARY_STATE_DIR, { recursive: true, force: true }))`, with no `try`/`catch`. `force: true` suppresses a missing path, but not errors such as `EACCES` or `ENOTEMPTY`. The equivalent handler in `tests/setup.ts` does swallow errors, and gives the reason that an error would fail a passing run.\n\nThis script documents exit code 0 as \"every declared canary passed\" and 1 as a broken guard. I could not verify how Bun treats an exception thrown inside an `exit` listener after `process.exit(0)`. If it changes the exit status, a housekeeping failure would read as a broken guard. Before this PR the removal never ran, so the exposure is new. Handling the error the same way in both files would settle it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/setup.ts",
+   "line": 100,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does `bun run test:watch` still have a usable state folder after the first run finishes?",
+   "details": "`package.json` defines `test:watch` as `bun scripts/run-tests-main.ts --watch`. The PR's table of measured endings does not include watch mode.\n\nThe preload now removes the root in `afterAll` but deliberately leaves `MINSKY_STATE_DIR` and `XDG_STATE_HOME` set. If a watch re-run keeps those values, the `if (!process.env.MINSKY_STATE_DIR)` checks would treat the deleted folder as inherited and not create a new one. Writers that do not `mkdir` first would then fail with `ENOENT` from the second run on, and any recreated folder would no longer be owned by a cleanup.\n\nI could not verify whether Bun carries `process.env` changes across a watch reload. Was a second watch iteration tried?"
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/hooks/memory-search.test.ts",
+   "line": 1003,
+   "lineEnd": 1043,
+   "summary": "Two tests in this file still leave a temp folder behind on every `test:hooks` run, which is the same leak this PR fixes elsewhere.",
+   "details": "The `canary stub seam (mt#3004)` tests create `mt3004-memory-search-stub-test-*` (line 1003) and `mt3004-memory-search-stub-garbage-*` (line 1043) with `mkdtempSync(join(tmpdir(), ...))`. The `afterEach` in that block only restores environment variables, and the file does not import `rmSync`, so neither folder is removed.\n\nThe PR does not touch this file, and its description does not claim to cover it. It does list the file among its test runs, and its `test:hooks` evidence reports only \"no state folder, no canary folder\", which would not reveal these two. A follow-up could sweep test files for `mkdtempSync` calls with no matching removal."
+  }
+ ],
+ "summary": "The change does what it describes: `tests/setup.ts` removes only a folder it created, and each canary gets one sandbox that is removed as a whole. I found no blocking defect. The main weakness is in `runGuardCanary`: a throwing `cleanup` overwrites the guard's real result, and `cleanup` is skipped when `setup` fails part-way, with no test for either path. Two questions remain open because I could not run Bun: whether a failed removal in the canary script's `exit` handler can change its exit code, and whether watch mode keeps a usable state folder after its first run. Coverage gaps: no task spec was available, `scripts/run-tests-main.ts` could not be read because the tool budget ran out, I saw only a preview of `registry-prompt-scan-guards.ts`, so I did not check its canary setups, and I did not verify the measured Bun behavior or test results in the PR description.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 1191738,
+  "completionTokens": 9979,
+  "cachedTokens": 897479,
+  "totalTokens": 1201717
+ },
+ "promptChars": 104472
+}

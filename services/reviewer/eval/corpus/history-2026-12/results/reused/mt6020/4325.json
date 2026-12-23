@@ -1,0 +1,43 @@
+{
+ "pr": "4325",
+ "merge": "5519304bd",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/PlantFlowPage.test.tsx",
+   "line": 746,
+   "lineEnd": 772,
+   "side": "RIGHT",
+   "summary": "The new `describe` block is inserted between the replay section's banner comment and the replay tests it introduces.",
+   "details": "The banner comment just above line 746 (`Time-scrubber replay (mt#2600) — ... this block adds explicit coverage for that invariant plus the replay-specific behavior itself`) describes `describe(\"time-scrubber replay (mt#2600)\")`. The new `first fit clears the replay bar` block now sits between the two, so \"this block\" reads as referring to the fit tests, which do not cover replay behavior.\n\nSuggested fix: move the new block above the banner comment, or below the replay `describe`, with its own section banner."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/PlantFlowPage.test.tsx",
+   "line": 748,
+   "lineEnd": 771,
+   "side": "RIGHT",
+   "summary": "The regression test exercises only the constant, so reverting either fit call site to `padding: 0.1` would leave it green.",
+   "details": "The tests pass `FIT_VIEW_OPTIONS` straight to `getViewportForBounds`. Nothing checks that the mount fit (`fitViewOptions={FIT_VIEW_OPTIONS}`) or the refit effect (`fitView(FIT_VIEW_OPTIONS)`) in `PlantFlowPage.tsx` uses it. The refit effect decides the final placement after data arrives, so a later inline override there would bring back the reported overlap with no test failure.\n\nThe board bounds, canvas sizes, bar heights and `minZoom` (`0.25`) are also hard-coded copies. A taller Infra Supply node is handled by the fit itself, but a taller `ScrubberBar` would not be detected.\n\nThe PR description discloses the wiring gap and its browser run covers the current commit, so this does not block. A small browser-level check comparing the bar and node rectangles would close both gaps."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/pages/PlantFlowPage.tsx",
+   "line": 305,
+   "lineEnd": 318,
+   "side": "RIGHT",
+   "summary": "The refit effect does not depend on canvas size, so shrinking the window after load can put nodes back under the bar until the next data change.",
+   "details": "The effect's dependencies are `nodesInitialized`, `fitView` and the live query values. None of them changes on a window resize. If the window is made shorter after the first fit, the bar follows the canvas bottom while the board keeps its old transform, so the reserved 70px no longer holds.\n\nThis behavior predates the PR, whose stated scope is the placement when the page opens. If it matters, a follow-up could refit on canvas resize, taking care not to override an operator's manual pan or zoom."
+  }
+ ],
+ "summary": "The change reserves 70px below the plant board through one shared `FIT_VIEW_OPTIONS` constant, used by both the mount fit and the refit after data arrives. The reported transforms are consistent with that padding: at 1440 x 900 the zoom works out to about 0.846, leaving about 21.5px between the board and the bar. I also checked the replay-mode bar, which the PR did not measure: its `h-8` select plus padding and border comes to about 46px, which fits the reserved space. I found no blocking issues; the non-blocking notes cover a misplaced test block and tests that do not guard the call sites, and a pre-existing note covers the missing refit on resize. I could not read the installed `@xyflow/system` source, view the images, or read all of the cockpit docs, so the bare-number padding claim rests on the PR's own statement and measurements.",
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 185354,
+  "completionTokens": 3761,
+  "cachedTokens": 134620,
+  "totalTokens": 189115
+ },
+ "promptChars": 50800
+}

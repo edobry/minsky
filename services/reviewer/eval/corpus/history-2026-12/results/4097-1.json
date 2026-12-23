@@ -1,0 +1,52 @@
+{
+ "pr": 4097,
+ "merge": "9c10f37aea2ffcd3981ad8f33091e7de83c88854",
+ "run": 1,
+ "at": "2026-12-23T02:33:29.011Z",
+ "seconds": 64,
+ "files": 6,
+ "additions": 394,
+ "deletions": 22,
+ "diffChars": 25711,
+ "event": "REQUEST_CHANGES",
+ "summary": "The verify mode is well structured: mode parsing fails closed, ledger comparison is strict and ordered, the default path still applies migrations, and the `MINSKY_AUTO_MIGRATE` check matches the current domain predicate. One issue blocks merge: the bare `catch` in `verifyMigrations()` reports connection and authentication failures as a missing ledger or grant, tells the operator to migrate, and drops the real error code. Three non-blocking findings cover the duplicated opt-in regex, a misleading missing-table error in verify mode, and undocumented interaction with the reviewer's automatic restart. No task spec was supplied, so intent was judged from the PR description. I did not read `README.md` before line 860 or the CI workflow files.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/db/migrate.ts",
+   "line": 178,
+   "lineEnd": 184,
+   "summary": "The bare `catch` around the ledger read reports every failure as a missing table or missing permission and tells the operator to migrate.",
+   "details": "`verifyMigrations()` is the first query on a lazily connecting postgres-js client (`createDb()` in `src/db/client.ts` only constructs the pool). Connection refused, DNS failure, bad password (`28P01`), wrong database, too many connections and TLS errors therefore all land in this `catch`.\n\nThe `catch` binds no error and always throws `ledger ... is unreadable (missing table or no SELECT permission). Migrate the database out of band first.`\n\n**Failure scenario:** the database is down for a moment, or the restricted login's password was rotated. `server.ts` logs `migration_error` with a definite but false diagnosis, then exits 1. The operator is told to run DDL with the privileged role against a database whose schema is fine. No SQLSTATE, errno or `cause` survives, so the real reason cannot be recovered from the log. The default path does not have this problem, because `applyMigrations()` lets the original error reach `getLoggableErrorSummary(err)`.\n\nNot echoing driver messages is a reasonable goal, but it does not require discarding the error class.\n\n**Suggested fix:** read only the code from the error or its `cause` chain (drizzle may wrap the driver error) and branch on it:\n- `42P01` / `3F000`: ledger missing, migrate first.\n- `42501`: grant schema `USAGE` and ledger `SELECT`.\n- Anything else: `could not read ledger (code <X>)`, with no migration advice.\n\nCarry the code as a field on the thrown error so tests can assert it directly. The existing `ledgerError` test covers only the redaction and would pass with any wrong diagnosis."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/db/migrate.ts",
+   "line": 237,
+   "summary": "The `MINSKY_AUTO_MIGRATE` conflict check hand-copies the opt-in regex from `shouldAutoMigrate()` instead of using that function.",
+   "details": "`/^(true|1|yes|on)$/i` with `.trim()` duplicates the predicate inside the exported `shouldAutoMigrate()` in `packages/domain/src/persistence/providers/postgres-provider.ts`. The two match today.\n\nThis check exists to predict what that function will decide later in `bootDomainContainer()`. If the accepted values there change, the guard fails open and verify mode can run the shared domain migrations, with no test linking the two.\n\nThe parameter is also optional and last (`sharedAutoMigrate?: string`), so a caller that omits it silently loses the protection.\n\n`server.ts` can already import from `@minsky/domain`, so it could pass `shouldAutoMigrate()` as a required boolean. That also keeps `migrate.ts` sealed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/db/migrate.ts",
+   "line": 217,
+   "summary": "In verify mode a missing table produces an error that blames `migrate()`, and this call falls outside the documented no-driver-message guarantee.",
+   "details": "`verifyMigrations()` reuses `verifyExpectedTables()` unchanged. Its error reads `post-migration self-check FAILED: ... missing after migrate() returned` and suggests drizzle's silent-skip bug. In verify mode `migrate()` never ran, and the ledger has just been shown to match the journal exactly. The likely causes are a dropped table or a partial restore.\n\nThe doc comment on `verifyMigrations()` also says `Error text never includes driver messages`. That holds only for the ledger query. A rejection from the `pg_tables` query here propagates unwrapped.\n\nConsider having the table check return the missing names so each mode can word its own error, and either narrow the comment or handle this query the same way."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/README.md",
+   "line": 896,
+   "lineEnd": 900,
+   "summary": "The verify-mode instructions recommend `scripts/local-start.ts` but do not mention that a checkout-based reviewer restarts itself onto new code.",
+   "details": "`src/staleness-exit.ts` makes a reviewer running from a git checkout exit 0 once HEAD moves to commits that touch it, and the tray then respawns it on the new code. `DEPLOY.md` says this local setup is how the live reviewer currently runs.\n\nWith `MINSKY_REVIEWER_MIGRATIONS=verify`, pulling a commit that adds a migration takes down a healthy process. Its replacement then fails verification on every respawn until someone migrates. Migrating first has the opposite gap: the old build rejects the extra ledger row if it restarts before the checkout is updated.\n\nStep 3 covers a previous build in general terms, but not this automatic trigger. Please document the order for checkout-based installs, for example: set `REVIEWER_DISABLE_STALENESS_EXIT=1` or stop the reviewer, update the checkout, migrate, then restart."
+  }
+ ],
+ "fileToolCalls": 29,
+ "usage": {
+  "promptTokens": 724359,
+  "completionTokens": 7733,
+  "cachedTokens": 543219,
+  "totalTokens": 732092
+ }
+}

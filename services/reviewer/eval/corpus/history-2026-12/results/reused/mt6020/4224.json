@@ -1,0 +1,33 @@
+{
+ "pr": "4224",
+ "merge": "55f3e3abe",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/engprod/sequence-mining.test.ts",
+   "line": 387,
+   "side": "RIGHT",
+   "summary": "The new test pins empty-vs-empty but not empty-vs-non-empty, the case next to the rewritten guard.",
+   "details": "The new guard in `isNestedEitherDirection` is `a.length === 0 && b.length === 0`. If it were later loosened to `||`, an empty sequence would stop nesting inside a non-empty one. In both the old and the new code, that pair reaches `isContiguousSubsequence([], longer)`, which returns `true`.\n\nNo test in this file would catch that change. The added test covers only `collapsedCount([], [])`. Adding `expect(collapsedCount([], [\"Read\"])).toBe(1)` and the reversed order would pin it.\n\nThis does not block: I traced the current code and it preserves the old result. `mineClusters` also defaults to `minChainLength: 2`, so empty sequences do not arise with default options."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/engprod/sequence-mining.ts",
+   "line": 338,
+   "lineEnd": 340,
+   "side": "RIGHT",
+   "summary": "The \"must not allocate\" rule is enforced only by a comment, and the comment credits the whole speedup to one of two changes.",
+   "details": "**Enforcement.** The PR description says the exact comparison count, not the clock, is what detects a slowdown here. That holds for redundant scanning, but not for the cost this PR removes. The old allocating helper gives the same `comparisons` value, and the PR reports that the same test file passes 22/22 against it. Restoring the per-pair allocation would therefore pass every assertion, and only the 20000 ms timeout could expose it. The description should limit its claim to scan-count regressions.\n\n**Attribution.** The doc comment says building the `[shorter, longer]` pair was \"about half of that scan's time\". The reported before/after figures (1150-1219 ms to 645-683 ms) also include removing the `every` callback on equal-length pairs, about one in five comparisons in this fixture. The PR shows no measurement separating the two. Wording such as \"the pair array and the `every` callback together\" would match the evidence."
+  }
+ ],
+ "summary": "The rewritten `isNestedEitherDirection` is equivalent to the old helper for every input shape I traced: equal length, either order of unequal length, one empty and both empty. Loop order, short-circuiting and the comparison count in `collapseToMaximalClusters` are untouched, and the 10k guard keeps its fixture, assertions and limit. There are two non-blocking notes: the empty-vs-non-empty case is not pinned by a test, and the comparison count cannot detect a return of per-pair allocation, whose share of the speedup the comment also overstates. No task spec was supplied, so the SC/AT claims in the description were not checked against one, and I could not independently verify the CI and timing figures. The PR can proceed.",
+ "fileToolCalls": 2,
+ "usage": {
+  "promptTokens": 61469,
+  "completionTokens": 2110,
+  "cachedTokens": 38763,
+  "totalTokens": 63579
+ },
+ "promptChars": 49827
+}

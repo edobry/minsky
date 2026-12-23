@@ -1,0 +1,68 @@
+{
+ "pr": 4011,
+ "merge": "ceea4e2947d5103808249819de37a31bc613c35c",
+ "run": 1,
+ "at": "2026-12-23T04:54:42.160Z",
+ "seconds": 80,
+ "files": 19,
+ "additions": 5781,
+ "deletions": 45,
+ "diffChars": 237784,
+ "event": "REQUEST_CHANGES",
+ "summary": "The pinned-tree hashing, literal pathspecs and unchanged acceptance gates look sound, and the four supported ansible records carry complete, consistent receipts. One issue blocks merge: when the nop/oracle comparison rejects a task, the preflight throws away the control results. The documented `b748edea` evidence (nop 0, oracle 1, 41 vs 46 tests) is therefore absent from its record and is `null` in `inventory.json`, contradicting the README and the PR description. Please also confirm whether `make_patch`'s `tests?` directory filter drops real ansible production files under `lib`, which the offline controls cannot detect. No task spec was supplied, so I verified no success criteria, and I did not read `harness_preflight.py`, `verify_dev.py` or `pilot/dev/methods.md`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/task_preflight.py",
+   "line": 247,
+   "summary": "A preflight rejected at the control stage discards the nop/oracle receipts, so the documented evidence for `b748edea` is missing from the committed artifacts.",
+   "details": "`verify_controls()` builds `seen` (reward, executed and passed per agent) and then raises `Failed('nop and oracle executed different test sets')` without attaching it. In `preflight()`, `record['controls'] = run_controls(profile)` is therefore never assigned, and the `except` branch writes a record with no `controls` key.\n\nThe committed output shows the loss:\n- `evals/pilot/preflight/instance_ansible__ansible-b748edea...json` has no `controls`.\n- Its row in `evals/hard51/inventory.json` has `\"nop\": null, \"oracle\": null`.\n\nThe PR's prose says otherwise:\n- `evals/hard51/README.md:82-84`: \"`receipt` on a preflighted row records what each control ran and scored: ... and the Harbor `nop` and `oracle` rewards with executed and passed counts.\"\n- The same README says of b748edea that \"Harbor scores nop 0 and the reference 1, but the unchanged checkout executes 41 tests against the reference's 46\".\n- The PR description's table lists `41 run` / `46 run` under \"with receipts in `evals/hard51/inventory.json`\".\n\nNone of those control numbers can be checked from tracked files, because `jobs/` is not committed. They are the evidence a reviewer would need for the \"separately reviewed exception\" the README proposes. A null receipt also looks the same as controls that never ran, which is the real situation for element-web 772df302.\n\n**Fix:** carry the partial result on the exception, for example `Failed(msg, controls=seen)`, and have `preflight()` store it as `record['controls']` on rejection along with the job path. Then regenerate the b748edea record and `inventory.json`. Add a test that a different-test-sets rejection keeps both agents' rewards and counts in the record."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/adapter.py",
+   "line": 20,
+   "lineEnd": 22,
+   "summary": "NEEDS VERIFICATION: does the existing `tests?` path filter silently drop legitimate ansible production edits such as `lib/ansible/plugins/test/*.py`?",
+   "details": "`make_patch` applies the `ignored` regex, which drops any path with a `test`, `tests`, `spec`, `specs` or `fixtures` directory component, before the new `allowed` filter. The new ansible profile makes all of `lib` editable. As I recall, upstream ansible keeps its Jinja test plugins in `lib/ansible/plugins/test/`, which is production code. I could not read the ansible tree with the tools available, so please confirm this.\n\nIf it is right, an agent's edit there would sync to the container and pass `./dev check` and `./dev test`, then vanish from the submission with no error. The trial would be scored as a wrong answer. The offline controls cannot catch this, because Harbor's oracle applies the reference directly and never goes through `make_patch`.\n\nWhatever the ansible layout, the new docstring claim that \"the grader receives exactly the edits the development bridge synced and the profile permits\" is not what the code does. The bridge also syncs `test/`, and the regex removes permitted-root paths.\n\n**Suggested fix:** when `allowed` is given, make the directory-name filter profile-aware. Also have `resolve()` or the preflight reject any task whose reference patch paths would not survive `make_patch`'s filter. `ReplayTests.test_ansible_roots_hold_at_replay` has no case for a `test` directory under `lib`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/profile.py",
+   "line": 13,
+   "lineEnd": 15,
+   "summary": "`MINSKY_EVALS_SUITE` is honored by the preflight but not by the live launchers, contrary to the comment and the PR description.",
+   "details": "The comment says \"Hashing, profiles, Docker checks and Harbor all use it\", and the PR description says it \"points every path at another suite checkout\". The launchers do not follow it:\n- `evals/dev-pilot` hardcodes `git -C suite rev-parse HEAD`, `cd suite/v2` and `suite/v2/tasks/$task`. It launches Harbor under `env -i` without the variable, while its `python -m agent.capacity` call does see it, so one run mixes two suites.\n- `evals/pilot/matrix.py` checks the HEAD of `REPO/'suite'` and its `launch_env()` does not forward the variable. With the variable set, `Evidence.task` blocks the default `suite/v2/tasks/...` path as not being the pinned directory. That fails closed, but the message is confusing.\n\n`evals/pilot/preflight.md` scopes the variable correctly to the preflight. Either narrow the comment to match, or have both launchers honor or explicitly refuse the variable."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/profile.py",
+   "line": 82,
+   "summary": "The ansible lint command `python -m py_compile` writes `.pyc` files even with `PYTHONDONTWRITEBYTECODE=1`.",
+   "details": "`PYTHONDONTWRITEBYTECODE` only stops the import system from writing bytecode. `py_compile` exists to write it and ignores that flag, so each `./dev lint lib/...` leaves a `__pycache__/*.pyc` in the container's `/app/lib`. This undercuts the no-bytecode care taken in `PY_COMPILE` and in the profile's `env`.\n\nThe default `.pyc` invalidation compares source mtime in whole seconds plus size. `Bridge.sync` preserves mtimes through tar, so a same-second, same-size edit after a lint could run stale bytecode. That is unlikely, but avoidable. A `python -c` wrapper that calls `compile()` on `sys.argv[1:]`, like the project check, would avoid it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/test_hard51.py",
+   "line": 608,
+   "lineEnd": 609,
+   "summary": "`unittest.main()` sits in the middle of the file, so running the file directly skips three test classes.",
+   "details": "`ObsoleteSnapshotTests`, `PinnedHashTests` and `SuiteOverrideTests` are defined after the `if __name__ == '__main__': unittest.main()` block. `unittest.main()` exits the process, so `python -m agent.test_hard51` never defines or runs them and still reports OK. The `unittest discover` command in the PR does run them. Move the block to the end of the file."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/task_preflight.py",
+   "line": 269,
+   "lineEnd": 282,
+   "summary": "The launch-lock descriptions in `evals/README.md` and `agent/capacity.py` do not mention that the preflight now takes the lock too.",
+   "details": "`evals/README.md` says \"So `pilot/matrix.py --execute` and `./dev-pilot` each hold a launch lock for their whole run\". The `agent/capacity.py` docstring says `launch_lock` is \"taken by pilot/matrix.py and ./dev-pilot\". `run_controls` is now a third holder, so a running preflight makes both launchers refuse to start with \"Another Harbor job holds this Docker host\".\n\nThe same README section explains memory limits for Element Web and NodeBB but omits the new ansible entry in `DEV_MEMORY_MB`. `pilot/preflight.md` does describe the new locking, so this is a cross-reference gap in the operator README rather than missing documentation."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 707371,
+  "completionTokens": 9526,
+  "cachedTokens": 514718,
+  "totalTokens": 716897
+ }
+}

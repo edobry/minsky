@@ -1,0 +1,45 @@
+{
+ "pr": 2273,
+ "merge": "aa14938dc24d592bfe852758d780bb89684298c9",
+ "run": 1,
+ "at": "2026-12-23T03:36:35.731Z",
+ "seconds": 29,
+ "files": 1,
+ "additions": 1,
+ "deletions": 1,
+ "diffChars": 691,
+ "event": "REQUEST_CHANGES",
+ "summary": "The rename is mechanically sound: the directory listing at HEAD shows one file per ADR number, 030 is the next number after 029, and the title matches the filename. One issue blocks merge: the PR cites the ADR-009 renumbering as precedent, but that ADR records its old number and the collision in its Status section, and this one does not. Unsweepable historical references to ADR-020 will therefore lead readers to the unrelated plant-board ADR, and a one-line Status note fixes it. No task spec was available, so no criteria were verified. I also could not check the task spec and memory updates made in the database, or re-run the repo-wide greps, which are case-sensitive and may miss alternate forms.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-030-reviewer-interaction-channel-allocation.md",
+   "line": 5,
+   "side": "RIGHT",
+   "summary": "The renumbered ADR has no in-file provenance note, although the PR says it follows the ADR-009 precedent, which records one.",
+   "details": "The PR description says it follows \"the ADR-009 renumbering precedent\" and describes that as a rename plus reference sweep, \"not a content change\". The precedent file shows otherwise. The Status section of `docs/architecture/adr-009-in-band-review-semantics.md` reads:\n\n> Renumbered from ADR-008 to ADR-009 on 2026-04-30 to resolve a number collision with `adr-008-attention-allocation-subsystem.md` (mt#1034 PR #687, merged 2026-04-28).\n\nThe Status section of `adr-030-reviewer-interaction-channel-allocation.md` contains only `Proposed`, and nothing else in the file mentions its former number.\n\n**Failure scenario:** ADR-020 is still a live number, now owned solely by the plant-board ADR. Immutable references made under the old number, such as commit messages and the original PR discussion (the description cites PR #1663), cannot be swept. A reader following one of them to `docs/architecture/` finds a valid but unrelated document, with no pointer to ADR-030. The description says a provenance note went into memory record mem#566, but someone reading the repository will not see it there.\n\n**Fix:** add one line under Status, for example:\n\n```md\nProposed\n\nRenumbered from ADR-020 to ADR-030 (mt#2594) to resolve a number collision with `adr-020-plant-board-rendering-substrate.md`.\n```\n\nThis is marked BLOCKING because it is in scope, the fix is known, and it departs from the precedent the PR cites. The note will add an intentional `ADR-020` hit to the verification grep, so update the expected output in the PR description."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-030-reviewer-interaction-channel-allocation.md",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do any lowercase or alternate-form references to the old ADR number survive?",
+   "details": "The two repo-wide greps in the description match only the uppercase string `ADR-020` and the full old filename slug. They would miss forms such as `adr-020` in a comment or anchor, `ADR 020`, or `ADR-20`.\n\nI have no search tool, so I could not check this repo-wide. I read `docs/architecture.md`, `docs/README.md`, `services/reviewer/README.md`, ADR-005, ADR-009 and the plant-board ADR-020, and found no stale reference to the reviewer-interaction ADR in any of them.\n\nCould you run `grep -rniE \"adr[-_ ]?0?20\\b\"`, excluding `node_modules`, `.git` and `dist`, and confirm that every hit means the plant-board ADR?"
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture.md",
+   "line": 1,
+   "summary": "The coverage note under the ADR Index does not account for ADR-028, ADR-029 or the new ADR-030.",
+   "details": "The note under the table in section 10 says \"ADRs 003–025 (excluding 018) exist under `docs/architecture/` but predate this index's last full pass\". The table lists 026 and 027, but neither the table nor the note mentions 028 or 029, both of which exist in the directory. ADR-030 now joins them.\n\nThe note does call the table non-exhaustive and points to the directory listing, so nothing is broken. The gap existed before this PR. A follow-up could reword the note without a fixed number range. The finding is anchored to line 1 because I did not determine the exact line number of the note."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 123183,
+  "completionTokens": 3428,
+  "cachedTokens": 67647,
+  "totalTokens": 126611
+ }
+}

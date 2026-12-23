@@ -1,0 +1,59 @@
+{
+ "pr": 4076,
+ "merge": "249c819968f9ca9b86f938df96366bc99cb7c26d",
+ "run": 1,
+ "at": "2026-12-23T06:18:20.781Z",
+ "seconds": 84,
+ "files": 5,
+ "additions": 857,
+ "deletions": 268,
+ "diffChars": 72659,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects. The ownership selection is parsed strictly, fails closed, and is shared by the menu and supervisor; `PACKAGE_LIFECYCLE_ENABLED=false` and the health fields it relies on match the Ops loop host. The non-blocking findings are a listener test that bypasses the production `perform` mapping, invalid selections that lose their cause, an unpinned Rust-to-TypeScript health contract, two stale descriptions, and an undeclared Python test dependency. Coverage gaps: no task spec was available, I did not run the tests, and the file-tool budget ran out before I could read the `Running it under the tray app` section of `services/reviewer/README.md` or the unchanged bodies of `adopt_running` and `stop_entry`. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 2040,
+   "summary": "The new listener test substitutes its own `perform`, so the production effect mapping, including Quit's ownership gate, is still untested.",
+   "details": "The refactor moves about 240 lines of the supervisor loop into `drive_supervisor`, with the real I/O in the `perform` closure here. `external_reviewer_survives_supervisor_restart_controls_and_quit` does not run that closure. It passes its own `perform`, which calls `entry_is_ours` and `stop_with_resolver` directly for `Stop`, `Restart`, `OperatorRestart` and `Shutdown`.\n\nThe external half of the test is sound, because `seen.is_empty()` proves that no effect is dispatched for Reviewer. The native control only proves that the test's own closure sends SIGTERM. If the production `Effect::Shutdown` arm passed `true` instead of `entry_is_ours(...)` to `do_stop`, or `Effect::Stop` were wired to `restart_entry`, every test here would still pass.\n\nThe PR body says the native control \"verifies four acknowledged terminations\". That reads as production coverage and should be qualified.\n\nI considered the rule against reshaping production code for a test double. I did not apply it, because this is an injected-effect seam in the same style as the existing `handle_health_down_no_child`, not a bent production type.\n\nSuggested follow-up: extract the `Shutdown` arm into a function that takes the probe result and PID resolver and returns the `StopTarget`, then have both `perform` and the test call it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/registry.rs",
+   "line": 45,
+   "lineEnd": 63,
+   "summary": "Every ownership load failure collapses into a bare `Ownership::Invalid`, so the cause is lost and nothing durable records why Reviewer disappeared.",
+   "details": "`load()` and `read()` map a relative state path, a symlink, a permission error, bad JSON and an unsupported version to the same reasonless `Invalid`. The only signal is a disabled menu row, `Fix local-service-ownership.json and restart...`. For a relative `MINSKY_STATE_DIR` that text points at the wrong thing, because the file may be fine.\n\nThe outcome is also severe: Reviewer is dropped from the registry for the whole tray lifetime, so no poll or watchdog alert will ever mention it. The README says `tray.log` is where supervisor decisions are recorded, but neither the selected ownership nor the failure appears there.\n\nSuggested designed observable: carry a reason in the value, for example `Invalid(InvalidReason)` with `RelativeStateDir`, `NotRegularFile`, `Unreadable`, `Malformed` and `UnsupportedVersion`. `notice()` can render it, tests can assert on the returned value, and the selection can be added as a typed field on the existing `tray.start` event."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 2660,
+   "summary": "`package_status` adds a Rust-to-TypeScript health contract that no test pins to its source.",
+   "details": "The function depends on the literal loop name `package-lifecycle` and on `enabled`, `scheduled` and `isRunning`. These are emitted by `OPS_LOOP_DEFINITIONS` in `src/commands/ops/start-command.ts` and `OpsLoopHealth` in `src/commands/ops/loop-host.ts`. I checked that the names match today, and that `PACKAGE_LIFECYCLE_ENABLED=false` does disable the loop in `resolveLoopSettings`.\n\n`adopted_ops_must_report_one_disabled_idle_unscheduled_loop` uses only hand-written JSON, so a rename on the TS side would not fail any tray test. The same file already pins the cockpit health shape through `contract/cockpit-health-shape.json` and `include_str!`.\n\nThe failure direction is safe: a rename yields `unknown - block transfer`, not a false `disabled`. That is why this does not block. The cost is that a handoff could become impossible to confirm with no test explaining why. A small ops fixture or an equivalent source pin would close the gap. `cockpit-tray-ci.yml` would also need the TS path in its filters."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/README.md",
+   "line": 374,
+   "lineEnd": 375,
+   "summary": "Two existing descriptions are no longer accurate once an exclusion is selected.",
+   "details": "The status-line section still says \"Open Cockpit and\\nOpen in Browser come first.\" `menu::build` now inserts the disabled ownership notice before both whenever `ownership.notice()` is `Some`. Suggested wording: \"An ownership notice comes first when a role is external or the selection is invalid, followed by Open Cockpit and Open in Browser.\"\n\nThe doc comment on `enableOpsDaemonLogs` in `src/commands/ops/local-daemon.ts` also says \"the tray starts the daemon with no environment of its own\". With package lifecycle external or the record invalid, the tray now sets `PACKAGE_LIFECYCLE_ENABLED=false`. The function's behavior is unaffected.\n\nBoth are small wording fixes, and the operational procedure itself is documented, so this does not block."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 3510,
+   "summary": "The listener test hard-codes `/usr/bin/python3` under `#[cfg(unix)]`, an undeclared prerequisite for `cargo test`.",
+   "details": "On macOS `/usr/bin/python3` is a Command Line Tools shim, and on other Unix systems the file may be absent. In either case the test fails at `.spawn().unwrap()`, or at the first `receive()` with a timeout, rather than with a message naming the missing tool. The README's Prerequisites list only the Rust toolchain, Bun and the cockpit daemon.\n\nThe same test binary already re-executes itself in `external_reviewer_has_no_lifecycle_target_across_replacement_and_rollback`. The listener could use that pattern, or the prerequisite could be documented and checked with a clear message."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 525284,
+  "completionTokens": 10303,
+  "cachedTokens": 380201,
+  "totalTokens": 535587
+ }
+}

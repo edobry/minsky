@@ -1,0 +1,29 @@
+{
+ "id": 25,
+ "variant": "full",
+ "pr": 4147,
+ "at": "2026-12-23T06:51:18.836Z",
+ "seconds": 17,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | In packages/domain/src/persistence/postgres-sync-commit.ts the allowlist looks only at input.options?.connection, and resolvePostgresTlsConnection in postgres-tls.ts calls it with { env } alone. buildPostgresClient (postgres-provider.ts), withLocalHistoryStore (local-history-store.ts) and evaluate (scripts/calibrate-capacity.ts) use that resolver and then call the driver directly, so the new text at docs/persistence-configuration.md lines 150-157 and 171-172 overstates the check. The effect is small: the first two build fixed options with no connection key, the third sends only the two allowed keys, and the flag, TLS-directory and PGOPTIONS checks still run on all three. Wrong behaviour would need a future code edit that adds a forbidden key.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/persistence-configuration.md",
+   "line": 150,
+   "lineEnd": 157,
+   "side": "RIGHT",
+   "summary": "The docs say the startup-parameter allowlist covers the shared pool builders and local capacity history, but those paths never pass their driver options to the check.",
+   "details": "assertSyncCommitProfile inspects startup keys only through input.options?.connection. resolvePostgresTlsConnection calls it with { env } only. buildPostgresClient, withLocalHistoryStore and scripts/calibrate-capacity.ts use that resolver and then call the driver directly, so their options never reach the allowlist. The flag, TLS-directory and PGOPTIONS checks do run on these paths. There is no effect today: the first two build fixed options with no `connection` key, and the calibration reader sends only the two allowed keys. The same overstatement is in the last bullet of the section (\"still go through the same checks\"). Fix: call assertSyncCommitProfile({ env, options }) on the final options in those three places, or narrow both doc passages to the paths that use createPostgresClientWithOptionalTls."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 76273,
+  "completionTokens": 2009,
+  "cachedTokens": 33748,
+  "totalTokens": 78282
+ }
+}

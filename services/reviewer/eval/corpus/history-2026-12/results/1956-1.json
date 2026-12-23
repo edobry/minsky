@@ -1,0 +1,66 @@
+{
+ "pr": 1956,
+ "merge": "439ba6c690049a4089bde26d466b1bb86a42efc3",
+ "run": 1,
+ "at": "2026-12-23T03:08:46.434Z",
+ "seconds": 49,
+ "files": 17,
+ "additions": 997,
+ "deletions": 10,
+ "diffChars": 57595,
+ "event": "REQUEST_CHANGES",
+ "summary": "The budget logic is cleanly factored, and the real-write and dry-run paths evaluate it consistently, but three issues block merge. The threshold-ordering check makes `--fail-chars 50000` alone throw `Invalid size budget`, so the PR's live-verified fail-path command no longer works as shown and that evidence is stale. The warn threshold is silent in `--check` mode and in the pre-commit hook, so the gate gives no early signal before the hard block. The new gate and its `MINSKY_SKIP_SIZE_BUDGET` override are also undocumented, with no follow-up task named. No task spec was provided, so I reviewed against the PR description and could not check the success criteria it cites.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/rules/compile/size-budget.ts",
+   "line": 78,
+   "lineEnd": 84,
+   "side": "RIGHT",
+   "summary": "Passing `--fail-chars` alone below the default warn threshold now throws `Invalid size budget`, so the PR's own live-verified fail-path command cannot work on this commit.",
+   "details": "`resolveSizeBudget()` merges a partial override with the target default, then throws when `warnChars >= failChars`.\n\nThe PR body's live verification of the fail path is:\n\n```bash\nbun run src/cli.ts rules compile --check --target claude.md --fail-chars 50000\n```\n\nWith `DEFAULT_CLAUDE_MD_SIZE_BUDGET.warnChars = 115_000`, this resolves to `{ warnChars: 115000, failChars: 50000 }` and throws. `compileDryRun()` calls `evaluateSizeBudget()` before anything is reported, so the command never prints the size, the `EXCEEDS SIZE BUDGET` marker or the top contributors. It still exits non-zero, but for the wrong reason. The new unit test \"throws when an override inverts the ordering against the other default field\" (`failChars: 999` against default warn 1000) locks in this behavior.\n\nConsequences:\n- The PR's fail-path evidence is stale. The pasted output also lacks the `(rule content: ... remainder is target scaffolding ...)` line the current CLI prints, which confirms it predates this code.\n- `--fail-chars` is advertised as an independent override, and the `TargetOptions.sizeBudget` doc says \"Either field may be supplied independently\". Lowering only fail below warn, or raising only `--warn-chars` above fail, is rejected.\n- A normal compile such as `rules compile --target claude.md --fail-chars 50000` also throws before writing. This contradicts the stated contract that non-check compiles never fail on budget.\n\nSuggested fix: when only one field is overridden and the *defaulted* field conflicts, adjust the defaulted one (for example, clamp `warnChars` below the supplied `failChars`). Throw only when both values were explicitly supplied and inverted. Then add a `compileRules({ check: true, sizeBudget: { failChars: <small> } })` test and re-run the live verification. If rejection is intended, fix the flag descriptions and the \"independently\" doc comments, and replace the PR evidence with a command that works."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/rules/compile-migrate-commands.ts",
+   "line": 106,
+   "lineEnd": 110,
+   "side": "RIGHT",
+   "summary": "The warn threshold is silent in `--check` mode, so neither `--check` nor the pre-commit gate ever reports that a target has entered the warn band.",
+   "details": "The warning block is guarded by `!result.check`, and the check-mode block only handles `sizeBudgetStatus === \"fail\"`. With `check: true` and status `\"warn\"`, the CLI prints only the neutral `output size: N chars` line and succeeds, with no mention of the threshold.\n\nThe pre-commit path hides even that line. `runRulesCompileCheck()` in `src/hooks/pre-commit.ts` awaits `execAsync(...)` and discards stdout on success, then prints `All rules compile outputs are up-to-date`.\n\nThis contradicts the PR's stated behavior (\"`--check` mode enforces warn/fail thresholds\") and the `size-budget.ts` header, which says `--check` enforces both \"so an operator gets an early, actionable signal\". In practice CLAUDE.md can grow from 115k to 139,999 chars with every commit gate reporting green, and the first gate signal is a hard block at 140k.\n\n`check.test.ts` asserts that the domain result is `\"warn\"` under `check: true`, but nothing covers the fact that the consumer drops it.\n\nSuggested fix: emit the WARNING block for `\"warn\"` in check mode too, still exiting 0. In `runRulesCompileCheck()`, capture stdout from the successful run and surface the warning."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/hooks/pre-commit.ts",
+   "line": 50,
+   "side": "RIGHT",
+   "summary": "The new commit-blocking size-budget gate and its `MINSKY_SKIP_SIZE_BUDGET` override are not documented anywhere in the PR.",
+   "details": "This PR adds a new reason for commits to be blocked, plus an operator override, with no documentation change.\n\nThe repo has an established convention for this. `.minsky/rules/hook-files.mdc` indexes the NUL-byte, workspace-COPY, deploy-domain and immutable-migration pre-commit guards with their override and fail posture. Each has a detail doc under `docs/architecture/hooks/`. I listed that directory and it has no size-budget or rules-compile entry. I also read `docs/development-workflow.md`, whose pre-commit section does not mention the gate.\n\nThe PR body acknowledges the gap and defers it because \"rule content\" was out of scope for the dispatch brief. I cannot verify that brief, and no follow-up task is named. The rationale also does not cover `docs/architecture/hooks/*.md`, which is ordinary documentation, not compiled rule content.\n\nSuggested fix: add `docs/architecture/hooks/rules-compile-size-budget.md` covering thresholds, the override and its narrow scope (stale targets still block), and how to recalibrate the defaults. Either add the terse index entry in `hook-files.mdc` or cite a filed follow-up task for it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/pre-commit.ts",
+   "line": 1585,
+   "lineEnd": 1596,
+   "side": "RIGHT",
+   "summary": "No test covers the override decision or the CLI reporting branches; only the classifier and the domain layer are tested.",
+   "details": "The added tests cover `classifyCompileCheckError()` and `compileRules()`. Nothing exercises:\n- the `MINSKY_SKIP_SIZE_BUDGET` branch, including its key safety property that a `\"stale\"` result still blocks with the override set;\n- the `rules.compile` command's fail and warn output, which emits the marker string the hook's regex depends on. The test helper `budgetExceededMarker()` hand-copies that string, so rewording the CLI message would turn budget failures into `\"other\"` and disable the override while tests stay green.\n\nSuggested seams: extract a pure `shouldSkipCompileFailure(errorKind, envValue): boolean`, and a shared exported marker builder used by both the CLI and the classifier. Both can be asserted by return value without spying on `log.cli`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/rules/compile-migrate-commands.ts",
+   "line": 98,
+   "lineEnd": 101,
+   "side": "RIGHT",
+   "summary": "The failure text prints a false comparison when the size is exactly at the threshold.",
+   "details": "`evaluateSizeBudgetStatus()` is inclusive (`sizeChars >= budget.failChars`), but the thrown error formats the comparison as `>`. At exactly 140,000 chars it reads `exceeds size budget (140000 > 140000 chars)`. The non-check warning similarly says \"exceeds\" at equality. Use `>=` or \"meets or exceeds\"."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 207244,
+  "completionTokens": 6159,
+  "cachedTokens": 139642,
+  "totalTokens": 213403
+ }
+}

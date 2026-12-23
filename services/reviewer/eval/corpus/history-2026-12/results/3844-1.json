@@ -1,0 +1,44 @@
+{
+ "pr": 3844,
+ "merge": "585df930777f528e911e76e5646725407f70de7a",
+ "run": 1,
+ "at": "2026-12-23T02:43:48.527Z",
+ "seconds": 50,
+ "files": 6,
+ "additions": 65,
+ "deletions": 77,
+ "diffChars": 11020,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior: the moved `fileExists`, `normalizeToStringArray` and `defaultSkipLog` bodies match the removed copies, and `claude-md`, `agents-md` and `claude-rules` still get their seam types through the `rule-loader.ts` re-export. There are no blocking findings, so the PR can proceed. Two non-blocking notes: the four `realDynamicImport` copies all sit in `targets/` and could share one sibling module there, and `skip-recorder.ts`, `compile.ts` and `claude-agents.ts` still contain equivalents of the shared helpers. I also flagged an existing bug where a relative workspace path makes discovery and `import()` resolve differently. I did not run the tests or typecheck, and I did not search the whole repository for importers of the dropped type exports; the importers I read are fine, and the rest relies on the PR's reported clean typecheck.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/compile/shared-seams.ts",
+   "line": 10,
+   "lineEnd": 12,
+   "summary": "The rationale for keeping four copies of `realDynamicImport` only rules out this module as a home, not sharing in general.",
+   "details": "The header and PR description say `realDynamicImport` must stay per-file because a variable-path `import()` resolves relative to the containing file. That is a valid reason not to put it in `compile/shared-seams.ts`.\n\nHowever, all four copies are in the same directory: `targets/claude-agents.ts`, `targets/claude-skills.ts`, `targets/cursor-rules-ts.ts` and `targets/rule-loader.ts`. A single export from a sibling such as `targets/dynamic-import.ts` (next to the existing `targets/skip-recorder.ts`) would keep the same base directory and remove the remaining duplication.\n\nThe phrase \"each target keeps its own copy beside the path it builds\" suggests that per-target placement matters, but only the directory does. Either add one shared copy under `targets/`, or reword the header to say \"must live in `targets/`\". There is no behavior defect, so this does not block."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/compile/shared-seams.ts",
+   "line": 30,
+   "summary": "The dedup leaves sibling copies of `defaultSkipLog` and `fileExists` inside `packages/domain/src/compile/`.",
+   "details": "I swept the non-test pipeline modules in `compile/` and `compile/targets/` for the same patterns and found three leftovers:\n\n- **`targets/skip-recorder.ts:48`**: `onSkip ?? ((message: string) => log.warn(message))` re-implements `defaultSkipLog`. Its docblock says it reproduces that default. It also spells the `SkipLogFn` type inline as `(message: string) => void`, in both the `createSkipRecorder` parameter and `SkipRecorder.record`. `claude-agents` relies on this default, so the production skip sink still has two definitions. That contradicts this file's header: \"the types and the production skip sink live here so every target agrees on one definition\".\n- **`compile.ts`, `probeMinskyCompileTargetsWithGateReport`**: the local `pathExists` closure has the same body as `fileExists(fsDeps, candidate)`.\n- **`targets/claude-agents.ts`, `discoverAgentDirNames`**: an inline `try { await fs.access(...) } catch {}` does the same existence probe.\n\nThe PR lists the copies it moved and does not claim these, and behavior is unchanged, so this does not block. The `skip-recorder.ts` case is the one to fix, by importing `defaultSkipLog` and `SkipLogFn`, because it makes the new header inaccurate."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/compile/targets/claude-agents.ts",
+   "line": 24,
+   "summary": "A relative `workspacePath` makes filesystem discovery and `import()` resolve against different bases, so TypeScript sources would be skipped or loaded from the wrong place.",
+   "details": "The PR description correctly notes that `workspacePath` may be relative, but treats this only as a reason not to move the function. It is an existing bug.\n\n`fs.readdir` and `fs.access` resolve a relative path against `process.cwd()`, while `import(path)` resolves against the module. `path.join` also strips a leading `./`. With `workspacePath = \".\"`, the import specifier becomes `.minsky/agents/<name>/agent.ts`, which is a bare specifier rather than a file-relative one. Discovery would find the source and the import would then be expected to fail and be recorded as a skip.\n\nI confirmed that `resolveValidateWorkspace` returns `params.workspace` verbatim, and that `scripts/verify-compile-parity.ts` passes `--workspace` through unresolved. The `validate.typecheck` handler already wraps the same helper in `resolve(...)` for this class of problem. I did not read the `compile` command adapter, so I cannot say whether it normalizes the path first.\n\nSuggested follow-up: normalize with `path.resolve` once in `runMinskyCompile`. That would also remove the reason `realDynamicImport` cannot be shared."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 518935,
+  "completionTokens": 6111,
+  "cachedTokens": 368081,
+  "totalTokens": 525046
+ }
+}

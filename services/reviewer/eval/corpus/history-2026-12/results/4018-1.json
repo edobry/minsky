@@ -1,0 +1,57 @@
+{
+ "pr": 4018,
+ "merge": "fe0b078eb91ec3b838209f3597ab52ad4b5a3558",
+ "run": 1,
+ "at": "2026-12-23T02:48:44.103Z",
+ "seconds": 54,
+ "files": 12,
+ "additions": 604,
+ "deletions": 160,
+ "diffChars": 40478,
+ "event": "REQUEST_CHANGES",
+ "summary": "The added-lines and both-parents design is sound, and it is tested in a real mid-merge repository. One regression blocks merge: the check now parses `git diff` patch output without `--no-ext-diff`/`--no-textconv`, so a contributor with `diff.external` set gets a silent pass where the old blob-reading check would have blocked. The fix is two flags plus a test. Non-blocking notes cover the 10MB buffer on the full staged patch, the duplicated diff parser that has already drifted, and the lack of a marker route for JSON files. No task spec was supplied, so the PR's claims about criteria 1, 4 and 5 were not checked against it, and I did not fully read the rest of `src/hooks/pre-commit.ts` for leftover references to the removed method.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/hooks/node-shim-detector.ts",
+   "line": 159,
+   "lineEnd": 160,
+   "side": "RIGHT",
+   "summary": "The check now parses `git diff` patch text without `--no-ext-diff`/`--no-textconv`, so a developer's `diff.external` setting silently turns the guard off.",
+   "details": "The removed `runNodeShimCheck` used `git diff` only for `--name-only`, then read each staged blob with `gitShowStagedBytes`. User diff configuration could not affect it.\n\nThe new code parses the patch body, and porcelain `git diff` honors `diff.external`, `GIT_EXTERNAL_DIFF`, and gitattributes diff and textconv drivers by default, including when its output is piped. `execGitWithTimeout` passes `...process.env` through and adds no protection.\n\n**Failure scenario:** a contributor has `diff.external = difft` (the usual difftastic setup).\n1. `git diff --cached -U0 ...` emits difftastic's display format, with no `+++ ` or `@@` headers.\n2. `currentPath` stays `null` in `findAddedNodeShims`, so there are zero violations.\n3. The hook prints `✅ No Node.js shims in staged lines.` for a commit adding `execSync(\"npm run build\")`.\n\nThis fails open and gives no signal, on a guard that previously worked in that environment. The args already neutralize color, prefix and rename config, and R1 added handling for `diff.interHunkContext`, so user diff config is already treated as in scope.\n\n**Fix:** add both flags to `NODE_SHIM_DIFF_ARGS`:\n\n```ts\nconst NODE_SHIM_DIFF_ARGS =\n  \"-U0 --no-ext-diff --no-textconv --no-color --no-renames --diff-filter=ACMR --src-prefix=a/ --dst-prefix=b/\";\n```\n\nAdd a case to `node-shim-detector-merge.test.ts` that sets `diff.external` in the temporary repo and asserts the check still blocks. `DOC_DIFF_ARGS` in `src/hooks/doc-task-id-detector.ts` has the same gap from before this PR; the same two flags fix it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/node-shim-detector.ts",
+   "line": 172,
+   "lineEnd": 175,
+   "side": "RIGHT",
+   "summary": "The whole staged patch is now buffered through a 10MB `maxBuffer`, so a very large staged diff would fail the commit, and this check has no override.",
+   "details": "The old code fetched only file names through `execGitWithTimeout` and read blobs one at a time. The new code buffers the full patch for every staged file, including exempt ones such as lockfiles and the reviewer corpus.\n\n`executeCommand` in `packages/shared/src/exec.ts` defaults to `maxBuffer: 1024 * 1024 * 10`, and `GitExecOptions` has no field to raise it. An overrun rejects, the `catch` returns `success: false`, and the commit is blocked with an error unrelated to Node shims. The docs state there is no commit-wide override.\n\nThe most likely trigger is a large merge of `main`, which is the workflow this PR aims to unblock. I have no evidence that a current merge reaches 10MB, so this is not blocking. Options are to expose `maxBuffer` on `GitExecOptions`, or to have git prefilter the diff to files whose changes match the patterns (for example with `-G`)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/node-shim-detector.ts",
+   "line": 120,
+   "lineEnd": 157,
+   "side": "RIGHT",
+   "summary": "`findAddedNodeShims` copies the unified-diff parser from `findAddedTaskIds`, and the two copies already differ.",
+   "details": "The PR shares `readMergeHead` and `keepViolationsAddedVsBothParents` but duplicates the state machine between them: `diff --git` reset, `+++` path, hunk regex, and `+`/context line counting. The context-line fix in this PR had to be made twice, once in each file.\n\nThe copies have already drifted. `diffPath()` here unquotes git's quoted paths, while `findAddedTaskIds` only does `target.replace(/^b\\//, \"\")`. A quoted path such as `\"b/docs/caf\\303\\251.md\"` therefore fails `isReaderFacingDocPath` in the doc check and is never scanned.\n\nSuggested extraction: a pure `parseAddedLines(diffText): Array<{ filePath; line; text }>` used by both detectors, with each keeping only its own per-line predicate."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/node-shim-detector.ts",
+   "line": 43,
+   "side": "RIGHT",
+   "summary": "Files that cannot carry a `//` or `#` comment, such as JSON, have no way to use the marker, and the docs do not say so.",
+   "details": "`ALLOW_RE` accepts only `//` and `#`. `isNodeShimExemptPath` exempts only the root `package.json` and the reviewer corpus among JSON files. A JSON fixture, or the generated `src/generated/interceptor-catalog.json`, that gains a string containing `npx ` or `npm run ` is blocked with no exemption route. HTML, CSS block comments and JSX `{/* */}` comments are also unsupported.\n\nThis PR comes close to the case: the new catalog description says `npm run, npx)` and passes only because punctuation, not a space, follows each command.\n\nThe old check also blocked these files, so this is not a regression. However, the new doc presents the marker as the answer for any line whose subject is the command. Please document the limitation in `docs/architecture/hooks/node-shim-precommit-check.md`, or decide how data files should be handled."
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 161802,
+  "completionTokens": 6549,
+  "cachedTokens": 111907,
+  "totalTokens": 168351
+ }
+}

@@ -1,0 +1,39 @@
+{
+ "pr": 3938,
+ "merge": "29c639984712f0d7d070f501e591fb08b23e8d4b",
+ "run": 1,
+ "at": "2026-12-23T06:25:20.624Z",
+ "seconds": 38,
+ "files": 44,
+ "additions": 278,
+ "deletions": 640,
+ "diffChars": 72568,
+ "event": "APPROVE",
+ "summary": "The consolidation preserves behaviour: I compared the removed `elideMarkdownContexts`, `parseGitHubRemoteUrl` and `resolveWorkspaceSessionId` bodies with the surviving definitions, and the regexes and branch order match. Importing `stamp-session-creator-link.ts` from the sibling hook is safe because its entry point is guarded by `import.meta.main`, and the deleted resolver tests are still covered in that module's own test file. There are two non-blocking findings: an identical `resolveConversationId` pair remains in the same two stamp hooks, and the `elision.ts` header still lists three consumers when there are now four. Coverage gaps: the directory listing for `.minsky/hooks` came back empty, so I could not independently confirm the claim of one definition per helper or sweep for other stale importers. I also did not run the tests, and no task spec was available to check against.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/stamp-pr-author-link.ts",
+   "line": 62,
+   "lineEnd": 65,
+   "side": "RIGHT",
+   "summary": "`resolveConversationId` is still defined identically in both stamp hooks, although this PR just made one import from the other.",
+   "details": "`resolveConversationId` has the same signature, body and docblock in `.minsky/hooks/stamp-pr-author-link.ts:62` and `.minsky/hooks/stamp-session-creator-link.ts`:\n\n```ts\nexport function resolveConversationId(input: ToolHookInput): string | null {\n  const raw = input.session_id;\n  return typeof raw === \"string\" && raw.length > 0 ? raw : null;\n}\n```\n\nThis PR adds an import from `./stamp-session-creator-link` to this file for `resolveWorkspaceSessionId`, so the identical neighbour could be shared at no extra cost. The PR's \"Skipped copies\" section lists only `formatAge`, so this pair looks missed rather than deliberately left.\n\nThe same sweep found a near-duplicate, `deriveRepoFromGit`, in `parallel-work-guard.ts` and `pr-context.ts`. That pair is **not** identical: one uses `git -C` with `GH_GIT_TIMEOUT_MS`, the other uses `cwd`, a 5000ms timeout and an injectable `exec`. Leaving it alone is defensible, but it deserves a line under \"Skipped copies\".\n\n**Suggested fix:** import `resolveConversationId` alongside `resolveWorkspaceSessionId`, delete the local copy, and consolidate its four duplicated unit tests. Otherwise, record both pairs as skipped. This is non-blocking because the PR declares an enumerated helper list that does not include either one, and nothing misbehaves."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/elision.ts",
+   "line": 13,
+   "lineEnd": 15,
+   "summary": "The `elision.ts` header still says `elideMarkdownContexts` serves three detectors, but this PR adds a fourth.",
+   "details": "The module header justifies the plain-space filler with: \"That is the filler its three detectors already ran with; changing it would change what they match.\" The History paragraph also names exactly three consumers (`causal-premise`, `pre-narration`, `build-claim-injection`).\n\nThis PR makes `substrate-bypass-detector.ts` a fourth consumer without touching `elision.ts`. The comment works as a blast-radius warning for anyone changing the filler or regexes, so an outdated list means the new consumer's match behaviour could be missed.\n\n**Suggested fix:** add `substrate-bypass-detector` to both places, noting that it imports the function directly, or drop the count."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 400319,
+  "completionTokens": 4607,
+  "cachedTokens": 286015,
+  "totalTokens": 404926
+ }
+}

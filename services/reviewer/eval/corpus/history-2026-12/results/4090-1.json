@@ -1,0 +1,39 @@
+{
+ "pr": 4090,
+ "merge": "225680b1f24fdd7dc7ee8d0dad461f0bd36b921c",
+ "run": 1,
+ "at": "2026-12-23T03:35:22.362Z",
+ "seconds": 25,
+ "files": 1,
+ "additions": 20,
+ "deletions": 5,
+ "diffChars": 3631,
+ "event": "REQUEST_CHANGES",
+ "summary": "The two core corrections look sound: waiting on the pod suits the `OnDelete` StatefulSet, and `pg_restore -n public` addresses the `CREATE SCHEMA public` conflict shown in the PR's evidence. One blocking issue remains: the new text requires target and dump-hash checks before restoring, but `switch_disk` starts the target and restores immediately, so the documented commands skip that gate. Splitting the start and restore steps fixes it. A non-blocking question asks whether `kubectl wait --for=create` needs a stated client version. The full diff was reviewed; the rehearsal results were not independently reproduced, and `HANDOFF.md` was not read.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/POSTGRES.md",
+   "line": 106,
+   "lineEnd": 107,
+   "side": "RIGHT",
+   "summary": "The new mandatory pre-restore checks cannot be performed at the point where they apply, because `switch_disk` starts the target and restores into it with no pause.",
+   "details": "The added text says to \"Require a fresh target with matching roles, schema grants and vector version\" and \"Before restoring, confirm the fixture table is absent and check the dump hash.\"\n\nThe target database does not exist until `start_disk \"$1\"` runs inside `switch_disk`. The next statement in that function is already `pg_restore`. The documented call block also runs `save_fixture before` and `switch_disk restore before` back to back, and the rollback block does the same. An operator following the commands therefore cannot:\n\n- query the restore or rollback target for the absent table, grants or vector version before the restore writes to it\n- compare the dump hash at restore time, because `save_fixture` only prints it and nothing saves or rechecks it\n\nThe impact is limited. `--single-transaction --exit-on-error` rolls back a table-name collision, and the readiness probe in `postgres.ts` already checks that the extension exists and that `trial` has `CREATE`. It does not compare vector versions with the source or check for the fixture table. The runbook still states a required gate that its own commands skip, and this PR exists to make those commands match the procedure.\n\nSuggested fix: split the function. Let `switch_disk` stop at `start_disk \"$1\"`, and add `restore_fixture()` containing the `pg_restore`. Put the checks between the two calls, either as prose or as a `psql` query for the table, `extversion` and grants. Have `save_fixture` write the checksum to a file, then run `shasum -a 256 -c` on it before restoring. Apply the same sequence to the rollback block."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/POSTGRES.md",
+   "line": 58,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the guide need to state a minimum `kubectl` version for `wait --for=create`?",
+   "details": "`start_disk` now depends on `kubectl wait --for=create`. To my knowledge this condition was added to the client around v1.31, and older clients reject it. I could not ground that floor in a repo-declared version. `POSTGRES.md` states no `kubectl` requirement, and `README.md` pins only the cluster (`--kubernetes-version=v1.35.0`), not the host client.\n\nIf the floor is right, an older client would fail after the PVC and StatefulSet have been created. Under `set -e` that aborts the shell, and a rerun then hits `create` conflicts. Please confirm the version and consider adding the client requirement to the prerequisites."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 85571,
+  "completionTokens": 2897,
+  "cachedTokens": 62285,
+  "totalTokens": 88468
+ }
+}

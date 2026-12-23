@@ -1,0 +1,28 @@
+{
+ "id": 74,
+ "variant": "full",
+ "pr": 4150,
+ "at": "2026-12-23T07:05:44.171Z",
+ "seconds": 27,
+ "verdict": "REAL-SERIOUS",
+ "kind": "data-loss",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: data-loss | apply-post-merge-state-sync-command.ts lines 50-57 declare `defaultValue: true`, and `convertMcpArgsToParameters` in src/adapters/mcp/shared-command-integration.ts fills it in when the MCP caller omits the argument, so the domain function never sees `undefined`. session-merge-status-sync.ts resolves `requested ?? persistedIntent !== true`, so that `true` beats a stored `preserveWorkspace: true`, and `cleanupSessionImpl` in session-lifecycle-operations.ts skips its guards for a MERGED session and deletes the directory and record. The default is older than this change, but the change introduced the persisted intent and the explicit-versus-omitted distinction, and types.ts promises that every post-merge caller honours it, which this caller does not. The webhook (at-merge-sync.ts) and sweeper (merge-state-sweeper.ts) omit the field and call the domain function directly, so only agent or operator calls to the MCP tool are exposed, and no test I read covers that path.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/session/apply-post-merge-state-sync-command.ts",
+   "line": 50,
+   "lineEnd": 57,
+   "summary": "An omitted `cleanupSession` on `session.apply_post_merge_state_sync` becomes an explicit `true`, which overrides the persisted preserve intent and deletes the workspace.",
+   "details": "The parameter declares `defaultValue: true`. `convertMcpArgsToParameters` in src/adapters/mcp/shared-command-integration.ts writes that default into the params when the caller omits the argument, and src/adapters/mcp/session.ts has no override for this command. `buildPostMergeStateSyncParams` then forwards `true`.\n\nThis change made `applyPostMergeStateSync` treat `true` as an explicit request: `requested ?? persistedIntent !== true`. A record with `preserveWorkspace: true` is therefore still cleaned up. The session is already MERGED, so `cleanupSessionImpl` skips its git-state and liveness guards and removes the directory and the record. In the missing-record branch, `requested === true` also holds for a caller that only defaulted.\n\nThe default predates this change, but the change gave `undefined` and `true` different meanings and promised that every post-merge caller honours the stored intent (packages/domain/src/session/types.ts). This caller was not migrated. The webhook and the sweeper call the domain function directly and omit the field, so they are not affected; the exposed path is an agent or operator calling the MCP tool.\n\nSuggested fix: remove `defaultValue: true`, correct the parameter description, and add a test that goes through default materialization with a preserved record."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 404725,
+  "completionTokens": 3250,
+  "cachedTokens": 256172,
+  "totalTokens": 407975
+ }
+}

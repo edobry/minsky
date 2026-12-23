@@ -1,0 +1,58 @@
+{
+ "pr": 3633,
+ "merge": "d01030e400e1ebc131025679d789b27a88873b7a",
+ "run": 1,
+ "at": "2026-12-23T03:21:34.352Z",
+ "seconds": 43,
+ "files": 4,
+ "additions": 275,
+ "deletions": 2,
+ "diffChars": 18250,
+ "event": "REQUEST_CHANGES",
+ "summary": "The PR does not fix the incident it was filed for. The widened pattern now matches the verbatim PR #2392 finding, but `classifyResolutionArgument` returns `\"none\"` for that text, so `evaluateSubmitFindingCall` returns `reject`: the finding stays BLOCKING, still forces REQUEST_CHANGES, and gains a misleading `[untracked-deferral]` prefix. The new guard tests assert only `isResolutionNoteText`, so they do not exercise this second stage; an end-to-end replay test is needed. The banner exclusion in `compose-review.ts` works as intended, and the three non-blocking findings cover inaccurate comments and an ordering test that cannot fail. These conclusions come from reading the code, as I could not run the tests, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/resolution-note-guard.ts",
+   "line": 109,
+   "lineEnd": 111,
+   "side": "RIGHT",
+   "summary": "The widened regex does not fix the motivating incident: the verbatim PR #2392 finding now goes to `reject`, so it stays BLOCKING and still forces REQUEST_CHANGES.",
+   "details": "The PR says this guard reclassifies resolution notes \"down to NON-BLOCKING\" and that the PR #2392 R4 finding escaped only because `isResolutionNoteText` returned `false`. That describes the mt#2863 behaviour. Since mt#3300, matching the pattern is only the first of two gates. `evaluateSubmitFindingCall` then calls `classifyResolutionArgument`, and a result of `\"none\"` returns `decision: \"reject\"`, which keeps the finding BLOCKING.\n\nTracing the PR's own `REAL_SUMMARY` + `REAL_DETAILS` through that classifier:\n\n- `CODE_FIX_CLAIM_PATTERN`: no match.\n  - After `addressed`, the next words are `Verification: the R2 BLOCKING issue`, with no `in`/`by ... diff|commit|fix` within the 4-word window.\n  - The final `resolved` is followed directly by `.`.\n  - `In this commit` is not preceded by a resolved-word, and `this` is not an accepted determiner.\n  - `fix verified` and `fix confirmed` are absent.\n- `SPEC_AMENDMENT_PATTERN`, `PRE_EXISTENCE_PATTERN`, `DEFERRAL_PATTERN`: no match.\n- Result: `\"none\"`, so `reject`.\n\nOn `reject`, `providers.ts` leaves the severity unchanged and calls `markUntrackedDeferral(parsed.args.details)`. The effect of this PR on the incident text is therefore:\n\n- **Before:** `accept`, stays BLOCKING, REQUEST_CHANGES.\n- **After:** `reject`, stays BLOCKING, REQUEST_CHANGES, plus a misleading `[untracked-deferral]` prefix on a note that defers nothing.\n\nThe isolated form `the prior BLOCKING is resolved` also classifies as `\"none\"` and is rejected.\n\nThe tests miss this because every new guard test asserts only `isResolutionNoteText(...)`. None calls `evaluateSubmitFindingCall` or replays the guard + compose pipeline, although the `PR #1957 R2 replay` block in the same file already provides that shape.\n\n**Suggested fix:**\n\n1. Add a replay test asserting that `evaluateSubmitFindingCall({ args: <real pair, BLOCKING> })` returns `reclassify` and that the composed event is `APPROVE`. By this trace it fails today.\n2. Make it pass by deciding how the argument classifier should treat this text, for example by recognising its code-fix claim (`In this commit ... This fixes the skip and is pinned by the new test`), without weakening mt#3300's rejection of unnamed resolutions.\n3. If keeping it BLOCKING is actually intended under mt#3300, correct the PR's claim and scope, because the reported cost is then not addressed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/resolution-note-guard.ts",
+   "line": 78,
+   "lineEnd": 86,
+   "side": "RIGHT",
+   "summary": "The new docblock's rationale is inaccurate: not every alternative needs a linking verb, and the three cited phrasings would be rejected, not silently downgraded.",
+   "details": "Two statements in the added docblock do not match the code:\n\n1. \"Every alternative here requires a linking verb before the resolved-word\" is false. `(?:already|since) (?:been )?(?:resolved|...)` matches `already addressed by the fix commit` with no linking verb, and `fix (?:verified|confirmed)` has none either. The claim holds only for the noun alternative.\n2. The three defect phrasings \"would have been silently downgraded to NON-BLOCKING\" is false under the current guard.\n   - `this finding addressed a different concern than the one filed` and `the issue resolved nothing about the underlying race` classify as `\"none\"`.\n   - `the concern addressed by this helper is out of scope` classifies as `\"untracked-deferral\"`.\n   - All three go to `reject` and stay BLOCKING. The real cost would be a spurious `[untracked-deferral]` marker.\n\nThe second statement is the main justification for not taking the verbless widening, and it is repeated in the test comment and the PR description. Declining that widening may still be right, but the recorded reason should describe the actual two-stage behaviour. It has the same root cause as the blocking finding: the mt#3300 `reject` path was overlooked."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/resolution-note-guard.ts",
+   "line": 105,
+   "lineEnd": 108,
+   "side": "RIGHT",
+   "summary": "The \"longest-first ordering matters\" comment is wrong because the regex backtracks, so the test described as an ordering guard cannot detect a reordering.",
+   "details": "The comment says a bare `blocking` tried first \"would consume the qualifier and strand `finding`\". JavaScript regex alternation backtracks. For `the prior blocking finding is resolved`, if `blocking` is tried first, the required following ` (?:is|was|has ...)` fails on `finding`, and the engine then tries `blocking finding`. The match result is the same in any order.\n\nThe test `longest-first ordering keeps the pre-existing multi-word nouns matching` calls itself a \"Regression guard on the alternation ORDER\", but it passes under every ordering. It guards only the presence of those nouns. `finding`, `issue` and `concern` also match on their own, since the leading qualifiers are optional, so the `blocking finding|blocking issue|blocking concern` entries add no boolean matches.\n\nSuggested fix: drop the ordering claim from the comment, and rename the test to say it checks that the existing nouns still match."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/compose-review.ts",
+   "line": 341,
+   "lineEnd": 351,
+   "side": "RIGHT",
+   "summary": "The comment lists a real file named `(review summary)` as a failure that checking both markers solves, but the OR condition still excludes that file.",
+   "details": "The comment gives two failures of the single `file` check and concludes that \"checking both survives either changing\". The first failure is \"a real file pathologically named `(review summary)` would be excluded when it should be warned about\". `isSynthesized` uses `file === SYNTHESIZED_FINDING_FILE || details.startsWith(...)`, so that file is still excluded. The new test `file sentinel alone excludes, even when the marker prefix is absent` pins exactly that behaviour.\n\nThe OR addresses only the second failure, a changed sentinel. The practical risk is negligible, but the comment claims a case is handled when it is not. Either remove the first failure from the comment or state that it is an accepted residual."
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 240374,
+  "completionTokens": 5399,
+  "cachedTokens": 158280,
+  "totalTokens": 245773
+ }
+}

@@ -1,0 +1,65 @@
+{
+ "pr": 4191,
+ "merge": "b77e3262c79e98cbd3f70747b4ccb19a916ad12a",
+ "run": 1,
+ "at": "2026-12-23T03:14:57.339Z",
+ "seconds": 54,
+ "files": 8,
+ "additions": 400,
+ "deletions": 6,
+ "diffChars": 27917,
+ "event": "APPROVE",
+ "summary": "I found no blocking defect: the matcher is anchored to the whole script, results are paired by `call_id`, and the expected `success` / `taskId` / `task` / `content` fields match what `TasksSpecCommand` builds for JSON output. The main open question is whether Codex truncates long spec output, which would leave the prescribed read uncredited and the denial repeating; please replay it against a very long spec. Smaller follow-ups are a round-trip test tying the denial text to `DIRECT_READ`, the hint missing for non-canonical ids, repeated transcript scans per ask id, and a split sentence in the guard doc. No task spec was available, so success criteria were not checked. I also did not independently check `transcript.ts`'s `parseTranscript` or `normalizeTaskId`, and the live Codex test remains outstanding under mt#5768 per the PR description.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/check-task-spec-read.ts",
+   "line": 213,
+   "summary": "NEEDS VERIFICATION: can a long spec ever be credited in Codex, or does output truncation leave the recommended read permanently denied?",
+   "details": "`codexSpecReads()` requires `JSON.parse(body.text)` to succeed on the whole result, and swallows a parse failure as \"no read\". `DIRECT_READ` and `CLI_READ` also require the entire script to be the bare call, so a caller cannot add an output-limit argument or a leading directive.\n\nIf the Codex `exec` / `exec_command` runtime caps output by default, a spec over that cap yields truncated JSON. The agent runs exactly the call the denial prescribes, gets no credit, and receives the same denial again. The only exit left is `MINSKY_SKIP_SPEC_READ_CHECK`.\n\nI could not verify the runtime's cap from this repository, so this is a question and not a block. The PR's replay evidence does not state the size of the specs it used. Please replay the prescribed call against one of the longest real specs. If it truncates, accept a literal output-limit form in the matcher and put that form in the denial text."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/check-task-spec-read.ts",
+   "line": 934,
+   "lineEnd": 938,
+   "summary": "The prescribed Codex call and the `DIRECT_READ` matcher are separate hand-written copies, and no test in this diff ties them together.",
+   "details": "`buildDenialReason()` hard-codes the script `text((await tools.mcp__minsky__tasks_spec_get({taskId:\"...\"})).content[0].text)`, while `DIRECT_READ` at line 213 encodes the same shape as a strict whole-script regex. They agree today. If either changes alone, the guard will prescribe a call it then refuses to credit, which loops a Codex session.\n\nThe new tests use their own literal `input` strings and never exercise the added denial line.\n\nSuggested fix: add a round-trip test on the return value. Take the script line from `buildDenialReason(STATUS_SET_TOOL, \"mt#2515\")`, use it as the `input` of the paired `exec` call, and assert `specWasSurfaced(...)` is true."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/check-task-spec-read.ts",
+   "line": 934,
+   "summary": "The Codex instruction is silently omitted when the guarded call used a non-canonical task id spelling.",
+   "details": "The hint is gated on `/^(mt|md)#\\d+$/.test(id)`, where `id` is the raw input. The guard's documented contract normalises ids so that `mt#NNNN`, `MT#NNNN` and `mtNNNN` compare equal, so a call with `MT#5742` or `mt5742` still reaches the denial.\n\nIn that case the message only says to call `mcp__minsky__tasks_spec_get taskId:\"mt5742\"`. It does not mention that Codex needs a standalone literal `exec` script, or that the matcher accepts only the lowercase `mt#N` / `md#N` form. A Codex agent copying its own spelling into a script would not be credited.\n\nSuggested fix: derive the canonical `mt#N` form from the normalised id for the hint, instead of dropping the hint."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/bind-advance-spec-read-guard.md",
+   "line": 193,
+   "summary": "The Codex section was inserted mid-sentence, orphaning the \"and as AUTHORED when it carries any of\" clause.",
+   "details": "The original text reads as one sentence split around a table: \"A spec is credited as READ when the transcript carries any of these ...\" followed by \"and as AUTHORED when it carries any of: ...\". The PR inserts a bold heading, a second table and a full constraints paragraph between the two halves.\n\nThe paragraph at line 193 now starts with a lowercase \"and as AUTHORED\" directly after \"so the two cannot disagree.\", so its subject is lost. It can also be misread as saying Codex reads are credited as authorship.\n\nSuggested fix: move the Codex block below the AUTHORED paragraph, or start that paragraph with \"A spec is credited as AUTHORED when the transcript carries any of: ...\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/check-task-spec-read.ts",
+   "line": 293,
+   "summary": "`specWasSurfaced` rebuilds every Codex read for each task id it is asked about.",
+   "details": "`unreadAskTaskIds()` parses each transcript once and then calls `specWasSurfaced(lines, id)` for each pending id. The new `codexSpecRead()` call inside it re-runs `codexSpecReads(lines)` each time. That re-scans every line and re-parses the JSON of every credited spec body, for up to the documented 20 ask references. `falsifiedAskTaskIds()` then does it once more.\n\nThe id count is bounded, so this does not block. It does work against the \"one transcript pass, not one per id\" intent in the function's own docs. Computing the set of credited ids once per `lines` array, for example with a `WeakMap` keyed on the array, would avoid the repeat."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/hooks/codex-hook-copy.md",
+   "line": 28,
+   "summary": "This doc says Codex runs none of these hooks, which conflicts with the PR's account of the guard running in Codex conversations.",
+   "details": "The doc states: \"Nothing writes a `.codex/hooks.json` manifest, so Codex runs none of these hooks.\" The PR description refers to \"the absolute registered path in existing Codex conversations\", and the feature only matters if the guard is running there.\n\nThis PR does not add the registration, so the mismatch predates it. I could not see the registration in the material provided. A follow-up should record how Codex registers this guard, and which copy of the script (`.claude/hooks` or `.codex/hooks`) it executes."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 289964,
+  "completionTokens": 6430,
+  "cachedTokens": 223050,
+  "totalTokens": 296394
+ }
+}

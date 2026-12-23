@@ -1,0 +1,54 @@
+{
+ "pr": 3969,
+ "merge": "756749dbaf07a0b875b1e9f0a29a83cba00a4862",
+ "run": 1,
+ "at": "2026-12-23T02:59:58.779Z",
+ "seconds": 59,
+ "files": 13,
+ "additions": 120,
+ "deletions": 98,
+ "diffChars": 22299,
+ "event": "APPROVE",
+ "summary": "The extraction is faithful: `Row`, `AnomalyBanner`, `DegradedBanner` and `statusDotClass` match the deleted definitions, and the four rewritten `McpServerStatus` banners keep the same class sets and text. I found no blocking issues. Three non-blocking notes cover missing assertions on the banner paths, a new hand-written copy of the `EmbeddingsHealthStatus` union, and a misleading \"they import\" phrase in the docs. One pre-existing bug deserves a follow-up task: in `MemoriesCuration`, `MemoriesDuplicates` and three sibling widgets, a failed first fetch stays on the loading text and never shows the error state. Coverage gaps: no task spec was supplied, so its criteria were not checked, and I did not read `docs/design-system.md` lines 1-149 or `eslint.config.js` beyond the diff.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/AnomalyBanner.tsx",
+   "line": 5,
+   "lineEnd": 24,
+   "side": "RIGHT",
+   "summary": "No test I could find asserts on the banner paths this refactor rewires, so the cited 2910 passing tests say little about them.",
+   "details": "The PR body offers `2910 pass` as evidence of unchanged behaviour, but the refactored branches appear to be unasserted:\n\n- `src/cockpit/web/widgets/`, `components/` and `lib/` contain no test files named for `McpServerStatus`, `ReviewerBotStatus`, `EmbeddingsHealth`, `MemoriesHealth`, `MemoriesCuration`, `MemoriesDuplicates`, or the four new modules.\n- `HomePage.test.tsx` stubs the MCP payload with all of `m1HealthFailing` to `m4ResourceNearLimit` set to `false` whenever it renders. The reviewer stub has `queryFailureCount: 0`. No `AnomalyBanner` is rendered there.\n- `MemoriesPage.test.tsx` lets `memories-curation` fall through to a degraded `\"not mocked\"` response, so `DegradedBanner` may mount, but nothing asserts on `curation-error` or `duplicates-error`.\n\nThe four `McpServerStatus` banners are the only call sites whose JSX was restructured rather than moved. I compared their text by hand, including the M4 whitespace where the explicit `{\" \"}` was dropped, and it is equivalent. The screenshots also cover them, although the PR states that no pixel diff was computed.\n\nSuggested follow-up: a small render test for `AnomalyBanner` (both variants, plus a `ReactNode` message) and `DegradedBanner` (`role=\"alert\"`, `data-testid`, title and reason text), asserting on rendered output. These components now have several consumers, so a regression in one spreads further than before."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/status-dot.ts",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "`HealthStatus` is another hand-written copy of a union that already has a canonical exported type.",
+   "details": "`packages/domain/src/ai/embeddings-health-tracker.ts` exports `EmbeddingsHealthStatus = \"healthy\" | \"degraded\" | \"exhausted\"`. This PR adds a new private copy of that union as `HealthStatus`, whereas the deleted helpers derived their parameter type from the payload (`EmbeddingsHealthPayload[\"status\"]`, `MemoriesHealthPayload[\"status\"]`).\n\nOther copies I found while sweeping for the same pattern, all pre-existing:\n\n- `src/cockpit/web/widgets/EmbeddingsHealth.tsx` (`EmbeddingsHealthPayload.status`)\n- `src/cockpit/web/pages/EmbeddingsPage.tsx` (`EmbeddingsHealthSummary.status`)\n- `src/cockpit/widgets/memories-health.ts` (`MemoriesHealthPayload.status`)\n\nThe compiler would flag a widened payload type at the `statusDotClass(payload.status)` call, so this is a maintenance concern and not a live bug. A type-only import would avoid the new copy:\n\n```ts\nimport type { EmbeddingsHealthStatus } from \"@minsky/domain/ai/embeddings-health-tracker\";\n```\n\nThere is precedent for type-only domain imports in the web bundle: `components/InterceptorHealth.tsx` and `widgets/MemorySearch.tsx` both do it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/CLAUDE.md",
+   "line": 114,
+   "side": "RIGHT",
+   "summary": "The edited sentence implies that `Changesets` and `EmbeddingsPage` import the new shared modules, and `EmbeddingsPage` does not.",
+   "details": "The sentence now reads: \"`Changesets`, `McpServerStatus`, `MemoriesHealth`, `EmbeddingsPage`, and the shared `components/AnomalyBanner.tsx` and `lib/status-dot.ts` they import, and others\". The pronoun \"they\" covers all four named surfaces.\n\n`EmbeddingsPage.tsx` imports neither module. It keeps its own `statusColor` and `statusBg` helpers using the `green-400`/`amber-400` shades. This PR does not touch `Changesets` either. The insertion also leaves a doubled \"and ..., and others\".\n\nSuggested wording: \"`Changesets`, `McpServerStatus`, `MemoriesHealth`, `EmbeddingsPage`, and others, plus the shared `components/AnomalyBanner.tsx` and `lib/status-dot.ts` that some of them import\". The parallel sentence in `docs/design-system.md` §5.2 has the same \"they import\" ambiguity."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/widgets/MemoriesCuration.tsx",
+   "line": 209,
+   "summary": "The loading guard runs before the error guard, so a failed first fetch shows the loading text and never reaches `DegradedBanner`.",
+   "details": "`MemoriesCuration` checks `if (query.isLoading || !query.data)` before `if (query.isError || ...)`. When the initial request rejects, TanStack Query settles with `isError: true` and `data: undefined`. `!query.data` is then true, so the panel stays on \"Reading corpus health…\" and the `curation-error` banner does not render. The `query.isError` half of the banner condition is reachable only when a refetch fails after an earlier success.\n\nThis undercuts the comment directly above the banner (\"Explicit failure, never a rendered zero\") and the new `DegradedBanner` docstring, which says it is shown when the \"widget query failed\".\n\nThe same ordering appears in these files:\n\n- `src/cockpit/web/widgets/MemoriesDuplicates.tsx:97`\n- `src/cockpit/web/widgets/MemoriesHealth.tsx:34`, where \"Health check failed\" is masked\n- `src/cockpit/web/widgets/MemoriesFamilies.tsx`\n- `src/cockpit/web/widgets/MemoryStats.tsx`\n\n`McpServerStatus`, `ReviewerBotStatus` and `EmbeddingsHealth` check `isError` first and are correct.\n\nThis PR did not introduce or alter the ordering, so it should not block. The screenshots exercised only the server-reported `degraded` state, which works. Suggested follow-up task: move the `isError` check ahead of the `!query.data` check in the five files and add a rejected-fetch test."
+  }
+ ],
+ "fileToolCalls": 27,
+ "usage": {
+  "promptTokens": 594169,
+  "completionTokens": 7306,
+  "cachedTokens": 468074,
+  "totalTokens": 601475
+ }
+}

@@ -1,0 +1,58 @@
+{
+ "pr": 4345,
+ "merge": "ae3b48dbad2d29b9129834c99c0fe034e4b8aa8c",
+ "run": 4,
+ "at": "2026-12-23T02:57:15.986Z",
+ "seconds": 90,
+ "files": 40,
+ "additions": 2590,
+ "deletions": 410,
+ "diffChars": 186571,
+ "event": "REQUEST_CHANGES",
+ "summary": "The design is sound and well tested: process-group stopping with start-time checks, a marker taken under the file lock, and an explicit `pushState`. The MCP server's own signal handlers are registered with `process.on`, so they do work with the new `listenerCount` rule. One issue blocks: `claimPush` runs an unbounded `git rev-parse --git-common-dir` before the push limit and the cancel signal are armed, which reopens the \"never hang\" gap that this module bounds everywhere else; the existing `NO_CLAIM` fallback makes the fix small. Three remarks do not block: an inaccurate `pushState` contract, `success: true` beside `pushState: \"unknown\"`, and error handling in `runStoppableCommand`. No task spec was provided, so no criteria were verified. My file-read budget ran out before I could check `src/mcp/orphan-exit.ts`, `src/mcp/disconnect-tracker.ts`, the rest of `start-command.ts`, and whether other CLI signal listeners would keep Ctrl-C from stopping a push.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/git/push-claims.ts",
+   "line": 206,
+   "lineEnd": 209,
+   "side": "RIGHT",
+   "summary": "The new claim step runs an unbounded git subprocess before the push limit and the cancel signal are armed, so `pushWithConfirmation` can hang again.",
+   "details": "`claimPush` awaits `deps.execAsync(\"git -C … rev-parse --path-format=absolute --git-common-dir\")` with no bound. In production, `createPushClaimer(execAsync)` (`packages/domain/src/git.ts`) passes `executeCommand`. With no `timeout` option, that function waits forever (`packages/shared/src/exec.ts`, `if (timeoutMs === undefined) return;`).\n\nNothing outside covers it either. `pushWithConfirmation` awaits `deps.claimPush(...)` **before** it calls `runPush`. The `pushTimeoutMs` timer is created in `runPush`, and the `callSignal` listener is attached there too. If this one git call stalls:\n- the push limit never fires,\n- a client cancel does nothing,\n- the call never returns.\n\nBefore this PR, everything ahead of the result was bounded: the whole of `pushImpl` was inside `raceAgainstTimeout`, and so were the later `rev-parse` and `ls-remote` calls.\n\nThe same module treats this as a real hazard. The docblock of `resolveVerificationTarget` says local git commands \"can still hang\" (stalled filesystem/NFS mount, concurrent `git gc`). It says leaving them unbounded \"would silently reintroduce the exact 'never hang' guarantee\" gap that was found on PR #2297. The two `rev-parse` calls just before the claim are bounded for that reason; this third one is not.\n\n**Suggested fix:** bound the call, for example with `raceAgainstTimeout` and the verify timeout, or by passing `timeout` through `PushClaimDeps.execAsync`. On timeout, throw inside the existing `try`. The `catch` already degrades to `NO_CLAIM` with a warning, which is the documented behavior when a claim cannot be made. Add a case to the \"a clone that names no git directory\" tests where `execAsync` never resolves."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/session-commands.ts",
+   "line": 520,
+   "lineEnd": 524,
+   "side": "RIGHT",
+   "summary": "The `pushState` docblock says when the field is absent, but the `NothingToCommitError` return path also omits it.",
+   "details": "The comment says `pushState` is \"Absent only when no push was asked for: there is no remote, or the clone itself could not be read.\"\n\n`sessionCommit` has another path. When the tree is dirty but nothing gets staged, the `catch` for `NothingToCommitError` returns `{ success: true, nothingToCommit: true, commitHash: null, message, pushed: false }` with no `pushState`. That happens, for example, with only untracked files and no `all`. The path also never calls `tryResumePendingPush`.\n\nThe PR names a repeat `session_commit` as the place where a caller learns the outcome after a call that was cut off. A caller who has an untracked file lying around gets no answer there, and an unpushed commit is not mentioned. Not resuming on this path is older behavior; the inaccurate contract is new. Either correct the comment or report the state of the last commit on this path as well."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/session/workflow-commands.ts",
+   "line": 376,
+   "lineEnd": 380,
+   "side": "RIGHT",
+   "summary": "`session.commit` returns `success: true` together with `pushState: \"unknown\"` when the fetch fails on a clean tree.",
+   "details": "When `git fetch` fails, `tryResumePendingPush` now returns `pushNotKnown(...)`. `sessionCommit` turns that into `nothingToCommit: true`, `pushed: false`, `pushState: \"unknown\"` without `resumedPush`. The new expression accepts it through `result.nothingToCommit === true && !result.resumedPush`, so `success` is `true`.\n\nThe comment above justifies that branch as \"a legitimate no-op (`nothingToCommit` with nothing to push)\". Here it is not known whether there is something to push. This is also the call that the PR recommends for learning the outcome after an aborted push, so a caller that checks only `success` would read \"unknown\" as a pass.\n\n`success: true` for this case is older behavior, and the new `pushState`/`pushDetail` make it distinguishable, so this does not block. Consider excluding `pushState === \"unknown\"` from the no-op branch, or stating the exception in the comment."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/process-tree.ts",
+   "line": 364,
+   "lineEnd": 376,
+   "side": "RIGHT",
+   "summary": "If reading the output fails after a stop, the promise of `runStoppableCommand` never settles; a synchronous `spawn` throw leaks both output descriptors.",
+   "details": "In `onStop`, `stopCommand(...).then(onFulfilled, reject)` routes only a rejection of `stopCommand` to `reject`. If `finishOutput()` throws inside `onFulfilled` (`fstatSync`, `readSync` or `closeSync` on the temp file), three things follow:\n- the error becomes an unhandled rejection,\n- the outer promise stays pending,\n- `settle` cannot help, because `stopping` is already `true`.\n\n`pushWithConfirmation` would recover only through its `stopWaitMs` fallback. It would then report the push as `in-flight` and abandon the marker, although every process had ended.\n\nSeparately, `openOutput()` is called twice before `spawn`. If the second open or `spawn` itself throws synchronously, the executor rejects but the descriptors that were already opened are never closed. That matters in a long-lived server.\n\nBoth need an I/O or argument failure, so they are unlikely. Using `.then(onFulfilled).catch(reject)` and closing the descriptors when the start fails would cover them."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 1177261,
+  "completionTokens": 10847,
+  "cachedTokens": 938452,
+  "totalTokens": 1188108
+ }
+}

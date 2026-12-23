@@ -1,0 +1,64 @@
+{
+ "pr": 3939,
+ "merge": "76f5abc4699a4a4ae741d45e9cf356e94689daf6",
+ "run": 1,
+ "at": "2026-12-23T02:23:04.710Z",
+ "seconds": 54,
+ "files": 13,
+ "additions": 98,
+ "deletions": 224,
+ "diffChars": 22098,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behaviour: the shared `argValue`, `parseIntArg`, `defaultTranscriptDir` and `collectDispatchPrompts` match the deleted copies, and I found no leftover uses of the removed `fs`/`os`/`path` imports in the three transcript scripts. There are no blocking findings. Non-blocking points are a module header that misdescribes `argValue`, missing unit tests for the shared helpers, and one identical `argValue` copy left behind for a reason not applied to six other scripts that were also not live-run. I also noted two pre-existing issues visible in the PR's own evidence: `measure-basis-marker-widening.ts` reports PASS on zero windows, and the AT5 check in `verify-read-scope-from-workspace.ts` fails for a cause I did not verify. No task spec was available, so scope was judged from the PR description only; I did not re-run any script, and I reviewed the three `principal-channel` scripts from the diff alone.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/long-flag-args.ts",
+   "line": 2,
+   "lineEnd": 6,
+   "side": "RIGHT",
+   "summary": "The broadened module header states a `--`-token rule that the new `argValue` does not follow.",
+   "details": "The header now introduces the file as \"argv helpers\" (plural) and then says a `--key` takes the next token as its value only when that token \"does not start with `--`\". That holds for `parseArgs`, but not for `argValue`, which returns the next token unconditionally.\n\nExample: `verify-conversation.ts --cwd --streaming` makes `argValue(\"--cwd\")` return `\"--streaming\"`, which is then used as the working directory. `parseArgs` would record `cwd` as `\"true\"`.\n\nThe behaviour is carried over unchanged from the local copies, so this is not a regression. What is new is that two helpers with different semantics now share one module under a description that fits only one of them. Suggested fix: move the `--`-token paragraph onto `parseArgs`' own docblock, and state on `argValue` that a following flag is returned as the value."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/dispatch-prompts.ts",
+   "line": 24,
+   "lineEnd": 66,
+   "side": "RIGHT",
+   "summary": "The newly shared helpers have no unit tests, although many `scripts/lib/` modules have a sibling `.test.ts`.",
+   "details": "`scripts/lib/` has no `dispatch-prompts.test.ts` or `long-flag-args.test.ts`. A defect in these functions previously affected one script; it now affects every importer.\n\nThe PR's evidence for `parseIntArg` is a scratch probe that is not committed, so its fallback behaviour (non-numeric, negative, absent) has no regression protection. `collectDispatchPrompts` already takes the directory as a parameter and returns a value, so a temp-directory fixture could cover these cases without patching anything:\n\n- a missing directory returns `[]`\n- a torn JSON line is skipped\n- blocks other than `Task`/`Agent` are ignored\n- `limit` is checked per line, so a line with several dispatch blocks can return more than `limit` prompts\n\nThis is non-blocking because the moved bodies match the deleted ones."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-init-harness-from-mcp-client.ts",
+   "line": 64,
+   "lineEnd": 67,
+   "summary": "The stated reason for leaving this `argValue` copy in place is not applied consistently to the other scripts.",
+   "details": "The PR excludes this file because it \"cannot be live-run safely here\". The same PR migrates six other scripts that were also not live-run (`verify-conversation.ts`, `verify-resume.ts`, `verify-image-ingest.ts`, `replay-unasked-direction-analyzer.ts`, `experiment-analyzer-field-compliance.ts`, `verify-authorship-judge-cap.ts`) and relies on a scratch probe of the shared helper for them.\n\nThe local function here is identical to the shared `argValue`, so the same probe would cover it. As it stands, one verbatim duplicate survives the deduplication, with no comment in the file explaining why. Either import the shared helper, or track the remaining copy in a follow-up task."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/measure-basis-marker-widening.ts",
+   "line": 173,
+   "lineEnd": 175,
+   "summary": "With prompts present but zero prohibition windows, the percentages are `NaN` and the regression floor reports PASS.",
+   "details": "The SKIP guard checks only `prompts.length === 0`. When prompts exist but `windows.length` is 0, `beforePct`, `afterPct` and `delta` are all `0 / 0`, which is `NaN`. Both ceiling checks (`afterPct > MAX_MARKED_FRACTION_ABSOLUTE_PCT` and `delta > MAX_MARKED_FRACTION_DELTA_PCT`) are then false, so as long as the target-fire check holds, the script prints `PASS: the shipped patterns clear the nullification bar` and exits 0 having measured nothing.\n\nThe PR's own evidence reaches this state: `--limit 5` gave `corpus: 5 dispatch prompts, 0 prohibition windows`, exit 0. That run shows the shared reader loads prompts, but it does not exercise the measurement. This PR did not introduce the logic. Suggested follow-up: SKIP when `windows.length === 0`, as `calibrate-basis-nomination.ts` already does."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/verify-read-scope-from-workspace.ts",
+   "line": 15,
+   "lineEnd": 16,
+   "summary": "NEEDS VERIFICATION: is the AT5 presence-claim check stale, given that it fails in the PR's live run?",
+   "details": "The pasted live run exits 1 on AT5 with `newest=undefined refreshedByThisCall=false`. The script's header and its AT5 block both expect `tasks_get` to write a presence claim. The author suggests mt#5326 stopped reads from claiming a task, and says this was not checked against the daemon or against the pre-change commit.\n\nThe `argValue` swap is behaviourally identical for this script, and the ten other assertions use the same parsed flags, so I see no path from this diff to the failure. I did not verify the mt#5326 explanation. If it is right, this script can no longer exit 0 against a current daemon, and AT5 needs updating or removing in a follow-up task."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 231075,
+  "completionTokens": 5548,
+  "cachedTokens": 125169,
+  "totalTokens": 236623
+ }
+}

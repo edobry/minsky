@@ -1,0 +1,29 @@
+{
+ "id": 32,
+ "variant": "full",
+ "pr": 3998,
+ "at": "2026-12-23T06:53:14.927Z",
+ "seconds": 20,
+ "verdict": "REAL-SERIOUS",
+ "kind": "test-does-not-test",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: test-does-not-test | In .minsky/hooks/retrospective-trigger-scanner.stage-health.test.ts line 172, the new test checks only `detectTriggerPhrasesWithNomination.toString()` for the string `recordStageHealth`. In .minsky/hooks/retrospective-trigger-scanner.ts that function is just `return detectWithNominationStages(text, deps, confirmDeps);`, and all detection logic sits in that unexported function, which the test never inspects. The other tests in this file do not cover the gap: the hook test (lines 154-165) injects a fake `detect`, and the injected-deps tests assert only on the returned result. Production code is currently free of recording in the detection body, so the fault is a new regression test that would miss the regression it names.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/retrospective-trigger-scanner.stage-health.test.ts",
+   "line": 167,
+   "lineEnd": 174,
+   "side": "RIGHT",
+   "summary": "The purity test inspects only the source of a one-line wrapper, so recording added to the real detection body would not fail it.",
+   "details": "Line 172 asserts that `detectTriggerPhrasesWithNomination.toString()` does not contain `recordStageHealth`. In retrospective-trigger-scanner.ts that function's whole body is `return detectWithNominationStages(text, deps, confirmDeps);`. All detection logic is in the unexported `detectWithNominationStages`, which `toString()` on the wrapper does not include. A `recordStageHealth`, `recordGuardCheckSkip` or `recordFireLogEntry` call added there would write to the default logs for detection-only callers, and this test would stay green. The sibling test of `detectTriggerPhrasesForHook` injects a fake `detect`, so it does not run the real body either. Fix: call `detectTriggerPhrasesWithNomination` with injected failing NominationDeps/ConfirmDeps and assert that no guard-health or fire-log record is written, or fold the inner function back into the exported one and also check for the lower-level recorders."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 142838,
+  "completionTokens": 2259,
+  "cachedTokens": 73391,
+  "totalTokens": 145097
+ }
+}

@@ -1,0 +1,67 @@
+{
+ "pr": 3338,
+ "merge": "0f0d049bfaa74f3d1e87a9f63c08e7768aeb63eb",
+ "run": 1,
+ "at": "2026-12-23T02:38:06.657Z",
+ "seconds": 51,
+ "files": 15,
+ "additions": 803,
+ "deletions": 29,
+ "diffChars": 52576,
+ "event": "REQUEST_CHANGES",
+ "summary": "The counters in `withPgPoolRetry` and their health-payload wiring look sound, but folding both mechanisms into the monitor's single `recovery-degraded` class introduces two merge-blocking defects. First, `healthy` outranks `untested`, so after a restart one absorbed retry can auto-close a P0 opened by abandoned recycle closes, which defeats a documented safeguard. Second, a retry-exhaustion P0 carries recycle-specific diagnosis and tells the operator to read `dbRecycle`, which minsky-mcp does not publish. Giving each mechanism its own alert class would fix both. No task spec was supplied, so the SC claims in the PR description could not be checked against one, and I did not run the tests or verification scripts.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/deployment/monitor-recovery-alarm.ts",
+   "line": 403,
+   "lineEnd": 426,
+   "side": "RIGHT",
+   "summary": "Folding `healthy` over `untested` lets an ordinary connection retry auto-close a P0 raised by the recycle mechanism (and vice versa).",
+   "details": "`combineRecoveryReadings` ranks `healthy: 2` above `untested: 1`, so one exercised mechanism makes the whole check `healthy`. `toRecoveryCheckSummary` maps that to `outcome: \"ok\", problem: false`, and `observedRecoveredClasses` in `monitor-p0-resolution.ts` treats that as **positive evidence of recovery** for `recovery-degraded`, the single class both mechanisms share.\n\nFailure scenario:\n1. The cockpit has `closesAbandoned: 1`, so a `recovery-degraded` P0 opens.\n2. The cockpit restarts and every counter zeroes. The recycle reads `untested`, which previously mapped to `not-applicable`, so the P0 correctly stayed open.\n3. One stale-connection retry is absorbed. The PR itself calls this the class production actually hits.\n4. The retry reading is `healthy`, the fold returns `healthy`, and the check reports `ok`. The counters are monotonic, so this persists across polls, clears the 8-minute sustained threshold, and closes the recycle P0 with no recycle having happened.\n\nThe mirror case also holds: a clean recycle can close a P0 opened by `retriesExhausted`.\n\nThis defeats the guarantee stated in three places:\n- `monitor-p0-resolution.ts`: \"recovers ONLY on a positive healthy reading — recycles happened AND all of them released\".\n- The rationale doc for `toRecoveryCheckSummary`.\n- This PR's own text in `docs/architecture/cockpit.md`, which says a restart \"cannot present as evidence of recovery and auto-close the P0\".\n\nThe test `untested loses to healthy` locks the defect in.\n\nSuggested fix: give each mechanism its own alert class or check key, so recovery evidence is per mechanism. Alternatively, let the fold yield `healthy` only when every *published* mechanism is healthy, i.e. rank `untested` above `healthy`. With that second option a P0 stays open until both mechanisms have been exercised. Add a test running `[untested recycle, healthy retry]` through `observedRecoveredClasses` and asserting `recovery-degraded` is absent."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/post-deploy-health-monitor.ts",
+   "line": 1753,
+   "lineEnd": 1757,
+   "side": "RIGHT",
+   "summary": "A retry-exhaustion alarm now produces a P0 whose body diagnoses the wrong fault and sends the operator to the wrong field.",
+   "details": "This change routes `dbRetry` alarms into the `recovery-degraded` class, but `formatRecoveryDegradedDetails` in the same file was not updated. It is hard-coded to the recycle fault. For a `retriesExhausted > 0` alarm, the P0 will say:\n\n- \"Its DB connection pool is failing to release connections when it recycles, so each recycle strands sockets that stay ESTABLISHED for the life of the process.\" This is false for a retry exhaustion.\n- \"**Action:** read `dbRecycle` on the service's `/api/health` … check whether `PostgresPersistenceProvider.close()` is still passing postgres-js a `timeout`\". This is the wrong field and the wrong code path. On minsky-mcp, `dbRecycle` does not exist at all, and the route is `/health`.\n\nOnly the interpolated `Why:` line is correct, and the rest of the body contradicts it. `monitor-verdict.ts` says `recovery-degraded` is a separate class because \"the de-dup key IS the remediation\". Two mechanisms with different remediations now share one key and one remediation text.\n\nThe `--retry` verification script does not catch this. It stops at `scoreService` and never renders the alert body.\n\nSuggested fix: use a separate alert class with its own body, which also resolves the auto-close finding. Otherwise, carry the mechanism in the reading and branch the body on it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/deployment/monitor-recovery-alarm.ts",
+   "line": 397,
+   "lineEnd": 401,
+   "side": "RIGHT",
+   "summary": "The comment claims the losing reading is \"still visible in the run log\", but it is discarded and never logged.",
+   "details": "`combineRecoveryReadings` returns only the winning reading. The monitor's `main()` prints deploy, health and digest status but has no line for the recovery check, so an outranked `unparseable` sibling leaves no trace.\n\nTies lose information too. The comparison is a strict `>`, so when both mechanisms are in `alarm`, the recycle reading wins by array order and the retry exhaustion is silently dropped from the P0. For a feature whose premise is that silent failure is the bug, this matters.\n\nSuggested fix: have the fold return or concatenate the details of every non-silent reading, so the resulting `CheckSummary.detail` names each one. Splitting the mechanisms into separate checks would also resolve this."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/deployment/monitor-recovery-alarm.ts",
+   "line": 358,
+   "lineEnd": 368,
+   "side": "RIGHT",
+   "summary": "Is a P0 that latches on a single exhausted call over the whole process lifetime intended?",
+   "details": "`retriesExhausted > 0` on a monotonic since-boot counter means one exhausted call keeps the service DEGRADED on every monitor run until the process restarts. The default budget is only about 450ms of waiting across 3 attempts, so a brief DB or pooler blip can exhaust it.\n\n`scoreService` justifies having no sustained-observation gate with a recycle-specific argument: an abandoned close leaves sockets stranded, so the first observation is already the aftermath. A retry exhaustion leaves no lasting damage, so that argument does not carry over. The class can also never be observed as recovered within the same process, however many later retries succeed.\n\nConsider alarming on recency, for example a `lastExhaustedAt` field, or on the change between runs. If latching is deliberate, document it. `lastRetryAt` cannot stand in for this, because it is not updated on exhaustion."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/deployment/monitor-recovery-alarm.ts",
+   "line": 275,
+   "lineEnd": 283,
+   "side": "RIGHT",
+   "summary": "The new code was inserted between `toRecoveryCheckSummary` and its JSDoc, and nearby descriptions are now stale.",
+   "details": "The long doc block explaining the reading-to-outcome mapping, including why `untested` is `not-applicable`, now sits directly above the `RetryCounters` doc block. `toRecoveryCheckSummary` itself is left undocumented. Move the new block above that JSDoc or below the function.\n\nRelated text this PR makes false:\n- The `no-surface` detail string: \"service publishes no dbRecycle counters (only the cockpit does today)\". It is now also returned when `dbRetry` is absent, and minsky-mcp publishes counters too.\n- The check (d) comment in `scripts/post-deploy-health-monitor.ts`: \"Only the cockpit publishes these today\".\n- The `recovery` field doc in `monitor-verdict.ts`: \"only the cockpit publishes `dbRecycle` today, and even there it is `not-applicable` until a recycle has actually happened\"."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 188074,
+  "completionTokens": 6201,
+  "cachedTokens": 123565,
+  "totalTokens": 194275
+ }
+}

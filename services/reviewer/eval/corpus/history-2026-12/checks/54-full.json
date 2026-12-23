@@ -1,0 +1,29 @@
+{
+ "id": 54,
+ "variant": "full",
+ "pr": 4110,
+ "at": "2026-12-23T06:59:09.615Z",
+ "seconds": 28,
+ "verdict": "REAL-SERIOUS",
+ "kind": "logic",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: logic | In packages/domain/src/capacity/demand-proposal.ts lines 388-393, the new predicate skips any interval with the same `workUnit`, while an interval with no bracket or no known plan only increments a counter and emits no row. `screenOutcomes` and `dedupe` in demand-estimate.ts see only emitted rows, so they cannot catch the hidden overlap, and `intervalSchema` and scripts/propose-capacity-demand.ts do not reject repeated labels. A same-label retry that starts before the first run's after-reading and ends after the latest reading therefore leaves the first run eligible with contaminated points, contrary to the code comment and docs/conductor-demand.md. The regression test in demand-proposal.test.ts covers only a renamed interval (`late`); the hole is limited to second runs that emit no row, since otherwise both are rejected as `conflicting-duplicate`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/demand-proposal.ts",
+   "line": 388,
+   "lineEnd": 393,
+   "side": "RIGHT",
+   "summary": "The contamination check compares `workUnit` labels, so an unbracketed second run with the same label is ignored and the overlapped job is scored as isolated.",
+   "details": "`contaminated` requires `o.workUnit !== iv.workUnit`, although the comment and docs/conductor-demand.md promise that every other supplied interval counts, including one with no bracket of its own.\n\nReachable case: A has a valid bracket. B is a retry with the same `workUnit` that starts before A's after-reading and ends after the latest stored or live reading. `bracket` returns null for B, so only `noBracket` is incremented and no row is emitted. The predicate skips B by label. `screenOutcomes` receives only A's row, so neither its `conflicting-duplicate` check nor its overlap check can see B. If A is attested exclusive and its readings are otherwise valid, A is eligible with B's consumption in its points. B dropped through `unknownPlanBrackets` follows the same path.\n\nNothing in `intervalSchema` or the script rejects or reports repeated `workUnit` values.\n\nLimits: when B does get a bracket and a known plan, both rows are rejected as `conflicting-duplicate`, so the hole exists only when B emits no row. An estimate also needs at least three eligible rows.\n\nFix: compare interval identity, excluding only the interval itself and exact replays. Add a test with a same-`workUnit` second run that ends after the last reading, including the live one. Merely reusing the label in the existing `late` test would not reproduce this, because the live reading there gives the second run a bracket."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 120962,
+  "completionTokens": 3060,
+  "cachedTokens": 63495,
+  "totalTokens": 124022
+ }
+}

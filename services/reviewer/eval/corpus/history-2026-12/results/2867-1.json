@@ -1,0 +1,80 @@
+{
+ "pr": 2867,
+ "merge": "506e83f3a01f0e47f5a54bc3d44b6016f3dc47ee",
+ "run": 1,
+ "at": "2026-12-23T03:02:30.175Z",
+ "seconds": 70,
+ "files": 3,
+ "additions": 268,
+ "deletions": 18,
+ "diffChars": 18532,
+ "event": "REQUEST_CHANGES",
+ "summary": "Splitting `guard` out of the predicate alternation is well motivated, and the `surfaceOnlyReasons` extraction preserves behavior at both call sites. Four issues need fixing before merge: the lookbehind's `a|an|this|that` entries can only suppress genuine verb claims (\"the hook that guards X\"), the new function orphans the `computeSuppressionReasons` JSDoc, committed comments wrongly say existing labels were never asserted, and the detector's reference doc is not updated. Non-blocking notes cover the incomplete word list, missing `run()`-level coverage for `artifact-surface-only`, and the uncited ADR-034. No task spec was supplied, so success criteria were not verified independently. I did not run the tests, and I did not read `PREDICATE_PATTERNS` beyond the diff hunk, the symbol-extraction code, or the first 999 lines of the main detector test file.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/code-mechanism-assertion-detector.ts",
+   "line": 196,
+   "side": "RIGHT",
+   "summary": "The lookbehind rejects `this`/`that`/`a`/`an` before `guards`, which only removes true verb uses such as \"the hook that guards the merge path\".",
+   "details": "`guards` as a noun is plural, so the singular determiners `a`, `an`, `this` and `that` cannot grammatically precede it. These entries therefore suppress no noun use. What they do suppress is the verb:\n\n- **Relative pronoun:** \"`session_pr_merge` is the hook that guards the merge path\"\n- **Demonstrative subject:** \"`tasks_create` runs first; this guards against duplicate specs\"\n\nBoth contain a plausible backticked symbol within `SYMBOL_PROXIMITY_CHARS`, and both matched the old `guards?` alternative. Neither matches now, and no other predicate in the sentence picks them up. \"X is the hook that guards Y\" is a natural way to make a mechanism claim in this corpus, so these become silent false negatives in a live injector.\n\nThe comment at lines 184-190 says that in the verb case \"the token before `guards` is the SUBJECT, not a determiner\". That does not hold for `that` or `this`, which are both determiners and subjects. The two `VERB_USES` fixtures do not cover either form, so the tests cannot detect the loss.\n\n**Fix:** remove `a|an|this|that` from the lookbehind (plural `these|those` can stay), and add a \"`X` is the hook that guards Y\" sentence to `VERB_USES`. Regenerate the `.claude/hooks` copy."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/code-mechanism-assertion-detector.ts",
+   "line": 1319,
+   "lineEnd": 1353,
+   "side": "RIGHT",
+   "summary": "`surfaceOnlyReasons` was inserted between `computeSuppressionReasons` and its existing JSDoc, orphaning that documentation.",
+   "details": "I confirmed this in the HEAD file. The pre-existing block starting \"Compute every injection-layer suppression reason for an already-matched detection result (mt#3113 legs 1/3/4)...\" now ends at line 1318, immediately before the new `/** The suppression labels for the two NON-CHAT claim surfaces.` block.\n\nAs a result:\n\n- The exported `computeSuppressionReasons` (line 1353) has no attached doc comment, so editor hover and tooling lose its contract. That contract covers the gate order, the injectable dedup dependency, and why the signature is always returned.\n- A reader sees two stacked docblocks above `surfaceOnlyReasons`, the first of which describes a different function.\n\n**Fix:** move the new docblock and function above the \"Compute every injection-layer suppression reason\" block, or below `computeSuppressionReasons`. Then regenerate the `.claude/hooks` copy."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/code-mechanism-assertion-guard-predicate.test.ts",
+   "line": 101,
+   "lineEnd": 104,
+   "side": "RIGHT",
+   "summary": "The committed claim that neither suppression label was asserted anywhere before this task is false; `same-turn-read` and `comment-surface-only` were both already asserted.",
+   "details": "The test comment says: \"Neither string was asserted anywhere before this task — `same-turn-read` was exercised only through `matched: false` at call sites\". The existing `code-mechanism-assertion-detector.test.ts`, which this PR does not modify, contradicts it:\n\n- The `run()` test \"mt#3113 leg 1: hadSameTurnRead=true suppresses additionalContext...\" has `expect(cal.suppressionReasons).toContain(\"same-turn-read\")`.\n- The test \"legs 1 and 4 compose into one reasons array\" has `expect(reasons).toEqual([\"same-turn-read\", \"deduped\"])`.\n\nThe production docblock at `.minsky/hooks/code-mechanism-assertion-detector.ts:1325-1328` makes a parallel claim about the two non-chat labels: \"until this extraction nothing asserted either string anywhere\". That is also false. The \"comment-only claim -> recorded, and NOT injected (mt#3571)\" test asserts `expect(cal.suppressionReasons).toContain(\"comment-surface-only\")` through `run()`.\n\nOf the three labels, I found only `artifact-surface-only` without an existing assertion in the test sections I read. These comments are the stated rationale for the extraction, and they will mislead the next maintainer about existing coverage.\n\n**Fix:** narrow both comments, and the matching PR-body section, to `artifact-surface-only`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/code-mechanism-assertion-detector.md",
+   "line": 1,
+   "summary": "The detector's durable reference doc does not record this change to what a live injector fires on.",
+   "details": "This doc describes itself as \"the durable detail\" for the hook. It records earlier tunes by task (mt#3002, mt#3042, mt#3050, mt#3113, mt#3489, mt#3571, mt#3642), including a dedicated section for the last `PREDICATE_PATTERNS` change (mt#3050) and its deliberate exclusions.\n\nThis PR changes `PREDICATE_PATTERNS` again on a detector with `INJECTION_ENABLED = true`, and the doc is not in the diff. Its \"Detection contract\" says the hook FIRES when a predicate pattern is near a symbol. Its DOES NOT FIRE list has no mention of predicate matches being rejected by grammatical position, which is a new kind of exclusion for this detector.\n\n**Fix:** add a short mt#3876 entry covering:\n\n- bare `guard` removed\n- `guards` excluded after listed determiners\n- the 6-of-10 calibration motivation and its `inferred` status\n- the deliberate non-widening to `caps?`/`limits?`/`drops?`"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/code-mechanism-assertion-detector.ts",
+   "line": 180,
+   "lineEnd": 196,
+   "side": "RIGHT",
+   "summary": "The noun/verb split is an incomplete word list: common plural-noun forms still fire, and non-third-person verb forms are dropped.",
+   "details": "**Nouns that still match.** The lookbehind only inspects the single preceding word against a fixed list. These still read as verb claims when a symbol is nearby: \"both guards\", \"all guards\", \"other guards\", \"existing guards\", \"four guards\", \"merge guards\". The comment says the lookbehind rejects a preceding \"quantifier\", but `all`, `both`, `some`, `no` and `other` are absent. The PR body discloses only the no-determiner case.\n\n**Verbs now lost.** Removing bare `guard` also drops \"`tasks_create` does not guard against duplicates\", \"`X` should guard Y\", and \"`A` and `B` guard the merge\". The first is a mechanism claim about a single named symbol, contrary to the comment's \"a noun essentially without exception\".\n\nThis may be an acceptable precision-first trade. The comment should state it as a trade rather than as a property of the corpus, and the next calibration pass should look for both classes."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/code-mechanism-assertion-guard-predicate.test.ts",
+   "line": 119,
+   "lineEnd": 131,
+   "side": "RIGHT",
+   "summary": "The `artifact-surface-only` test covers only the pure helper, not that `run()` puts the label on an artifact-only record.",
+   "details": "`surfaceOnlyReasons` takes three positional booleans, and the property that matters is that the calibration record carries the label. The existing `run()` test for `comment-surface-only` shows the end-to-end shape and would catch swapped comment/artifact arguments in `run()`. There is no equivalent for an artifact-only turn in the test sections I read, and none for the duplicate call in `main()`.\n\nA `run()` test with a `session_pr_create` body as the only claim, asserting on the returned `calibration.suppressionReasons`, would pin the wiring using the existing return-value seam."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-034-symbol-identification-in-code-mechanism-assertion.md",
+   "line": 1,
+   "summary": "The deferred rule/skill-name false-positive class is governed by ADR-034, which the PR does not cite.",
+   "details": "The PR body says the `git-safety`/`principal-context`/`brand-workshop` false positives are a symbol-extraction problem that \"likely needs an allowlist against the rules/skills corpus\", and its decision-record section cites only ADR-024.\n\nADR-034 decides symbol identification for this exact detector. It keeps it shape-based and rejects a repo-symbol allowlist as a gate. It also sets reopen conditions, including a measured FP rate above 10% on a classified corpus. The 2026-08-09 pass, with six `guard` fires plus three rule/skill-name fires out of ten injected, may bear on that condition, although the PR marks the 6-of-10 figure as `inferred`.\n\nPlease reference ADR-034 in the recorded follow-up so the next pass does not re-propose a rejected mechanism without checking those conditions. Nothing in this diff violates the ADR, since it changes predicates rather than symbol identification."
+  }
+ ],
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 324207,
+  "completionTokens": 8138,
+  "cachedTokens": 244048,
+  "totalTokens": 332345
+ }
+}

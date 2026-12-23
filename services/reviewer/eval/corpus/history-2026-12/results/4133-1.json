@@ -1,0 +1,40 @@
+{
+ "pr": 4133,
+ "merge": "dd30e03054e2f50520dd7d432601168b48ac5f3e",
+ "run": 1,
+ "at": "2026-12-23T06:03:15.269Z",
+ "seconds": 58,
+ "files": 9,
+ "additions": 227,
+ "deletions": 102,
+ "diffChars": 33562,
+ "event": "REQUEST_CHANGES",
+ "summary": "Moving gap classification ahead of filing and sending both planning outcomes to one wait protocol is coherent, and the generated copies in the diff match their sources. One in-scope conflict blocks merge: `escalation-packaging` now tells callers to retain a receipt, while its form item 8 still tells them to repair warnings with `asks_edit`. The code binds the receipt to the Ask's content, so that edit leaves the wait permanently `unarmed` and the operator's answer unclaimable. A non-blocking question asks whether a stale client should still put the decision in front of the operator. No task spec was provided, so no criteria were verified; I did not run the tests, and I did not read all of `gate-battery.ts` or `asks.ts`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/escalation-packaging/SKILL.md",
+   "line": 12,
+   "lineEnd": 17,
+   "side": "RIGHT",
+   "summary": "The new receipt protocol conflicts with this skill's own `asks_edit` repair step: editing the Ask permanently voids the receipt the caller was told to retain.",
+   "details": "The added paragraph tells the caller to retain a `waiterId`, renew on it, and adopt the same Ask later. Form item 8 of the same skill still says a non-empty `formWarnings` array is \"fix-before-ship\" and to \"fix via `asks_edit` before the turn ends\". The \"When this fires\" section also treats `asks_edit` rewrites as a normal step. The two instructions cannot both be followed.\n\n**Evidence at HEAD**\n- `packages/domain/src/ask/blocking-wait.ts`: `blockingWaitDigest()` hashes `title`, `question`, `options`, `contextRefs`, `kind` and the parent ids together with the `waiterId`.\n- `waitForBlockingAsk()` recomputes that digest from the current row. On a mismatch it returns `unarmed(\"Receipt absent, already consumed or scope changed\")`.\n- `packages/domain/src/ask/edit.ts`: `editAskContent()` carries the old `blockingWaitDigest` forward unchanged and strips any caller-supplied value. It never re-arms the wait.\n- `asks.create` returns `formWarnings` after the row exists, so the repair always happens after the receipt is bound.\n\n**Failure scenario**\n1. An agent files with `blocking: true`, or files asynchronously and keeps the receipt.\n2. It gets a `formWarnings` entry and follows item 8 by editing the question or options.\n3. The next renewal, or the later adoption, returns `unarmed`.\n4. `work-completion.mdc` says to stop on an unarmed wait and never refile. The operator can still answer the Ask, but the caller can never claim that answer.\n\nThis is the stall the PR is meant to remove, and it is reached by following the edited skill as written. `/plan-task` also reaches it, because it sends Asks through this packaging guidance. No added test covers it.\n\n**Suggested fix**\n- State in this paragraph, and in `work-completion.mdc §Blocking operator Asks`, that changing an Ask's title, question, options or context refs voids its receipt.\n- Require the content, form and cold-reader checks to finish before filing.\n- Amend item 8 to say what to do when warnings arrive on an Ask with a live receipt. For example, leave the content alone while waiting, or edit it and then require separate explicit operator confirmation.\n- Recompile the generated copies."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/work-completion.mdc",
+   "line": 19,
+   "lineEnd": 25,
+   "side": "RIGHT",
+   "summary": "When tool support is still missing after a reconnect, the operator's decision is never filed and is not explicitly reported either.",
+   "details": "The new text says: \"If still unavailable, pause the gated action and report the missing support.\" It does not say to put the decision itself in front of the operator.\n\n`/plan-task` Step 4 says the closeout \"MUST route it through the Ask substrate\" and that \"chat prose evaporates and never reaches the attention surface\". It now also says to follow this rule before filing. On a stale client, the literal result is a report about missing schema fields, with the question absent from the operator's inbox.\n\nThe PR description says no filing is the intended AT2 outcome, and no task spec was supplied to check that against. I am therefore raising this as a question, not a block. Should the fallback file an ordinary asynchronous Ask, clearly reported as unable to resume the caller? If not filing is deliberate, the rule should at least require the report to state the pending decision and its options, and `/plan-task` should name this exception to its \"MUST route\" sentence."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 573084,
+  "completionTokens": 7051,
+  "cachedTokens": 430528,
+  "totalTokens": 580135
+ }
+}

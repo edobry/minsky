@@ -1,0 +1,43 @@
+{
+ "pr": 3961,
+ "merge": "1f382ded5727e11dafa9c133468e876e9f7b639d",
+ "run": 1,
+ "at": "2026-12-23T04:41:52.444Z",
+ "seconds": 31,
+ "files": 12,
+ "additions": 94,
+ "deletions": 128,
+ "diffChars": 17330,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues: each of the four consolidations preserves the behavior of the code it replaces. `conflicts-subcommand.ts` still passes its injected deps, `resolveConfirmDeps()` still calls the projection inside its `try`, and `service-factory.ts` imports `getConfiguration` as a type only. Two non-blocking notes cover the unguarded `size` in the shared `chunk` and the lack of a direct test for `findFilesToScan`; one pre-existing note covers the uncalled Postgres validator method. The unescaped `find` pattern was moved unchanged and the PR says it is tracked separately, so I did not raise it again. No task spec was available, so I checked no success criteria, and I did not run the tests or search the whole package for remaining duplicates.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/utils/chunk.ts",
+   "line": 4,
+   "summary": "The shared `chunk` never terminates for `size` 0, and nothing states or checks the `size >= 1` precondition.",
+   "details": "With `size = 0`, `i += size` never advances, so the loop pushes empty arrays until memory runs out. With a negative `size`, `i` goes negative and the loop also never ends.\n\nThis cannot happen today. The two callers pass the constants `INSERT_CHUNK_SIZE = 500` (`guard-events/ingest-runtime.ts`) and `MAX_ANNOTATIONS_PER_CALL = 50` (`repository/github-checks-run.ts`), and the logic is unchanged from the private copies. The difference is that the assumption used to sit beside its only caller, and the helper is now a general utility that a config-derived size could reach.\n\nOptional hardening: throw a `RangeError` when `size < 1`, or document the precondition in the doc comment."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/git/find-files-to-scan.ts",
+   "line": 21,
+   "summary": "The new shared `findFilesToScan` has an injectable deps seam but no direct test, and the existing indirect tests barely constrain it.",
+   "details": "The listing of `packages/domain/src/git` shows no `find-files-to-scan.test.ts`, and the diff adds no tests. The indirect coverage is in `conflicts-subcommand.test.ts`. Its mocked `analyzeConflictRegions` always returns `[]`, and its assertions only check empty results and headings. Those tests would still pass if `findFilesToScan` returned `[]` every time, or if its `.git/` and `isTextFile` filters were dropped.\n\nTwo commands now depend on this one implementation, so a regression would affect both and would look like \"No conflicts found\". A small test that injects `execAsync` and asserts on the returned array would cover the default listing, the pattern branch, the filtering, and the `[]` result on error. No spies are needed.\n\nThis is non-blocking because the function body was moved unchanged and the coverage gap existed before this PR."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/configuration/config-validator.ts",
+   "line": 269,
+   "summary": "`isValidPostgresConnectionString`, the validator's only use of `POSTGRES_URL_REGEX`, is a private method that nothing in the class calls.",
+   "details": "I read the whole of `config-validator.ts`. `validateConfiguration()` runs only `validateBackend()`, `validateAI()` and `validateGitHub()`, and none of them calls `isValidPostgresConnectionString`. The method is `private`, so ordinary typed code outside the class cannot call it either.\n\nThe PR therefore shares the regex with dead code. Deleting the method would have removed the duplicate without a new export. The dead method predates this PR. Suggested follow-up: delete it and make the regex module-private again, or wire the check in if it was meant to run. `persistence.ts` currently accepts any `z.string()` as `connectionString`."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 245829,
+  "completionTokens": 3872,
+  "cachedTokens": 172852,
+  "totalTokens": 249701
+ }
+}

@@ -1,0 +1,28 @@
+{
+ "id": 34,
+ "variant": "full",
+ "pr": 4182,
+ "at": "2026-12-23T06:53:38.272Z",
+ "seconds": 12,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | deploy/minikube/STREAMING-RECOVERY.md line 28, in a file added by this change, names `drizzle.**drizzle_migrations` and `drizzle.**drizzle_migrations_reviewer`. The streaming query in verify() in deploy/minikube/verify-recovery.ts reads `drizzle.__drizzle_migrations` and `drizzle.__drizzle_migrations_reviewer`, so the documented names are wrong. The effect is small: no code reads this text, the names are visibly malformed and not valid unquoted SQL identifiers, and a missing table makes the verifier refuse rather than report false success.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/STREAMING-RECOVERY.md",
+   "line": 28,
+   "side": "RIGHT",
+   "summary": "The runbook garbles the two journal table names, writing `**` where the verifier's relations have `__`.",
+   "details": "Line 28 names `drizzle.**drizzle_migrations` and `drizzle.**drizzle_migrations_reviewer`. The streaming query in deploy/minikube/verify-recovery.ts reads `drizzle.__drizzle_migrations` and `drizzle.__drizzle_migrations_reviewer`. The text is wrong but does not affect execution, and the asterisk names are visibly malformed and are not valid unquoted SQL identifiers. Fix: write the relation names with double underscores in inline code."
+  }
+ ],
+ "fileToolCalls": 3,
+ "usage": {
+  "promptTokens": 24299,
+  "completionTokens": 1280,
+  "cachedTokens": 10647,
+  "totalTokens": 25579
+ }
+}

@@ -1,0 +1,59 @@
+{
+ "pr": "4216",
+ "merge": "58d0c246d",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/PendingButton.tsx",
+   "line": 20,
+   "summary": "Replacing `ACTION_LABEL_MAX_W` leaves a dangling reference in `PendingButton`, whose no-reflow rationale no longer holds on narrow lists.",
+   "details": "The `PendingButton` header says option labels \"run 40-60 chars (see `AsksPage`'s `ACTION_LABEL_MAX_W` note)\". This PR replaces that constant with `ACTION_LABEL_CLASSES` in `src/cockpit/web/pages/AsksPage.tsx:226`, so the pointer now names nothing.\n\nThe design claim beside it is also affected. The spinner is prepended \"without the jump\", which relied on a fixed-height, capped button. On a narrow list the button is now `h-auto max-w-full whitespace-normal`. When `pending` flips, the 12px spinner plus the 6px `gap-1.5` takes width from the label. A label that just fits its last line can wrap to one more, changing the button height mid-click. That is the reflow this component was written to avoid.\n\nSuggested fix: update the reference, and either note the narrow-list exception or reserve the spinner's space there."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/AsksPage.tsx",
+   "line": 219,
+   "lineEnd": 225,
+   "summary": "The `InlineActionBar` block comment still says every label is width-capped with the full text on hover, which is now true only for wide lists.",
+   "details": "The existing comment says \"each label is width-capped with the full text on hover so one pathological label can't reintroduce the overflow\". The new comment directly below it says narrow lists wrap the whole label because there is no hover. The two adjacent comments now contradict each other below 56rem.\n\nThe `optionTitle` docblock is still accurate, since it says the label \"may be truncated\". Only the block comment needs scoping to wide lists."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-cockpit-narrow-titles.ts",
+   "line": 92,
+   "summary": "The Asks fixtures never produce a grouped decision or a resolved row, so two of the three changed `AskRow` render paths have no geometry coverage.",
+   "details": "`groupAsks()` in `src/cockpit/web/lib/ask-groups.ts` bundles asks that share a kind and a `parentTaskId`. Every fixture gets a distinct parent (`mt#${7000 + i}`), and `--sparse` removes the parent entirely. Every group is therefore a singleton, and `GroupCard` returns early with a plain `AskRow`.\n\nThese paths are never measured:\n- **Grouped rows** (`inGroup`), which sit inside an extra border and `p-2`, and drop the priority badge from the second grid row.\n- **The resolved view**, which has its own new `[container-type:inline-size]` wrapper and different metadata.\n\nI found no defect in either by reading the code. The PR's measured-width table should not be read as covering them. Giving two fixtures the same kind and parent would cover the grouped case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-cockpit-narrow-titles.ts",
+   "line": 457,
+   "summary": "The clipping assertion cannot fail for Workstreams parent titles, because they are inline spans.",
+   "details": "The check is `el.scrollWidth > el.clientWidth + 1`, where `el` is the text node's parent. In `Workstreams.tsx` the parent title is `<span className=\"font-medium\">{card.parentTitle}</span>`, a non-replaced inline element. `clientWidth` is defined as 0 for inline boxes and `scrollWidth` is likewise 0 in Chrome, so `clipped` is always `false`.\n\nIf an ancestor started clipping that title, the script would still report `clipped 0/N` and could print `PASS`. Assertion 2 in the script header (\"the title is not clipped\") is therefore vacuous for those rows.\n\nSuggested fix: for inline elements, walk up to the nearest block or overflow-clipping ancestor and compare against its box."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-cockpit-narrow-titles.ts",
+   "line": 234,
+   "summary": "Browser discovery checks only the macOS Playwright cache, so on Linux the script skips with exit 0 even when `chrome-headless-shell` is installed there.",
+   "details": "`findChrome()` looks only in `~/Library/Caches/ms-playwright`. Playwright's default cache on Linux is `~/.cache/ms-playwright`, and `PLAYWRIGHT_BROWSERS_PATH` can move it on any platform. The header says \"Without one, Playwright's `chrome-headless-shell` is used\" with no platform limit.\n\nElsewhere the result is `SKIP: no headless Chrome found` and a success exit code, which is misleading when the browser is present. Either add the other locations or state that automatic discovery is macOS-only and `CHROME_PATH` is required elsewhere."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/widgets/Workstreams.tsx",
+   "line": 373,
+   "summary": "Workstreams and Agents disclosure controls still share identical accessible names across rows; only Asks was given distinct ones.",
+   "details": "Every Workstreams card exposes `Collapse workstream` or `Expand workstream`, and that button also has no `aria-expanded`. Every Agents row with subagents exposes `Expand subagents`. A screen-reader user listing the buttons cannot tell which row each belongs to.\n\nThis predates the PR. It matters here because the description's AT2 lists \"distinct name\" and cites only the Asks component test as evidence. The new `Workstreams.test.tsx` pins the generic name with a single card, so it does not exercise the ambiguity.\n\nThe bound task spec was not supplied, so I cannot tell whether AT2 was meant to cover all four lists. If it was, these two are outstanding. The Asks pattern (`Expand question: <title>`) applies directly."
+  }
+ ],
+ "summary": "I found no blocking defects: the container-query switch is applied consistently across the Asks, Agents, Tasks and Workstreams lists, and the wide layout is restored at 56rem. The non-blocking findings are stale comments left by the `ACTION_LABEL_MAX_W` replacement (including a no-reflow claim in `PendingButton` that no longer holds on narrow lists) and gaps in the measuring script: no grouped or resolved asks, a clipping check that cannot fail for Workstreams parent titles, and macOS-only browser discovery. Workstreams and Agents disclosure controls still have non-distinct names, which predates this PR. Coverage limits: no task spec was supplied, I did not view the PNG evidence or run the script, and the `scripts/` listing was cut off, so I could not rule out another script matching the old exact `Expand question` label. The PR can proceed.",
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 820849,
+  "completionTokens": 11562,
+  "cachedTokens": 622411,
+  "totalTokens": 832411
+ },
+ "promptChars": 110396
+}

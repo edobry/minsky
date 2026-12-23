@@ -1,0 +1,67 @@
+{
+ "pr": 3891,
+ "merge": "5cde784505f1bb80625a0a4f082c65a8348c6bc4",
+ "run": 1,
+ "at": "2026-12-23T03:33:13.532Z",
+ "seconds": 100,
+ "files": 9,
+ "additions": 811,
+ "deletions": 34,
+ "diffChars": 42769,
+ "event": "REQUEST_CHANGES",
+ "summary": "Sharing one backoff schedule and lowering the cap is sound, and the 60 s recovery bound holds. Two problems on the error-reporting side should be fixed before merge. First, `getProviderWithRetry()` now sends raw initialization errors to tool responses and health output without the credential scrubbing that sibling code in the same package applies. Second, services deferred at boot, such as `taskGraphService`, now return a self-contradictory message that says a resource \"is not configured\", then that \"Postgres IS configured\", and then advises a restart. The non-blocking findings cover the overstated 20 s worst case, retry errors labelled as boot errors, and the fleet-wide retry rate. No task spec was supplied, so no criteria were verified, and I did not trace every caller of `getProviderWithRetry()` or read the `/health` route handler.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/persistence/service.ts",
+   "line": 232,
+   "lineEnd": 234,
+   "side": "RIGHT",
+   "summary": "The rethrow sends the raw driver or initialization message to every degraded-mode caller without credential scrubbing.",
+   "details": "Before this PR, `getProviderWithRetry()` threw a fixed string (\"PersistenceService not initialized...\"). It now throws `new Error(this.lastAttemptErrorMessage)`, the unmodified message from `PostgresProviderFactory.create()` or `provider.initialize()`. I read both, and neither scrubs before rethrowing.\n\n**Where the text now goes**\n- `composition/domain.ts` catches it and stores it as `UnconfiguredPersistenceProvider.reason`. It also passes `service.lastAttemptError` to `noteRetryAttempt`.\n- `describePersistenceUnavailability()` and the new `fail()` branch interpolate `reason` into MCP tool errors.\n- `assessPersistenceHealth()` interpolates `reason` into the liveness status.\n- `validatePostgresBackend()` interpolates `reason` into its issues.\n\n**This package already treats these messages as credential-bearing**\n- `persistence/factory.ts` (`PersistenceProviderResolution`): \"`error` is ALWAYS credential-scrubbed. A driver or initialization message can embed the connection string, and a DSN carries a password (PR #2178 R1)\". `toResolutionFailure` enforces this with `scrubText`.\n- `validation-operations.ts` (`verifyPostgresConnectivity`): \"Mask any embedded credentials — postgres-js errors can include the connection string verbatim (PR #1666 review)\", using `maskConnectionString`.\n\nThe generic message was hiding this path by accident. Surfacing the real cause is right, but it must follow the same rule as the sibling path.\n\n**Fix:** scrub where the message is recorded, in `performInitialization()`'s catch: `this.lastAttemptErrorMessage = maskConnectionString(message)`, or `scrubText` as in `factory.ts`. The rethrow and the `lastAttemptError` getter are then both safe. Add a test whose provider rejects with a message containing a `user:pass@` DSN, and assert that the error thrown by `getProviderWithRetry()` does not contain the password."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/persistence/unconfigured-provider.ts",
+   "line": 168,
+   "lineEnd": 170,
+   "side": "RIGHT",
+   "summary": "Services deferred at boot still tell callers that a resource \"is not configured\" and to restart, now contradicting the new text embedded in the same message.",
+   "details": "`fail()` throws a `PersistenceUnavailableError`, which is `bootDeferrable`. When a factory hits it at boot, `TsyringeContainer.resolveAllRegistrations()` wraps the message with `makeDeferredFailurePlaceholder()` in `container.ts`. `taskGraphService` and `taskRoutingService` both do this, because their factories in `composition/domain.ts` call `persistence.getDatabaseConnection()`.\n\nWith this PR, calling either service during an outage yields:\n\n> Service \"taskGraphService\" is unavailable: it could not be constructed at startup because **a required resource is not configured**. **Postgres IS configured**, but initialization failed AT BOOT: ... If this resource has since become available, **restart this process** to pick it up (for the MCP server, run `/mcp` to reconnect).\n\nThe message contradicts itself. It also gives the remedy this PR sets out to make unnecessary, since the container re-resolves these keys on recovery. This is the same wrong-fix-during-an-outage defect the new comment in `fail()` describes, on another caller-visible path.\n\nThe daemon harness misses it. It checks only `memory_search` and `forge_ci_run_list`, and its regex looks for `Persistence is not configured|Set persistence\\.postgres`, which does not match the wrapper's wording.\n\n**Fix:** make the wrapper neutral, for example \"because a required resource was unavailable\", and replace the restart instruction with the retry-on-use behavior. `container.test.ts` (\"names the restart/reconnect recovery path (mt#2945)\") pins the old remedy and needs updating. Add a test that registers a dependent whose factory calls `getDatabaseConnection()` on a configured-but-unavailable provider, then checks the message the caller sees."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/persistence-configuration.md",
+   "line": 917,
+   "lineEnd": 921,
+   "side": "RIGHT",
+   "summary": "The documented worst-case backoff delay of \"at most 20 s\" holds only under the test's frozen clock; the two gates in series can reach about 40 s.",
+   "details": "At the cap, both gates can hold exactly 20,000 ms. `widenBackoff` clamps after jitter, so any `rand() >= 0.5` gives the service gate the full cap.\n\nThe container stamps `lastAttemptAtMs` before calling the factory. The service stamps its own later, in `recordAttemptStart`, after the factory's awaited imports and config read. Call that lag δ. If the next container attempt arrives just after its gate opens and its own lag is smaller than the previous δ, `canAttempt()` sees slightly less than 20,000 ms and refuses. The container has already spent its slot and waits another 20 s, so the delay approaches 40 s.\n\n`persistence-recovery-bound.test.ts` cannot see this. `setSystemTime` freezes the clock within each tick, so δ is always 0 and the boundary comparison always passes. The window is only milliseconds wide, so this is uncommon, but the text claims a worst case.\n\nThe 60 s commitment still holds, so this does not block. Suggested fix: say \"typically at most 20 s, up to about 40 s if the gates misalign\" here and in the `RETRY_MAX_INTERVAL_MS` comment in `retry-backoff.ts`. Alternatively, advance the simulated clock between the two stamps in the test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/service.ts",
+   "line": 228,
+   "lineEnd": 234,
+   "side": "RIGHT",
+   "summary": "The latest retry's error is now presented as the boot failure, and the original error's `code` and `cause` are dropped.",
+   "details": "**Mislabelled cause.** `domain.ts` builds a new `UnconfiguredPersistenceProvider(reason, true)` on every failed factory run, and `reason` is now the most recent attempt's error. `describePersistenceUnavailability()` renders it as \"initialization failed AT BOOT: <reason>\". If boot failed with `ENOTFOUND` and a later retry failed with `ECONNREFUSED`, the operator is told that `ECONNREFUSED` happened at boot.\n\nThe retry clause does not correct this. `retryDeferred()` in `container.ts` overwrites the real `lastAttemptError` with the generic `re-initialization failed for \"persistence\"`.\n\n**Lost structure.** `new Error(message)` carries no `cause`. `connection-failure.ts` classifies by `code`, walking the `cause` chain, and never reads the message, so a consumer that classifies this error gets `\"unknown\"`.\n\nSuggested follow-up: keep the last error object and throw with `{ cause }`, and distinguish the boot error from the latest retry error in the rendered text."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/retry-backoff.ts",
+   "line": 25,
+   "lineEnd": 37,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: was the 15x higher capped retry rate checked against the shared pooler's circuit breaker and the process fleet?",
+   "details": "The cap drops from 300 s to 20 s for every process and every deferred container key. The comment gives the cost per process (\"at most 3 failed attempts per minute\"), but the same file's header says the module serves a 70+-process fleet. If all of them are receiving calls, that is roughly 210 attempts per minute instead of about 14.\n\n`connection-failure.ts` describes the Supavisor breaker as \"self-clearing once connection attempts stop (mem#597)\". Could a fleet retrying every 20 s hold that breaker open where a 5-minute cap would not? The motivating incident was a local container, while the new cap also applies to the hosted pooler. I could not verify the breaker's thresholds from the repository. Please state the fleet-level cost in the comment, or consider keeping a longer cap for breaker failures.\n\nMinor: the `widenBackoff` docblock still uses `300_000ms -> up to 360_000ms` as its at-the-cap example, which no longer matches the constant."
+  }
+ ],
+ "fileToolCalls": 26,
+ "usage": {
+  "promptTokens": 627332,
+  "completionTokens": 11986,
+  "cachedTokens": 496102,
+  "totalTokens": 639318
+ }
+}

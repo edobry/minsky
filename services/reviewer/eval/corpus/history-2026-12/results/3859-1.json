@@ -1,0 +1,57 @@
+{
+ "pr": 3859,
+ "merge": "bfa3f82cd89bec450f0c3a989404782eb6f12e33",
+ "run": 1,
+ "at": "2026-12-23T04:08:26.326Z",
+ "seconds": 37,
+ "files": 6,
+ "additions": 204,
+ "deletions": 16,
+ "diffChars": 19563,
+ "event": "APPROVE",
+ "summary": "No blocking issues found. The lock fix is sound: it creates the parent directory first and treats only `EEXIST` as contention, while the wait and stale-reap paths are unchanged and now covered by tests. The `exec sleep 5` change and the shorter 400-error input keep what those tests assert, and the new truncation test checks wiring that was previously unasserted. The findings are two small items in this diff (an incomplete docblock and test cleanup that is skipped on failure) and two pre-existing follow-ups (a no-sleep spin when a stale lock cannot be removed, and badge-suppression tests that can pass vacuously). No task spec was provided, so the SC/AT claims in the PR description were not checked against their source, and the reported timings and CI results are the author's and were not reproduced.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/calibration.ts",
+   "line": 409,
+   "lineEnd": 412,
+   "side": "RIGHT",
+   "summary": "The function's failure-mode docblock does not mention the new immediate-unlocked exit.",
+   "details": "The `withWatermarkLock` docblock says there are \"Two bounds\", and that a waiter proceeds WITHOUT the lock only after it \"has spun for `WATERMARK_LOCK_MAX_WAIT_MS`\". The new `if (code !== \"EEXIST\") break;` adds a third route: any other `mkdir` failure runs the critical section unlocked at once, with no wait.\n\nThe inline comment explains this, but the docblock is where the failure modes are listed. Suggest adding one sentence there, for example: \"an acquire failure other than `EEXIST` proceeds unlocked immediately, since waiting cannot change it\"."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/adapters/shared/commands/calibration.ts",
+   "line": 414,
+   "lineEnd": 424,
+   "side": "RIGHT",
+   "summary": "A stale lock that cannot be removed still causes the no-sleep spin to the deadline that this PR fixes for `ENOENT`.",
+   "details": "The inner `try` covers both `stat(lockPath)` and the stale-reap `rm(lockPath, { recursive: true, force: true })`. Its bare `catch` treats every failure as \"Vanished between the failed mkdir and the stat\" and does `continue` without sleeping.\n\nIf the lock is stale but `rm` rejects (for example `EACCES`/`EPERM`, which `force: true` does not suppress), each iteration goes `mkdir` → `EEXIST` → `stat` → failed `rm` → `continue`. That repeats with no sleep until `WATERMARK_LOCK_MAX_WAIT_MS`, then the section runs unlocked.\n\nThis PR did not introduce it and the branch is unchanged. It is the same defect class: a filesystem error misread as a transient race. A follow-up could `continue` immediately only on `ENOENT` and otherwise fall through to `sleep(WATERMARK_LOCK_RETRY_MS)` or break."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/widgets/TaskList.test.tsx",
+   "line": 242,
+   "lineEnd": 251,
+   "side": "RIGHT",
+   "summary": "The sibling badge-suppression tests have the same race, but there it lets them pass without testing anything.",
+   "details": "This PR establishes that badges depend on a separate projects fetch that can resolve after the task rows render. Two sibling tests wait only for the task row and then synchronously assert `expect(screen.queryByText(\"Minsky\")).toBeNull()`:\n\n- \"suppresses the project badge when only one project is known\"\n- \"suppresses the project badge when a single project is explicitly selected\"\n\nIf the projects query has not resolved by then, no badge could exist yet, so the assertion passes even if the suppression logic is broken. The positive test flaked visibly; these would hide a regression silently.\n\nThe tests are unchanged here, so this is a follow-up: wait for an observable sign that the projects response has been applied before asserting absence."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/calibration.test.ts",
+   "line": 793,
+   "side": "RIGHT",
+   "summary": "The new lock tests clean up the state-dir directory only after their assertions, so a failure leaks it.",
+   "details": "Each of the three `withWatermarkLock` tests ends with `rmSync(dirname(lockPath), { recursive: true, force: true })` as its last statement. If an earlier `expect` throws, that line never runs and the `projects/<key>/` directory, possibly with a lock inside, stays in the state dir.\n\nThe file's `afterEach` does not cover this: it removes the workspace and the two known calibration log files, not the project-keyed store directory. Later tests are not affected, because each workspace gets a unique hash key, so this is only litter.\n\nMoving the removal into the existing `afterEach`, using `dirname(calibrationReviewStorePath(WATERMARK_LOCK_FILENAME, dir))` for each temp dir, would cover all three tests and also the store files that the ack tests leave behind."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 184434,
+  "completionTokens": 4488,
+  "cachedTokens": 112567,
+  "totalTokens": 188922
+ }
+}

@@ -1,0 +1,37 @@
+{
+ "pr": 3820,
+ "merge": "6091aeb08d457d8dc77d4aeaac05391fdef3b77f",
+ "run": 1,
+ "at": "2026-12-23T05:06:40.669Z",
+ "seconds": 31,
+ "files": 14,
+ "additions": 52,
+ "deletions": 29,
+ "diffChars": 12622,
+ "event": "APPROVE",
+ "summary": "I compared all 11 replaced parsers with `isTruthyEnvValue` and found no input where the result differs, including the reordered `isTaskHijackOverride` and the `typeConverters.boolean` copy. The new `./env-flag` export is registered, has 11 consumers, and its tests cover casing, whitespace, `on` and `undefined`. There are no blocking findings. One non-blocking issue: the smoke script now uses the `@minsky/shared` alias that its own comments say to avoid. The PR's live run also reports a 404 from the default reviewer host, which predates this change and should be tracked. Coverage gaps: no task spec was supplied, so the \"out of scope per spec\" exclusions are unverified. I also could not read `src/hooks/pre-commit.ts` in full, and did not search the whole repo for remaining duplicate parsers.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-retrigger-default-url.ts",
+   "line": 36,
+   "side": "RIGHT",
+   "summary": "The new `@minsky/shared/env-flag` import contradicts the relative-import rule that this file states twice, just above it.",
+   "details": "The comment above the `safeTruncate` import says: \"Relative import (not the `@minsky/shared/*` workspace alias): this script runs ad hoc from the non-package `scripts/` context ... where the workspace alias is not guaranteed to resolve.\" The next import block repeats \"Same relative-import rationale as above\". The added line then uses exactly that alias, so the file now contradicts itself.\n\nI am not blocking on this because I found no failure scenario:\n\n- The script already needs the alias transitively. `src/adapters/shared/commands/reviewer-retrigger.ts` imports `@minsky/shared/logger`, and `src/utils/safe-truncate.ts` re-exports from `@minsky/shared/safe-truncate`.\n- The PR body's live run shows the script loading and executing.\n\nThe stated rationale therefore looks stale, but a reader cannot tell which convention applies.\n\n**Fix (either one):**\n- Import `../packages/shared/src/env-flag`, which matches the neighbouring `../packages/domain/src/...` import.\n- Correct the two comments if the alias is now considered safe here."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/adapters/shared/commands/reviewer-retrigger.ts",
+   "line": 37,
+   "summary": "NEEDS VERIFICATION: the PR's own live run reports that `DEFAULT_REVIEWER_URL` returns 404 \"Application not found\". Is this tracked?",
+   "details": "The `## Live verification` section shows the smoke script exiting 1 because `https://minsky-reviewer-webhook-production.up.railway.app/health` returned HTTP 404 `Application not found`. This PR does not touch the constant, so it did not cause the failure.\n\nIf the output is accurate, the direct path of `reviewer.retrigger` is broken for anyone relying on the default URL. The comment above the constant describes this same regression class (mt#2359). The PR body calls it \"the state of the deployment\" and names no follow-up task.\n\nI cannot probe the host from here. Please confirm whether the 404 persists, and file or link a task if it does."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 148948,
+  "completionTokens": 3774,
+  "cachedTokens": 88240,
+  "totalTokens": 152722
+ }
+}

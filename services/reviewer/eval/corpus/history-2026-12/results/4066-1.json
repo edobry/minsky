@@ -1,0 +1,57 @@
+{
+ "pr": 4066,
+ "merge": "074a7382cf687be256e2c608ac5429d85218c079",
+ "run": 1,
+ "at": "2026-12-23T03:46:47.595Z",
+ "seconds": 43,
+ "files": 3,
+ "additions": 106,
+ "deletions": 18,
+ "diffChars": 10795,
+ "event": "APPROVE",
+ "summary": "The change passes one validated effective login to both the auth and usage commands, and a failed lookup halts before either client launches. I found no blocking defects after reading the full helper, smoke script, Ops loop, lock and refresh policy. The main non-blocking concern is that the new 2s lookup uses up the slack in the unchanged 10s clock-jump guard, so a slow but valid preflight could halt as `\"clock\"`. Other notes cover `id` failures being reported as `\"auth\"`, incomplete halt and budget wording in the docs, and smoke cases that do not exercise the production lookup limits. No task spec was supplied, so I reviewed against the PR description, and I did not run the tests or the smoke script.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.ts",
+   "line": 319,
+   "lineEnd": 335,
+   "side": "RIGHT",
+   "summary": "The new 2s login lookup runs inside the unchanged 10s clock-jump window, so a slow but valid preflight can now halt as `\"clock\"`.",
+   "details": "`now` is captured before `effectiveLogin(lookup)`. The later guard `if (started < now || started - now > 10_000) return stop(checking, \"clock\")` was not adjusted.\n\nPermitted preflight time between `now` and `started`:\n- Before this PR: 5s auth + 3s `identity()` = 8s, leaving about 2s of slack for spawn, fsync and activity-scan overhead.\n- After this PR: 2s lookup + 5s auth + 3s `identity()` = 10s, leaving no slack.\n\nIf each step succeeds close to its own limit, for example on a heavily loaded machine, the helper persists a `\"clock\"` halt although the clock never moved. That halt needs a manual `--rearm` and gives a misleading diagnosis. I rate this non-blocking because it needs several steps to be near their limits at once.\n\nSuggested fix: widen the bound to cover the added 2s, or resolve the login before capturing `now`. The second option would run the lookup on ineligible ticks too, so widening is probably better. The outer 35s watchdog in `src/commands/ops/conductor.ts` still exceeds the nominal sum of about 31s, but its margin has also shrunk."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.ts",
+   "line": 320,
+   "side": "RIGHT",
+   "summary": "A local `/usr/bin/id` failure is persisted as `\"auth\"`, the same reason used when Claude is signed out.",
+   "details": "`if (!login) return stop(state, \"auth\")` maps a spawn error, a 2s timeout or malformed `id` output to the halt reason used when `claude auth status` reports no valid login. `--status` prints only `halted`, and all diagnostics are swallowed, so an operator cannot tell the two causes apart. The runbook then says to verify the signed-in account, which would look healthy.\n\nThis PR fixes a bug where a wrong local username looked like lost authentication, so keeping the two conflated leaves the same diagnostic trap. One transient lookup timeout also stops refreshes until a manual rearm.\n\nSuggested follow-up: add a distinct value to the `halted` enum in `stateSchema`, such as `\"login-lookup\"`. It is a designed observable already exposed by `--status`. Consider rollback: an older helper's strict schema would reject a ledger containing the new value."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/conductor-history.md",
+   "line": 346,
+   "lineEnd": 348,
+   "side": "RIGHT",
+   "summary": "The new text does not say that a failed login lookup halts refresh until `--rearm`, or that it uses no budget slot.",
+   "details": "The added sentence says only: \"If the lookup fails, neither runs.\" The code also persists `halted: \"auth\"` with `attempts` unchanged, so later ticks do nothing until an explicit `--rearm`.\n\nThe same section says: \"Every attempted check consumes a slot even if authentication or refresh fails.\" A lookup failure is reported as `\"auth\"` but consumes no slot, and the smoke test asserts `(.attempts|length)==0`. The existing sentence is defensible if \"attempted check\" means a launched client, but readers may find the two confusing.\n\nSuggested wording: \"If the lookup fails, neither runs, no slot is consumed, and refresh halts with `auth` until an explicit rearm.\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-claude-refresh.sh",
+   "line": 130,
+   "lineEnd": 134,
+   "side": "RIGHT",
+   "summary": "The timeout and oversized cases do not exercise the production `lookupLogin` limits.",
+   "details": "The `timeout` case spawns `/bin/sleep 5` with its own `timeout:20` and `killSignal:\"SIGKILL\"`. The `oversized` case returns a synthetic buffer. Both correctly test how `effectiveLogin()` handles a bad result, but neither uses the options in `lookupLogin`: `timeout: 2000`, `killSignal` and `maxBuffer`. Removing the production timeout would leave every smoke case passing, so the PASS line about timeouts covers result handling and not the actual bound on `/usr/bin/id`.\n\nSuggested improvement: extract a small bounded-spawn helper that takes the argv and is used by `lookupLogin`, then have the harness call it with a sleeping command and an oversized writer."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 122883,
+  "completionTokens": 4869,
+  "cachedTokens": 87004,
+  "totalTokens": 127752
+ }
+}

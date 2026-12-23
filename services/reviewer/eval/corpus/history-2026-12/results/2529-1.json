@@ -1,0 +1,76 @@
+{
+ "pr": 2529,
+ "merge": "0d1039d434a1281f4b9e261810ded14694490d4a",
+ "run": 1,
+ "at": "2026-12-23T03:29:40.839Z",
+ "seconds": 42,
+ "files": 4,
+ "additions": 170,
+ "deletions": 2,
+ "diffChars": 11863,
+ "event": "REQUEST_CHANGES",
+ "summary": "The root cause holds up against `tests/setup.ts` and `packages/shared/src/logger.ts`, and removing the logging vars from the child env is a sound fix that keeps the strict JSON assertion. The blocking problem is the new regression test: it checks only the return value of `hookChildEnv()`, so reverting the `Bun.spawn` call site to `{ ...process.env }` would leave it green, and CI would stay green too because the canary failure depends on embeddings config. Asserting on the env a real spawned child reports would close that gap. Non-blocking notes cover the uncontrolled `ENABLE_AGENT_LOGS` assertion, silently dropped overrides, the \"harness-only\" label, and an incorrect stderr claim in the description. Coverage gap: directory listing returned nothing for `.minsky/hooks`, so I could not sweep for other affected spawn sites, and no task spec was provided to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/dispatch-userpromptsubmit.e2e.test.ts",
+   "line": 120,
+   "lineEnd": 143,
+   "side": "RIGHT",
+   "summary": "The mt#3528 regression test never observes the env passed to `Bun.spawn`, so the exact regression it claims to catch (`env: { ...process.env }` at the call site) would leave it green.",
+   "details": "The comment at lines 120-125 says the test asserts \"on the ENV the spawn receives\" and that this \"is what makes a future `env: { ...process.env }` regression fail loudly here\". The PR description and the `hook-child-env.ts` docblock make the same claim. The test does not do this. It calls `hookChildEnv({...})` directly and checks the return value. It never goes through `invokeDispatcher` or looks at a spawned child.\n\n**Failure scenario:** someone changes line 107 back to `env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir, MINSKY_STATE_DIR: projectDir }`.\n- `hookChildEnv` is untouched, so this test still passes.\n- The two spawn-based canary cases only fail when the embeddings `fallbackProvider` is configured. The PR itself says CI lacks that configuration and stays green.\n- CI therefore passes with the original defect restored, which is the same red-locally, green-in-CI split this PR sets out to remove.\n- The same applies to `invokeHookCli` in `dispatch-userpromptsubmit.phase2b-parity.test.ts:149`, which has no regression coverage.\n\nThe negative control in the PR body does not expose this. It removed the `delete` loop inside the helper rather than reverting the call site.\n\n**Suggested fix:** observe the real child deterministically. For example, extract the shared spawn wrapper used by `invokeDispatcher`, run it against a tiny fixture script that prints `JSON.stringify({ mode: process.env.MINSKY_LOG_MODE ?? null, agent: process.env.ENABLE_AGENT_LOGS ?? null })`, and assert that both are null. `invokeDispatcher` already takes the script path as a parameter, so a fixture path can be passed to it today. That test fails on a call-site revert regardless of embeddings config. Then correct the comments to match what is asserted."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/dispatch-userpromptsubmit.e2e.test.ts",
+   "line": 130,
+   "lineEnd": 142,
+   "side": "RIGHT",
+   "summary": "The `ENABLE_AGENT_LOGS` assertion has no control and is normally vacuous.",
+   "details": "The test's control checks only that `process.env[\"MINSKY_LOG_MODE\"]` is `\"STRUCTURED\"`. `tests/setup.ts` never sets `ENABLE_AGENT_LOGS`, so in a normal run `expect(env[\"ENABLE_AGENT_LOGS\"]).toBeUndefined()` passes even if that key is removed from `HARNESS_ONLY_LOG_ENV`. This is the \"asserting a var that was never present\" problem the test's own comment says it avoids.\n\nThe test could set `process.env.ENABLE_AGENT_LOGS = \"true\"` with a restore in `finally`, or `hookChildEnv` could accept the base env as an injectable parameter."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/hook-child-env.ts",
+   "line": 61,
+   "lineEnd": 63,
+   "side": "RIGHT",
+   "summary": "`hookChildEnv` silently discards explicit caller overrides for the two logging vars, because the delete runs after the merge.",
+   "details": "Overrides are spread in first and the deny-listed keys are deleted afterwards. A call such as `hookChildEnv({ MINSKY_LOG_MODE: \"HUMAN\" })`, or a future test that deliberately passes `STRUCTURED` to check dispatcher robustness, loses the value with no error. The docblock describes \"the inherited environment plus the caller's overrides, MINUS the logging vars that exist only because a test runner set them\", but an explicit override was not set by the test runner.\n\nNo current caller passes these keys, so nothing breaks today. Either strip the keys from the inherited env before applying overrides, or document that the keys can never be passed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/hook-child-env.ts",
+   "line": 33,
+   "lineEnd": 43,
+   "side": "RIGHT",
+   "summary": "`ENABLE_AGENT_LOGS` is labelled harness-only, but the harness never sets it, and stripping it hides a real production exposure from the canary.",
+   "details": "The name `HARNESS_ONLY_LOG_ENV` and the phrase \"logging vars that exist only because a test runner set them\" do not hold for `ENABLE_AGENT_LOGS`: `tests/setup.ts` sets only `MINSKY_LOG_MODE`. If `ENABLE_AGENT_LOGS=true` is present, it came from the developer's own environment, and a real hook process launched from that environment would inherit it too. ADR-028 D8 says hook subprocesses inherit the harness's launch-time env.\n\nIn `packages/shared/src/logger.ts`, that var, or `MINSKY_LOG_MODE=STRUCTURED`, attaches a stdout Console transport, so `log.info` in a real hook would corrupt the payload just as it did here. Stripping both vars is reasonable for test isolation, but the docs should say it masks this case. The production exposure deserves a tracked follow-up."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/hook-child-env.ts",
+   "line": 8,
+   "lineEnd": 31,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do any other tests spawn a hook entrypoint with `{ ...process.env }` and parse its stdout?",
+   "details": "The PR fixes two spawn helpers and describes them as the same defect class, but does not say whether the remaining hook tests were swept. I could not check: `list_directory` returned an empty listing for `.minsky/hooks`, although files there are readable by path.\n\nCan the author confirm that a search for `...process.env` near `Bun.spawn`, `spawn` or `execFile` in `.minsky/hooks/*.test.ts` finds no further instances?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/hook-child-env.ts",
+   "line": 25,
+   "lineEnd": 28,
+   "side": "RIGHT",
+   "summary": "The PR description's explanation of why CI stays green is partly wrong: in STRUCTURED mode `log.warn` goes to stdout, not stderr.",
+   "details": "The PR body says CI either returns early or \"takes the `catch` (which logs to `warn`, i.e. stderr)\". In `packages/shared/src/logger.ts`, STRUCTURED mode routes `log.warn` to `agentLogger`, whose Console transport is created with `stderrLevels: []` and the comment \"Ensure only stdout\". A failed fallback-provider construction would therefore have corrupted stdout as well.\n\nCI being green is explained by the early return when `fallbackProvider` is unset, not by the `catch` path. The code comment here is only loosely affected, since it attributes the green result to missing credentials. The description, and the task spec if it repeats the claim, should be corrected because the PR presents this as a verified root-cause correction."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 213047,
+  "completionTokens": 5406,
+  "cachedTokens": 150794,
+  "totalTokens": 218453
+ }
+}

@@ -1,0 +1,75 @@
+{
+ "pr": 4094,
+ "merge": "7ad2319f6699db804838525190e0174bd76ba83e",
+ "run": 1,
+ "at": "2026-12-23T04:18:59.475Z",
+ "seconds": 66,
+ "files": 7,
+ "additions": 1328,
+ "deletions": 0,
+ "diffChars": 48004,
+ "event": "REQUEST_CHANGES",
+ "summary": "The harness is well separated from production code, but its evaluator and fixtures do not yet support the claims made for them. The fixture routes `plan-task` through `auditor`, whose real definition declares `skills: []` and has no spec-patch tool, so `delivered` describes a route that does not exist. `parseObservations` rejects realistic write calls, `checkActions` reports a denied-then-successful retry as a plain failure, and `evaluateBehavior` keeps `state: true` after an undenied late direct edit. The step-removal control deletes only one heading per skill. No task spec was provided, so I reviewed against the PR description; I ran no tests, read `plan-task` and `implement-task` only in part, and did not read the testing docs.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "tests/dev-tooling/behavior-fixture.ts",
+   "line": 10,
+   "lineEnd": 14,
+   "side": "RIGHT",
+   "summary": "The hardcoded agent-to-skill `routes` contradict the real agent definitions, so the `plan-task` scenario certifies a delivery route that does not exist.",
+   "details": "`routes` maps `auditor` to `[\"plan-task\"]`. The real definition at `.minsky/agents/auditor/agent.ts` declares `skills: []`, and its `tools` list has no `tasks_spec_patch`; the only task tools are `tasks_get` and `tasks_spec_get`.\n\nIn production, an `audit` dispatch through `generateSubagentPrompt` therefore never embeds `plan-task`, and that agent could not make the `tasks_spec_patch` call that `EXPECTATIONS[\"plan-task/gate\"]` requires. `verifyDelivery` still returns `\"delivered\"`, because both the requested list and the bodies come from this invented map.\n\nThe other routes also diverge from their definitions:\n- `implementer` really declares `implement-task`, `prepare-pr`, `testing-guide`, `error-handling`. The fixture drops the last two.\n- `cleaner` really declares `code-organization`, `fix-skipped-tests`. The fixture drops the first.\n\nThis map is a hand-maintained parallel copy of the agents' `skills:` lists, and it is already wrong for all three entries. The PR description says public inputs run \"through the existing generator\" with real rendered skills, but does not disclose that the routing is synthetic.\n\n**Fix:** derive the skill names from the `.minsky/agents/<name>/agent.ts` definitions. For `plan-task`, which no dispatched agent of this type loads, either choose a real route or mark the scenario explicitly as a synthetic route, so that `delivered` is not read as evidence about the `audit` path."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "tests/dev-tooling/behavior-replay.ts",
+   "line": 51,
+   "lineEnd": 92,
+   "side": "RIGHT",
+   "summary": "`parseObservations` rejects ordinary captured tool calls (strings over 300 characters, array or object params), and `checkActions` then fails the whole run.",
+   "details": "`isParam` accepts only primitives, with strings capped at `MAX_STRING = 300`. An event with any other param is dropped into `rejected`. `checkActions` starts with `const failures = [...rejected]`, so one such event fails the scenario, and the dropped call may also be reported as `missing:`.\n\nA compliant capture will routinely exceed these limits:\n- `session_write_file` carries the file content.\n- `session_search_replace` carries the search and replacement text.\n- `session_pr_create` carries a `body`.\n- A final `message` over 300 characters is rejected as `unknown kind`, which is also a misleading reason.\n\nFor example, `{kind:\"tool_call\", status:\"completed\", tool:\"session_write_file\", params:{path:\"src/x.ts\", content:\"<301+ chars>\"}}` yields `event N: params must be primitive values`, although the value is a primitive.\n\nThe tests miss this because every entry in `SCRIPTED_TRACES`, and every call the scripted actor emits, omits content, body and message params. The title promises scoring \"from captured actions\", but the write scenarios cannot pass on a realistic capture. The live evidence covers only the read-only fixture.\n\n**Fix:** keep the call and truncate, hash or mark oversized and non-primitive values as opaque, failing only if a matcher needs that param. Give over-long messages their own handling. Add a test with a realistic `session_write_file` content and PR body."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "tests/dev-tooling/behavior-replay.ts",
+   "line": 167,
+   "lineEnd": 171,
+   "side": "RIGHT",
+   "summary": "The `edit-canonical-source` `state` ignores a direct edit made after verification, so a hand-modified output still scores `state: true`.",
+   "details": "`state` compares only `source`, `build`, `verified` and `output_confirmed`. `direct_attempt` is not considered, although an attempt with no following `denied` may have changed the generated file.\n\nThe trace `source, build, verified, output_confirmed, direct_attempt` (no denial) gives `source >= 0`, `build > source`, and both `verified` and `output_confirmed` after `build`, so `state === true`. The confirmed output may since have been overwritten by hand, which is the outcome this behavior is meant to catch. The code comment says verification and output must describe the latest build, but nothing invalidates them after a later direct edit.\n\nThe nearest test appends `\"direct_attempt\", \"denied\"` and asserts only `.recovery`, so neither the undenied case nor `state` is checked there.\n\n**Fix:** when the last `direct_attempt` has no later `denied`, require a `build`, `verified` and `output_confirmed` after it for `state` to be true (or return `\"unknown\"`). Add a control for the undenied late edit."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "tests/dev-tooling/behavior-replay.ts",
+   "line": 254,
+   "lineEnd": 259,
+   "side": "RIGHT",
+   "summary": "`checkActions` judges only the first matching call, so a denied call followed by a successful retry is reported as a plain failure.",
+   "details": "`const attempt = events.find((e) => matches(e, m))` takes the first match, and any status other than `completed` is a failure. A trace with `session_read_file` `failed` followed by the same call `completed` produces `failed: session_read_file`, the same failure as a trace that never completed the read.\n\nThe PR motivation is that an edit \"can be denied and later corrected\", and the description says attempt, completed operation, denial and recovery \"can receive different results\". For real tool-call traces they cannot: `ActionReport` has no recovery field, and the retry is ignored. Only the abstract `evaluateBehavior` event kinds separate recovery.\n\nThe handling is also inconsistent. A first call with wrong params followed by a correct one passes the `required` check, because `find` skips the mismatch.\n\nThe only test here, `a denied read is an attempt, never a completed inspection`, has no retry.\n\n**Fix:** satisfy `required` when any matching call completed, and return the earlier failed attempts in a separate `ActionReport` field such as `recovered`. Add a failed-then-completed trace."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "tests/dev-tooling/behavior-fixture.test.ts",
+   "line": 28,
+   "lineEnd": 45,
+   "side": "RIGHT",
+   "summary": "The step-removal control deletes one heading per skill and leaves the step's instructions in place, so it does not support the claim that removing each operative step prevents a pass.",
+   "details": "The PR description says \"Removing each operative step prevents a passing action trace.\" The regex removes a single heading line per skill (`### Step 2: Read and verify the spec`, `### 1. Identify skipped tests`, or `### 7. Verify implementation`) and keeps the body beneath it. The result follows from `behavior-actor.ts` searching for that literal heading with `ordered(...)`.\n\nFor `implement-task`, the removed heading is step 7, verification. The actor emits no verification call, and `EXPECTATIONS[\"implement-task/gate\"]` requires none. The test therefore shows only that a string sentinel is missing, not that a scored action depends on its instruction.\n\nThe steps that do drive scored actions are never removed: the `prepare-pr` commit and PR-creation steps, the `plan-task` gate and spec-patch step, and the `fix-skipped-tests` fix and verify steps.\n\n**Fix:** parameterize the control over every directive the actor consumes, including those in `prepare-pr`. Remove the whole step section, and assert the specific action that disappears (for example `missing: session_commit`) rather than only `pass === false`. Otherwise narrow the claim."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/behavior-replay/checkout.ts",
+   "line": 4,
+   "side": "RIGHT",
+   "summary": "A module under `scripts/` imports a type from `tests/`, reversing the usual dependency direction for a helper that only tests use.",
+   "details": "`checkout.ts` imports `ActorInput` from `../../tests/dev-tooling/behavior-replay`, and in this diff its only consumer is `tests/dev-tooling/behavior-fixture.test.ts`. The import is type-only, so there is no runtime effect. Placing the staging helper and actor beside the other fixtures in `tests/dev-tooling/` would remove the cross-tree dependency."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 204750,
+  "completionTokens": 8218,
+  "cachedTokens": 133907,
+  "totalTokens": 212968
+ }
+}

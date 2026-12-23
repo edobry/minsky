@@ -1,0 +1,29 @@
+{
+ "id": 2,
+ "variant": "full",
+ "pr": 4054,
+ "at": "2026-12-23T06:42:06.742Z",
+ "seconds": 28,
+ "verdict": "REAL-SERIOUS",
+ "kind": "test-does-not-test",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: test-does-not-test | auth-case.ts:130-143 (new in this change) aborts about 3 s after any CONNECT, never checks `abort.signal.aborted`, and records `completed` whenever no error part or exception was collected. summary.json shows this for all six runs of the base-URL, vendor-host and host-store-refresh login cases: `completed`, no errors, and no request reaching the upstream. Claude's `direct-no-gateway` run reached the upstream yet also lists `api.anthropic.com:443` as refused, so the vendor-host and base-URL assertions in probe.ts section 6 accept a CONNECT that does not identify the login model request, and they never check the outcome. Their no-upstream-request and rule-host conditions can still fail, so host pinning keeps some support, but the refusal is not shown independently and a fallback after the cutoff would be missed.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/vercel_harbor/auth-case.ts",
+   "line": 130,
+   "lineEnd": 143,
+   "side": "RIGHT",
+   "summary": "Login turns cut off by the probe's own 3 s post-CONNECT abort are recorded as `completed` with no errors, and for Claude the CONNECT used as refusal evidence also occurs when the model request is not refused.",
+   "details": "The watcher (lines 130-132) aborts the turn about 3 s after any entry appears in `up.connects`. Only `error` and `tool-error` parts or a thrown exception are collected, and line 143 maps an empty list to `completed`. `abort.signal.aborted` is never checked or recorded.\n\nIn the committed summary.json, all six runs of `login-env-base-url-override`, `login-env-vendor-host` and `login-host-store-refresh` have `outcome: completed`, `errors: []` and `requests_reaching_upstream: []`. They cannot have received a model reply. The three Claude runs lasted 4537, 4537 and 4538 ms, which fits a fixed abort timer.\n\nClaude's `direct-no-gateway` run reached the upstream twice and still lists `api.anthropic.com:443` in `egress_refused`. That CONNECT is therefore not specific to the login model request. The vendor-host and base-URL assertions in probe.ts section 6 accept it as the refusal evidence and never check `outcome`. Upstream.connects stores only host strings, so the two kinds of traffic cannot be told apart.\n\nThe no-upstream-request and rule-host conditions in those assertions can still fail, so host pinning keeps some independent support. The refusal itself is not shown independently for Claude, and any fallback later than the 3 s cutoff would be missed.\n\nFix: record a distinct outcome such as `aborted_after_egress_refusal` when `abort.signal.aborted` is true, and assert it. For Claude, separate the background CONNECT from the model request, for example by comparing against the direct-mode baseline or letting the CLI exhaust its retries and capturing its own connection error."
+  }
+ ],
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 181014,
+  "completionTokens": 3139,
+  "cachedTokens": 104746,
+  "totalTokens": 184153
+ }
+}

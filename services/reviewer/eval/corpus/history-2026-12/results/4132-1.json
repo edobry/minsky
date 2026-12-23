@@ -1,0 +1,49 @@
+{
+ "pr": 4132,
+ "merge": "036228e8414eeb6be09dd7275d890814ded9944e",
+ "run": 1,
+ "at": "2026-12-23T04:40:55.405Z",
+ "seconds": 27,
+ "files": 1,
+ "additions": 16,
+ "deletions": 1,
+ "diffChars": 1781,
+ "event": "APPROVE",
+ "summary": "The change makes the negative control wait for the unpatched child to exit before reading its pipe, which addresses the reader race directly, and the patched cases keep their concurrent reader. The watchdog path fails the test through the nonzero exit check, and the new `> 0` assertion prevents an empty payload from passing as truncation. I found no blocking issues. The three non-blocking notes cover unstated Linux evidence for `lazy: true`, a silent return to the race if Bun stops honouring that option, and a timeout error that does not say it was a timeout. No task spec was supplied, so the SC/AT references in the PR body could not be checked against their source, and I did not confirm the Bun version used by the CI workflow.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/stdout-sync.test.ts",
+   "line": 50,
+   "lineEnd": 52,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: were the `lazy: true` probe and the 50-run batches executed on Linux, where the CI flake occurs?",
+   "details": "The fix depends on an undocumented-in-types runtime option (`lazy: true`) leaving the pipe unread until `child.stdout` is accessed. The PR body reports a \"local probe\" (524,288 bytes) and local 50-run batches, but does not name the platform. The recurrences were in CI, and this file's own comment records that truncation behaves differently on macOS and Linux.\n\nThe \"before\" batch also passed 50/50, so the after batches do not by themselves show that the race is gone. The stronger evidence is the mechanism probe, which is why its platform matters. I could not verify Linux behaviour with read-only tools.\n\nSuggestion: state the platform in the PR body, or add a probe result from a Linux runner showing that the unpatched child exits with a partial payload before the first read."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/stdout-sync.test.ts",
+   "line": 50,
+   "lineEnd": 52,
+   "side": "RIGHT",
+   "summary": "If a Bun version ignores `lazy`, the control silently returns to the original race.",
+   "details": "The conditional spread `...(!options.withPatch && { lazy: true })` avoids TypeScript's excess-property check, so neither the type checker nor the runtime will report it if the option is renamed, dropped or ignored. The pipe would then be drained eagerly again and the test would return to intermittent failures (`Received: 6291456`), with nothing pointing at the cause.\n\nThe comment explains that the types lag the runtime, but does not name the version on which this was checked. Suggestion: record \"verified on Bun 1.5.0\" in the comment and say that a full payload in this control means the lazy pipe is no longer being honoured."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/stdout-sync.test.ts",
+   "line": 68,
+   "lineEnd": 70,
+   "side": "RIGHT",
+   "summary": "A watchdog kill is reported only as `control exited with 137`, which does not identify the timeout.",
+   "details": "When the 15 s timer fires, the thrown error contains only the exit code and stderr, and stderr is likely to be empty for a blocked writer. Exit 137 could equally come from an external SIGKILL such as the OOM killer. A reader of a CI failure cannot tell that the watchdog fired.\n\nSuggestion: set a `timedOut` flag in the timer callback and include it in the thrown error, for example `control did not exit within 15000ms; killed`."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 147578,
+  "completionTokens": 2804,
+  "cachedTokens": 114421,
+  "totalTokens": 150382
+ }
+}

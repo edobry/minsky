@@ -1,0 +1,68 @@
+{
+ "pr": "4309",
+ "merge": "6680d03c3",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/transcript-watcher.ts",
+   "line": 419,
+   "lineEnd": 440,
+   "side": "RIGHT",
+   "summary": "An ingest abandoned at the 5-minute bound gives up its place while it is still running, so the two-at-a-time limit fails in the slow-database case this PR targets.",
+   "details": "`raceAgainstTimeout` does not cancel the operation. This file says so at `ABANDON_BACKOFF_THRESHOLD`: \"every abandoned ingest leaves a promise pending against the wedged pool\". On `outcome.timedOut` the code calls `retryLater(...)`, the `finally` calls `givePlace()`, and the next file starts. The abandoned ingest keeps whatever it holds. That can include the whole stored transcript, which step 4b of `ingestSession` reads back and passes to `writeTurnsForTranscript`.\n\n**Failure scenario** (database wedged or very slow):\n1. Two ingests time out at 300 s. Both keep running, and both places are handed on.\n2. After about three abandons the watcher pauses for 5 minutes, then resumes and abandons more. Nothing caps the number still pending.\n3. The new retry timer keeps this going without any file event. Before this PR an abandoned path waited for its next append.\n4. If the file changed during those 300 s, which is near certain for a busy chat, `changedAgain` is set. The `do … while` in `processFile` then starts a second ingest of the **same path** without the one-minute wait, while the first is still running.\n\nThis is the mechanism the PR description names as fatal: \"new ingests start while the old ones still hold theirs\".\n\nThe new diagnostics also miss it. `recordIngestSettled(jsonlPath)` runs in the `finally` on abandonment, so `describeIngests()` leaves out abandoned ingests that still hold memory. The capture would under-report the cause.\n\nThe quoted 90-second runs cannot reach a 300-second bound. The new give-up test uses an ingest that never settles, but it asserts only the retry count, not how many ingests are outstanding.\n\n`docs/architecture/cockpit.md:488` therefore overstates the guarantee: \"The watcher ingests two files at a time, whatever the number of busy chats.\"\n\n**Suggested fix:** track the underlying ingest promise separately from the caller's wait.\n- Do not start another ingest for a path whose abandoned one has not settled.\n- Cap the total of running plus abandoned-but-unsettled ingests. Simply holding the place until settlement could stall the watcher forever on a promise that never settles, so the cap needs an explicit policy for that case.\n- Include the unsettled count in `describeIngests()`, and test the maximum number outstanding across timeouts."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/transcript-watcher.ts",
+   "line": 641,
+   "side": "RIGHT",
+   "summary": "The database-loss retry does not recover a failure during turn extraction: one form is never retried, and the other can be retried as a no-op that is recorded as success.",
+   "details": "The PR states that \"a file whose ingest lost the database … is tried again after a minute\". That does not hold once the transcript upsert in `ingestSession` has succeeded. Step 4b has two failure paths.\n\n**1. Failed turn-upsert chunks are not retried.** The service builds a new error with no `cause` or `code`:\n```ts\nturnExtractError = new Error(`${causes.join(\"; \")} for session ${agentSessionId}`);\n```\n`classifyConnectionFailure` returns `\"unknown\"` and `databaseConditionSqlStateClass` returns `null`, so `isWorthRetrying` is false even when the cause was a lost connection.\n\n**2. A failed read-back is retried, but the retry can do nothing.** If the `select` of the merged transcript throws, for example on `57014` statement timeout for a large chat, the original error is kept and `isWorthRetrying` is true. By then the upsert has advanced the timestamp high-water mark. If the line capture in step 4a2 also succeeded, the retry finds `newLines`, `newAttachmentRows` and `newCaptureRows` all empty. It takes the early return `{ ingested: 0, error: undefined }` before step 4b. `defaultIngestFile` then calls `recordIngestSuccess(0)` and `cancelRetry` runs, while the turn rows are still missing.\n\nMissing turn rows after such a failure are not new. What is new is a retry that claims to handle the case and turns it into a recorded success. The watcher tests inject `ingestFile`, so none of them exercises this against the real service.\n\n**Suggested fix:** keep the driver error as `cause` on the chunk-failure error. Give the retry a way to re-run turn materialization when the previous attempt failed after the upsert, for example a structured \"turns not materialized\" result or an option that bypasses the no-new-lines return. Add a test through `AgentTranscriptIngestService` where the read-back fails once and the retry writes the turns."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-cockpit-memory.ts",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: the hour-long run is still pending, and the quoted \"after\" figure was measured before the final code.",
+   "details": "The description says of SC2 that a 60-minute run \"is in progress on this commit. The result will be added here\". It also says the 604 MB \"after\" run \"was made before the retry for given-up ingests was added\". So no quoted memory figure covers the code under review.\n\nCan the hour-long result be added before merge? It would be more useful if the load slowed the database enough for some ingests to pass the 300-second bound, since that is the path in the first finding. Reporting `transcriptWatcher.ingestsAbandoned` from the output would show whether it was reached."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/transcript-watcher.ts",
+   "line": 502,
+   "lineEnd": 504,
+   "side": "RIGHT",
+   "summary": "`stop()` cancels only the retries already scheduled, so running or queued work can continue and arm new ones afterwards.",
+   "details": "`stop()` empties `retries` but sets no stopped flag. An ingest that is running when `stop()` is called can still fail and reach `scheduleRetry`, which arms a new 60-second timer. Files in `waitingForPlace` also go on to ingest as places free up. The timers are unref'd, so they do not hold the process open. In a process that stops the watcher and keeps running, though, ingestion continues after the stop function has returned and the tracker reports `running: false`.\n\nA `stopped` flag checked in `scheduleRetry` and after `takePlace()` would close this."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/mcp-memory-forensics.md",
+   "line": 71,
+   "lineEnd": 73,
+   "side": "RIGHT",
+   "summary": "The documented capture log format no longer matches the line the Cockpit writes.",
+   "details": "The doc says: \"the capture logs `[mt#NNNN] Resident memory <N>MB crossed the <W>MB capture watermark; wrote <path>`\". `formatCaptureLogLine` now inserts the diagnostics JSON between `watermark` and `; wrote` whenever the process class supplies diagnostics, and `cockpit start` now does.\n\nThis PR already edits the file, so please add the optional `; <diagnostics JSON>` segment. The \"Reading the artifact\" section could also mention the `diagnostics` field and its `transcriptIngests` content."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-cockpit-memory.ts",
+   "line": 59,
+   "lineEnd": 62,
+   "side": "RIGHT",
+   "summary": "The script rewrites Docker arguments to change the image, although the helper already has an `image` option for this.",
+   "details": "`pgvectorDocker` maps every argument equal to `IMAGE` to `PGVECTOR_IMAGE`. `scripts/lib/throwaway-postgres.ts` already supports this directly: `preflight(run, image)` takes an image, and `startThrowawayPostgres(..., options)` takes `ServerOptions.image`, documented as \"Minsky's own migrations need an image that ships pgvector\".\n\nThe wrapper also makes the missing-image message wrong. `preflight` builds its text from its own `image` parameter, so it tells the user to run `docker pull postgres:17` when `pgvector/pgvector:pg17` is the missing image. The script then prints that as `SKIP` and exits 0.\n\nUse `preflight(docker, PGVECTOR_IMAGE)` and `startThrowawayPostgres(handle, \"cockpit-memory\", \"postgres\", docker, { image: PGVECTOR_IMAGE })`."
+  }
+ ],
+ "summary": "Reading files in pieces, scrubbing only lines about to be stored, and queueing ingests are sound changes aimed at the measured cause. Two problems block the merge. An ingest abandoned at the 5-minute bound releases its place while still running, so the two-at-a-time limit fails when the database is wedged, and the new diagnostics omit those ingests. The database-loss retry also does not recover turn-extraction failures: chunk failures are never retried, and a failed read-back can be retried as a no-op that is recorded as success. The hour-long memory run is still pending, and no quoted memory figure covers the final code. No task spec was provided, and I did not read `turn-writer.ts` in full or check the sweep paths that might later repair missing turn rows.",
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 430459,
+  "completionTokens": 11935,
+  "cachedTokens": 305163,
+  "totalTokens": 442394
+ },
+ "promptChars": 123724
+}

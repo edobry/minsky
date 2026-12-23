@@ -1,0 +1,40 @@
+{
+ "pr": 3877,
+ "merge": "faddc0cf5ecdd95245864eb9d30127b894868793",
+ "run": 1,
+ "at": "2026-12-23T06:06:42.040Z",
+ "seconds": 26,
+ "files": 1,
+ "additions": 34,
+ "deletions": 2,
+ "diffChars": 3041,
+ "event": "APPROVE",
+ "summary": "The change is small and looks correct by inspection: the new step runs before the cache step, the Node version is in both `key` and `restore-keys`, the prefix matches the key, and a cache miss still runs a full check. There are no blocking findings. The main concern is the evidence: the three attempts share one `github.run_id`, so attempt 3 was an exact-key hit that the old key would very likely also have produced, and no quoted log shows a cross-run `restore-keys` restore. The \"cold once\" comment also overlooks branch-scoped caches, since each PR can be cold until `main` has saved a cache for that Node version. I did not independently check the claims about Prettier's internals or the CI timings, which come from the PR's own account. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/ci.yml",
+   "line": 140,
+   "lineEnd": 142,
+   "side": "RIGHT",
+   "summary": "The attempt 1/2/3 experiment does not distinguish the new key from the old one, and the log it quotes does not show the `restore-keys` path working.",
+   "details": "The PR body presents attempt 3 of run 50046966788 (5.2s) as the case that was slow before this change. All three attempts share one `github.run_id`, and the key ends in `${{ github.run_id }}`, so the old key would very likely have given the same fast result:\n\n- Attempt 1 (old image) saves `…-<run_id>` with entries for its Node version.\n- Attempt 2 (new image) gets an exact hit on that key. It runs slowly because the entries are stale. `actions/cache` does not save again after an exact primary-key hit, so attempt 1's cache stays in place.\n- Attempt 3 (old image) gets an exact hit on attempt 1's cache and is fast.\n\nThe quoted attempt 3 log confirms an exact hit: the key ends in `-50046966788`, the run's own id. Separate runs never match exactly. They depend on the `restore-keys` prefix, and none of the quoted attempts shows a prefix restore. The 69.1s regression on `main` happened across different run ids, which this experiment does not reproduce.\n\nBy inspection, the new prefix is a correct leading substring of the new key, so I expect the fix to work and am not blocking on this. The claim in the PR body is stronger than its evidence, though. To close the gap, cite two separate runs (different run ids) on the same Node version, where the later one logs a restore from the earlier run's key, ideally with a run on the other image in between. Otherwise, reword the Testing section to say cross-run restore was not observed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/ci.yml",
+   "line": 120,
+   "lineEnd": 121,
+   "side": "RIGHT",
+   "summary": "The comment says the first run on a new image is \"cold once\", which overlooks GitHub's cache scoping by branch.",
+   "details": "The comment says \"the first run on a new image is cold once\", and the PR's Limits section repeats it. GitHub Actions caches are scoped by ref: a `pull_request` run can restore caches from its own PR ref and from the base or default branch, but not from other PRs. Until a run on `main` saves a cache for a given Node version, every open PR that lands on that image has its own cold run. The same applies after any change to `bun.lock` or the Prettier config, because the hash segment changes and each Node version must then be warmed again.\n\nThis affects only speed, not correctness. It matters because a reader who sees several cold PR runs during a rollout would wrongly conclude that the key is broken. Suggested wording: \"cold until a run on `main` (or an earlier run of the same PR) has saved a cache for that Node version\"."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 158589,
+  "completionTokens": 3149,
+  "cachedTokens": 70235,
+  "totalTokens": 161738
+ }
+}

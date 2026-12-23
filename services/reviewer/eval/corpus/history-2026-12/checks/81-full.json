@@ -1,0 +1,29 @@
+{
+ "id": 81,
+ "variant": "full",
+ "pr": 4035,
+ "at": "2026-12-23T07:07:43.948Z",
+ "seconds": 16,
+ "verdict": "REAL-SERIOUS",
+ "kind": "logic",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: logic | evaluateRun (verdict.ts 85-102) has no trial-count check, and probe.ts casts its CLI selections without validating them, then sets the exit code only from failed checks. `--repos nodebb --treatments public-config` uses valid names yet filters to zero plans and no required controls, so an otherwise healthy run exits 0. With the fixture repo, an unknown treatment falls through harnessFor in trial.ts to the stock adapter, and the undefined EXPECT_HOOKS entry (verdict.ts line 24) sends evaluate into the no-hooks-expected branch, which passes. I found no guard in the probe, trial or verdict code and no unit test for either case, and all of these files are new in this change; I read the code and did not run the probe.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/vercel_hooks/verdict.ts",
+   "line": 85,
+   "lineEnd": 102,
+   "side": "RIGHT",
+   "summary": "The probe exits 0 when it ran zero trials, and an unknown treatment name runs as an unconfigured stock adapter and passes.",
+   "details": "probe.ts only casts its CLI selections (`as Treatment[]` and similar) and never validates them. RunFacts and evaluateRun carry no trial count.\n\nZero trials: `--repos nodebb --treatments public-config` uses valid names, but the realTreatments filter leaves `plans` empty. requiredControls is then empty, no checkout is extracted, and the remaining run checks (MCP auth, clean stop, credential attempts, no errors) can all pass. The exit code depends only on failed checks, so it is 0, and summary.json is overwritten with an empty run.\n\nUnknown treatment: with the fixture repo, `--treatments pached` reaches the final return of harnessFor in trial.ts, which builds the stock adapter. EXPECT_HOOKS[\"pached\"] is undefined, so evaluate takes the `!want` branch and requires that no hook fired. No natural config is placed and no bare-CLI control is required, because both depend on `=== \"stock\"`. The row passes under the wrong name, so a mistyped run of the README's upgrade drift check is green without applying the patch.\n\nFix: reject unknown or empty selections before running, and add a run check that planned > 0 and completed === planned, with unit tests for both cases."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 67570,
+  "completionTokens": 1869,
+  "cachedTokens": 15444,
+  "totalTokens": 69439
+ }
+}

@@ -1,0 +1,44 @@
+{
+ "pr": 4366,
+ "merge": "5c813e7f1467830f74176cb16e46f4d0e0bae406",
+ "run": 2,
+ "at": "2026-12-23T03:09:42.820Z",
+ "seconds": 55,
+ "files": 15,
+ "additions": 629,
+ "deletions": 11,
+ "diffChars": 34124,
+ "event": "REQUEST_CHANGES",
+ "summary": "The job is small, cheap (one statistics query a day) and wired in consistently: the default-on list, the Minikube chart, the handoff instructions and the open-task check all hold up against the code. One problem should be fixed before merge. The stored reading does not say which database it came from and ignores `--state-file`, so a second Ops daemon or a changed connection makes the check report lifetime totals as one day's work, and in live mode file a wrong task. Two non-blocking points concern a single lowered counter discarding the whole window, and a comment that misdescribes the retry. No task spec was supplied, so no criteria were verified, and I did not run the tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/commands/ops/table-writes-tick.ts",
+   "line": 97,
+   "summary": "The stored reading is one fixed file per machine with no record of which database it came from, so a second Ops daemon or a changed connection turns lifetime totals into a \"per day\" finding.",
+   "details": "`readingFile()` always returns `<state dir>/ops-table-writes.json`, and `readingSchema` (`packages/domain/src/storage/table-writes.ts:16-20`) stores only `takenAt` and `tables`. Nothing ties a reading to a database or to a daemon.\n\nThe daemon design explicitly supports a second, hand-run daemon. `resolveOpsDaemonSettings` in `src/commands/ops/local-daemon.ts` accepts another port if `--state-file` names a separate file, and the option's help text says this is \"so a hand-run daemon shares no record with the supervised one\". This job breaks that: it ignores `--state-file`. It is also on by default (`LOCAL_DEFAULT_ENABLED_PREFIXES`), and with a fresh loop record it is due at once.\n\n**Failure 1: false finding**\n1. The supervised daemon stores a reading of the live database.\n2. Someone runs a second daemon under the same home against a dev or throwaway database. The counters are lower, so `compareReadings` returns `restarted`, and `keep()` replaces the baseline with the dev reading.\n3. The supervised daemon ticks again. All live counters are at or above the dev counters, and tables missing from the baseline count from zero (`before.tables[table] ?? none`). The result is `compared`, with the live database's **lifetime totals** reported as one day's work.\n4. If the window is under 12 hours, `too-early` keeps the dev baseline, so the false finding only moves to the next day.\n\nIn live mode this files a wrong task, which then also suppresses real findings while it stays open. Changing the configured connection from a small database to a larger one does the same without a second daemon. The module header says totals must not be judged, because they stay \"bad long after a repair\". This path judges them.\n\n**Failure 2: consumed baseline**\nWith the same database, a second daemon in dry-run logs the finding and moves the baseline forward. The live daemon then sees a shortened window (`too-early`) and files later than it should.\n\n**Suggested fix**\n- Store a database identity in the reading, for example `current_database()` with the database `oid` and the server's `system_identifier` where readable, or a hash of host, port and database name. Treat a mismatch as a new start, not as `compared`.\n- Also keep the reading beside the daemon's own state file, so that `--state-file` isolates it.\n- Add a test in which `before` comes from another database with lower counters, and assert that nothing is reported."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/storage/table-writes.ts",
+   "line": 104,
+   "lineEnd": 106,
+   "summary": "One table whose counter went down discards the whole day's comparison for every other table.",
+   "details": "`changes.some((change) => change.inserts < 0 || change.updates < 0)` returns `restarted` for the entire reading. A server-wide reset is only one cause. A migration that drops and recreates a single table, or `pg_stat_reset_single_table_counters`, lowers that one table's counters while all others remain valid.\n\nThe caller then stores the new reading, and a real finding on another table is lost for that window. The only trace is `outcome: \"restarted\"` at info level. The file comment (\"a new or restored database, or a crash\") does not mention this case.\n\nQuestion for the author: is losing the window acceptable here? If not, `pg_stat_database.stats_reset` or a majority of lowered counters could identify a server-wide reset, and a single lowered table could be skipped alone. Returning the names of the lowered tables in the `restarted` result would also make the case visible to callers."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/table-writes-tick.ts",
+   "line": 92,
+   "summary": "The comment says a failed filing is retried \"with the same figures\", but the retry comes a full interval later with a new reading and a longer window.",
+   "details": "Only the baseline is kept. `loop-host.ts` documents that \"a failed attempt counts as an attempt: the loop waits its full interval before trying again\". So the retry runs about 24 hours later, reads new counters and averages over about 48 hours.\n\nA one-day burst just above 50,000 updates can then fall below the limit and never be filed. The test `a task that cannot be filed is tried again with the same figures` does not show this, because its `read` stub returns the same `now` reading both times.\n\nPlease correct the comment and the test name to say that the older baseline is kept and the next window is longer."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 386483,
+  "completionTokens": 6541,
+  "cachedTokens": 282274,
+  "totalTokens": 393024
+ }
+}

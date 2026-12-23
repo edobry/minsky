@@ -1,0 +1,41 @@
+{
+ "pr": "4363",
+ "merge": "3261447a0",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/interceptor-aggregates-cache.ts",
+   "line": 427,
+   "side": "RIGHT",
+   "summary": "When the snapshot wait times out or the first refresh fails, `/interceptors/<name>` shows missing or false data without saying so, and never re-polls.",
+   "details": "The PR description says that when there is no result after the 15s wait, \"The page then says that the figures are not here yet.\" That holds for `/interceptors` and `/protection`, but not for the third consumer, the detail page.\n\n`getSnapshot()` can now resolve to `null` after `REQUEST_WAIT_MS`, or after a failed first refresh. `fetchGuardDetail` then still returns a normal, successful payload:\n\n- **Guard with window events:** `window.overrides` stays at the fabricated `{ total: 0, byEnvVar: {} }`, and `health`, `calibration` and `registry` are `null`. In `InterceptorDetailPage.tsx`, `ActivitySection` renders `InterceptorHealthPending` only when `!detail`. The override line, Calibration and Error streaks are therefore just omitted. The only trace is a missing \"snapshot computed\" line.\n- **Declared guard that has never fired:** `declaredOnlyRow` is undefined, so `row` is `null`. The page then states \"This name is unknown to the fire log and is not in the declared set the aggregates cover\", which is false. The declared set was simply not loaded.\n\nNeither state corrects itself on a timer. `useInterceptorDetail` has no `refetchInterval`, unlike `useInterceptorAggregates`, whose updated comment relies on the poll to pick up a late first result.\n\nThe null branch existed before, but this PR changes who meets it. The sweep used to refresh at boot, usually before anyone looked. Now the first viewer after a restart always triggers the cold scan and can hit the 15s limit.\n\n**Suggested fix:** when `snapshotComputedAt` is `null`, have the detail page show the pending text for the snapshot-backed fields, and in place of the \"unknown\" message. Also make `useInterceptorDetail` refetch while `snapshotComputedAt` is `null`. Add a `fetchGuardDetail` or page test with `getSnapshot` returning `null`; the new integration test covers only the populated case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/interceptor-aggregates-cache.ts",
+   "line": 427,
+   "side": "RIGHT",
+   "summary": "The fast, index-served detail read now waits for the full catalog scan, even when a last-good snapshot exists.",
+   "details": "`fetchGuardDetail` used to read the cached snapshot synchronously, so its latency was that of the single-guard queries (18.6ms per the file header). `getSnapshot()` is now inside the `Promise.all`. Any detail view that finds the snapshot older than five minutes therefore waits for the catalog refresh. The PR measures that at about 1.05s on 2M events, the code comment cites 6.4s on a loaded machine, and the cap is 15s.\n\nThe same applies to every request made while a refresh is slow or stuck. For up to `STUCK_AFTER_MS` (6 minutes), each poll waits the full 15s before getting the stale result that was already in memory.\n\nWaiting is reasonable when there is no snapshot, or when the last one is very old. Would a short wait be enough when a recent last-good result exists, at least on the detail path? If the current trade-off is intended, state the latency cost in the `fetchGuardDetail` doc comment, which still presents the detail path as live and index-served."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-interceptor-aggregates.ts",
+   "line": 226,
+   "lineEnd": 249,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: the changed live-verification script has only been run against a 3,000-event throwaway database.",
+   "details": "The PR body includes script output and openly says the live database is UNVERIFIED because the task rules forbid connecting to it. I am therefore not treating this as missing evidence.\n\nTwo things remain unproven until after the merge: the new `window-equality` check on the real corpus, and the drop in page reads (SC4). Please record the post-deploy output of this script and the before/after `guard_events` scan counts on the task, so the main performance claim is confirmed on production data."
+  }
+ ],
+ "summary": "The single-query rewrite looks sound: I found no error in the percentile interpolation, null handling or bin summation, and `OnDemandSnapshot` handles concurrency, backoff and late results sensibly with good tests. One issue blocks the merge. When the snapshot is unavailable, `/interceptors/<name>` silently drops overrides, health and calibration, or falsely says a declared guard is not in the declared set, and it never re-polls; this contradicts the PR's claim that the page says the figures are not here yet. Non-blocking: detail views now wait on the catalog scan, and live-database confirmation is still pending. No task spec was supplied, so no criteria were verified. I did not read `src/cockpit/sweepers.ts` or `src/cockpit/server.ts` beyond the diff, so the 30s widget-route timeout and the absence of leftover sweep references there are unchecked.",
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 322762,
+  "completionTokens": 6802,
+  "cachedTokens": 170877,
+  "totalTokens": 329564
+ },
+ "promptChars": 115927
+}

@@ -1,0 +1,29 @@
+{
+ "id": 20,
+ "variant": "full",
+ "pr": 4020,
+ "at": "2026-12-23T06:48:43.345Z",
+ "seconds": 39,
+ "verdict": "REAL-SERIOUS",
+ "kind": "config-or-deploy",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: config-or-deploy | services/cockpit/deploy.config.ts lines 14-15, added by this change, say the daemon does not restart on a checkout update, but `start_backend_watcher` in cockpit-tray/src-tauri/src/watcher_backend.rs sends `AutoRestart(DaemonId::Cockpit)` on any relevant change under `src/` or `packages/*/src`, and cockpit-tray/README.md (Backend auto-restart) says the same. Without `selfRestart`, `waitForLatestDeployment` and `localRestartRemedy` in packages/domain/src/deployment/local/adapter.ts fail a CLI wait at once and say 'waiting will not help', which is wrong after an ordinary backend merge. The post-merge hook effect is narrower than reported, because packages/domain/src/deployment/deploy-surface.ts maps `src/**` to minsky-mcp, not the cockpit. I could not read the supervisor.rs arm that handles `AutoRestart`; the restart step rests on the watcher code, its comments and the README.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/cockpit/deploy.config.ts",
+   "line": 14,
+   "lineEnd": 15,
+   "side": "RIGHT",
+   "summary": "The cockpit config says the daemon does not restart on a checkout update and omits `selfRestart`, but the tray restarts it whenever backend source changes.",
+   "details": "`start_backend_watcher` in cockpit-tray/src-tauri/src/watcher_backend.rs watches `src/` and every `packages/*/src`. On a relevant module change it sends `SupervisorCmd::AutoRestart(DaemonId::Cockpit)` after a 2s debounce, and a mid-turn session defers the restart by at most about 60s. cockpit-tray/README.md (Backend auto-restart) documents the same behaviour. A pull that brings in backend changes therefore restarts the tray-supervised daemon without anyone acting.\n\n`LocalSelfRestart` in packages/shared/src/deployment/config.ts exists to declare this, and its doc says to omit it only for a service that only a person restarts. Because it is omitted, `LocalDeploymentAdapter.waitForLatestDeployment` gives a CLI caller no wait budget and throws at once. `localRestartRemedy` then says 'waiting will not help' and tells the caller to restart from the tray menu. That is wrong for an ordinary backend merge checked with `--service cockpit`. The post-merge hook also puts the cockpit in its 'ask before restarting it' group whenever the cockpit is an affected service.\n\nThat hook path is narrower than the report implies: `src/**` maps to minsky-mcp in deploy-surface.ts, so the cockpit is listed only for its own deploy config files or broad-impact changes such as `infra/`.\n\nFix: declare `local.selfRestart`. Its `how` should name the real trigger (non-test .ts/.mts/.cts/.json changes under `src/` or `packages/*/src`, excluding `web/**`), and `expectWithinSeconds` should cover the 60s grace plus boot. Correct this header comment and the matching paragraph in docs/deployment-platforms.md."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 659787,
+  "completionTokens": 4941,
+  "cachedTokens": 526287,
+  "totalTokens": 664728
+ }
+}

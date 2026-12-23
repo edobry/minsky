@@ -1,0 +1,61 @@
+{
+ "pr": 3864,
+ "merge": "87498354b30806d33657495b15f96642079d6ee9",
+ "run": 1,
+ "at": "2026-12-23T03:20:50.604Z",
+ "seconds": 58,
+ "files": 7,
+ "additions": 233,
+ "deletions": 47,
+ "diffChars": 27253,
+ "event": "REQUEST_CHANGES",
+ "summary": "The main change is sound: live dispatch and boot recovery now share one trigger list, and readiness events are rechecked against current GitHub state before a review starts. One fix is needed before merge: `services/reviewer/README.md` still says the webhook returns 200 immediately regardless of timeouts, but a failed readiness lookup now returns 503 after a wait before the ACK. Non-blocking concerns are that recovery holds back unrelated interrupted reviews when a readiness event is in the group, and that the 503 path skips the documented operator event. Two questions remain open: whether anything redelivers after the 503, and whether a draft/ready toggle re-reviews an already-reviewed head. Coverage gaps: I did not read the early part of `runReview` in `review-worker.ts`, the start of `sweeper.ts`, or docs outside the reviewer service.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/README.md",
+   "line": 742,
+   "summary": "The README still says the webhook always returns 200 immediately when a GitHub call times out. This PR makes that false for `ready_for_review`.",
+   "details": "In the \"Observing timeouts\" paragraph of `services/reviewer/README.md`, the text reads:\n\n> \"The webhook returns 200 immediately on receipt regardless (ack-immediate); the sweeper catches missed reviews on its next pass, so GitHub-level retry is not required here.\"\n\nThis PR changes that behavior for readiness events:\n\n- `handlePullRequestEvent` now awaits `lookupReadiness(...)` before the ACK. The call is bounded by `cfg.githubTimeoutMs`, which defaults to 30s in `config.ts`.\n- If that lookup times out or fails, the `/webhook` catch block returns `503 \"readiness check unavailable\"` and leaves the receipt row at `received`.\n\nThe same paragraph says timeouts propagate through `runReview` and are logged as `review_error`. A `reviewer.readiness` timeout does neither. It surfaces as `webhook_dispatch_error`.\n\nThe PR edited two other places in this README but not this one. An operator diagnosing a readiness 503 would be told it cannot happen.\n\n**Fix:** document the exception here:\n- `ready_for_review` does a synchronous state check before the ACK.\n- A failed check returns 503 and leaves the delivery non-terminal.\n- The review is then picked up by the sweeper, by boot recovery within its age window, or by a redelivery."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/boot-recovery.ts",
+   "line": 387,
+   "lineEnd": 389,
+   "summary": "When the lookup fails, one readiness event in a PR's group also stops recovery of interrupted `opened`, `synchronize` and `reopened` reviews.",
+   "details": "`chooseRecovery` returns `{ review: null }` for the whole group if any candidate is `ready_for_review`. Before this PR, a failed lookup fell back to dispatching the newest event, so an interrupted review was not lost.\n\n**Failure scenario:**\n1. A PR is marked ready.\n2. The author pushes, producing a non-draft `synchronize` for a newer head.\n3. The process restarts with both rows non-terminal.\n4. GitHub returns a 502 during the recovery lookup.\n\nThe `synchronize` review used to be dispatched and is now left pending. Recovery runs only at boot and ignores rows older than `maxAgeMs` (30 minutes by default), so \"a later recovery\" may never happen.\n\nThe sweeper limits the impact where it is enabled, and `infra/index.ts` sets `SWEEPER_ENABLED` to `\"true\"`. That is why this is not blocking.\n\n**Suggestion:** hold back only when the newest candidate is a readiness event, and otherwise keep the previous fallback. The new tests cover only a group with a single readiness event, so please add a mixed-group case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/server.ts",
+   "line": 1618,
+   "lineEnd": 1623,
+   "summary": "The new 503 return skips the `webhook_processing_failed` event that is documented as the operator signal for non-2xx webhook responses.",
+   "details": "The early return sits above the block that emits `webhook_processing_failed`. The header of `webhook-events.ts` says non-2xx webhook responses are surfaced through that event, and that log alerting can subscribe to it. A failed readiness check now emits only `webhook_dispatch_error`, and the row stays at `received` with no `errorDetails`.\n\nThe branch also covers every non-signature exception thrown while handling a `ready_for_review` delivery, not just lookup failures. An unrelated programming error would be reported as \"readiness check unavailable\" and never marked failed.\n\n**Suggestion:** throw a typed error such as `ReadinessUnavailableError` from the lookup step and match on that type here. Other errors then keep the existing failure path. Emit the documented structured event before returning 503."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/server.ts",
+   "line": 1616,
+   "lineEnd": 1618,
+   "summary": "NEEDS VERIFICATION: does anything actually redeliver after this 503, or is the sweeper the real recovery path?",
+   "details": "The comment says the 503 will \"signal that the sender can retry without a new commit.\" I could not confirm from the repo that GitHub automatically redelivers failed App webhooks. My understanding is that redelivery has to be requested manually or through the API.\n\nIf so, nothing in this process retries the lookup after a brief GitHub error:\n- Boot recovery runs only on restart, within a 30-minute window.\n- The periodic sweeper is what rescues the review. It defaults to a 10-minute interval, is opt-in in code, and is enabled in `infra/index.ts`.\n\nDeployments without the sweeper would miss the review silently, which is the symptom this PR sets out to fix. Would a short bounded retry of `lookupReadiness` make sense? At minimum, the comment should name the sweeper as the backstop."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/server.ts",
+   "line": 763,
+   "lineEnd": 778,
+   "summary": "NEEDS VERIFICATION: does toggling a PR to draft and back to ready trigger a second full review of a head that was already reviewed?",
+   "details": "The live readiness check uses `staleReviewReason`, which looks only at open/closed state, draft flag and head SHA. It does not check whether the reviewer has already reviewed that head. Boot recovery does have such a check (`already_reviewed`).\n\n**Scenario:** a non-draft PR is reviewed at head X, converted to draft, then marked ready again with no push. The readiness event passes the check and reaches `startDetachedReview`.\n\nThe PR description says normal deduplication is preserved. The mechanism I could confirm is the in-flight marker, which `boot-recovery.ts` describes as arbitrating concurrent reviews, not completed ones. I did not read the part of `runReview` that would show whether it skips an already-reviewed head.\n\nIf it does not, each toggle costs another model review. Is a re-review intended here? If so, please say so in the README's Draft PRs section."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 471206,
+  "completionTokens": 7055,
+  "cachedTokens": 340722,
+  "totalTokens": 478261
+ }
+}

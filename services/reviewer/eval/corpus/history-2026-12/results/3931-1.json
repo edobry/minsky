@@ -1,0 +1,47 @@
+{
+ "pr": 3931,
+ "merge": "aa58beff624c927f6e9eb25e8e44fab708bab1e1",
+ "run": 1,
+ "at": "2026-12-23T02:53:17.366Z",
+ "seconds": 29,
+ "files": 9,
+ "additions": 216,
+ "deletions": 222,
+ "diffChars": 20697,
+ "event": "APPROVE",
+ "summary": "The extraction preserves behavior: I compared the four deleted pagers with `PaginationBar` and its call sites, and the class strings, disabled bounds, labels, early-return conditions and search-mode suppression all match. There are no BLOCKING findings. Three NON-BLOCKING notes cover untested widget-level wiring (especially `controlsHidden` in `MemoriesList` search mode), a visibility predicate still copied in three widgets, and the location and branch-based links of the screenshots. No task spec was supplied, so the PR's \"as the spec requires\" claim about keeping `text-small` vs `text-xs` could not be checked. I could not view the PNGs or run the test suite, and I did not read the Agents or Workstreams tests. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/widgets/MemoriesList.tsx",
+   "line": 1267,
+   "lineEnd": 1268,
+   "side": "RIGHT",
+   "summary": "The per-widget pager wiring, notably `controlsHidden={isSearching}`, is not exercised by the widget tests I read.",
+   "details": "The extraction moves behavior that used to live inside each pager (search-mode suppression, the early return, the noun) out to call-site props. `PaginationBar.test.tsx` checks the component when given those props, but not that the widgets pass the right ones.\n\n- `MemoriesList.test.tsx`: the search tests use one-record fixtures, so `pageCount` is 1 and the controls are absent whatever `controlsHidden` is. Deleting `controlsHidden={isSearching}` would leave that file passing.\n- `TaskList.test.tsx`: no assertion covers the pager, its `hidden` predicate or its label.\n\nI compared all four call sites with the deleted code by reading and they are equivalent today, so this is a regression-protection gap and not a defect. Suggested test: render `MemoriesList` in search mode with more results than the page size, then assert that the range label is present and `Previous page` / `Next page` are absent. I did not read the Agents or Workstreams test files for pager coverage."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/widgets/Workstreams.tsx",
+   "line": 678,
+   "side": "RIGHT",
+   "summary": "The visibility rule `pageCount <= 1 && filteredCount === totalCount` is still copied in three widgets.",
+   "details": "The same expression appears at the `hidden` prop in `Workstreams.tsx`, `TaskList.tsx` and `Agents.tsx`, always next to a `formatCountLabel(noun, filteredCount, totalCount)` call that takes the same counts. The markup is now shared, but this rule can still drift between widgets.\n\nA small helper beside `formatCountLabel`, or a thin count-label wrapper around `PaginationBar` taking `noun`, `filteredCount` and `totalCount`, would hold the rule once. `MemoriesList` would keep using the base component. This is a design preference; current behavior is correct."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/evidence/mt5359/tasks.png",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The screenshots add a new top-level evidence directory, and the PR body links to them through the task branch.",
+   "details": "Two points about the committed PNGs:\n\n1. `docs/evidence/` contains only `mt5359`, so this PR creates it. The repo already has `docs/verification/` (`mt-4795`, `mt-5360`) and `docs/render-evidence/`. Moving the files to `docs/verification/mt-5359/` would match the existing per-task naming.\n2. The PR body embeds them via `blob/task/mt-5359/...`. If that branch is deleted after merge, those images stop resolving. Links pinned to a commit SHA would avoid this."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 473013,
+  "completionTokens": 3558,
+  "cachedTokens": 352257,
+  "totalTokens": 476571
+ }
+}

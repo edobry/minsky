@@ -1,0 +1,66 @@
+{
+ "pr": 4053,
+ "merge": "97cdb974b3c69c73b5313b3c42667b7dc8ff10ca",
+ "run": 1,
+ "at": "2026-12-23T05:28:35.112Z",
+ "seconds": 70,
+ "files": 1,
+ "additions": 10,
+ "deletions": 4,
+ "diffChars": 2003,
+ "event": "APPROVE",
+ "summary": "The correction is right on its main point: a tray-spawned cockpit daemon exits 0 on SIGTERM, is classed as `CleanStop`, and is respawned without counting toward the restart-storm alert. The storm threshold (more than three in ten minutes), the five-second throttle and the memory-ceiling exemption also match the code. There are no blocking findings. The most useful follow-ups are the older \"no shutdown handler\" sentence that now contradicts this bullet, and the omitted no-child takeover path, which respawns after about 2 minutes and does count. Coverage gap: my file-read budget ran out before I reached the adopted-daemon and no-child branches of `poll_entry`, so I did not confirm the `processStartedAtMs` counting claim in code, and I did not check SIGTERM handling in the reviewer and ops daemons.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/CLAUDE.md",
+   "line": 193,
+   "lineEnd": 209,
+   "side": "RIGHT",
+   "summary": "The new \"daemons handle SIGTERM and exit 0\" contradicts \"The daemon has no shutdown handler (mt#4040)\" about 15 lines below in the same list.",
+   "details": "The new bullet says the daemons handle SIGTERM and exit 0. The sibling bullet at lines 207-209 still says: \"The daemon has no shutdown handler (mt#4040), so a mid-turn kill leaves no record that the turn was never checkpointed.\" An agent reading this list now gets two opposite statements about the same signal.\n\nThe new text is the correct one for the cockpit. `src/commands/cockpit/start-command.ts` registers `proc.on(\"SIGTERM\", cleanupAndExit)`, and `cleanupAndExit` ends in `process.exit(0)`. `cleanupSync` stops the sweepers and removes the state file. It has no explicit step that checkpoints a mid-turn driven session, so the older bullet's practical advice still looks right and only its stated reason is wrong.\n\nThe older sentence predates this PR and sits outside the replaced bullet, so I am not blocking on it. Suggested wording: \"The daemon's shutdown handler does not checkpoint driven turns (mt#4040), so ...\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/CLAUDE.md",
+   "line": 194,
+   "lineEnd": 199,
+   "side": "RIGHT",
+   "summary": "The \"three cases\" list omits the no-child takeover path, which also counts toward the storm alert and respawns only after a sustained outage.",
+   "details": "`handle_health_down_no_child` in `daemon_core.rs` respawns a daemon after more than `ADOPTED_TAKEOVER_POLL_THRESHOLD` failed polls. That is `HTTP_FAILURE_POLL_THRESHOLD * 2`, or about 2 minutes at 5s per poll. The test `no_child_sustained_outage_and_free_port_takes_over` asserts that this path pushes a restart timestamp and sets `last_process_started_at_ms` to `None`.\n\nTwo statements in the bullet are affected:\n\n- **Adopted daemon.** The text says each restart is \"seen as a changed `processStartedAtMs`\". If nothing else restarts the adopted daemon after the signal, the tray's takeover does. It is then counted by the takeover, with the baseline cleared, not by a changed start time.\n- **Throttled exit.** The text says the tray \"skips the immediate respawn\" but not what happens next. NEEDS VERIFICATION: does a throttled child then fall into this same no-child arm? If so, the daemon stays down for about 2 minutes and a clean stop ends up counted after all. I ran out of file reads before reaching that branch of `poll_entry`.\n\nThe delay matters to someone running the command: `RESTART_CONFIRM_BUDGET_MS` in `src/cockpit/daemon-restart.ts` is 75s, so `minsky cockpit restart` could report that no supervisor is present before the takeover fires. Consider adding a sentence on the takeover and its delay."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/CLAUDE.md",
+   "line": 196,
+   "lineEnd": 197,
+   "side": "RIGHT",
+   "summary": "\"A non-zero exit, or a death with no exit code, counts as a crash\" is broader than `classify_exit`.",
+   "details": "In `daemon_core.rs`, `classify_exit` returns `Crash` only when the port is free and no daemon of ours answers the re-probe. The other outcomes for a non-zero or missing exit code are:\n\n- `AdoptedIncumbent`, when our service already answers on the port.\n- `Conflict`, when a foreign listener holds the port.\n\n`handle_child_exit` pushes a restart timestamp only for `Crash`, and in both of these cases it does not respawn. Adding \"with the port free\" would make the sentence exact."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/CLAUDE.md",
+   "line": 193,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do the reviewer and ops daemons also exit 0 on SIGTERM?",
+   "details": "\"The daemons handle SIGTERM and exit 0\" covers every supervised daemon, and the tray's registry has four: `Cockpit`, `Mcp`, `Reviewer` and `Ops`. I confirmed the cockpit handler in `src/commands/cockpit/start-command.ts`. The PR's log evidence shows a SIGTERM exit 0 for the MCP daemon only; its reviewer sample is a `kill -9`. I did not check the reviewer or ops entrypoints. If either lacks a handler, its signalled restart would be classed as a crash. Either confirm both or name the daemons the sentence was checked against."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/CLAUDE.md",
+   "line": 200,
+   "lineEnd": 201,
+   "side": "RIGHT",
+   "summary": "The last sentence of the bullet has a stray mid-sentence line break.",
+   "details": "Line 200 is only \"counted events inside\", followed by \"ten minutes raise the alert.\" on line 201. It renders correctly, but the rest of the file wraps at about 100 columns. Reflow the two lines."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 519108,
+  "completionTokens": 9173,
+  "cachedTokens": 411879,
+  "totalTokens": 528281
+ }
+}

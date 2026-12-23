@@ -1,0 +1,65 @@
+{
+ "pr": 4190,
+ "merge": "d66de2cb3ec73f7358cf2167ce616cd3e6f800a8",
+ "run": 1,
+ "at": "2026-12-23T05:11:04.250Z",
+ "seconds": 67,
+ "files": 2,
+ "additions": 240,
+ "deletions": 88,
+ "diffChars": 14516,
+ "event": "REQUEST_CHANGES",
+ "summary": "Moving the simulation into a detached worktree addresses the reported failure, and the tests cover caller state well when conflict analysis or worktree removal fails. One finding blocks: the new handling for a failed `worktree add` and for merge errors other than exit 1 has no tests, and the `exec` option that could exercise it is unused. Non-blocking: a cleanup failure now discards a valid prediction and aborts `session_update`, and conflict analysis now depends on an unquoted `TMPDIR` path. Two pre-existing issues need follow-ups: `predictRebaseConflictsImpl` still has the same branch-switching defect, and add/add conflicts are reported as clean. No task spec was supplied, so I could not verify the SC/AT claims against their source, and I did not run the tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/git/merge-simulation.ts",
+   "line": 34,
+   "lineEnd": 45,
+   "side": "RIGHT",
+   "summary": "The new failure paths (`worktree add` fails, merge fails with something other than exit 1) have no tests, and the `exec` seam that would exercise them is never used.",
+   "details": "This PR adds two failure policies that no test in `merge-simulation.test.ts` reaches:\n\n1. **`removeSimulation` with `added === false` (lines 34-45).** This has four outcomes: `rmdir` succeeds, `ENOENT` returns, `ENOTEMPTY` falls through to `worktree remove --force`, and any other code rethrows. The code comment names a concrete trigger, a failing `post-checkout` hook that leaves a populated, registered worktree. Every new test gets past `worktree add`, so `added` is always `true` at cleanup.\n2. **The merge-error classification (lines 87-91).** The old code analyzed conflicts after *any* merge failure. The new code rethrows unless the failure is `kind: \"exit\"` with code 1. The comment says this stops an execution error from being \"mistaken for a clean prediction\". All rejection tests inject the failure through `analyzeConflictFiles`, which runs only after a genuine exit 1. If the line 91 guard were deleted, every test would still pass.\n\n`MergeSimulationOptions.exec` appears to exist for these cases, but no test in the file passes it. The production caller (`ConflictDetectionService.predictMergeConflicts`) passes only three arguments, so the option is currently unused.\n\nThis matters because the task is about what happens when a simulation step fails, and these are the untested failing steps.\n\n**Suggested fix:**\n- Use a real failing `post-checkout` hook in the fixture. Assert that the call rejects, the caller state is unchanged, and `git worktree list` is unchanged.\n- Pass an `exec` wrapper that rejects the `merge --no-commit` command with a killed or exit-128 shaped error. Assert that the same error is returned, the analyzer is not called, and the worktree is removed.\n- If `exec` is still unused after that, remove it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/git/merge-simulation.ts",
+   "line": 98,
+   "lineEnd": 110,
+   "side": "RIGHT",
+   "summary": "A cleanup failure now discards a successful prediction, which aborts `session_update` for diverged branches.",
+   "details": "Previously a cleanup failure was logged with `log.warn` and the prediction was still returned. Now, if `git worktree remove` fails after a *successful* simulation, line 109 throws and the computed `conflicts` are lost.\n\nThe effect reaches beyond previews. `smartSessionUpdate` calls `mergeWithConflictPrevention` for diverged branches, which calls `predictMergeConflicts` and then this function. A leftover temp directory therefore stops the real merge and push in `updateSessionImpl`.\n\nThe function's own doc comment says a leftover simulation \"has no branch that a later push can publish\", so the leftover is now much less dangerous than under the old design, while the response to it is stricter. The PR description says a failed cleanup names the worktree, but does not say that it blocks session updates.\n\nIs that intended? If not, consider returning a structured result that carries both the conflicts and the leftover worktree path, so the caller can decide. If it is intended, please state the effect on `session_update` in the PR description."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/git/merge-simulation.ts",
+   "line": 92,
+   "side": "RIGHT",
+   "summary": "Conflict analysis now runs under `TMPDIR`, but the analyzer's Git helper does not quote its working directory.",
+   "details": "`analyze(path)` calls `analyzeConflictFiles`, which calls `execGitWithTimeout(..., { workdir: repoPath })`. That helper in `packages/domain/src/utils/git-exec.ts` builds the command as `git -C ${workdir} ${command}` with no quoting.\n\nThe path used to be the session checkout. It is now `join(tmpdir(), \"minsky-merge-…\")`. If `TMPDIR` contains a space or shell metacharacter, every conflicting prediction will fail in `git status`, even when the repository path is safe. The commands in this file quote the same path with `safeShellQuote`, so only the analyzer step is exposed.\n\nThe missing quoting predates this PR, but the dependency on `TMPDIR` is new. The fix is to use `safeShellQuote(workdir)` in `execGitWithTimeout`. That helper is shared, so a follow-up is reasonable."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/git/rebase-conflict-prediction.ts",
+   "line": 176,
+   "lineEnd": 223,
+   "summary": "`predictRebaseConflictsImpl` still has the defect this PR fixes for merges: it simulates on a temporary branch in the caller's checkout.",
+   "details": "The sibling predictor still does the following in the caller's own checkout:\n\n- runs `checkout -b rebase-simulation-<ts>`\n- runs `cherry-pick --no-commit` and `reset --hard HEAD`\n- calls the same `analyzeConflictFiles(repoPath)`\n- on cleanup failure, only logs `\"Failed to clean up temporary branch\"`\n\nIf `analyzeConflictFiles` times out there, `cherry-pick --abort` is skipped. The `finally` block then tries to check out the feature branch with an unmerged index, which Git refuses. The caller is left on `rebase-simulation-*`, which is the same failure sequence the PR description gives as its motivation. The `reset --hard` can also discard staged caller changes.\n\nThis file is not touched by the PR, so it does not block. Please file a follow-up to move it to the same detached-worktree approach, ideally sharing the worktree setup and removal code."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/git/merge-simulation.ts",
+   "line": 88,
+   "lineEnd": 92,
+   "side": "RIGHT",
+   "summary": "An add/add conflict is still reported as a clean merge, because the analyzer skips `AA` entries.",
+   "details": "When both sides add the same path with different content, `git merge` exits 1 and `git status --porcelain` reports `AA`. The `switch` in `analyzeConflictFiles` handles only `UU`, `DU`, `UD`, `AU` and `UA`, and the default case is `continue`. `analyze(path)` therefore returns `[]`, and `predictMergeConflicts` reports `hasConflicts: false` with \"No conflicts detected. Safe to proceed with merge.\" `DD` is skipped in the same way.\n\nThe old code behaved the same, so this is not a regression. However, line 91 now establishes that Git exited 1, so an empty analyzer result at line 92 is contradictory and could be detected here. The real-merge path in `conflict-detection.ts` already matches `AA` and `DD`.\n\nSuggested follow-up: handle `AA` and `DD` in the analyzer, or throw when the merge exits 1 and no conflicts are found."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 298426,
+  "completionTokens": 8377,
+  "cachedTokens": 190246,
+  "totalTokens": 306803
+ }
+}

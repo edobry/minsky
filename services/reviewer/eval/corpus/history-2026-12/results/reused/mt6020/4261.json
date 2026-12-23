@@ -1,0 +1,65 @@
+{
+ "pr": "4261",
+ "merge": "fc9407e73",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/rules/corpus/task-status-workflow-protocol.mdc",
+   "line": 35,
+   "summary": "The by-hand table says `IN-PROGRESS` is set \"Only to return an `IN-REVIEW` task to rework\", which is false for `state-ops` and `umbrella` tasks.",
+   "details": "The lifecycle sentence and moves table are scoped to \"a normal (implementation) task\". The `## Allowed manual status changes in sessions` table has no such scope, and its new row uses the word **Only**.\n\nThe code and docs contradict that for two shipped kinds:\n\n- `packages/domain/src/tasks/workflows.ts`: `state-ops` has `READY: [\"IN-PROGRESS\", \"PLANNING\", \"CLOSED\"]`, with a comment that this is \"a LEGAL direct transition here (not reserved for session_start)\".\n- `packages/domain/src/tasks/workflows.ts`: `umbrella` has `PLANNING: [\"IN-PROGRESS\", \"CLOSED\"]`.\n- `docs/task-kinds.md` prescribes the `state-ops` walk as \"`tasks_status_set` READY → IN-PROGRESS → do the work\". It also says `session_start` **refuses** `state-ops` tasks.\n\nAn agent on a `state-ops` task that follows this rule is told not to make the by-hand move. The moves table points it to `session_start`, which refuses the kind. That leaves no documented way forward. The old row (\"Starting work on a task\") was correct for these kinds, so this is a regression.\n\nThe rule is in the `base` tier: `alwaysApply`, non-declinable, and shipped to every managed project. The PR description also says the code refuses `IN-PROGRESS` from `PLANNING` and `READY` without limiting that to `implementation`.\n\n**Fix:** scope the table to implementation tasks, or change the row to something like \"Implementation tasks: only to return an `IN-REVIEW` task to rework. `state-ops` and `umbrella` tasks: set by hand when work starts\". Apply it to both copies (`.minsky/rules/` line 31 and this file), recompile, and extend the test to check the non-implementation kinds."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/new-surface-design-pass.md",
+   "line": 4,
+   "summary": "The page header still says `calibration-first, recorder-only`, which contradicts the `## Posture` section this PR rewrote in the same file.",
+   "details": "The PR changes two passages in this file to say the guard is advisory and \"injects a warning on a match, never denies\". The header line was left as it was:\n\n```\n**Posture:** calibration-first, recorder-only · **Override:** `MINSKY_SKIP_NEW_SURFACE_DESIGN_PASS=1`\n```\n\nThe code injects: `run()` in `.minsky/hooks/new-surface-design-pass.ts` returns `additionalContext: buildDesignPassWarning(...)` on a match. The header is therefore false, and it is the first thing a reader sees. The PR description claims the detail pages \"that repeated a wrong posture\" were corrected, and this one is only partly corrected.\n\n**Fix:** change the header to `calibration-first (injects a warning, never denies)`, matching the wording used on `nonexistent-search-path-detector.md`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/hook-files.mdc",
+   "line": 50,
+   "summary": "`hook-files.mdc` now says consumer-account \"only warns\", but the same bullet still counts it among \"Five log-only surfaces\", and the linked detail page still calls it log-only.",
+   "details": "This PR defines *Log-only* in `hook-observers.mdc` as \"it records and shows the agent nothing\", and it corrects consumer-account to \"injects a warning\". Two places that describe the same surface were left contradicting that:\n\n1. **The same bullet in `hook-files.mdc`** (always loaded, and compiled into `CLAUDE.md` and `AGENTS.md`) still opens the list with \"Five log-only surfaces ride along\". Consumer-account is the fifth.\n2. **`docs/architecture/hooks/execution-evidence-merge-gate.md`**, which the corrected consumer-account entry names as the home of its mechanics, still says \"Five log-only calibration surfaces ride this gate\". It also says \"It deliberately has NO override of its own. A log-only surface has no decision to bypass\". That is the rationale this PR removed from `hook-observers.mdc` as wrong.\n\nIn `.minsky/hooks/require-execution-evidence-before-merge.ts`, all five surfaces push their `warning` into `allWarnings`. That array is written to `additionalContext`, or to the deny reason when the gate blocks. Under the PR's own definition, none of the five is log-only.\n\n**Fix:** change \"Five log-only surfaces\" to wording such as \"Five warn-only surfaces\" in `hook-files.mdc` and recompile. Make the matching correction in `execution-evidence-merge-gate.md`, including the override rationale."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/task-lifecycle-verification.mdc",
+   "line": 29,
+   "summary": "\"`block-subagent-bypass-merge.ts` denies the `PUT` for every agent\" leaves out the main agent's `MINSKY_FORCE_BYPASS` override.",
+   "details": "`decideBypassMerge()` in `.minsky/hooks/block-subagent-bypass-merge.ts` always denies subagents. For the main agent it returns `{ decision: \"allow\", why: \"override\" }` when `MINSKY_FORCE_BYPASS` is set. As written, the new cell reads as an absolute block.\n\nThat sits oddly with the rest of this rule, which describes `/verify-task` as the closeout wrapper for the bypass-merge path. It also hides why the second hook (`require-checks-on-bypass-merge.ts`) matters. Suggested wording: \"denies the `PUT` for every agent (the main agent can override with `MINSKY_FORCE_BYPASS`)\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/duplicate-signature-scan.md",
+   "line": 11,
+   "summary": "Several detail pages for guards now labelled \"injects\" still say only \"records, never denies\", so they do not mention the warning.",
+   "details": "The PR relabels these entries \"Calibration-first; injects (never denies)\" in `hook-observers.mdc`, but their detail pages were not updated:\n\n- `docs/architecture/hooks/duplicate-signature-scan.md`: \"**Enforcement:** calibration-first — records, never denies.\" The code returns `additionalContext: buildSignatureWarning(result)` on a match.\n- `docs/architecture/hooks/chained-verification-commands-detector.md`: \"**Enforcement:** calibration-first — records, never denies.\"\n- `docs/architecture/hooks/duplicate-check-search-provenance.md`: opens with \"Calibration-first (records, never denies)\", then says further down \"This guard INJECTS on `matched`\".\n\nThe sentences are incomplete rather than strictly false, so this is not blocking. With the new three-word vocabulary, though, \"records\" reads as log-only. Adding \"injects a warning\" to each line would finish the sweep."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/corpus.test.ts",
+   "line": 341,
+   "summary": "The third new test checks a hard-coded `from` map, not \"the state the rule names\", and it covers only the `implementation` kind.",
+   "details": "The test is titled \"allows by hand only statuses the code accepts from the state the rule names\", but the source states come from a literal map in the test. The rule's \"When\" column is never parsed. If someone changed the `IN-PROGRESS` row back to \"Starting work on a task\", the exact error this PR fixes, the test would still pass because it reads only the status column.\n\nEvery `validateStatusTransition(from, to)` call also omits `kind`, so the test cannot see that the row's \"Only\" is false for `state-ops` and `umbrella`.\n\n**Suggested change:** derive the source state from the row text where it is backticked (`TODO`, `IN-REVIEW`), and add a case for the kinds whose workflow permits a direct move to `IN-PROGRESS`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/hook-files.mdc",
+   "line": 50,
+   "summary": "The PR description lists `hook-files.mdc` under \"Seen and not changed\", but the diff changes it along with its compiled copies.",
+   "details": "The description says `hook-files.mdc` is \"always loaded, out of scope\" and \"still says `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge` applies to the consumer-account surface\". The diff edits that bullet in `.minsky/rules/hook-files.mdc`, `.cursor/rules/hook-files.mdc`, `CLAUDE.md` and `AGENTS.md`. The pre-change text shown in the diff was already \"log-only with no override\", so the quoted claim does not match the base either.\n\nThe description appears to predate the latest commits. An always-loaded instruction changed, and \"Instructions affected\" says the changes are \"Only in `task-status-workflow-protocol`\". Please update the description. Could you also confirm that the compile checks and test counts under `## Testing` were re-run after the `hook-files.mdc` edit?"
+  }
+ ],
+ "summary": "Most of the corrections I checked against code hold up, including the implementation lifecycle, `getTasks`, the shim's `client_failure` rows and `closeoutEvidenceFailureMessage()`. Three problems block merge. The shipped, always-applied status rule now says `IN-PROGRESS` is set by hand \"Only\" to return an `IN-REVIEW` task to rework, which is wrong for `state-ops` and `umbrella` tasks and leaves `state-ops` agents with no documented way to start work. The posture sweep is also incomplete: `new-surface-design-pass.md` contradicts itself, and `hook-files.mdc` and `execution-evidence-merge-gate.md` still call the consumer-account surface log-only. \n\n**Not covered:** no task spec was available, so I could not check the 33 listed rows or the SC/AT claims. My file-read budget ran out before I could confirm in code the \"log-only\" label on several detectors (including bare-prohibition, negative-existence, secret-request, constructed-identifier, spec-criterion-claim and operator-deferral) or the \"injects\" label on others (including `warn-stale-forward-reference`, main-workspace mutation and review-cadence).",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 699153,
+  "completionTokens": 9295,
+  "cachedTokens": 454472,
+  "totalTokens": 708448
+ },
+ "promptChars": 229138
+}

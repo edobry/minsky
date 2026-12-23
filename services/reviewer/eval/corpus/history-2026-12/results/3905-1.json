@@ -1,0 +1,75 @@
+{
+ "pr": 3905,
+ "merge": "9e325956f071b65e516fca7f6bf51ba0206ffa62",
+ "run": 1,
+ "at": "2026-12-23T06:23:55.650Z",
+ "seconds": 52,
+ "files": 19,
+ "additions": 1397,
+ "deletions": 1586,
+ "diffChars": 339745,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ID and date removal is thorough, but converting history to present tense introduced false statements about current behavior. `claim-provenance-scan.md` now says the three spec-write tools have no other PreToolUse guard, and that `--spec-file` writes are not handled; the code at HEAD contradicts both. `context-fill-gauge.md` quotes a rendered string the gauge no longer emits and inverts the reason for the ESTIMATED marker. These three passages need correcting before merge. Coverage: I read the full diff, but checked code only for `claim-provenance-scan`, `context-fill-gauge`, `criterion-reconciliation-scan`, the dispatch-intent writer and parts of `code-mechanism-assertion-detector`; present-tense claims in the other docs were not checked against their implementations.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/claim-provenance-scan.md",
+   "line": 22,
+   "lineEnd": 23,
+   "side": "RIGHT",
+   "summary": "The rewrite turns a historical measurement into a false present-tense claim that the three spec-write tools carry no other PreToolUse guard.",
+   "details": "The old text was scoped in time: the tools \"carried **no PreToolUse guard of any kind** before this one\". The new text says they \"carry **no other PreToolUse guard of any kind** (measured against `.claude/settings.json`). Only `tasks_create` is otherwise guarded.\" That is false at HEAD:\n\n- `.minsky/hooks/criterion-reconciliation-scan.ts` maps exactly `tasks_spec_patch`, `tasks_edit` and `tasks_spec_search_replace` in its `SPEC_TEXT_FIELD_BY_TOOL`. It explicitly does not scan `tasks_create`.\n- `docs/architecture/hooks/criterion-reconciliation-scan.md`, also edited in this PR, says it \"Fires on the three spec-WRITE tools\".\n- `.minsky/hooks/registry-matcher-pairs.ts` declares `claim-provenance-scan` as co-registered with `criterion-reconciliation-scan`, and calls the latter \"the eighth guard on this seam\". It also pairs it with `operator-deferral-artifact-surface-spec`.\n- This same doc later says `warn-unwired-task-relationship` \"runs on this same seam\".\n\nThe parenthetical now presents a stale planning-time measurement as current evidence.\n\n**Fix:** state the design reason without the exclusivity claim. For example: \"A guard bound only to `tasks_create` would miss these three tools; other guards on this seam ask different questions (see `registry-matcher-pairs.ts`).\""
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/claim-provenance-scan.md",
+   "line": 421,
+   "lineEnd": 427,
+   "side": "RIGHT",
+   "summary": "\"The inherited blind spot\" now says `--spec-file` writes are invisible and \"Not handled yet\", but the guard already reads the spec file.",
+   "details": "The section now states unconditionally that for `tasks_edit --spec-file`, \"`extractAuthoredSpecText` returns null and the guard records `skipped` — for every class\", that such a claim \"is invisible\", and \"Not handled yet: reading the spec file for the `--spec-file` path.\"\n\nThe code at HEAD does the opposite:\n\n- In `.minsky/hooks/claim-provenance-scan.ts`, `run()` calls `readAuthoredSpecTextForCall()`. Its docblock says it returns the prose \"inline OR from a referenced `specFile`\".\n- `.minsky/hooks/authored-spec-text.ts` maps `tasks_edit` to `specFile` and reads it through `readSpecFileFromDisk()`.\n- Only an unreadable file is skipped, with its own reason: `\"spec file named on this call could not be read\"`.\n\nThe old wording was conditional (\"until mt#4295 lands\"), so a reader could check that task and find it had landed. Removing the ID and adding \"Not handled yet\" turns a stale condition into a flat false statement with nothing to check it against. The guard file's own header comment is stale in the same way and was probably the source.\n\n**Fix:** describe the current behavior. `specFile` is read when it is inside the repo, is a non-empty regular file and is at most 512 KB. Otherwise the guard records `skipped` with the unreadable-file reason. Rename or drop the \"blind spot\" heading.\n\nPlease also re-check the other \"not handled yet\" / \"not implemented yet\" / \"open work\" phrases that replaced task IDs in this PR. I confirmed two of them: the comment pass's top-level `tool_use` gap, and the `dispatch-intent-writer.ts` duplication."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/context-fill-gauge.md",
+   "line": 189,
+   "lineEnd": 196,
+   "side": "RIGHT",
+   "summary": "The rewritten registration bullet quotes a rendered string the gauge no longer emits, and garbles why the ESTIMATED marker exists.",
+   "details": "The new text says, in the present tense, that the rendered id \"appends `assumed (model <id> not in the window table)`\". On main that string was described as the past rendering (\"which appended …\").\n\nIn `.minsky/hooks/context-fill-gauge.ts`, the comment in `buildGaugeLine()` names it as the old, replaced form: \"It used to ride on the window — `... assumed (model X not in the window table) tokens ...`\". The current output is `<pct>% ESTIMATED — <id> is not in the window table, so this is <n> tokens over an assumed <window>; …`. When no model id exists it reads `the transcript records no model id for this turn`.\n\nThe next sentence is also wrong: \"The fallback branch is long enough that the ESTIMATED marker reaches the PERCENTAGE rather than sitting on the denominator.\" Length does not cause the placement. The marker was deliberately put on the percentage so an agent cannot relay the number unqualified, and the branch is longer as a result. The rewrite inverts cause and effect and loses the design reason.\n\n**Fix:** quote the current rendering, and say the marker sits on the percentage because a caveat placed after the number was being ignored."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/context-fill-gauge.md",
+   "line": 206,
+   "side": "RIGHT",
+   "summary": "The cross-reference points to \"the `## Findings` above\", but this doc has no such section.",
+   "details": "The original pointed at mt#2531 \"and its `## Findings`\", which is a section of that task's spec. With the ID removed, the line reads \"The research pass behind the `## Findings` above\". I read the whole file at HEAD and it has no `## Findings` heading. Point to `## What it does NOT claim` and `## Thresholds`, where the figures appear, or drop the reference."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/duplicate-check-search-provenance.md",
+   "line": 136,
+   "lineEnd": 144,
+   "side": "RIGHT",
+   "summary": "Several Cross-references sections now list descriptions that cannot be followed to any target.",
+   "details": "Replacing IDs with prose left entries that name nothing a reader can open. Examples:\n\n- This file: \"The incident above · the named-query discharge · the general rule that a compliance record can assert a check that never ran\".\n- `duplicate-check-candidate-read.md`: \"the similarity-metric question, explicitly not this guard's · the standalone probe's health\".\n- `enumeration-scope-check.md`: \"a path argument is not proof the path was searched · … · the merge-seam venue is a different question\".\n- `constructed-identifier-batch-detector.md`: \"The batch pass and the consume-before-mint pass are the two passes above.\"\n\nA cross-reference without a target is noise. Keep the entries that name a file, ADR, rule or skill, and delete the rest."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/hooks/code-mechanism-assertion-detector.md",
+   "line": 236,
+   "lineEnd": 239,
+   "side": "RIGHT",
+   "summary": "The durable-artifact section says the pass is scoped to artifact-authoring tools only, but the code also covers git-tracked docs by path.",
+   "details": "The section says the pass is \"Scoped to artifact-authoring tools, NOT all write-class tools\". The comment above `ARTIFACT_TOOL_RE` in `.minsky/hooks/code-mechanism-assertion-detector.ts` says a git-tracked repo file (an ADR, a rule, a doc) written via `Write`/`Edit` is also covered, \"by the path-keyed branch this regex's builder runs alongside\" (`DURABLE_DOC_PATH_RE`). The omission was already on main. It suits a follow-up, or a one-line addition here since the paragraph is being edited anyway."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 797580,
+  "completionTokens": 6834,
+  "cachedTokens": 586334,
+  "totalTokens": 804414
+ }
+}

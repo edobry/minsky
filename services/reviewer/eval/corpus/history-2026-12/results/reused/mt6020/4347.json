@@ -1,0 +1,32 @@
+{
+ "pr": "4347",
+ "merge": "e6ef9756b",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/main.rs",
+   "line": 151,
+   "side": "RIGHT",
+   "summary": "When only the `ProcessType` step fails, the log says the Login Item could not be registered, although it was.",
+   "details": "`register_login_item()` can now fail in two different ways: `enable()` fails (nothing was registered), or `enable()` succeeds and `plutil` fails (the entry exists and will start the app at login, only at low priority). Both reach the same call-site prefix, so the second case is logged as:\n\n```\ncould not register Login Item: ProcessType not set, so the next login starts the app at low priority: ...\n```\n\nThe first half contradicts the second and could send an operator looking for a missing login entry. A neutral prefix at `cockpit-tray/src-tauri/src/main.rs:151`, such as `Login Item: {e}`, would fix it, with the `enable()` error carrying its own \"could not register\" text. This affects diagnostic wording only; the failure is still reported."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/launchd.rs",
+   "line": 7,
+   "side": "RIGHT",
+   "summary": "The module descriptions still say `launchd.rs` only detects and evicts legacy agents, but it now also owns login item registration.",
+   "details": "The header of `cockpit-tray/src-tauri/src/launchd.rs` (lines 1-3) reads \"launchd interop: detect and evict the legacy `com.minsky.cockpit` launchd agent\". The module index at the top of `cockpit-tray/src-tauri/src/main.rs` says `launchd: legacy launchd-agent detection/eviction`. This PR adds `register_login_item()`, which handles the tray's own current login entry rather than a legacy agent. A reader using the index to find where the login entry is written would skip this file. Adding \"and the tray's own login item\" to both descriptions is enough."
+  }
+ ],
+ "summary": "I found no blocking defects. The entry path built in `register_login_item()` uses the same app name the call site takes from `package_info()`, and `Cargo.lock` already lists `auto-launch` 0.5.0 as a dependency of `cockpit-tray`. The new test covers repeated rewrites, a failing `enable()` and an entry that cannot be changed. The two non-blocking findings are a misleading log prefix when only the `ProcessType` step fails, and module descriptions that no longer cover what `launchd.rs` does. Not verified here: no task spec was supplied, I did not read the source of the autostart plugin or `auto-launch`, and I saw only part of `docs/architecture/cockpit.md`. The PR itself states that `tauri build` and a real login were not tested, so check priority with `ps` after the next login.",
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 234884,
+  "completionTokens": 5037,
+  "cachedTokens": 160914,
+  "totalTokens": 239921
+ },
+ "promptChars": 53715
+}

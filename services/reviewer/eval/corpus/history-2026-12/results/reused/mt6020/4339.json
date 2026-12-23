@@ -1,0 +1,58 @@
+{
+ "pr": "4339",
+ "merge": "b58c66edf",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/agent-guidance-mechanisms.md",
+   "line": 97,
+   "lineEnd": 100,
+   "side": "RIGHT",
+   "summary": "\"A rule that no entry names is advice only\" is false: denying guards exist that `enforcement-mapping.ts` does not list, including one behind an always-on secrets rule.",
+   "details": "The guide says `enforcement-mapping.ts` \"lists the automatic checks\" and concludes \"A rule that no entry names is advice only.\" I read the mapping, `enforcement-lint-mappings.ts` and the guard registry, and that inference does not hold.\n\n- `.minsky/rules/terminal-command-best-practices.mdc` states: \"The file-read, process-listing and vendor-CLI channels are enforced by the `block-secret-file-read` guard\". That guard is registered with `denyCapable: true` in `.minsky/hooks/registry-command-string-guards.ts`. Neither the rule nor the guard appears in `ENFORCEMENT_MAPPINGS`.\n- `docs/architecture/hooks/block-bulk-process-kill.md` calls that guard \"the deterministic layer under\" `claim-confidence.mdc`. It is also `denyCapable: true`, and neither it nor `claim-confidence` is in the mapping.\n- `check-guessed-session-path` and `block-concurrent-bulk-mutation` also deny and are also absent.\n\nThe cause is structural. The mapping files the dispatcher entrypoints (for example `dispatch-pretooluse.ts`) under `NON_ENFORCEMENT_CLAUDE_HOOKS`, so the guards they fan out to are not listed individually.\n\n**Failure scenario:** a reader follows this section, finds no entry for the secrets rule, and concludes that nothing refuses. They may then build a duplicate guard, or treat the rule as unenforced. This is the page's main lookup instruction, so it needs to be right.\n\n**Fix:** say the mapping is incomplete. For example: \"A rule that no entry names has no check recorded here. Guards that run through the dispatcher are not listed; look in `.minsky/hooks/registry*.ts` and `hooks/` before calling a rule advice only.\""
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/agent-guidance-mechanisms.md",
+   "line": 77,
+   "lineEnd": 90,
+   "side": "RIGHT",
+   "summary": "The closed list \"A guard is lifted in one of three ways\" omits overrides the agent writes itself, such as the `[unverified-tests]` PR title tag.",
+   "details": "The section presents an exhaustive list: a switch, a grant, or a grant that rests on a person's answer. At least two shipped guards are lifted in another way:\n\n- The execution-evidence merge gate. `docs/architecture/hooks/execution-evidence-merge-gate.md` says: \"Override: `[unverified-tests]` title tag + follow-up task\". `enforcement-mapping.ts` agrees: it denies \"unless the title carries [unverified-tests]\". This is text in the pull request. It is not an env var set before launch, and it is not a grant with an end time.\n- The nested-fork guard. `enforcement-mapping.ts` says it denies \"unless a live dispatch-intent declaration already covers the calling session\".\n\nThis matters because the section is titled \"Who may permit an exception\". The missing category is the one where the agent permits itself by writing a marker, which is the weakest form of permission. It also sits awkwardly beside line 59-60, which says an agent's own statement cannot give permission.\n\n**Fix:** add a fourth item, such as \"A marker or declaration the agent writes itself, for example `[unverified-tests]` in a PR title\", and drop the closed count or make it match."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/agent-guidance-mechanisms.md",
+   "line": 113,
+   "side": "RIGHT",
+   "summary": "The guide reports a \"Decided\" definition of interceptor and guard that contradicts `interceptors.md`, the document it says settles the vocabulary.",
+   "details": "Line 32 says `interceptors.md` \"settles their vocabulary\", but this page restates that vocabulary incorrectly in two places.\n\n1. **Interceptor (line 113).** The page records as \"Decided\" that \"'Interceptor' is the word for hooks that act on an agent's work\". `interceptors.md` §1 defines an interceptor as an entity that \"occupies a declared point in a trajectory\", which \"can also be a commit, a pull request, or a domain command path\". Its §5 includes the reviewer bot and `ask-form-lint`, the latter marked \"no hook, no git\". It also says \"`hook` still names registration mechanics only\". The decision being cited explicitly separates the two words.\n2. **Guard (lines 20 and 89-90).** `interceptors.md` §4 defines a guard as an interceptor whose type includes \"**deny** (or **allow**)\", and lists \"The approved-Ask bridge\" as the `allow` example. This guide says \"Apart from guards, an approved ask can also allow one single command\" and links that same bridge. By the cited vocabulary the bridge is a guard. It also denies when the ask does not verify, per `ask-permission-bridge.md`. That undercuts line 87, \"It is the only guard that insists on a person's answer\".\n\n**Fix:** reword the status row to something like \"'Interceptor' is the word for anything that sits at a set point in an agent's work, a commit or a pull request and acts on it\". Then either describe the bridge as an allow-type guard, or state that this page uses \"guard\" more narrowly than `interceptors.md`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/agent-guidance-mechanisms.md",
+   "line": 20,
+   "side": "RIGHT",
+   "summary": "The Guard row lists only hooks, git hooks and CI checks, but Minsky commands also refuse in their own code.",
+   "details": "`enforcement-mapping.ts` has an `mcp-tool-logic` type marked `portable`: `guardProjectSetup()` rejects commands when the project is not configured, and `validateNoPrExists()` refuses a second `session_pr_create`. These refuse in every client, unlike the Claude Code hooks. Since the page's thesis is \"only a guard can refuse\", consider adding \"or a check inside a Minsky command\" to the row, so an author choosing where to put a guard sees the portable option."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md",
+   "line": 196,
+   "side": "RIGHT",
+   "summary": "ADR-024's References section still describes the guide in the present tense as holding the \"strength ordering\" this PR removes.",
+   "details": "The PR says ADR-024 is unchanged because it quotes the old guide as history. That holds for the Context section. The References entry is different: it describes `docs/architecture/agent-guidance-mechanisms.md` as \"the \\\"strength ordering\\\" + hook framework this ADR refines\". A reader following that pointer now reaches a page that calls the ordering misleading. The line number here is approximate.\n\nIf ADRs are treated as immutable, leaving it is defensible. Otherwise a short note such as \"(as it stood in June 2026)\" would be enough."
+  }
+ ],
+ "summary": "Replacing the single strength scale with \"does it arrive in time, and can something refuse?\" is a clear improvement, and the merge-override and `disable-model-invocation` claims I checked match the code. Three statements are contradicted by the repository and need correcting. `enforcement-mapping.ts` omits several denying guards, so \"a rule that no entry names is advice only\" is false; the \"three ways\" to lift a guard omit markers the agent writes itself; and the definitions of interceptor and guard conflict with `interceptors.md`. All three are small wording fixes. Not covered: no task spec was supplied, I could not open the Notion paper, and I could not search the whole repository for other references to the old scale.",
+ "fileToolCalls": 29,
+ "usage": {
+  "promptTokens": 407888,
+  "completionTokens": 8739,
+  "cachedTokens": 266366,
+  "totalTokens": 416627
+ },
+ "promptChars": 62829
+}

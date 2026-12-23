@@ -1,0 +1,47 @@
+{
+ "pr": 3825,
+ "merge": "31e10a1e38c20647f4c52c40079c0f76dbbcebb7",
+ "run": 1,
+ "at": "2026-12-23T06:27:36.958Z",
+ "seconds": 28,
+ "files": 6,
+ "additions": 120,
+ "deletions": 204,
+ "diffChars": 14446,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues. The three aliased schemas match the removed definitions field for field, including `consumersFound`'s `.default([])`, and the new runtime import adds no cycle because `output-tools.ts` imports only `zod`. The extracted `fetchBotReviews` and `fetchPr` bodies match the deleted copies, and all four scripts import them correctly. Non-blocking notes cover the undocumented risk that tightening a tool-arg schema would invalidate stored provenance, an orphaned section banner, and two pre-existing near-duplicate fetchers in `replay-severity.ts` and `replay-structural-output.ts`. No task spec was available, so I reviewed against the PR description only; I could not run the typecheck or tests, and the author states the replay scripts were not run.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/review-provenance.ts",
+   "line": 14,
+   "lineEnd": 18,
+   "side": "RIGHT",
+   "summary": "The coupling comment omits the backward-compatibility hazard: tightening a tool-arg schema will now make already-posted provenance blobs parse to `null`.",
+   "details": "`parseProvenance()` reads blobs embedded in review bodies that were posted earlier, and its `catch` turns any schema failure into `null` for the whole blob, not just the failing entry. With the aliases, a later prompt-side tightening in `output-tools.ts` would silently invalidate historical provenance. Examples are `.max()` on `summary`, a new required field, or a removed `kind` value. An author editing `output-tools.ts` gets no hint of this, because the only note is in `review-provenance.ts`.\n\nThis file already treats legacy blobs as a real constraint: `synthesizedBlocking` has `.default(0)` specifically so that \"legacy provenance blobs serialized before this field existed still parse\".\n\nThe schemas are field-identical today, so nothing regresses in this PR, and the coupling is a declared design choice. Suggested follow-up:\n- Extend the comment to say that changes to the aliased schemas must stay backward-compatible with stored blobs.\n- Say why `DocImpactEntrySchema` is not aliased (the args schema uses `z.string().min(1)` in `affectedDocs`, which is stricter). Otherwise the next dedupe sweep may alias it and introduce this failure.\n- Consider a `parseProvenance()` test over a frozen literal legacy blob. The existing round-trip tests build their input from the current types."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/replay-composition-convergence.ts",
+   "line": 96,
+   "lineEnd": 100,
+   "side": "RIGHT",
+   "summary": "The `GitHub helpers` section banner is now empty after `fetchBotReviews` was extracted.",
+   "details": "The extraction removed everything under the `// GitHub helpers` banner in this file, so it is immediately followed by the `// Adapter: parsePriorBodyFindings → FindingForDetection` banner. Delete the orphaned three-line banner. The equivalent banner in `replay-diff-scope-bounded.ts` is still valid because `fetchPrDiff` and `fetchDiffBetween` remain there. This is cosmetic only."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "services/reviewer/scripts/replay-severity.ts",
+   "line": 349,
+   "summary": "Two near-copies of the newly shared fetchers remain in sibling replay scripts.",
+   "details": "A sweep of the sibling replay scripts for the same pattern found two copies this PR does not consolidate:\n\n- `replay-severity.ts`: `fetchAllBotReviewsForReplay` has the same pagination, mapping, filter and sort as `fetchBotReviews`. It differs only in hard-coded `OWNER`/`REPO` and in casting `state` to `PriorReview[\"state\"]`. The doc line dropped from `replay-composition-convergence.ts` (\"Same as replay-severity.ts's fetchAllBotReviewsForReplay\") was the only pointer between the two copies.\n- `replay-structural-output.ts`: `fetchPRForReplay` makes the same two requests as `fetchPr` and returns a strict subset of `PrContext`.\n\nBoth predate this PR and fall outside the pairs its description names, so they do not block. The header of `replay-github.ts` says the replay scripts \"share these instead of each carrying a copy\", which is not yet true for these two. A follow-up could migrate them; `replay-severity.ts` would need the `state` type reconciled."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 368361,
+  "completionTokens": 3605,
+  "cachedTokens": 254625,
+  "totalTokens": 371966
+ }
+}

@@ -1,0 +1,55 @@
+{
+ "pr": "4327",
+ "merge": "cf7d8f702",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/child_exit.rs",
+   "line": 74,
+   "lineEnd": 75,
+   "summary": "An exit with code 0 while the port is still held but not answering is classified `CleanStop`, so a replacement is started against a held port.",
+   "details": "`served_by_another` keeps looping while `port_held(..)` is true and returns `false` when `grace` runs out. `poll_step` then computes `held` and passes it to `classify_exit`. That function matches `Some(0) => ExitClass::CleanStop` before `_ if port_held => ExitClass::Conflict`, so `held` has no effect on a code-0 exit.\n\n`handle_child_exit` then asks for `ChildExitEffect::Spawn`, and `do_spawn` has no port check of its own.\n\nFailure scenario: the reviewer wrapper exits 0 while its server still holds `*:3000` and does not answer within two seconds, for example because it is hung or too slow on a loaded machine. The tray starts a second reviewer that cannot bind.\n\nThis conflicts with the PR description's rule that the tray \"may start a replacement only when the port is free\". The match order in `classify_exit` is older than this PR. The new grace loop does wait on this exact condition and then discards the result. No new test covers exit 0 with a held, silent port.\n\nSuggested fix: when `held` is still true after the grace, return a distinct outcome (or `Conflict`) for exit 0 too, so the no-child path takes over once the port is free. Add a `poll_step` test with a leftover worker that holds the socket without answering."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 2035,
+   "lineEnd": 2036,
+   "summary": "The sibling \"unresponsive while its process is still alive\" alert still multiplies the poll count by five seconds.",
+   "details": "The PR replaces `consecutive_http_failed * POLL_INTERVAL` with measured time in both places in `handle_health_down_no_child`. The same calculation remains in the `PollStep::NotServing` arm:\n\n```rust\nlet sustained_secs =\n    sup.daemon.consecutive_http_failed as u64 * POLL_INTERVAL.as_secs();\n```\n\nWith the 14.6 s poll rounds described in this PR, the first alert (13 failed polls) would say 65s when about 175s had passed since the first failed poll.\n\n`http_failing_since` is set by `note_failed_poll` just before this `match`, so the correct value is already available. A small shared helper on `SupervisedDaemon`, such as `outage(now) -> Duration`, would serve this arm and `handle_health_down_no_child`, and would prevent the two from drifting again."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 1281,
+   "summary": "Stop and Restart of an adopted reviewer still use the loopback-only checks, so they can report success without stopping it.",
+   "details": "The PR description says that `port_in_use` and `pid_on_port` cannot see a listener on `*:3000`, and leaves the start, stop and restart paths unchanged. The consequence for an adopted reviewer is worth recording:\n\n- `native_drain::begin` finds its target through `listener()`, which calls `pid_on_port`. For a `*:3000` listener that gives `None`, so no drain starts and no signal is sent.\n- `stop_entry` then evaluates `!port_in_use(port)`, which is `true` beside a wildcard listener, so the port counts as released.\n- Stop shows \"stopped\" while the reviewer keeps running. Restart calls `do_spawn` against the held port.\n\nThis PR did not introduce the fault. It does keep adoption as the intended result for a worker that goes on serving (`a_worker_that_goes_on_serving_is_adopted`), and that is the state in which these controls do not work. `serving_pid` and `port_held` now provide the needed answers. I suggest a follow-up task that moves these paths onto them."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/child_exit.rs",
+   "line": 120,
+   "lineEnd": 129,
+   "summary": "NEEDS VERIFICATION: does the `0.0.0.0` bind probe detect the real Bun reviewer, or only an IPv4 wildcard listener?",
+   "details": "`port_held` binds `Ipv4Addr::UNSPECIFIED` and its comment says this is \"the address the daemon binds itself\". `services/reviewer/src/server.ts` calls `Bun.serve({ port: cfg.port, ... })` without a `hostname`, so the address and socket family are Bun's default and are not set in this repository.\n\nThe tests use a Python server on `0.0.0.0` and a Rust `Ipv4Addr::UNSPECIFIED` listener. The `lsof` sample `n*:3000` does not show the family, because `-F pn` leaves the type out.\n\nIf Bun opens a dual-stack IPv6 socket, does an IPv4 wildcard bind on macOS still fail with `EADDRINUSE`? I could not check this. If it does not fail, the takeover guard would again call a slow reviewer's port free, now after 45 seconds. One check of `port_held` against a running reviewer would settle it. Setting `hostname` explicitly in `server.ts` would make the assumption hold by construction."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/daemon_core.rs",
+   "line": 708,
+   "lineEnd": 716,
+   "summary": "NEEDS VERIFICATION: does `contract/README.md` §2 need to mention the new `lsof` query that is not limited to loopback?",
+   "details": "A test comment in this file says `contract/README.md` §2 pins the port-holder detection rules shared by the Rust and TypeScript implementations. `serving_pid` adds a second lookup with different rules: it queries `-iTCP:<port>` on all interfaces and filters the addresses afterwards in `parse_serving_pid`.\n\nI could not read `contract/README.md` before my file budget ran out. If §2 describes the loopback-scoped query as the only permitted form, it should also describe this lookup and explain why its address filter avoids the mt#3785 problem."
+  }
+ ],
+ "summary": "The core fix is sound: once the child has been reaped, `poll_step` ignores the earlier health answer, probes again and checks which process is serving, and the takeover wait is now measured in real time. I found no blocking defect. The main non-blocking points are that a code-0 exit with a held but silent port still starts a replacement, and that the sibling \"unresponsive\" alert still multiplies polls by five seconds. Stop and Restart of an adopted reviewer remain unreliable because of the older loopback-only checks, which deserves a follow-up task. Coverage gaps: I reviewed the whole diff but read `supervisor.rs` and `daemon_core.rs` only in part, could not read `contract/README.md`, and did not confirm the wildcard bind probe against a real Bun listener. By the PR's own account, `tauri build`, the macOS CI job and the installed app were not exercised.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 580968,
+  "completionTokens": 12721,
+  "cachedTokens": 428523,
+  "totalTokens": 593689
+ },
+ "promptChars": 107160
+}

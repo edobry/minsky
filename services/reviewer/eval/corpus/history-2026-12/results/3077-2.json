@@ -1,0 +1,66 @@
+{
+ "pr": 3077,
+ "merge": "c48e8b0e210589522ce1a5040c3a34a11c26c1b2",
+ "run": 2,
+ "at": "2026-12-23T02:43:49.363Z",
+ "seconds": 55,
+ "files": 6,
+ "additions": 259,
+ "deletions": 23,
+ "diffChars": 44797,
+ "event": "REQUEST_CHANGES",
+ "summary": "The matcher change looks sound: the bare-`env` path is narrow, the `delete` carve-out leaves existing `process.env` behavior alone, and I confirmed that all sixteen registered vars are read where their comments say. One issue blocks merge: the new docblock in `environment.ts` says no `.ts` file reads `MINSKY_SESSIONDB_POSTGRES_URL`, but `services/reviewer/src/db/client.ts` and `services/reviewer/scripts/reconcile-schema.ts` both read it as a live database connection variable. The non-blocking findings cover wrong counts in the registration rationale, stale comments in the rule file, a garbled sentence in the rule docs, and an overstated coverage claim. The blocking fix is a comment correction only. No task spec was provided, so I verified no spec criteria, and I could not run the tests or lint.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/configuration/sources/environment.ts",
+   "line": 223,
+   "lineEnd": 233,
+   "side": "RIGHT",
+   "summary": "The new registry docblock says no `.ts` file reads `MINSKY_SESSIONDB_POSTGRES_URL`, but the production reviewer service and its recovery script both read it.",
+   "details": "The added docblock uses this var as its \"worked example\" of an entry without a read site: \"no `.ts` file reads it (sessiondb was retired in mt#1610), and its entry is load-bearing precisely for that reason.\" At HEAD that is false:\n\n- `services/reviewer/src/db/client.ts`, `resolveConnectionString()`: `process.env.MINSKY_PERSISTENCE_POSTGRES_URL || process.env.MINSKY_SESSIONDB_POSTGRES_URL || process.env.MINSKY_POSTGRES_URL`.\n- `services/reviewer/scripts/reconcile-schema.ts`, `resolveConnectionString()`: `const sessiondb = process.env.MINSKY_SESSIONDB_POSTGRES_URL;`. This is the first name tried, and the script does not read the canonical `MINSKY_PERSISTENCE_POSTGRES_URL` at all.\n\nThe cited `services/reviewer/DEPLOY.md` also says the service falls back to this name through `src/db/client.ts`.\n\n**Why it matters:** the comment sits in the canonical env-var registry and tells maintainers that a live database connection variable is dead in code. Someone could act on that by removing the var from Railway or from the runbook. If it is the only connection var set, the reviewer falls through to `postgresql://localhost:5432/minsky`, which `DEPLOY.md` says crash-loops the container. The likely cause is a search limited to the trees the rule scans, since `services/` is excluded.\n\n**Fix:** correct the example. For instance: \"no file in the trees this rule scans reads it; `services/reviewer/src/db/client.ts` and `scripts/reconcile-schema.ts` still do, as a legacy fallback.\" Alternatively, choose a var that really has no reader. The general point, that registration does not depend on a read site, can stay."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/configuration/sources/environment.ts",
+   "line": 496,
+   "lineEnd": 509,
+   "side": "RIGHT",
+   "summary": "The rationale comment miscounts its own registrations: there are six `DISABLE_`/`FORCE_` switches rather than five, and fifteen vars in `src/mcp/**` rather than nine.",
+   "details": "Checked against the sixteen entries directly below the comment and their read sites:\n\n- **Switches.** The comment says \"The five DISABLE_/FORCE_ switches ... gate runtime exit watchers.\" The list has six: `MINSKY_MCP_FORCE_MEMORY_CEILING_EXIT`, `MINSKY_MCP_DISABLE_MEMORY_CEILING_EXIT`, `MINSKY_MCP_DISABLE_PARENT_DEATH_EXIT`, `MINSKY_MCP_FORCE_NEVER_CONNECTED_EXIT`, `MINSKY_MCP_DISABLE_NEVER_CONNECTED_EXIT` and `MINSKY_MCP_DISABLE_MEMORY_CAPTURE`. The sixth gates the diagnostic capture watcher in `src/mcp/memory-capture.ts`, which is not an exit watcher, so the stated rationale does not cover it. `tunable` still looks right for it because it is not a hook-guard override.\n- **Location.** The comment says \"nine of them sit in `src/mcp/**`.\" Nine is the `orphan-exit.ts` count. Adding four in `memory-capture.ts` plus `MINSKY_LOCAL_MCP_TOKEN_PATH` and `MINSKY_SHIM_DAEMON_URL` gives fifteen. Only `MINSKY_HOOK_SOURCE_DIR` is outside that tree.\n\nSuggested fix: correct both counts and extend the rationale to the capture switch."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "eslint-rules/no-unregistered-minsky-env-var.js",
+   "line": 1,
+   "lineEnd": 6,
+   "side": "RIGHT",
+   "summary": "The rule file's own comments are stale after the widening: the header still describes only `process.env.MINSKY_*` reads, and an inline comment says 10 vars where the PR found 16.",
+   "details": "- The `@fileoverview` still reads \"catch new `process.env.MINSKY_*` reads in src/\". It mentions neither the bare-`env` shape nor writes, which now report too.\n- The comment directly above `MemberExpression(node)` still reads \"Match: process.env.MINSKY_FOO_BAR (MemberExpression where .object is process.env ...)\".\n- The new comment above `isBareEnv` says \"10 vars accumulated unregistered\". The same file's scope note says \"16 dispositions\", and the test file and PR description also say 16. The 10 looks like a leftover from an earlier measurement.\n\nSuggested fix: update the header and visitor comment to cover both object shapes, and change 10 to 16."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/eslint-custom-rules.mdc",
+   "line": 29,
+   "side": "RIGHT",
+   "summary": "The inserted clauses split the rule sentence, so \"otherwise the ... parser will reject it at boot\" now follows the `scripts/` exclusion instead of the registration requirement.",
+   "details": "The sentence used to read \"must be registered in ... `environment.ts`; otherwise the env-var-to-config dot-path parser will reject it at boot\". It now reads \"...`environment.ts`; a `delete env.MINSKY_FOO` scrubs ... and is not flagged; `scripts/` is deliberately still unscanned (mt#4223); otherwise the ... parser will reject it at boot\". The consequence no longer attaches to the requirement it explains.\n\nThe text also omits that `delete process.env.MINSKY_FOO` still reports, which the rule's `docs.description` does state.\n\nSuggested fix: move the `delete` and `scripts/` notes after the \"otherwise ...\" clause, add the `process.env` contrast, and regenerate the `.claude` and `.cursor` copies."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "eslint-rules/no-unregistered-minsky-env-var.js",
+   "line": 126,
+   "lineEnd": 138,
+   "side": "RIGHT",
+   "summary": "The description claims coverage of \"all statically-resolvable forms\", but destructuring and TypeScript-wrapped `env` objects are statically resolvable and still not matched.",
+   "details": "The visitor handles only `MemberExpression` nodes whose object is exactly `process.env` or an `Identifier` named `env`. These shapes are therefore missed without any signal:\n\n- `const { MINSKY_FOO } = env;` and `const { MINSKY_FOO } = process.env;` (an `ObjectPattern`, with no `MINSKY_*` member access)\n- `env!.MINSKY_FOO` and `(env as Record<string, string>).MINSKY_FOO` (the object is a `TSNonNullExpression` or `TSAsExpression`)\n\nThe destructuring gap predates this PR. I did not find an existing site that uses any of these shapes, so this is not evidence of a current unregistered var. This PR exists because the rule had an undocumented blind spot, so the description should list the shapes it does not cover, or a follow-up should add an `ObjectPattern` visitor."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 383493,
+  "completionTokens": 7151,
+  "cachedTokens": 270408,
+  "totalTokens": 390644
+ }
+}

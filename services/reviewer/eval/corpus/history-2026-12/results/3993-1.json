@@ -1,0 +1,67 @@
+{
+ "pr": 3993,
+ "merge": "772cce3662700cb00f614a8295a92f6cd7b9d2b1",
+ "run": 1,
+ "at": "2026-12-23T06:35:50.089Z",
+ "seconds": 75,
+ "files": 16,
+ "additions": 2695,
+ "deletions": 220,
+ "diffChars": 127034,
+ "event": "REQUEST_CHANGES",
+ "summary": "The event selection, row cursor and ownership checks look sound, and I found no new defect in the areas fixed in rounds 1 to 3. The production forge factory has two gaps that the injected test doubles hide: it rejects the documented path form of `repo` (and the `owner/name` form the tests use), and it ignores the GitHub App service account, so App-only deployments cannot use the fallback. In both cases, and on any forge outage, `session pr list --task` still returns an empty success, which is the misleading answer this PR set out to remove. These three findings should be fixed before merge; two further findings are non-blocking. No task spec was supplied, so I could not verify the success criteria or the recorded criterion 8 deviation, and I did not check for other consumers of the now-optional `sessionId` outside the files I read.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/session/commands/task-pull-request-lookup.ts",
+   "line": 507,
+   "lineEnd": 514,
+   "side": "RIGHT",
+   "summary": "The session-free lookup treats `repo` as a GitHub URL, but both commands document it as a repository path, so `task` plus `repo` always fails for a path or `owner/name`.",
+   "details": "`createGithubTaskPrForgeLookup` passes `options.repo` to `resolveRepositoryAndBackend({ repoParam })`. That function (`packages/domain/src/session/repository-backend-detection.ts`) does no path or shorthand resolution. It calls `detectRepositoryBackendTypeFromUrl(repoParam)`, which throws `Unsupported repository forge for URL: ...` unless the string contains `github.com`, `gitlab.com` or `bitbucket.org`.\n\nBoth `sessionPrGetCommandParams.repo` and `sessionPrListCommandParams.repo` are `commonSessionParams.repo`, described as **\"Repository path\"**. `resolveSessionContext` also uses the same value as `workingDirectory`.\n\n**Failure scenario:** `session pr get --task mt#5427 --repo /path/to/checkout` for a merged task.\n- The factory throws, and both forge reads are replaced by `unavailable`.\n- `get` reports \"No pull request found\" although the event record names the PR.\n- `list` returns an empty success, which is the bug this PR is meant to fix.\n- With a live session, the same `--repo` value works.\n\nThe tests hide this. They pass `repo: \"example/repo\"` and assert only that the string reaches an injected fake factory. The production factory throws on that exact value, because it contains no `github.com`.\n\n**Fix:** resolve `repo` by its documented meaning. For a filesystem path, read that checkout's `origin`, for example with `resolveRepositoryAndBackend({ cwd: repo })`. Expand `owner/name` shorthand, and keep accepting URLs. Extract the repo-to-`{owner, repo}` step as a function with injected deps, and test it with a path, a shorthand and a URL."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/session/commands/task-pull-request-lookup.ts",
+   "line": 517,
+   "lineEnd": 525,
+   "side": "RIGHT",
+   "summary": "The forge client reads only `github.token` and ignores the configured GitHub App service account, so the lookup cannot work on App-only deployments.",
+   "details": "The factory throws `no GitHub token is configured` whenever `getConfiguration().github.token` is empty. The repository's normal auth path does not require that token. `createRepositoryBackend` (`packages/domain/src/repository/index.ts`) uses `cfg.github?.token || \"\"` and builds `createTokenProvider(cfg.github || {}, userToken)`, which selects `GitHubAppTokenProvider` when `github.serviceAccount` is set.\n\nThe App-only setup is documented:\n- `docs/github-app-bot-setup.md`, Option C (hosted/containerized), sets only `MINSKY_GITHUB_APP_PRIVATE_KEY`, `MINSKY_APP_ID` and `MINSKY_APP_INSTALLATION_ID`.\n- `docs/changeset-command-reference.md` calls the service account \"the recommended path\" and says it is \"the same authenticated channel `session pr *` commands already use\".\n\n**Failure scenario:** on such a deployment, `session pr list --task X` works while the session exists, because it goes through `createRepositoryBackendFromSession` and the token provider. After merge cleanup the new path has no client, so `list` returns `[]` and `get` returns not-found, even with a valid `pr.merged` event.\n\nThe live verification ran in an environment where `github.token` was evidently set, so it could not show this.\n\n**Fix:** get the token through `createTokenProvider(cfg.github ?? {}, cfg.github?.token ?? \"\")` and its service token, as the repository backend does. Fail only when neither credential is configured."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/session/commands/pr-list-subcommand.ts",
+   "line": 49,
+   "lineEnd": 73,
+   "side": "RIGHT",
+   "summary": "When the session-free lookup could not run, `session pr list --task` still returns an empty success, the same misleading answer this PR sets out to remove.",
+   "details": "The PR's stated problem is that an empty success from `session_pr_list { task }` \"reads as 'this task has no pull request'\". `findSessionFreeEntry` still gives that answer in every failure case: missing token, rejected `repo`, GitHub rate limit or 5xx, or an unreadable event record combined with a failed forge read.\n\n`findTaskPullRequestWithoutSession` deliberately keeps \"could not run\" apart from \"ran and found nothing\" in `checked`. The `!result.found` branch then drops `checked` into `log.debug` and returns `null`. The caller gets `{ pullRequests: [] }`, and the CLI prints `No pull requests found for the specified criteria.`\n\nThe result is now more misleading than before. The updated MCP description promises that a `task` filter \"also finds the pull request of a task whose session was cleaned up\", so an agent has more reason to trust an empty list. The test `a failing lookup omits the row instead of failing the whole list` fixes this behavior in place.\n\nNot failing the whole list is reasonable. Hiding the failure is not.\n\n**Fix:** keep the list non-throwing and add a designed observable to the result, such as an optional `taskLookupError?: string` (compare `reviewsFetchError` on `sessionPrGet`). Set it when a route could not run, and render it in the CLI's empty-result text. This needs a structured flag on the not-found result that separates \"unavailable\" from \"none\", rather than parsing the `checked` strings. Assert on the returned field in the test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/commands/task-pull-request-lookup.ts",
+   "line": 549,
+   "lineEnd": 552,
+   "side": "RIGHT",
+   "summary": "The head-branch route picks the PR with the latest `updated_at`, so a later comment on an old closed PR can make it win over the task's merged PR.",
+   "details": "When a task branch has had more than one PR (one closed and replaced, the case the `selectRecordedPr` comment describes), `matches.sort` orders them by `updated_at`. GitHub updates that field on any activity, including a comment or label on the abandoned PR.\n\n**Example:** PR #10 is closed and replaced by #12, which merges. Someone then comments \"superseded by #12\" on #10. This route now returns #10 as `closed`, so the caller is told the task's PR did not merge.\n\nThe event route uses creation and merge events and does not have this problem, so the two routes can disagree. Sorting by `created_at` or PR number would match the \"newest PR wins\" intent. The exposure is limited to tasks with no usable event, so this does not block."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/session-context-resolver.ts",
+   "line": 70,
+   "lineEnd": 77,
+   "side": "RIGHT",
+   "summary": "The shared not-found text explains only the post-merge case, although it is also shown for tasks that never had a session and by mutating commands.",
+   "details": "`describeMissingTaskSession` is now used by `resolveSessionIdForCommand`, whose own doc comment says it serves mutating commands such as `session_commit`, and by `getSessionDirImpl`. For a task whose session was never started, or for a mistyped task id, the message says \"A session is removed once its pull request merges, so a finished task has none\" and points to PR reads. That suggests the task is finished when nothing is known about it.\n\nConsider naming both causes, for example \"either none was started, or it was removed after its pull request merged\", and mentioning `session_start`. The text must stay within the 300-character limit the tests enforce."
+  }
+ ],
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 704263,
+  "completionTokens": 9350,
+  "cachedTokens": 524442,
+  "totalTokens": 713613
+ }
+}

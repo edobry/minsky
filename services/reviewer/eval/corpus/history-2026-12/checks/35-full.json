@@ -1,0 +1,29 @@
+{
+ "id": 35,
+ "variant": "full",
+ "pr": 3881,
+ "at": "2026-12-23T06:53:49.332Z",
+ "seconds": 11,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | The comment at packages/domain/src/tasks/commands/mutation-commands.ts lines 490-495 still cites \"the `if (!taskService)` block above — where `workspacePath` is resolved\". The diff removes that block from `createTaskFromTitleAndSpec` and puts `await resolveTaskService(...)` at lines 466-477, so the reference became stale with this change. The underlying reasoning is still true, because `resolveTaskService` in shared-helpers.ts starts with `if (deps?.taskService) return deps.taskService;`, before any path resolution. Runtime behaviour is unaffected.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks/commands/mutation-commands.ts",
+   "line": 492,
+   "lineEnd": 495,
+   "side": "RIGHT",
+   "summary": "The mt#4808 comment refers to an `if (!taskService)` block and a `workspacePath` that this change removed from the function.",
+   "details": "The comment on `projectId` says the `if (!taskService)` block above, where `workspacePath` is resolved, is skipped whenever a service is injected. This change replaced that block with `await resolveTaskService(...)` (lines 466-477), so neither the block nor the variable exists in this function any more. The reasoning still holds, because `resolveTaskService` in shared-helpers.ts returns an injected `deps.taskService` before it resolves any workspace path. Only the pointer is stale, and runtime behaviour is unaffected. Suggested fix: reword it to say that `resolveTaskService` returns an injected `deps.taskService` before resolving any workspace path, which is always the case on the MCP path."
+  }
+ ],
+ "fileToolCalls": 2,
+ "usage": {
+  "promptTokens": 21035,
+  "completionTokens": 1364,
+  "cachedTokens": 12190,
+  "totalTokens": 22399
+ }
+}

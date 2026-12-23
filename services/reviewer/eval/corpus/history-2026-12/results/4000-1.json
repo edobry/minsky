@@ -1,0 +1,57 @@
+{
+ "pr": 4000,
+ "merge": "3dd74b37a90cd38db394d3e89b3072078dd1c02b",
+ "run": 1,
+ "at": "2026-12-23T03:18:53.380Z",
+ "seconds": 68,
+ "files": 21,
+ "additions": 3632,
+ "deletions": 64,
+ "diffChars": 225143,
+ "event": "REQUEST_CHANGES",
+ "summary": "Reading the prompt from the hook event, overlapping the two ladders and shipping recording-only are sound, and the `ConfirmProfile` change leaves the default confirm question unchanged. Three issues block merge. `user_nomination_context` stores the nominated sentence unscrubbed, so a credential typed there reaches records that are ingested into the database, and the existing credential test does not cover that case. Records written only for the user ladder can lack `captureSchema`, so the shared predicate marks them un-auditable, and the hook page's capture section now contradicts the shipped behavior. Coverage gaps: no task spec was supplied, so no criteria were verified, and I did not read `calibration-sweep.ts` in full or the guard dispatcher, so how they handle the new record volume and empty-transcript runs is unchecked.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/retrospective-user-correction.ts",
+   "line": 464,
+   "side": "RIGHT",
+   "summary": "`user_nomination_context` writes the user's raw sentence unscrubbed, so a credential in the nominated sentence reaches both records despite the scrubbed excerpt beside it.",
+   "details": "`judgedExcerpt` goes through `scrubText` (`:374`), but `context` (`:376-378`) is the direct output of `extractMatchContext(elided, ...)`. That helper does no redaction: `.minsky/hooks/judged-input-capture.ts` documents its captures as \"Never redacted, deliberately\". `userCorrectionRecordFields` then emits it verbatim at `:464`:\n\n```ts\n...(result.context !== undefined ? { user_nomination_context: result.context } : {}),\n```\n\n**Failure scenario:** the user types `Why did you say you can't connect with postgresql://(userinfo removed)db.internal:5432/app?`. The credential is inside the nominated sentence. `user_judged_text_excerpt` is redacted, while `user_nomination_context` in the same record holds the password in plaintext (up to 240 chars). It is written to the evaluation and calibration JSONL, which the PR body says the guard-events sweep ingests into the Minsky database.\n\nThe PR presents scrubbing as the safeguard for storing prompt text. The test `\"a credential the principal typed does not reach the record\"` misses this because it puts the credential in a *different* sentence from the nominated one, and asserts only on `result.judgedExcerpt`, never on `context` or the record fields.\n\n**A second gap on the same path:** `:374` scrubs *after* `captureArtifact` cuts at `MAX_TURN_CHARS`. A token straddling the 6,000-char cut no longer matches its fixed-length shape (e.g. `gh[oprsu]_` + exactly 36 chars, or a Postgres URL cut before its `@`), so the partial secret is stored.\n\n**Fix:** scrub the full elided text before cutting either field from it, or at minimum apply `scrubText` to `context` at the write boundary, as is already done for `degradedDetail`. If injection is later enabled, `reportedPhrase(segment)` needs the same treatment, since it lands in `matches[].phrase`. Add a test with the credential inside the nominated sentence that asserts over the whole serialized output of `userCorrectionRecordFields`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/retrospective-trigger-scanner.ts",
+   "line": 1588,
+   "lineEnd": 1589,
+   "side": "RIGHT",
+   "summary": "Calibration records written only because of the user-prompt ladder can lack `captureSchema`, so the shared predicate classes them as un-auditable.",
+   "details": "The log-only branch stamps `captureSchema` only through `captureFields(judgedCapture)`, and `judgedCapture` is set only when the assistant-turn scan ran and returned a capture. This PR adds a new way into the branch, `userCorrectionLadderNeedsRecord(userLadder)`, which does not depend on that scan.\n\n`judgedCapture` is `undefined`, and `captureFields` returns `{}`, when:\n- it is a conversation's first prompt with an empty transcript, a case this PR newly supports;\n- a `/retrospective` ran in the last 5 turns, so `retrospectiveAlreadyInvoked` skips the assistant scan while the user side stays live by design;\n- the assistant turn is detector meta-discussion, where `detectWithNominationStages` returns early with no `capture`.\n\nBefore this PR the branch was reachable only through an assistant nomination or degradation, and those paths carry a capture.\n\n**Consequence:** `hasJudgedInputCapture(record)` tests `typeof record.captureSchema === \"number\"`, and its docblock says readers should treat `false` as \"un-auditable\". These records do carry `user_judged_text_excerpt` and a hash, yet the shared contract reports them as unrecoverable pre-capture records. Hand-classifying live records is the entire purpose of shipping recording-only (mt#5455), so this undermines the deliverable.\n\n**Fix:** stamp `[CAPTURE_SCHEMA_FIELD]: CAPTURE_SCHEMA_VERSION` whenever the user ladder contributes a judged-text capture, for example from `userCorrectionRecordFields` when `judgedTextHash` is present. Add a `run()` test for the first-prompt case that asserts `hasJudgedInputCapture(outcome.calibration)`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/retrospective-trigger-scanner.md",
+   "line": 277,
+   "lineEnd": 288,
+   "side": "RIGHT",
+   "summary": "The page's existing \"Judged-input capture and replay\" section is now false: it says every record carries `captureSchema` and that storing the judged text was rejected.",
+   "details": "The PR adds a \"user-prompt surface\" section but leaves the later section of the same page asserting the old behavior:\n\n1. > Every record this scanner writes carries `captureSchema` plus `judged_text_hash` and `judged_text_length` — the identity of the elided text the rungs actually judged.\n\n   This is false for records written only because of the user ladder when the assistant turn was not scanned (see the finding on `retrospective-trigger-scanner.ts:1588`). Where both ladders ran, those fields identify only the assistant text, not the prompt.\n\n2. > **Why the record does not hold the turn itself.** Storing the judged turn, capped at `ARTIFACT_CAPTURE_MAX_CHARS`, was rejected because the turn already exists in the transcript [...] The record stays small, and the calibration log does not become a transcript mirror shipped into the `guard_events` corpus.\n\n   This PR stores up to 6,000 characters of the judged user prompt in that same log, which is ingested into that same corpus. The page now both records the rejection of this design and describes shipping it, without reconciling the two.\n\n**Fix:** scope both statements to the assistant-turn surface, and say why the user-prompt surface departs from the rejected-storage decision."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/retrospective-user-correction.ts",
+   "line": 406,
+   "lineEnd": 412,
+   "side": "RIGHT",
+   "summary": "The user ladder drops `confirmResult.degradedDetail`, so a failed confirm records that it failed but not why.",
+   "details": "`confirmNominations` returns `degradedDetail` for timeouts, schema mismatches and provider errors. The assistant-turn ladder keeps it, scrubbed: `degradedDetail: scrubText(confirmResult.degradedDetail).text` in `detectWithNominationStages`. The new ladder copies only `degradedReason` and `latencyMs`, and the `rung3` type on `UserCorrectionLadderResult` has no field for the detail.\n\nA `user_rung3` of `{ degraded: true, degradedReason: \"provider-error\" }` therefore cannot distinguish an auth failure from a rate limit. The PR notes these stages do not report to guard-health either, so the record is the only place the cause could appear.\n\nThe two ladders also disagree on a missing confirm provider: this one records `attempted: false`, the assistant side records `attempted: true`. A reader comparing `rung3` with `user_rung3` will miscount attempts.\n\nSuggested change: add a scrubbed `degradedDetail` to the returned `rung3` object and align the meaning of `attempted`."
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 452832,
+  "completionTokens": 8390,
+  "cachedTokens": 285334,
+  "totalTokens": 461222
+ }
+}

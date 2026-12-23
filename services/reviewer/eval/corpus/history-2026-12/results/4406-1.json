@@ -1,0 +1,49 @@
+{
+ "pr": 4406,
+ "merge": "6329f4315d1b733efea9ba40bdeccd369f44b44b",
+ "run": 1,
+ "at": "2026-12-23T02:41:30.508Z",
+ "seconds": 42,
+ "files": 10,
+ "additions": 147,
+ "deletions": 16,
+ "diffChars": 12837,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects. `sendOnce` resets all three mutations only after the in-flight guard passes, so it cannot detach a running request, and `src/cockpit/routes/asks.ts` confirms the card's claims that the answer is stored as `operator` and that the reason is not sent. One non-blocking test gap remains: wrapping is not asserted on the new \"Confirming records\" line or the error text. Two pre-existing issues suit a follow-up: `AskDetail` shows the same error without word-breaking, and it labels Defer and Escalate failures as an unsaved response. No task spec was supplied, so the acceptance tests named in the PR body were not checked against a source; I also did not view the screenshots or read all of the cockpit docs.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/components/ResolveProposalCard.tsx",
+   "line": 186,
+   "lineEnd": 190,
+   "side": "RIGHT",
+   "summary": "The same resolve error also renders in `AskDetail`'s `AskActionStatus`, which still has no word-breaking.",
+   "details": "`AskPage` passes `resolveMutation.error` to this card, and also to `AskDetail` through `actionError`. `AskActionStatus` in `src/cockpit/web/widgets/AskDetail.tsx` renders it with `<ErrorState ... className=\"pt-1.5 text-xs\" />`, without `[overflow-wrap:anywhere]`. `ErrorState` adds no wrapping of its own.\n\nA failed Confirm whose message holds a long path or URL therefore wraps in this card, but can still run past the edge of the detail panel at 390 px. The same applies to every Defer or Escalate failure, which appears only in that panel.\n\n`AskDetail.tsx` is not touched here and the PR claims only the card, so this does not block. Suggested follow-up: add the same class in `AskActionStatus`, or put it in the shared `ErrorState`."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/pages/AskPage.tsx",
+   "line": 196,
+   "lineEnd": 197,
+   "side": "RIGHT",
+   "summary": "A failed Defer or Escalate is still introduced as \"Your response was not saved\".",
+   "details": "`actionError` merges three mutations into one value, and `AskActionStatus` in `AskDetail.tsx` always uses the prefix `\"Your response was not saved\"`. A failed Defer therefore reads `Your response was not saved: defer failed (503): ...`, although the operator gave no response.\n\nThis PR makes Defer and Escalate errors reliably visible after an earlier failed answer, so the wrong lead-in will be seen more often. The wording predates this PR. Suggested follow-up: pass which action failed along with the error, and choose the prefix from it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/ResolveProposalCard.test.tsx",
+   "line": 276,
+   "lineEnd": 284,
+   "side": "RIGHT",
+   "summary": "The wrapping test omits two of the elements this PR made breakable: the \"Confirming records\" line and the error text.",
+   "details": "The diff adds `[overflow-wrap:anywhere]` to five places. This test asserts it on the rationale, the proposal line and the `<pre>`. The new \"Confirming records ...\" paragraph, which repeats the possibly long option label, and the `ErrorState` className are not asserted. Dropping the class from either would bring back sideways overflow with all tests green.\n\nThe PR body reports a browser check that included a long error message, so current behavior has evidence and only regression protection is missing. Two more class assertions, one with an `error` prop supplied, would close it."
+  }
+ ],
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 270370,
+  "completionTokens": 4877,
+  "cachedTokens": 181634,
+  "totalTokens": 275247
+ }
+}

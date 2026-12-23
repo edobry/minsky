@@ -1,0 +1,60 @@
+{
+ "pr": 4060,
+ "merge": "85eee21f12265c80ccbb4cdd407eaeb24ee484d3",
+ "run": 1,
+ "at": "2026-12-23T06:10:49.180Z",
+ "seconds": 41,
+ "files": 3,
+ "additions": 241,
+ "deletions": 8,
+ "diffChars": 14734,
+ "event": "APPROVE",
+ "summary": "No blocking defects found. The new `inspectClaudeRateLimitEvent` diagnostic is version-gated, fails closed, returns no `ProviderFrame`, and leaves the existing cache and status-line adapters unchanged. The non-blocking findings cover valid events with other selectors being labeled `malformed`, floating-point noise in `weeklyUsedPercent`, a doc sentence that overstates the account-change coverage, and an export with no non-test consumer in the diff. I could not verify the documented Agent SDK 0.3.257 declaration or the 2,000-event log cap, and no task spec was supplied, so intent was judged from the PR description alone. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/claude-source.ts",
+   "line": 347,
+   "lineEnd": 352,
+   "summary": "A well-formed event that selects any window other than the two weekly ones is reported as `malformed`, the same as corrupt input.",
+   "details": "`selected` is `null` unless `rateLimitType` is `\"seven_day\"` or `\"seven_day_overage_included\"`, and `!selected` then throws `Malformed`. An event that highlights the session window (`five_hour`, a window the status line already documents) with a valid `seven_day` entry beside it is therefore refused as `malformed`.\n\nConversely, a malformed `five_hour` entry that is not selected is silently ignored, although the module header says \"Any malformed value refuses the whole input\".\n\nFor a diagnostic meant to learn what the CLI emits, this hides a useful distinction: \"valid but unrecognized selector\" looks identical to \"broken payload\". Consider returning a distinct structured reason for an unrecognized selector, and stating in the doc comment that unrecognized windows are ignored. This is non-blocking because the function is offline-only and fails closed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/claude-source.ts",
+   "line": 324,
+   "summary": "`utilization * MAX_PERCENT` leaks binary floating-point noise into `weeklyUsedPercent`.",
+   "details": "Multiplying a fraction by 100 is inexact for many ordinary values: `0.29 * 100` is `28.999999999999996` and `0.07 * 100` is `7.000000000000001`. The only output value the tests assert is `0.25`, which is exactly representable, so the suite cannot reveal this.\n\nIt has no effect on decisions today because nothing consumes the result. It would matter if the value were compared with the cache or status-line percentage for the same window. Either round to a stated precision or add a case such as `0.29` that documents the tolerance."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/conductor-capacity.md",
+   "line": 100,
+   "lineEnd": 101,
+   "summary": "The doc says the fixtures \"exercise account changes\", but the test only varies a field the function never reads.",
+   "details": "The loop at `packages/domain/src/capacity/claude-source.test.ts:378` adds a synthetic top-level `accountUuid` of `\"account-a\"` or `\"account-b\"` to the payload. `inspectClaudeRateLimitEvent` never reads `accountUuid`, and nothing in the PR says real events carry it. Each iteration is also an independent call, so no account transition within a session is modeled.\n\nWhat the test shows is that an injected account field is neither echoed nor used for binding. Suggested wording: \"The fixtures also check that injected account fields are ignored, and exercise contradictory windows and malformed units.\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/claude-source.ts",
+   "line": 331,
+   "summary": "The new export `inspectClaudeRateLimitEvent` has no non-test consumer in this diff.",
+   "details": "The diff adds the export to a production module, and the only caller it adds is `claude-source.test.ts`. This matches the PR's stated intent of an offline experiment with no listener, so it is not a wiring defect.\n\nThe cost is that a version-pinned parser (`EVENT_VERSION = \"2.1.353\"`) stays in production source with nothing to signal when it goes stale. Consider a follow-up task that either adopts it in a collector once identity and measurement time can be established, or removes it when the experiment closes."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/conductor-capacity.md",
+   "line": 80,
+   "lineEnd": 92,
+   "summary": "NEEDS VERIFICATION: can the Agent SDK 0.3.257 declaration and the 2,000-event log cap be confirmed?",
+   "details": "I could not confirm two factual claims in this section:\n\n- **SDK declaration:** the root `package.json` does not list the Claude Agent SDK directly, and `node_modules` is not readable at the PR head. I did not check `bun.lock`. I therefore could not confirm version `0.3.257` or that `SDKRateLimitInfo` omits `unifiedWindows`.\n- **Event cap:** the part of `src/cockpit/driven-session-host.ts` before line 420, where `appendEvent` and the log cap should be defined, was not fully visible to me. I could not confirm the 2,000 figure or the synchronous subscriber callbacks.\n\nI did confirm that the transport passes parsed events to the host. Naming the package that brings in the SDK, and the constant that sets the cap, would make both claims easy to recheck."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 169462,
+  "completionTokens": 4871,
+  "cachedTokens": 98991,
+  "totalTokens": 174333
+ }
+}

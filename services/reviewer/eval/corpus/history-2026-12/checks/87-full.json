@@ -1,0 +1,29 @@
+{
+ "id": 87,
+ "variant": "full",
+ "pr": 3989,
+ "at": "2026-12-23T07:09:11.774Z",
+ "seconds": 19,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | docs/architecture/codex-hook-runtime.md, new in this change, covers only deny, block, `ask` and `additionalContext` outputs; lines 116-119 mention `continue`/`stopReason` for PreToolUse only, and neither the Stop row nor Bounds discloses the gap. All three omitted shapes are emitted by hooks registered in .claude/settings.json: `allow` in ask-permission-bridge.ts `main()` after the grant is consumed, `updatedInput` in record-agent-dispatch.ts `run()` forwarded by dispatcher.ts, and `continue: false` in typecheck-on-stop.ts `renderUnresolved()`. The effect is small because this is an incomplete reference document that changes no runtime behaviour, and its stated facts are not contradicted by the omission.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/codex-hook-runtime.md",
+   "line": 116,
+   "lineEnd": 119,
+   "side": "RIGHT",
+   "summary": "The doc never assesses PreToolUse `permissionDecision: \"allow\"`, `updatedInput`, or Stop `continue: false`, although registered Minsky hooks emit all three, and Bounds does not disclose the gap.",
+   "details": "The output-side coverage stops at deny, `decision: \"block\"`, `ask` and `additionalContext`. `continue` and `stopReason` are mentioned only as unsupported on PreToolUse.\n\nThree output shapes that registered hooks emit are missing:\n- `permissionDecision: \"allow\"`: `.minsky/hooks/ask-permission-bridge.ts` emits it after consuming a one-shot grant. It is registered on `Bash|mcp__minsky__session_exec`.\n- `updatedInput`: `.minsky/hooks/record-agent-dispatch.ts` returns it, and `dispatcher.ts` forwards it. It is registered on `Agent` through `dispatch-pretooluse.ts`.\n- `continue: false` with `stopReason` and `systemMessage`: `renderUnresolved()` in `.minsky/hooks/typecheck-on-stop.ts` returns it, and the hook writes it with exit 0 on Stop and SubagentStop.\n\nThe effect is limited to an incomplete compatibility document; no runtime behaviour changes. Whether Codex honours these shapes was not established here.\n\nSuggested fix: list the three shapes as untested in Bounds and qualify the Bottom line, or add an output-field table with emitters and evidence status."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 269100,
+  "completionTokens": 2158,
+  "cachedTokens": 171607,
+  "totalTokens": 271258
+ }
+}

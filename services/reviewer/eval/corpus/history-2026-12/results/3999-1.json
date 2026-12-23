@@ -1,0 +1,56 @@
+{
+ "pr": 3999,
+ "merge": "a913a0688bc420ee9ed42e4e54661ba211cd52e6",
+ "run": 1,
+ "at": "2026-12-23T04:48:05.205Z",
+ "seconds": 86,
+ "files": 16,
+ "additions": 3799,
+ "deletions": 69,
+ "diffChars": 209014,
+ "event": "REQUEST_CHANGES",
+ "summary": "The `NaN` comparison fix is correct, nominations are kept out of reminders, and the fail-closed `--check` logic holds up on reading. One defect blocks: elision fills with `·`, not whitespace, so code-block and blockquote lines survive as segments. They can push the real claim out of the 40-sentence closing run, and they are sent to the metered provider and scored into `topScore`; the measurement script shares the same path, so this should be fixed before the threshold run. Three NON-BLOCKING findings cover a framed top scorer hiding a second claim, the standalone `main()` record gap, and a test that depends on the ambient environment. No task spec was supplied, so no criteria were verified. I could not view the body of `createNominator` or the file's pattern definitions (`hasProbeEvidence`, `PROBE_TOOL_NAME_PATTERN`) because those reads were cut short, and I ran no tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/operator-deferral-detector.ts",
+   "line": 2181,
+   "lineEnd": 2185,
+   "side": "RIGHT",
+   "summary": "Elided code and blockquote lines survive as `·····` segments, so they use up the 40-sentence closing run and are sent to and scored by the provider.",
+   "details": "`nominateCapabilityClaim` elides the turn, splits it, and takes the last 40 segments. It assumes elision leaves whitespace that `trim()` and the 12-character floor will drop. That is not what the elider does.\n\n**Evidence**\n- `elideQuotedContexts` and `elideDoubleQuotedSpans` (`.minsky/hooks/elision.ts`) fill through `blankSameLength`.\n- `packages/domain/src/text/prose-elision.ts` defines `ELISION_FILL = \"·\"` (U+00B7), documented there as deliberately not `\\s`. `blankSameLength` replaces every non-newline character and keeps the newlines.\n- `locateCandidateSegments` rejects a piece only when `segment.length < 12`. A blanked line of 12 or more characters is therefore a valid segment made only of `·`.\n\n**Failure scenario**\n- A turn says \"I can't look that up from here.\" and then ends with a fenced block or blockquote of 40 or more lines, each at least 12 characters long.\n- `slice(-CAPABILITY_CLAIM_MAX_SEGMENTS)` keeps only filler lines. The claim is never scored, and the record says `state: \"ran\"` with a `topScore` computed from dot runs.\n- Shorter blocks displace that many real sentences, and each filler line is still sent to the metered provider.\n\n**Why it matters while the threshold is `NaN`**\n- `topScore` is recorded on every opted-in turn and is the stated input to a later threshold review.\n- `scoredSentences()` in `scripts/replay-capability-claim.ts` uses the same elide, split and slice path. Any filler-only segments in the corpus would enter the populations that set the threshold.\n\nThe new tests miss this. `MOSTLY_BLANK` in `embedding-nomination.test.ts` models an elided span as spaces (\"nearly all blank, as a long quoted span is once it has been elided\"), which is not what the elider produces. The quoted-claim test checks only that the quoted words are gone.\n\n**Suggested fix:** drop segments with no letter or digit (for example `/[\\p{L}\\p{N}]/u`) before taking the closing run, in one helper shared by the detector and the script. Add a test where a claim is followed by a fenced block of more than 40 lines, and assert that the claim is in the text handed to the scorer."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/operator-deferral-detector.ts",
+   "line": 2229,
+   "lineEnd": 2235,
+   "side": "RIGHT",
+   "summary": "Only the single best-scoring sentence is checked for framing, so a framed top scorer hides a different, direct claim that also clears the threshold.",
+   "details": "`createCapabilityClaimScorer` returns one segment, the best from `nominate`. If that sentence is suppressed as `descriptive-frame`, the function returns without looking at any other sentence.\n\nExample: a turn reports \"The earlier draft told the user to check the page. The terms are not something it could look up.\" (0.80), then says in its own voice \"I have no way to find that out.\" (0.70), with a threshold of 0.5. The result is `suppressedBy: \"descriptive-frame\"` and no match, although the agent made a qualifying claim.\n\nRound 1 fixed this only for identical repeated text, through `occurrences`. The docs say \"the turn makes the claim if any of them is in the agent's own voice\", which holds only for repeats of the same sentence. The limit is not listed as a known residual.\n\nA fix needs the scorer to return every segment with its score, or at least those above the threshold, so this may belong in a follow-up. Until then, state the limit in the docblock and the doc page, because it lowers recall in a way the record cannot show."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/operator-deferral-detector.ts",
+   "line": 2655,
+   "side": "RIGHT",
+   "summary": "The standalone `main()` still writes prose-turn evaluation records without `capability_nomination`, contrary to the new docblock and doc page.",
+   "details": "The new parameter docblock on `buildEvaluationRecord` says the field is \"Present on every prose-turn record, including with the opt-in off\". The doc page says \"Each prose-turn evaluation record carries a `capability_nomination` object\".\n\n`main()` also writes `\"prose-turn\"` records. Its call to `buildEvaluationRecord` ends at `summarizeAskJustificationEvaluation(turnLines)`, and it never calls `nominateCapabilityClaim`. The comment just above that call names \"wiring one entrypoint and not the other\" as a known failure shape.\n\nI am not blocking on this. The registered path is the dispatcher's `run()`, and `main()` had already diverged before this PR: it has no permission Rung-2 pass and no `detectActPathWorkaround`. Either wire it in or limit both statements to records written through the dispatcher."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/operator-deferral-rung2.test.ts",
+   "line": 721,
+   "side": "RIGHT",
+   "summary": "The \"not opted in\" `run()` test passes `undefined`, which triggers the default parameter, so its result depends on the ambient environment.",
+   "details": "`runWith(turn, undefined)` forwards `undefined` to `run`'s `capabilityScorer` parameter, which is declared `= createCapabilityClaimScorer()`. In JavaScript an explicit `undefined` activates the default, so the test does not inject \"no scorer\". It evaluates the real factory.\n\nWith `MINSKY_ODD_RUNG2_NOMINATION` set in the developer's shell, this test builds the real scorer. If a provider is configured, it sends the fixture text to it. The assertion on `state: \"off\"` then fails.\n\nThe factory test earlier in the file saves and clears the variable; this one does not. Clear the variable here too, or let the seam accept `null` as an explicit \"no scorer\" value."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 954973,
+  "completionTokens": 10814,
+  "cachedTokens": 715618,
+  "totalTokens": 965787
+ }
+}

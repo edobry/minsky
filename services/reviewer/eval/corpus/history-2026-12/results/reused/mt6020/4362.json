@@ -1,0 +1,61 @@
+{
+ "pr": "4362",
+ "merge": "33275e489",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".github/workflows/bundle-boot-smoke.yml",
+   "line": 252,
+   "lineEnd": 256,
+   "side": "RIGHT",
+   "summary": "The required `cold-start-migrate` check now enforces schema parity and schema-list completeness, but both docs that define what this check covers still describe only the old scope.",
+   "details": "`cold-start-migrate` is a required check on `main`. With this step it also fails when:\n\n- a bootstrapped database differs from a full-chain one;\n- a `pgTable`/`pgEnum` under `packages/domain/src` is in no list of `drizzle.pg.config.ts`;\n- an entry in `EXPECTED_DIFFERENCES` stops occurring.\n\nNeither doc that describes the check was updated:\n\n- `docs/ci-workflows.md`, §Bundle checks, says the step checks that \"`minsky persistence migrate --execute` works from a temp folder outside the repo: the `tasks` table is created and a second dry run reports 0 pending migrations.\" It then calls the check \"the regression gate for the bundle-aware migration resolver\".\n- `docs/persistence-configuration.md`, \"Cold-start regression gate\", lists the same two assertions as the whole check.\n\nAn author who adds a schema file or a hand-written migration and gets a red `cold-start-migrate` would be sent to the path resolver, which is unrelated. The new author obligations (`schema` versus `snapshotOnlySchema`, `CHAIN_ONLY_SQL`, `EXPECTED_DIFFERENCES`) are documented only in code comments.\n\n**Fix:** extend the `ci-workflows.md` table row and the closing paragraph, and add a sentence to the `persistence-configuration.md` paragraph. Name `scripts/verify-bootstrap-schema.ts`, how to run it locally with `BOOTSTRAP_COMPARE_SERVER_URL`, and what to do when it fails."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/postgres-migration-operations.ts",
+   "line": 757,
+   "lineEnd": 759,
+   "side": "RIGHT",
+   "summary": "On a fresh database the new summary says 128 migrations \"were not run\", right after the same command printed \"Running migrations (in order):\" with all 128 listed.",
+   "details": "`pendingEntries` is computed before the bootstrap branch, when the ledger is empty, so it holds every journal entry. It is not recomputed after `bootstrapFreshPostgres` stamps the ledger. The unchanged block just before `migrate()` therefore prints `Running migrations (in order):` followed by all 128 tags. The new line then reports `Applied 0 migration(s) ... 128 more came from the bootstrap snapshot and were not run.`\n\nThe listing predates this PR, but the new wording now contradicts it directly, and making this output accurate is one of the PR's stated goals.\n\nSuggested fix: after a successful bootstrap, list only the entries after the stamped prefix, e.g. `journal.entries.slice(fromSnapshot)`, and skip the heading when that is empty."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/schema-catalog.ts",
+   "line": 88,
+   "lineEnd": 100,
+   "side": "RIGHT",
+   "summary": "Seeded data is compared by row count only, so differing seed contents pass, although the PR says the check compares \"seeded rows\".",
+   "details": "`readRowCounts` emits `count(*)` per table and `diffCatalogs` compares those counts. If a migration seeds or rewrites a row and the snapshot path yields the same number of rows with different values, the check reports no difference. The `projects` expectation has the same limit: it matches `chain === \"1\"` without confirming that the row is Minsky's own.\n\nNo current migration that I read triggers this. Either state the limit in the docblock and PR text, or compare a content digest that excludes generated ids and timestamps."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-bootstrap-schema.ts",
+   "line": 139,
+   "lineEnd": 144,
+   "side": "RIGHT",
+   "summary": "The unlisted-table scan can miss definitions, because it depends on three literal factory names and on the definition being exported.",
+   "details": "Candidates are selected with `/\\b(pgTable|pgEnum|createEmbeddingsTable)\\(/`, and `findUnlistedDefinitions` then inspects module exports. The following are skipped without any message:\n\n- a table built by a new factory with another name, called from a file that contains none of these three calls;\n- `pgSchema(...).table(...)`;\n- an aliased import of `pgTable`;\n- a table that is not exported.\n\nIf such a table has a migration, the catalog comparison still catches it, so the gap is limited to definitions with no migration. However, the docblock says \"Every file that defines a table or an enum must also be in one of the lists\", which is stronger than what is enforced. Consider selecting candidates by an import from `drizzle-orm/pg-core` or the embeddings factory, or narrowing the claim."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-bootstrap-schema.ts",
+   "line": 171,
+   "lineEnd": 183,
+   "side": "RIGHT",
+   "summary": "The databases are created before the `try` whose `finally` drops them, so a failure on the second `CREATE DATABASE` leaves the first one behind.",
+   "details": "In `compare()`, both `CREATE DATABASE` statements run inside the first `withClient` call, before the `try { ... } finally { DROP DATABASE IF EXISTS ... }` block. If the second statement fails, or closing that client throws, `mk_chain_<suffix>` is never dropped.\n\nThe server is verified as a throwaway, so the impact is limited to clutter on a long-lived local test server. Moving the creation loop inside the `try` fixes it, since the drop already uses `IF EXISTS`."
+  }
+ ],
+ "summary": "The core fix looks sound: the regenerated snapshot contains both missing tables, the CI Postgres server carries the `minsky-throwaway` mark the new script requires, and the removed test workarounds are no longer needed. One item blocks: `cold-start-migrate` is a required check whose scope grew substantially, while `docs/ci-workflows.md` and `docs/persistence-configuration.md` still describe only the old scope. Non-blocking points are a contradictory \"Running migrations\" listing on fresh databases, seed data compared only by row count, gaps in the unlisted-table scan, and a small cleanup gap. No task spec was supplied, so no criteria were verified. I had no way to run the comparison script, and I did not check the regenerated SQL statement by statement against the schema files and migrations; for that parity I rely on the PR's pasted output and the CI step.",
+ "fileToolCalls": 26,
+ "usage": {
+  "promptTokens": 463562,
+  "completionTokens": 7153,
+  "cachedTokens": 305118,
+  "totalTokens": 470715
+ },
+ "promptChars": 101295
+}

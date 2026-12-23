@@ -1,0 +1,69 @@
+{
+ "pr": 4414,
+ "merge": "cf2f8fab547758142c4671b1dc61b7942190c2f0",
+ "run": 4,
+ "at": "2026-12-23T02:39:49.108Z",
+ "seconds": 67,
+ "files": 24,
+ "additions": 458,
+ "deletions": 112,
+ "diffChars": 83773,
+ "event": "REQUEST_CHANGES",
+ "summary": "The mechanism is small and sound: one shared constant, a per-result override, and an order test driven by the real registry. One classification is wrong. `memory-search` is marked \"informs only\", but its degraded-backend note tells the agent to run `minsky config doctor`, and the new ordering makes that note the first one dropped, where it previously outlasted the detectors. Setting `contextPriority: ACTION_REQUEST_PRIORITY` on that branch, with a test case, resolves the blocker. The non-blocking findings cover an unstated tie-breaker for conditional instructions, a literal `11` on `inject-turn-starter`, and an ADR sentence that omits the per-result override. No task spec was supplied, so I reviewed against the PR description; I did not read the note text of most re-ranked detectors to confirm that each one asks for an action.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/registry-prompt-injection-guards.ts",
+   "line": 369,
+   "side": "RIGHT",
+   "summary": "`memory-search` is classified \"informs only\", but its degraded-backend branch tells the agent to run a command, and this PR now ranks that note below every detector.",
+   "details": "The new comment says `memory-search` \"informs only, so no `contextPriority`\". That does not hold for one of its two notes. In `.minsky/hooks/memory-search.ts`, the `response.degraded` branch of `run()` returns this `additionalContext`:\n\n> Embeddings subsystem is degraded ... Run `minsky config doctor` or check `debug_systemInfo` → embeddingsHealth for details.\n\nThat is an instruction. By the PR's own standard it counts as asking: `mcp-daemon-staleness-detector` is ranked 11 because its note says \"just retry the call. Run `/mcp` only if retries keep failing\".\n\n**This is a regression, not only a missed upgrade.** Before this PR, `memory-search` and the detectors were all at priority 0. `memory-search` comes earlier in registry order, so its degraded warning outlasted them when the block was over budget. Now every asking detector is at 11 and the state notes are at 10, so the degraded warning is the first note dropped. When it is dropped, the notice names `memory-search` but does not list it as having asked for an action.\n\n**The tests cannot catch it.** `dispatcher-context-order.test.ts` lists `memory-search` in `ONLY_INFORMS`, which pins the wrong classification for this branch.\n\n**Suggested fix:** use the mechanism this PR adds. Return `{ additionalContext: degradedWarning, contextPriority: ACTION_REQUEST_PRIORITY }` from the degraded branch, correct this comment, and add a case like the severely stale prod-state one. The excerpt branch can stay at the default."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/inject-prod-state.ts",
+   "line": 214,
+   "side": "RIGHT",
+   "summary": "The comment says the other three prod-state notes \"only inform\", but the UNKNOWN and STALE notes also contain instructions.",
+   "details": "`formatProdState()` renders these texts for the two branches:\n\n- UNKNOWN: \"Do NOT assert prod state ... read the prod migration ledger (`drizzle.__drizzle_migrations`) to verify before asserting.\"\n- STALE: \"re-verify the prod migration ledger before asserting prod state.\"\n\nBoth are conditional instructions, and so is the `mcp-daemon-staleness-detector` note, which this PR ranks as asking. There is a reasonable distinction: these two only constrain a claim the agent might make, while the severe branch asks for an action now. That distinction is not written down. The rule in `registry.ts` and `guard-dispatcher-framework.md` says only to decide from what the text says, so the next author could classify the same shape either way.\n\nPlease state the tie-breaker in the `contextPriority` doc comment, for example: \"a caveat on how to use the fact is still informing\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/registry-prompt-injection-guards.ts",
+   "line": 331,
+   "side": "RIGHT",
+   "summary": "`inject-turn-starter` is present at HEAD with a literal `contextPriority: 11`, and the PR's table of \"every prompt hook\" omits it.",
+   "details": "The PR description treats `inject-turn-starter` (PR #4337) as a separate pending change and lists 28 hooks. At this PR's head commit the registration is already in the file, with `contextPriority: 11` and the comment \"ranks above the state injectors (10)\".\n\nThe value is correct today, but it is a hand-copied duplicate of `ACTION_REQUEST_PRIORITY`. If the constant is ever raised, this hook drops below the asking tier without any failure: the order test only checks that it precedes notes at 10 and 0. The `asks` filter in `renderMergedBlock()` would also stop reporting it as an asking note.\n\nReplace the literal with `ACTION_REQUEST_PRIORITY` and add the hook to the table."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md",
+   "line": 247,
+   "side": "RIGHT",
+   "summary": "The ADR sentence says order comes from \"the registration's `contextPriority`\", which leaves out the per-result override this PR adds.",
+   "details": "`runDispatcher()` now resolves the place as `outcome.contextPriority ?? reg.contextPriority ?? DEFAULT_CONTEXT_PRIORITY`. The edited ADR text names only the registration. The \"**Order** is by the registration's optional `contextPriority`\" bullet in `guard-dispatcher-framework.md` has the same gap, although the bullet after it does describe the override.\n\nSuggested wording for both: \"by `contextPriority` (the result's own value if it sets one, else the registration's)\"."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/hooks/registry-prompt-injection-guards.ts",
+   "line": 370,
+   "side": "RIGHT",
+   "summary": "`memory-search` declares 550 chars but can render about 3200, so the budget binds more often than its derivation claims, and the memory excerpt is now the note that loses.",
+   "details": "`memory-search.ts` sets `DEFAULT_TOKEN_BUDGET = 800` and estimates 4 chars per token, so an excerpt can reach roughly 3200 chars. The registration declares `denialMessageSizeChars: 550`. `MERGED_CONTEXT_BUDGET_CHARS` (6627) and the modelled-turn test in `dispatcher.test.ts` both use the 550 figure, so the test does not represent a turn with a full excerpt.\n\nThe understated size predates this PR. The new ordering changes who pays for it: the excerpt now sits below every asking and state note, so it is dropped first. The PR's own replayed prompt shows this (\"Dropped: memory excerpts\"). That trade is disclosed and intended, but how often it happens has not been measured.\n\nSuggested follow-up task: correct the annotation or cap the excerpt, then measure how often memory excerpts are dropped."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/hooks/prod-state-injection-hook.md",
+   "line": 35,
+   "summary": "The prod-state page documents \"three shapes\" and omits the SEVERELY STALE note, which is the one this PR gives special placement.",
+   "details": "The page says \"**Output formats (three shapes):**\" and lists Fresh, Stale and Unknown. `formatProdState()` has four, including the escalation note for a snapshot older than `PROD_STATE_ESCALATION_MS` (2 hours). The page's Stale example even shows \"2h ago\", right at the boundary where the escalation note takes over.\n\nThe omission predates this PR. Since the fourth shape now also has its own rank in the merged block, this is a good moment to add it with one sentence on its placement."
+  }
+ ],
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 642899,
+  "completionTokens": 8490,
+  "cachedTokens": 402767,
+  "totalTokens": 651389
+ }
+}

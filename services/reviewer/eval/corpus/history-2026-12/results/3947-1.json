@@ -1,0 +1,57 @@
+{
+ "pr": 3947,
+ "merge": "68caea66b35e9e60c7bd07ecd88690a3c626fab2",
+ "run": 1,
+ "at": "2026-12-23T02:24:07.073Z",
+ "seconds": 68,
+ "files": 16,
+ "additions": 191,
+ "deletions": 477,
+ "diffChars": 43587,
+ "event": "REQUEST_CHANGES",
+ "summary": "The migrated scripts look behaviour-preserving: labels match the original error wording, the init orders match the deleted bodies, and the duck-typed guard only widens what is accepted. The consolidation is incomplete, though. `scripts/import-claude-code-memory.ts` still has a fourth `buildMemoryService` copy, and `scripts/backfill-close-stale-asks.ts` still inlines the bootstrap that `bootstrapPersistence` now provides, while the PR states \"No other copy was skipped\". Migrate both, or name them as exclusions with a reason and correct the claim, before merging. Non-blocking notes cover the `unknown`-typed factories, the untested shared guard and leftover section banners. No task spec was available, so no criteria were verified, and I did not open every script under `scripts/`, so other leftover copies may exist.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/lib/memory-service.ts",
+   "line": 12,
+   "lineEnd": 18,
+   "side": "RIGHT",
+   "summary": "The consolidation misses a fourth `buildMemoryService` copy in `scripts/import-claude-code-memory.ts`, and the PR states \"No other copy was skipped\".",
+   "details": "The PR says it replaces \"3 `buildMemoryService` copies with one shared\" helper. It lists its exclusions and then says \"No other copy was skipped.\" I read the repo at HEAD and that is not true.\n\n**Missed copies**\n\n- `scripts/import-claude-code-memory.ts` still defines its own `async function buildMemoryService(): Promise<MemoryServiceSurface>`. It has the same config/container bootstrap, the same `instanceof PersistenceProvider` check, then `createEmbeddingServiceFromConfig()`, `createVectorStorageForDomain(\"memory\", 1536, persistence)` and `new MemoryService({ db, vectorStorage, embeddingService })`. This is the `embedding-first` order the new helper supports.\n- `scripts/backfill-close-stale-asks.ts` (`bootstrap()`) still inlines the same `instanceof` + capability + connection block, with the identical `\"Backfill requires a SQL-capable persistence provider (Postgres).\"` wording. It needs both the provider and the connection, which is what the new `bootstrapPersistence(label)` returns.\n\nNeither file is a `null`/`skip()` variant (both throw), and neither is named in the \"Out of scope\" section.\n\n**Why it matters**\n\n- The PR justifies duck-typing by the dual-package `instanceof` false-negative. The importer keeps that fragile check while its three siblings lose it.\n- The memory wiring (domain, dimension 1536, factories) still has two sources of truth.\n- The completeness claim tells the next reader there is nothing left to migrate.\n\n**Fix**\n\n- Migrate the importer to `buildMemoryService(\"Memory import\", \"embedding-first\")`, and `backfill-close-stale-asks.ts` to `bootstrapPersistence()`. The importer's current error also prints the provider's capabilities, so decide deliberately whether to drop that detail.\n- Alternatively, if they are excluded on purpose, name both with a reason and a follow-up task, and correct the \"3 copies\" and \"No other copy was skipped\" statements."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/memory-service.ts",
+   "line": 21,
+   "lineEnd": 44,
+   "side": "RIGHT",
+   "summary": "The factory interface types its collaborators as `unknown` and casts them back, so the compiler no longer checks the `MemoryService` wiring.",
+   "details": "In the three deleted copies, `new MemoryService({ db, vectorStorage, embeddingService })` was fully type-checked. Now `createEmbeddingService` and `createVectorStorage` return `Promise<unknown>`, and the default factory does `new MemoryService(deps as ConstructorParameters<typeof MemoryService>[0])`.\n\nIf `createVectorStorageForDomain` or `createEmbeddingServiceFromConfig` changes its return type, or the two values are swapped in `buildMemoryService`, `typecheck:scripts` will still pass. That matters because the PR relies on typecheck as the main coverage for the scripts it did not execute.\n\nSuggestion: type the interface from the real dependency type, for example `type Deps = ConstructorParameters<typeof MemoryService>[0]` via a type-only import, with `Promise<Deps[\"embeddingService\"]>` and `Promise<Deps[\"vectorStorage\"]>`. The test fakes can use `{} as never`, as they already do for `persistence` and `connection`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/backfill-common.ts",
+   "line": 30,
+   "side": "RIGHT",
+   "summary": "The shared guard and the new `label` wording in `bootstrapPersistence` have no unit test.",
+   "details": "`scripts/lib/backfill-common.test.ts` at HEAD covers only `toTimeMs`, `parseIntFlag` and `tryAcquireBackfillLock`. The new `memory-service.test.ts` injects `fakeBootstrap`, which ignores its argument, so it does not check that `label` is forwarded.\n\nThirteen scripts now depend on this one guard. Its rejection paths (no provider, `capabilities.sql` false, null connection) and its per-script error text are covered only by the manual `dedupe-transcript-lines` run described in the PR body.\n\nA small extraction would make it testable without a container: a pure function taking `(persistence, label)` that returns `{ persistence, connection }` or throws, asserted on its return value and thrown error."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/clear-ambiguous-spawn-links.ts",
+   "line": 378,
+   "lineEnd": 380,
+   "side": "RIGHT",
+   "summary": "Removing `getDb` left empty or mislabelled \"DB\" section banners in three scripts, plus a stale label example in the shared helper.",
+   "details": "Leftovers from the deletions:\n\n- `scripts/clear-ambiguous-spawn-links.ts:378-380`: the `// DB` banner is followed directly by the `// Main` banner.\n- `scripts/backfill-subagent-invocation-no-workspace.ts:168-170`: the `// DB access` banner is likewise empty.\n- `scripts/backfill-subagent-invocation-false-crashes.ts`: the `// DB access` banner now heads `parseLimit` and `parseBaseline`, which are argv parsers.\n- `scripts/lib/backfill-common.ts`: the `label` doc gives `\"Verification\"` as an example, but the `verify-*` scripts were restored to `main` and no migrated script passes that label.\n\nDelete the empty banners, rename the third, and replace the example with a label in use, such as `\"Repair\"`."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 259271,
+  "completionTokens": 6332,
+  "cachedTokens": 135962,
+  "totalTokens": 265603
+ }
+}

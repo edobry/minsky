@@ -1,0 +1,57 @@
+{
+ "pr": 3077,
+ "merge": "c48e8b0e210589522ce1a5040c3a34a11c26c1b2",
+ "run": 4,
+ "at": "2026-12-23T03:22:31.372Z",
+ "seconds": 56,
+ "files": 6,
+ "additions": 259,
+ "deletions": 23,
+ "diffChars": 44797,
+ "event": "REQUEST_CHANGES",
+ "summary": "The matcher logic looks sound: the bare-`env` path is additive, the `delete` carve-out is limited to it, and the loader skips the 16 registered names. I confirmed read sites in source for all 16. One finding blocks: the new registry docblock says no `.ts` file reads `MINSKY_SESSIONDB_POSTGRES_URL`, but `services/reviewer/src/db/client.ts` and `services/reviewer/scripts/reconcile-schema.ts` both read it as a live database credential source. The non-blocking findings cover inconsistent counts and stale header text, a garbled rule-doc sentence, and test output that appears to predate the current suite. I did not independently check the zero-false-positive claim, the claim that no nested `x.env.MINSKY_*` site exists, or the `scripts/` count, since those need a repo-wide search or a lint run.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/configuration/sources/environment.ts",
+   "line": 226,
+   "lineEnd": 231,
+   "side": "RIGHT",
+   "summary": "The new registry docblock says no `.ts` file reads `MINSKY_SESSIONDB_POSTGRES_URL`, but two files in this repo read it.",
+   "details": "The added docblock uses `MINSKY_SESSIONDB_POSTGRES_URL` as its worked example: \"no `.ts` file reads it (sessiondb was retired in mt#1610), and its entry is load-bearing precisely for that reason\". I read the files at HEAD, and this is false:\n\n- `services/reviewer/src/db/client.ts`, `resolveConnectionString()`: `process.env.MINSKY_PERSISTENCE_POSTGRES_URL || process.env.MINSKY_SESSIONDB_POSTGRES_URL || process.env.MINSKY_POSTGRES_URL`. This is the reviewer service's live connection-string fallback.\n- `services/reviewer/scripts/reconcile-schema.ts`, `resolveConnectionString()`: `const sessiondb = process.env.MINSKY_SESSIONDB_POSTGRES_URL;`. This is its **first-choice** source.\n\n`services/reviewer/DEPLOY.md`, which the comment cites as evidence of a var that is set but never read, itself documents the read. It says the service reads the canonical name, \"falling back to the legacy `MINSKY_SESSIONDB_POSTGRES_URL` / `MINSKY_POSTGRES_URL` names at startup via src/db/client.ts\".\n\n**Why it matters:** this is the canonical registry's normative docblock. It tells maintainers that a production DB credential name is dead in code. Someone cleaning up legacy names could unset the Railway var or drop the fallback on that basis. With no URL set, the reviewer falls back to `postgresql://localhost:5432/minsky`, and DEPLOY.md says the container then crash-loops. The false premise also undercuts the rule the example is meant to illustrate.\n\n**Fix:** keep the principle that an entry does not require a read site, and correct the example. For instance: \"nothing in the trees this lint rule scans reads it; only the independently deployed reviewer service does (`services/reviewer/src/db/client.ts`, `scripts/reconcile-schema.ts`), yet the main parser still sees it wherever an operator sets it.\" Alternatively, choose an example that really has no reader."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "eslint-rules/no-unregistered-minsky-env-var.js",
+   "line": 242,
+   "lineEnd": 247,
+   "side": "RIGHT",
+   "summary": "The counts in the new comments contradict each other and the registrations in this diff.",
+   "details": "The matcher comment says \"**10 vars** accumulated unregistered, nine of them the memory-ceiling / orphan-exit family\". The rest of the PR (scope comment, tests, registry, description) says 16.\n\nThe registry comment in `environment.ts` (around line 499) says \"nine of them sit in `src/mcp/**`\". By the diff's own per-entry comments, 15 of the 16 are there: nine in `orphan-exit.ts`, four in `memory-capture.ts`, plus `MINSKY_LOCAL_MCP_TOKEN_PATH` and `MINSKY_SHIM_DAEMON_URL`. Only `MINSKY_HOOK_SOURCE_DIR` is elsewhere. Nine is the size of the orphan-exit family, not the `src/mcp/**` count.\n\nThe file's `@fileoverview` also still describes the rule as catching only `process.env.MINSKY_*` reads in `src/`, and the comment directly above `MemberExpression` still says it matches only `process.env`. Please align all of these."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/eslint-custom-rules.mdc",
+   "line": 29,
+   "side": "RIGHT",
+   "summary": "The edited rule sentence is garbled, and it omits that `delete process.env.MINSKY_FOO` still reports.",
+   "details": "The original sentence read \"must be registered in ...; otherwise the ... parser will reject it at boot\". Two clauses are now spliced in before `otherwise`: \"`scripts/` is deliberately still unscanned (mt#4223); otherwise the env-var-to-config dot-path parser will reject it at boot\". As written, the boot failure reads as the consequence of `scripts/` being unscanned rather than of a missing registration.\n\nThe text says `delete env.MINSKY_FOO` is not flagged but does not say the carve-out covers only a bare `env`. The rule's own `docs.description` does state that `delete process.env.MINSKY_FOO` still reports.\n\n**Fix:** move the `delete` and `scripts/` clauses after the \"otherwise ...\" sentence, add the `process.env` qualifier, and regenerate the `.claude` and `.cursor` copies."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "eslint-rules/no-unregistered-minsky-env-var.test.js",
+   "line": 347,
+   "lineEnd": 384,
+   "side": "RIGHT",
+   "summary": "The test evidence in the PR description appears to predate the current suite.",
+   "details": "The description reports 33 tests, and a negative control of 30 pass / 3 fail with \"all 30 pre-existing cases\" passing. The diff now also contains cases labelled `PR #3077 R1` and `PR #3077 R2`: `delete env[\"...\"]` as valid, and the dot and bracket forms of `delete process.env` as invalid. By their labels, these were added after the first revision, so a 33-test total with exactly three widening failures looks like output from before them.\n\nCould you re-run the suite at the current head and refresh the numbers? I have no execution access and could not confirm the current count. The \"30 pre-existing cases\" wording is also inaccurate, because the new `valid` cases pass under the reverted matcher too."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 527286,
+  "completionTokens": 6809,
+  "cachedTokens": 426328,
+  "totalTokens": 534095
+ }
+}

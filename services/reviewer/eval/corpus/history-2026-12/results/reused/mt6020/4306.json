@@ -1,0 +1,52 @@
+{
+ "pr": "4306",
+ "merge": "947deaf12",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-capacity-history.ts",
+   "line": 73,
+   "lineEnd": 77,
+   "side": "RIGHT",
+   "summary": "If container removal fails in the signal handler, the error is discarded and the container leaks silently.",
+   "details": "The handler calls `removeThrowawayPostgres(handle)` in a `try` whose `finally` calls `process.exit(code)`. If removal throws, the process exits before the exception is reported.\n\n`removeThrowawayPostgres` throws deliberately useful errors, such as `Could not inspect ${name}; remove it by hand (...)` and `Could not remove container ${id}`. On SIGHUP, SIGINT or SIGTERM these are lost. The operator gets a normal-looking 130 or 143 exit while a container capped at 1 GB may still be running, although the doc says it is removed when interrupted.\n\n`startThrowawayPostgres` already handles this case by catching the cleanup error and printing its summary to stderr. Suggested fix: do the same here with a `catch` before exiting, so the container name reaches the user."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-capacity-history.ts",
+   "line": 255,
+   "lineEnd": 261,
+   "side": "RIGHT",
+   "summary": "A cleanup failure in the outer `finally` replaces the smoke assertion failure that caused the exit.",
+   "details": "`removeThrowawayPostgres(handle)` can now throw from inside `finally`. In JavaScript that exception replaces the one already propagating. If an assertion fails and Docker then fails or times out (`DOCKER_TIMEOUT_MS` is 30 s), the user sees only `Could not remove container ...` and loses the assertion diff.\n\nThe helper avoids this in `startThrowawayPostgres`, where a comment says: \"The start-up failure is the one to report; the cleanup failure names the container.\" Suggested fix: keep the original error as the thrown one and report the cleanup error separately, or throw an `AggregateError` carrying both. A cleanup failure after a passing run should still exit nonzero."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-capacity-history.ts",
+   "line": 60,
+   "lineEnd": 62,
+   "side": "RIGHT",
+   "summary": "The identity guard reports a failed `docker exec` as a wrong-server connection and drops the real cause.",
+   "details": "The condition `!inside.ok || !inside.stdout || row?.id !== inside.stdout` maps two different failures to one message: \"the connected server is not the one in this run's container\". If `docker exec ... psql` times out or fails, no identity comparison took place, but the message says the connection reached a different server. `inside.stderr`, which holds the reason, is discarded.\n\nFailing closed is correct; only the diagnosis is misleading. Suggested fix: throw a separate error when `!inside.ok`, for example `Could not read the container's identity (${inside.stderr})`, and keep the current message for a real mismatch."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/conductor-history-storage.md",
+   "line": 63,
+   "lineEnd": 66,
+   "side": "RIGHT",
+   "summary": "The \"What is stored\" bullet omits the plan values added by migration 0127 and says Claude readings never carry a plan.",
+   "details": "The bullet lists the closed set as `free`, `go`, `plus`, `pro`, `prolite`, `team`, `business`, `enterprise`, `edu`, and ends with \"Claude readings never carry a plan.\"\n\n`docs/conductor-history.md` says migration `0127_breezy_baron_zemo` widens the `capacity_quota_plan_type` constraint to accept `max`, `ultra` and `other`, for a checkout \"that records Claude plans\". This smoke script also applies 0127 and asserts that `ultra` and `other` are accepted.\n\nThis PR did not introduce or edit these lines, but its new text points readers to this section (\"the plan evidence upgrade described below\"). Suggest a follow-up doc fix."
+  }
+ ],
+ "summary": "The move to a throwaway container is sound: the script takes no address, publishes only on `127.0.0.1`, checks the server's `system_identifier` against its own container, and removes the container by owner label. The assertions after connecting are untouched by the diff, and removing the `PENDING_SECTIONS` exemption is matched by the doc rewrite. I found no blocking issues. Three non-blocking findings concern lost diagnostics: removal errors are swallowed on signals, cleanup errors can mask the original assertion failure, and a failed `docker exec` is reported as a wrong server. No task spec was available, so the SC and AT claims in the PR description were not verified against a spec, and the reported run output is the author's evidence, not something I could reproduce.",
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 146821,
+  "completionTokens": 4686,
+  "cachedTokens": 84298,
+  "totalTokens": 151507
+ },
+ "promptChars": 54695
+}

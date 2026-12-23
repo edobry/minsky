@@ -1,0 +1,57 @@
+{
+ "pr": 2866,
+ "merge": "9fc6408ccf632b71cf75773b935d5e38f05f7293",
+ "run": 1,
+ "at": "2026-12-23T03:01:12.078Z",
+ "seconds": 50,
+ "files": 1,
+ "additions": 106,
+ "deletions": 0,
+ "diffChars": 7485,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ADR is worth having, and its command counts are internally consistent, but its central reasoning does not match the code at HEAD. A wrong `commandEmittedOutput` guess drops the payload and leaves a bare `✅ Success`, as on the healthy path of `persistence.check`, so it is not the inert \"redundant status line\" the ADR describes. The `authorship recompute --dry-run` falsifier is also misdescribed, because `recomputeAll()` prints progress and a summary of most result counts. Consequences then overclaims that any returned payload appears. These need correcting before merge; I did not independently re-run the audit script or verify the historical counts (39 commands, 35 without `--json`).",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-039-cli-result-rendering-contract.md",
+   "line": 64,
+   "lineEnd": 67,
+   "side": "RIGHT",
+   "summary": "The dividing principle rests on a false premise: a wrong `commandEmittedOutput` guess drops the payload and is not inert.",
+   "details": "The ADR says `commandEmittedOutput` is safe for the re-render decision because \"Guessing wrong about re-rendering leaves a redundant status line.\" The code does something else.\n\nIn `formatGenericObject` (`src/adapters/shared/bridges/cli/result-formatter.ts`), a result with `success` and no `message`/`output` prints `✅ Success`, then prints its payload keys only `if (!options?.commandEmittedOutput)`. If the command printed one incidental line, the operator gets that line plus a bare `✅ Success`, and every payload key is discarded. That is the mt#3478/mt#3870 defect this contract claims to close.\n\n**Concrete case at HEAD:** `persistence.check` (`src/adapters/shared/commands/persistence.ts`).\n- On a healthy run without `--report`, it prints `🔍 Persistence Check - ...` through `log.cli`, so `commandEmittedOutput` is true.\n- `printed` is not set on that path.\n- The returned `validationResult` (including `details`) and `backend` are therefore never rendered by the fallback.\n- The command declares no `json` parameter, so there is no escape hatch.\n\nBy the ADR's own rule (a signal \"may not drive one whose wrong answer is silence\"), this use of the signal is at best questionable. A future reader applying the principle would wrongly conclude that the inference is harmless.\n\n**Fix:** State the real failure mode: an incidental line suppresses the payload and leaves only the status line. Then either justify that as an accepted cost under Consequences, or record it as a known gap with a follow-up. The accurate distinction is \"status line survives, payload lost\" versus \"nothing prints\"."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-039-cli-result-rendering-contract.md",
+   "line": 47,
+   "lineEnd": 50,
+   "side": "RIGHT",
+   "summary": "The key falsifier is factually wrong: `authorship recompute --dry-run` prints several lines, including a summary of its result.",
+   "details": "The ADR says `authorship recompute --dry-run` \"prints one incidental line\" and returns a `RecomputeSummary` \"that is nothing like it\", so suppression \"would have discarded the entire finding\". The PR description names this as the falsifier for the inference approach.\n\nThe command calls `ProvenanceService.recomputeAll()` in `packages/domain/src/provenance/provenance-service.ts`, which also prints through `log.cli`:\n- `Recomputing tiers for ${records.length} provenance record(s)...`\n- `  Processed ${i}/${records.length} records...` every 10 records\n- `Recompute complete: ${summary.recomputed} recomputed, ${summary.tierChanged} tier(s) changed, ${summary.skippedNoTranscript} skipped (no transcript), ${summary.errors} error(s).`\n\nThe operator therefore already sees `total`, `recomputed`, `tierChanged`, `skippedNoTranscript` and `errors`. Suppression would lose only `changes`, `tierDistribution` and `skippedNoLink`. That is a real loss, but it is a *partial report*, not an unrelated incidental line.\n\nThe code comment in `formatGenericObject` makes the same error, and the ADR appears to repeat it without checking the callee.\n\n**Fix:** Describe the example accurately. For instance: it prints aggregate counts but omits the per-artifact `changes` list, which is the point of a dry run. That still supports the conclusion that a counter cannot tell a complete report from a partial one. Alternatively, choose a command that really prints only an incidental line."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-039-cli-result-rendering-contract.md",
+   "line": 71,
+   "lineEnd": 74,
+   "side": "RIGHT",
+   "summary": "Consequences overclaims: \"return a payload and it appears\" and \"closed structurally\" are untrue for two classes of command.",
+   "details": "The text says a new command is legible with no registration step: \"return a payload and it appears\". It adds that the failure mode \"is closed structurally\". `formatGenericObject` has two paths where a returned payload does not appear:\n\n1. **The command printed anything during `execute`.** Payload keys are skipped when `commandEmittedOutput` is true, leaving `✅ Success`. `persistence.check` on its healthy path is a live example.\n2. **The result carries `message`, or `success` with `output`.** Only that projection is printed. With `message`, the function returns immediately, so other payload keys and any `error`/`errors` are dropped too.\n\nThe Decision section mentions the `message`/`output` limit, but Consequences drops both limits and none of the accepted costs mentions them. An author following this section could add one progress `log.cli` line, or a `message`, and silently hide the payload.\n\n**Fix:** Qualify the \"Easier\" paragraph and add both cases to \"Harder\" or \"Committed\". Also correct \"rather than replacing them with a status line\" in the Decision: for `success` results the status line is still printed, followed by the keys."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-039-cli-result-rendering-contract.md",
+   "line": 7,
+   "side": "RIGHT",
+   "summary": "Should the status be `Accepted`, given that the ADR records behavior already merged?",
+   "details": "The status is `Proposed`, but the PR description says both halves (mt#3870 and mt#3961) are merged, and the code at HEAD implements them. A reader could take the contract as still open, which weakens the stated goal of stopping the decision from swinging back. If `Proposed` is deliberate pending operator ratification, a short note saying the behavior has shipped would remove the ambiguity."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 215104,
+  "completionTokens": 6156,
+  "cachedTokens": 141414,
+  "totalTokens": 221260
+ }
+}

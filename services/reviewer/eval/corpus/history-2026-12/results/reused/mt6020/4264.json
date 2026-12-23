@@ -1,0 +1,49 @@
+{
+ "pr": "4264",
+ "merge": "53063b891",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/git/pull-operations.test.ts",
+   "line": 80,
+   "lineEnd": 91,
+   "side": "RIGHT",
+   "summary": "The fallback test uses stderr that does name a file, so it also pins the parser's failure to read that file as expected behavior.",
+   "details": "The fixture's stderr says `would be overwritten by checkout:` and then lists `skills-lock.json`. `pullImpl` enters the conflict branch because it matches the shorter prefix `...would be overwritten`. `parseConflictingFiles` returns `[]` because its marker requires the exact suffix `by merge:` (`packages/domain/src/git/pull-operations.ts`).\n\nThe test does kill the `length > 0` mutant. It also asserts `conflictingFiles` is `[]` for output where the path is plainly present, so a later improvement that makes the parser accept the `checkout` wording would fail this test.\n\nA fixture with no recoverable path would cover the same boundary without locking in that limitation. For example, use the `by merge:` marker followed directly by `Please commit your changes...`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup/github-app/manifest-flow-provisioner.test.ts",
+   "line": 108,
+   "lineEnd": 111,
+   "side": "RIGHT",
+   "summary": "Only the upper port bound is tested; no test in this file covers the lower bound of the same condition.",
+   "details": "The constructor guard is `!Number.isInteger(this.port) || this.port < 1 || this.port > 65535`. The new test covers 65535 and 65536. I read the whole adjacent test file and found no constructor assertion for port `0` or port `1`, so changing `< 1` to `<= 1` or `< 0` would not fail anything there.\n\nPort 0 is the case the production comment and error message specifically describe as unsupported. The lower bound may belong to another mutation batch, and I did not check for coverage in other files. If it is not covered elsewhere, `port: 1` (accepted) and `port: 0` (rejected) would fit in this test."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/guard-events/ingest-service.ts",
+   "line": 196,
+   "summary": "The json-array stream has the same per-tick cap comparison, and `ingest-service.test.ts` has no truncation test for it.",
+   "details": "`planDisconnectLogRows` computes `const truncated = pending.length > maxRecords;`, the same pattern as the `planJsonlStreamRows` comparison this PR now covers. Every `planDisconnectLogRows` test in `ingest-service.test.ts` passes `maxRecords` of 1000 with at most three elements. The new sweep test uses only the `jsonl` source.\n\nIn that file, neither the at-cap boundary nor the truncated path (including `newCount` advancing only past consumed elements) is exercised for the disconnect log. This gap predates the PR and suits a follow-up."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup/app-grant-request.test.ts",
+   "line": 206,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can the author give file and line locations for the two leads dismissed as equivalent?",
+   "details": "The PR description dismisses boundary-78 (`runId <= 0`) and boundary-187 (`arrayEnd >= 0`) as equivalent mutants but names no source file for either. The task spec was not available to this review, so I could not check either claim.\n\nThe boundary-187 argument depends on a helper that \"never returns 0\", which is a reachability claim about code outside the diff. Could the description cite the file and line for both? This comment is anchored to a changed test file only because the claim has no location in the diff."
+  }
+ ],
+ "summary": "This test-only PR adds nine boundary tests. I read all nine production modules, and by inspection each new assertion separates the current comparison from its off-by-one mutant; I could not run the tests or the mutation controls. There are no blocking findings. The non-blocking notes are a pull fixture that locks in a parser limitation, an untested lower port bound, and two equivalence claims that lack source locations. I also noted a pre-existing gap: the json-array stream's cap has no truncation test. No task spec was provided, so there were no success criteria to verify, and the unresolved boundary-110 lead was not examined.",
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 250862,
+  "completionTokens": 3873,
+  "cachedTokens": 143652,
+  "totalTokens": 254735
+ },
+ "promptChars": 54804
+}

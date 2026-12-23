@@ -1,0 +1,55 @@
+{
+ "pr": 3871,
+ "merge": "7c3a54c5b3be8616d882c2735a5f2b55277015cc",
+ "run": 1,
+ "at": "2026-12-23T02:37:02.733Z",
+ "seconds": 45,
+ "files": 2,
+ "additions": 5,
+ "deletions": 50,
+ "diffChars": 3506,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior: the deleted cockpit `pickBestLinks` matches the domain version line for line, the import path resolves through the `@minsky/domain` exports map, and both server entrypoints load the `reflect-metadata` polyfill that the new import needs. There are no blocking findings, so this can merge. The main follow-up is `pickBestWorkspaceLink` in `src/cockpit/session-detail.ts`, a pre-existing implementation of the same ranking rule under another name that the PR's name-based grep could not find. Non-blocking notes cover missing multi-link tests, the `tsyringe` dependency pulled in by the import, and unclear cockpit test and typecheck evidence. I did not sweep `scripts/` for importers that lack the polyfill, and I read only the opening of `docs/architecture/cockpit.md`.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/session-detail.ts",
+   "line": 376,
+   "lineEnd": 396,
+   "side": "RIGHT",
+   "summary": "`pickBestWorkspaceLink` is another implementation of the ranking rule this PR consolidates, so the rule still has two definitions.",
+   "details": "The PR's evidence is a grep for `function pickBestLinks`, which only finds copies that share the name. `pickBestWorkspaceLink` in `src/cockpit/session-detail.ts` applies the same rule to the same table and columns: rank `minsky_session_links` rows for one conversation by `confidence ?? 0`, break ties on the latest `detectedAt`, and return `minskySessionId`. It is the single-conversation form of `pickBestLinks`.\n\nThe two already differ. `pickBestWorkspaceLink` parses string timestamps through `toEpochMs`, while `pickBestLinks` treats any non-`Date` `detectedAt` as 0.\n\nBoth run in the same request. `routes/conversations.ts` `/overview` uses `selectLinkedSessionRow` (which calls `pickBestWorkspaceLink`) for the workspace and `fetchEnrichment` (which calls `pickBestLinks`) for the label. If the rules drift, the page can label a conversation from one workspace and show another.\n\nThis PR does not touch that file, so it does not block. Suggested follow-up: share one comparator between the two functions. `pickBestConversationLink` in the same file is similar but ranks the opposite direction and breaks ties on `startedAt`, so it is a separate rule."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/transcript-list-service.ts",
+   "line": 394,
+   "side": "RIGHT",
+   "summary": "The newly exported `pickBestLinks` has no test that exercises its ranking or tie-break.",
+   "details": "`pickBestLinks` is now the shared definition for `transcripts.list` and the cockpit labels, but the tests I read never give it competing links. `transcript-list-service.test.ts` (\"tier-1 linkedTaskId resolves...\") and `context-inspector.test.ts` (\"tier 1: bound task title wins...\") each supply exactly one link row. Inverting the confidence comparison or dropping the `detectedAt` tie-break would pass both.\n\nThe gap predates this PR and the body is unchanged, so this does not block. The export now makes a direct test cheap: assert on the returned `Map` for (a) higher confidence beating a newer link, (b) equal confidence resolved by the latest `detectedAt`, and (c) null `confidence` or `detectedAt` treated as 0."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/conversation-label-enrichment.ts",
+   "line": 47,
+   "side": "RIGHT",
+   "summary": "Importing a pure helper from the service module makes this cockpit module load `tsyringe` and the `TranscriptListService` class.",
+   "details": "`transcript-list-service.ts` imports `injectable` from `tsyringe` and applies `@injectable()` at module load. `src/reflect-polyfill.ts` documents that `tsyringe` throws at import time if the `reflect-metadata` polyfill is missing. `conversation-label-enrichment.ts` now has a direct dependency on that load order for a function that needs no DI. `widget-registry.ts` reaches it statically through `widgets/context-inspector.ts`.\n\nI checked both server entrypoints and neither breaks: `src/cli.ts` imports `./reflect-polyfill` first, and `services/cockpit/src/server.ts` imports `reflect-metadata` first. `tests/setup.ts` also loads it. The remaining exposure is a standalone script that imports this module without the polyfill. I did not sweep `scripts/` for one, and I did not establish whether the cockpit graph already loaded `tsyringe` by another path.\n\nOptional: put `pickBestLinks` in a small dependency-free module, as `conversation-label.ts` already does for the label logic, and import it from both places."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/conversation-label-enrichment.ts",
+   "line": 47,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do the cited test and typecheck runs cover the cockpit side of this change?",
+   "details": "The targeted run in the PR body passes `src/cockpit/conversation-label-enrichment` as a filter, but `src/cockpit` contains no `conversation-label-enrichment.test.ts`, so that filter matches no test file there. The consumer tests are elsewhere, for example `src/cockpit/widgets/context-inspector.test.ts` and `src/cockpit/conversation-candidate-labels.test.ts`. The gated run (409 tests across 26 files) may include them, but the PR body does not list its files.\n\nThe PR body also says the explicit typecheck validated the main workspace rather than this session, leaving the pre-commit hook as the only typecheck evidence, with no output quoted.\n\nI found no type or resolution error by reading: `packages/domain/package.json` maps `./*` to `./src/*.ts`, so the import path resolves, and the `links` row shape matches the parameter type. Could you confirm that CI or the gated run covered those two test files and a typecheck of this branch?"
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 721613,
+  "completionTokens": 5580,
+  "cachedTokens": 543820,
+  "totalTokens": 727193
+ }
+}

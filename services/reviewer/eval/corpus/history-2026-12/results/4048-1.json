@@ -1,0 +1,47 @@
+{
+ "pr": 4048,
+ "merge": "b5e6bf11fa9a3730adecf12f7ebbc8b6d33e8342",
+ "run": 1,
+ "at": "2026-12-23T03:00:13.013Z",
+ "seconds": 56,
+ "files": 5,
+ "additions": 55,
+ "deletions": 11,
+ "diffChars": 8090,
+ "event": "APPROVE",
+ "summary": "The four corrected statements match the code I could read: the cockpit daemon exits 0 on SIGTERM, the tray's classifier tests map that to `clean-stop`, and the log reader counts only `crash` exits as crashes. There are no blocking findings, so this can merge. The main follow-up is a pre-existing problem the correction exposes: the launchd plist uses `SuccessfulExit: false`, so a daemon that exits 0 is not respawned, and the `restart` help still says it is. `src/cockpit/CLAUDE.md` also keeps the old claim until the maintainer approves that edit. Not verified: no task spec was available, the tray log counts are outside the repo, and I did not reach the MCP daemon's SIGTERM handler or the tray code that feeds the restart-storm count before the tool budget ran out.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/commands/cockpit/restart-command.ts",
+   "line": 29,
+   "lineEnd": 33,
+   "side": "RIGHT",
+   "summary": "The corrected exit-0 fact contradicts the launchd claim in the paragraph above it: the shipped plist does not respawn a daemon that exits 0.",
+   "details": "The help text still opens with \"the tray and launchd both respawn a daemon that exits, so this works under either\". The new paragraph says the daemon \"exits 0 on the signal\". Under launchd these cannot both hold.\n\nEvidence:\n- `src/commands/cockpit/start-command.ts` registers `proc.on(\"SIGTERM\", cleanupAndExit)`, and `cleanupAndExit` calls `process.exit(0)`.\n- `generatePlist()` in `src/cockpit/launchd.ts` emits `KeepAlive` as `{ SuccessfulExit: false }`, which relaunches the job only after an unsuccessful exit.\n\n**Failure scenario:** under launchd, `minsky cockpit restart` sends SIGTERM, the daemon exits 0, and launchd leaves it down. `resolveRestart()` then waits out its 75s budget and reports that nothing brought it back. I derived this from the code and did not run it.\n\nThe same premise appears in:\n- the header of `src/cockpit/daemon-restart.ts` (\"respawns a signal-killed process\")\n- the `stop` help in `src/commands/cockpit/stop-command.ts` (\"a signalled daemon comes back ~60s later\")\n- the comments in `src/cockpit/launchd.ts` about `KeepAlive` undoing a signal\n\nThis PR did not introduce the behavior or the launchd sentence, so it does not block. It is the same wrong assumption the PR corrects for the tray. Please file a follow-up to fix the launchd restart path (for example an unconditional `KeepAlive`, or `launchctl kickstart -k`) and correct these statements together."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/CLAUDE.md",
+   "line": 1,
+   "summary": "A fifth copy of the false claim stays in `src/cockpit/CLAUDE.md` and will contradict the four corrected places until the maintainer approves the edit.",
+   "details": "In the \"When a restart IS needed\" section, the file still says: \"**The tray records a signalled restart as a crash-class exit.** A SIGTERMed process reports no exit code, which `classify_exit` cannot distinguish from a real crash.\" It also says four restarts inside ten minutes trip the restart-storm alert. The file auto-loads for agents working under `src/cockpit/**`, so they will keep reading the wrong version.\n\nThe PR discloses this and gives a sound reason: editing an agent-instructions file needs the maintainer's own go-ahead, and a permission check refused the edit. I am therefore not asking the author to make the edit in this PR. The maintainer should apply or authorize the supplied replacement text, and it should be tracked so it is not lost.\n\nWhen that edit is made, also check the nearby bullet that says \"The daemon has no shutdown handler (mt#4040)\". `src/commands/cockpit/start-command.ts` does register SIGTERM, SIGINT and SIGHUP handlers. The narrower point about mid-turn driven sessions may still hold, but the sentence as written conflicts with the replacement text. (Anchored at line 1 because the file is not in the diff.)"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/deployment/local/tray-restart-log.test.ts",
+   "line": 124,
+   "lineEnd": 147,
+   "side": "RIGHT",
+   "summary": "The new tests pin how the log reader counts given classes, not the SIGTERM-to-`clean-stop` fact that the docs were wrong about.",
+   "details": "Both tests hand `summarizeTrayRestarts()` a record whose `exitClass` is already `\"clean-stop\"` or `\"crash\"`. They would still pass if a daemon stopped handling SIGTERM or exited non-zero on it, and that is the condition under which the corrected prose becomes false again.\n\nThe classification half is covered on the Rust side: `exit_zero_with_nothing_serving_is_a_clean_stop` and `nonzero_exit_with_a_free_port_is_a_crash` in `daemon_core.rs`. I did not find a test for the remaining link, that a daemon exits 0 on SIGTERM, but I did not search the whole suite.\n\nThe tests are still useful as reader coverage. If the author wants the documented claim guarded, a follow-up could spawn a daemon entry, send SIGTERM and assert on the returned exit code."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 621892,
+  "completionTokens": 7188,
+  "cachedTokens": 452890,
+  "totalTokens": 629080
+ }
+}

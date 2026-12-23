@@ -1,0 +1,30 @@
+{
+ "pr": 3868,
+ "merge": "c3ee642efadf4e5ae390b0d9b5ef0f5750b24764",
+ "run": 1,
+ "at": "2026-12-23T04:03:52.848Z",
+ "seconds": 23,
+ "files": 12,
+ "additions": 22,
+ "deletions": 48,
+ "diffChars": 11704,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior: `isTruthyEnvValue()` accepts the same values as the removed triple-compare for unset, empty, mixed-case and untrimmed input. The `./env-flag` subpath is exported from `@minsky/shared`, five scanners add the import, and I confirmed `turn-end-untaken-action-scan.ts` already had it. The `.claude/hooks/` hunks match their `.minsky/hooks/` sources. The one finding is pre-existing: `retrospective-trigger-scanner.ts` keeps two inline copies of the check for an override variable it shares with `turn-end-retro-scan.ts`. Two gaps: the hooks directory listing came back empty, so I could not sweep every hook for remaining copies, and I did not run the tests. No blocking findings, so the PR can proceed.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/hooks/retrospective-trigger-scanner.ts",
+   "line": 1455,
+   "lineEnd": 1459,
+   "summary": "The same hand-written triple-compare remains twice in `retrospective-trigger-scanner.ts`, which shares its override variable with a scanner this PR migrates.",
+   "details": "`run()` and `main()` in `.minsky/hooks/retrospective-trigger-scanner.ts` both still contain:\n\n```ts\noverrideVal === \"1\" ||\noverrideVal?.toLowerCase() === \"true\" ||\noverrideVal?.toLowerCase() === \"yes\"\n```\n\n`turn-end-retro-scan.ts` imports `OVERRIDE_ENV_VAR` from this file, so one environment variable is now parsed by the shared helper at Stop time and by inline copies at prompt time. The two are equivalent today, but a later change to `isTruthyEnvValue()` would make the same override behave differently in the two guards.\n\nThe PR limits itself to the six turn-end scanners and does not touch this file, so this does not block. Suggested follow-up: migrate both sites here and search the other hooks for the same pattern. I could not list the hooks directory (the tool returned an empty listing), so there may be more copies."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 190104,
+  "completionTokens": 2738,
+  "cachedTokens": 139051,
+  "totalTokens": 192842
+ }
+}

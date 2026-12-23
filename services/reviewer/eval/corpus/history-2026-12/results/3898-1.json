@@ -1,0 +1,58 @@
+{
+ "pr": 3898,
+ "merge": "c629d59b77666a587c503da0315ca02013dd34f6",
+ "run": 1,
+ "at": "2026-12-23T03:06:50.564Z",
+ "seconds": 45,
+ "files": 3,
+ "additions": 269,
+ "deletions": 41,
+ "diffChars": 22299,
+ "event": "REQUEST_CHANGES",
+ "summary": "The two-refusal logic in `probeReachability` reads as correct, the reworked `verdictForReach` messages no longer invent a budget overrun, and `scripts/README.md` matches the new behaviour. One blocking gap remains: the new budget-abort-before-allowlist guard on the confirm attempt is untested, because the test's timeout error carries a numeric code that the allowlist rejects anyway. The probe's confirm-timeout flags are also not asserted at probe level. Three non-blocking notes cover the advice shown after a fast second answer and two overstated comments. No task spec was supplied, so no success criteria were verified; I did not run the tests or open the individual `verify-*.ts` callers.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/lib/verify-preflight.test.ts",
+   "line": 308,
+   "lineEnd": 323,
+   "side": "RIGHT",
+   "summary": "The refusal-then-budget-abort test cannot detect loss of the new `!confirmTimedOut` guard, and no probe-level test pins the confirm-timeout flags.",
+   "details": "The PR says \"Budget abort is still asked before the allowlist on the second attempt, same as the first\". `probeReachability` implements this as `refusedFirst && !confirmTimedOut && isDefinitelyAbsent(err)`. Before this PR the confirm step could never return `absent`, so this ordering is a new path to `SKIP` + exit 0.\n\nThis test does not exercise the ordering. Its second error is `timeoutError()`, a `DOMException` whose `code` is numeric (`23` in the module's own table). `isDefinitelyAbsent` requires a string code, so it returns `false` for that error anyway. Deleting `!confirmTimedOut` leaves this test, and the rest of the suite, green.\n\nThe existing test \"lets OUR budget abort win over the absence allowlist\" covers only the first attempt, and its confirm succeeds. That test's own comment states the standard: \"Order is behaviour, so it gets a test.\"\n\nThere is a second gap in the same test. It asserts only `kind`. The renderer tests hand-build their outcomes, so no probe-level test checks that a timed-out confirm leaves `confirmFailed` unset. If the probe always set `confirmFailed: true`, the suite would still pass, while a real refused-then-timed-out target would report \"failed two attempts\" and \"No attempt ran out of time\". That is the kind of false message R1 was about.\n\n**Suggested fix:**\n- Add a case that throws `connectionRefused()` first, then an `Error` with `name = \"TimeoutError\"` and `code = CONNECTION_REFUSED_CODE`. Expect `slow`.\n- In this test, also assert `firstAttemptFailed === true` and `confirmFailed === undefined`.\n- In \"stays slow even if the target disappears between the two probes\", assert `confirmFailed === true` and `firstAttemptFailed === undefined`.\n\nThe production code reads as correct today. This is raised as blocking because the gap is in scope, the fix is known, and the unpinned guard protects against a silent exit 0."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/verify-preflight.ts",
+   "line": 428,
+   "lineEnd": 429,
+   "side": "RIGHT",
+   "summary": "After a refused first attempt and a fast answer, the advice says \"the connection itself failed\" and gives no next step.",
+   "details": "For the PR's headline case, the message reads: \"failed its first attempt, then answered a second in 7ms (…) — the check was NOT performed. No attempt ran out of time, so raising the budgets will not help; the connection itself failed.\"\n\nThe target has just answered, so the closing clause is confusing. The useful action is to re-run the script, because the target is reachable now or has just come up. The message never says so.\n\nConsider splitting this arm on `measuredMs !== null`, for example: \"The target is answering now; re-run the check.\" Keep the current wording for two outright failures."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/verify-preflight.ts",
+   "line": 288,
+   "lineEnd": 289,
+   "side": "RIGHT",
+   "summary": "The docblock says a confirm timeout after a refusal means \"something was there\", which a timeout does not establish.",
+   "details": "The new text says that if the confirm \"answers, resets or times out instead, something was there\". A timeout does not show that a listener accepted the connection, because dropped SYNs or a stalled DNS lookup produce the same abort. The test comment at `scripts/lib/verify-preflight.test.ts:309` makes the same claim: \"Something accepted the second connection and held it\".\n\nThe `ReachOutcome` docblock in this same PR states it correctly: \"the target's presence is undetermined\". The `slow` classification is still right. Only the stated reason is too strong, and the two docblocks now disagree. Suggest \"absence is not established\" in both places."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/verify-preflight.ts",
+   "line": 252,
+   "lineEnd": 253,
+   "side": "RIGHT",
+   "summary": "The comment says nothing short of a different signal from Bun can rule out the residual, but it does not consider mitigations available in this module.",
+   "details": "The docblock says of two lost races in a row: \"nothing short of a different signal from Bun can rule it out\". That presents the residual as irreducible.\n\nThe two attempts run back to back with no delay, under the same load that causes the race, so they may not be independent. A short pause before the confirm, or a third attempt, could lower the residual without any change in Bun. Neither would eliminate it.\n\nAccepting the residual is reasonable at the measured rate of 9 in 600 per probe. The comment should say it was accepted as a cost trade-off, so a later reader does not take it as a proven limit."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 118034,
+  "completionTokens": 5317,
+  "cachedTokens": 47042,
+  "totalTokens": 123351
+ }
+}

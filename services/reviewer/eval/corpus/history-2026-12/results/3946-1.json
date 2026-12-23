@@ -1,0 +1,48 @@
+{
+ "pr": 3946,
+ "merge": "b5645b3e5907dee305abe5ba6c774fa000f2bb95",
+ "run": 1,
+ "at": "2026-12-23T04:01:21.285Z",
+ "seconds": 23,
+ "files": 5,
+ "additions": 140,
+ "deletions": 138,
+ "diffChars": 14612,
+ "event": "APPROVE",
+ "summary": "I compared the extracted `planShortIdBackfill` with the three removed copies and found it equivalent: same filtering, sort, live-id seeding, assignment order and returned counts, with only the prefix and key field parameterized. The `ask`/`id`, `mem`/`id` and `ws`/`sessionId` wiring is correct, all three scripts consume the new module, and their lock and `main()` code is not touched by the diff. There are no blocking findings. Two pre-existing issues moved with the code (an empty tombstone list and quadratic planning), plus one minor note on test placement. No task spec was provided, so I reviewed against the PR description only; I did not run the tests or open `scripts/backfill-memory-short-ids.test.ts`.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/lib/short-id-backfill.ts",
+   "line": 63,
+   "side": "RIGHT",
+   "summary": "The planner always passes an empty tombstone list to `nextShortId`, so a deleted row's short id could be reissued.",
+   "details": "`nextShortId(prefix, liveIds, [])` computes the max from live rows only. `docs/architecture/adr-029-numeric-short-ids-foundation.md` (Tombstone-awareness) says: \"Per-entity minting must never reissue a deleted entity's short id\". If the highest-numbered row was hard-deleted before a backfill run, that number would be assigned to a different row.\n\nAll three removed copies passed `[]` as well, so this PR moved the behavior without changing it, and it does not block. I did not check whether each entity has a tombstone store or allows hard deletes.\n\nSuggested follow-up: now that there is one planner, add a `tombstoneIds` parameter and have each script supply it, or document why live ids are sufficient."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/lib/short-id-backfill.ts",
+   "line": 61,
+   "lineEnd": 66,
+   "side": "RIGHT",
+   "summary": "Planning is quadratic: every assignment copies `liveIds` and makes `nextShortId` re-parse all ids.",
+   "details": "Each iteration runs `nextShortId`, which spreads and regex-parses every live id, and then copies the array again with `[...liveIds, next]`. Cost is O(missing × total).\n\nThe three removed copies had the same loop, and these are manually started one-shot scripts, so this is not a merge concern. A simple follow-up is to call `nextShortId` once to seed the sequence, then increment the number with `parseShortId`/`formatShortId`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/short-id-backfill.test.ts",
+   "line": 4,
+   "lineEnd": 41,
+   "side": "RIGHT",
+   "summary": "The shared planner's own tests omit the malformed-`createdAt` and empty-input cases, which are covered only through wrapper tests.",
+   "details": "The new test file covers ordering, key-field naming and the all-assigned no-op. The unparseable-timestamp-sorts-last and empty-table cases are exercised only through wrappers, for example in `scripts/backfill-ask-short-ids.test.ts` and `scripts/backfill-session-short-ids.test.ts`.\n\nThere is no coverage gap today. If the one-shot scripts are later retired along with their tests, the shared module would lose those checks. Consider moving the generic cases here and leaving prefix and key wiring checks in the wrapper tests."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 280161,
+  "completionTokens": 2829,
+  "cachedTokens": 199869,
+  "totalTokens": 282990
+ }
+}

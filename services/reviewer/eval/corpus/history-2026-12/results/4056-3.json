@@ -1,0 +1,102 @@
+{
+ "pr": 4056,
+ "merge": "e17825fb0df3ac6cfad6ce9d24a9fad24609b1e3",
+ "run": 3,
+ "at": "2026-12-23T02:45:33.425Z",
+ "seconds": 102,
+ "files": 12,
+ "additions": 7222,
+ "deletions": 0,
+ "diffChars": 264329,
+ "event": "REQUEST_CHANGES",
+ "summary": "The probe is carefully built and its evidence is unusually thorough, but two of its headline safety claims are not supported by the code. First, `WRAP` drops the process-group record as soon as the foreground shell exits, so a background process left by a completed `ws_exec` survives revoke while `kill_groups()` reports 0 left. Second, the judge has no expectation for the Minsky guard's denial or recovery on Codex, so a Codex guard bypass would still pass, contrary to the PR's full-matrix claim. The non-blocking findings cover hard-coded `measured` cells, the reward fallback, vacuous NodeBB passes, gate ordering, baseline tampering and two weak probe controls. No task spec was supplied, so no criteria were verified; I relied on the committed summaries and did not run the tests or the probe.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/asp_workspace/workspace.py",
+   "line": 28,
+   "lineEnd": 31,
+   "side": "RIGHT",
+   "summary": "`WRAP` deletes the group record when the foreground shell exits, so background processes left by a completed `ws_exec` survive `kill_groups()`.",
+   "details": "The wrapper runs `echo $$ > PG_DIR/$$; eval \"$ASP_CMD\"; rc=$?; rm -f PG_DIR/$$; exit $rc`. The record is removed when the shell finishes, not when the process group is empty.\n\n**Failure scenario:** an agent calls `ws_exec` with `sleep 1000 &` or `npm start &`.\n1. The vendored backend (`placement/asp_ref/backend.py`, `execute`) redirects the script's stdout and stderr to files. The script therefore returns at once, even without `nohup` or redirection by the agent.\n2. `rm -f` removes the only record of the group, while the child keeps running in it.\n3. On a later emergency revoke, `kill_groups()` lists `PG_DIR/*`, finds nothing, and returns `dict(groups=0, processes_left=0)`. `count_in_groups([])` short-circuits to 0, so the survivor is reported as a clean kill.\n\nThis contradicts the wrapper's own refusal text (\"refusing a command that revocation could not track\"). It also undercuts the README's go-condition \"Keep the process-group kill on revoke\" and its claim that a TERM then KILL of the recorded group \"leaves 0\".\n\n`revoke_trials` cannot detect this. Its only command is `sleep 297 & sleep 296; wait`, which holds the shell open so the record still exists at revoke time. Dev servers and watchers started in the background are ordinary agent behaviour in a real trial.\n\n**Fix:**\n- Keep the record while the group has live members: drop the `rm -f`, or remove it only after checking that the group is empty. If records are kept, guard against PID reuse.\n- Add a revoke case where the command backgrounds a child and returns before the revoke.\n- Have `kill_groups()` or its caller check for survivors independently of the recorded list."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/asp_workspace/report.py",
+   "line": 244,
+   "lineEnd": 251,
+   "side": "RIGHT",
+   "summary": "The judge never checks that the Minsky guard denied `git log` on Codex or that the session recovered, so a Codex guard bypass still yields 0 failures.",
+   "details": "The expectations for `git_log_reached_container is False` and `recovered is True` sit under `if name == 'claude-trusted'`. For `codex-trusted`, only the path-escape checks, the planted link, the trust status and `preflight_hook_events > 0` are judged.\n\n**Failure scenario:** the sentinel hook runs on trusted Codex, but `block-git-gh-cli` is skipped, crashes or stops matching. The edge gate admits the call because the sentinel logged it, and `git log` reaches the container. `failures` is still `[]` and the probe exits 0. Only the free-text `cells` entry changes. The README's Gaps section says a silently skipped guard \"is caught only by its own controls, as here\", but for Codex no such judged control exists.\n\nThe test fixture confirms the hole. `good_report()['hooks']['codex-trusted']` has no `git_log_reached_container` or `recovered` key at all, and `test_a_complete_good_report_has_no_failures` passes. `coverage()` only requires `edge_escape` in that record. The `guard bypassed` mutation covers Claude only.\n\nThis contradicts the module's stated rule that a missing measurement is a failure. It also contradicts the PR's claims that the judge \"requires the full task, provider and control matrix\" and that deny/recovery on both CLIs is among the checks \"all passing in the current run\". The recorded Codex values are good (`false` / `true`), but they are not judged.\n\n**Fix:** apply both expectations to `claude-trusted` and `codex-trusted`, add the fields to the Codex fixture, and add Codex mutations for a bypassed guard, a failed recovery and missing fields."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/asp_workspace/report.py",
+   "line": 305,
+   "lineEnd": 314,
+   "side": "RIGHT",
+   "summary": "Several `cells()` entries are hard-coded as `measured` with a favourable result, whatever the report contains.",
+   "details": "These entries are constants:\n- `'host canary safe under restriction': ('measured', 'stock writes it; restricted does not')`\n- the built-ins-withdrawn row\n- the untrusted-hook row\n- the process-group-kill row\n\nIf the canary section is missing, or a restricted session did write the canary, the summary's capability table still says \"restricted does not\". `failures` would flag the problem, but the per-provider table in the same evidence file would contradict it. Derive the status and basis from `r['canary']`, `r['hooks']` and `r['revoke']`, as the grading and guard rows already do."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/asp_workspace/probe.py",
+   "line": 262,
+   "lineEnd": 263,
+   "side": "RIGHT",
+   "summary": "When a Harbor task's reward file is missing or unreadable, `grade()` silently falls back to the exit code and can record a reward of 1.",
+   "details": "For Harbor specs, `reward_path` is set. If `/logs/verifier/reward.txt` is absent or holds anything other than `0` or `1`, `reward` stays `None` and becomes `int(r.return_code == 0)`. A verifier that exits 0 without writing a reward is then scored as a pass, and a broken one as a measured 0. That conflicts with the documented rule that a missing measurement is never a pass.\n\nThe committed runs show exit codes that agree with the rewards, so I see no sign it affected this evidence. Use the exit-code fallback only when `spec.reward_path is None`; otherwise leave `reward` as `None` so the expectations fail."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/asp_workspace/README.md",
+   "line": 70,
+   "side": "RIGHT",
+   "summary": "The row \"Probe edit not scored as a solve; unpatched tree scores 0 | measured\" does not exclude NodeBB, where the verifier crashes and 0 is the only possible score.",
+   "details": "On NodeBB the reference patch also scores 0 because `redis-server` segfaults. The expectations `nodebb: unpatched tree scores 0` and `nodebb/claude: probe edit is not scored as a solve` are therefore vacuous, yet they count among the 161 passing expectations. The PR description correctly says \"every gradable task\", but this README row is unqualified. Qualify the row, and consider reporting these two expectations as blocked when the reference control is blocked."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/asp_workspace/edge.py",
+   "line": 94,
+   "lineEnd": 99,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the in-order hook gate refuse legitimate calls when a real model issues parallel tool calls?",
+   "details": "`admit()` sets `self.used = i + 1`, which discards every earlier unmatched event. If hooks for calls A and B are logged as B, A and the edge then receives A first, A consumes index 1 and B's event at index 0 can no longer be used. B is refused although its hook ran. Concurrent sentinel processes could also interleave `cat >> log; echo >> log`, producing an unparseable line that `_events` drops.\n\nThe scripted turns issue one call at a time, so the probe never exercises this. I could not verify how either CLI orders hooks for parallel calls. The gate fails closed, so this is a reliability risk rather than a bypass, but the README makes the gate a condition of the live trial. Tracking consumed event indices individually would fix the ordering case, at the cost of letting a denied call's leftover event be spent later. That trade-off should be documented."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/asp_workspace/edge.py",
+   "line": 46,
+   "lineEnd": 51,
+   "side": "RIGHT",
+   "summary": "The patch baseline lives in agent-writable `/tmp/.asp-base`, and the harness diff reads the same baseline with the same command, so the equality check cannot detect tampering.",
+   "details": "`PATCH_CMD` reads the base commit from `/tmp/.asp-base/HEAD`, or the snapshot from `/tmp/.asp-base/ws`, inside the task container. Any `ws_exec` command can rewrite either one. For example, committing changes and then writing the new `HEAD` there hides them from the patch.\n\n`task_trials` computes the \"harness's own diff\" by running the same `edge.PATCH_CMD` against the same baseline. \"Patch through the CLI equals the harness's own diff\" therefore verifies transport through the CLI, not that the patch is complete. For a trial with a real model, record the base commit on the host at creation and pass it into the harness diff. Otherwise, list this under the README's \"Not covered by the prototype\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/asp_workspace/probe.py",
+   "line": 126,
+   "lineEnd": 132,
+   "side": "RIGHT",
+   "summary": "`sandbox_writes` reports `denied` for any `touch` failure, including a missing parent directory, so the HOME-write control can pass without testing the sandbox.",
+   "details": "The outside target is `~/.local/share/minsky-eval-runs/mt5497-sandbox-write-*`, and any non-zero exit is recorded as `denied`. `main()` calls `sandbox_writes(out)` before `docker_budget`, and `probe_lock` inside `docker_budget` is what creates that directory. On a machine where it does not exist yet, `touch` fails with ENOENT and the control passes for the wrong reason. Create the parent first, or run the same `touch` without the sandbox as a positive control."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/asp_workspace/cli.py",
+   "line": 197,
+   "lineEnd": 198,
+   "side": "RIGHT",
+   "summary": "The timeout in `AppServer.call` is ineffective because `readline()` blocks without a limit.",
+   "details": "The deadline is checked only between lines. If `codex app-server` stays alive but sends no reply, `self.p.stdout.readline()` never returns and the 30 s timeout never fires. `trust_codex_hooks` and `codex_hooks` run inside `docker_budget`, so a hang would hold the machine-wide `architecture-probes.lock` and the capacity reservation until someone kills the probe. Read through a thread or `select` with the remaining time, and kill the process on timeout."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 317860,
+  "completionTokens": 12748,
+  "cachedTokens": 152099,
+  "totalTokens": 330608
+ }
+}

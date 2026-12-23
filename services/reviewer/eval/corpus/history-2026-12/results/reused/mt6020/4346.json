@@ -1,0 +1,50 @@
+{
+ "pr": "4346",
+ "merge": "b73110024",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/project/cwd-project-cache.ts",
+   "line": 11,
+   "lineEnd": 14,
+   "side": "RIGHT",
+   "summary": "The staleness note bounds the cache entry, not the effect: a stale uuid stamped by chat ingest is permanent.",
+   "details": "The header and PR description say a changed config, remote or `projects` row \"goes unnoticed for at most\" 5 minutes. That holds for the cache entry, but not for rows written from it.\n\nThe transcript upsert in `agent-transcript-ingest-service.ts` uses `projectId: COALESCE(agent_transcripts.project_id, EXCLUDED.project_id)`, so the first non-null value wins forever.\n\n**Failure scenario:** a folder is cached as project A, then its `origin` or `project.slug` changes to B. A new conversation first ingested within the next 5 minutes is stamped A, and no later ingest corrects it. Before this PR, that first ingest read the fresh value. Run-state rows do self-correct, because `recordRunStateEvent` overwrites `projectId` on each resolved event.\n\nThe trigger is rare, so this does not block. Suggested fix: state in the header that a transcript first stamped during the window keeps the old project, so the trade-off is recorded accurately."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/project/cwd-project-cache.ts",
+   "line": 94,
+   "lineEnd": 105,
+   "side": "RIGHT",
+   "summary": "The 5-minute lifetime starts when the query settles, not when the config and remote were read, so the \"at most\" bound can be exceeded.",
+   "details": "`lookUp()` reads the config file and git remote synchronously at the start, then awaits the `projects` query. The success handler sets `entry.expiresAtMs = now() + CWD_PROJECT_TTL_MS` only after that query settles. The identity can therefore be stale for the TTL plus the query duration.\n\nQuery duration is not negligible here. `src/cockpit/transcript-watcher.ts` documents that postgres-js has no checkout timeout, and that ingests reached about 86 s during a boot storm. If the folder is not used again while the query is pending, the original entry stays in the map and gets a full TTL on top of the delay.\n\nSuggested fix: capture `const startedAtMs = now()` before calling `lookUp`, and derive both expiries from it. The documented bound then holds for the identity read."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/project/cwd-project-cache.ts",
+   "line": 92,
+   "lineEnd": 97,
+   "side": "RIGHT",
+   "summary": "The comment claims the short life covers a lookup that never settles, but no test exercises a pending lookup across the retry boundary.",
+   "details": "The code comment says \"The short life also covers a lookup that never settles.\" Reading the code, a caller arriving after 30 s does start a new lookup. Callers that already joined the hung promise stay pending, as they would have before this PR.\n\nAll eight tests use a database fake that settles immediately, so neither the replacement nor the late settlement of a superseded entry is covered. A refactor that set the long TTL up front would pass the suite while pinning every event for that folder to a hung promise.\n\nSuggested test: inject a `resolveScope` that returns a controllable promise, advance the clock by `CWD_PROJECT_RETRY_MS`, and assert that a second `projectIdFor` call resolves from a new lookup. The `resolveScope` seam already exists and is currently unused by the tests."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/project-identity-mcp-multi-repo.md",
+   "line": 35,
+   "summary": "The identity design note does not mention the new per-folder cache and still describes per-call resolution as cheap.",
+   "details": "This note says of `resolveProjectIdentity()` that \"the identity is always derived fresh from the request's repo path\". It justifies this with \"Per-request resolution is cheap: it reads a YAML file + runs `git remote get-url origin`, both of which are fast local I/O.\" It also asks that caching be an explicit design decision.\n\nThe resolver is unchanged and the new cache is keyed by folder, so the multi-repo guarantee still holds and the note is not false for the request path it describes. However, this PR exists because that cost was not cheap on a high-frequency path.\n\nSuggested follow-up: add a short paragraph pointing to `cwd-project-cache.ts`, naming its two callers and its TTL."
+  }
+ ],
+ "summary": "The cache is small and correctly keyed by database handle and folder. It shares concurrent lookups and retries failures after 30 seconds, and I verified that both callers leave a stored project alone on null. There are no blocking findings. The main observations are that a stale project stamped by chat ingest is permanent because of the `COALESCE` upsert, and that the TTL starts at query settlement rather than at the identity read. A never-settling lookup is also untested, and the identity design note could mention the cache. No task spec was supplied, so criteria were not verified independently; the live before/after measurement (SC6) is declared as deferred until after the merge. I did not trace the PR's full blocking-call inventory through `server.ts`, and I did not run the tests.",
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 408656,
+  "completionTokens": 5699,
+  "cachedTokens": 282169,
+  "totalTokens": 414355
+ },
+ "promptChars": 62179
+}

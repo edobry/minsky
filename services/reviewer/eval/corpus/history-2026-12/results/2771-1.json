@@ -1,0 +1,91 @@
+{
+ "pr": 2771,
+ "merge": "99ef92c4a891439b45f5d4e16e72f47e7b6832e0",
+ "run": 1,
+ "at": "2026-12-23T03:35:16.257Z",
+ "seconds": 85,
+ "files": 5,
+ "additions": 861,
+ "deletions": 45,
+ "diffChars": 57062,
+ "event": "REQUEST_CHANGES",
+ "summary": "The diagnosis is well evidenced, and the smaller chunks, split-and-retry and shape-based rendering are real improvements, but three issues should be fixed before merge. The orphan DELETE has no SAVEPOINT, so a real delete failure rolls back all upserted turns and the new `orphanDeletesFailed` counter cannot report it truthfully. The upsert still rewrites every unchanged turn on each incremental ingest, which is the expensive work the PR measured. ADR-019 also still states the 500-row chunk size and the \"cheap\" hot-path cost that this PR disproves. No task spec was supplied, so criteria were not verified individually; I did not inspect the Postgres driver source, so the exact way an aborted transaction surfaces is stated as two possible outcomes.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/transcripts/turn-writer.ts",
+   "line": 420,
+   "lineEnd": 446,
+   "side": "RIGHT",
+   "summary": "The orphan DELETE runs in the outer transaction without a SAVEPOINT, so a real delete failure rolls back every upserted chunk and `orphanDeletesFailed=1` can never be reported truthfully.",
+   "details": "This PR adds `orphanDeletesFailed` as the operator signal for \"the delete ran and threw\". On real Postgres that state is not reachable in the form the PR describes.\n\n- `writeTurnsForTranscript` wraps everything in `db.transaction(async (tx) => ...)`, and the DELETE is issued directly on that `tx`.\n- When a statement errors inside a Postgres transaction, the transaction is aborted. Catching the JS error does not un-abort it, and the later COMMIT becomes a ROLLBACK.\n- The file states this rule itself for chunks: \"inside the outer transaction a failed statement would otherwise abort everything\". Each chunk gets a nested `db.transaction` for that reason. The DELETE does not.\n\n**Consequence.** If the DELETE hits `statement_timeout` or any other error, all successfully upserted turns are discarded. Depending on how the driver surfaces the aborted transaction, there are two outcomes:\n\n1. The call rejects. The single-session CLI prints `extraction=error`, and the sweep only increments `transcriptsErrored`. `orphanDeletesFailed` stays 0.\n2. The call resolves with `written=604, orphanDeleteFailed=true` although nothing was committed. That is a false success count, the same class of defect this PR sets out to remove.\n\n**Why tests miss it.** The existing throwing-delete test uses an in-memory fake with no transaction-abort semantics, and asserts `written > 0`. The new AT2 test starts from a hand-built `WriteTurnsResult`. Neither exercises the real path.\n\nThe missing savepoint predates this PR, but the PR edits this block and ships a counter and an acceptance claim that depend on it.\n\n**Fix.** Wrap the DELETE in its own nested transaction, as the chunks do:\n\n```ts\nconst deleted = await db.transaction((sp) =>\n  sp.delete(agentTranscriptTurnsTable).where(/* ... */).returning({ /* ... */ })\n);\n```\n\nThen verify against real Postgres that a forced delete failure leaves the upserted rows committed."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/transcripts/turn-writer.ts",
+   "line": 343,
+   "lineEnd": 355,
+   "side": "RIGHT",
+   "summary": "The upsert rewrites every turn of the session on every incremental ingest, even when nothing changed; the PR measures this cost at 35–100ms/row but only splits it into smaller statements.",
+   "details": "`onConflictDoUpdate` has no `setWhere`, so every existing row gets a new tuple version even when all six columns are identical.\n\n**Repeating caller (verified).** Step 4b of `ingestSession` in `agent-transcript-ingest-service.ts` runs each time a conversation receives new lines. It re-reads the full merged transcript and calls `writeTurnsForTranscript(this.db, agentSessionId, fullTranscript)`. The comments in `turn-writer.ts` say ingest runs \"continuously in the cockpit daemon\". `index-embeddings --all` repeats the same work over the whole corpus.\n\n**What grows.** Each append to an N-turn session rewrites all N rows, so total work over a session's life is quadratic in its turns. By this PR's own measurements, appending one turn to the 604-turn session costs about 84s of database time, including GIN and HNSW index maintenance on about 603 unchanged rows.\n\nThe PR attributes the timeout to index maintenance on rewritten tuples. Its docblock describes an update that \"changes `user_text`/`assistant_text`\", but on the ingest path almost none of those rows change. Moving from 500 to 100 rows per statement avoids the timeout and leaves the needless work in place. Oversized chunks that used to fail will now complete that full rewrite on each append.\n\n**Fix.** Make the update conditional:\n\n```ts\nsetWhere: sql`(${t.userText}, ${t.assistantText}, ${t.toolCalls}, ${t.startedAt}, ${t.endedAt}, ${t.isSpawnBoundary})\n  IS DISTINCT FROM\n  (EXCLUDED.user_text, EXCLUDED.assistant_text, EXCLUDED.tool_calls, EXCLUDED.started_at, EXCLUDED.ended_at, EXCLUDED.is_spawn_boundary)`\n```\n\nUnchanged rows then create no new tuple and need no index insertion. `written` is computed from `chunk.length`, so its accounting still works, though its doc should say \"written or already current\". `persistDivergenceVerdict` in the ingest service already uses this `IS DISTINCT FROM` pattern for the same reason."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-019-transcript-pipeline-staging.md",
+   "line": 154,
+   "side": "RIGHT",
+   "summary": "ADR-019 still says the writer \"now chunks turns into groups of 500\" and that capture-path extraction \"is cheap\", both of which this PR makes false.",
+   "details": "The PR corrects the cost table and appends a correction section, but leaves contradicting present-tense statements in the same document:\n\n- **Implementation notes (mt#2457):** \"`writeTurnsForTranscript` now chunks turns into groups of 500 and issues one multi-row `INSERT … ON CONFLICT` per chunk\". The size is now 100. The same bullet says a chunk that fails to upsert increments `erroredChunks`, but a timed-out chunk is now split and retried first.\n- **Consequences:** \"Extraction now runs on the capture hot path. It is cheap (deterministic JSONL→rows) … it makes capture marginally heavier than the pre-split ingest.\" The new section measures 20–60s for a 600-turn session, which is not marginal.\n- **Context:** \"Extraction (2) is what FTS needs, and it is cheap, deterministic, and API-free\".\n\nThe Consequences sentence matters most, because it accepts the hot-path cost on the premise this PR disproves. A reader who stops there gets the mis-costing that the PR says caused the defect.\n\n**Fix.** Update these passages or annotate them inline with a pointer to the correction section. The module header of `turn-writer.ts` has the same stale claim (\"the cheap, deterministic, API-free stage\") and should be fixed too."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/turn-writer.ts",
+   "line": 203,
+   "lineEnd": 205,
+   "side": "RIGHT",
+   "summary": "The advisory lock is now held for the whole multi-chunk write (83.6s in the live run), so a concurrent writer's blocking lock acquire can itself exceed the 30s `statement_timeout`.",
+   "details": "`pg_advisory_xact_lock` is an ordinary statement, so its wait counts against `statement_timeout`. The PR's live run took 83.6s in one transaction holding the session's lock, and split-and-retry can extend that by up to 30s per timed-out attempt.\n\nA second writer for the same session would be cancelled after 30s. The nearby comment says ingest, the `--all` sweep and `--session` can overlap in practice. The lock acquire sits outside the split/retry loop, so the whole call throws. This contradicts the comment's guarantee that \"a second writer must WAIT its turn, not skip its write\".\n\nOn the ingest path the transcript high-water mark has already advanced by then, so the missing turn rows wait for the next append or a manual reconcile.\n\nLong holds were possible before this PR, so this is not raised as blocking. Skipping unchanged rows (see the upsert finding) would shorten the hold sharply. Otherwise, consider `SET LOCAL statement_timeout` around the lock acquire."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/turn-writer.ts",
+   "line": 268,
+   "lineEnd": 269,
+   "side": "RIGHT",
+   "summary": "SQLSTATE `57014` is `query_canceled`, not specifically a statement timeout, so an operator's cancel is treated as a sizing failure and retried.",
+   "details": "The docblock says the SQLSTATE is checked first \"because it is exact\". Postgres raises `57014` for any query cancellation, including `pg_cancel_backend()` (\"canceling statement due to user request\"). An operator who cancels a runaway turn write would see the chunk split and reissued as two statements, repeatedly down to the floor.\n\nThis conflicts with the stated intent that \"ONLY a timeout is retried\". When the code is `57014` and a message is available, require the message to mention the statement timeout, and add a test for the user-request variant."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/turn-writer.ts",
+   "line": 614,
+   "lineEnd": 625,
+   "side": "RIGHT",
+   "summary": "The output line has no explicit signal for \"the delete never ran\", although the comment says it can be told apart from the line alone.",
+   "details": "The `ALWAYS_SHOWN_COUNTERS` comment says an operator can tell \"the delete ran and found nothing\" from \"the delete never ran\" using the output line. When a chunk fails, the delete is skipped and the line shows `orphansDeleted=0, orphanDeletesFailed=0`, the same values as a clean no-op delete.\n\nThe only difference is the `DEGRADED` marker with `transcriptsErrored`, which the adjacent comment itself calls insufficient because unrelated conditions also set it. `erroredChunks`, the actual reason for the skip, is not carried into `ExtractAllTurnsResult`. In an `--all` sweep, the number of sessions that skipped cleanup cannot be recovered from the line.\n\nConsider adding an aggregate such as `orphanDeletesSkipped` or `erroredChunks`. The shape-based renderer would pick it up automatically."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/turn-writer.test.ts",
+   "line": 1178,
+   "lineEnd": 1180,
+   "side": "RIGHT",
+   "summary": "The AT2 \"clean run\" comparison is not a clean run: it keeps `orphanDeletesFailed: 1` and differs only in `transcriptsErrored`.",
+   "details": "`cleanRun` is built as `{ ...aggregate, transcriptsErrored: 0 }`, so it still carries `orphanDeletesFailed: 1` and still renders `DEGRADED(...)`. The assertion `expect(rendered).not.toBe(cleanRun)` passes only because `transcriptsErrored=1` disappears from the string. It does not show that a failed-delete run and a zero-delete run render differently, which is what its comment claims.\n\nSet `orphanDeletesFailed: 0`, `transcriptsErrored: 0` and `transcriptsProcessed: 1`, and also assert that the clean line does not contain `DEGRADED`. The test also hand-copies the aggregation instead of driving `extractTurnsForAllTranscripts` with a throwing delete, so the real `result.orphanDeletesFailed++` line has no coverage."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/backfill-agent-transcript-turns.ts",
+   "line": 186,
+   "summary": "A sibling output site still renders `ExtractAllTurnsResult` from a hand-picked field list, the pattern this PR replaces elsewhere.",
+   "details": "The `onBatchComplete` progress line in this script names `scanned`, `processed`, `skipped`, `nonEmptyYieldedZero`, `errored` and `turnsWritten` by hand. It therefore omits `turnsExtracted`, `chunkSplits`, `orphansDeleted` and `orphanDeletesFailed`. The final summary uses `JSON.stringify(result)`, so the data is not lost, but a long backfill shows no partial-write or split signal while it runs.\n\nUsing `formatExtractAllTurnsResult(partial)` there would finish the pattern fix. Separately, the script's exit code checks only `transcriptsErrored` and ignores `aborted`; `isDegradedExtraction` would cover both. The line number is approximate because this file is outside the diff."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 348633,
+  "completionTokens": 10550,
+  "cachedTokens": 245192,
+  "totalTokens": 359183
+ }
+}

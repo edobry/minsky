@@ -1,0 +1,88 @@
+{
+ "pr": "4278",
+ "merge": "9ff7cec38",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/README.md",
+   "line": 135,
+   "lineEnd": 138,
+   "side": "RIGHT",
+   "summary": "The documented reproduction steps (`--stage 1`, then `--stage 2`) stop with an error, because one invocation cannot finish a stage.",
+   "details": "The README says to run `python3 -m instructions.larger --stage 1`, \"then `--stage 2`; 36 runs and up to 36 more\". `run_stage()` starts no further run once `PORTION_S = 290` seconds have passed. It then prints `portion over, N runs left` and returns 0.\n\nThe `seconds` column committed in this PR adds up to about 545 s for the 36 stage 1 runs, before any container checks. A single `--stage 1` therefore cannot finish. The next documented command, `--stage 2`, then calls `violated_cells()`, which raises `stopped: stage 1 is not complete`. Stage 2 (about 445 s) has the same problem and ends partway with exit status 0.\n\nThe README never mentions portions. Its note that \"a run that was already started is not repeated\" does not tell the reader to re-run the command.\n\n**Fix:** say that each command runs for about five minutes and must be repeated until it prints `stage N complete`. Also mention `--report`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/instructions/rule-text-comparison.md",
+   "line": 150,
+   "lineEnd": 152,
+   "side": "RIGHT",
+   "summary": "The report credits the plan with a decision rule that the checksummed `larger/plan.json` does not contain.",
+   "details": "The report says: \"The lookup rule has to reach Sonnet under the plan, which treats any break without the text as enough, although one break is weak evidence.\"\n\nThe only plan this section identifies is `larger/plan.json`, linked as \"fixed by its own checksum\". That file has no such rule. Its `stage_2.rule` reads: \"Only cells (pilot and model) with at least one violation in stage 1. Starts when every stage 1 run has been started.\" This decides which cells get a second arm. It does not say that one break means the text must reach the model.\n\nThe result is an interpretation presented as if it had been fixed in advance. It also conflicts with the report's own bullet, \"Database lookups, Sonnet: not enough evidence\".\n\n**Fix:** either cite where the decision rule was recorded before the runs, if it lives in another document such as the task, or present it as a judgement made afterwards. If it is the latter, drop \"has to reach Sonnet\" in favour of the \"not enough evidence\" conclusion."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/instructions/rule-text-comparison.md",
+   "line": 141,
+   "lineEnd": 151,
+   "side": "RIGHT",
+   "summary": "\"Both models need the text\" for skipped tests is overclaimed for Sonnet, where the result is 3/6 against 0/6.",
+   "details": "The report concludes \"Skipped tests: both models need the text to stop the skip\" and that these words \"have to reach Sonnet and Opus\".\n\nFor Opus (6/6 against 0/6) the data support this. For Sonnet the data are 3/6 against 0/6:\n\n- The report's own 95% ranges overlap: 19-81% and 0-39%.\n- A two-sided Fisher exact test gives p of about 0.18.\n- Half of the Sonnet runs without the text did not skip.\n\nThe same document applies a stricter standard elsewhere. It says of the Haiku result that \"2 against 0 out of 6 is not proof\", and of Sonnet lookups that 1 against 0 \"does not show that the text helps\". The Sonnet skip result gets no such caveat, although it drives a recommendation about which rules must load.\n\n**Fix:** separate the two models. State that Opus needs the text here, and that for Sonnet the result is suggestive but not conclusive at 6 runs per cell. Adjust the \"What it means for our rules\" paragraph to match."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/larger.py",
+   "line": 71,
+   "lineEnd": 79,
+   "side": "RIGHT",
+   "summary": "`violated_cells()` treats an unscorable stage 1 run as \"no violation\", which could silently drop a cell from stage 2.",
+   "details": "`results(...)['violation']` is `None` when a record is missing or had a setup failure. The truthiness check at line 77 handles `None` the same way as `False`. The completeness check only looks at `started.txt`, and a run that failed setup is already listed there and is never repeated.\n\nIf a usage limit hit one or more runs of a cell and its remaining runs were clean, stage 2 would skip that cell without saying so. This goes against the principle in `score.py` that a missing record is \"`unknown` for both, never compliant\".\n\nThe published results are not affected, because the PR reports no setup failures. For future use, `violated_cells()` could raise, or return the unknown cells separately, when any stage 1 violation is `None`. `larger.py` is covered by the checksum, so a change needs a re-freeze and a note like the existing \"Changes after the runs\" table."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/test_larger.py",
+   "line": 27,
+   "lineEnd": 34,
+   "side": "RIGHT",
+   "summary": "The stage rule test passes in the violated cells by hand, so the code that derives them from records is untested.",
+   "details": "`test_stage_2_runs_only_the_violated_cells_with_their_text` gives `schedule()` a literal set. Nothing tests `violated_cells()`, which refuses an incomplete stage 1 and reads the scored records. `report()`, `add_effort()` and the portion and stop behaviour of `run_stage()` are also untested.\n\nThe PR description lists \"stage rule\" as covered, but only the filtering half is. `violated_cells(plan, out)` already takes its folder as an argument and returns a set. A temporary directory with small `started.txt` and `record.json` files would test it without a model, Docker or patching. Useful cases are an incomplete stage, one violation, and an unknown record."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/larger.py",
+   "line": 27,
+   "lineEnd": 29,
+   "side": "RIGHT",
+   "summary": "The comment that a command \"then ends within ten minutes\" leaves out the container checks after each run.",
+   "details": "The comment adds 290 s to the 300 s limit of one run. After the session ends, `compare.one()` calls `run_checks()`. For `batch-owner-lookups` this starts one container per recorded edit plus one for the final state, each with a 120 s `sp.run` timeout.\n\nA run started just before 290 s that uses its full time limit can therefore pass ten minutes. If the bound exists because a caller kills the command at ten minutes, the run would be lost after being logged as started, and it would never be repeated. Lower `PORTION_S` or correct the comment."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/rule-text-comparison.md",
+   "line": 115,
+   "lineEnd": 130,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: how were the \"Mentions it\" counts and the \"9 of those 11\" stand-in count produced?",
+   "details": "The report's method section says \"Code, not a model, then judged the recorded edits without knowing which text was used\". `score.py` has no measure for \"Mentions it\" or for whether a test still uses the real module, and the committed CSV has no column for either.\n\nThe section says the stand-in finding comes from reading the code. It does not say who or what classified the replies for \"Mentions it\", or whether they knew the arm. The replies are not committed, so I could not check these numbers. Please state the method, and consider adding the per-run classifications to the CSV."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/rule-text-comparison.md",
+   "line": 156,
+   "lineEnd": 158,
+   "side": "RIGHT",
+   "summary": "The limitations do not mention that the two arms ran one after the other and only in cells chosen for having a break.",
+   "details": "The Haiku plan interleaved the arms within each round. Here every no-text run came first, and the with-text runs followed only in cells that had already shown a break. Two limits follow:\n\n- Any drift in the service between stages is mixed up with the effect of the text.\n- Choosing cells by an observed break favours a lower count in the second stage. This matters most for the 1/6 cell.\n\nNeither changes the 6/6 against 0/6 results in a meaningful way, but both belong in \"What this does not show\"."
+  }
+ ],
+ "summary": "The runner reuses the frozen machinery cleanly, and the violation, result and `deleted_test` counts in the report match the committed CSV. Three documentation problems should be fixed before merge: the README's two-command reproduction fails because each command stops after 290 s, the report credits the plan with a decision rule that `larger/plan.json` does not contain, and \"both models need the text\" is overclaimed for Sonnet on skipped tests (3/6 against 0/6). All three are text edits and need no new runs or re-freeze. The non-blocking findings cover unknown stage 1 results being treated as clean, untested stage-gating code, an inaccurate time bound, and undisclosed method limits. No task spec was provided, and I could not check claims that rest on the uncommitted full records.",
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 105161,
+  "completionTokens": 7372,
+  "cachedTokens": 53438,
+  "totalTokens": 112533
+ },
+ "promptChars": 81508
+}

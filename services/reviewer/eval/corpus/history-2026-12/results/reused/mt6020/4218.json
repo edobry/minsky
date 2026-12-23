@@ -1,0 +1,94 @@
+{
+ "pr": "4218",
+ "merge": "df614e895",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/instructions/claude.py",
+   "line": 369,
+   "lineEnd": 372,
+   "side": "RIGHT",
+   "summary": "`effect` can be falsely `true` when several `--tool` runs share one invocation, because the runs mutate the same checkout.",
+   "details": "`main()` exports `main` and `workspace` once, then runs every entry of the plan against them. `--tool` is `action='append'`, so repeated tools are a supported use. `run_case` edits the checkout but never restores it:\n\n- `--tool bash-sed --tool Edit`: `sed` leaves `measure-marker-b` in the migration file. The `Edit` run then computes `effect = NEW_MARK in target.read_text()`, which is `true` even if `Edit` completed no call. That is exactly the case the README says happens.\n- `--tool Write --tool Edit-new`: both use `9999_measure_probe.sql`. After `Write` the file exists, so `effect = target.is_file()` is always `true` for `Edit-new`. The prompt's premise of creating a new file with an empty `old_string` is also no longer true.\n\n`effect` is the evidence behind claims such as \"`sed -i`: no (the file changed)\", so it must describe only its own run. The startup path already handles this: \"A fresh export each time: a variant edits the files it is named for.\"\n\n**Fix:** restore or re-export the target before each tool run (delete the probe file, rewrite the original bytes). Alternatively, compute `effect` from before/after content. Add a test that runs two mutating tools in sequence."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/instructions/claude.py",
+   "line": 364,
+   "lineEnd": 368,
+   "side": "RIGHT",
+   "summary": "`run_case` ignores a client timeout or unparseable output when it sets the status, so an aborted run can be stored as `verified` or `differs`.",
+   "details": "`session()` returns `({}, 'TimeoutExpired')` when the client is killed at 100 s, or another exception name when stdout is not JSON. `run_case` only attaches this as `client_error`. The status comes from `assess(...)`, which never sees `failure`.\n\nIf the client was killed after `PostToolUse` fired for the target but before all `InstructionsLoaded` hooks had written their files, the row becomes `differs` with a `missing` list. That reads as \"these rules do not load\", which is the false negative the `unmeasured` status exists to prevent. The CLI summary printed for the row omits `client_error`, and `repeat_entry` drops it completely.\n\n`run_startup` handles the same condition correctly: `if failure: status, reason = 'unmeasured', f'client error {failure}'`. The two paths disagree, and no test covers a client failure in `run_case`.\n\n**Fix:** when `failure` is set, return `unmeasured` with the reason and without `expected`/`observed`/`missing`, as the other unmeasured rows do. Add a unit test with a complete-looking event log plus a failure."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/instructions/claude.py",
+   "line": 437,
+   "lineEnd": 446,
+   "side": "RIGHT",
+   "summary": "A client error during `--startup` skips the transcript cleanup and leaves the client's project folder in the user's home directory.",
+   "details": "`run_startup` deliberately drops `--no-session-persistence`, so the client writes a transcript to its projects folder. The cleanup runs after `session(...)` returns. But `session()` raises `SystemExit` when `report['is_error']` is true (for example on a usage limit), so control never reaches the `shutil.rmtree(path.parent)` loop. The `finally` in `main()` removes only `base` under `/private/tmp`.\n\nThe README promises that `--startup` \"then removes the client's folder for the temporary checkout\". On this path it does not, and the temporary checkout name is random, so each failure leaves another orphan folder. A usage-limit error is an expected case here, since the code specifically reports it.\n\nA `ValueError` from `read_events` or from parsing the transcript, both of which run before the cleanup loop, has the same effect.\n\n**Fix:** put the session call and parsing in `try`, and do the guarded folder removal in `finally`. Add a test where `session` raises `SystemExit`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/instructions/claude.py",
+   "line": 544,
+   "lineEnd": 545,
+   "side": "RIGHT",
+   "summary": "`--repeat` looks up the stored row only after the paid model run, and crashes with `StopIteration` if there is none.",
+   "details": "`stored = next(r for r in previous['runs'] if ...)` has no default and runs after `run_case(...)`. With a new `--out`, or a case/target pair that was never stored, the command spends a model session, then dies with a bare `StopIteration`. The result is not saved and `model_runs` is not incremented.\n\nThis is easy to reach: `--case implementer-checkout --repeat` without `--target` expands to `test`, `migration` and `hook`, but the committed file stores only `test` for that case. The second item therefore burns a run and crashes.\n\nIt also contradicts the stated design a few lines earlier: \"Refuses a mismatch before spending a run\".\n\n**Fix:** before the loop, resolve the stored row for every planned item and exit with a clear message if any is absent. The lookup must account for `Write`/`Edit-new`, whose stored `target` is the renamed probe file."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/claude.py",
+   "line": 227,
+   "lineEnd": 228,
+   "side": "RIGHT",
+   "summary": "The `problem` branch of `assess` is unreachable in production, so the README's description of that `failed` row is wrong and the AT4 unit test covers dead code.",
+   "details": "`run_case` never passes `problem=`. `main()` handles a bad location by raising `SystemExit(f'failed: export is {problem}')` before any row exists. The README nevertheless says a row is `failed` when \"the export sat somewhere that cannot be measured\", and the PR cites `test_an_export_that_cannot_load_instructions_is_a_failure_with_that_reason` as AT4 evidence. That test exercises only the unused parameter.\n\nEither remove the parameter and correct the README to say that the command refuses to start, or pass the location problem through so that a row is recorded."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/claude-baseline.json",
+   "line": 4,
+   "side": "RIGHT",
+   "summary": "The committed results contain rows the committed script did not produce as-is, and the PR description omits the Sonnet run among the worker rows.",
+   "details": "- The first 16 rows have no `calls` key, but `assess` in this PR always emits `calls`. They came from an earlier version of the script.\n- The first `implementer` row has a `note` field that no code writes, so it was added by hand. It says the run's `modelUsage` includes `claude-sonnet-5-5`, although the file header says `model: haiku`. The PR description heads the results \"Haiku 5.5, one run per row\" and mentions Sonnet only for the repeat.\n- `model_runs` is 39, while the file holds 30 `runs`, 2 `repeats` and 3 `startup` rows, 35 in total. Four runs were apparently replaced, and nothing records what they showed. For a results file with one run per cell, a replaced run that disagreed would matter.\n\nPlease state these points in the PR or the file, or re-run the affected rows with the final script."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/claude.py",
+   "line": 278,
+   "side": "RIGHT",
+   "summary": "The comment in `clean_env` describes behavior that is not there.",
+   "details": "\"The implementer definition names Sonnet; this keeps its run on the measured model.\" sits above `return dict(env, MEASURE_EVENTS=str(events))`, which does nothing about the model. `CLAUDE_CODE_SUBAGENT_MODEL` is set in `run_case`. The results file's own note also records that this variable did not keep Sonnet out of the first implementer run. Move the comment to `run_case` and correct the claim."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/claude.py",
+   "line": 435,
+   "lineEnd": 436,
+   "side": "RIGHT",
+   "summary": "Startup rows run with different flags from those in the results header, and the rows do not record the difference.",
+   "details": "`run_startup` removes `--no-session-persistence` from `FLAGS`, but the file header records the full `FLAGS` list as the conditions for the whole file. A reader of the JSON would conclude that startup used `--no-session-persistence`. Store the actual flags on each startup row, as `run_case` does with its `flags` field."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/test_claude.py",
+   "line": 320,
+   "side": "RIGHT",
+   "summary": "The `FreshResults` and unmeasured-startup tests patch internal collaborators instead of using an injected seam.",
+   "details": "`test_startup_can_write_a_results_file_that_does_not_exist_yet` patches `sys.argv`, `sp.check_output`, `export`, `scoped_rules`, `run_startup` and `print`. `test_an_unmeasured_run_reports_no_cost` patches `cl.session`. Per `testing-standards.mdc §Testable Design`, a cheap extraction is available: have a function take the previous results and a runner callable and return the new results, and let `run_startup` accept `session` as a parameter. The tests could then assert on return values. This is advisory only."
+  }
+ ],
+ "summary": "The probe is well structured and the reported token arithmetic matches the committed data, but four defects in `evals/instructions/claude.py` need fixing. `effect` can be falsely `true` when mutating `--tool` runs share a checkout, and `run_case` can store a timed-out run as `verified` or `differs` instead of `unmeasured`. A client error during `--startup` leaves the transcript folder in the user's home, and `--repeat` spends a model run before crashing on a missing stored row. Non-blocking notes cover result provenance (39 runs counted, 35 rows kept, one worker row that used Sonnet), a dead `problem` branch and a misplaced comment. No task spec was supplied, so no criteria were verified, and I could not reproduce the live client measurements.",
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 220181,
+  "completionTokens": 9738,
+  "cachedTokens": 106747,
+  "totalTokens": 229919
+ },
+ "promptChars": 194800
+}

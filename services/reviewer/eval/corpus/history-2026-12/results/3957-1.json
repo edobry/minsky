@@ -1,0 +1,56 @@
+{
+ "pr": 3957,
+ "merge": "b39dbebcf1dcfa388d1a194e13c2acc23709d3e7",
+ "run": 1,
+ "at": "2026-12-23T05:54:10.708Z",
+ "seconds": 32,
+ "files": 8,
+ "additions": 48,
+ "deletions": 60,
+ "diffChars": 8749,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior: the moved `getErrorStatus` body is identical to all three removed copies, and the shared env parser keeps the same validation and message format under each wrapper's original prefix. I confirmed that both new `@minsky/shared` subpath exports resolve, that `@minsky/domain` and the reviewer declare the dependency, and that the root and reviewer Dockerfiles copy `packages/shared/src`. There are no blocking findings. The non-blocking gaps are the untested `errorPrefix` values, the omission of `minsky-ops` from the deploy-verification plan, and test evidence that skips the `github-client.ts` call sites. No task spec was provided, so I reviewed against the PR description only; I had no way to run tests and did not sweep the whole repository for further copies of these helpers.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/parse-positive-int-env.ts",
+   "line": 9,
+   "lineEnd": 13,
+   "side": "RIGHT",
+   "summary": "The new `errorPrefix` parameter has no test, so a wrong or swapped service label would go unnoticed.",
+   "details": "The `errorPrefix` argument is the only new degree of freedom in this refactor, and the PR claims message text is unchanged. No test checks that claim:\n\n- `services/reviewer/src/config.test.ts` matches only `/positive integer/` and the env var name.\n- `src/commands/ops/start-command.test.ts` uses a bare `.toThrow()`.\n\nAll three leading parameters could be confused without a failure in some cases. For example, passing `\"minsky-ops\"` from the reviewer wrapper would pass both suites. `errorPrefix` and `name` are also adjacent `string` parameters, so the compiler cannot catch a transposition.\n\nI read both wrappers and the prefixes are correct today, so this is a coverage gap and not a defect.\n\nSuggested fix: assert the full thrown message once per wrapper, e.g. `minsky-reviewer: TEST_TIMEOUT_MS must be a positive integer (got \"abc\")`. Alternatively, add `packages/shared/src/parse-positive-int-env.test.ts`; sibling helpers such as `env-flag.ts` and `is-object.ts` have colocated tests."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/env.ts",
+   "line": 14,
+   "side": "RIGHT",
+   "summary": "The deploy-verification plan omits `minsky-ops`, the service that runs this changed file.",
+   "details": "The PR description says it will verify \"each service this touches\" and lists only the reviewer and `minsky-mcp`. `src/commands/ops/env.ts` holds the env readers for the ops tick commands, which run in the separate `minsky-ops` service.\n\n`services/minsky-ops/deploy.config.ts` declares its own Railway `serviceId` and `healthUrl`. It runs the shared image `ghcr.io/edobry/minsky:latest` with an `ops start` command. A successful `minsky-mcp` deployment therefore does not show that `minsky-ops` picked up the new image or booted.\n\nSuggested fix: add `minsky-ops` to the post-merge verification, or record it as \"merged, not deployed\" under the PR's own convention."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/pr-watch/github-client.ts",
+   "line": 16,
+   "side": "RIGHT",
+   "summary": "The reported test runs do not cover either `github-client.ts` file whose helper was replaced.",
+   "details": "The Testing section lists `config.test.ts`, `auth-health.test.ts` and `start-command.test.ts`. It does not list `services/reviewer/src/github-client.test.ts`, which exists, or any `packages/domain/src/pr-watch` run. That directory has no `github-client.test.ts`.\n\nThese files use `getErrorStatus` to turn a 404 into `null` or `[]`. The removed and added bodies are identical in the diff, and the `./error-status` export resolves to an existing file, so I found no regression.\n\nSuggested fix: include the reviewer `github-client.test.ts` run in the evidence. A small `error-status.test.ts` would also cover the shared helper directly: numeric status, non-numeric status, and a non-`Error` object."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/shared/src/parse-positive-int-env.ts",
+   "line": 20,
+   "lineEnd": 23,
+   "side": "RIGHT",
+   "summary": "Integers above `Number.MAX_SAFE_INTEGER` are silently rounded instead of rejected.",
+   "details": "`Number.isFinite(value)` accepts values that `Number.parseInt` has already rounded, so `\"9007199254740993\"` is returned as `9007199254740992`. Both removed copies had the same check, and the PR description discloses it, so this PR did not introduce the behavior.\n\nThe logic now lives in one place, so a follow-up could replace the check with `Number.isSafeInteger(value)`."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 221219,
+  "completionTokens": 4185,
+  "cachedTokens": 141498,
+  "totalTokens": 225404
+ }
+}

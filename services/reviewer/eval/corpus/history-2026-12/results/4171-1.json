@@ -1,0 +1,74 @@
+{
+ "pr": 4171,
+ "merge": "f3215bb6b9603fbb7de12f591662a9a3b3ab5208",
+ "run": 1,
+ "at": "2026-12-23T05:04:24.026Z",
+ "seconds": 58,
+ "files": 3,
+ "additions": 412,
+ "deletions": 0,
+ "diffChars": 17621,
+ "event": "REQUEST_CHANGES",
+ "summary": "The tool is self-contained, its limits are documented, and its tests sit under `./scripts`, which the main test runner covers. One defect should be fixed before merge: a blank `runs` value is read as zero, and an unannotated zero-case file is also accepted, so the report can say `complete: true` while listing a selected file as `missing`. The non-blocking findings cover state labels for unnamed, skipped and importer rows, erased export forms in `classify`, and the `scripts/README.md` index. I reviewed the whole diff by reading it. The audit CSVs are outside the repository, so I could not confirm the reported snapshot counts or which status values occur, and no task spec was available to check against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/execution-inventory.ts",
+   "line": 138,
+   "lineEnd": 194,
+   "side": "RIGHT",
+   "summary": "A blank `runs` value becomes an expected count of zero, so the report can say `complete: true` while a selected file is `missing`.",
+   "details": "`requireFields` only checks that `runs` is a string. `expected()` then returns `Number(file.runs)`, and `Number(\"\")` is `0`. A selected file with a blank count and no observations therefore matches (`0 === 0`), never reaches `mismatches`, and leaves `countsMatch` true. `state()` still falls through to its last line and returns `\"missing\"`, because the route is not `main / empty file`.\n\nBy reading the code, this input gives `complete: true`, `mismatches: []` and a `b.test.ts` entry with state `\"missing\"`:\n\n```ts\nreconcile(\n  [\n    { area: \"hooks\", route: \"PR scope by repository check\", path: \"shared.test.ts\", runs: \"1\" },\n    { area: \"hooks\", route: \"PR scope by repository check\", path: \"b.test.ts\", runs: \"\" },\n  ],\n  [registration]\n);\n```\n\nThe same contradiction occurs with a literal `runs: \"0\"` on an ordinary route. That is a selected empty file nobody annotated, which is the case the PR says the audit must account for. A consumer that trusts `complete` would miss it.\n\nThe PR already hardened the sibling field: a blank `route` throws and has a test. `runs` has the same silent-acceptance hole.\n\n**Suggested fix:**\n- Reject any `runs` that does not match `/^\\d+$/`.\n- Make `complete` false when any file's state is `missing`.\n- Add a test for the blank count and one for the unannotated zero."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/execution-inventory.ts",
+   "line": 163,
+   "lineEnd": 171,
+   "side": "RIGHT",
+   "summary": "A file whose only rows are unnamed and not failing is reported as `missing` although observations exist.",
+   "details": "`state()` tests `cases.length`, which excludes blank and `\"(unnamed)\"` titles. If a file's only row is unnamed with a status other than `fail`, and the counts match, the function falls through to `\"missing\"`. The same entry then carries a non-empty `unnamed` array. The doc describes unnamed rows as cleanup failures, which hit the `fail` branch, so this may not occur in the pinned snapshot. Nothing asserts that assumption. A distinct state such as `\"unnamed-only\"`, or a thrown error, would make it explicit."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/execution-inventory.ts",
+   "line": 166,
+   "lineEnd": 168,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does `bun-cases.csv` contain skipped or todo rows? They would be reported as `observed`.",
+   "details": "`state()` only distinguishes `status === \"fail\"`. Any other named row, including a skipped or todo one, gives `\"observed\"`. This matters most for the `partial / needs DB flag` route, where `expected()` requires 12 rows in both the default `main` run and `OAuth DB`. If the default run lists those cases as skipped, the file looks executed when it was not.\n\nThe audit CSVs are outside the repository, so I could not check which status values occur. If skips are present, consider a `skipped` state for files with no executed case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/execution-inventory.ts",
+   "line": 168,
+   "side": "RIGHT",
+   "summary": "The `importer` state takes precedence over `missing`, hiding a wrapper's own lost cases in the per-file view.",
+   "details": "`importers.has(id)` is checked before the mismatch branch. A wrapper with `runs: \"5\"`, none of its own rows present, and one shared case reported through it gets state `\"importer\"` instead of `\"missing\"`. The path still appears in `mismatches` and `complete` is false, so the top-level result is right. A reader using the documented `.files[] | select(.state != \"observed\")` query would see a benign label, though. Return `importer` only when the file is not in `mismatches`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/execution-inventory.ts",
+   "line": 60,
+   "lineEnd": 73,
+   "side": "RIGHT",
+   "summary": "`classify` labels some fully erased or empty modules as `executable-candidate` or `forwarding`.",
+   "details": "The filter recognises type-only syntax only at the declaration level:\n- `export {}` has no `moduleSpecifier` and is not type-only, so a types file ending in `export {}` becomes `executable-candidate`.\n- `export { type X } from \"./x\"` is classed as `forwarding`.\n\nThe doc admits that imports may be erased, but it does not mention these export forms. The 30 / 21 / 582 split in the PR description may therefore overstate the candidates. Handling empty named exports and all-`type` specifiers would tighten it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/execution-inventory.md",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The new script is not listed in the `scripts/README.md` index.",
+   "details": "`scripts/README.md` catalogues scripts by role, including a \"Measurement / benchmark / monitoring\" table and a section for one-shot tools. This snapshot-only tool has its own guide but no entry there, so readers of the index will not find it. The index is already not exhaustive, so this is a discoverability note and not a correctness issue."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 126777,
+  "completionTokens": 6690,
+  "cachedTokens": 85495,
+  "totalTokens": 133467
+ }
+}

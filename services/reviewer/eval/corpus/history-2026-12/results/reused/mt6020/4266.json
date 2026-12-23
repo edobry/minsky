@@ -1,0 +1,24 @@
+{
+ "pr": "4266",
+ "merge": "71dd4688c",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/utils/test-utils/objects/mock-objects.ts",
+   "line": 33,
+   "side": "RIGHT",
+   "summary": "The public JSDoc says other methods are automatically mocked, without mentioning the new `then` exception.",
+   "details": "The `createPartialMock` JSDoc example says `// Other methods are automatically mocked and can be used in tests`. After this change, an omitted `then` reads as `undefined`, even when `T` declares `then` as required. The return type is still `T`, so the compiler will not warn a caller who mocks a thenable interface; calling `partial.then(...)` directly now throws a `TypeError`.\n\nThe behavior is right, and the inline comment in the proxy explains it. That comment does not appear in editor hover text, though. Consider adding a sentence to the JSDoc, for example: \"A `then` that is not supplied reads as `undefined`, so the mock can be awaited; supply one explicitly to mock a thenable.\" This is a wording preference about a rare case, not a merge blocker."
+  }
+ ],
+ "summary": "The change is narrow and correct: a missing `then` on a `createPartialMock` proxy now reads as `undefined`, and the check sits after the `prop in target` lookup, so a caller-supplied `then` is kept. The new tests cover the hang, the supplied `then`, and auto-mocking of other properties, and the timer race makes a regression fail on an assertion instead of hanging. I found no blocking issues; the one non-blocking note is that the public JSDoc does not mention the `then` exception. No task spec was provided, so the SC and AT labels in the PR description could not be checked against their source. I did not open the eight existing consumer test files, and their passing results are the author's report.",
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 97510,
+  "completionTokens": 2128,
+  "cachedTokens": 86408,
+  "totalTokens": 99638
+ },
+ "promptChars": 48013
+}

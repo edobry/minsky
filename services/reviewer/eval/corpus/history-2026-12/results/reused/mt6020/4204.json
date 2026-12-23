@@ -1,0 +1,51 @@
+{
+ "pr": "4204",
+ "merge": "c0fb7e64b",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ConductorBrief.tsx",
+   "line": 286,
+   "lineEnd": 289,
+   "side": "RIGHT",
+   "summary": "The Fable reset comparison is dated from every weekly row, not from the two rows it uses.",
+   "details": "`compareReset` uses only the weekly `scope === \"all\"` and `scope === \"model:fable\"` rows. `dated` passes every row with `durationMinutes === 10080` to `basis()`. `parseAssessment` also accepts `model:opus`, `model:sonnet` and `model:haiku` weekly rows.\n\nIf such a row is usable and has a different observation time, two things go wrong:\n- The line states a range and an oldest age that do not belong to the comparison.\n- If only the extra row is aged, `dated !== null` also changes current numbers to \"accounted\", \"last seen limit\" and \"last seen weekly balance\".\n\nThis is non-blocking because I found no ordinary path to it. The automatic route fixes `model: \"fable\"`, and one Claude cache read stamps all its rows with a single `fetchedAtMs`. That leaves an unusual import as the likely trigger.\n\nSuggested fix: filter to the `all` and `model:fable` weekly rows, or have `compareReset` return the rows it used and date those."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ConductorBrief.tsx",
+   "line": 123,
+   "lineEnd": 131,
+   "side": "RIGHT",
+   "summary": "An aged zero can take the headline from a limit that is exhausted right now.",
+   "details": "`current` now includes aged rows, and `current.find(({ row }) => row.left === 0)` takes the first zero in snapshot order. Automatic Claude rows come before Codex rows in `ConductorPage`.\n\nScenario: Claude was last seen at zero 40 minutes ago and Codex has a current reading of zero. The headline says only \"Claude … was last seen at zero.\" The confirmed exhaustion of Codex appears only in the table. Before this PR, the aged row was excluded, so the current zero was found.\n\nThe PR discloses that Claude's dated answer now leads in general, but not this case. Suggested fix: prefer a non-aged zero, then fall back to an aged one, and add a test with one of each."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ConductorWindows.tsx",
+   "line": 175,
+   "lineEnd": 177,
+   "side": "RIGHT",
+   "summary": "The spend-rate explanation says \"last seen\" because of rows that are withheld from the list.",
+   "details": "`results.some((row) => row.aged)` checks every row, including rows whose `pointsPerHour` is `null` and which are not listed. `parseAssessment` caps `expiresAt` at `resetAt`, so any row with a passed renewal always counts as aged.\n\nA current weekly row beside a five-hour row reading \"Check renewal\" is therefore described as using the \"last seen\" balance, although the only rate shown comes from a current balance.\n\nSuggested fix: use `results.some((row) => row.pointsPerHour !== null && row.aged)`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/conductor-capacity.md",
+   "line": 393,
+   "side": "RIGHT",
+   "summary": "One line in the new documentation paragraph was not rewrapped.",
+   "details": "The line starting \"age. Beside a current balance the line covers only the last-seen ones. Age is judged from…\" is much longer than the surrounding wrapped text. This is cosmetic: rewrap the paragraph."
+  }
+ ],
+ "summary": "The change consistently separates reading age from genuine reading problems: `readingIssue` still withholds rows with a passed renewal, unavailable data, unverified time or incomplete data, while aged balances stay usable and are dated. I found no blocking defects. Three non-blocking wording or priority edge cases remain: the reset comparison is dated from unrelated weekly rows, an aged zero can hide a current exhaustion in the headline, and withheld rows affect the spend-rate text. The task spec was not available, so its success criteria could not be verified. I did not run the tests or view the screenshots, which are outside the repository. The PR can proceed.",
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 279864,
+  "completionTokens": 5885,
+  "cachedTokens": 155024,
+  "totalTokens": 285749
+ },
+ "promptChars": 116732
+}

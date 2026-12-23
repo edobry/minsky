@@ -1,0 +1,29 @@
+{
+ "id": 15,
+ "variant": "claim",
+ "pr": 4177,
+ "at": "2026-12-23T07:20:10.556Z",
+ "seconds": 22,
+ "verdict": "REAL-MINOR",
+ "kind": "error-handling",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: error-handling | The new getAIErrorLogContext (completion-transforms.ts 31-74) uses only a numeric own `statusCode` or typed error classes, while notion-provider.ts and google-docs-provider.ts handle HTTP failures by throwing plain `Error`s with the status in the message, as do embedding-service-openai.ts and embedding-service-gemini.ts for 5xx; timeouts are untyped too. These reach the retry debug log in intelligent-retry-service.ts `execute` and are logged as \"unknown\" with no status. The claim is overstated for embedding 429s and other typed 4xx errors, and for wrapped SDK errors whose `originalError`, `lastError` or `cause` has a statusCode, since those are classified. The effect is limited to less useful logs: retry and breaker decisions use request-resilience.ts, the original error is rethrown with its message, and the embedding services separately record timeouts and messages in EmbeddingsHealthTracker.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ai/completion-transforms.ts",
+   "line": 36,
+   "lineEnd": 74,
+   "side": "RIGHT",
+   "summary": "Errors that carry their HTTP status or timeout only in the message or name are logged as category \"unknown\" with no status.",
+   "details": "getAIErrorLogContext reads only an own numeric `statusCode` (on the error, its `lastError` or its `cause`) and the typed error classes. Several errors that reach IntelligentRetryService's retry log are plain `Error`s with the status only in the message: OpenAI and Gemini embedding 5xx, `Notion API error: <status>`, and `Google Drive/Docs API error: <status>`. A `TimeoutError` from AbortSignal.timeout also matches nothing. All of these are logged as `category: \"unknown\"` with no statusCode. The effect is limited to diagnostics: retry and breaker decisions do not use this function, and the original error is still rethrown with its message. Suggested fix: classify `TimeoutError` by name (isRequestTimeoutError already does this), and have the embedding, Notion and Google services throw errors with a numeric `statusCode`."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 167960,
+  "completionTokens": 2714,
+  "cachedTokens": 101262,
+  "totalTokens": 170674
+ }
+}

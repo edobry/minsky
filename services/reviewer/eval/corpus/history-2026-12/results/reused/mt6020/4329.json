@@ -1,0 +1,24 @@
+{
+ "pr": "4329",
+ "merge": "f5bee307f",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/engprod/sequence-mining.ts",
+   "line": 338,
+   "lineEnd": 340,
+   "summary": "Shrinking the fixture makes the production comment on `isNestedEitherDirection` false: it still says the worst-case fixture runs this function \"about 80 million times\".",
+   "details": "The docblock at `packages/domain/src/engprod/sequence-mining.ts:338-340` reads:\n\n> Runs once per pair in the collapse scan, about 80 million times in the worst-case fixture, so it must not allocate: building a `[shorter, longer]` pair per call was about half of that scan's time (mt#5747).\n\nThat figure is the old `N = 12704` count (80,689,456). With `N = 2000` the fixture performs 1,999,000 comparisons, so the comment is now wrong by about 40x.\n\nThe number is the stated reason for the \"must not allocate\" constraint. A reader who checks it against the test will find it does not hold and may discard the constraint as stale. The PR says comments describing measurements at 12,704 were removed or shortened, but it only covered the test file.\n\nThe fix is in scope and comment-only, so \"no change to the collapse code\" still holds. Tie the rationale to the algorithm instead of the fixture size, for example:\n\n```ts\n * Runs once per pair in the collapse scan, up to N(N-1)/2 times, so it must\n * not allocate: building a `[shorter, longer]` pair per call was about half of\n * that scan's time when measured at N = 12,704 (mt#5747).\n```"
+  }
+ ],
+ "summary": "The fixture reduction is sound: the new exact counts (1,999,000 and 50,950, or 98,725 without the `break`) match the fixture structure and the scan loop, and both guards still detect redundant scans. Removing the 20 s limits is safe under `scripts/run-tests-main.ts`, which applies a 100 s per-test limit; I did not confirm the value used by the sharded CI runner. One blocking issue remains: the comment at `packages/domain/src/engprod/sequence-mining.ts:338-340` still justifies its no-allocation rule with \"about 80 million\" calls in the worst-case fixture, which this PR reduces to about 2 million. A comment-only edit fixes it. No task spec was available, so the deferral of case 2 to mt#5956 could not be checked against the success criteria.",
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 312684,
+  "completionTokens": 2857,
+  "cachedTokens": 232108,
+  "totalTokens": 315541
+ },
+ "promptChars": 50212
+}

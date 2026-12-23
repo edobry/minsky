@@ -1,0 +1,83 @@
+{
+ "pr": 2626,
+ "merge": "9f871b6b6238eb7db1d29282a4db5005b04d6831",
+ "run": 1,
+ "at": "2026-12-23T03:16:08.549Z",
+ "seconds": 71,
+ "files": 13,
+ "additions": 217,
+ "deletions": 37,
+ "diffChars": 25987,
+ "event": "REQUEST_CHANGES",
+ "summary": "The conversion works when persistence init fails, but on the wedged-pool path a healthy Postgres provider is now reported as \"not SQL-capable\", which is a false cause. The new describe calls also make hermetic route tests initialize the real persistence service, bypassing the mt#3254 guard, and the narrowed thread-failure regex misses the wording mt#3398 removed. The structural check reports PASS while cause-free sites remain in `context-inspector.ts` and `events.ts`, and two in-source contracts are now false. These need fixing before merge. Coverage gaps: no task spec was supplied, so SC4a/SC4b could not be checked; I reviewed the `refs.ts`, `driven-session-launch.ts`, `principal-channel-launch.ts`, `changesets.ts` and `engprod-proposals.ts` changes from the diff only, and did not read `docs/`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/routes/entity-threads.ts",
+   "line": 270,
+   "lineEnd": 272,
+   "summary": "On the wedged-pool path the new text reports a false cause: \"The active persistence provider is not SQL-capable.\"",
+   "details": "This `catch` branch runs when `isDatabaseUnavailableError(err)` is true: a handle existed and a query then failed with e.g. `CONNECTION_ENDED`. The shared provider has usually initialized successfully by then.\n\n`describeServerPersistenceUnavailability()` calls `describePersistenceUnavailability(await getCachedPersistenceProvider())`. For anything that is not an `UnconfiguredPersistenceProvider`, that function returns `\"The active persistence provider is not SQL-capable.\"` (`packages/domain/src/persistence/unconfigured-provider.ts`). A healthy, initialized Postgres provider takes that branch.\n\nDuring a wedge, the mt#3398 incident this branch was written for, the operator now reads `entity-thread store unavailable — The active persistence provider is not SQL-capable.` That is false. It points at configuration during an outage, which is the confusion ADR-035 rule 3 forbids. The old bare message was less informative but not wrong.\n\nThe same defect exists at:\n- `src/cockpit/routes/entity-threads.ts:352-354` (POST `catch`)\n- `src/cockpit/routes/conversation-presence.ts:160-167` (`catch` around `getRunState`, where a read has thrown)\n\nThe PR's live test used an unresolvable host, so it only exercised the init-failure path.\n\n**Fix:** in these `catch` branches, describe the caught connection error, or a fixed \"Postgres is configured but the connection failed\" sentence. Do not re-interrogate the provider. Add a route test that asserts the wedged-pool body does not contain `not SQL-capable`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/routes/entity-threads.ts",
+   "line": 271,
+   "summary": "Route tests that inject fakes now initialize the real persistence service, bypassing the mt#3254 live-database guard.",
+   "details": "The mt#3254 guard (`shouldRefuseTestEnvironmentDb`) lives only inside `createCachedSqlDbGetter`. `describeServerPersistenceUnavailability()` skips it: it calls `getCachedPersistenceProvider()`, then `getSharedPersistenceService()`, then a real `svc.initialize()`.\n\nThis PR adds that call to paths that hermetic tests exercise with injected seams:\n- `entity-threads.test.ts`: the GET and POST 503 tests inject `dbOverride` and a throwing `loadSeed`.\n- `conversation-presence.test.ts`: the `getRunState: async () => undefined` test and the throwing-reader test.\n\nBefore this PR, none of those paths touched the provider. Now each one attempts a real init against whatever the environment configures. The guard's own comments say this is the hazard: the real provider \"may run connect-time side effects — migrations, session initialization\", and test runs \"previously wrote 31 rows into production tables\". `conversation-search.ts` also documents that another test file in the same process can initialize configuration from the real user config.\n\nThe results also become environment-dependent, and a hanging init can wait up to the 30s init deadline.\n\n**Fix:** add an injectable describer to the route options (e.g. `describeUnavailability?: () => Promise<string>`) and use it in these tests. Alternatively, apply the mt#3254 refusal inside `describeServerPersistenceUnavailability()` before any provider work."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/routes/entity-threads.test.ts",
+   "line": 373,
+   "summary": "`CLAIMS_THREAD_FAILED` does not match the wording mt#3398 removed, so the narrowed assertion loses the original guarantee.",
+   "details": "The pattern is `/thread\\s+(failed|is broken|could not|was lost)/i`, which only matches when `thread` comes before the failure word.\n\nThe doc comment on `DB_UNAVAILABLE_MESSAGE` in `entity-threads.ts` names the misleading message mt#3398 replaced: `\"failed to load discussion\"`. The route's own 500 body is `\"failed to load thread\"`. Neither string matches the new pattern, and both matched the old `/fail/i`. If the 503 branch regressed to either wording with the store name still present, this assertion would pass.\n\nThe \"not vacuous\" test does not reveal this. It feeds the regex four hand-written strings, all in the word order the regex expects, and omits the real historical phrases. It shows the regex matches its own examples, not that the mt#3398 guarantee survives.\n\n**Fix:** cover both word orders and the `discussion` noun, and add `\"failed to load discussion\"` and `\"failed to load thread\"` to the must-match list. A stronger option is to inject a known cause and assert the exact 503 body."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/check-sql-capability-messages.ts",
+   "line": 157,
+   "lineEnd": 171,
+   "summary": "Pass 2 misses live cause-free sites in `context-inspector.ts` and `events.ts`, so the check's PASS and the \"all converted\" claim are wrong.",
+   "details": "I read the remaining routes at HEAD and found two unconverted sites that the check cannot see.\n\n**1. `src/cockpit/routes/context-inspector.ts`**\n```ts\nconst db = await getContextInspectorDb();\nif (db === null) {\n  contextInspectorError(res, 503, \"unsupported_provider\",\n    \"Context inspector requires a SQL persistence provider.\");\n```\n`getContextInspectorDb` is in the derived getter set, but three things hide the site:\n- The guard regex accepts only `if (!x)`, not `=== null`.\n- The emitter regex hardcodes `presenceError(` and does not know `contextInspectorError(`.\n- Pass 1's `/requires a SQL-capable/` does not match \"requires a SQL persistence provider\".\n\n**2. `src/cockpit/routes/events.ts`**\n`if (!broker)` returns 503 with `\"SSE broker unavailable — persistence provider does not support LISTEN/NOTIFY\"`. Per that file's doc comment, `null` is returned only when init throws, so the message states the wrong cause. `getServerSseBroker` is declared as a plain `function`, so the `export async function getServer\\w+` derivation misses it.\n\nThe pass is described as structure-keyed, but it depends on one guard spelling and a hand-listed error helper. The printed `PASS: no cause-free SQL-capability messages` is therefore false on this tree.\n\n**Fix:** accept `=== null`, `== null` and `=== undefined` guards. Match any `*Error(res, 503` helper as well as `res.status(503)`. Derive non-exported `getServer*` functions. Then convert or explicitly mark these two sites."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/routes/conversation-presence.ts",
+   "line": 176,
+   "lineEnd": 183,
+   "summary": "The presence route now returns raw initialization error text, contradicting the file's \"Raw error text is logged, never returned\" contract.",
+   "details": "The comment on `PresenceErrorCode` in this file reads: \"Stable, user-safe error codes. Raw error text is logged, never returned.\"\n\nWhen init fails, `describeServerPersistenceUnavailability()` returns `describeFailedPersistenceInit(err)`, which interpolates `err.message` directly: `persistence failed to initialize: ${reason}`. The PR's own live output shows driver text (`getaddrinfo ENOTFOUND`) reaching clients through this helper. Other init failures can put hostnames, role names or migration text in that message. Both 503 branches in this handler now place it in `error.message`.\n\nThe added inline comment says only the human-facing message changed. It does not mention that this reverses the file's stated sanitization rule.\n\n**Fix:** either return a sanitized classification here (not configured vs. configured but unreachable) and keep the raw reason in the log, or deliberately change the contract and update the comment with the reason it is safe."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/check-sql-capability-messages.ts",
+   "line": 23,
+   "lineEnd": 32,
+   "summary": "The script header still says the check matches only phrases and that the structural sweep is future work under mt#3687, which this PR implements.",
+   "details": "The unchanged header says: \"This matches PHRASES, so it can only see messages that mention SQL capability. A persistence-gated failure whose message never says \\\"SQL\\\" is the same defect and is invisible here\". It adds that the phrase-independent sweep \"is tracked as mt#3687; the remaining known sites are enumerated there.\"\n\nThis PR is mt#3687 and adds that sweep, so the script's main documentation now contradicts its code. A maintainer would conclude pass 2 does not exist.\n\n**Fix:** describe both passes in the header and replace the blind-spot section with pass 2's actual limits: supported guard shapes, supported emitters, the 4-line assignment lookbehind, the 8-line body lookahead, and getters whose null is converted to another value before the guard."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/routes/conversation-run-state.ts",
+   "line": 113,
+   "lineEnd": 115,
+   "summary": "Each 503 can now trigger a second full persistence init, which may double the wait during a hanging outage.",
+   "details": "With `cacheNegative: false`, the getter has already awaited one failed `getSharedPersistenceService()` call. A failed init clears `_initPromise`, so `describeServerPersistenceUnavailability()` starts a new attempt rather than reusing the known error. If init hangs until its 30s deadline, one request can wait about 60s before the 503.\n\nThis matters most here because the route is a hook-write ingest whose writer drops any non-2xx response. The same pattern applies to the other converted `cacheNegative: false` routes and to the `getServerTaskService` and `getServerSessionProvider` guards.\n\nThe helper predates this PR, so a follow-up is reasonable: record the last init error in `shared-persistence.ts` and have the describer read it instead of reconnecting."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/check-sql-capability-messages.ts",
+   "line": 153,
+   "summary": "Pass 2 has no automated tests; its only evidence is one manual negative control.",
+   "details": "The new pass combines several heuristics: getter derivation, guard matching, two line windows, emitter matching and marker exemption. The diff adds no fixture tests for any of them. The manual control covers one shape, `if (!db)` followed by `res.status(503)`, and the shapes the pass misses went unnoticed.\n\nConsider extracting a pure function such as `findStructuralViolations(sources): Violation[]` and testing its return value against small fixtures, including `=== null` guards, custom error helpers and marked sites."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 265837,
+  "completionTokens": 8986,
+  "cachedTokens": 127929,
+  "totalTokens": 274823
+ }
+}

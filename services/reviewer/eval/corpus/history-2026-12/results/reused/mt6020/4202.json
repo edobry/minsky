@@ -1,0 +1,33 @@
+{
+ "pr": "4202",
+ "merge": "1a1ed3024",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/event-adapter.test.ts",
+   "line": 36,
+   "lineEnd": 48,
+   "side": "RIGHT",
+   "summary": "The new `file_path` fallback test sits at module top level, while every other test in this file is inside a `describe`.",
+   "details": "Every other test in `event-adapter.test.ts` is grouped under a `describe(\"adaptTranscriptToEvents — …\")` block. The new test is a bare `test(...)` between the fixture helpers and the first `describe`. A failure would be reported without the `adaptTranscriptToEvents` context.\n\nThe assertion itself is sound. `pathTargetExtractor` resolves `str(rec.file_path) ?? str(rec.path)`, so relaxing `v.length > 0` in `str()` would return `\"\"` for `file_path`, stop the fallback, and change the target id.\n\nSuggested change: wrap it in something like `describe(\"adaptTranscriptToEvents — target extraction\", …)`. This is stylistic only."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/engprod/sequence-mining.test.ts",
+   "line": 183,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can the per-lead mutation results and the reasons for the four unedited leads be confirmed from the mt#5753 spec?",
+   "details": "The PR description places the per-lead negative-control counts, the fingerprints, and the reasoning for boundary-25, boundary-201, boundary-185 and boundary-53 in the mt#5753 spec. That spec was not supplied to this review, so I could not check those claims, including the statement that boundary-25 and boundary-201 have no effect on any public result.\n\nI could check the seven added assertions by reading them against the production code. Each one distinguishes the current comparison from its off-by-equality variant. I did not run the tests or the mutations. No code change is requested; whoever holds the spec should confirm the four dispositions."
+  }
+ ],
+ "summary": "This tests-only PR adds seven boundary assertions, and I found no blocking issues. I read each one against its production source: `isContiguousSubsequence`, both `str()` helpers, the `matches.length > 1` basis branch, `extractChildSessionIdFromMetadata`, `buildUserPrompt`'s turn cap, and the embedding candidate filter. In each case the assertion would fail if the comparison were relaxed at equality, and none of them patches a collaborator. The two non-blocking notes cover a test placed outside any `describe` block and the evidence held in the mt#5753 spec. That spec was not available, so the mutation-run results and the reasons for the four unedited leads are unverified, and I did not execute the tests. The PR can proceed.",
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 308478,
+  "completionTokens": 3324,
+  "cachedTokens": 171777,
+  "totalTokens": 311802
+ },
+ "promptChars": 51895
+}

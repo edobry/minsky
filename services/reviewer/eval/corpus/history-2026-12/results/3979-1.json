@@ -1,0 +1,58 @@
+{
+ "pr": 3979,
+ "merge": "de01e298f95e1dd5d9e9b9971c3e7861814bb60d",
+ "run": 1,
+ "at": "2026-12-23T03:25:54.588Z",
+ "seconds": 61,
+ "files": 8,
+ "additions": 1240,
+ "deletions": 202,
+ "diffChars": 68463,
+ "event": "REQUEST_CHANGES",
+ "summary": "The repeat bound is well structured and has real-compiler E2E coverage, but the error signature is lossy. `extractDiagnostics()` drops the indented continuation lines of multi-line TypeScript errors, so an agent fixing nested type mismatches one at a time can be cut off as \"3 identical checks with no change\" when the errors did change. That must be fixed, with a test, before merge. Non-blocking concerns are unlimited retention of timed-out roots against the 60s hook budget, position-sensitive signatures, and unverified `continue: false` behavior on SubagentStop and alongside `dispatch-stop.ts`. No task spec was provided, so I reviewed against the PR description, and I did not fully read `docs/architecture/hook-module-inventory.md`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/typecheck-on-stop.ts",
+   "line": 74,
+   "lineEnd": 78,
+   "side": "RIGHT",
+   "summary": "The signature drops multi-line diagnostic elaborations, so a changed error can be counted as \"no change\" and end the turn of an agent that is making progress.",
+   "details": "`extractDiagnostics()` keeps only lines that match `/\\berror TS\\d+/`. TypeScript prints the detail of many assignability errors on indented continuation lines that carry no `error TS` token:\n\n```\nsrc/a.ts(5,7): error TS2322: Type 'Foo' is not assignable to type 'Bar'.\n  Types of property 'x' are incompatible.\n    Type 'string' is not assignable to type 'number'.\n```\n\n`failureIdentity()` returns only the header lines whenever at least one exists, so `computeSignature()` never sees the continuation lines.\n\n**Failure scenario:** `Foo` and `Bar` are named types in another file and differ in properties `x`, `y` and `z`. The agent fixes `x`, and the compiler now reports `y`. It fixes `y`, and the compiler reports `z`. The header line, including its position in `a.ts`, is identical each time. On the third Stop, `decideStop()` returns `unresolved`. The hook emits `continue: false` and tells the user the errors survived \"3 identical checks with no change\". That statement is false, and the turn is cut off mid-progress. Before this PR the agent would have received the new detail and continued.\n\nThis contradicts the PR's contract that a changed error set resets the count. It also contradicts the `computeSignature()` docstring: \"Two checks with the same signature reported exactly the same errors.\" `renderUnresolved()` has the same gap, because it omits the elaboration from the message the user sees.\n\n**Fix:** attach each indented continuation line to the preceding `error TS` header as one diagnostic record, before trimming, then sort the records. `countErrors()` should still count one per record. Add a unit test in which two outputs share a header but differ in the elaboration, and assert that their signatures differ. The current tests use only single-line diagnostics. The same change is needed in the generated `.claude/hooks/typecheck-on-stop.ts`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/typecheck-on-stop.ts",
+   "line": 251,
+   "lineEnd": 259,
+   "side": "RIGHT",
+   "summary": "Timed-out roots are retained with no limit, so several hung roots can use up the 60s hook budget on every later Stop.",
+   "details": "`rootsToRetain()` now carries every inconclusive root forward until a check of it passes or fails, or it can no longer be checked. Each hung root costs `PER_ROOT_TIMEOUT_MS` (15s), roots run sequentially, and `.claude/settings.json` gives this hook a 60s timeout on both Stop and SubagentStop.\n\n- One permanently slow root adds 15s to every Stop for the rest of the session. Previously, if no root failed, a timed-out tracked root was cleared after one attempt.\n- Four hung roots reach the 60s budget. The process can then be killed before it rewrites `<stateFile>.fallback` or emits a decision. The retained list would stay unchanged and the next Stop would repeat the same outcome, leaving the gate without a verdict.\n\nThis needs several hung roots, so I am not blocking on it. Consider an overall deadline that stops starting checks when the remaining budget is short, or a cap on consecutive timeouts per root that is surfaced in the hook's structured output."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/typecheck-on-stop.ts",
+   "line": 190,
+   "lineEnd": 212,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: what does `continue: false` do on SubagentStop, and does it override blocks from sibling Stop hooks?",
+   "details": "The unresolved payload is identical for both events, and two effects are not covered by the PR's evidence.\n\n1. **SubagentStop.** `runHook()` in the test file never sends `agent_id`, so no E2E test covers this path. The code comment says `stopReason` and `systemMessage` are shown to the user. Does the parent agent receive any signal that the subagent ended UNRESOLVED? If not, the parent may treat the subagent's work as type-clean, which weakens the \"loud\" claim for delegated work.\n2. **Sibling Stop hooks.** `.claude/settings.json` also registers `dispatch-stop.ts` on Stop. If `continue: false` takes precedence over other hooks' feedback, the third identical check would also discard any continuation that a dispatcher guard requested on that Stop.\n\nThe PR body says the live harness loop was not reproduced, and I could not verify either behavior from the repository. Please confirm both against the harness and record the result in `.minsky/hooks/SPEC.md`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/typecheck-on-stop.ts",
+   "line": 103,
+   "lineEnd": 109,
+   "side": "RIGHT",
+   "summary": "The signature includes line and column positions, so edits that only shift an unresolved error reset the count.",
+   "details": "Each diagnostic keeps its `(line,col)` prefix. If the agent adds a comment or import above an error it cannot fix, `src/a.ts(1,7)` becomes `src/a.ts(2,7)`, the signature changes and `decideStop()` restarts at 1. An agent that keeps making such edits never reaches `REPEAT_BOUND` and falls back to the harness cap this PR aims to pre-empt.\n\nIgnoring positions has its own cost, because it could merge distinct errors that share the same text. This is a design tradeoff rather than a clear defect. If position sensitivity is intended, state it in `.minsky/hooks/SPEC.md`, which currently says only \"normalized diagnostics\"."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 370697,
+  "completionTokens": 7295,
+  "cachedTokens": 262006,
+  "totalTokens": 377992
+ }
+}

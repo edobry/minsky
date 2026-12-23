@@ -1,0 +1,73 @@
+{
+ "pr": 4077,
+ "merge": "969ceb8fea7a9a653b9ddbfb6eb527a6c58cbf26",
+ "run": 1,
+ "at": "2026-12-23T03:56:02.271Z",
+ "seconds": 81,
+ "files": 10,
+ "additions": 2278,
+ "deletions": 2,
+ "diffChars": 101975,
+ "event": "REQUEST_CHANGES",
+ "summary": "The scenario arithmetic matches the stated acceptance numbers, and the ledger's read-decide-write transaction looks sound. The surrounding contracts were not updated: `capacity.assess` now persists caller-supplied redemptions while still classified `reads`, and `accountBinding` breaks the module's stated no-identity-derived-output guarantee. Reset arguments are silently dropped for `openai`, malformed evidence gets a misleading explanation, and `refund: \"none\"` scenarios report a refund assumption that was not applied. Several existing sentences in `docs/conductor-capacity.md` are also now false. These six blocking items need fixing before merge; no task spec was available, so I reviewed against the PR description only, and I did not run the tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/capacity.ts",
+   "line": 196,
+   "summary": "`capacity.assess` now durably records redemptions but is still classified and described as a read-only tool.",
+   "details": "Wiring `resetLedger` into `liveDeps()` means a call with `resetEvidence.confirmedUsed` commits caller-requested state to `reset-ledger.sqlite`. That state changes every later answer. A mistaken `offerId` or `confirmedAt` cannot be corrected through the command: re-sending a different instant gives `invalid-confirmation`, and the tombstone stays until 24 h after the offer's expiry.\n\nThe classification was not revisited:\n\n- `packages/shared/src/tool-effect.ts` still says `// Reads local client state; its only write is the private local snapshot cache (mt#5511).` followed by `\"capacity.assess\": \"reads\"`. The comment is now false.\n- That module defines the test as \"whether invoking the tool changes state the CALLER asked to change\". Recording a confirmed redemption meets it. The `mcp.restart` entry sets the precedent that the table classifies what a tool *can* do and errs toward `mutates`.\n- The header of `src/adapters/shared/commands/capacity.ts` still says \"classified `reads`\". The command `description` says \"Advisory only; changes no settings\" and does not mention the write.\n- The PR description does not disclose the new persistent store either.\n\n**Fix:** reclassify `capacity.assess` as `mutates` and update both comments, or move confirmation recording to its own mutating command and keep `assess` a pure read. In either case, state in the `resetEvidence` description that `confirmedUsed` is persisted."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/provider-assessment.ts",
+   "line": 380,
+   "lineEnd": 382,
+   "summary": "`resetEvidence` and `resetDemand` are silently ignored for `openai`, contradicting the docs and the type comment.",
+   "details": "`wantsResets` requires `provider === \"anthropic\"`. A call such as `assess openai --reset-demand '{...}'` passes schema validation and returns a normal assessment with no `resets` field, no issue and no error. A supplied `confirmedUsed` entry is also discarded without any signal.\n\nThis contradicts two statements added in this PR:\n\n- `docs/conductor-capacity.md`: \"The `resets` field (present for a scoped model or when either argument is given)\".\n- The type comment: \"Present for a scoped model or when evidence or demand was supplied.\"\n\nNo test covers this path.\n\n**Fix:** return an explicit result for reset arguments on a non-Anthropic provider (for example `invalid-request` with a matching explanation) and add a test. Otherwise, document the Anthropic-only behavior in both places."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/provider-assessment.ts",
+   "line": 336,
+   "summary": "Malformed reset evidence or demand returns an explanation that blames the model name or estimates.",
+   "details": "Both new `safeParse` failures return `unknown(\"invalid-request\")`. The text for that reason in `UNKNOWN_TEXT` was not updated: \"The model name or an estimate key or value is malformed.\"\n\nAn operator with a valid model and no estimates, but a typo in the large hand-written `resetEvidence` JSON, is told to fix the wrong input. The new test \"malformed evidence is an invalid request with no collection\" checks only `reason`, so it does not catch this.\n\n**Fix:** extend the text to cover reset evidence and demand, or add a distinct reason. Naming the failing field path, without echoing values, would help given the size of the schema."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/provider-assessment.ts",
+   "line": 383,
+   "lineEnd": 386,
+   "summary": "`resets.accountBinding` breaks the module's stated guarantee that no identity-derived value leaves the function.",
+   "details": "The file header (lines 14-16) states the privacy contract: \"the account reference and fingerprint are dropped, so no identity-derived value leaves this function.\"\n\nThis PR computes `accountBinding` as a truncated SHA-256 of `provider:accountRef` and returns it in every Anthropic scoped-model assessment, even when no evidence or demand was given. It is a stable per-account token, so outputs can now be linked to the same subscription. The header was left unchanged and now asserts a false invariant.\n\nThe existing `expectNoIdentity` helper checks only for raw values and the `accountRef` and `fingerprint` keys, so it does not detect the change.\n\n**Fix:** update the header to name this deliberate exception and why it is acceptable. Consider emitting the token only when reset arguments are supplied or when it is explicitly requested."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-capacity.md",
+   "line": 31,
+   "summary": "Existing prose in `docs/conductor-capacity.md` is now false about arguments and local file access.",
+   "details": "The new section was added, but statements elsewhere in the same document were not updated:\n\n- \"The command takes no account, path, credential or time argument.\" `resetEvidence` now carries `accountBinding` (an account token) and several instants, including `recordedAt`, `weeklyResetAt` and `confirmedAt`.\n- \"MCP: the `capacity_assess` tool (`capacity.assess`), with `provider`, `model` and `estimates` arguments.\" Two arguments are missing.\n- Limitations: \"For Claude, an assessment makes one bounded collection plus one separate read of the local refresh ledger (never written).\" A scoped-model assessment now also reads `reset-ledger.sqlite`, and a call with `confirmedUsed` writes it.\n\n**Fix:** correct these sentences. The first can say that the account and clock used for the assessment are never taken from arguments, and that evidence fields are only checked against them."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/reset-offers.ts",
+   "line": 472,
+   "summary": "Scenario `assumptions` always claim a share-based refund, even when the terms say `refund: \"none\"`.",
+   "details": "The `assumptions` array is built unconditionally and includes \"refund = the redeemed scope's used percent x its share of the weekly allowance\". When `terms.refund` is `\"none\"`, `refundOf` returns 0 and the numbers correctly carry no credit, but the feasible outcome still reports that the share-based refund was assumed.\n\nThe output therefore contradicts its own calculation in the field meant to explain it. The test \"a refund rule of none does not credit shared points\" checks only the headrooms.\n\n**Fix:** choose the assumption text from `needsShare` (for example \"no shared refund is credited\") and assert it in that test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/reset-ledger.ts",
+   "line": 62,
+   "summary": "The ledger redefines `ensurePrivateDir` and `ensurePrivateFile` with weaker checks than the exported versions in `live.ts`.",
+   "details": "`packages/domain/src/capacity/live.ts` already exports both helpers for the same state directory. Those versions call `assertOwned` and tighten a group- or world-accessible directory with `chmod`. The copies here do neither, and `read()` checks only that the path is a regular file.\n\nIn the production path, `collectCapacityLive` prepares the same directory first, which limits the practical exposure, so this is not blocking. The duplicates can still drift, and the ledger is weaker when used on its own.\n\n**Suggested fix:** import the existing helpers, moving them to a small shared module if importing `live.ts` is undesirable."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 827697,
+  "completionTokens": 9861,
+  "cachedTokens": 655912,
+  "totalTokens": 837558
+ }
+}

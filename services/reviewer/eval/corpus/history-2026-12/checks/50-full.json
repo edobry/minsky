@@ -1,0 +1,29 @@
+{
+ "id": 50,
+ "variant": "full",
+ "pr": 4148,
+ "at": "2026-12-23T06:58:01.036Z",
+ "seconds": 25,
+ "verdict": "REAL-MINOR",
+ "kind": "error-handling",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: error-handling | services/reviewer/src/approval-check.ts lines 54-56 return only httpStatus and timedOut, and packages/shared/src/error-status.ts lines 5-11 give undefined for any error without a numeric status, so statusless non-timeout failures at lines 142-146 and 200 log no cause. The diff shows this change replaced getLoggableErrorSummary(error) at both sites, and the read failure in approval-check.test.ts (a plain Error) is asserted without any cause field. The effect is limited to diagnosis: HTTP failures keep their status, timeouts are flagged, operation, publicationId and headSha locate the failure, and the check's published result is unaffected. Dropping raw messages was deliberate (comment at lines 29-30), but nothing safe such as the error name or code replaced them.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/approval-check.ts",
+   "line": 54,
+   "lineEnd": 56,
+   "side": "RIGHT",
+   "summary": "errorFields() records nothing that identifies the cause of a failure that has no HTTP status and is not a TimeoutError.",
+   "details": "getErrorStatus() returns undefined unless the value is an Error with a numeric status. A statusless, non-timeout failure therefore logs only timedOut: false plus the publication context, in both approval_check.read_failed and approval_check.publish_failed. Before this change both events carried getLoggableErrorSummary(error), a length-bounded message with its cause chain. The operation field still shows where the failure happened, but not why. Omitting the raw message is deliberate (comment at lines 29-30), but the error class and code could be kept without it. Suggested fix: add a bounded errorName and, when it is a string, errorCode (getErrorCode is already exported from @minsky/domain/errors/index), and test a statusless rejection."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 168796,
+  "completionTokens": 2913,
+  "cachedTokens": 94373,
+  "totalTokens": 171709
+ }
+}

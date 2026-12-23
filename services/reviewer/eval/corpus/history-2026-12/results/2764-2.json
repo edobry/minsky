@@ -1,0 +1,126 @@
+{
+ "pr": 2764,
+ "merge": "a95bb33a3539514c5f49072ec259d7c8bf2eba03",
+ "run": 2,
+ "at": "2026-12-23T03:22:04.733Z",
+ "seconds": 90,
+ "files": 9,
+ "additions": 980,
+ "deletions": 13,
+ "diffChars": 47256,
+ "event": "REQUEST_CHANGES",
+ "summary": "The pid-keyed mapping is a sound approach and the hook is correctly placed before the remote-only guard, but the start-time staleness check introduces two problems. It compares a timezone- and locale-dependent `ps` string, which can silently discard a valid mapping, and it runs a synchronous `ps` on the proxy's stdio path that the PR's cost measurement does not reflect. The proxy wiring has no test, two ancestor-walk tests do not exercise what they claim, and some new comments contradict the code. ADR-006 and the always-applied `user-preferences.mdc` rule still describe the old behavior and must be updated. No task spec was provided, so no criteria were verified; I also did not read the `readInput` implementation, the unchanged `proxy.test.ts`, or the compiled rule outputs.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/shared/src/conversation-pid-map.ts",
+   "line": 160,
+   "lineEnd": 173,
+   "side": "RIGHT",
+   "summary": "The start-time check compares a timezone- and locale-dependent `ps` string verbatim, so a valid mapping can be silently discarded, which restores the original bug.",
+   "details": "`readProcessStartTime()` runs `ps -o lstart=` with the caller's inherited environment. The output is rendered local time with no zone, as this PR's own fixtures show (`\"Mon Aug 10 06:00:00 2026\"`). The JSDoc says the format does not matter because the value is compared against one \"produced the same way on the same machine\". That is not guaranteed:\n\n- The **writer** is a hook process and the **reader** is the long-lived MCP proxy. If their `TZ`, `LC_ALL` or `LC_TIME` differ, the same process yields two different strings.\n- If the system timezone changes (a travelling laptop) or DST handling shifts the rendering between the SessionStart write and a later read, the same instance renders differently.\n\nIn each case `liveStart !== recordedStart` at line 285 returns `null`. The proxy then falls back to the stale spawn-time env id, with no error or log, until the next SessionStart. This is the silent failure the module header says it exists to prevent, and it hits a live, correct entry.\n\n**Fix:** pin the environment in the spawn, e.g. `env: { ...process.env, TZ: \"UTC\", LC_ALL: \"C\" }`, so both sides produce a canonical value. The existing tests inject start-time strings, so they cannot detect this."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/shared/src/conversation-pid-map.ts",
+   "line": 282,
+   "lineEnd": 286,
+   "side": "RIGHT",
+   "summary": "Every uncached mapping read now runs a synchronous `ps` subprocess on the proxy's inbound stream, contradicting the PR's cost claims and measurement.",
+   "details": "The default `readStartTime` is `readProcessStartTime`, which calls `Bun.spawnSync([\"ps\", ...])`. The call path is `createInboundTransform()` → `currentConversationAgentId()` → `resolveLiveConversationAgentId()` → `readConversationMapping()`. Each time the 2s TTL lapses, the next inbound frame blocks the proxy's event loop on a process spawn. That stalls both stdio directions, for the lifetime of the proxy.\n\nThis contradicts the stated design:\n- `conversation-identity.ts` says shelling out to `ps` \"has no business running per frame\".\n- The TTL comment says a batch \"pays one `stat`+read\".\n- The PR body reports `file-read: 0.1 us/read` for forced reads, which cannot include a subprocess spawn. The SC4 evidence therefore does not measure the shipped code.\n\nThe lookup also runs for every parsed frame, including pings and responses that `injectAgentIdMeta()` will ignore.\n\n**Fix:** the harness's start time cannot change while the proxy is its descendant. Resolve it once at construction next to `harnessPid` and pass it to the reader. Only resolve the live id for `tools/call` frames. Then re-measure the real path."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/user-preferences.mdc",
+   "line": 60,
+   "summary": "An always-applied agent rule still says this defect is open and that attribution cannot be trusted, which this PR makes false.",
+   "details": "The collision-probe section, which the PR description itself cites, currently reads:\n\n> **After a `/clear`, a \"fresh claim by another actor\" may be YOUR OWN (mt#3900, open).** The proxy resolves the conversation id once at spawn, so an in-process switch attributes your calls to the PREVIOUS conversation until the next reconnect.\n\nIt ends with \"**attribution is not, yet**\" (trustworthy). The rule has `alwaysApply: true`, so after merge every agent is told that the proxy behaves the old way. Agents would keep dismissing real sibling claims as their own stale ids.\n\n**Fix:** update this bullet in the PR to describe the mapping and the residual fallback cases (no harness ancestor, no hook, proxy not yet restarted onto the new code). Regenerate any compiled rule outputs."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-006-agent-identity.md",
+   "line": 74,
+   "lineEnd": 77,
+   "summary": "ADR-006 still documents the stale-after-`/clear` behavior as a current limitation and the mapping as a future upgrade path.",
+   "details": "The Layer 3 amendment says:\n\n> Known limitation: the env value is fixed at proxy spawn, so an in-process conversation switch (`/clear`, in-process resume) attributes calls to the pre-switch conversation until the next reconnect respawns the proxy; upgrade path if that bites is a SessionStart hook writing a `<claude-pid> → sessionId` mapping the proxy re-reads per request.\n\nThis PR implements that upgrade path, and the new module header calls itself the \"ADR-006 §Layer 3 amendment\" and links to the ADR. The ADR is not in the diff. The Phase 2 entry under Implementation also describes `CLAUDE_CODE_SESSION_ID` as the only source.\n\n**Fix:** add a dated mt#3900 amendment covering the mapping, its precedence over the env value, the start-time staleness rule and the fallback behavior."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/stdio-proxy/proxy.ts",
+   "line": 793,
+   "lineEnd": 797,
+   "side": "RIGHT",
+   "summary": "No test covers the proxy wiring, so reverting this line to the spawn-time field would leave the suite green.",
+   "details": "The behavior change ships through two pieces of `proxy.ts`: the constructor's three-way `harnessPid` precedence and the inbound transform's use of `currentConversationAgentId()`. The diff adds tests only for the helper `resolveLiveConversationAgentId()` and the shared map module. `proxy.test.ts` is unchanged, and the new `ProxyOptions.harnessPid` option has no test using it.\n\nRestoring `proxy.conversationAgentId` in the transform would reintroduce the full defect without failing a test. The PR's negative control disabled the mapping inside the helper, so it does not cover this either. The end-to-end check (SC3) is deferred to post-merge, so nothing before merge exercises the wiring.\n\n**Fix:** add a transform-level test with an injected mapping reader (an option on `ProxyOptions`). Send a `tools/call`, switch the mapping, advance past the TTL, send another, and assert the emitted `_meta[\"io.minsky/agent_id\"]` changes. Also cover the case where an explicit `conversationAgentId: null` keeps the mapping disabled."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/shared/src/conversation-pid-map.ts",
+   "line": 250,
+   "lineEnd": 254,
+   "side": "RIGHT",
+   "summary": "The `readConversationMapping` JSDoc argues that no recycled-pid check is needed, while the function body implements one.",
+   "details": "The JSDoc says a recycled pid is harmless because \"the entry is rewritten by that session's own SessionStart before it can serve a single tool call\". Lines 272-286 then implement a start-time staleness rule for exactly that case, and the `harnessStartedAt` field doc says a pid alone is unsafe to key on. The two rationales are contradictory, and a maintainer trusting the JSDoc could delete the check as redundant.\n\nThe PR description has the same problem. SC5 says an entry is \"never aged out\" and that supersession alone handles recycling, which is not the shipped rule.\n\n**Fix:** rewrite the paragraph to describe the pid plus start-time rule, and update SC5 in the PR body."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/stdio-proxy/conversation-identity.ts",
+   "line": 77,
+   "lineEnd": 89,
+   "side": "RIGHT",
+   "summary": "`toConversationAgentId` is documented as shared by the env and mapping paths, but the env path still has its own copy of the logic.",
+   "details": "The JSDoc says the helper is \"Shared by the env path and the pid-mapping path so both emit an id the canonical validator accepts — a divergence here would be invisible\". It is only called from `resolveLiveConversationAgentId()`. `resolveConversationAgentId()` directly above still does its own `UUID_RE` test, string construction and `isValidAgentId` check. The PR therefore introduces the duplicate definition the comment claims to prevent.\n\nPattern sweep: `UUID_RE` is also now defined twice, here and in the new `conversation-pid-map.ts`, and the second copy gates both writes and reads. If one is loosened, the other silently rejects ids.\n\n**Fix:** have `resolveConversationAgentId()` return `toConversationAgentId(raw.trim())`, and export one UUID predicate from the shared module."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/shared/src/conversation-pid-map.test.ts",
+   "line": 93,
+   "lineEnd": 120,
+   "side": "RIGHT",
+   "summary": "Two ancestor-walk tests do not exercise what their names claim: full-path `comm` matching and hop-budget exhaustion.",
+   "details": "- `\"matches the basename when `comm` is a full path\"` supplies `comm: \"claude\"`, a bare name. It duplicates the first test. Basename stripping lives in the private `readProcessInfo()`, which no unit test reaches. If the stripping broke, this test would still pass while the harness was never matched on platforms that report a path, giving a silent fallback to the stale id.\n- `\"returns null when no harness ancestor exists within the hop budget\"` uses a five-process chain that ends at `ppid: 1`. It returns through the `info.ppid <= 1` branch and never reaches `MAX_ANCESTOR_HOPS` (12), so the limit is untested.\n\n**Fix:** move basename normalization into `resolveHarnessPid()` and test it with a value such as `\"/usr/local/bin/claude\"`. Add a chain longer than 12 with `claude` beyond the limit."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/stdio-proxy/proxy.ts",
+   "line": 371,
+   "side": "RIGHT",
+   "summary": "The startup diagnostic and the `conversationAgentId` field doc still describe the env value as the only identity source.",
+   "details": "`start()` branches on `this.conversationAgentId` alone. With no env value but a valid mapping, it logs \"Conversation identity injection inactive ... inner server will resolve Layer-1 ascribed identity\", yet frames are stamped from the mapping. When the mapping overrides a stale env id, it logs the wrong id as active. The field doc also still says \"there is nothing to re-read per request\".\n\nConsider having the resolver return a structured result such as `{ agentId, source: \"mapping\" | \"env\" | \"none\" }`. The silent fallback this PR repeatedly warns about would then be observable and testable through a return value."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/conversation-pid-map.ts",
+   "line": 175,
+   "lineEnd": 193,
+   "side": "RIGHT",
+   "summary": "The JSDoc for `resolveHarnessPid` is detached from the function because `ownParentPid` was inserted between them.",
+   "details": "The block starting \"Walk up from `startPid` to the nearest harness process\" is followed by a second JSDoc block and `ownParentPid()`. The exported `resolveHarnessPid()` has no attached documentation, so editor hovers lose the \"writer and reader MUST use this same function\" contract. Move `ownParentPid()` above the first block."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/conversation-pid-map.ts",
+   "line": 47,
+   "lineEnd": 50,
+   "side": "RIGHT",
+   "summary": "The mapping is written in place, so a concurrent read can see a truncated file and cache the stale fallback for the TTL.",
+   "details": "`writeFileSync` truncates and then writes. If the proxy reads in that window, `JSON.parse` fails, `readConversationMapping()` returns `null`, and `resolveLiveConversationAgentId()` caches that miss for 2 seconds. The window is small and recovers by itself, so this is low risk. Writing to a temporary file and renaming it would remove it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/conversation-pid-map.ts",
+   "line": 204,
+   "lineEnd": 206,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can the harness run as pid 1, or under a process name other than `claude`, in supported environments?",
+   "details": "The walk returns `null` when `info.ppid <= 1`, on the stated basis that nothing at pid 1 is worth examining. If `claude` is a container's entrypoint, it is pid 1, and any child of it reached by the walk stops one step short of the match. Separately, `HARNESS_PROCESS_NAMES` contains only `\"claude\"`, so an install whose `ps` command name is `node` or a versioned binary name would never match.\n\nBoth cases silently fall back to the stale env id. The live check covers one macOS machine, and I could not verify other install shapes. Are these environments in scope?"
+  }
+ ],
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 237240,
+  "completionTokens": 11031,
+  "cachedTokens": 145448,
+  "totalTokens": 248271
+ }
+}

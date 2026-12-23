@@ -1,0 +1,29 @@
+{
+ "id": 64,
+ "variant": "full",
+ "pr": 4248,
+ "at": "2026-12-23T07:02:04.623Z",
+ "seconds": 27,
+ "verdict": "PRE-EXISTING",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: PRE-EXISTING | KIND: docs-or-comment-wrong | Lines 21-25 of `.minsky/rules/build-and-test.mdc` do allow `./src/mcp`, while `docs/testing-patterns.md` (\"`./src/mcp` alone ... truncates\") and the header of `scripts/run-tests-mcp-isolated.ts` record that running that directory in one process exits 0 with no summary. The mechanism is still in the code: `scheduleStaleExitAfterDrain` in `src/mcp/server.ts` calls `this.exit(0)` after 200 ms, and I did not run the tests or see the PR description's own measurement. The diff's removed lines already said \"a single file or a subdirectory that is not `./src` itself is unaffected\" and \"a path argument that is not `./src`\", so the change carried the gap over without making it worse.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/rules/build-and-test.mdc",
+   "line": 21,
+   "lineEnd": 25,
+   "side": "RIGHT",
+   "summary": "The rule allows narrow runs and package scripts on any subdirectory except `./src`, which wrongly includes `./src/mcp`.",
+   "details": "The rule says a narrow `bun test` run is fine on \"a subdirectory that is not `./src` itself\", and that a new package script may take \"a path argument that is not `./src`\". Both allow `./src/mcp`. `docs/testing-patterns.md` records that `./src/mcp` alone truncates (exit 0, no summary), and `scripts/run-tests-mcp-isolated.ts` exists because of that. The removed lines of the diff carried the same two allowances in nearly the same words, so this change kept the gap and did not create or widen it. Suggested fix: exclude `./src/mcp` in both bullets, point to `bun run test:mcp-isolated`, and recompile the generated copies."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 320536,
+  "completionTokens": 2980,
+  "cachedTokens": 207876,
+  "totalTokens": 323516
+ }
+}

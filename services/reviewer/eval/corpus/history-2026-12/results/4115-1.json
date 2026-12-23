@@ -1,0 +1,51 @@
+{
+ "pr": 4115,
+ "merge": "3a46861cc8d75e04521dadd664fd6a87049542ad",
+ "run": 1,
+ "at": "2026-12-23T05:27:00.167Z",
+ "seconds": 44,
+ "files": 18,
+ "additions": 36,
+ "deletions": 35,
+ "diffChars": 15467,
+ "event": "APPROVE",
+ "summary": "The pin change is internally consistent: the diff moves 25 `setup-bun` pins and seven installed-tree cache keys, and the `ci.yml` save key matches the restore keys. I found no blocking defects. Four non-blocking points remain: test suites no longer run on the 1.4.2 runtime used in production, merging triggers a reviewer deploy and production migration step under 1.5.0, release binaries will embed the new runtime without recorded `--compile` evidence, and the `scripts/build-aot.ts` header is stale. The workflow directory listing came back empty, so I could not independently confirm that no other workflow still pins 1.4.2. No task spec was available, so I reviewed against the PR description only.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/ci.yml",
+   "line": 444,
+   "summary": "CI unit, reviewer and hook suites now run only on Bun 1.5.0, while the deployed service images still run 1.4.2.",
+   "details": "Before this PR, CI and the service images were both on Bun 1.4.2. The root `Dockerfile` and `services/reviewer/Dockerfile` both still pin `oven/bun:1.4-slim@sha256:cb3bbbb0...`, which the root file documents as `Current pin: bun 1.4.2`.\n\nAfter this PR, every `setup-bun` step shown in the diff runs 1.5.0. The full suites therefore no longer run on the runtime that serves production.\n\n**Failure scenario:** code that uses a 1.5-only API, or depends on behavior fixed in 1.5, passes every test leg and then fails in the deployed service. The remaining 1.4.2 coverage is thin:\n- `deploy-minsky-mcp.yml` builds the image and probes only `/health` on PRs.\n- `deploy-reviewer.yml` has no `pull_request` trigger, so a reviewer incompatibility first appears on `main`.\n\nThe split is deliberate and documented as a first stage, so this does not block. The PR should still name the lost coverage and either bound how long the stage lasts or keep one test leg on 1.4.2 until the image digests rotate."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/deploy-reviewer.yml",
+   "line": 251,
+   "summary": "Merging this PR triggers a production reviewer deploy and runs the production migration step under Bun 1.5.0, which the PR description does not mention.",
+   "details": "The `push` path filter in `deploy-reviewer.yml` includes `.github/workflows/deploy-reviewer.yml` itself, so merging this one-line pin change starts the full workflow. It builds the image, runs `bun run services/reviewer/scripts/migrate.ts` against `MINSKY_PERSISTENCE_POSTGRES_URL`, pushes `:latest`, and redeploys on Railway.\n\nThe migration step runs on the runner's Bun, now 1.5.0. It does not use the image's 1.4.2. The workflow has no `pull_request` trigger, so the hosted checks the description relies on before merge cannot exercise this path.\n\nThe description says only that service images stay on their current versions, which reads as if production is untouched. The migration runs before the image push and is fatal on failure, so the risk is contained. Please state the deploy side effect in the PR body and watch that run after merge."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/release.yml",
+   "line": 31,
+   "summary": "The release pin also changes the Bun runtime embedded in the shipped binaries, and the PR lists no `--compile` build evidence.",
+   "details": "`release.yml` runs `just build-<target>`, and those `justfile` recipes call `bun build --compile --target=bun-...`. A compiled executable embeds the Bun runtime, so the next `v*` tag ships Linux, macOS and Windows binaries on a new runtime. This goes beyond the release tooling change the description presents.\n\nThe listed evidence covers `bun run build`, which produces the JS bundle, but no `just build-*` target. `release.yml` triggers only on tags, so PR checks will not cover it either. A problem would first surface while cutting a release.\n\nSuggested action: run `just test-binary` under 1.5.0, plus at least one cross-compiled target, and record the result. Also note the embedded runtime change in the description."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/build-aot.ts",
+   "line": 9,
+   "lineEnd": 11,
+   "summary": "The `build-aot.ts` header still says the repository's pinned Bun is older than 1.5, which this PR makes false for CI and release.",
+   "details": "The header reads: \"The repository's pinned Bun is older, so run this script WITH a 1.5 binary\". This PR moves the CI and release pins to 1.5.0, and it corrects the equivalent sentence in `docs/cli-aot-build.md`. The script that document describes was missed.\n\nThe statement remains true only for the service images and the site. Suggested wording: \"CI and release workflows pin Bun 1.5.0; service images are still on 1.4.2. Run this script with a 1.5+ binary.\" This is comment-only, because the runtime check `meetsMinimumVersion(Bun.version, MIN_AOT_BUN_VERSION)` is still correct."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 267914,
+  "completionTokens": 5618,
+  "cachedTokens": 126647,
+  "totalTokens": 273532
+ }
+}

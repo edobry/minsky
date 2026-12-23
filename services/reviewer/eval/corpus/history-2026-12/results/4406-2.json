@@ -1,0 +1,39 @@
+{
+ "pr": 4406,
+ "merge": "6329f4315d1b733efea9ba40bdeccd369f44b44b",
+ "run": 2,
+ "at": "2026-12-23T02:42:57.680Z",
+ "seconds": 44,
+ "files": 10,
+ "additions": 147,
+ "deletions": 16,
+ "diffChars": 12837,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues, so this can proceed. `sendOnce` resets all three mutations only after its in-flight guard, so a second tap cannot wipe a running request, and every action on the page goes through it. The card's claims that the reason is not saved and that the server sets `responder` and `attentionCost` itself match `composeResolvePayload` and `src/cockpit/routes/asks.ts`.\n\nI raised one non-blocking point: the new sentence names the option's label while the payload records `option.value`, and that difference is now folded away. I also noted one pre-existing issue: a failed resolve shows its error twice, and only the card's copy gained wrapping.\n\n**Gaps:** no task spec was supplied, so I could not check the acceptance criteria. I did not view the screenshots or run the tests, and I read only parts of `docs/cockpit-ui.md` and `docs/architecture/cockpit.md`.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/ResolveProposalCard.tsx",
+   "line": 148,
+   "lineEnd": 151,
+   "side": "RIGHT",
+   "summary": "The new sentence says the option's label is what gets recorded, but the payload records `option.value`, and that difference is now folded away.",
+   "details": "The card says `Confirming records {letter}) {option.label} as your own answer.` For an ask with explicit options, `composeResolvePayload` (`src/cockpit/web/widgets/AskDetail.tsx`) sends neither the letter nor the label. It sends `{ option: String(option.value), chosen: String(option.value) }`.\n\n`AskOption.value` is typed `unknown` and is supplied by the producer. Two cases make the sentence misleading:\n\n- **The value disagrees with the label**, for example label `Hold off` with a copy-pasted value `run`. The card says it records \"Hold off\" while `run` is stored.\n- **The value is an object.** `String()` turns it into `[object Object]`, and the sentence still names the label.\n\nBefore this PR the JSON was always visible, so the operator could spot either case. Now it takes an extra click, and nothing prompts that click.\n\nThis is non-blocking. The normal case is correct, the exact request is one tap away, and the page's own Send control also names only the label. A possible follow-up is to show the recorded value in the sentence, or open the `details` by default, when `String(option.value)` differs from both the raw and the prefix-stripped label."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/pages/AskPage.tsx",
+   "line": 196,
+   "lineEnd": 197,
+   "summary": "A failed Send or Confirm still shows the same error twice, and only the card's copy gets the new long-word wrapping.",
+   "details": "`resolveMutation.error` reaches two places: `AskDetail`, through `actionError`, and `ResolveProposalCard`, through `error={resolveMutation.error}`. When a proposal card is on screen, one failed resolve therefore renders two `role=\"alert\"` elements with the same \"Your response was not saved\" text. The PR description acknowledges that the card also shows errors from a failed Send.\n\nThis PR adds `[overflow-wrap:anywhere]` only to the card's `ErrorState`. The `ErrorState` inside `AskActionStatus` in `src/cockpit/web/widgets/AskDetail.tsx` still uses `className=\"pt-1.5 text-xs\"`, and the shared `ErrorState` component adds no wrapping of its own. From the class names, a long unbroken error (a path or URL) that now wraps in the card could still overflow the panel above it at 390 px. I could not measure this, and the PR's overflow measurements cover only the card.\n\nBoth behaviours existed before this PR. A follow-up could put the wrapping in `ErrorState` itself, which would cover every call site, including `AsksPage`."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 475387,
+  "completionTokens": 5363,
+  "cachedTokens": 338708,
+  "totalTokens": 480750
+ }
+}

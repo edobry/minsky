@@ -1,0 +1,80 @@
+{
+ "pr": 4015,
+ "merge": "c65bb96495b121fa1c0ffb22532a595fdcca84ae",
+ "run": 1,
+ "at": "2026-12-23T02:47:41.383Z",
+ "seconds": 64,
+ "files": 18,
+ "additions": 517,
+ "deletions": 0,
+ "diffChars": 45724,
+ "event": "REQUEST_CHANGES",
+ "summary": "The note is candid that its evidence is mock, and the comparison of credential exposure is useful, but its \"smallest remaining code gap\" is incomplete. Today's `Bridge` runs in the `client.py` subprocess, which has no Harbor `environment`, so moving to `environment.exec` means moving the bridge across a process boundary along with its baseline, postflight, metrics and OOM handling. The `ExecBridge` prototype also drops the current bridge's root filter, which would upload the staged Minsky harness into the task container, and it ignores failed deletions during sync. These three points should be fixed before merge. I checked repository claims against `adapter.py`, `client.py`, `development.py`, `profile.py` and `evals/README.md`; I did not check the claims about Harbor 0.29.0 internals, the upstream SWE-bench Pro tooling or mt#5476, and I did not run the tests. No task spec was provided, so there are no criterion verifications.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/native-harbor-agents.md",
+   "line": 52,
+   "side": "RIGHT",
+   "summary": "The \"smallest remaining code gap\" omits that today's `Bridge` runs in a separate client process that has no `environment` object to call `exec` on.",
+   "details": "Item 1 says the exec bridge \"would replace `development.instance` and the `docker exec` calls in `Bridge.invoke`\". That substitution cannot be made where the code lives today.\n\n- `evals/agent/adapter.py` (`MacAgent.run`) holds Harbor's `environment`. It starts `client.py` with `asyncio.create_subprocess_exec(sys.executable, str(self.client), ...)`.\n- `evals/agent/client.py` (`development_bridge`, called from `run_trial`) creates the `Bridge` inside that child process. It works there only because `docker exec <cid>` can be called from any process. `environment.exec` is an async method on an object in the parent Harbor process.\n\nSo the bridge has to move into the adapter process, or a new IPC path is needed. The following are also tied to the client process and would have to move or be reported across the boundary:\n\n- the baseline check in `Bridge.active()`\n- the postflight `bridge.invoke(['typecheck'],'postflight')`\n- `docker_typecheck_exit` and `docker_infra_failures` in the metrics row, including the rule that fails a trial when `bridge.infra` is non-empty\n- the cgroup/OOM reads in `Bridge.cgroup`, which use `docker exec` and `docker inspect` on a known container id\n\nThe offline proof hides this because `_trial` runs the agent, bridge and environment in one process and one event loop. `ExecBridge` accepts a `loop` argument, but never uses it.\n\nThe code-gap estimate is a main conclusion of this note and supports the \"code still to be written is small\" claim.\n\n**Fix:** add the process-boundary move and the dependent baseline, postflight, metrics and OOM handling to this section, then revise the size claim. Also say that the prototype does not exercise that boundary."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/host_exec.py",
+   "line": 134,
+   "lineEnd": 144,
+   "side": "RIGHT",
+   "summary": "`ExecBridge.sync` drops the root filter that `development.Bridge.sync` has, so in the Minsky arm it would upload the staged harness into the task container, while the note says it syncs as today.",
+   "details": "`development.Bridge.sync` limits both Git queries to `synced(self.profile)` with a pathspec, and rejects any name outside those roots. `ExecBridge.changed()` has no pathspec. It returns every changed or untracked, non-ignored file in the checkout.\n\nIn a real Minsky arm, `client.stage()` copies `.minsky/rules`, `.minsky/skills`, `.claude/*` and `CLAUDE.md` (or `AGENTS.md`) into the checkout. Codex `setup()` also adds `.codex/` and `.agents/skills`. This happens after `prepare()` commits the source snapshot, so these files are untracked. Unless the task's own ignore rules happen to cover them, the prototype would:\n\n- copy the Minsky harness into the task container, including generated hook configuration with host paths. The note says Minsky hooks stay \"host-side\" and \"unchanged\".\n- re-upload all of them, one `upload_file` call per file, before every `./dev` command. The current bridge sends one tar stream.\n- give the two arms different container contents, which confounds a stock versus Minsky comparison.\n\nThe note says the bridge \"syncs changed files before each command, as `development.Bridge.sync` does today\". That is not accurate, and the missing filter is not listed as a gap. The proof cannot reveal it because it never stages a harness.\n\n**Fix:** give `ExecBridge` an allowed-roots argument, matching `synced(profile)`, and apply it in `changed()` and `sync()`. Add a check that an untracked `.claude/` or `CLAUDE.md` in the checkout does not reach the environment. Alternatively, correct the note and list this as a required difference."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/host_exec.py",
+   "line": 141,
+   "side": "RIGHT",
+   "summary": "The result of the `rm -f` that syncs a deletion is ignored, so a failed delete silently leaves a stale file and the next test result is wrong.",
+   "details": "When a host file has been deleted, `sync()` runs `await self.env.exec(f'rm -f -- ...')` and discards the `ExecResult`. `exec` reports failure through `return_code` (for example 124 on a timeout in `FakeEnvironment.exec`), not by raising. `sync()` then sets `self.previous = changed`, and `run()` executes the command against an environment that still holds the deleted file. The agent can see a public test pass that would fail on the submitted patch.\n\nThe code this replaces fails loudly: `development.Bridge.sync` uses `sp.run([... 'rm','-f','--',*missing], check=True, timeout=10)`.\n\nThe call also passes no `cwd`, so the relative path depends on the environment's default working directory. `run()` passes `cwd='/app'` explicitly. No fixture deletes a file, so this branch is never exercised.\n\n**Fix:** pass `cwd='/app'`, raise if `return_code` is non-zero, and add a test in which a host deletion is synced and the file is confirmed absent from the environment."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/native-harbor-agents.md",
+   "line": 48,
+   "side": "RIGHT",
+   "summary": "\"Design B removes the second container and the memory accounting\" is overstated, because parallel trials still need Docker memory admission.",
+   "details": "`evals/README.md` describes memory accounting that covers more than the development container. `pilot/matrix.py` and `./dev-pilot` compare each trial's need with Docker's memory, limit job concurrency, and hold a launch lock. Task containers would still have to fit side by side under design B, and more so if their limit is raised for Element Web, as the *Memory* rollout condition allows. The fresh grading container also needs memory, and it may overlap the agent container unless that one is stopped first.\n\nSuggested wording: design B removes the development container's own admission and the 1 GiB ceiling swap, but not capacity planning across trials."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/native-harbor-agents.md",
+   "line": 20,
+   "side": "RIGHT",
+   "summary": "The Permissions row says \"fixed `./dev` commands only\" for the current design, which holds for Claude but not for Codex.",
+   "details": "In `evals/agent/client.py`, only the Claude arm is limited with `Bash(./dev:*)`. The Codex arm runs `codex exec -s workspace-write`, and `codex_limits` records its tools as `['shell','apply_patch']`. The end of *Before rollout* raises this as an open question, but the table states the restriction without qualification for both B (\"Same host tool limits as today\") and C.\n\nA reader comparing designs from the table would conclude that both providers are confined to `./dev`. Please split the cell by provider or point to the later paragraph."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/native-harbor-agents.md",
+   "line": 56,
+   "side": "RIGHT",
+   "summary": "The rollout analysis never mentions ansible, the one supported repository with no toolchain mounts.",
+   "details": "`TOOLCHAINS` in `evals/agent/profile.py` has three entries: `element-web`, `NodeBB` and `ansible`. Ansible has `mounts=[]`, `compose=[]` and `hook_typecheck=False`, and its development limit is 3,072 MiB, below the 4,096 MiB the note gives for task containers. On those settings, the toolchain-mount, memory and typecheck-hook conditions largely do not apply to it.\n\nThat makes it the cheapest real task on which to test design B first. The note discusses only Element Web and NodeBB, and the PR says mt#5476 covers only those two. Consider adding ansible as the first rollout target."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/feasibility/test_host_exec.py",
+   "line": 61,
+   "lineEnd": 62,
+   "side": "RIGHT",
+   "summary": "`test_host_environment_is_restored` would still pass if the host's original token value were lost.",
+   "details": "The test only asserts that `CLAUDE_CODE_OAUTH_TOKEN` is not equal to `FAKE_TOKEN` after the run. An implementation that deleted the variable instead of restoring it would pass, yet the PR description says a test checks that the variable \"is restored after the run\". `mock.patch.dict` does restore it, so this is a gap in the test and not a bug.\n\nSet a known sentinel value before calling `hx.main(...)` and assert that the same value is present afterwards."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 117277,
+  "completionTokens": 7853,
+  "cachedTokens": 56222,
+  "totalTokens": 125130
+ }
+}

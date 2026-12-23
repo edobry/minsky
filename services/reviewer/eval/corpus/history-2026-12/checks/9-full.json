@@ -1,0 +1,28 @@
+{
+ "id": 9,
+ "variant": "full",
+ "pr": 3925,
+ "at": "2026-12-23T06:44:18.098Z",
+ "seconds": 15,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | The \"The fields:\" table in docs/local-mcp-daemon.md ends at the `commit` row (line 162) and has no `bootWiring` row, though it lists every other field in the contract. This change added `bootWiring` to `conditionalFields` in contract/mcp-health-shape.json, and `buildMcpHealthResponse` in src/mcp/health-payload.ts emits it when any site is not wired. The effect is small because lines 244-247 of the same document give the field's shape, its states, when it is absent, and that it does not change `status` or `ready`. Only the reference table is incomplete; no behaviour is affected.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/local-mcp-daemon.md",
+   "line": 162,
+   "side": "RIGHT",
+   "summary": "The `/health` field table under \"The response shape is pinned\" has no `bootWiring` row.",
+   "details": "The section names `contract/mcp-health-shape.json` as the pinned contract, says \"The fields:\", and lists every other base and conditional field, ending at `commit`. This change added `bootWiring` to the contract's `conditionalFields` and to the emitted body, but not to the table. The effect is small: the same document fully describes the field (shape, states, when it is absent, no effect on `status` or `ready`) under \"Liveness is not readiness\", and no behaviour depends on the table. Suggested fix: add a `bootWiring` row with `{ site, state, reason? }[]`, noting that it is present only when a site is not wired and does not affect `status` or `ready`."
+  }
+ ],
+ "fileToolCalls": 3,
+ "usage": {
+  "promptTokens": 32166,
+  "completionTokens": 1689,
+  "cachedTokens": 9445,
+  "totalTokens": 33855
+ }
+}

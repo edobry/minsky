@@ -1,0 +1,43 @@
+{
+ "pr": 4345,
+ "merge": "ae3b48dbad2d29b9129834c99c0fe034e4b8aa8c",
+ "run": 2,
+ "at": "2026-12-23T03:31:31.649Z",
+ "seconds": 106,
+ "files": 40,
+ "additions": 2590,
+ "deletions": 410,
+ "diffChars": 186571,
+ "event": "APPROVE",
+ "summary": "I found no blocking defect. I traced the stop path, the marker and lock handling, the cancel signal through `session_pr_create`, and the new `success` rule in `session.commit`, and they are consistent with the code around them. Three remarks do not block: a stopped push is called `failed` even when the remote head may already contain the commit, `ps` runs synchronously on the shared daemon's only thread, and process-tree handling now exists twice. No task spec was supplied, so no success criteria were verified. I ran no tests, and I could not check most of `CLAUDE.md` or the compiled rules and skills for outdated push guidance.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/git/push-operations.ts",
+   "line": 789,
+   "summary": "A stopped push is reported as a definite `failed` whenever the remote head differs from the pushed commit, even if the remote head already contains that commit.",
+   "details": "The branch `target && (verification?.remoteSha !== undefined || verification?.branchMissing)` treats any `remoteSha` other than `expectedSha` as proof, and `pushDetail` then states \"The remote does not have commit …\". `verifyRemoteRefAdvanced` only checks `remoteSha === expectedSha`, so inequality does not show that the commit is absent.\n\nFailure scenario: this push lands, another clone or a bot pushes a commit on top of it, and this push is stopped at its limit before git returns. The result says `failed` although the commit is an ancestor of the remote head. Before this PR the same case was `pushUnconfirmed: true`, which was vague but not false.\n\nThe window is small, and pushing again does no damage (git rejects it as non-fast-forward), so this does not block. Possible fix: when `remoteSha` differs, report `failed` only if `remoteSha` is a locally known commit that does not contain `expectedSha` (`git merge-base --is-ancestor`). Otherwise report `unknown`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/process-tree.ts",
+   "line": 77,
+   "summary": "`readProcesses()` runs `ps` with `spawnSync` (limit 5 s) on the shared MCP daemon's only thread, so stopping or refusing a push can stall every conversation.",
+   "details": "`stopCommand` calls `deps.readProcesses()` before SIGTERM, again after the grace period, and again after SIGKILL. `readPushStatus` also calls it, while holding the marker's file lock, when the marker belongs to another process or to an orphaned push. Each call is a synchronous `spawnSync(\"ps\", …, { timeout: 5_000 })`.\n\n`docs/local-mcp-daemon.md` (Troubleshooting) names this hazard: \"One thread answers every conversation, so synchronous work on it stops them all\", and lists a synchronous child process as a cause. Pushes reach their limit when the machine is overloaded, which is also when `ps` is slow. The worst case is up to three blocking calls of 5 s per stop.\n\nThis is normally a matter of milliseconds and the path is rare, so it does not block. `stopCommand` is already async, so it could await an async `ps`. The synchronous version is only needed in `stopRunningCommandsNow`, which runs inside a signal handler."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/process-tree.ts",
+   "line": 39,
+   "summary": "This adds a second process-tree implementation beside the one in `scripts/spawn-with-watchdog.ts`, with different safety properties.",
+   "details": "`scripts/spawn-with-watchdog.ts` already has `readProcessTree`, `scanDescendants`, `collectDescendantPids`, `killProcessTree` and `killSurvivors`: a `ps` snapshot, a descendant walk, SIGTERM, a grace period, then SIGKILL. The new module implements the same steps again and adds start-time checks against reused pids. The older one signals remembered pids without that check and has a `pgrep` fallback that the new one lacks.\n\nThe header explains why the group kill differs (`Bun.spawn` cannot start a group), but not why listing and walking processes should exist twice. A fix to one will not reach the other. Suggested follow-up task: have the watchdog use `readProcesses` and `selectCommandProcesses` with `ownGroup: false`. This is outside the stated scope of the PR."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 687849,
+  "completionTokens": 10043,
+  "cachedTokens": 542694,
+  "totalTokens": 697892
+ }
+}

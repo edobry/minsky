@@ -1,0 +1,59 @@
+{
+ "pr": "4322",
+ "merge": "917a48b40",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/bare-entity-ref-scan.ts",
+   "line": 193,
+   "lineEnd": 198,
+   "side": "RIGHT",
+   "summary": "In a Claude app chat, a `minsky://` link still counts as a good link, so the check says nothing about the link form the app refuses.",
+   "details": "`collectLinks()` accepts `minsky://` targets on every surface, and `scanMessage()` is never told that the chat is a Claude app chat.\n\n**Failure scenario:** with `CLAUDE_CODE_ENTRYPOINT=claude-desktop`, the closing message is `Waiting on [ask#15026](minsky://ask/91f94362-ec2b-431d-a922-be63cd778343).`\n- The link is collected and its label range matches, so `ask#15026` goes into `linkedShortIds`.\n- `flagged` is empty and `run()` returns `null`. The operator gets a dead link and the agent gets no advisory.\n\n`partitionAuthorLinkedShortIds()` has the same gap: a `minsky://` target elsewhere in the message suppresses a bare `ask#N` as \"already deeplinked\".\n\nThis contradicts the PR's own premise:\n- `.minsky/rules/cockpit-deeplinks.mdc` (§Claude app chats) says to \"never write `minsky://`\" there, because a tap \"opens nothing\".\n- `run()` drops the display map in app chats because \"The display path writes minsky:// links, which the app refuses, so a ref it would rewrite is still not clickable.\" That applies equally to a `minsky://` link the agent wrote by hand.\n\nThe app branch therefore flags a bare ref but passes a hand-written dead link. No test covers this case.\n\n**Suggested fix:** pass the surface into `ScanOptions` (for example `claudeApp?: boolean`). When it is set, do not count `minsky://` links as linking anything, and exclude them from `linkTargets`. Preferably also report them with a reason that asks for the web `link`. Add a `run()` test with the message above under the `app` env, and keep the terminal case silent."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/turn-end-bare-ref-scan.ts",
+   "line": 341,
+   "lineEnd": 345,
+   "side": "RIGHT",
+   "summary": "Bare `mt#N` and `PR #N` stay record-only in a Claude app chat, although the reason for that (display-time repair) does not hold there.",
+   "details": "The PR disables the short-id map in app chats because the display hook writes `minsky://`. Bare `mt#N` and `PR #N` are record-only for the same display-repair reason: `scanMessage()` logs them as \"auto-linked at display time\". In the app that repair is also a refused `minsky://` link, and `cockpit-deeplinks.mdc` says of app chats: \"Hand-link task and PR refs too\".\n\nA closing message with only `mt#5919` bare therefore gets no advisory in the app, and its calibration record carries a misleading reason.\n\nThis is non-blocking because the file header attributes the record-only posture to an operator decision (ask#7639), so changing it may need a separate decision. Please either extend the app branch to these classes or record the gap in the header with a follow-up task."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/entity-links.ts",
+   "line": 147,
+   "lineEnd": 155,
+   "side": "RIGHT",
+   "summary": "With no bases passed, matching uses only the URL's origin, so links built on a configured base that has a path are never recognised.",
+   "details": "`normalizeLinkBase()` explicitly supports a base with a path (`scheme://host[:port][/path]`), and `buildEntityLink()` emits `https://host/cockpit/ask/<uuid>` for one. The no-base branch of `parseEntityLink()` rebuilds prefixes from `new URL(url).origin` alone, so that link does not start with `https://host/ask/` and returns `null`.\n\nConsequences on such a configuration:\n- `citesFiledAsk()`, `collectEntityRefs()` and `measureWallOfText()` call `findEntityWebLinks()` without bases, so they never see these links, even when configuration is available.\n- When the bootstrap fails in `turn-end-bare-ref-scan`, the correct link is reported as bare again. The PR description says the shape fallback exists to avoid exactly that.\n\nEither match the route as a path suffix in the no-base branch (the strict id check already limits false matches), or document that path-prefixed bases are unsupported there. A test with a path-bearing base would pin the choice."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/bare-entity-ref-scan.ts",
+   "line": 492,
+   "side": "RIGHT",
+   "summary": "Finding reasons still describe `minsky://` links and the display map in cases where this PR makes that untrue.",
+   "details": "`linkTargets` now includes web links, but `partitionAuthorLinkedShortIds()` still records `already deeplinked in this message as minsky://<kind>/<uuid>`. For `[the approval](https://…/ask/<uuid>) (ask#7)` the calibration log would claim a `minsky://` link that is not in the message. The comment above that line says the reason exists so that a calibration pass can check the suppression.\n\nSimilarly, the `bare-short-id` reason says `the display map cannot resolve`. In an app chat the map is deliberately not consulted, so for a mapped id the advisory states something false.\n\nSuggested fix: use the actual matched URL (or neutral wording) in the first reason, and a surface-appropriate reason in the second."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/bare-entity-ref-scan.ts",
+   "line": 35,
+   "side": "RIGHT",
+   "summary": "The module header still names the deleted `collectLinkLabelRanges`, and its \"no env\" claim is no longer true.",
+   "details": "This PR merges `collectLinkLabelRanges()` into `collectLinks()`, but the header still says \"What it keys on is `collectLinkLabelRanges`\" and refers to \"Its doc comment\". Neither exists now.\n\nThe header also says everything in the file is a \"string -> findings function with no fs, no clock, no env\". The new `isClaudeAppChat()` defaults to `process.env`. It also makes `calibration-review-cadence-detector.ts` import the whole scanner for a one-line environment check.\n\nSuggested fix: update the header reference, and move `isClaudeAppChat()` to a small shared hook module so the scanner stays pure."
+  }
+ ],
+ "summary": "Deriving the web-link parser from `buildEntityLink` is sound, and the reported false positive on correct web links is fixed with tests. One gap blocks: in a Claude app chat the scanner still counts a hand-written `minsky://` link as linked, so the form the app refuses passes silently, against the rule and the PR's own reason for ignoring the display map. Non-blocking findings cover bare `mt#N` / `PR #N` in app chats, bases with a path when no base is passed, inaccurate finding reasons, and a stale module header. No task spec was provided, so no criteria were verified. I checked the scanner, guard shell, link builder, codec and display hook at HEAD, but reviewed the other changed detectors mainly from the diff.",
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 296870,
+  "completionTokens": 7838,
+  "cachedTokens": 181316,
+  "totalTokens": 304708
+ },
+ "promptChars": 146494
+}

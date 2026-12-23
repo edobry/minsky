@@ -1,0 +1,57 @@
+{
+ "pr": 3851,
+ "merge": "181f70e7a37c0115f7f365d0846b430d2ae78b75",
+ "run": 1,
+ "at": "2026-12-23T05:43:17.963Z",
+ "seconds": 57,
+ "files": 12,
+ "additions": 773,
+ "deletions": 19,
+ "diffChars": 40981,
+ "event": "REQUEST_CHANGES",
+ "summary": "The mirroring design holds up: bases are addressed by the same digest, only `main` writes the mirror, and all four `FROM oven/bun` lines match the reference extractor. One issue blocks merge: the edit to `services/reviewer/DEPLOY.md` collapses the Migrate, Push and Redeploy steps of the production runbook into the new mirror paragraph, burying two fatal steps and breaking the later \"item 5 above\" reference. Three non-blocking findings cover the unanchored `429` retry pattern, stderr being mixed into the captured digest, and the mirror probe hiding why it fell back to Docker Hub. Coverage gap: I did not read `docs/deploy-minsky-railway.md` in full. The PR also states that the staging-then-promote sequence has not run live, so check the first mirror run on `main` after merge.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/DEPLOY.md",
+   "line": 12,
+   "lineEnd": 18,
+   "side": "RIGHT",
+   "summary": "The production deploy runbook's steps 3 (Migrate), 4 (Push) and 5 (Trigger Railway redeploy) have been collapsed into the end of the new \"Mirror dependency\" paragraph.",
+   "details": "Before this PR, the \"Production deploy path (mt#3117)\" section was a five-item numbered list. At HEAD, only items 1 and 2 are still list items. The new `**Mirror dependency (mt#5281).**` paragraph was inserted after item 2, and items 3 to 5 were folded into it as running text. Line 12 now reads:\n\n> ...The mirror exists because Docker Hub refused anonymous pulls from shared runners on 2026-12-16. 3. **Migrate** — run `services/reviewer/scripts/migrate.ts` ... 4. **Push** — tag and push ... 5. **Trigger Railway redeploy** — an explicit `railway redeploy --from-source` call via the\n\nThis looks like a Markdown formatter reflowing a list that an unindented paragraph had interrupted.\n\n**Why it matters**\n- The rendered runbook shows a two-step deploy (Build, Smoke), followed by a paragraph about image mirroring.\n- The two steps documented as **fatal** (the production migration that gates the push, and the redeploy that is the actual deploy trigger) are now buried mid-paragraph under an unrelated heading.\n- The same file later refers to `\"Trigger Railway redeploy\" step (item 5 above)`, in \"Operator follow-up: RAILWAY_REVIEWER_TOKEN\". There is no longer an item 5.\n- The PR description says only that the build and smoke steps were updated, so this damage appears unintentional.\n\n**Fix:** restore items 3, 4 and 5 as list items directly after item 2, with item 5's continuation lines indented as before. Move the \"Mirror dependency\" paragraph below the whole list. Check the file again after the formatter or pre-commit hook runs."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/mirror-image.sh",
+   "line": 46,
+   "side": "RIGHT",
+   "summary": "The bare `429` alternative in `TRANSIENT_PATTERN` matches those digits anywhere in docker's output, including inside a sha256 digest, so a permission failure can be retried as if it were a rate limit.",
+   "details": "`TRANSIENT_PATTERN` starts with an unanchored `429`, and `run_with_retry` greps the whole captured output for it. Every copy and promotion here addresses images by `@sha256:<64 hex>`, and docker/buildx errors commonly echo the reference or a request URL. If a digest happens to contain `429`, an error such as `denied: permission_denied` that mentions it is classified as transient.\n\nThat contradicts the header comment, which says every other authentication or permission failure \"fails at once\". The cost is bounded: with the defaults, the script sleeps 15+30+60+120+120 = 345s before failing with the misleading message `the registry did not recover within the retry budget`.\n\nThe tests miss this because none of the three authentication-failure fixtures contains a digest.\n\n**Suggested fix:** anchor it to the status shape, for example `: 429( |$)`, or drop it and rely on `Too Many Requests|toomanyrequests`. Add a case where a `denied` error includes a digest containing `429`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/mirror-image.sh",
+   "line": 80,
+   "lineEnd": 110,
+   "side": "RIGHT",
+   "summary": "`digest_of` reads the digest from a file holding docker's merged stdout and stderr, so any warning printed on a successful call would corrupt the digest.",
+   "details": "`run_with_retry` runs `\"$DOCKER_BIN\" \"$@\" > \"$OUTPUT_FILE\" 2>&1`. On success, `digest_of` returns the entire file with whitespace stripped. If docker or buildx exits 0 but writes a warning to stderr, that text is concatenated with the digest.\n\nThe result is one of two misleading failures:\n- For a tag source, a malformed `repo@WARNING...sha256:...` reference.\n- For a destination check, a false exit 3 saying `The copy is not the same image`.\n\nBoth fail closed, so the destination tag is not moved to bad content. However, the error would send the reader after a registry integrity problem that does not exist. This repo has already recorded the same hazard in `.github/workflows/cockpit-preview.yml` (mt#4277 R1: \"stderr goes to a FILE, never into the captured value\").\n\n**Suggested fix:** capture stdout and stderr in separate files, classify errors from both, and read the digest from stdout only. Also check that the value matches `^sha256:[0-9a-f]{64}$` before using it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/docker-build-with-mirrored-base.sh",
+   "line": 64,
+   "lineEnd": 69,
+   "side": "RIGHT",
+   "summary": "The mirror probe discards docker's error and makes one attempt, so a brief GHCR error, a package made private and a missing digest all produce the same warning and fall back to Docker Hub.",
+   "details": "`buildx imagetools inspect \"$mirror_ref\" > /dev/null 2>&1` treats every non-zero exit the same way. A digest that is not mirrored yet is the expected case for a base-bump PR. A GHCR 5xx or timeout, or a mirror package switched to private, is not expected, but it takes the same path: the build silently returns to the Docker Hub dependency this PR removes.\n\nWhen Docker Hub is refusing pulls, the job then fails with an `auth.docker.io` error, while the real cause (the GHCR probe failure) has been thrown away. The warning says only `is not readable`.\n\n**Suggested fix:** capture the probe's output and include its error text in the `::warning::` annotation the script already emits, so that annotation names the cause. A short bounded retry for transient errors would also keep one GHCR blip from sending a required check back to Docker Hub."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 254469,
+  "completionTokens": 7187,
+  "cachedTokens": 152744,
+  "totalTokens": 261656
+ }
+}

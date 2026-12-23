@@ -1,0 +1,37 @@
+{
+ "pr": 3890,
+ "merge": "e078f9dee5aa9bc7ce8711607acf653ce51e4580",
+ "run": 1,
+ "at": "2026-12-23T05:27:24.706Z",
+ "seconds": 24,
+ "files": 5,
+ "additions": 120,
+ "deletions": 64,
+ "diffChars": 13474,
+ "event": "APPROVE",
+ "summary": "The extraction preserves behavior: `formatCompileRunNotices` reproduces the three removed loops with the same text and order, and both renderers print the lines through `log.cli` at the same point. Both renderers consume the new helper, and its unit tests cover each field, the empty case and ordering. There are no blocking findings. One non-blocking note covers a helper comment that understates what `skipReasons` contains on single-target runs. One pre-existing gap is that the mt#3119 channel guard does not cover the per-target `skipReasons` loops. The review was static: I did not run the tests, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/commands/compile/skip-reason-rendering.test.ts",
+   "line": 40,
+   "summary": "The per-target `skipReasons` loops, the only output path for mt#3119 failure skips in multi-target runs, are not covered by this channel guard.",
+   "details": "`runMinskyCompile` (`packages/domain/src/compile/compile.ts`) does not aggregate per-target `skipReasons` into the top-level result for multi-target runs. It only adds `selectionReasons`. A skipped-source failure in a bare `minsky compile` is therefore printed only by the inner `for (const reason of targetResult.skipReasons ?? [])` loop in each renderer.\n\nThe retargeted test isolates only `for (const line of formatCompileRunNotices(result))`. Changing the inner loop to `log.warn`, or deleting it, would leave this test green.\n\nThis PR did not introduce the gap. The old `indexOf(\"for (const reason of\")` already matched the earlier top-level loop first. However, the file header still presents the test as the mt#3119 AT3 guard.\n\nSuggested follow-up: also anchor on `for (const reason of targetResult.skipReasons ?? [])` in both renderers and apply the same `log.cli` / gated-sink assertions."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/compile/render-run-notices.ts",
+   "line": 38,
+   "lineEnd": 41,
+   "summary": "The helper's comments describe `skipReasons` as only the run-level selection report, but on single-target runs it also carries the target's own skip failures.",
+   "details": "The inline comment says `mt#573 SC5: the run-level selection report — one project config, resolved once`, and the header says the notices \"are properties of the RUN, not of any one target\".\n\nIn `packages/domain/src/compile/compile.ts`, `withSelectionReasons` returns `skipReasons: [...selectionReasons, ...(result.skipReasons ?? [])]`. For an explicit `--target`, or a probe that resolves to one target, `result.skipReasons` therefore includes that target's mt#3119 source-skip failures. This loop is the only human-readable notice line for them, because `result.targets` is undefined.\n\nA maintainer who trusts the comment could narrow this loop to selection messages and silently drop those failures. Suggested wording: `mt#573 SC5 selection report, plus (single-target runs) the target's own mt#3119 skip failures`."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 118516,
+  "completionTokens": 2920,
+  "cachedTokens": 81348,
+  "totalTokens": 121436
+ }
+}

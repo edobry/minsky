@@ -1,0 +1,58 @@
+{
+ "pr": 4064,
+ "merge": "d4590f76015adbea14d8820a6bcda0300e5e3cdb",
+ "run": 1,
+ "at": "2026-12-23T02:42:12.427Z",
+ "seconds": 84,
+ "files": 10,
+ "additions": 990,
+ "deletions": 54,
+ "diffChars": 44106,
+ "event": "REQUEST_CHANGES",
+ "summary": "The reservation, lock and PID-gate design is careful, and I found no path that exceeds the 150-attempt budget. One defect blocks merge: the ledger schema hard-codes the current `REFRESH_VERSION`, so the next supported-version bump makes every existing ledger unparseable. `--status`, `--disable` and `--rearm` would then all fail, leaving only the ledger deletion the docs forbid. Non-blocking findings cover transient config read failures that latch a permanent halt, failures misreported as `incomplete` with a stale PID, an argument-identity default in `conductorLoops`, and a stale rollback step. No task spec was supplied, so I reviewed against the PR description only; `src/commands/ops/start-command.ts` came back truncated, so I did not verify its call into `conductorLoops`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/refresh-claude-usage.ts",
+   "line": 42,
+   "summary": "Pinning the ledger schema to `z.literal(REFRESH_VERSION)` makes every existing ledger unreadable after a supported-version bump, so the documented upgrade and `--rearm` path cannot work.",
+   "details": "`stateSchema.pin` ends in `z.literal(REFRESH_VERSION)`, and `readState()` (line 69) runs `stateSchema.parse` on the stored ledger before any mode-specific logic.\n\n**Failure scenario**\n1. An operator enrolls on 2.1.353, and `claude-refresh.json` stores `pin[2] = \"2.1.353\"`.\n2. Claude Code upgrades, and Minsky ships support by bumping `REFRESH_VERSION`.\n3. The operator refreshes the `ops.json` pin, restarts Ops and runs `--rearm`, as documented.\n4. `readState()` throws on the old literal, and `main()` ends with only `Claude refresh unavailable`.\n\n`--status`, `--disable`, `--enable` and `--tick` fail the same way, because they all call `readState()` first. `refreshOptedIn()` only checks `enabled === true`, so the job stays registered and fails every minute.\n\nThe only way out is to hand-edit or delete the ledger. `docs/conductor-history.md` forbids deleting it, and doing so discards the rolling 150-attempt budget. This contradicts the PR's statement that \"A CLI upgrade requires a new pin and explicit rearm\" and the docs' \"A changed client also requires a verified compatible version, a fresh Ops pin and a daemon restart\".\n\nThe smoke script only changes the fingerprint and binary contents, never the version, so it cannot catch this.\n\n**Suggested fix:** parse the stored version as a plain bounded string. Keep the supported-version check in `enrolledPin()`, which already enforces it. `tick()` already compares the stored pin with the enrolled one and halts as `client-changed`, so the upgrade stays fail-closed while `--status`, `--disable` and `--rearm` keep working with the budget intact. Add a test that rearms a ledger carrying an older version and checks that its attempts are preserved."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.ts",
+   "line": 273,
+   "lineEnd": 274,
+   "summary": "Any failed read of the Claude config, even a transient one on a non-eligible minute tick, permanently latches `invalid-cache`.",
+   "details": "`identity().catch(() => null)` merges every reader error into `null`, and the next line calls `stop(state, \"invalid-cache\")`. `createClaudeConfigReader` throws `CapacitySourceError` for a failed open, an exceeded 3-second abort signal, an oversized file and a partial or malformed read. `cacheIdentity` also returns `null` for a cache that is genuinely foreign or malformed.\n\nThis runs on every minute tick, before eligibility is decided. One unlucky read therefore disables the feature until someone runs `--rearm`. No client has been launched and no slot reserved at this point, so skipping the tick would be just as safe. The existing sampler treats the same conditions as per-tick skips (`unavailable`, `timeout`).\n\nThe documented halt causes do not mention a failed local read. Later ticks on a halted ledger return early with exit code 0, so `/health` keeps showing successful runs.\n\nNEEDS VERIFICATION: I could not determine how often Claude Code's own writes to `.claude.json` expose a partial file.\n\n**Suggestion:** separate \"could not read\" (skip this tick) from \"read successfully but unsafe\" (halt)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/refresh-claude-usage.ts",
+   "line": 312,
+   "summary": "Several handled failures escape as exceptions, leaving the ledger at `halted: \"incomplete\"` with a stale `clientPid` instead of the real cause.",
+   "details": "`command()` first persists `halted: \"incomplete\"` and `clientPid`. These paths then throw past `tick()` to the top-level catch, so no `stop()` runs:\n\n- **Line 312:** `binary(state.pin) !== client` is meant to yield `client-changed`. However, `binary()` throws on a fingerprint mismatch, so a binary replaced during authentication is recorded as `incomplete`.\n- **Line 246:** oversized output throws `output-limit`.\n- **Line 250:** `JSON.parse` throws on malformed output. Both this and the oversized case should be `unexpected-command`.\n\n**Consequences**\n- `--status` tells the operator the attempt was interrupted when it was not.\n- The PID of a child that was already killed and reaped stays in the ledger. If macOS later reuses it, `requireExited()` refuses `--disable` and `--rearm` with `client-busy`, although the helper knew the client had exited.\n\nThe smoke loop asserts only `.halted!=null` for the `bad` and `oversized` modes, which hides the misclassification.\n\n**Suggestion:** return `null` from `command()` for oversized and unparseable output, wrap the second `binary()` call as the first one is, and assert the specific `halted` value and an absent `clientPid` in the smoke script."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/conductor.ts",
+   "line": 92,
+   "summary": "The default for `refresh` depends on whether `read` is the production function, so injecting a reader silently disables the new job.",
+   "details": "`refresh: () => boolean = read === readMarker ? refreshOptedIn : () => false` makes production behavior depend on the identity of another argument. A caller that wraps `readMarker`, for example to add caching or logging, would lose `capacity-claude-refresh` with no error.\n\nThe new unit test injects both functions, so neither this default nor `refreshOptedIn()` is covered by `bun test`. Only the manually run macOS smoke script exercises them.\n\n**Suggestion:** default to `refreshOptedIn` unconditionally and have the existing tests pass `() => false` explicitly. Alternatively, inject one object that supplies both markers."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/conductor-history.md",
+   "line": 374,
+   "summary": "The rollback section still says to verify that \"both loops disappeared\" and to wait only for sampler or calibration children.",
+   "details": "With adaptive refresh enabled there are three loops. Moving `ops.json` aside removes all three on restart, and a refresh helper or its client may also still be running.\n\nThe new sentence above tells the operator to disable refresh first, but the verification step was not updated. It should say that all `capacity-*` loops are gone and that any refresh child has exited too."
+  }
+ ],
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 225871,
+  "completionTokens": 10275,
+  "cachedTokens": 130394,
+  "totalTokens": 236146
+ }
+}

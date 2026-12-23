@@ -1,0 +1,47 @@
+{
+ "pr": "4269",
+ "merge": "9dd2ea156",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/subagent-routing.mdc",
+   "line": 23,
+   "side": "RIGHT",
+   "summary": "The shortened fork rule says the read-only guard denies \"that subagent\", but the guard denies every subagent acting on the declared session, including the one that made the declaration.",
+   "details": "The old text said the write gate \"denies **a subagent in the declared session** every session tool that changes files...\". The new text says \"a guard then denies **that subagent** every session tool...\", meaning only the fork being dispatched. This changes the meaning, and the new version is false.\n\nEvidence:\n- `.minsky/hooks/dispatch-intent-write-gate.ts` (Policy section) says the declaration \"covers the CALL'S TARGET SESSION (not the calling agent_id ...)\".\n- `decideFromPayload()` checks only that the caller is some subagent, then matches by session or task through `findLiveReadOnlyDeclaration()`. The fork's identity is never consulted.\n- `buildDispatchIntentDenialMessage()` in `packages/domain/src/detectors/dispatch-intent-gate.ts` says a new `intent: \"implementation\"` declaration \"does not lift it\". The block ends only when the declaration expires.\n\n**Failure scenario:** an implementer subagent working in its session follows this paragraph and the next one, and declares `intent: \"read-only\"` so it can fork for a lookup. It reads the rule as binding only the fork. Its own `session_commit`, edit and PR calls on that session are then denied until the TTL runs out, with no override. The old wording told the reader the scope was the session; the new wording says the opposite.\n\nThe PR description says sampled instructions kept \"the same strength\". This one did not.\n\n**Fix:** restore the session scope, e.g. \"a guard then denies **every subagent in the declared session (you included, if you are one)**, until the declaration expires, every session tool that changes files, ...\". Then recompile `.cursor/rules/subagent-routing.mdc`, `CLAUDE.md` and `AGENTS.md`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/context-bandwidth.md",
+   "line": 229,
+   "summary": "The Cross-references line still points to `subagent-routing.mdc §Bandwidth`, a section label this PR removes.",
+   "details": "The last line of `docs/context-bandwidth.md` reads: `scripts/measure-context-bandwidth.ts` (the instrument) · `subagent-routing.mdc §Bandwidth`.\n\nThis PR replaces the paragraph labelled \"**Bandwidth: dispatch CONTAINS a search's re-upload tail (mt#3842).**\" with \"**Dispatch exploratory or search-heavy work instead of reading widely in the parent (mt#3842).**\". I read the new `.minsky/rules/subagent-routing.mdc` and it has no \"Bandwidth\" label, so the reference has no target.\n\nThis contradicts the PR description: \"Headings and removed phrases were searched across the repository: no reference is left without a target.\" The shortened rule also sends readers to this very document for the numbers, so the return link is the one that broke.\n\n**Fix:** update the line to the new label (e.g. `subagent-routing.mdc`, \"Dispatch exploratory or search-heavy work\"), or keep a short `Bandwidth:` prefix in the rule. Then repeat the search for bold-paragraph labels cited as `§Label`, since the first sweep missed this form."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/work-completion.mdc",
+   "line": 78,
+   "side": "RIGHT",
+   "summary": "Removing the \"Memory describing the world...\" sentence left a trailing space at the end of the line.",
+   "details": "The line now ends `...apply the workaround silently. ` with a trailing space. It is copied into `.cursor/rules/work-completion.mdc`, `CLAUDE.md` and `AGENTS.md`. Trim it in the source and recompile."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/hooks/memory-search.ts",
+   "line": 20,
+   "lineEnd": 27,
+   "summary": "The hook header still calls the hook a \"Temporary harness shim\" with the 3-fires-in-24h threshold that this PR removes from the rule as unusable.",
+   "details": "The header says the hook \"Retires when mt#1588 ... graduates to production\" and escalates on \"3+ hook fires in 24h\". After this PR, `memory-usage.mdc` says \"The hook stays (mt#1588)\", and `docs/rules-rationale/memory-usage.md` says the threshold \"was always exceeded and nobody could act on it\". The code comment and the rule now disagree.\n\nThe PR description discloses this and leaves it out of scope. The header text is unchanged by this diff, so it does not block. I suggest a small follow-up task to correct the comment so the retired threshold is not picked up from there again."
+  }
+ ],
+ "summary": "Most of the shortening holds up: the reason-page pointers I checked resolve, and the new `/debug-tests` command matches `scripts/run-tests-gated.ts`. Two problems block merge. The fork paragraph in `subagent-routing` now says the read-only guard binds only \"that subagent\", while the gate denies every subagent on the declared session until expiry, so an implementer following the rule could lock itself out of committing. `docs/context-bandwidth.md` also still cites the removed `§Bandwidth` label, contrary to the PR's claim that no reference was left dangling. Not covered: I had no repository-wide search, did not check the mem#/mt# records named as homes for dropped content, and did not independently verify the skill-chain claims behind the `/plan-task` removal.",
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 381416,
+  "completionTokens": 6293,
+  "cachedTokens": 231515,
+  "totalTokens": 387709
+ },
+ "promptChars": 189199
+}

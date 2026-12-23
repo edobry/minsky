@@ -1,0 +1,37 @@
+{
+ "pr": 3930,
+ "merge": "9f21d1907f84f150d4c513f6748dc075c97c5e59",
+ "run": 1,
+ "at": "2026-12-23T02:26:33.783Z",
+ "seconds": 17,
+ "files": 3,
+ "additions": 48,
+ "deletions": 27,
+ "diffChars": 6864,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior. I read `lib/format.ts` and both widgets at HEAD, and the shared `formatRelative` matches each deleted copy for valid, future, null, empty and unparseable inputs once the new wrapper guards apply. All three call sites were switched, and both new exports (`formatTurnTime`, `formatTimestampAgo`) are used in their own widgets and tests. The only notes are an untested empty-string branch and a pre-existing duplicate ladder inside `lib/format.ts`. No task spec was available, so intent was checked against the PR description only, and I did not independently verify the reported test run. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/widgets/relative-time-guards.test.ts",
+   "line": 25,
+   "summary": "The empty-string branch of both wrappers is preserved but not pinned by a test.",
+   "details": "The PR description says the `ReviewerBotStatus` guard preserves output for \"null/empty\", but the tests only cover `null` and `\"not-a-date\"`. If `!isoTimestamp` were later narrowed to `isoTimestamp === null`, `formatTimestampAgo(\"\")` would change from `\"—\"` to `\"unknown\"` and no test would fail. The doc comment at `src/cockpit/web/widgets/ReviewerBotStatus.tsx:69` also mentions only null.\n\nSuggested fix: add `expect(formatTimestampAgo(\"\")).toBe(\"—\")`, and optionally `expect(formatTurnTime(\"\")).toBe(\"\")`. This is optional because current behavior is correct and the declared payload types do not suggest empty strings are expected."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/lib/format.ts",
+   "line": 23,
+   "lineEnd": 56,
+   "summary": "`relativeTime` and `formatRelative` in the shared module still duplicate the same relative-time ladder.",
+   "details": "`relativeTime` (`src/cockpit/web/lib/format.ts:23`) and `formatRelative` (`src/cockpit/web/lib/format.ts:41`) implement the same s/m/h/d floor ladder. They differ only in accepted input type and bad-date string (`\"—\"` vs `\"unknown\"`). This PR consolidates widget copies onto one of them and states that `lib/format.ts` is unchanged, so the duplication predates it. A follow-up could extract one ladder function that both call."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 73676,
+  "completionTokens": 1780,
+  "cachedTokens": 39424,
+  "totalTokens": 75456
+ }
+}

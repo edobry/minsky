@@ -1,0 +1,49 @@
+{
+ "pr": 3131,
+ "merge": "d9050af8492cf48b592e83291c40925a0cc3e134",
+ "run": 1,
+ "at": "2026-12-23T02:31:25.237Z",
+ "seconds": 31,
+ "files": 2,
+ "additions": 42,
+ "deletions": 2,
+ "diffChars": 5684,
+ "event": "REQUEST_CHANGES",
+ "summary": "The change is confined to gate (o): the source and generated skill text match, the trigger and auto-pass wording are untouched, and the discipline-tier classification agrees with ADR-042. One blocking issue: the step's operative sentence says to bucket \"the events\" without saying which. Read naturally, that means all rounds, which gives a traffic histogram and would miss the timeout cluster in the mt#1897 case the step is built on. Naming the phenomenon's occurrences, read against per-bucket totals, fixes it with a small wording change plus a recompile. Two non-blocking notes cover non-time subpopulations and the missing mt#4284 cross-reference. No task spec was supplied, so I did not verify the success criteria independently, and I could not check the mt#1897 figures or the pasted command output.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 1013,
+   "lineEnd": 1019,
+   "side": "RIGHT",
+   "summary": "The operative instruction says to bucket \"the events\" without saying which events, and its natural reading would not surface the mt#1897 cluster it exists to catch.",
+   "details": "The bolded instruction reads: \"**before summarizing over a window, bucket the events by sub-interval ... and read the per-bucket counts.**\" \"The events\" has no antecedent. The natural reading is the events being summarized, and the PR body quotes the original Success Criterion 2 in exactly those words (\"the events being summarized\").\n\n**Failure scenario, using the step's own worked case.** The pooled statistic was p99 of *per-round reviewer latency*, so the events being summarized are **all rounds**. Bucketing all rounds by day gives a traffic-volume histogram. It says nothing about where the slow rounds sit. The tell the step cites is a different series: \"15 of 25 **timeout-carrying** reviews fell on a single day\". That is a count of occurrences of the *phenomenon*, not of the summarized population.\n\nAn agent following the bold sentence literally can therefore:\n- see unremarkable per-day round counts, conclude there is no cluster, and publish the same wrong p99; or\n- see a busy day, and split at a traffic peak that is not a regime boundary.\n\nThe preceding sentence does contrast where the phenomenon is ABSENT and PRESENT, but the imperative never connects to it. This also undercuts the PR's AT1 walk-through, which assumes the agent already holds the timeout-event counts.\n\n**Suggested fix** (then recompile `.claude/skills/plan-task/SKILL.md`, which has the same text at lines 1014-1023):\n\n```text\nbefore summarizing over a window, bucket the occurrences of the PHENOMENON the claim is\nabout (the timeouts, not all rounds) by sub-interval, and read those counts against the\nper-bucket totals.\n```\n\nReading against totals also separates a real cluster from a traffic spike. This is in scope and a small wording change to the step's one actionable sentence, so it should be fixed before merge."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 1010,
+   "lineEnd": 1019,
+   "side": "RIGHT",
+   "summary": "The rule is stated for any subpopulation, but the only concrete check covers clustering in time.",
+   "details": "The heading and first sentences set a general rule: \"the failing context is a SUBPOPULATION\" and \"scope the query to the population the CLAIM is about\". The only check supplied is time bucketing.\n\nA phenomenon confined to one model, provider, repository, or input-size band can be spread evenly over days. It would pass the bucket check while the pooled statistic is still wrong for the same reason. An agent may treat a flat time histogram as discharging the whole step.\n\nConsider a clause noting that time is the default axis, and that the same count applies to any dimension the claim names. This is non-blocking because the PR's stated scope is the time-window case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/plan-task/skill.ts",
+   "line": 1041,
+   "lineEnd": 1045,
+   "side": "RIGHT",
+   "summary": "Gate (o)'s `Cross-references` paragraph was not extended with mt#4284, so the skill never names the task that added this step.",
+   "details": "Gate (o) closes with a `Cross-references:` list that records the provenance of each change to the gate (mt#2091, mt#2083, mt#2445, mt#2958, mt#2964). The new step cites mt#1897 inline as the incident, but neither mt#4284 nor the related memories named in the PR body (mem#1105, mem#821) appear in the gate. The PR body says mem#1105 is retired on merge, so a pointer here would keep the trail readable. Suggested: append `mt#4284 (step 3, the query-shaped falsifier); mt#1897 (its originating incident)`."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 162305,
+  "completionTokens": 3424,
+  "cachedTokens": 105482,
+  "totalTokens": 165729
+ }
+}

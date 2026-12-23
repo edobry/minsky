@@ -1,0 +1,41 @@
+{
+ "pr": "4294",
+ "merge": "06f55929e",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/widgets/RunDetail.tsx",
+   "line": 857,
+   "lineEnd": 861,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: when a question closes while the film is parked near its last rows, does the growing ribbon clamp its scroll and move the playhead back a few rows?",
+   "details": "Before this PR the film's height depended only on the window. Now it also changes when a waiting question appears or closes, with no action from the operator. `SessionFilmRibbon` does not look safe against its container growing.\n\n- `computeVisibleRowRange` sets the content height to `rowCount * 32 + viewportHeightPx`. `viewportHeightPx` is React state that a `ResizeObserver` updates **after** layout.\n- When the box grows by about 110px (the PR's own 483px to 593px case at 390 x 844), the first layout still has the old content height. The maximum `scrollTop` is therefore briefly `rowCount * 32 - 110`.\n- A film parked on its last row sits at `(rowCount - 0.5) * 32`, so the browser should clamp it.\n- The clamp should fire `onScroll`. `handleScroll` then passes the clamped position to `onScrollRowChange`, which sets the playhead about 3 rows back, and `SessionFilm` writes that to `?t=`. Nothing restores the old position when the content height catches up.\n\nI traced this from `SessionFilmRibbon.tsx` and `session-film-virtualization.ts` but did not run it in a browser. A window resize could already trigger the same thing; this PR adds a trigger that fires on a 10s poll.\n\n`checkFilmGrows` would not catch it, because it measures only heights and always starts at row 0. To check, open the film at `?t=<last row>`, close the question, and compare the `t` value in the URL before and after. If it moves, re-apply the playhead's scroll position when the container height changes."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/widgets/RunDetail.tsx",
+   "line": 857,
+   "side": "RIGHT",
+   "summary": "The disclosed miss (three questions at 390 x 844 still scrolls 111px) has no follow-up task or spec amendment named.",
+   "details": "The PR description says this case does not meet SC1. The arithmetic holds: the film starts 491px down, leaving 337px of room for the `min-h-[28rem]` (448px) floor, so resizing this container cannot satisfy both SC1 and SC2.\n\nThe description names two ways out, a shorter notice or a lower minimum, but not who will decide or where that is tracked. No task spec was supplied to this review, so I could not check the wording of SC1 and am not treating this as blocking. Before merge, please either amend SC1 to exclude windows where the floor does not fit, or file a follow-up task and link it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ConversationPage.tsx",
+   "line": 218,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: has the new height chain been checked in WebKit, the engine the tray window uses?",
+   "details": "The old height, `calc(100vh - 13rem)`, did not depend on any ancestor. The new one depends on a percentage `min-h-full` resolving against `<main>`, which gets its height from `flex-1`, and then on two nested `flex-1` items growing into that minimum.\n\nEvery measurement in the PR comes from headless Chrome, and the description says other browsers were not checked. `scripts/verify-session-film-panes.ts` notes that the tray renders in WebKit, so that is a primary surface for this page.\n\nI have no evidence that it breaks there, and the `28rem` floor means the likely failure is a film stuck at 448px, not a collapsed one. One look at the Film tab in the tray window after deployment would settle it."
+  }
+ ],
+ "summary": "The layout change is sound on reading: `min-h-full` on the page wrapper, a growing `RunDetail` root, and an absolutely positioned inner box give the film the space the header leaves, and the changes are limited to the Film tab. The PR includes live browser measurements and a negative control that fails on the old layout. I found no blocking issues. The main open question is whether a question closing while the film is near its end moves the playhead back a few rows; I traced that from the code but did not run it. The remaining notes ask for the disclosed 390 x 844 three-question miss to be tracked and for a WebKit check. No task spec was supplied, so no criteria were verified; I also saw only partial output of `docs/architecture/cockpit.md` and `PanZoomSVG.tsx`, and did not review the evidence images.",
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 628960,
+  "completionTokens": 5654,
+  "cachedTokens": 490091,
+  "totalTokens": 634614
+ },
+ "promptChars": 67003
+}

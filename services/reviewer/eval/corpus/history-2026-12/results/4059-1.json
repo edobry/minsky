@@ -1,0 +1,56 @@
+{
+ "pr": 4059,
+ "merge": "677654588fb911a1cdf1c12590422b7eecc83c0a",
+ "run": 1,
+ "at": "2026-12-23T03:06:34.656Z",
+ "seconds": 80,
+ "files": 13,
+ "additions": 755,
+ "deletions": 74,
+ "diffChars": 51833,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects. The typed refusals leave the public `fromClaudeCache` and snapshot results unchanged, each provider's write and outcome is isolated, and the health file is protected by owner, mode and symlink checks. The four non-blocking findings are about diagnostic accuracy and cleanup: Codex refusals collapse into `malformed` while the docs imply finer codes, a missing Codex sessions directory reads as `unavailable`, a large forward clock jump erases health history, and `sampleQuota` looks unused outside tests. I reviewed the whole diff but could not run the tests or smoke script, so those results rest on the PR's own output. No task spec was provided, so there were no criteria to verify. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/conductor-history.md",
+   "line": 210,
+   "lineEnd": 213,
+   "side": "RIGHT",
+   "summary": "Reason codes are documented as provider-neutral, but Codex never emits several of them and reports `malformed` instead.",
+   "details": "`undated`, `observed-after-receipt`, `unknown-schema` and `identity-invalid` reach the sampler only through `onClaudeRefusal`, which `verifyCodex` never calls. In `packages/domain/src/capacity/collector.ts`, `verifyCodex` maps every `codexEventToFrame` refusal except `truncated` to `malformed`. That covers `future-observation`, `invalid-timestamp`, `missing-limit-id`, `partial-slot` and `no-rate-limits`.\n\nA Codex event dated after receipt, or one without a timestamp, is therefore stored as `malformed`. The docs point the operator to `observed-after-receipt` or `undated`.\n\nThe advice \"Check the active sign-in\" is also wrong for Codex. There, `identity-missing` describes the session log's own `session_meta`. It also fires when the first line has no newline within 64 KiB, because `readMetaLine` in `scripts/sample-capacity.ts` then returns `\"\"`.\n\nEither label these codes as Claude-only and describe the Codex meaning of `malformed` and `identity-*`, or carry the typed Codex refusal through as is done for Claude."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/sample-capacity.ts",
+   "line": 194,
+   "side": "RIGHT",
+   "summary": "A machine with no Codex sessions directory records `unavailable` (a failed read) on the first tick of every run, not an absence code.",
+   "details": "`recentSessions` calls `fs.lstat(root)` outside its `try`. If `~/.codex/sessions` does not exist, `scan.next()` rejects with `ENOENT`, `sampleCodex` rejects, and `boundedSource` turns that into `skip(\"unavailable\")`.\n\nThe docs define `unavailable` as \"a failed read\", so a user who never installed Codex sees a permanent read failure. This PR separates absence from failure on the Claude side with `config-missing` and `client-missing`, and the smoke script tests the missing versus unreadable Claude executable. Codex has no equivalent.\n\nSuggested fix: map `ENOENT` on the root to `no-candidates` or a dedicated absence code, and keep `unavailable` for other errors. The smoke script always creates the sessions directory, so this path is untested."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/sampler-health.ts",
+   "line": 75,
+   "side": "RIGHT",
+   "summary": "One tick recorded with a wall clock more than seven days ahead deletes all earlier health history, including the last success.",
+   "details": "The age cutoff comes only from the current tick: `DELETE FROM ticks WHERE at_ms <= atMs - HEALTH_WINDOW_MS`. If the clock is briefly wrong in the forward direction by more than seven days, that tick removes every genuine row. After the clock is corrected, `coverage.last_success` is null or points at the bogus future tick.\n\nThe code comment and the rollback test cover only a clock that moves backward. The docs likewise discuss only a correction that makes an earlier success look later. \"As of the latest tick\" hints at the behaviour but does not say that history is lost.\n\nThe loss is limited to diagnostics, so this does not block. Consider relying on the row cap when the new tick is implausibly far ahead of the previous one, or document the loss and add a forward-jump test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/sampler.ts",
+   "line": 70,
+   "lineEnd": 77,
+   "side": "RIGHT",
+   "summary": "`sampleQuota` appears to have no production caller left and to survive only for older tests.",
+   "details": "This PR moves `scripts/sample-capacity.ts` from `sampleQuota` to `collectSample`. I read the other likely consumers: `live.ts`, `calibrate-capacity.ts`, `smoke-capacity-history.ts`, `history-import.ts` and `local-history-store.ts`. None imports it. The only use I found is in `collector.test.ts`. I had no repository-wide search, so please confirm with a grep.\n\nIf it is unused, remove the wrapper and point those tests at `collectSample`. They would then assert the specific refusal reason rather than `[]`. For example, \"rejects an account switch and a malformed session independently\" cannot currently tell the two refusals apart."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 288385,
+  "completionTokens": 9640,
+  "cachedTokens": 169905,
+  "totalTokens": 298025
+ }
+}

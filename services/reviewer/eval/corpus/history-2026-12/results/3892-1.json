@@ -1,0 +1,64 @@
+{
+ "pr": 3892,
+ "merge": "c623b6f2d6fa78803761419e1e0c28947401fbb1",
+ "run": 1,
+ "at": "2026-12-23T03:22:35.842Z",
+ "seconds": 92,
+ "files": 106,
+ "additions": 78,
+ "deletions": 7122,
+ "diffChars": 540680,
+ "event": "REQUEST_CHANGES",
+ "summary": "The removals mostly match the description and the docs index was updated, but the cleanup is incomplete. `scripts/capture-memories-render.ts` still defaults its output to the deleted `docs/evidence/mt-4767`, so a default run recreates that directory, and the PR's claim that a grep for removed paths returns nothing is false. The non-blocking findings cover conflicting guidance on where new postmortems go, an unlinked research-doc reference, an inaccurate comment-only claim, a spike-report count that does not match the diff, and Notion pages I could not open. My file-read budget ran out before I covered all possible residue: I did not check most of `docs/design-system.md`, the root `CLAUDE.md`, `.minsky/rules`, ADRs 007/014/025, `docs/architecture/cockpit.md`, `src/mcp/server.ts`, `src/mcp/stdio-proxy`, `services/reviewer`, `cockpit-tray`, or most other `scripts/` files. Please fix the script default and re-run the grep across the whole repo before merging.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/capture-memories-render.ts",
+   "line": 36,
+   "summary": "The script still defaults its output to the deleted `docs/evidence/mt-4767` directory, so a default run recreates what this PR removes.",
+   "details": "This PR deletes `docs/evidence/mt-4767` along with the other `docs/evidence/mt-*` directories. At HEAD, `scripts/capture-memories-render.ts` (not in the diff) still has:\n\n```ts\nconst OUT = arg(\"out\", \"docs/evidence/mt-4767\");\n```\n\n`OUT` is then passed to `mkdirSync(OUT, { recursive: true })` and `writeFileSync(join(OUT, ...))`. Running the script without `--out` therefore silently recreates the removed directory and puts PNGs back into the repo tree. The usage docblock (around line 18) also advertises `[--out docs/evidence/mt-4767]`.\n\nThis contradicts the PR description's claim that a repo-wide `git grep` for every removed path, excluding test strings and eval data, returns nothing. This hit is neither a test string nor eval data; it is a live default path in a script.\n\n**Fix:** default to a scratch location (for example under `/tmp`, as `scripts/verify-interceptors-axes-render.ts` does) or make `--out` required, and update the usage line. Then re-run the grep for each removed path, including bare directory names without a trailing slash or filename, since that form was missed here."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/supabase/restart-project.ts",
+   "line": 117,
+   "summary": "The edited line is printed `--help` output, so the claim that `.ts` changes are comment-only is inaccurate.",
+   "details": "The changed `See https://app.notion.com/...` line sits inside the template literal printed for `--help`, just before `process.exit(0)`. It is runtime output, not a comment. The change looks harmless, but the PR description says `.ts` changes are comment-only, and a reader may skip checking these files on that basis. Please correct the description."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/theory-of-operation.md",
+   "line": 1,
+   "summary": "The System 3 status text still says \"per the research doc\" with no link, and that doc has left the repo.",
+   "details": "The System 3 status paragraph says Surfaces 2 and 3 are \"still deferred (v0.2/v0.3 per the research doc)\". It gives no path or link, so a path-based grep cannot catch it. The research memos now live only in Notion, so a reader browsing `docs/research/` finds nothing but `fixtures/`. Linking the relevant Notion page there would fix it. The finding is anchored to line 1 because I did not determine the exact line number."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/postmortem/SKILL.md",
+   "line": 351,
+   "summary": "The postmortem skill still sends new postmortems to `docs/incidents/`, while this PR moves the existing ones to Notion. Which location is intended?",
+   "details": "The skill still tells agents to write new postmortems to `docs/incidents/<YYYY-MM-DD>-<topic>.md`, on the grounds that per-incident postmortems live in the repo and version with the code. This PR deletes both dated postmortems from that directory in favour of Notion copies, and `docs/README.md` says \"incident records live in Notion\". The two documents now give opposite guidance, so the next postmortem will land in the place this PR just emptied.\n\nIf Notion is the new home, the skill's destination and rationale need changing in both the `.minsky/skills` source and the compiled `.claude/skills` copy. If this belongs to the deferred follow-up (mt#5328), please say so. I left it non-blocking because the intended policy for new postmortems is not stated.\n\nSeparately, Step 1 refers to \"the 2026-05-20 reviewer-triple-failure doc\" without a link; the link appears only in the Cross-references at the bottom. The line number is approximate."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/README.md",
+   "line": 1,
+   "summary": "NEEDS VERIFICATION: the PR says 4 spike reports were moved, but the diff deletes 3. Which is the fourth?",
+   "details": "I count three deleted spike reports: `docs/mcp-http-daemon-spike-findings.md`, `docs/mcp-signaling-spike-findings.md` and `docs/mt1625-instructions-memory-injection-spike.md`. The other counts match the description: 2 postmortems, 16 research memos and 14 evidence directories. Is the fourth a miscount, a file classified under another heading, or a report that was meant to be deleted and is still in the repo?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/README.md",
+   "line": 1,
+   "summary": "NEEDS VERIFICATION: are the Notion copies complete, and can everyone who reads this repo open them?",
+   "details": "Code comments, ADRs and skills now cite `app.notion.com` pages as the only live copy of the removed material. I cannot open those pages, so I could not confirm that each one exists, that its content is complete (tables, code blocks, images), or that its sharing settings admit contributors and agents without workspace access. If access is restricted, citations that used to resolve from a checkout no longer do, other than through git history. Please confirm the sharing level and that each copy was compared with its source before deletion."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 901794,
+  "completionTokens": 6815,
+  "cachedTokens": 530572,
+  "totalTokens": 908609
+ }
+}

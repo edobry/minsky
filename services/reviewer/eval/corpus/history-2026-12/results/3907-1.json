@@ -1,0 +1,56 @@
+{
+ "pr": 3907,
+ "merge": "648c781820cc344fb216024f0d45959ea09973a8",
+ "run": 1,
+ "at": "2026-12-23T03:00:38.079Z",
+ "seconds": 38,
+ "files": 3,
+ "additions": 45,
+ "deletions": 24,
+ "diffChars": 7106,
+ "event": "APPROVE",
+ "summary": "The prefix mapping does what the PR states, and the ADR-006 table is updated to match. I found no blocking defects. The \"bare prefix\" test omits the trailing hyphen, so the real bare prefix maps to the desktop kind, contrary to the comment and PR body. Chat-tab and Code-tab Layer 1 callers on one daemon now also share a single agentId, which the comments should mention. I traced the kind and scope change through `layer1.ts`, `declared.ts`, `presence-claim-policy.ts`, `presence-conversation.ts` and the presence repository, but did not fully read `src/mcp/server.ts` or sweep the whole repo for other consumers of the kind. No task spec was provided, so I reviewed against the PR description only.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/agent-identity/kinds.test.ts",
+   "line": 18,
+   "lineEnd": 19,
+   "side": "RIGHT",
+   "summary": "The \"bare prefix\" test does not test the bare prefix; the real one (`local-agent-mode-`) maps to the desktop kind, not `unknown`.",
+   "details": "The comment says \"The bare prefix names no server\" and the PR body lists \"the bare prefix (unknown)\". But the constant at `kinds.ts:53` is `\"local-agent-mode-\"`, with a trailing hyphen, and the test input is `\"local-agent-mode\"`, without it.\n\nFor the actual bare prefix, `\"local-agent-mode-\".startsWith(\"local-agent-mode-\")` is true, so `normalizeClientInfoNameToKind(\"local-agent-mode-\")` returns `CLAUDE_DESKTOP`. That contradicts the stated rule, and no test shows it.\n\nThe impact is low because an empty server name is unlikely and the desktop kind would still be a reasonable answer. Either reword the comment to \"without the trailing hyphen it is not the prefix\" and add a `\"local-agent-mode-\"` case that pins the current result, or require a non-empty suffix if `unknown` is intended."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/agent-identity/kinds.ts",
+   "line": 83,
+   "side": "RIGHT",
+   "summary": "On one daemon, Chat-tab and Code-tab callers that fall back to Layer 1 now get the same agentId, where they were previously distinct.",
+   "details": "`resolveLayer1` (`layer1.ts`) builds the id only from the server process's hostname, user, pid and start time. Nothing connection-specific goes into it, so `kind` and `scope` are the only parts that separate clients of one daemon.\n\nBefore this PR, a Code-tab call resolved to `unknown:hash:<H>` and a `claude-ai` call to `com.anthropic.claude-desktop:proc:<H>`. Now both resolve to `com.anthropic.claude-desktop:proc:<H>`. `DrizzlePresenceClaimRepository.upsertClaim` conflicts on `(subjectKind, subjectId, actorId)`, so if both surfaces reach the same daemon and claim the same task, they now refresh one row instead of holding two.\n\nI checked `decideTaskClaim` in `src/mcp/presence-claim-policy.ts`. Its creator-follow-up suppression requires a conversation-scoped id, so the merge does not wrongly suppress claims there.\n\nThe merge may be acceptable, since both are the desktop app and Code-tab conversations already collapse together. However, the new comment only mentions Code-tab conversations being indistinguishable. Please note the Chat/Code merge there too, or confirm it is intended."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/agent-identity/kinds.ts",
+   "line": 71,
+   "lineEnd": 85,
+   "side": "RIGHT",
+   "summary": "Moving `normalizeClientInfoNameToKind` below `isValidKind` was unnecessary and hides a three-line change.",
+   "details": "The PR body says the order shifted \"because the constant moved above its use\". The constant is new, and it could have gone directly above the function in its original position. Instead the whole function and its doc comment appear as deleted and re-added, which hides the real change (the `exact` lookup plus the `startsWith` branch) and muddies blame. Restoring the original order would reduce the diff to the constant and the new branch."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/agent-identity/kinds.ts",
+   "line": 81,
+   "side": "RIGHT",
+   "summary": "The plain-object lookup on a client-supplied name also resolves inherited `Object.prototype` keys such as `constructor`.",
+   "details": "`CLIENT_INFO_NAME_TO_KIND` is an object literal indexed by the caller's `clientInfo.name`. For the name `\"constructor\"`, the lookup returns the inherited `Object` function. That value is truthy, so `if (exact) return exact` returns a function typed as `KnownKind` instead of `\"unknown\"`.\n\nThe previous `?? KNOWN_KINDS.UNKNOWN` form had the same flaw, so this PR did not introduce it. A `Map` or an `Object.hasOwn` check would fix it in a follow-up."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 216510,
+  "completionTokens": 4647,
+  "cachedTokens": 172858,
+  "totalTokens": 221157
+ }
+}

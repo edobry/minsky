@@ -1,0 +1,28 @@
+{
+ "id": 5,
+ "variant": "claim",
+ "pr": 4233,
+ "at": "2026-12-23T07:16:02.913Z",
+ "seconds": 13,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | In packages/domain/src/capacity/transcript-usage.ts, line 285 keeps the smallest cacheWriteUnsplit while `larger` (line 283) keeps the largest cacheWrite, so a repeated line with non-zero usage but no cache write zeroes the unsplit count of a later line that has no lifetime split. The minimum is correct only when another line supplies the split for the same write, and all-zero lines are already dropped in usageOf, so the fault needs lines that differ in cache writes and also lack the split. The field feeds only the diagnostic cacheWriteWithoutLifetimeAssumedFiveMinute in buildUsageReport; weighMessage prices from cacheWrite and cacheWrite1h, so tokens and weighted totals are unaffected. The file is new in this change, and transcript-usage.test.ts has no assertion on this field.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/transcript-usage.ts",
+   "line": 285,
+   "side": "RIGHT",
+   "summary": "Taking the minimum of cacheWriteUnsplit across repeated lines can under-report the cache writes priced by assumption.",
+   "details": "cacheWrite is merged with Math.max, but cacheWriteUnsplit is merged with Math.min. Suppose one line for a message has non-zero usage but no cache write (unsplit 0), and another line for it has cacheWrite 1000 with no cache_creation split (unsplit 1000). The merged message then has cacheWrite 1000 and cacheWriteUnsplit 0, although weighMessage prices all 1000 at the five-minute rate by assumption. Growing unsplit counts are likewise reported at the smallest value. The minimum is right only when another line supplies the split for the same write. The effect is limited to the diagnostic weighting.cacheWriteWithoutLifetimeAssumedFiveMinute; token counts and weighted totals do not read this field. Possible fix: also merge the five-minute count by maximum, then derive unsplit as merged cacheWrite minus the merged one-hour and five-minute counts, floored at 0."
+  }
+ ],
+ "fileToolCalls": 4,
+ "usage": {
+  "promptTokens": 48187,
+  "completionTokens": 1626,
+  "cachedTokens": 16179,
+  "totalTokens": 49813
+ }
+}

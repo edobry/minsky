@@ -1,0 +1,29 @@
+{
+ "id": 4,
+ "variant": "full",
+ "pr": 4052,
+ "at": "2026-12-23T06:42:41.824Z",
+ "seconds": 20,
+ "verdict": "REAL-MINOR",
+ "kind": "error-handling",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: error-handling | The path exists as claimed: `resetTime()` in codex-source.ts and `isNullableTime` in normalize.ts let a fractional `resetAt` through, sampler.ts lines 25-30 filter only on `observedAt` age, and `quotaSchema`/`prepareQuota` in history-store.ts then throw. The new scripts/sample-capacity.ts flattens all Codex sessions of a page into one `appendQuota` call, which postgres-history-store.ts runs as a single transaction, so valid sibling rows are lost for that tick; the importer's `isInstant` guard in history-preview.ts has no counterpart here. The trigger is very unlikely: ordinary Codex fixtures in codex-source.test.ts, collector.test.ts and history-preview.test.ts use whole-second `resets_at`, and the only fractional value is a synthetic importer test, though no file I read proves Codex never emits one. The effect is also bounded, since the Claude batch is written separately and the bad reading ages out after the two-minute `SAMPLE_WINDOW_MS`.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/sampler.ts",
+   "line": 25,
+   "lineEnd": 30,
+   "side": "RIGHT",
+   "summary": "`sampleQuota` does not drop readings with a fractional `resetAt`, so one such Codex session makes the store refuse the whole tick's Codex batch.",
+   "details": "`resetTime()` in codex-source.ts returns `value * 1000` for any finite in-range `resets_at`. `isNullableTime` in normalize.ts and `readingsFromFrame` in snapshot-cache.ts pass a fractional result through, and the filter in `sampleQuota` checks only the age of `observedAt`. `quotaSchema` in history-store.ts requires an integer `resetAt`, so `prepareQuota` throws. `scripts/sample-capacity.ts` flattens all Codex sessions of a page into one `appendQuota` call, and postgres-history-store.ts runs that call in one transaction, so valid sibling readings are lost for that tick and the job exits 1. The importer already guards this case with `isInstant` in history-preview.ts.\n\nThe effect is small because the trigger is unlikely. It needs a `resets_at` finer than a millisecond, or one whose multiplication by 1000 is inexact. Every ordinary Codex fixture read uses whole epoch seconds, and the only fractional value is a synthetic importer test. The Claude batch is written separately, and the refused reading stops being sampled once it is more than two minutes old.\n\nSuggested fix: drop the session's whole event in `sampleQuota` when `observedAt` or a non-null `resetAt` is not an integer instant, sharing the importer's predicate, and add a test with a fractional `resets_at`. Appending per session would also contain an attribution conflict."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 133281,
+  "completionTokens": 2637,
+  "cachedTokens": 42298,
+  "totalTokens": 135918
+ }
+}

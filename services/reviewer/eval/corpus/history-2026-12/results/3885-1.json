@@ -1,0 +1,36 @@
+{
+ "pr": 3885,
+ "merge": "a18f0cc3301cd62f22a0d9f31bc3135ce25c08bc",
+ "run": 1,
+ "at": "2026-12-23T03:11:03.086Z",
+ "seconds": 30,
+ "files": 2,
+ "additions": 7,
+ "deletions": 29,
+ "diffChars": 4364,
+ "event": "APPROVE",
+ "summary": "I compared both removed blocks with `resolveSessionRecord` and found them equivalent: same resolver arguments, same `getSession` lookup, same error class and message, and same call order. In `sessionPrChecks` the helper still runs inside `runSetup`, so the `withDeadline` bound still covers it, and `ResourceNotFoundError` is still used in both files. There are no blocking findings. Two non-blocking notes: `pr-close-subcommand.ts` still holds a replaceable inline copy (the one in `pr-drive-post-merge-subcommand.ts` is not a drop-in), and the reported test run skipped sibling suites that exercise the edited wait path. I did not run any tests, and I did not read `docs/` or lines 56-559 of `pr-wait-for-review-subcommand.ts`. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/commands/pr-close-subcommand.ts",
+   "line": 79,
+   "summary": "The dedupe leaves another inline copy of the `resolveSessionRecord` body in `sessionPrClose`.",
+   "details": "Pattern sweep of the session PR subcommands I read in this directory found two remaining copies of the resolve-then-`getSession`-then-throw sequence:\n\n1. `pr-close-subcommand.ts`, inside `if (params.sessionId || params.task)`. It uses the same params, `allowAutoDetection: true`, and the same `Session '...' not found` error. It looks like a drop-in replacement: call `resolveSessionRecord(params, sessionProvider)` in that branch and assign `resolvedSessionId` and `sessionRecord` from the result.\n2. `pr-drive-post-merge-subcommand.ts`, in the auto-detection branch. This one is **not** a drop-in. Its `try/catch` rewrites only the resolver's `ResourceNotFoundError` into post-merge guidance, while the later missing-record error passes through unchanged. Moving the helper inside that `try` would also rewrite the second error.\n\nThis PR's title and description limit it to `pr-checks` and `pr-wait-for-review`, so this is a follow-up and not a merge condition. If a follow-up is filed, it should record why the post-merge copy differs."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/commands/pr-wait-for-review-subcommand.ts",
+   "line": 1060,
+   "summary": "The reported test run omits sibling suites that exercise the edited `sessionPrWaitForReview` path.",
+   "details": "The PR body reports 106 passes across 3 files, using the pattern `pr-wait-for-review-subcommand*.test.ts`. That pattern does not match `pr-wait-for-review-push-lag.test.ts`, which calls `sessionPrWaitForReview` with an explicit `sessionId` and so runs the changed line. It also misses `pr-wait-for-review-sha-classification.test.ts`, `pr-wait-for-review-standing-verdict.test.ts` and `pr-drive-subcommand.test.ts`. `sessionPrDrive` composes both edited functions.\n\nI found no reason to expect failures, because the helper performs the same calls in the same order. This is a gap in the stated evidence, not a demonstrated defect. Running `pr-wait-for-review*.test.ts` and `pr-drive*.test.ts`, or citing a full CI run, would close it."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 258197,
+  "completionTokens": 3823,
+  "cachedTokens": 160205,
+  "totalTokens": 262020
+ }
+}

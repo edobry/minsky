@@ -1,0 +1,52 @@
+{
+ "pr": "4319",
+ "merge": "b36c2d92c",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/classify-empty-half-postgres-urls.ts",
+   "line": 153,
+   "lineEnd": 154,
+   "side": "RIGHT",
+   "summary": "`BOTH_HALVES` silently skips passwords containing a raw `/`, quote or backslash, so the sweep can still report `CLEAN` over text the scrubber would redact.",
+   "details": "The new password class is `[^/@\\s'\"\\\\]+`, while the ingest shape `postgres-url-credentials` in `credential-scrubber.ts` uses `[^@\\s]*`. An address such as `postgresql://(userinfo removed)127.0.0.1:55432/minsky` (a pasted base64-style password) therefore yields no match at all. It is not even `undecidable`.\n\nThe comment explains why the exclusion exists (JSON run-on), and a raw `/` is indeed invalid in a URL. But an invalid address pasted into a chat still exposes the password, and `'` is accepted unescaped by WHATWG URL parsing. `EMPTY_USERNAME` also still accepts these characters, so the two forms disagree.\n\nThis is the false-safe direction. Suggested fix: count addresses that `scrubText`'s Postgres shape matches but `scanText` does not, and return them as a separate `undecidable` or `unparsed` number. At minimum, state the blind spot in the header and beside the reported count."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/classify-empty-half-postgres-urls.ts",
+   "line": 239,
+   "lineEnd": 240,
+   "side": "RIGHT",
+   "summary": "`LOCAL_HOST` counts the placeholder `host` as local and misses some genuinely local addresses, so the `on a local host with a password` line is imprecise.",
+   "details": "The dotless alternative `[\\w-]+` matches the literal word `host`. `PLACEHOLDER_HOSTS` and the header say no database can answer on that name. A documentation URL such as `postgresql://(userinfo removed)host:5432/db` is therefore included in the local line and can inflate its total and `synthetic` counts.\n\nThe pattern also has misses and a false hit:\n- `0.0.0.0` is not matched.\n- An empty host (`postgresql://(userinfo removed)/db?host=/tmp`, a local socket in libpq) is not matched, because the captured `host` begins with `/`.\n- With an unescaped `@` in the password (`u:p@ss@prod.company.com`), the captured host is `ss@prod.company.com`. `ss` satisfies the pattern, so a remote address is counted as local.\n\nThe overall verdict is unaffected, but this line is the number the PR reports for its main question. Exclude `host`, add the missing local forms, and add these cases to the `marks a password on a local host, and only that` test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/classify-empty-half-postgres-urls.ts",
+   "line": 231,
+   "lineEnd": 232,
+   "side": "RIGHT",
+   "summary": "The claim that no database can answer on `.test` or `host` is an untested assumption that still forces `synthetic` for any password.",
+   "details": "The comments justify the remaining host rule by saying these are names no database can answer on. That holds for `example.com` and `.invalid`. It is weaker for `.test`, which is reserved from public DNS but commonly mapped to loopback by local development resolvers, and for `host`, which can be a container or `/etc/hosts` alias.\n\nThis is the same assumption the PR removes for `localhost` and `db`: a real password on `minsky.test` would be reported as `synthetic`. Consider judging `.test` by its password too, or narrow the comment to say these names are assumed to be examples by convention."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/classify-empty-half-postgres-urls.ts",
+   "line": 708,
+   "lineEnd": 718,
+   "side": "RIGHT",
+   "summary": "`--execute` does not scrub `tool_calls` in `agent_transcript_turns`, although the scan counts matches there.",
+   "details": "The surface 1 scan concatenates `user_text`, `assistant_text` and `tool_calls::text`. The `--execute` branch selects and updates only `user_text` and `assistant_text`. Any `real-shaped` match in `tool_calls` therefore survives the re-scrub, and the closing advice to re-run and `confirm the counts dropped` would not hold for it.\n\nThis PR did not introduce the gap, but the newly scanned ordinary form makes it more relevant: the PR's live run reports 107 `real-shaped` matches on this surface. I cannot tell from the output how many are in `tool_calls`. Fix this in a follow-up before the separately approved cleaning step is run."
+  }
+ ],
+ "summary": "The change does what it describes: local addresses are now judged by their password, the ordinary `user:password@host` form is scanned, and `tallyDistinct` no longer lets `undecidable` hide behind `synthetic`. I found no blocking defect. The main non-blocking concerns are that `BOTH_HALVES` silently skips passwords with a raw `/` or quote, and that `LOCAL_HOST` counts the placeholder `host` while missing some local forms, so the reported local count is approximate. Separately, `--execute` already failed to scrub `tool_calls`, which should be fixed before any cleaning run. I read the full script and the scrubber but did not run the tests or search `docs/`, and no task spec was available, so the success criteria named in the PR were not checked.",
+ "fileToolCalls": 2,
+ "usage": {
+  "promptTokens": 82341,
+  "completionTokens": 6262,
+  "cachedTokens": 47150,
+  "totalTokens": 88603
+ },
+ "promptChars": 69938
+}

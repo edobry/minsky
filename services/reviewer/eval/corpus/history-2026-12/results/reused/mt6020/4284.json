@@ -1,0 +1,47 @@
+{
+ "pr": "4284",
+ "merge": "c1d81869f",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/oauth/providers/in-process.ts",
+   "line": 226,
+   "summary": "No test covers instance reuse for an unchanged issuer, so a rebuild on every request would go unnoticed.",
+   "details": "`getProvider()` now reuses an instance only when `this.provider?.issuer === issuer`. That relies on `oidc-provider` exposing the constructor string unchanged on `.issuer`. If a library upgrade normalises it (for example a trailing slash), the comparison is always false and every authorize, token and discovery request builds a new `Provider`.\n\nThe new tests would still pass. The 200-host test uses only distinct hosts, and the issuer tests check only returned metadata. I did not read the installed library source, so this is a coverage gap, not a claim that reuse is broken today.\n\nSuggestion: keep the issuer string next to the instance (`{ issuer, provider }`) and compare against that, which removes the dependency on the library property. Alternatively, add a test that two requests on one address build one instance."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/oauth/providers/in-process-unit.test.ts",
+   "line": 266,
+   "lineEnd": 289,
+   "summary": "The instance-bound test reads a private field through a cast and depends on garbage-collector timing.",
+   "details": "The test reaches `provider.provider` with `as unknown as { provider: object | null }`, then calls `Bun.gc(true)` and requires fewer than 20 of 200 `WeakRef`s to be alive. Renaming the private field breaks the test without any behaviour change. The threshold also depends on how conservatively the collector scans the stack, as the test's own comment admits, so it may become flaky across Bun versions.\n\nSuggestion: inject a provider factory through the config. The test could then observe the constructed instances without reading the private field. This is advisory only."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/mcp/start-command.ts",
+   "line": 493,
+   "lineEnd": 503,
+   "summary": "The malformed-host 500 path is tested only with a synthetic throw, and it runs before the bearer is examined.",
+   "details": "The PR description says a malformed host makes the gate answer 500 in JSON. The only test for that branch uses a mock whose `protectedResourceMetadata()` throws. No test sends a malformed `X-Forwarded-Host` through the real provider, where the throw would come from `new URL(...)` in `composeWwwAuthenticate()`.\n\nThe challenge is also built before the bearer is extracted or validated. An unauthenticated caller with a bad host header therefore gets a 500 and an error-level log entry, where the old string concatenation gave a 401. A caller with a valid OAuth token gets the 500 too.\n\nThis matches how the discovery route reports failures, so it is not a blocker. A test with a real malformed forwarded host would pin the documented behaviour. Answering 400 would describe a client-supplied bad host more accurately."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/oauth/providers/in-process.ts",
+   "line": 530,
+   "lineEnd": 533,
+   "summary": "A configured `oauth.issuer` with a trailing slash yields double-slash URLs, and the auth gate now inherits them.",
+   "details": "The schema is `z.string().url()`, so `https://host.example/` is accepted. `deriveIssuer()` returns it verbatim, which makes `resource` equal to `https://host.example//mcp` and the endpoints `https://host.example//oauth/authorize` and so on. That concatenation existed before this PR.\n\nWhat changed is that `createMcpAuthGate()` now takes the required audience from `metadata.resource`, so the strict audience check also expects the `//mcp` form. The gate used to compute the address from the request. The advertised resource and the check do agree with each other, so this is a configuration trap and not a regression in the default setup.\n\nSuggested follow-up: strip a trailing slash from the configured issuer when it is read, or reject it in the schema."
+  }
+ ],
+ "summary": "I found no blocking defects. The remembered issuer is gone, and discovery, the protected-resource document, the 401 challenge and the audience check now share one address source. I checked the riskiest claim, that replacing the `Provider` mid-sign-in is safe: the adapter's in-memory stores are module-level and the rest are in Postgres, so all instances share state. The normalized `--endpoint` path is still passed to the provider, so the gate's audience check keeps working for non-default endpoints. The non-blocking findings cover missing tests for instance reuse and for a real malformed host, plus a GC-dependent test; a trailing-slash issuer problem predates this PR. No task spec was supplied, so no criteria were verified, and I did not run the tests or read the installed `oidc-provider` source.",
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 331980,
+  "completionTokens": 6462,
+  "cachedTokens": 233741,
+  "totalTokens": 338442
+ },
+ "promptChars": 113966
+}

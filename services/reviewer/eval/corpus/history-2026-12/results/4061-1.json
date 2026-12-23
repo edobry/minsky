@@ -1,0 +1,57 @@
+{
+ "pr": 4061,
+ "merge": "1640ba9edd5ab50275e476bd1a27d2d488f16a72",
+ "run": 1,
+ "at": "2026-12-23T02:59:16.631Z",
+ "seconds": 72,
+ "files": 13,
+ "additions": 686,
+ "deletions": 6,
+ "diffChars": 34603,
+ "event": "REQUEST_CHANGES",
+ "summary": "The child lifecycle, writer-held SQLite locks and cursor handoff look carefully built, and I found no blocking defect in them. The main problem is enrollment: the marker's Claude pin is checked against the current `SUPPORTED_CLAUDE_VERSIONS`, so a routine version bump plus the daemon's automatic restart would silently remove both loops, including Codex sampling and calibration. Two documentation regressions also need fixing: `docs/deployment-platforms.md` now misstates the ops-loop cadence and enablement rules, and a renamed heading breaks a link in `docs/conductor-capacity.md`. No task spec was supplied, so I reviewed against the PR description only. I did not read the full `createIntervalSweeper` implementation, so I did not assess any per-check overhead from the new 5-second cadence there.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/commands/ops/conductor.ts",
+   "line": 19,
+   "summary": "Validating the pinned Claude version against the current `SUPPORTED_CLAUDE_VERSIONS` silently disables Codex sampling and calibration as soon as a checkout update drops that version.",
+   "details": "The marker's `pin` tuple is refined with `SUPPORTED_CLAUDE_VERSIONS.includes(version)`. If that fails, `enrollment.parse` throws and `conductorLoops()` returns `[]`. That removes **both** loops, not just the Claude source.\n\n**Failure scenario**\n1. An operator opts in with Claude `2.1.353`, so `ops.json` pins that version.\n2. A later merge replaces `2.1.353` in `packages/domain/src/capacity/claude-source.ts` with a newer build. The list currently has exactly one entry.\n3. That file is under `packages/*/src/`, so `filesThatStaleTheOpsDaemon()` in `staleness-exit.ts` makes the daemon exit, and the tray respawns it with no operator action.\n4. On boot the unchanged marker no longer parses. `capacity-sampler` and `capacity-calibration` disappear from `/health`. The catch block logs nothing.\n\nCodex sampling and calibration do not depend on the Claude version, but both stop. The sampler only accepts measurements dated within two minutes, so the missed readings are not recovered by later ticks.\n\nThis contradicts the behavior described elsewhere:\n- The new docs say \"Ordinary checkout updates require no bundle refresh.\"\n- The legacy docs say an unsupported or replaced Claude leaves \"Codex sampling continues\".\n- The `disabled` marker variant exists so that a Claude problem does not stop Codex.\n\nThe gate is also redundant. `inspectClaudeCache()` already refuses an unsupported `version` with `unsupported-version`, which the sampler records per provider in its health file.\n\n**Suggested fix:** validate only the version's shape here (for example `/^\\d+\\.\\d+\\.\\d+$/`) and let the worker refuse Claude alone. Alternatively, map an unsupported pin to `disabled: \"unsupported-version\"`. Add a `conductorLoops` test with a well-formed but unsupported pin that expects both loops to remain. It would also help to distinguish \"marker present but invalid\" from \"no marker\" in a returned result or the health body, since they currently look identical."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/commands/ops/loop-host.ts",
+   "line": 259,
+   "summary": "`fixedSchedule` changes the enablement and cadence rules that `docs/deployment-platforms.md` states for all ops-daemon loops, and that doc is not updated.",
+   "details": "I read `docs/deployment-platforms.md`, section \"The ops loops on a developer machine (`minsky-ops`)\". It is the reference for this daemon, and these statements are now false for the two new loops:\n\n- \"The daemon checks once a minute and starts a loop on the last check that still falls inside the interval\". The sampler is now checked every 5 seconds, and fixed schedules use a 1-second lead instead of the last check inside the interval.\n- \"`LOCAL_DEFAULT_ENABLED_PREFIXES` in `src/commands/ops/loop-host.ts` names the loops that run without any variable set (the adoption sweeper and the package-lifecycle sweep). A `<PREFIX>_ENABLED` variable in the daemon's environment overrides it.\" The conductor loops are enabled by `~/.local/state/minsky/conductor/ops.json`, are absent from that list, and ignore `<PREFIX>_ENABLED` and `<PREFIX>_INTERVAL_MS`.\n\nAn operator following this doc would set `CAPACITY_SAMPLER_ENABLED=false` and the loop would keep running.\n\nThe same section says the daemon's stdout and stderr captures \"are not rotated (it writes a few lines per loop run)\". A once-a-minute loop makes that caveat matter much more, at 1,440 runs per day with at least a start line and an outcome line each.\n\n**Suggested fix:** update that section to describe the opt-in marker, the fixed schedule, the ignored env overrides and the 5-second check, and link to the new section in `docs/conductor-history.md`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-history.md",
+   "line": 218,
+   "summary": "Renaming the \"Automatic local sampling on macOS\" heading breaks the existing link from `docs/conductor-capacity.md`.",
+   "details": "`docs/conductor-capacity.md` (Limitations) links to `conductor-history.md#automatic-local-sampling-on-macos`. This PR renames that heading to \"Independent LaunchAgent sampling on macOS\", so the anchor no longer resolves.\n\nThe same sentence says the background sampler and hourly calibration \"run separately when installed\". It does not mention the tray-managed path, which this PR makes the primary one.\n\n**Suggested fix:** in `docs/conductor-capacity.md`, point the link at `#tray-managed-sampling-and-calibration-on-macos` and mention the Ops path."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/conductor-history.md",
+   "line": 168,
+   "summary": "Fresh installs are told to start after the block that defines `$state`, but later commands use `$state`.",
+   "details": "\"A fresh installation can start here\" skips the migration block, which is the only place in this section that sets `state=`, `domain=` and `agents=`. The later verification command `stat -f '%Sm %Lp' \"$state/calibration.json\"` then expands to `/calibration.json` and fails, which looks like calibration never ran. The disable step (\"Move `$state/ops.json` aside\") has the same problem.\n\nDefine `state` in the opt-in block, or use the full path in those commands."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/loop-host.ts",
+   "line": 14,
+   "summary": "The module header still states the once-a-minute check and `<PREFIX>_ENABLED` rules as universal.",
+   "details": "The header says the scheduler asks \"is anything due?\" once a minute and starts a loop on the last check inside the interval. Its \"Which loops are on\" section says `<PREFIX>_ENABLED` decides when it is set. Neither holds for `fixedSchedule` definitions, which use a 5-second check for minute loops, a 1-second lead, and ignore the environment.\n\nThe header of `local-daemon.ts` similarly says the daemon \"runs the same loop table as plain `ops start`\", which is no longer true once conductor loops are appended. A short note on the exception in each header would keep them accurate."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 364712,
+  "completionTokens": 8759,
+  "cachedTokens": 234933,
+  "totalTokens": 373471
+ }
+}

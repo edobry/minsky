@@ -1,0 +1,28 @@
+{
+ "id": 12,
+ "variant": "full",
+ "pr": 3848,
+ "at": "2026-12-23T06:45:37.754Z",
+ "seconds": 17,
+ "verdict": "REAL-MINOR",
+ "kind": "other",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: other | `tests/architecture/di-enforcement.test.ts:86` still lists `\"testConfigManager\"` in `allowedSingletons`, while `packages/domain/src/configuration/test-config.ts`, deleted by this change, is gone at the merge commit. The entry became stale with this change, but the test at lines 105-126 only uses the set to skip exact names, so nothing breaks today and all other singleton exports are still caught. Harm needs someone to reintroduce a domain singleton under that exact name. I did not confirm the matching `eslint.config.js` entry; the verdict does not depend on it.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/architecture/di-enforcement.test.ts",
+   "line": 86,
+   "side": "RIGHT",
+   "summary": "`allowedSingletons` still exempts `testConfigManager`, although the module that this change deleted was its reason to exist.",
+   "details": "Line 86 still lists `\"testConfigManager\"`, while `packages/domain/src/configuration/test-config.ts` no longer exists at the merge commit. The entry is now stale. The only effect is that a future `export const testConfigManager = new X()` under packages/domain/src would pass this test; every other name is still checked. Fix: remove the entry, and remove any matching `allowedNames` entry in `eslint.config.js`."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 48167,
+  "completionTokens": 1729,
+  "cachedTokens": 21038,
+  "totalTokens": 49896
+ }
+}

@@ -1,0 +1,70 @@
+{
+ "pr": 3954,
+ "merge": "a610b9ff8302e55c0cabe708af29419a64df9990",
+ "run": 1,
+ "at": "2026-12-23T02:22:14.491Z",
+ "seconds": 80,
+ "files": 7,
+ "additions": 211,
+ "deletions": 1,
+ "diffChars": 13862,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core change is sound: all three command call sites now pass a caller-resolved harness into `generateSubagentPrompt`, and the CLI fallback is preserved. One gap blocks merge. The `CALLER_ACTOR_ID_TOOL_NAMES` entry that makes the `session.generate_prompt` fix work in production is untested, so removing it would bring back the ~150 KB prompt with every test in this PR still passing; `server-tool-name-resolution.test.ts` already has a pattern to copy. Non-blocking notes cover a false claim about Cursor's env in a test comment, triplicated `HARNESS_VARS` lists, a question about Claude Desktop Code-tab callers, and an incorrect rationale for leaving the supervision sweep unchanged. I did not read the body of the injection call site in `src/mcp/server.ts`, because the file viewer truncated that region, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 349,
+   "side": "RIGHT",
+   "summary": "The server-side injection of `callerActorId` for `session.generate_prompt` has no test, although the fix for that tool depends on it.",
+   "details": "For `session.generate_prompt`, the production fix has two halves:\n\n1. The command resolves the harness from `params.callerActorId`.\n2. The server injects that value because the tool name is in `CALLER_ACTOR_ID_TOOL_NAMES`.\n\nOnly the first half is tested. Both new cases in `prompt-command.test.ts` call `command.execute({... callerActorId })` directly, so they supply by hand the value the server is supposed to supply.\n\n**Failure scenario:** delete `SESSION_GENERATE_PROMPT_TOOL_NAME` from the set, or misspell the constant. `callerActorId` then arrives undefined and `resolveAgentHarness` falls back to `detectAgentHarness()`. A Claude Code caller on a bare-env daemon gets the ~150 KB prompt again, and every test in this PR still passes. The parameter is `mcpHidden`, so no caller would notice it missing. The PR's negative control does not expose this, because it reverted all the source files together.\n\nThe repo already has the pattern for this link. The `mt#5086` case in `src/mcp/server-tool-name-resolution.test.ts` registers the real `session.start` params through `CommandMapper`, calls the underscored alias over `InMemoryTransport`, and asserts that the handler received an injected id rather than the spoofed one.\n\n**Fix:** add the equivalent case for `createSessionGeneratePromptCommand`. Call `session_generate_prompt` with `callerActorId: \"spoofed-by-caller\"` and assert on the args the recording handler received. Connecting the client as `claude-code` would also let the test assert that the injected id has the `com.anthropic.claude-code` kind."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/session/prompt-command.test.ts",
+   "line": 221,
+   "lineEnd": 222,
+   "side": "RIGHT",
+   "summary": "The comment \"no test environment sets Cursor's env\" is false, and this suite does not clear harness env vars as its two siblings do.",
+   "details": "`detectAgentHarness()` returns `\"cursor\"` when `VSCODE_PID`, `CURSOR_SESSION_ID` or `CURSOR_TRACE_ID` is set (`packages/domain/src/runtime/harness-detection.ts`). Its own comment says that both Cursor and stock VS Code set `VSCODE_PID`. If the tests run in such an environment with no Claude Code vars, the Cursor case passes without the fix, so it is not discriminating there.\n\nThe Claude Code case has the mirror problem. Run from a Claude Code shell (`CLAUDECODE=1`), it passes without the fix.\n\nThe new suites in `dispatch-command.test.ts` and `dispatch-recover-command.test.ts` clear these variables in `beforeEach`; this one does not. Clear them here too and correct the comment."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/tasks/dispatch-command.test.ts",
+   "line": 607,
+   "side": "RIGHT",
+   "summary": "The PR adds two more hand-copied `HARNESS_VARS` lists with save/restore blocks, making three copies that mirror `detectAgentHarness()`.",
+   "details": "The same ten-element array and `beforeEach`/`afterEach` pair now appears in these places:\n\n- `dispatch-command.test.ts`, the existing `mt#5153` suite\n- `dispatch-command.test.ts`, the new `mt#5413` suite\n- `dispatch-recover-command.test.ts`, the new `mt#5413` suite\n\nEach copy mirrors the env vars read by `detectAgentHarness()`. If a new signal is added there, the copies go stale silently and the \"bare environment\" premise stops holding, so these tests could pass for the wrong reason.\n\nSuggested change: one shared test helper that clears and restores the harness env, ideally driven by a list exported beside `detectAgentHarness()`. The `prompt-command.test.ts` suite could use it as well."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/task-supervision-sweep.ts",
+   "line": 139,
+   "summary": "The PR's reason for skipping the supervision sweep does not hold: the sweep knows its target harness because it spawns `claude` itself.",
+   "details": "The PR description says this site \"runs server-side with no caller, so the environment is the only witness it has.\" The file shows otherwise. `dispatchSupervisedChild` generates the prompt and passes it to `startDrivenSession`, which the module header describes as spawning \"a genuine `claude` child\". The consumer's harness is therefore known statically.\n\nBecause `harness` is omitted, the prompt shape depends on whatever environment spawned the cockpit daemon. That is the same class of defect this PR fixes elsewhere.\n\nThe right value is not obvious. The child is a top-level `claude` session, and I did not verify whether it loads the `implementer` agent definition that the lean path relies on for its skills. Passing `\"claude-code\"` blindly could drop skill content. This PR did not introduce the behaviour, so I suggest a follow-up task to choose the shape explicitly, and correcting the rationale in the description."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/session/prompt-command.ts",
+   "line": 130,
+   "lineEnd": 132,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do Claude Desktop Code-tab callers now get the skills-embedded prompt even where the environment previously identified Claude Code?",
+   "details": "When a caller id is present, `resolveAgentHarness` never consults the environment, and any kind other than Claude Code or Cursor becomes `standalone`.\n\nADR-006's normalization table maps `local-agent-mode-<server>` (\"desktop app, Code tab via app-configured servers\") and `claude-ai` to `com.anthropic.claude-desktop`. `clientFromAgentId` has no case for that kind, so it returns `null`. Such a caller of `session.generate_prompt` now always gets the embedded-skills prompt, whereas a server process with `CLAUDECODE` set would previously have produced the lean one.\n\nI could not verify whether Code-tab servers receive Claude Code env vars, or whether those callers are stamped with a `com.anthropic.claude-code:conv:` id by the proxy or shim. Is this outcome intended for them?"
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/mcp/server.ts",
+   "line": 308,
+   "summary": "The doc comment on `CALLER_ACTOR_ID_TOOL_NAMES` says the injection is \"twelve tools wide\", but the set now has fourteen entries.",
+   "details": "The comment reads \"the injection is now twelve tools wide\". The set had thirteen entries before this PR and has fourteen with `SESSION_GENERATE_PROMPT_TOOL_NAME`, so the count was already wrong and has drifted further. Dropping the number would stop it going stale on each addition."
+  }
+ ],
+ "fileToolCalls": 29,
+ "usage": {
+  "promptTokens": 596627,
+  "completionTokens": 9210,
+  "cachedTokens": 435856,
+  "totalTokens": 605837
+ }
+}

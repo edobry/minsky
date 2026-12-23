@@ -1,0 +1,76 @@
+{
+ "pr": 4400,
+ "merge": "c5b27c6254a98aebf94feef8a2ccc1c8a7e916c4",
+ "run": 1,
+ "at": "2026-12-23T03:43:30.769Z",
+ "seconds": 77,
+ "files": 52,
+ "additions": 1053,
+ "deletions": 793,
+ "diffChars": 213662,
+ "event": "REQUEST_CHANGES",
+ "summary": "The split of `/implement-task`, the reference-file compile step, the generated-file guard and the `.tsx` lint coverage look sound, and I found no code defect in them. Two texts describing changed behavior are now false and need fixing before merge. `/orchestrate` still says the recovery prompt drives an existing PR to convergence, which can leave a recovered PR with no owner, and the convergence hook's page still says the reminder points at a bypass merge. Non-blocking points cover the worker reminder contradicting ADR-028 merge grants, a sibling denial message with the old report contract, undetected orphaned reference files, and the narrower reach of the ask reminder. No task spec was available, so I checked against the PR description only; I ran no tests, did not sweep all of `docs/`, and did not check the regenerated version list, which is not in the diff I was given.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/session/dispatch-recovery-classifier.ts",
+   "line": 726,
+   "lineEnd": 729,
+   "side": "RIGHT",
+   "summary": "The recovery prompt no longer tells a worker to drive an existing PR to convergence, but the `/orchestrate` skill still tells the orchestrator that it does.",
+   "details": "This hunk replaces \"drive it to convergence per /implement-task §9\" with \"fix the findings, push, report\". The main agent now owns waiting and merging after a recovered dispatch.\n\nThe consumer of this prompt was not updated. `.claude/skills/orchestrate/SKILL.md`, under \"Auto-recovery\", status `\"recover\"`, still says at HEAD:\n\n> The prompt already carries classification-specific guidance (commit uncommitted work first, **drive an existing PR to convergence**, re-implement from scratch, etc.) — you do not need to re-derive the recovery strategy yourself.\n\n**Failure scenario:** an orchestrator recovers a `committed-no-pr` dispatch that has an open PR and reads that sentence. It assumes the redispatched worker will take the PR to merge. The worker pushes, reports and stops. Nobody drives the PR, which is the stall this PR's worker/main split is meant to avoid.\n\n**Fix:** in the `/orchestrate` source under `.minsky/skills/orchestrate/`, say that the worker fixes, pushes and reports, and that the main agent then drives the PR per `/implement-task` §9 (`references/after-pr.md`). Then recompile."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/drive-pr-to-convergence-reminder.md",
+   "line": 30,
+   "lineEnd": 34,
+   "side": "RIGHT",
+   "summary": "The hook page was only partly updated: it now says a silent PR is left unmerged, but still says the reminder points at bypass-merge.",
+   "details": "This PR removes \"proceed to bypass merge\" from `DRIVE_TO_CONVERGENCE_REMINDER` and adds a test that it stays out. The bullet added here says the text tells the agent \"to leave a silent pull request unmerged and report it\".\n\nThe same page still contains these statements:\n\n- Cross-references, last bullet: \"`feedback_bot_authored_pr_convergence` — **bypass-merge mechanism the reminder points at on convergence**.\" This PR makes that false. The reminder now cites that memory only for \"structural convergence failure\".\n- Opening paragraph: the hook instructs the agent to drive the PR \"via `session_pr_wait-for-review` **or a Chinese-wall reviewer subagent on webhook-miss**\". The reminder text says \"Do NOT dispatch a reviewer subagent\". This was already stale, but it now also contradicts the new bullet on what to do about silence.\n- The opening paragraph also describes the drive-to-convergence instruction as unconditional, although workers now get the opposite one.\n\n`hook-files.mdc` tells agents to read this page before the hook's source, so a reader can come away believing a bypass is the sanctioned next step.\n\n**Fix:** correct the opening paragraph and the last cross-reference to match the new text."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/detectors/pr-convergence-reminder.ts",
+   "line": 44,
+   "lineEnd": 48,
+   "side": "RIGHT",
+   "summary": "`WORKER_STOP_REMINDER` tells every subagent not to merge, including one that holds a valid ADR-028 D5 merge grant.",
+   "details": "The comment justifies the text with \"it may not merge, so nothing after the report is its own\". That is narrower than what the system allows. `docs/architecture/hooks/subagent-merge-capability-guard.md` documents `scripts/grant-subagent-merge.ts`, which lets an orchestrator authorize a subagent to merge. `buildDenialMessage`, edited in this same PR, still advertises that route.\n\n`isWorker` is only `isSubagentContext(input)`, so a granted subagent also gets \"Do not wait for the review and do not merge.\" The new carve-out (\"A subagent may not merge\") and \"A subagent does not read it\" add to this. Before this PR, such a worker received the convergence instructions.\n\nThis is advisory text and the default is deny, so it is not merge-blocking. Please decide which is intended. Either qualify the wording (\"unless your dispatch explicitly authorized you to merge\") in the reminder and in §8, or record that the grant path is being retired."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/block-subagent-merge-without-grant.ts",
+   "line": 124,
+   "lineEnd": 126,
+   "side": "RIGHT",
+   "summary": "The sibling subagent denial message still asks for \"bot status\", which this PR removed from the worker's report here.",
+   "details": "This message now asks for \"PR URL + head commit ... without waiting for the review\". The sibling hook `.minsky/hooks/block-subagent-bypass-merge.ts` was not changed. Its `SUBAGENT_DENIAL_MESSAGE` still says \"Report the PR URL + bot status to the parent and exit.\" `docs/architecture/hooks/bypass-merge-guard.md` says the same: \"Subagents must report the PR URL + bot status to the parent.\"\n\nA worker that hits that denial gets a different report contract from the one in §8, and one that invites it to look for a review. Align both texts with the new wording."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/compile/targets/claude-skills.ts",
+   "line": 149,
+   "lineEnd": 155,
+   "side": "RIGHT",
+   "summary": "Deleting or renaming a source reference file leaves the old compiled copy behind, and `compile --check` does not report it.",
+   "details": "`listReferenceFiles` enumerates only current sources, `compile()` never unlinks anything, and the target sets `sharedOutputDirectory: true`, which its own comment says skips orphan detection. If `references/after-pr.md` is renamed or removed under `.minsky/`, the old `.claude/skills/implement-task/references/after-pr.md` stays on disk with a valid generated banner. `--check` passes and an agent can still read the outdated merge procedure.\n\nDeleted skills already have this gap, but reference files are more likely to be split or renamed. A follow-up could flag bannered files in `.claude/skills/<name>/references/` that have no source.\n\nA smaller point: `SKILL.md` is written under `skill.name`, while references are written under `dirName`. If those ever differ, the references land in a different folder from the `SKILL.md` that points to them."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/asks.ts",
+   "line": 1961,
+   "lineEnd": 1968,
+   "side": "RIGHT",
+   "summary": "The reminder replaces the old standing order only for `asks_create` and `asks_edit`; `AskUserQuestion` and turn-ending questions get no prompt at the moment they apply.",
+   "details": "The doc comment says `PACKAGING_REMINDER` \"stands where a standing order to run `/escalation-packaging` before each question used to\". The sentence removed from `humility.mdc` covered three surfaces: `asks_create`, `AskUserQuestion`, and any turn-ending question that hands over a choice. The reminder reaches only the ask commands.\n\nFor the other two, what remains is the skill's own description and the general \"self-contained\" paragraph in `humility.mdc`. The PR states that removing the order is intended, so this is not a defect in the diff. The comment should not claim equivalent coverage, though. Narrow it to asks, or note that the other two surfaces are deliberately left without a reminder.\n\n`docs/rules-rationale/humility.md` also still says `humility.mdc` carries \"the policy statement and an invoke-pointer\". The rule now only says where the checklists live."
+  }
+ ],
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 641490,
+  "completionTokens": 9742,
+  "cachedTokens": 436438,
+  "totalTokens": 651232
+ }
+}

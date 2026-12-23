@@ -1,0 +1,28 @@
+{
+ "id": 43,
+ "variant": "full",
+ "pr": 3925,
+ "at": "2026-12-23T06:55:52.329Z",
+ "seconds": 25,
+ "verdict": "REAL-SERIOUS",
+ "kind": "logic",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: logic | `src/mcp/boot-persistence-wiring.ts` sets `pending` at line 112 and clears it only after the whole job finishes, and the new `getBootWiringIssues()` reports every site that is not `wired`. `src/commands/mcp/start-command.ts` awaits `startHttpServer` before registering the startup jobs, so a healthy daemon reports them as waiting for persistence while they run, contrary to `src/mcp/health-payload.ts` and `contract/mcp-health-shape.json`. A job that throws also stays `pending` with no reason, because `onRecovered` in `packages/domain/src/composition/container.ts` never fires for a key that was healthy at boot, and `startup-embedding-sweep.ts` has uncaught awaits that can reach this. I could not view the `/health` route body itself (tool output was cut off), so that link rests on the payload builder's comments, the contract and the docs.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/boot-persistence-wiring.ts",
+   "line": 112,
+   "side": "RIGHT",
+   "summary": "On a healthy database, startup jobs that are still running or have thrown are reported in `/health` `bootWiring` as `pending`, which is documented as waiting for persistence to recover.",
+   "details": "`wireOnPersistence` sets `pending` before the first attempt and moves to `wired` only after `await run()` returns true. `runWhenPersistenceLive` awaits the whole job inside that attempt, and the new `getBootWiringIssues()` returns every site that is not `wired`.\n\n1. Job in progress: `start-command.ts` awaits `startHttpServer` before it registers the three startup jobs, so HTTP is up while they run. `triggerStartupTranscriptIngest` awaits `svc.ingestAll()`, and the embedding sweep awaits up to 50 `indexTask` calls. During that time a daemon with a live database lists these sites as `pending`. This contradicts the `health-payload.ts` comment, the contract's `$bootWiringNote` and `docs/local-mcp-daemon.md`.\n\n2. Job throws: `run()` catches the throw and returns false, so the site stays `pending` with no reason. The only retry is `container.onRecovered(\"persistence\")`, which `container.ts` documents as never called for a key that was healthy at boot. The site therefore stays `pending` for the life of the process. The embedding sweep can reach this because its first `sql.unsafe` query and `createTaskSimilarityService` call are not caught. The transcript ingest's database resolution and `ingestAll()` call are not caught in that function either.\n\nThe state machine existed before this change, but this change publishes it with a meaning it does not have. No test covers an unresolved or throwing job on a healthy container.\n\nSuggested fix: track an in-flight attempt on live persistence separately and leave it out of the issues. Record a throw on live persistence as `failed`, or as a distinct state, with the error as its reason. Add tests for both cases."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 175567,
+  "completionTokens": 3107,
+  "cachedTokens": 95905,
+  "totalTokens": 178674
+ }
+}

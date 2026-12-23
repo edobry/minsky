@@ -1,0 +1,49 @@
+{
+ "pr": 4034,
+ "merge": "bb14b8af8994a391bff958003719c844b019146e",
+ "run": 1,
+ "at": "2026-12-23T03:11:17.734Z",
+ "seconds": 38,
+ "files": 3,
+ "additions": 279,
+ "deletions": 10,
+ "diffChars": 20130,
+ "event": "REQUEST_CHANGES",
+ "summary": "The main fix looks sound: a start left by a dead process is dropped, and the due time falls back to the last finished attempt. The round 1 fix for overlapping hosts is incomplete, however. The 15-minute abort writes `lastErrorAt` while the work is still running, `classifyRecordedStart` reads that as `\"finished\"`, and a second host can then tick beside it well before the 45-minute ceiling the comment promises. The new two-host test misses this because it never aborts the signal. Two non-blocking findings cover PID reuse and the loss of the once-per-interval brake on a tick that crashes the daemon. No task spec was supplied, so no criteria were verified, and I saw only a truncated preview of `src/cockpit/sweepers.ts`, so the abort timing rests on the host's own documentation and tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/ops-loop-host.ts",
+   "line": 264,
+   "lineEnd": 272,
+   "side": "RIGHT",
+   "summary": "The cross-host hold ends at the 15-minute abort, not the 45-minute release ceiling, so a second host can still tick beside live abandoned work.",
+   "details": "`classifyRecordedStart` returns `\"finished\"` when `lastErrorAt >= lastStartedAt`. But `onAbort` writes `lastErrorAt` and calls `recordState(slot)` when the framework's per-tick timeout fires, while the work is **still running**.\n\nSequence with production defaults (`OPS_TICK_TIMEOUT_MS` = 15 min, `package-lifecycle` interval = 15 min):\n\n1. Host A starts a tick at T and it hangs.\n2. At T+15m the framework aborts. Host A records `lastErrorAt = T+15m` and keeps its own loop held (`flight.abandoned`, `isRunning: true`).\n3. Host B's next check adopts that `lastErrorAt`. The start classifies as `\"finished\"`, `isLoopDue` measures from T, and the loop is due. Host B ticks beside host A's live work.\n\nThis is the overlap that review round 1 raised and this change says it closes. It contradicts the new header text (\"While the process that wrote the start is alive, another host leaves the loop alone until the tick finishes or reaches the release ceiling\"). It also means that under the normal scheduler a live host's tick does not stay `\"running\"` between 15 and 45 minutes, so the ceiling branch does not provide the protection described.\n\nThe new test `a second host leaves a live tick alone past the interval, up to the release ceiling` misses this because it passes `new AbortController().signal` and never aborts it. The real sweeper would have aborted at 15 minutes, before the test's first check at 30.\n\n**Suggested fix:** make abandonment distinguishable from completion in the persisted record, for example an `abandoned`/`settledAt` field that is cleared or set when the work settles. Classify an abandoned, unsettled start from a live process as `\"running\"` up to the ceiling. The `flight.abandoned` settle path currently returns without calling `recordState`, so it would need to persist the settlement. Then abort host A's signal at `OPS_TICK_TIMEOUT_MS` in the two-host test. If this overlap is acceptable because the port rule prevents two hosts, correct the header comment and the test name instead of claiming the guarantee."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/ops-loop-host.ts",
+   "line": 270,
+   "lineEnd": 271,
+   "side": "RIGHT",
+   "summary": "Liveness by bare PID treats a recycled PID, including the new daemon's own, as the original tick still running.",
+   "details": "`probe.isProcessAlive(pid)` only checks that some process has that PID; the `isProcessAlive` helper in `src/cockpit/port-recovery.ts` also returns true on `EPERM`. If the dead daemon's PID has been reused, for example after a reboot, an interrupted start is classified `\"running\"` and the loop is held for up to 45 minutes from that start instead of running on the first check.\n\nThe same module already guards against this elsewhere with `PID_REUSE_SKEW_MS` and `processStartedAtMs`.\n\nOne case is cheap to rule out: when `attempt` reaches the classification, `slot.inFlight` is null, so a recorded unfinished start carrying `ownPid` cannot be a tick this host is currently holding. The effect is bounded by the ceiling, so this does not block. Consider handling the own-PID case and stating the remaining reuse window in the `startedByPid` doc comment."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/ops-loop-host.ts",
+   "line": 462,
+   "lineEnd": 466,
+   "side": "RIGHT",
+   "summary": "Dropping interrupted starts removes the once-per-interval limit on a tick that itself brings the daemon down.",
+   "details": "Before this change, the start written ahead of the tick also acted as a crash brake: a tick that killed the daemon (out of memory, a fatal native error) was not retried until its interval passed. Now that start is discarded once the process is dead. With no finished attempt, or one at least an interval old, the replacement daemon runs the same tick on its first check, and the next one does too.\n\nI have no evidence that either enabled loop does this today, so this is not blocking. The tradeoff is not mentioned in the header or the docs, though, and nothing counts consecutive interruptions. A persisted consecutive-interruption count, exposed through `OpsLoopHealth` and used to fall back to the full interval after a few, would bound it and make it visible."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 150245,
+  "completionTokens": 4363,
+  "cachedTokens": 103067,
+  "totalTokens": 154608
+ }
+}

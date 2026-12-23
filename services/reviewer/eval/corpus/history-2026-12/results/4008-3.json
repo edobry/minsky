@@ -1,0 +1,66 @@
+{
+ "pr": 4008,
+ "merge": "cd19763a42f56ff937e98b14857d40a12b57617b",
+ "run": 3,
+ "at": "2026-12-23T02:55:45.731Z",
+ "seconds": 74,
+ "files": 28,
+ "additions": 1535,
+ "deletions": 0,
+ "diffChars": 69861,
+ "event": "REQUEST_CHANGES",
+ "summary": "I found no functional defect in the code: links resolve through the shared `minskyUriToPath` codec, the origin is fixed at build time, and the asset-links route returns 404 on unset or malformed config. Two gaps in the new README block merge. Its Railway steps omit `MINSKY_COCKPIT_RP_ID` and passkey enrollment, which leaves sign-in broken on any non-default domain, and it never says the Cockpit is read-only over the documented tailnet setup, so asks opened on the phone cannot be answered. Both are short documentation fixes. Non-blocking: an outdated \"(a phone)\" example, inaccurate comments about passkey-gate ordering, and an open question about whether CI runs the Android tests. No task spec was provided, so no criteria were verified, and I read `docs/architecture/cockpit.md` and `docs/cockpit-ui.md` only in part.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-android/README.md",
+   "line": 139,
+   "lineEnd": 150,
+   "side": "RIGHT",
+   "summary": "The Railway move steps leave out the passkey relying-party settings, so following them on any other domain gives a Cockpit nobody can sign in to.",
+   "details": "Step 1 says to deploy behind \"a Railway-provided domain or a custom one\" and set only `cockpit.androidApp`. The section then says \"Nothing else changes\".\n\nThat is not true of the server this PR mounts the route on. In `src/cockpit/server.ts`, the public branch sets:\n\n```ts\nconst rpID = process.env.MINSKY_COCKPIT_RP_ID ?? \"cockpit-preview-production.up.railway.app\";\n...\norigin: process.env.MINSKY_COCKPIT_ORIGIN ?? `https://${rpID}`,\n```\n\n**Failure scenario:** the operator follows steps 1-3 with a custom domain, or any Railway domain other than that default. `assetlinks.json` returns 200 and the TWA opens full-screen. `AuthGate` then starts a WebAuthn ceremony whose RP ID does not match the page's origin, so the browser rejects it and every data route stays 401. The `curl` check in step 2 still passes, so nothing in the steps reveals the problem.\n\n`docs/architecture/cockpit.md` already documents this: \"`MINSKY_COCKPIT_RP_ID` / `MINSKY_COCKPIT_ORIGIN` override it. Moving to a custom domain changes the rpID and therefore requires re-enrolling every passkey\".\n\n**Fix:** in step 1, tell the operator to set `MINSKY_COCKPIT_RP_ID` (and `MINSKY_COCKPIT_ORIGIN` if needed) to the new hostname and to enroll a passkey for it. Link the passkey section of `docs/architecture/cockpit.md`, and qualify \"Nothing else changes\"."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-android/README.md",
+   "line": 152,
+   "lineEnd": 156,
+   "side": "RIGHT",
+   "summary": "The README never says the Cockpit is read-only in the documented tailnet setup, so asks opened on the phone cannot be answered there.",
+   "details": "The README tells users to front the daemon with `tailscale serve` HTTPS and add the node name to `cockpit.allowedHosts`. In that setup every mutation from the app is rejected, for two independent reasons in `src/cockpit/auth.ts`:\n\n- `cookieBootstrapMiddleware` withholds the `minsky_cockpit` cookie from any host in `allowedHosts` (`offBoxHosts.has(requestHostname)`).\n- `mutationAuthMiddleware` calls `isSameOrigin`, which returns false when `originUrl.protocol !== \"http:\"`. Requests from the required `https://` origin therefore get 403 `Cross-origin mutation rejected`, even with a valid token.\n\n**Failure scenario:** the user taps a `minsky://ask/<uuid>` link, the ask opens full-screen, they submit an answer, and it fails with 403. The README's first paragraph names asks as a use case. Neither the pairing section nor \"Not handled yet\" mentions the limit, and the PR's verification only covers viewing pages.\n\n`docs/configuration-guide.md` states it only in the unrelated `mcp.entityLinks` section: \"Through such a name the cockpit is read-only\".\n\nThe restriction itself is existing, deliberate behavior and need not change here. **Fix:** state in this README, and in the new \"Pairing the Android app\" section, that over the tailnet the app can view but not act (answer asks, edit, or drive sessions)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/configuration-guide.md",
+   "line": 350,
+   "side": "RIGHT",
+   "summary": "An existing sentence in the edited guide still uses \"a phone\" as the example of a device with no `minsky://` handler.",
+   "details": "The `mcp.entityLinks` section says: \"The cockpit page opens on any device that can reach that origin, including one with no `minsky://` handler (a phone); the bridge page can only hand off to that handler.\"\n\nThis PR ships a `minsky://` handler for Android, so a paired phone now has one, and the `/r/<type>/<id>` bridge can hand off to it. The sentence still holds for phones without the app, so this is misleading rather than wholly false. Suggested wording: \"(a phone without the Cockpit Android app)\", with a link to the new section.\n\n`docs/rules-rationale/cockpit-deeplinks.md` has the same gap. Its **Dependency** paragraph says clickability \"requires the cockpit-tray app's `minsky://` OS scheme handler\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/server.ts",
+   "line": 470,
+   "lineEnd": 474,
+   "side": "RIGHT",
+   "summary": "The comments say the route must be mounted before the passkey gate to be reachable, but the gate already lets this path through.",
+   "details": "The comment here says the route is registered before the gate because \"it must answer on a gated deployment too\". The `asset-links.ts` header makes the same argument (\"a statement behind a login is a statement Chrome can never read\").\n\n`isPublicPath` in `src/cockpit/passkey-auth.ts` returns true for every path outside `/api/` (`if (!path.startsWith(\"/api/\")) return true;`). `/.well-known/assetlinks.json` would therefore pass the gate from either position. What placement really has to guarantee is that the route comes before the SPA `app.get(\"*\")` fallback.\n\nTwo consequences:\n- The test \"is readable without credentials on the passkey-gated public deployment\" would pass with the route mounted after the gate, so it does not check the claimed ordering.\n- The doc comment on `ASSET_LINKS_PATH` says it is \"Exported for the server's public-path wiring and tests\", but `server.ts` imports only `mountAssetLinksRoute` and `AndroidAppConfig`. No such wiring exists.\n\nPlease correct the comments so a later reader does not rely on an ordering constraint that isn't there."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/test/java/dev/minsky/cockpit/LinkRouterTest.java",
+   "line": 54,
+   "lineEnd": 71,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does any CI job run the Android unit tests and lint?",
+   "details": "The diff adds no CI workflow change. `LinkRouterTest` holds the check that no link can change the origin, and `NewApi` lint guards the minSdk crash this PR already hit once. If neither runs in CI, both protect only developers who run Gradle by hand, and a later edit to `LinkRouter` could regress unnoticed.\n\nI could not confirm the current state: listing `.github/workflows` returned no entries, so I can't tell whether an existing job picks this directory up. If none does, a follow-up task for a path-filtered job running `:app:testDebugUnitTest :app:lintDebug` with a dummy `-PcockpitOrigin` would cover it."
+  }
+ ],
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 439521,
+  "completionTokens": 9180,
+  "cachedTokens": 295563,
+  "totalTokens": 448701
+ }
+}

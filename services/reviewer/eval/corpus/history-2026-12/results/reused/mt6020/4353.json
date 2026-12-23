@@ -1,0 +1,88 @@
+{
+ "pr": "4353",
+ "merge": "c8f7d799e",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/sign-off/SKILL.md",
+   "line": 70,
+   "lineEnd": 72,
+   "side": "RIGHT",
+   "summary": "Recording a partial answer with `asks_respond` closes the ask, so \"the rest stays open\" cannot happen as written.",
+   "details": "The section says to record each answer with `asks_respond`, then says \"If he answered part of a question, the rest stays open.\" The tool does not support that. The header of `src/adapters/shared/commands/asks.ts` says `asks.respond` \"walks a suspended Ask through `responded → closed`\". In `packages/domain/src/ask/state-machine.ts`, `responded` may only go to `closed`, and `closed` is terminal.\n\n**Failure scenario:** Eugene answers half of a two-part question and leaves. The coordinator records it as instructed. The ask closes, the unanswered half disappears from the `suspended` list that step 1 reads, and the filing chat is woken as if fully answered.\n\n**Fix:** say what to do for a partial answer. For example, file a new ask for the unanswered part before responding to the original, or leave the original suspended and use `asks_edit` to note the settled part and narrow the question."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/sign-off/SKILL.md",
+   "line": 70,
+   "lineEnd": 71,
+   "side": "RIGHT",
+   "summary": "For `authorization.approve` asks, a yes recorded through `asks_respond` is not accepted as approval, so \"No chat asks him for a second yes\" is false and the ask is used up.",
+   "details": "The routine tells the coordinating chat to record every answer with `asks_respond` \"in his words\", and promises no second yes. `.minsky/hooks/ask-verification.ts` rejects that form for authorization asks:\n\n- `asks_respond` takes a free-text `message`. The verifier's `CHOICE_KEYS` are only `value`, `chosen` and `option`, and its comment says `message` is \"deliberately ABSENT: a free-text prose response is not a structured approval signal\".\n- The header says agent responders are refused, \"closing the self-respond vector\".\n\n`authorization.approve` routes to `operator` by default (`pickTransport` in `packages/domain/src/ask/router.ts`), so these asks pass step 1's filter. Step 2 drops only commit authorizations, not other approvals such as a guard override.\n\n**Failure scenario:** Eugene says \"yes, go ahead\" to an authorization ask in the list and goes to bed. The coordinator records it and the ask closes. The gated action then fails verification with \"response value is not an approval\". The ask is terminal, so the chat is blocked all night and needs a new ask, which is the outcome this skill exists to prevent.\n\n**Fix:** carve out `authorization.approve`. Tell Eugene to press the option on the linked ask page, and do not call `asks_respond` for that kind. The same applies to step 2's \"Record such an answer on its ask\" (lines 32-33)."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/sign-off/SKILL.md",
+   "line": 28,
+   "lineEnd": 38,
+   "side": "RIGHT",
+   "summary": "Ranking puts deadlines first, but the `summary: true` rows from step 1 carry no deadline, so an ask with a deadline can be missed without notice.",
+   "details": "Ranking rule 1 puts first any question that has \"a deadline before he is back\". Step 1 requires `summary: true`. The `asks.list` description in `src/adapters/shared/commands/asks.ts` lists the summary fields as `id, kind, state, title, routingTarget, parentTaskId, createdAt, routedAt`. There is no `deadline` and no `severity`. Step 4 then reads in full only \"the likely candidates\", which can only be picked by title, task and age.\n\n**Failure scenario:** an ask with a bland title expires at 03:00. It is not picked for `asks_get`, so it is folded into \"30 more are open\". `Ask.deadline` is documented as moving the ask to `expired` when it passes. Nothing tells the agent that the deadline was never visible.\n\nThe acceptance run could not catch this, because the PR body says \"No ask had a deadline\".\n\n**Fix:** either read every remaining operator ask in full before ranking, or say that summary rows omit deadlines and require a deadline check on all of them."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/sign-off/SKILL.md",
+   "line": 28,
+   "lineEnd": 30,
+   "side": "RIGHT",
+   "summary": "`asks_list` returns only the current project's asks by default, so step 1 can silently omit open questions and give a wrong total.",
+   "details": "Step 1 aims for a list where \"nothing is cut off\" but names only `state`, `summary` and `limit`. In `src/adapters/shared/commands/asks.ts` the `asks.list` handler resolves a project scope unless `allProjects` is true. Its comment reads: \"list returns only this project's asks by default\".\n\n**Failure scenario:** a running chat in another Minsky-managed project has a blocking ask. The coordinator follows step 1 exactly and never sees it, and \"30 more are open\" understates the count. The skill guards against an unreadable list but not against a partial one that looks complete.\n\n**Fix:** add `allProjects: true` to the call. If one project is the intended scope, say so in the skill and have the list state it."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/sign-off/SKILL.md",
+   "line": 76,
+   "lineEnd": 77,
+   "side": "RIGHT",
+   "summary": "The rule for later questions has no exception for operator-only incidents, which contradicts the paging rule in `communication-contract.mdc` in the case that rule was written for.",
+   "details": "The skill says a later question \"becomes an ask and waits\" and that the chat \"does not message him about it\". `communication-contract.mdc` §Severity pierces the register requires the opposite for operator-only severity events such as a failed production deploy or a security finding: create the ask with `severity: \"incident\"`, and the substrate \"sends the principal one notification on their phone\". It names \"the walked-away case\" as the one where the marker must not be dropped, and says a default-routed ask \"is not an escalation\".\n\n**Failure scenario:** production breaks at 02:00 and only Eugene can fix it. A chat following this section files an ordinary ask with no marker, and it sits unseen until morning.\n\n**Fix:** add one sentence, for example: \"The exception is an operator-only incident: file it with `severity: \\\"incident\\\"` as `communication-contract.mdc` says.\" Step 2's exclusion of \"automatic failure notices\" should likewise not drop an open ask that carries that marker."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/sign-off/SKILL.md",
+   "line": 64,
+   "lineEnd": 65,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does `communication-contract.mdc` contain guidance \"for questions to him\" when this merges?",
+   "details": "The skill leaves the wording of the list to what `communication-contract.mdc` \"says for questions to him\". At this PR's head I read that rule and found no such section. For decisions it points to the Ask subsystem and `humility.mdc §Escalation packaging`. The PR body says the text is \"new text in #4328\", and I could not see whether that PR has merged.\n\nIf this lands first, the pointer leads nowhere. The nearest guidance would be the turn-report budget of about 200 words, which the PR's own five-question sample exceeds. Could you confirm #4328 merges first, or point to `/escalation-packaging`, which exists now?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/sign-off/SKILL.md",
+   "line": 34,
+   "lineEnd": 36,
+   "side": "RIGHT",
+   "summary": "Step 3 names no way to find or message running chats, and the PR says this step was never run.",
+   "details": "Steps 1, 2 and 4 name their tools. Step 3 says \"Ask each running chat once\" without saying how to list running chats, what counts as running, or which tool sends the message. The PR body confirms that step 3 \"was **not** run\".\n\nThis is also the only step with a wait, of up to ten minutes, while Eugene is trying to leave. The skill does not say to tell him a list is coming, so he may be gone before it arrives. Consider naming the mechanism, acknowledging him at once with the expected wait, and doing one live run as a follow-up."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/sign-off/SKILL.md",
+   "line": 43,
+   "lineEnd": 46,
+   "side": "RIGHT",
+   "summary": "Ranking rule 2, \"Among the rest of those\", has no clear referent.",
+   "details": "Rule 1 defines one group: questions that stop work now or have a deadline before he is back. Rule 2 then orders \"the rest of those\", but nothing has been taken out of the group, so \"the rest\" is undefined. It could mean the non-deadline items, or everything after some unstated first pick.\n\nThe PR's sample list used a further criterion that the skill does not contain: \"The first two are harm that was happening that night\". That suggests the written rules did not fully determine the order. State the order directly, for example: deadlines first by time, then ongoing harm, then by how much work is blocked."
+  }
+ ],
+ "summary": "The routine is short and readable, but several instructions do not match how the ask tools behave. `asks_respond` closes an ask, so a partial answer loses its remainder, and a yes recorded that way on an `authorization.approve` ask is rejected by the verifier. Step 1's list omits deadlines and other projects' asks, and the rule for later questions contradicts the incident-paging rule. Each of the five blocking findings needs only a small wording fix. No task spec was available, so I could not check the \"four criteria\" the PR says are met, and I could not confirm whether #4328, which the skill depends on, has merged.",
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 322716,
+  "completionTokens": 7541,
+  "cachedTokens": 232034,
+  "totalTokens": 330257
+ },
+ "promptChars": 54691
+}

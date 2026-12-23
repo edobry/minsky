@@ -1,0 +1,48 @@
+{
+ "pr": 2973,
+ "merge": "97a6304ed11680e308dd0e469dd3f7f047cf1543",
+ "run": 1,
+ "at": "2026-12-23T02:31:39.556Z",
+ "seconds": 46,
+ "files": 3,
+ "additions": 295,
+ "deletions": 8,
+ "diffChars": 14980,
+ "event": "REQUEST_CHANGES",
+ "summary": "Aborting unconditionally on a failed read is the right direction and closes a plausible spec-overwrite path. However, the fix assumes a throw never means \"absent\", and the real read path signals a nonexistent task by throwing `Task not found: ...`. A mistyped or deleted task id is therefore now reported as \"NOT a claim that the task is missing ... retry\", which inverts the original defect and contradicts the PR's claim that absent-spec reporting is unchanged. This needs a typed not-found distinction and a handler-level test before merge. Two non-blocking notes cover the overwrite test, which never observes the stored spec, and the truthiness check on the thrown value. No task spec was provided, so no criteria were verified, and I did not open any files under `docs/`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/mcp/task-edit-tools.ts",
+   "line": 321,
+   "lineEnd": 334,
+   "side": "RIGHT",
+   "summary": "A genuinely nonexistent task also arrives as a throw, so it is now reported as \"NOT a claim that the task is missing ... retry\", which inverts the original defect.",
+   "details": "The new code treats every throw from `getTaskSpecContentFromParams` as a failure that says nothing about existence. The read path does not work that way: it signals a missing task by throwing.\n\n- `packages/domain/src/tasks/multi-backend-service.ts`, `getTaskSpecContent()`: `const task = await this.getTask(taskId); if (!task) { throw new Error(`Task not found: ${taskId}`); }`\n- `packages/domain/src/tasks/minskyTaskBackend.ts`, `getTaskSpecContent()`: the same `throw new Error(`Task not found: ${taskId}`)`.\n- `packages/domain/src/tasks/commands/query-commands.ts` rethrows it unchanged, and the `packages/domain/src/tasks.ts` facade delegates there.\n\n**Failure scenario:** an agent calls `tasks_spec_patch` with a mistyped or deleted id such as `mt#99999`. The database read succeeds and finds no row. The caller now gets:\n\n> Cannot patch task mt#99999: reading its current spec FAILED, so it is unknown whether the spec exists — this is NOT a claim that the task is missing. The spec was NOT modified; retry. Cause: Task not found: mt#99999\n\nThe message contradicts its own cause and tells the agent to retry a permanent condition. Before this PR, the marker path correctly said the task doesn't exist. Deterministic parameter failures (`ZodError` wrapped as `ValidationError`) also get the \"retry\" advice.\n\nThis also falsifies the PR's claim that \"the absent-spec message is unchanged\". With the real service, `absent-with-markers` is now reachable only when the task exists and its spec is empty. The \"task doesn't exist\" half of that message can no longer fire for a missing task. The catch comment (\"A THROW here is not the same condition as a spec that is absent\") and the docblock (\"a read that threw tells us nothing about whether the spec exists\") are both untrue for this throw.\n\nThe tests miss it because `read-outcome.test.ts` models absence as `specReadError: null`, a state the real service never produces for a missing task.\n\n**Suggested fix:** make not-found distinguishable by type. Throw the existing `ResourceNotFoundError` (`packages/domain/src/errors/index.ts`) with `resourceType` `\"task\"` from both `getTaskSpecContent()` implementations, and check any other backend implementation. Then classify it in `decideSpecReadOutcome` as its own not-found outcome that still aborts without writing, but states that the task does not exist and does not advise a retry. Add a handler-level test whose task service throws the not-found error."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/mcp/task-edit-tools.handler-read-failure.test.ts",
+   "line": 95,
+   "lineEnd": 106,
+   "side": "RIGHT",
+   "summary": "The overwrite-protection test checks only the error text, never that no write occurred, although an existing harness could show the data-loss path directly.",
+   "details": "The test is named \"refuses marker-less content too, rather than overwriting the spec\", but its only evidence that the spec survived is the string `\"NOT modified\"` in the error message. The `throwingTaskService()` proxy throws on every method, so a write could never succeed in this harness.\n\nThe PR description says the overwrite path cannot be demonstrated because \"the same throwing task service that fails the read also fails the write\". That is a limit of this proxy, not of the seam. `tests/adapters/mcp/task-edit-tools.test.ts` already has `buildMockSetup()`, an in-memory task service that drives the real `tasks.spec.patch` handler and exposes `getStoredSpec()`.\n\n**Suggested change:** use a service whose `getTaskSpecContent` throws while `updateTask` works against a populated in-memory spec, then assert that the stored spec is unchanged. That would fail on the old code by actually losing the content, turning the \"branch analysis\" claim into a tested one."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/mcp/task-edit-tools.ts",
+   "line": 125,
+   "side": "RIGHT",
+   "summary": "Read failure is detected by the truthiness of the thrown value, so a falsy throw or rejection would still fall through to the direct write.",
+   "details": "`decideSpecReadOutcome` tests `if (args.specReadError)`, and the handler initialises `specReadError` to `null`. If the read rejects with a falsy value (`undefined`, `null`, `\"\"`), the catch runs but the outcome is `proceed` for marker-less content. That is the overwrite path this PR says it closes unconditionally.\n\nI found no code in the read path that rejects with a falsy value, so this is a robustness gap rather than a demonstrated failure. Representing the read as a discriminated value, for example `{ ok: true, content } | { ok: false, error }`, would make the abort depend on the fact that the read threw rather than on what was thrown."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 332412,
+  "completionTokens": 5287,
+  "cachedTokens": 244979,
+  "totalTokens": 337699
+ }
+}

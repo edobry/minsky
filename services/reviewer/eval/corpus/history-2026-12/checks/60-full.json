@@ -1,0 +1,29 @@
+{
+ "id": 60,
+ "variant": "full",
+ "pr": 4156,
+ "at": "2026-12-23T07:00:49.283Z",
+ "seconds": 21,
+ "verdict": "REAL-SERIOUS",
+ "kind": "logic",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: logic | In evals/agent/minikube_lab.py, new in this change, isolated() goes from `minikube start` without --wait to an identity check, a kubeconfig URL comparison and namespace creation, then prints `ready` and yields (lines 253-255); the only node wait is in smoke() (line 276, 25s), and Calico is never checked. deploy/minikube/README.md says the runner waits for a ready node and recommends isolated() directly for longer checks, while its older recipe allows 180s for each Calico rollout after an equivalent start. The test in evals/agent/test_minikube_lab.py uses a fake command runner and asserts nothing about readiness, so no guard turned up there. I did not run minikube, so how often its default start returns before the node or Calico is ready is inferred, not observed.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/minikube_lab.py",
+   "line": 253,
+   "lineEnd": 255,
+   "side": "RIGHT",
+   "summary": "isolated() announces `ready` and yields without a node or Calico readiness check; only smoke() waits for the node, for 25s.",
+   "details": "After `minikube start` (no --wait flag), isolated() only checks container identity, compares the API URL in the kubeconfig and creates a namespace. It then prints `ready` and yields. The README says the runner waits for a ready node and recommends isolated() for longer checks, but the only node wait is in smoke() (line 276), with a 25s limit. Nothing checks Calico. The existing recipe in the same README runs an equivalent Calico start and then allows 180s each for calico-node and calico-kube-controllers. Each lab uses a fresh private profile, so a slow Calico start can make --execute fail, or let direct callers start probes before the node or policy enforcement is ready. Fix: before the `ready` print, wait for node Ready and the Calico rollouts with a limit comparable to 180s, and give those calls a subprocess timeout longer than run()'s 60s default."
+  }
+ ],
+ "fileToolCalls": 3,
+ "usage": {
+  "promptTokens": 32497,
+  "completionTokens": 2361,
+  "cachedTokens": 13044,
+  "totalTokens": 34858
+ }
+}

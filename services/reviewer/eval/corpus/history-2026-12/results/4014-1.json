@@ -1,0 +1,60 @@
+{
+ "pr": 4014,
+ "merge": "a4149456f8061be5abbe5785bf70af048172d1ed",
+ "run": 1,
+ "at": "2026-12-23T05:40:57.682Z",
+ "seconds": 53,
+ "files": 11,
+ "additions": 139,
+ "deletions": 23,
+ "diffChars": 27223,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core fix looks right: `development.prompt()` no longer reads `public_tests`, all arms share `task_prompt()`, and the protocol reaches the client metrics and the harness fingerprint. Three issues block merge. The `summary.ts` logic that keeps guided and unguided trials apart has no test, although the PR body implies `test_portability` covers it. `evals/pilot/methods.md` still lists the old comparison key and fingerprint contents. The changed live-launch verifier has no live-run output, only a disclosed deferral to mt#5473. No task spec was provided, so I reviewed against the PR description, and I did not read `task_preflight.py`, `harness_preflight.py` or the pilot report files.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/pilot/summary.ts",
+   "line": 16,
+   "summary": "No test covers the new `guided-unrecorded` fallback or the `dev_protocol` element of the comparison key.",
+   "details": "The PR promises that historical guided trials \"never pair with unguided ones\". In reporting, that rests on `devProtocol()` and the new last element of `comparisonKey()`. No test in the diff touches either one.\n\nThe PR body says the results \"include `pilot/summary.ts` through `test_portability`\". I read `evals/agent/test_portability.py`, and it does not cover this:\n- `scored_trial()` writes no `dev_protocol` and uses `jobs/a/...` paths, so it only reaches the `\"none\"` branch.\n- The only `HARBOR_DEV=1` test, `test_empty_dev_checkout_leaves_dev_archive_unchanged`, has an empty `jobs/`, so no row reaches `devProtocol()`.\n- No assertion reads `dev_protocol` or `comparison_key`.\n\nDeleting `devProtocol(meta)` from the key, or returning `\"none\"` for legacy development trials, would leave the suite green.\n\n**Fix:** extend `scored_trial()` to accept metadata overrides and an arm. Then run `summary.ts` with `HARBOR_DEV=1` over two `jobs/dev-*` trials that are identical except that one is stock without `dev_protocol` and the other is minsky with `unguided-1`. Assert that:\n- the `dev_protocol` column reads `guided-unrecorded` and `unguided-1`;\n- `comparisons.csv` has two `unpaired` rows;\n- two trials with the same protocol do pair."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/pilot/methods.md",
+   "line": 49,
+   "summary": "`pilot/methods.md` still lists the old comparison key and the old fingerprint contents, and this PR changes both.",
+   "details": "The PR updates `preflight.md` but not `evals/pilot/methods.md`, the document that defines pairing and frozen runs. Two of its explicit enumerations are now wrong:\n\n- \"`pilot/comparisons.csv` pairs arms only within one comparison key (task, provider, observed model, effort, client version, Minsky revision, runner and shared limits); trials recorded before these fields existed group under `unrecorded`.\" The key now also contains the development protocol. Older development trials get `guided-unrecorded` for that element, not `unrecorded`.\n- \"`--execute` also pins a harness fingerprint (client version, model, effort, limits, Minsky revision and files, runner code, generated config)\". `client.freeze()` now also includes `dev_protocol`.\n\nThe same file's description of `agent.verify_matrix_launch` (\"It checks that every trial received its task ID and development settings, ...\") also omits the new protocol and prompt-leak checks.\n\n**Fix:** add the protocol to both lists, state the `guided-unrecorded` rule, and mention the two new verifier checks. The line anchor is approximate because this file is not in the diff."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/verify_matrix_launch.py",
+   "line": 96,
+   "lineEnd": 98,
+   "side": "RIGHT",
+   "summary": "The live-launch verifier gains two new failure conditions, but the PR contains no live-run output.",
+   "details": "`agent.verify_matrix_launch` is a verification script that drives Harbor and Docker. This diff adds two conditions that can fail every trial: `dev_protocol != PROTOCOL` and `grading_tests_in_prompt != []`. For this class of change the review policy requires redacted live output in the PR body.\n\nThe `## Live verification` section instead says \"Not run\" and defers to mt#5473. The deferral is disclosed openly, but it is not evidence. I also could not check the cited instruction or the follow-up task from the material I was given.\n\nThe verifier tests use a hand-written `session.metrics` fixture. They do not show that `HARBOR_DEV_PROTOCOL` and the leak observation survive the real path from adapter to subprocess to offline client to metrics file.\n\n**Fix:** once Docker is free, run `uv run --locked python -m agent.verify_matrix_launch --task suite/v2/tasks/<id>` and paste the redacted JSON, showing `env.dev_protocol: \"unguided-1\"` and `problems: []`. The run calls no model and uses no quota. If merging before that run is intended, a maintainer should explicitly accept the exception."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/pilot/preflight.md",
+   "line": 22,
+   "side": "RIGHT",
+   "summary": "The \"(see below)\" cross-reference points the wrong way.",
+   "details": "The public-tests bullet says \"the development prompt never names them (see below)\". The section that explains this, \"What the agent is told\", is above the bullet. Change it to \"see above\" or link to the heading."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/client.py",
+   "line": 245,
+   "summary": "NEEDS VERIFICATION: can the Codex arms read the preflight records that list the grading tests?",
+   "details": "The exposure audit says preflight records and the suite \"live outside the checkout, behind the client sandbox\". `codex()` launches with `-s workspace-write`, and the `config.toml` that `setup()` generates contains no read restriction. Does that sandbox mode block reads outside the workspace, or only writes?\n\nIf it blocks only writes, a Codex session could open `evals/pilot/preflight/<task>.json`, which holds `public_tests` and `hidden_tests`. The suite's grading and reference patches would be readable too. The Minsky arm's staged `.codex/hooks.json` contains absolute paths into this checkout, so the location is discoverable. Only the prompt's \"No ... outside files\" sentence would then prevent it.\n\nI could not confirm the sandbox's read behavior from the repository. This configuration predates the PR, so it does not block. The audit claim should be tested or reworded, and any gap tracked separately."
+  }
+ ],
+ "fileToolCalls": 27,
+ "usage": {
+  "promptTokens": 350346,
+  "completionTokens": 6319,
+  "cachedTokens": 239393,
+  "totalTokens": 356665
+ }
+}

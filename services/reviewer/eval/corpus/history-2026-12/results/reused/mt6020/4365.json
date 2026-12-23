@@ -1,0 +1,34 @@
+{
+ "pr": "4365",
+ "merge": "10640887c",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/asks-respond.ts",
+   "line": 62,
+   "lineEnd": 65,
+   "side": "RIGHT",
+   "summary": "The agent `notice` (and the matching doc) says the answer \"ends no blocking wait\" and that the operator answers in the Cockpit, but the ask is already closed: the wait does end, and the operator can no longer answer it.",
+   "details": "`describeAgentAnswer()` runs after `respondToAsk()` has moved the ask from `suspended` to `closed`. It then tells the agent:\n\n> It opens no guard and ends no blocking wait. The operator answers in the Cockpit.\n\nBoth of the last two claims are false for the ask just answered:\n\n- **The wait does end.** In `packages/domain/src/ask/blocking-wait.ts`, `waitForBlockingAsk()` sees the `closed` state and returns `unarmed(\"Non-operator response\")`. `unarmed` is a terminal result with no `next` step. This PR's own test asserts that result (`status: \"unarmed\", reason: \"Non-operator response\"`).\n- **The operator cannot answer it in the Cockpit.** `POST /api/asks/:id/resolve` calls `respondAndCloseAsk`, which accepts only `suspended` asks, so a closed ask returns 409. `docs/asks-mutation-command-reference.md` also lists `asks_respond` as terminal and not repeatable.\n\nFailure scenario: an agent relays what the operator said in chat, which is the case this PR targets. The pending authorization ask is consumed and the waiter is released as `unarmed`. The notice then tells the agent that the operator can still answer in the Cockpit, so it waits for an approval that cannot arrive. Before this PR the relayed answer satisfied the wait, so this dead end is new behavior and the notice is the agent's only guidance out of it.\n\nThe same false statement is in `docs/asks-mutation-command-reference.md:97-98`: \"An agent's answer opens no guard and ends no blocking wait: for that, the operator answers in the Cockpit.\"\n\nSuggested fix: say what happened and what to do next. For example: \"This ask is now closed and the operator can no longer answer it. A blocking wait on it ends without a decision. If the operator's decision is needed, file a new ask and leave it for the Cockpit.\" Correct the doc the same way. Also put the warning in the `asks.respond` command description, so an agent sees it before it consumes the ask. Refusing agent answers on asks that carry a blocking-wait receipt would be stronger, but that is a design choice."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/asks-respond.ts",
+   "line": 36,
+   "lineEnd": 37,
+   "side": "RIGHT",
+   "summary": "`agentOfThisShell()` treats any `detectAgentHarness()` signal as proof of an agent's shell, including `CLAUDE_CODE_SUBAGENT_MODEL`, which that function's docblock says not to rely on.",
+   "details": "`detectAgentHarness()` returns `\"claude-code\"` if any one of several variables is set, including `CLAUDE_CODE_SUBAGENT_MODEL`. Its docblock in `packages/domain/src/runtime/harness-detection.ts` says \"do NOT count it as a harness signal (mt#3151)\" and \"nothing should rely on it\", because it is a configuration setting.\n\nThis PR makes that check decide who answered. If an operator exports `CLAUDE_CODE_SUBAGENT_MODEL` in a shell profile, `minsky asks respond` from an ordinary terminal is stored as `com.anthropic.claude-code:caller:unidentified`. An explicit `--responder operator` is ignored too. The ask is closed at that point, so the operator cannot redo the answer.\n\nI could not verify whether any operator shell here exports the variable, so this is not blocking. The new tests clear it but never assert what happens when it is the only one set.\n\nSuggested fix: check the variables Claude Code sets for its child processes (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_SESSION_ID`) instead of the broad harness heuristic. Add a test case where only `CLAUDE_CODE_SUBAGENT_MODEL` is set and the result is `null`."
+  }
+ ],
+ "summary": "The core change holds up. The MCP server overwrites `callerActorId` before the handler runs, the CLI bridge sets `interface: \"cli\"`, the Cockpit route ignores a `responder` in the body, and the owner sign-in marker is set only when the token check did not admit the request.\n\nOne issue blocks the merge: the new agent `notice` and `docs/asks-mutation-command-reference.md` say an agent's answer \"ends no blocking wait\" and that the operator answers in the Cockpit. In fact the ask is already closed, the wait ends as `unarmed`, and the Cockpit returns 409, so an agent following the notice waits for an approval that cannot arrive. A non-blocking finding covers `agentOfThisShell()` relying on `CLAUDE_CODE_SUBAGENT_MODEL`, which the harness docblock says not to trust.\n\nNo task spec was supplied, so no criteria were verified. I did not sweep rules or skills for guidance that still tells agents to answer as `operator`, and the live check is deferred until after deploy, as the PR states.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 860742,
+  "completionTokens": 7694,
+  "cachedTokens": 685760,
+  "totalTokens": 868436
+ },
+ "promptChars": 118103
+}

@@ -1,0 +1,75 @@
+{
+ "pr": 2888,
+ "merge": "61eb47017d9ae408cf818d12711b850f37456dbb",
+ "run": 1,
+ "at": "2026-12-23T03:35:57.502Z",
+ "seconds": 107,
+ "files": 3,
+ "additions": 805,
+ "deletions": 30,
+ "diffChars": 34617,
+ "event": "REQUEST_CHANGES",
+ "summary": "The tool-name, parameter and outcome-checking fixes address the original defect, but four blocking issues remain. The coalesce lookup sees only one 50-row page across all states, and `check-failed` bodies can exceed the 150-word limit that `asks.create` enforces. The rationale for unrecognized states is inverted, since it suppresses alerts, and the new response parsing has no live evidence even though a read-only `asks_list` run would page nobody.\n\nCoverage gaps: no task spec was supplied, so no criteria were verified. My tool budget ran out before I could confirm the MCP transport's JSON/SSE mode, the `asks.list` sort order, how `monitor-verdict.ts` builds `reason`, or anything under `docs/`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/deployment/monitor-ask-alert.ts",
+   "line": 291,
+   "lineEnd": 293,
+   "side": "RIGHT",
+   "summary": "The coalesce lookup reads one 50-row page of all `coordination.notify` asks in every state, so an open ask outside that page is missed and duplicated.",
+   "details": "`runAskAlert` calls `asks_list` with only `{ kind: \"coordination.notify\" }`. In `src/adapters/shared/commands/asks.ts`, the `asks.list` handler applies `limit: (params.limit as number | undefined) ?? 50`. No `state` filter is passed, so the page also contains `closed`, `cancelled` and `expired` asks, plus every `coordination.notify` ask created by other producers.\n\n**Failure scenario:** once more than 50 such asks exist, the open monitor ask can fall outside the page. `decideAskAlert` then returns `create`. If the listing is oldest-first, this happens on every `*/10` tick, which is the duplicate-per-tick outcome the module says it prevents. If it is newest-first, the ask is lost whenever 50 newer ones arrive. I could not confirm the sort order, but the lookup is incomplete either way.\n\nThe result carries `total`, `limit` and `returned`, so truncation is detectable. `parseOpenAsksResponse` discards those fields. No test covers a truncated listing.\n\n**Fix:** query the open states explicitly, or page until `returned` covers `total`. Add a test where the matching ask is not on the first page."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/deployment/monitor-ask-alert.ts",
+   "line": 91,
+   "lineEnd": 104,
+   "side": "RIGHT",
+   "summary": "`details` is now sent as `question`, which `asks.create` hard-rejects above 150 words, and `check-failed` bodies start at about 116 words before the error text.",
+   "details": "The `asks.create` `validate` hook runs `validateFormLintNotViolated`, which throws a `ValidationError` on `over-word-budget` unless `acknowledgeFormWarnings: true` is passed. In `packages/domain/src/ask/form-lint.ts` the budget is `FORM_LINT_WORD_BUDGET = 150`, and that check does not depend on the ask kind.\n\n`buildAskCreateArguments` maps `details` to `question` unbounded and does not set `acknowledgeFormWarnings`. By my count, the fixed text in `formatCheckFailedDetails` (`scripts/post-deploy-health-monitor.ts`) is about 116 words. That leaves roughly 34 words for `reason`, which describes the checks that could not run. I did not read how `monitor-verdict.ts` assembles `reason`.\n\n**Failure scenario:** a `check-failed` alert with a longer reason, such as several failed checks or a verbose upstream error, is rejected on every tick. No ask is created, and the only trace is the non-fatal `secondary alert failed` warning. `formatHealthDownDetails` also interpolates an unbounded `healthError`.\n\nThe tests use short strings such as `\"details\"` against a mocked transport, so they cannot see this rejection.\n\n**Fix:** send `acknowledgeFormWarnings: true`, since this body is machine-generated, or send a bounded question and move the rest elsewhere. Add a test using a realistic `check-failed` body."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/post-deploy-health-monitor.ts",
+   "line": 1529,
+   "side": "RIGHT",
+   "summary": "The new response parsing has no live-run evidence, and a read-only `asks_list` call would supply it without paging anyone.",
+   "details": "This PR changes a health-monitor script that calls an external system, and the body has no redacted live output. The deferral to mt#4012 is justified by `asks_create` paging the principal. That reason does not apply to `initialize` followed by `asks_list`, which creates nothing and uses the same `callTool` and `res.json()` path.\n\nThe old code never read the response body, so the wire format is a new and untested dependency:\n\n- The request sends `Accept: application/json, text/event-stream`, and `src/mcp/server.ts` uses `StreamableHTTPServerTransport`. **Question:** is that transport configured to return plain JSON? I could not verify it. If it answers with SSE framing, `await res.json()` throws on the first `asks_list`, and no ask is ever created.\n- The PR calls its negative control \"the exact body the server returns\": `code -32602`, `Tool mcp__minsky__asks_create not found`. The server at this commit throws ``Tool '${request.params.name}' not found``, with quotes around the name. The fixture text does not match that source, so it does not look like a captured response.\n\n`runAskAlert`'s fail-open handling does not help here, because `callTool` throws before `parseOpenAsksResponse` runs.\n\n**Fix:** add redacted output from a live `initialize` + `asks_list` run, including the response `Content-Type`, under `## Live verification`. Handle SSE framing if that is what comes back."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/deployment/monitor-ask-alert.ts",
+   "line": 136,
+   "lineEnd": 147,
+   "side": "RIGHT",
+   "summary": "The rationale for treating unrecognized states as open is inverted: it suppresses the alert instead of duplicating it.",
+   "details": "The comment says defaulting an unrecognized state to open \"fails toward the noisy side\" and that a state added later \"is therefore handled correctly without touching this file\". The code does the opposite. `isOpenAsk` returns `true`, `decideAskAlert` returns `{ action: \"skip\" }`, and no ask is created. That is the silent side, which `parseOpenAsksResponse` is written to avoid.\n\nThe same error appears in the PR description and in the test named `an UNRECOGNIZED state is treated as open — fails toward a duplicate, not a dropped alert`. That test asserts `action: \"skip\"`, which is a dropped alert.\n\n**Failure scenario:** a new terminal state is added to `AskState`. Asks in that state count as open here, so every later recurrence of that incident is suppressed. A row with a missing `state` behaves the same way.\n\nBehavior is correct for today's eight states. The problem is a false safety claim, pinned by a test, on an alerting path.\n\n`TERMINAL_ASK_STATES` is also a hand-copied duplicate. `packages/domain/src/ask/close-as-resolved.ts` already imports `isTerminal` from `./state-machine` in the same package.\n\n**Fix:** use the canonical `isTerminal`, choose the unknown-state behavior deliberately (`create` is the noisy choice), and correct the comment and test name."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/deployment/monitor-ask-alert.ts",
+   "line": 161,
+   "lineEnd": 173,
+   "side": "RIGHT",
+   "summary": "Because nothing closes the ask on recovery, a later recurrence of the same incident is silently coalesced onto the stale ask.",
+   "details": "The missing close is a recorded deferral to mt#4012, and I confirmed that the registered `asks.*` commands include no cancel. What the PR does not state is the effect of shipping coalescing without it.\n\n**Scenario:** `minsky-mcp`/`health-down` fires, recovers, and fires again weeks later while the first ask is still open. The GitHub channel closed its P0 and opens a new one. This channel returns `coalesced`, so there is no new ask and no new notification. That also contradicts the `buildCoalesceKey` docstring, which says the two channels agree about what one incident is.\n\nI am leaving this non-blocking because the primary GitHub channel still alerts and the close is already deferred. Please state this limitation in the module docs and in mt#4012, or bound coalescing by ask age until the close exists."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/deployment/monitor-ask-alert.ts",
+   "line": 346,
+   "lineEnd": 359,
+   "side": "RIGHT",
+   "summary": "`extractAskId` falls back to scanning text even when valid JSON has no id, so any mentioned ask or UUID counts as success.",
+   "details": "When `JSON.parse` succeeds but the payload has neither `id` nor `shortId`, control falls through to the regex scan. A response such as `{\"acknowledged\":true,\"note\":\"see ask#123\"}` therefore yields `{ ok: true, askId: \"ask#123\" }` although nothing was created. The docstring claims the opposite: \"tolerance here never converts a miss into a false success\".\n\nThis is non-blocking because the current `asks.create` handler returns the created record, including its `id`, so I found no path that reaches this today.\n\n**Suggested fix:** return `null` when the text parsed as JSON without an id, and add that case to the tests. Consider dropping the prose and UUID scan entirely."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 512698,
+  "completionTokens": 13315,
+  "cachedTokens": 306471,
+  "totalTokens": 526013
+ }
+}

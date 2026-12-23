@@ -1,0 +1,66 @@
+{
+ "pr": 3830,
+ "merge": "63431f6f8c47ff9e80c0291686c250fa2f582848",
+ "run": 1,
+ "at": "2026-12-23T06:24:42.282Z",
+ "seconds": 46,
+ "files": 3,
+ "additions": 132,
+ "deletions": 161,
+ "diffChars": 16254,
+ "event": "REQUEST_CHANGES",
+ "summary": "The helpers that were moved are unchanged, and I found no behavior regression in the monitor. The deduplication is incomplete, though: `fetchGhcrManifest`, `GhcrManifestResult` and `GHCR_INDEX_MEDIA_TYPES` remain copied in both scripts, and the stated reason that they \"diverge\" does not hold, since the differences are cosmetic. The smoke script's header docblock also still says Phase 5 mirrors the monitor's functions, which is now false. Both need fixing before merge. Non-blocking notes cover contradictory baseline evidence, no run of the monitor itself, missing unit tests and the unexplained 404s; I did not search `docs/` or read lines 1-439 of the monitor beyond the diff and a short preview.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/smoke-post-deploy-health-monitor.ts",
+   "line": 382,
+   "lineEnd": 402,
+   "side": "RIGHT",
+   "summary": "The GHCR manifest code is still hand-copied, and the PR's reason for leaving it (\"diverge\") does not match the code.",
+   "details": "The PR leaves `fetchGhcrManifest` and `GhcrManifestResult` in place because they \"diverge\". I compared both copies at HEAD:\n\n- **`GHCR_INDEX_MEDIA_TYPES`**: the same two-element `Set` in both scripts (`scripts/post-deploy-health-monitor.ts:502` and here). The PR description never mentions this duplicate.\n- **`GhcrManifestResult`**: the same three fields and types (`digest: string`, `isIndex: boolean`, `childDigests: string[]`). Only doc comments differ.\n- **`fetchGhcrManifest`**: the same token request, manifest GET, error strings, `mediaType`/`manifests` parsing, `isIndex` rule and `childDigests` extraction. The differences are cosmetic: `GHCR_TIMEOUT_MS` vs `HEALTH_TIMEOUT_MS` (both `10_000`), and `MANIFEST_ACCEPT_HEADER` vs the same four media types inlined in the same order.\n\nThe smoke test's own comment says it \"Mirrors scripts/post-deploy-health-monitor.ts's fetchGhcrManifest exactly\". A text comparison would report these as different, but there is no behavioral divergence.\n\n**Failure scenario:** someone changes the monitor's index detection, `Accept` list or token flow. Phase 4 keeps passing against its stale copy, so the smoke test does not exercise the code the monitor runs. This is the drift the PR sets out to remove, and it remains on the most complex GHCR helper.\n\n**Fix:** move `GHCR_INDEX_MEDIA_TYPES`, `MANIFEST_ACCEPT_HEADER`, `GHCR_TIMEOUT_MS`, `GhcrManifestResult` and `fetchGhcrManifest` into a shared `scripts/lib/` module and import them in both scripts. Because `fetchGhcrManifest` does I/O, either use a separate file (e.g. `scripts/lib/ghcr-manifest.ts`) or update the \"Pure\" header of `digest-lag-markers.ts`. `issueTitle` does differ (the monitor covers more alert classes), so leaving it is reasonable."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/smoke-post-deploy-health-monitor.ts",
+   "line": 42,
+   "lineEnd": 45,
+   "side": "RIGHT",
+   "summary": "The file's header docblock still says Phase 5 \"mirrors\" the monitor's functions, which this PR makes false.",
+   "details": "The PR rewrote the Phase 5 section comment but missed the same claim in the file's top docblock:\n\n> Phase 5: Digest-lag sustained-check elapsed-time logic (mt#3284, unit-level, no network) — mirrors the production monitor's pending-tracker marker format/parse functions and the isDigestLagSustainedByElapsedTime decision function exactly\n\nThose functions are now imported from `scripts/lib/digest-lag-markers.ts`, so the file contradicts itself. The PR description also says the remaining \"mirrors\" comments \"refer to the diverging helpers left in place\", which is not true of this one.\n\n**Fix:** reword it to say Phase 5 exercises the shared functions imported from `scripts/lib/digest-lag-markers.ts`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/post-deploy-health-monitor.ts",
+   "line": 268,
+   "lineEnd": 278,
+   "side": "RIGHT",
+   "summary": "The PR's evidence contradicts itself about a baseline run, and no run of the monitor itself is shown.",
+   "details": "**Contradiction:** `## Execution evidence` reports a baseline on main (\"Pass 17, Fail 0, Skip 1, exit 0\") and calls the branch result \"identical\". `## Live verification` ends with \"No pre-change baseline run was captured.\" Both cannot be true. Please correct whichever is wrong.\n\n**Monitor not run:** all runtime evidence is from the smoke script. The production entry point, which runs every 10 minutes, also had its imports rewired but is covered only by typecheck and lint. I found no broken reference in the parts I read. A `DRY_RUN=true` run of `scripts/post-deploy-health-monitor.ts` would confirm that it loads and runs with the new import."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/digest-lag-markers.ts",
+   "line": 18,
+   "lineEnd": 29,
+   "side": "RIGHT",
+   "summary": "The extracted helpers are now importable but have no unit test, and the rejection paths of `parseGhcrImageRef` are not exercised.",
+   "details": "The scripts could not be imported before because they run `main()` at load. That obstacle is gone for this module, and many `scripts/lib/` modules have a sibling `*.test.ts`. There is no `digest-lag-markers.test.ts`.\n\nThe smoke test covers the marker round-trips and the time threshold, but it calls `parseGhcrImageRef` only on valid configured images. These paths are not exercised:\n\n- a non-`ghcr.io` host\n- a missing tag\n- a trailing colon\n- `parsePendingPairMarker` with a null or malformed body\n\nA small table test on return values would cover them without network access. This is a reasonable follow-up."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-post-deploy-health-monitor.ts",
+   "line": 190,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: why did all five services return 404 on their health URLs in the pasted live run?",
+   "details": "The live output shows `HTTP 404` for `reviewer`, `minsky-mcp`, `cockpit`, `site` and `minsky-ops`. The PR says this is \"the state of the deployments\" and unrelated. This diff does not touch the health probe, so I agree the refactor did not cause it.\n\nHowever, the production monitor treats non-200 as `health-down`. If the 404s are real, it should be raising a P0 for every service. If they come from the environment where the smoke test ran, the output is weaker evidence of a live check than it appears. I could not check the live services. Can someone confirm which it is?"
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 219097,
+  "completionTokens": 5724,
+  "cachedTokens": 162978,
+  "totalTokens": 224821
+ }
+}

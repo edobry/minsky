@@ -1,0 +1,65 @@
+{
+ "pr": 4134,
+ "merge": "bc3c2e30008868edbe50067ce06e72d6a59f413b",
+ "run": 1,
+ "at": "2026-12-23T03:29:30.556Z",
+ "seconds": 52,
+ "files": 7,
+ "additions": 115,
+ "deletions": 0,
+ "diffChars": 9391,
+ "event": "REQUEST_CHANGES",
+ "summary": "The guard is placed correctly in the two rule loaders and in deployment config loading, and rejecting before the first `emit()` in `cursor-rules-ts.ts` is right. The fix is incomplete, though: `claude-skills.ts` and `agent-target.ts` (serving `claude-agents` and `codex-agents`) use the same dynamic import with catch-and-skip, so native runs can still omit `skill.ts` and `agent.ts` definitions without failing. The guard and its order-sensitive call sites also have no unit tests, only an opt-in `--verify` probe. Both should be fixed before merge. The non-blocking notes cover a swallowed guard error in `inferRunningService()`, bare compiles aborting partway, and the uncalled `\"js\"` smoke mode. No task spec was provided, so I reviewed against the PR description, and I did not sweep the repo for project imports outside the compile targets and deployment resolver.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/shared/src/native-distribution.ts",
+   "line": 15,
+   "lineEnd": 22,
+   "side": "RIGHT",
+   "summary": "The guard misses the sibling project-module loaders: `skill.ts` and `agent.ts` sources are still silently dropped by the native CLI.",
+   "details": "The PR's goal is to reject unsupported project imports before the native CLI writes incomplete output. `assertProjectModuleSupported()` is only wired into the two rule loaders and the deployment resolver. Two more compile loaders at HEAD use the same `import(path)` on project TypeScript, with the same catch-and-skip:\n\n- `packages/domain/src/compile/targets/claude-skills.ts`: for `source.kind === \"ts\"`, `await dynamicImport(source.path)` is wrapped in a `catch` that calls `recordSkip(...)` and `continue`s. Sibling `SKILL.md` skills are still written.\n- `packages/domain/src/compile/targets/agent-target.ts`: `compile()` does the same for every `.minsky/agents/<name>/agent.ts`. This serves both `claude-agents` and `codex-agents`. `agent.ts` is the only source format discovered here, so if these imports fail, no agent can compile natively.\n- `agent-target.ts` `listOutputFiles()` also has an import inside a bare `catch`, used when `unsupportedReason` is set.\n\n**Failure scenario:** in a project with `.minsky/agents/foo/agent.ts`, run native `minsky compile --target claude-agents`. The loader takes the same path that this PR's negative control observed for rules: the import fails, it is recorded as a skip, and the command returns normally with nothing included. A project mixing `SKILL.md` and `skill.ts` gets partial skill output.\n\n**Suggested fix:**\n- Call the guard before any write in `claude-skills.ts` `compile()`, using the same pre-scan as `cursor-rules-ts.ts`, since that target also writes as it iterates.\n- Call it in `makeAgentTarget().compile()` before the loop, and outside the `try` in `listOutputFiles()`.\n- Add both source types to `verifyProjectModules` and to the `Project TypeScript` section of `docs/cli-native-distribution.md`, which currently names only `rule.ts` and `deploy.config.ts`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/shared/src/native-distribution.ts",
+   "line": 16,
+   "lineEnd": 22,
+   "side": "RIGHT",
+   "summary": "The new guard and its three call sites have no unit test; the only coverage is an opt-in native build probe.",
+   "details": "The diff adds no `*.test.ts` changes. `packages/shared/src/native-distribution.test.ts` exists, but at HEAD it covers only asset resolution, not `assertProjectModuleSupported()`. The only code exercising the native branch is `verifyProjectModules`, called from `scripts/build-aot.ts --verify`. That script's header describes it as an opt-in build that is NOT part of `bun run build`, the Dockerfile or any deployment.\n\nPlacement of the guard is what makes this change work, and it is easy to break:\n- In `rule-loader.ts` it must stay outside the `try`, or the error becomes a skip again.\n- In `cursor-rules-ts.ts` it must run before the first `emit()`, or flat rules are written before the rejection.\n\nA refactor that breaks either one would pass the ordinary test suite.\n\n**Suggested fix:** add tests that assert on thrown errors and on the injected fs, with no spies needed. `makeCursorRulesTsTarget` and `loadAdaptedRules` already accept injected `fs` and `dynamicImport`. The missing seam is native state, because `activateNativeRuntime()` sets a module global with no reset. An optional parameter such as `assertProjectModuleSupported(path, nativeExecutable = getNativeExecutablePath())`, matching the `assetRoot` default in `resolveNativeAssetDir`, covers the guard itself. The loaders need an equivalent injected value or a reset."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/deployment/service-resolver.ts",
+   "line": 132,
+   "side": "RIGHT",
+   "summary": "`inferRunningService()` swallows the new guard error, so the user gets an ambiguity error instead of the JS CLI guidance.",
+   "details": "`loadDeploymentConfig()` now throws the guard error, but `inferRunningService()` in the same file calls it inside `try { ... } catch { continue; }`. With several services, no explicit or default service, and `RAILWAY_SERVICE_ID` set, a native run discards the guidance for every candidate. It then throws `AmbiguousDeploymentServiceError`, which says to \"Pass an explicit service name\". Following that advice only leads to the real refusal on the next call.\n\nThe effect is narrow: the variable is normally set only inside Railway containers, and the command still fails. `deployment status` also recovers by reporting each service's error. For `deployment logs` and `wait-for-latest` the first message is misleading. Calling the guard in `inferRunningService()` before the loop, or in `resolveDeploymentConfig()` once a candidate is known, would fix it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/compile/targets/cursor-rules-ts.ts",
+   "line": 262,
+   "lineEnd": 264,
+   "side": "RIGHT",
+   "summary": "A bare native `compile` can now abort partway through its targets, after earlier targets have already written files.",
+   "details": "The rejection is atomic per target, not per invocation. In `packages/domain/src/compile/compile.ts`, `runMinskyCompile()` loops over the probed targets with no per-target error handling. `claude-skills` runs before `cursor-rules-ts`, and `claude-agents` and `claude-hooks` run after the rule targets.\n\nWith one `rule.ts` in the project, a bare native `minsky compile` writes the skills and then throws. The `filesWritten` report for the skills is lost, and the hooks, which are plain file copies needing no project import, are never compiled. Before this PR the run continued to the later targets.\n\nFailing loudly is better than silent omission, and the docs do say \"the affected rule output\", so this may be intended. Would a check across all selected targets before the first write be preferable? If not, please state the per-target scope in the docs."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/native-module-smoke.ts",
+   "line": 10,
+   "side": "RIGHT",
+   "summary": "The `\"js\"` mode of `verifyProjectModules` has no caller in the diff, so the installed-package check cannot be repeated from the repo.",
+   "details": "The only call added is `verifyProjectModules([exe], env, \"native\")` in `scripts/build-aot.ts`. The PR body describes running `\"js\"` mode by hand against a packed and installed tarball, but no script or documented command does this.\n\n`docs/cli-native-distribution.md` now states that \"The installed JS package supports both without a Minsky source checkout\". That claim rests on a one-off run and could regress unnoticed. Consider a small entry point that packs, installs and runs the `\"js\"` mode, or document the exact steps."
+  }
+ ],
+ "fileToolCalls": 27,
+ "usage": {
+  "promptTokens": 324183,
+  "completionTokens": 6508,
+  "cachedTokens": 207212,
+  "totalTokens": 330691
+ }
+}

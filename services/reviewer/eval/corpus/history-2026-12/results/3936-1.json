@@ -1,0 +1,45 @@
+{
+ "pr": 3936,
+ "merge": "f7c17c68a58b14aedc333116043c02d437203a17",
+ "run": 1,
+ "at": "2026-12-23T06:38:13.980Z",
+ "seconds": 27,
+ "files": 5,
+ "additions": 56,
+ "deletions": 73,
+ "diffChars": 9316,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior on every path I checked. The removed `isDebugMode` matches `SharedErrorHandler.isDebugMode()`, the extracted `logCliDebugInformation` matches both deleted blocks, and the shared parameter block matches both originals. There are no blocking findings. Two non-blocking points remain: `artifactTypeSchema` is exported without an importer while the PR description contradicts itself about it, and I could not confirm that any test covers the extracted debug helper. A third, divergent `handleCliError` in `src/adapters/cli/utils/index.ts` predates this PR and suits a follow-up. I had no repository-wide search, so I did not independently confirm the description's `grep` claims about leftover `isDebugMode` importers.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/artifact-lookup-params.ts",
+   "line": 9,
+   "summary": "`artifactTypeSchema` is exported with no importer, and the PR description contradicts itself about this.",
+   "details": "The only use of `artifactTypeSchema` I found is inside its own file, at `artifactLookupParameters.artifactType.schema`. Both `provenance.ts` and `authorship.ts` import only `artifactLookupParameters`.\n\nThe PR description makes conflicting claims:\n- The Summary says `provenance.get` and `authorship.get` import it.\n- Q5 says `grep` shows all three symbols \"have importers\", then says this one is \"only used inside its own file\" and could be module-private.\n- Q5 is still marked `pass`, and \"Items deferred\" says `none`.\n\nSuggested fix: drop the `export` keyword and correct the Summary and Q5 text. There is no runtime impact, so this is not a merge blocker."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/error-handling.ts",
+   "line": 185,
+   "lineEnd": 201,
+   "summary": "NEEDS VERIFICATION: does any test exercise `logCliDebugInformation` or the debug branches that now call it?",
+   "details": "The helper now serves both `handleCliError` and `CliErrorHandler.handleError`, so a regression in it would affect both CLI error paths. The PR adds no tests. The five related test files listed in the description are category-command-handler, authorship, missing-persistence, provenance and start-command. None is named for the error handlers, and neither `src/adapters/shared/` nor `src/adapters/cli/utils/` has a sibling error-handler test file. I did not search the whole repository, so coverage may exist elsewhere.\n\nBy reading, the extracted body matches both deleted blocks, so this is a coverage question and not a suspected defect. If coverage is missing, a cheap testable design is a pure function that returns the debug lines for an error (stack, `Error` cause, non-`Error` cause), with the callers printing them. Tests could then assert on the return value without spying on `log.cliError`."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/adapters/cli/utils/index.ts",
+   "line": 74,
+   "lineEnd": 96,
+   "summary": "A third CLI error handler, also named `handleCliError`, remains in the same directory with its own debug-output logic.",
+   "details": "`src/adapters/cli/utils/index.ts` exports a `handleCliError(error, options)` that shares its name with the one in `error-handler.ts` but behaves differently:\n- It gates debug output on `options.debug` and does not consult `SharedErrorHandler.isDebugMode()`.\n- It prints the stack without the cause chain.\n- It sets `process.exitCode` instead of exiting.\n\nThis PR does not touch it, and the description's comparison covers only the other two handlers. A follow-up task could check whether it still has callers, then remove or rename it."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 204253,
+  "completionTokens": 3352,
+  "cachedTokens": 145045,
+  "totalTokens": 207605
+ }
+}

@@ -1,0 +1,43 @@
+{
+ "pr": 4164,
+ "merge": "43f8b50661770daa968b22fd496f670b29eab25d",
+ "run": 1,
+ "at": "2026-12-23T03:16:36.433Z",
+ "seconds": 27,
+ "files": 4,
+ "additions": 106,
+ "deletions": 85,
+ "diffChars": 16788,
+ "event": "APPROVE",
+ "summary": "No blocking issues found. I traced the fixture scores through `ToolKeywordBackend`, and the expected ordering, category, self-exclusion and threshold results all hold, so the previously vacuous tests now make real assertions. Default registry and embeddings selection are unchanged when no custom registry is passed. The main gap is that the \"lexical fallback\" suite only ever reaches the keyword backend, leaving the rewired lexical resolvers untested (non-blocking). I also noted two pre-existing service issues: `similarToTool` applies its limit before self-exclusion, and two methods ignore their `threshold` argument. No task spec was available, and I did not run the tests or independently confirm the PR's execution evidence.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tools/similarity/tool-similarity-service.core.test.ts",
+   "line": 44,
+   "summary": "The suite is labelled \"lexical fallback\", but every test is answered by `ToolKeywordBackend`, so the rewired lexical resolvers have no coverage.",
+   "details": "`createToolSimilarityCore` orders the backends as `[embeddings, keywords, lexical]`. `ToolKeywordBackend.isAvailable()` always returns `true`. `SimilaritySearchService.search()` returns the first available backend's result, even when it is empty, and moves on only if that backend throws. With a custom registry, `LexicalSimilarityBackend` therefore never runs in these five tests.\n\nThis PR changes three lexical closures in `create-tool-similarity-core.ts` (`getById`, `listCandidateIds`, `getContent`) to use the injected registry. If any of them were reverted to `sharedCommandRegistry`, all five tests would still pass. The suite title and the PR's reference to the \"local fallback path\" suggest coverage that is not there.\n\nThe mislabelling predates this PR and the closure edits look correct by inspection, so this does not block.\n\nSuggested fix: rename the suite to \"keyword fallback\". To cover the lexical wiring, get the backend through `core.getBackend(\"lexical\")` on a core built with a fixture registry and assert on its returned `search()` results."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/tools/similarity/tool-similarity-service.ts",
+   "line": 121,
+   "summary": "`similarToTool` applies `limit` before removing the source tool, so it can return fewer matches than requested.",
+   "details": "`core.search({ queryText: toolContent, limit })` truncates to `limit`, and the source tool is filtered out afterwards. The source usually ranks at or near the top for its own content, so a caller asking for N results typically gets N-1, and `limit = 1` can return nothing.\n\nThe new test does not expose this. It requests `limit` 2 from a two-command registry and expects one result, which is correct with or without the defect.\n\nThe diff does not change this logic. A follow-up could fetch `limit + 1`, filter, then slice. `findRelevantTools` has a similar issue: it applies the category filter after the limit."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/tools/similarity/tool-similarity-service.ts",
+   "line": 132,
+   "summary": "`searchByText` and `similarToTool` accept a `threshold` argument but never use it.",
+   "details": "Both signatures declare `threshold?: number`, but neither body reads it, and `this.config.threshold` is not read in this file either. Only `findRelevantTools` filters by threshold. A caller passing a threshold to the other two methods gets unfiltered results with no warning. The new threshold test covers only `findRelevantTools`, so the gap stays hidden.\n\nThis PR did not introduce the behavior. It is suitable for a follow-up that either applies the parameter or removes it."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 134474,
+  "completionTokens": 3340,
+  "cachedTokens": 89414,
+  "totalTokens": 137814
+ }
+}

@@ -1,0 +1,84 @@
+{
+ "pr": 3901,
+ "merge": "e900888fcff3555a207db97965f98fd71d3e5e5f",
+ "run": 1,
+ "at": "2026-12-23T03:29:44.850Z",
+ "seconds": 76,
+ "files": 15,
+ "additions": 909,
+ "deletions": 1090,
+ "diffChars": 273646,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ID removal is thorough, but folding history into present tense produced three statements that the code at HEAD contradicts. ADR-028 says no hook checks `agent_id` on `session_pr_merge`, although `block-subagent-merge-without-grant.ts` does; it also reports `calibration.ts` as still reading the old path, although it already resolves the state dir. ADR-014 presents the removed constants `DAEMON_PORT`, `HEALTH_URL` and `COCKPIT_URL` as live consumers of the resolved port. These need correcting before merge; the four non-blocking items cover a split sentence, an overbroad stream claim, a reference to a missing table and duplicate headings. I read the whole diff but checked code only for selected claims in ADR-014, 022, 026 and 028; the code claims in ADR-015 to 021, 023 to 025 and 027 were not independently verified, and no task spec was available.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md",
+   "line": 105,
+   "lineEnd": 118,
+   "side": "RIGHT",
+   "summary": "The rewritten \"Gap 1\" says no hook checks the caller's `agent_id` on `session_pr_merge`, but that guard exists at HEAD.",
+   "details": "The new text says a dispatch prompt's \"do NOT merge the PR\" **is the only control** on a subagent calling `session_pr_merge`, \"and **no hook checks the caller's `agent_id`**\". It also refers to \"The 4 hooks that DO match `session_pr_merge`\".\n\nThis is false at HEAD. `.minsky/hooks/block-subagent-merge-without-grant.ts` handles `mcp__minsky__session_pr_merge`, tests `input.agent_id` in `isSubagentContext()`, and denies without a valid grant. Its header says \"**Prior to this guard**, `mcp__minsky__session_pr_merge` had NO subagent gate at all\". `resolveTaskIdFromInput()` in the same file refers to \"all **five** `session_pr_merge` gates\".\n\nThe old paragraph tied this to a dated incident. The rewrite removed that framing and left an unqualified present-tense claim. A reader would conclude that subagent merges are ungated. It also conflicts with D8 in the same ADR, which says D5's grant store \"already proves the reachable alternative\".\n\nThe heading above still says \"**Three** unresolved gaps\", while the rewritten body opens with \"**Two** gaps\".\n\n**Fix:** describe Gap 1 as the state before D5, name `block-subagent-merge-without-grant.ts` as the guard that closes it, and make the heading and body counts agree."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md",
+   "line": 444,
+   "lineEnd": 446,
+   "side": "RIGHT",
+   "summary": "D4 says `calibration.ts` \"still resolves a pre-state-dir path and is not handled yet\", but the reader already resolves the state dir.",
+   "details": "The rewrite replaced a task pointer with a flat statement about current code: \"one known reader (`src/adapters/shared/commands/calibration.ts`) still resolves a pre-state-dir path and is not handled yet.\"\n\nAt HEAD, that command's `execute` says the opposite:\n\n```ts\n// mt#4748 R1: the log CONTENT lives under the state dir now, not\n// `<workspacePath>/<relPath>` ...\nconst readContent = async (relPath: string) =>\n  readFileOrNull(await resolveCalibrationStatePath(workspacePath, relPath));\n```\n\nThe module header adds that the watermark store also moved to `getMinskyStateDir()/projects/<key>/`, and that only the repo-relative *key* was kept on purpose.\n\nThe ADR therefore reports an open defect that is already fixed. The PR body's \"Numbers and implementation claims changed\" list does not mention checking this claim.\n\n**Fix:** delete the clause, or state that the reader resolves the project-keyed state dir through `resolveCalibrationStatePath`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-014-cockpit-daemon-lifecycle-ownership.md",
+   "line": 215,
+   "lineEnd": 217,
+   "side": "RIGHT",
+   "summary": "The port amendment says the resolved port feeds `DAEMON_PORT`, `HEALTH_URL` and `COCKPIT_URL`, which are the constants that change removed.",
+   "details": "New text: \"That one value feeds the supervisor's `DAEMON_PORT` and `HEALTH_URL` (`supervisor.rs`), the menu's `COCKPIT_URL` and the webview's same-origin port check (`menu.rs`), and the URL in `watcher_backend.rs`.\"\n\nThe original said the opposite: the resolved value **replaces** all five hardcoded constants. The code at HEAD agrees with the original:\n\n- `supervisor.rs`: \"The supervised port is **no longer a constant** ... read here via `cockpit_port()`\". The health URL is composed by `daemon_core::probe_health`.\n- `menu.rs`: \"**Was a pair of constants**: `COCKPIT_URL` plus a separately-declared `COCKPIT_PORT`\". It is now the function `cockpit_url()`.\n- `port.rs`: describes `DAEMON_PORT`, `HEALTH_URL` and `COCKPIT_URL` as what existed \"**Before this module**\".\n\nFolding the history into present tense turned removed symbols into current ones, so a reader looking for them will not find them as live code.\n\n**Fix:** name the real mechanism. `crate::port::init` resolves the port once. Consumers read `cockpit_port()`, `cockpit_url()` and `turn_active_url()`, and `daemon_core::probe_health` builds the health URL from the port and the registry entry's health path."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md",
+   "line": 723,
+   "lineEnd": 725,
+   "side": "RIGHT",
+   "summary": "Removing a task ID split the \"Extend\" bullet mid-sentence with a stray blank line.",
+   "details": "The bullet now reads \"Neither ESLint nor the Elixir `claude` package needs a compiled-source pipeline\", then a blank line, then \"or calibration-telemetry-as-a-service (D4) — both are ...\". Markdown renders this as two paragraphs with the sentence cut in half.\n\n**Fix:** rejoin the sentence and remove the extra blank line before \"**Deviate.**\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md",
+   "line": 430,
+   "lineEnd": 435,
+   "side": "RIGHT",
+   "summary": "D4 calls `subagent-model-mismatch` \"the one stream outside the calibration/evaluation family\", but there are several others.",
+   "details": "`packages/domain/src/guard-events/stream-sources.ts` also declares these streams outside that family: `fire-log`, `guard-health-log`, `two-strikes-observations`, `mcp-disconnect-log`, `transcript-ingest-hook-log`, `session-link-hook-failures` and `conversation-transitions`. The new sentence contradicts itself by naming `fire-log` and `guard-health-log` as siblings.\n\nThe original claim was narrower: this was the last stream still declared `location: \"repo\"`.\n\n**Fix:** write something like \"`subagent-model-mismatch`, which is outside the calibration/evaluation family, is also state-dir and flat\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-022-session-vs-conversation-terminology.md",
+   "line": 118,
+   "lineEnd": 119,
+   "side": "RIGHT",
+   "summary": "The text says drive has \"its own row in the vocabulary table\", but ADR-022 has no table.",
+   "details": "ADR-022 defines its vocabulary as a bullet list under `## Decision`, and that list has no entry for drive. The table with a **drive** row is in `.minsky/rules/terminology-workspace-conversation.mdc`.\n\n**Fix:** cite that rule file explicitly. Consider also adding a **drive** bullet to `## Decision`, since the rewrite updated the other senses there."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-019-transcript-pipeline-staging.md",
+   "line": 140,
+   "side": "RIGHT",
+   "summary": "ADR-019 now has two identical `## Implementation notes` headings, so their anchors are ambiguous.",
+   "details": "The PR body acknowledges this as a result of dropping only the IDs. The two sections cover different things: the seam split, and the backfill/bulk-upsert reconciliation. The second is now reachable only through a generated `-1` anchor suffix, and a text citation of \"§Implementation notes\" cannot tell them apart. The third heading already has a descriptive suffix.\n\n**Suggestion:** do the same here, for example `## Implementation notes — seam split` and `## Implementation notes — backfill and bulk upsert`."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 783033,
+  "completionTokens": 9568,
+  "cachedTokens": 529162,
+  "totalTokens": 792601
+ }
+}

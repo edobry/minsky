@@ -1,0 +1,49 @@
+{
+ "pr": 2215,
+ "merge": "3afbdbdb9ef698472fd4794fe586295e6a02969f",
+ "run": 1,
+ "at": "2026-12-23T03:35:53.109Z",
+ "seconds": 36,
+ "files": 4,
+ "additions": 76,
+ "deletions": 13,
+ "diffChars": 9638,
+ "event": "REQUEST_CHANGES",
+ "summary": "The type-error fixes look behavior-preserving on every reachable path, and I found no runtime regression in the three scripts. The blocker is the coverage decision recorded in `tsconfig.json`: it says `scripts/` relies on its own per-script test suites, but `./scripts` is missing from `run-tests-main.ts`'s `ROOTS`, and no CI or pre-push step runs those suites. Many scripts also have no tests, so the 15 fixed errors could return unnoticed. Correct the rationale to state the real gap, or add CI coverage that makes it true. No task spec was provided, so I could not check the PR's claims about mt#3082's fallback clause and decision record, or the ~180-error probe result.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "tsconfig.json",
+   "line": 47,
+   "lineEnd": 54,
+   "side": "RIGHT",
+   "summary": "The recorded rationale for excluding `scripts/` is false: its co-located test suites are not run by CI or pre-push, and many scripts have no tests at all.",
+   "details": "The new comment records as a deliberate decision that \"`scripts/` relies on its own per-script test suites for correctness for now\". The PR body gives the same justification for option (b). The repo contradicts it:\n\n- `scripts/run-tests-main.ts` `ROOTS` lists `./src`, `./tests/*`, `./packages/domain` and `./packages/shared/src`. It does **not** list `./scripts`.\n- `.github/workflows/ci.yml` runs `bun run test`, `test:mcp-isolated`, `test:hooks`, `test:components`, `test:eslint-rules` and `test:reviewer`. None of these reach `scripts/*.test.ts`.\n- `.husky/pre-push` runs `scripts/run-tests-gated.ts`, which uses the same `run-tests-main.ts` list plus `src/mcp`.\n- The only automatic path I found is the pre-commit related-test gate (`scripts/find-related-tests.ts`). It picks up a sibling test only when that script or its test is staged. It does not trigger when a dependency such as `@minsky/shared/fs` changes, because the reverse graph is also built from `ROOTS`.\n- Coverage is sparse. `scripts/` has 12 top-level `*.test.ts` files against roughly 100 top-level scripts, and `tests/scripts/` adds 7. `scripts/analyze-test-timing.ts`, one of the three files fixed here, has no sibling suite. Only its parser is exercised, indirectly, through the sharded runner's tests.\n\nThe two suites cited as evidence, `run-tests-main-sharded.test.ts` and `run-tests-sharded-prototype.test.ts`, are therefore also outside CI. The three fixed files are not imported by anything I found in the root program, so the 15 errors can return with no typecheck or CI test to catch them. The comment tells future readers that a safety net exists when it mostly does not.\n\n**Suggested fix (either one):**\n1. Correct the comment and the decision record to say that `scripts/` currently has neither typecheck coverage nor CI test coverage, apart from the pre-commit sibling-test gate and the scripts covered by `tests/scripts/`. State that this gap is accepted until mt#3088.\n2. Make the claim true by running `scripts/**/*.test.ts` in CI. A narrow `tsconfig.scripts.json` listing only the three now-clean files would also lock in this PR's fix without taking on the ~180-error debt."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/analyze-test-timing.ts",
+   "line": 61,
+   "lineEnd": 73,
+   "side": "RIGHT",
+   "summary": "A 13-line comment for `m[1] ?? \"\"` refers to \"this PR\" and misplaces the guards it compares against.",
+   "details": "The comment says \"Unlike this file's array-index invariant guards elsewhere in this PR (e.g. run-tests-main-sharded.ts's `shards[i]`...)\". `scripts/analyze-test-timing.ts` has no such guards; they are in two other files. \"Elsewhere in this PR\" also means nothing once this is merged.\n\nThe text argues a review point rather than explaining the code. One line would do, for example: `// Capture group 1 always participates in a match; ?? \"\" only satisfies noUncheckedIndexedAccess.`\n\nThe PR description also attributes this change to `attrOf`, but the edited read is in `parseTestcases`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-sharded-prototype.ts",
+   "line": 75,
+   "lineEnd": 95,
+   "side": "RIGHT",
+   "summary": "`binPackFiles` handles the same invariant two ways: a missing `shards` entry throws, while a missing `shardTotals` entry silently becomes `0`.",
+   "details": "Both arrays are pre-sized to `shardCount`, so neither case is reachable today. If the sizing were ever broken, the outcomes would differ. `shards[minIdx]` would throw, but `shardTotals[i] ?? 0` would treat the missing bucket as empty and skew the packing with no diagnostic.\n\nThe comment also describes the shard-existence guards as \"narrowing only\", although they throw. Consider tracking the running minimum in a local variable, or holding `{ files, total }` in one array so a single guard covers both. This is a stylistic preference and does not block."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 269504,
+  "completionTokens": 4542,
+  "cachedTokens": 176176,
+  "totalTokens": 274046
+ }
+}

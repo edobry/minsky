@@ -1,0 +1,28 @@
+{
+ "id": 24,
+ "variant": "full",
+ "pr": 3896,
+ "at": "2026-12-23T06:51:01.852Z",
+ "seconds": 14,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | The diff of docs/architecture/adr-008-attention-allocation-subsystem.md (question 9, line 293) replaces \"Surface 1 is retired\" with the vaguer \"The detector surface is retired\", although packages/domain/src/detectors/unasked-direction-analyzer.ts lines 1-2 show a separate Surface 4 of the same detector still in the code. The claim overstates the effect: the same paragraph still limits the retirement to the \"policy-coverage detector\", a \"write-time coverage check\" and \"the one consumer that tried to mechanize them at PreToolUse\". The \"(future)\" label, the dependency for `direction.decide` and the \"tunes the semantics\" mitigation were all in the ADR before this change. Only documentation clarity suffers; no behaviour changes.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-008-attention-allocation-subsystem.md",
+   "line": 293,
+   "side": "RIGHT",
+   "summary": "Replacing \"Surface 1\" with \"The detector surface\" blurs which part of the System 3* detector was retired.",
+   "details": "The old text said \"Surface 1 is retired rather than repaired\". The new text says \"The detector surface is retired\" and gives the reason in terms of \"the System 3* detector\" as a whole. The detector has several surfaces: packages/domain/src/detectors/unasked-direction-analyzer.ts describes itself as \"Surface 4 of the System 3* detector\", and it is still in the code. The ADR also still calls the detector future work and depends on it for `direction.decide`. The effect is small, because the same paragraph names the \"policy-coverage detector\" and a \"write-time coverage check\", and ends with \"what is retired is the one consumer that tried to mechanize them at PreToolUse\". Suggested fix: \"The detector's write-time policy-coverage surface (Surface 1, PreToolUse) is retired rather than repaired\". The trade-offs mitigation that says the data \"tunes the semantics\" could also be reworded to match question 9; that tension existed before this change."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 115496,
+  "completionTokens": 1746,
+  "cachedTokens": 63271,
+  "totalTokens": 117242
+ }
+}

@@ -1,0 +1,70 @@
+{
+ "pr": "4259",
+ "merge": "ed5398c77",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/utils/test-utils/overlapping-work.ts",
+   "line": 36,
+   "lineEnd": 49,
+   "summary": "NEEDS VERIFICATION: can queued work still start while `isolatedMinsky()`'s teardown is killing processes and deleting their folder?",
+   "details": "`security.check-credentials.cli.test.ts` and `child-memory-restart.test.ts` both call `isolatedMinsky()` before `overlappingWork()`, so the `isolatedMinsky` `afterAll` is registered first. I could not verify the order in which the pinned Bun runs `afterAll` hooks.\n\nIf it is registration order, a filtered run (`-t`) or a run with a timed-out test can go like this:\n\n1. `isolatedMinsky` takes a snapshot with `[...live]`, SIGKILLs those children and awaits their exits.\n2. Each kill settles a running task. Its `.finally()` calls `startWaiting()`.\n3. `waiting` has not been cleared yet, so the next registered task spawns a new process that is not in the snapshot.\n4. `rmSync(folder.root)` then removes the home and working folder under that new process. `place()` also keeps returning the deleted folder.\n\nThis contradicts the comment \"The rest must not start, or outlive the file\". A full, unfiltered passing run is not affected, because every result has been requested and awaited by then.\n\nSuggested fix: call `overlappingWork()` before `isolatedMinsky()` if hooks run in registration order. More robustly, give the two helpers one explicit teardown sequence: clear the queue, wait for or kill running work, then delete the folder. The new helper test does not cover teardown at all."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/utils/test-utils/overlapping-work.ts",
+   "line": 46,
+   "lineEnd": 49,
+   "summary": "NEEDS VERIFICATION: does the unbounded wait in `afterAll` fit the hook time limit in a filtered run?",
+   "details": "`afterAll` awaits `Promise.all(running)` with no limit and no way to cancel. When a filtered run asks for one result, `startWaiting()` also starts unrelated registered work, and the hook must then wait for it.\n\nExamples:\n- A filter that selects only a quick case in `spawn-with-watchdog.test.ts` also starts hanging children, which need their budget plus grace period to end.\n- In `child-memory-restart.test.ts`, selecting one of the two cases always starts the other, including its 8 s sleep.\n\nThe cases in the memory file carry their own 90 s limit, but this hook has none. I could not verify which limit the pinned Bun applies to it when a single file is run without `--timeout`. If a short default applies, a filtered local run could fail in teardown although the selected test passed.\n\nPlease check a filtered run of each file. If it is a problem, pass an explicit timeout to `afterAll`, or start only requested work when a filter is active."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ai/model-cache/model-listing-diagnostics.test.ts",
+   "line": 10,
+   "summary": "NEEDS VERIFICATION: does `typecheck:packages` accept this relative import from outside the package's `rootDir`?",
+   "details": "`packages/domain/tsconfig.json` sets `\"rootDir\": \"src\"` and includes `src/**/*`, which covers test files. The new import `../../../../../src/utils/test-utils/overlapping-work` resolves to the repository's root `src/`, outside that `rootDir`. TypeScript normally reports this as TS6059.\n\nI could not confirm whether `tsgo` reports it in this configuration, whether CI runs `typecheck:packages`, or whether other domain tests already do the same. The parts of `ci.yml` I could read did not settle it. The PR's testing section lists only `bun test` runs.\n\nPlease confirm that `bun run typecheck:packages` passes. Apart from the compiler, this makes a workspace package's test depend on the root application's source tree. `packages/shared` would be a more neutral home if more packages need the helper."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/test-shard-weights.json",
+   "line": 62,
+   "lineEnd": 63,
+   "summary": "The new weights use a method the docs do not describe, so the table now mixes two scales.",
+   "details": "`docs/testing-patterns.md` describes two ways to change this table: a full refresh from the median of three local `TEST_SHARD_COUNT=8` runs, or correcting a single clearly wrong entry from the hosted \"slowest files\" tables. This PR instead sets six entries from hosted readings \"each scaled by the untouched files of the same job\", and leaves all other entries as they were.\n\nThe packer compares these numbers directly, so entries on different scales can skew the balance. The PR itself gives an example: `src/commands/mcp/start-command.test.ts` stays at 10,100 although the same readings give about 17,400. Meanwhile `logger-broken-pipe-exit`, which this PR does not change, rises from 13,421 to 22,400.\n\nThis affects shard balance only, never which tests run, so it does not block. Either correct the `start-command` entry from the same readings, or follow up with a full refresh and document the scaling method."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/security.check-credentials.cli.test.ts",
+   "line": 65,
+   "lineEnd": 76,
+   "summary": "`runCli` leaves its 15 s timer armed on a spawn error, and on a timeout it frees its place before the process has ended.",
+   "details": "Two small gaps in the hand-written replacement for `minsky.run`:\n\n- `child.on(\"error\", reject)` does not clear `timer`. After a failed spawn, the timer stays armed for up to 15 s and then calls `child.kill` on a process that never started.\n- On a timeout, the promise rejects immediately after `child.kill(\"SIGKILL\")`, without waiting for `close`. `overlappingWork` then treats the place as free and may start the next CLI process while the old one is still ending, so the limit of two is briefly not held.\n\nSuggested fix: clear the timer in the `error` handler. On a timeout, record the failure, kill the child, and reject from the `close` handler."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/mcp/stdio-proxy/child-memory-restart.test.ts",
+   "line": 163,
+   "lineEnd": 171,
+   "summary": "The cleanup in `withProxy` can miss a fixture child that has started but not yet announced its pid.",
+   "details": "The doc comment says the function will \"leave no process or folder behind\". The `finally` block finds the child only through `announcedPids(pidFile).at(-1)`, read right after the proxy is killed.\n\nIf `observe` fails while a child has been spawned but has not yet written its pid, for example when the 30 s wait for the first child times out on a loaded runner, that child is not killed. The folder is then deleted. A first child that starts late can fail when it writes its pid, or run until its own 60 s deadline.\n\nThis is limited to failure paths, and the fixture's deadline bounds it. The cleanup is still better than before this PR, when the control's wedged child was always left running. Either narrow the comment, or poll briefly for a late pid after killing the proxy."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/utils/test-utils/overlapping-work.ts",
+   "line": 26,
+   "summary": "The new shared helper is missing from the rule that lists what this folder exports.",
+   "details": "`src/utils/test-utils/README.md` says that what the folder exports is described in the `test-infrastructure` rule. The \"What exists\" table in `.minsky/rules/test-infrastructure.mdc` does not list `overlappingWork`, so authors of other slow test files are unlikely to find it.\n\nThe table was already incomplete before this PR: `isolated-environment.ts` is missing too. Adding both rows would be a useful small follow-up.\n\nAdoption: the helper has four consumers in this PR (`model-listing-diagnostics`, `security.check-credentials.cli`, `spawn-with-watchdog` and `child-memory-restart`)."
+  }
+ ],
+ "summary": "I found no blocking defect. The assertions are kept, work starts only when a test asks for it, and failures reach the test that requested the result. The main open questions concern teardown in filtered or failing runs: whether queued work can start while `isolatedMinsky()` is cleaning up, and whether the unbounded `afterAll` wait fits Bun's hook limit. Please also confirm that `bun run typecheck:packages` accepts the new import from outside the domain package's `rootDir`. Not covered: I ran out of file reads before I could check most of `ci.yml` or look for existing domain tests with such an import, no task spec was available, and I could not check the reported timings or fault-injection results.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 915417,
+  "completionTokens": 10606,
+  "cachedTokens": 695209,
+  "totalTokens": 926023
+ },
+ "promptChars": 97844
+}

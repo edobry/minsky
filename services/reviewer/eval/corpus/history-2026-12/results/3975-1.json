@@ -1,0 +1,50 @@
+{
+ "pr": 3975,
+ "merge": "ea0289ab902622ad52ee12529f8e6679131cc17c",
+ "run": 1,
+ "at": "2026-12-23T03:58:00.509Z",
+ "seconds": 46,
+ "files": 1,
+ "additions": 6,
+ "deletions": 6,
+ "diffChars": 1955,
+ "event": "APPROVE",
+ "summary": "The diff matches its description: six `timeout` values in `.claude/settings.json` go from 5 to 30, with no matcher, command or guard source changed. I read the entry points of all six guards and found none that reads its host cap, so the larger value should not change their internal behavior. There are no blocking findings. The main gap is that several deny-capable guards remain at 10s, including `block-subagent-merge-without-grant` and `tasks-status-set-guard`, and the roughly 8s stall described in the PR nearly reaches that limit. No task spec was supplied, so I could not check the PR's success-criteria claims or its timing measurements against their source.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".claude/settings.json",
+   "line": 23,
+   "summary": "Deny-capable PreToolUse guards at 10s keep the same cancel-and-fail-open exposure that this PR fixes for the 5s ones.",
+   "details": "The PR selects guards by the old value (`timeout: 5`), but the failure it describes is a host stall that slows every hook on a call. It reports a tool call starting about 8s after its hooks did, which leaves only about 2s of margin under a 10s cap.\n\nDeny-capable guards still at `\"timeout\": 10` in the HEAD `.claude/settings.json`:\n\n- `block-subagent-merge-without-grant.ts` (this line). It is the only gate on a subagent calling `session_pr_merge`, and it is a local grant-store check.\n- `tasks-status-set-guard.ts`. Its own CLI read has `timeout: 8000`, so only about 2s remains for spawn and imports even before a stall.\n- `check-generated-file-edit.ts`.\n- `block-nested-fork-dispatch.ts` and `check-task-spec-read.ts` are also at 10s. The guard index describes them as gates, but I did not read their source.\n\nThis is non-blocking because the PR explicitly limits itself to the six 5s guards, and the cited `hook_cancelled` counts cover only two of them. **Suggested follow-up:** query the same `hook_cancelled` rows for the 10s and 15s deny guards, then set one floor for the whole deny class."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".claude/settings.json",
+   "line": 118,
+   "summary": "The 30s value carries no rationale in the file, and none of the changed entries explains why it exceeds the measured hook cost.",
+   "details": "The guards run in 29-143ms, so a later reader could reasonably see `\"timeout\": 30` as oversized and trim it back to 5, bringing back the fail-open. The reason (a cancelled PreToolUse hook permits the action, and host stalls exceed 5s) appears only in the PR body and the task record.\n\nThis file already uses `_comment` to justify timeout choices, for example on the dispatch-intent gate (`Timeout=30 ... matched to parallel-work-guard.ts's timeout`) and on `stamp-ask-conversation.ts` (`Timeout=5 (not the siblings' 20)`).\n\n**Suggested fix:** add a short `_comment` on one of the changed entries, such as `block-git-gh-cli`, saying that 30s is stall headroom for deny guards and not a cost budget. A parity-style test asserting a minimum timeout for standalone deny guards would be stronger, but is a separate task."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".claude/settings.json",
+   "line": 100,
+   "summary": "NEEDS VERIFICATION: could a stall longer than 30s still fail these guards open without any Minsky-side signal?",
+   "details": "Raising the cap makes cancellation rarer, but a cancelled guard still permits the action. The guards I read write their fire-log row at the end of the run, so a process killed mid-run leaves no row. `docs/architecture/hooks/guard-health-tracker.md` also lists out-of-process deaths under \"Does NOT cover\".\n\nThe PR says `hook_cancelled` rows are ingested to prod, with data through 2026-09-13. The incident is dated 2026-12-18. I could not verify whether that ingest is still current, or whether anything alerts on those rows.\n\nIf nothing does, a useful follow-up is to feed `hook_cancelled` events for deny-class guards into the guard-health summary as a structured failure kind. That would also show whether 30s was enough."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/hooks/require-session-for-main-workspace-edits.ts",
+   "line": 200,
+   "summary": "NEEDS VERIFICATION: the main-workspace edit guard reads only `file_path`, so `NotebookEdit` calls may never be denied.",
+   "details": "The matcher is `Edit|Write|NotebookEdit` and `FILE_EDITING_TOOLS` includes `NotebookEdit`, but the entry point reads only `input.tool_input.file_path`. To my knowledge, Claude Code's `NotebookEdit` passes its target as `notebook_path`. If so, `filePath` is `undefined` and `checkFilePathDenial` returns `{ denied: false }` at `if (!filePath)`, so a notebook edit in the main workspace is allowed regardless of timeout.\n\nI could not confirm the harness payload shape from this repository. This PR does not touch the code, so it belongs in a follow-up: check a real `NotebookEdit` payload and fall back to `notebook_path` if confirmed."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 361087,
+  "completionTokens": 5659,
+  "cachedTokens": 254752,
+  "totalTokens": 366746
+ }
+}

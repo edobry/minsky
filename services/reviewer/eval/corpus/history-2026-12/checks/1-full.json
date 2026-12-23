@@ -1,0 +1,28 @@
+{
+ "id": 1,
+ "variant": "full",
+ "pr": 3923,
+ "at": "2026-12-23T06:41:00.674Z",
+ "seconds": 25,
+ "verdict": "REAL-SERIOUS",
+ "kind": "concurrency",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: concurrency | src/mcp/boot-persistence-wiring.ts:170 returns null for an unregistered provider, and packages/domain/src/composition/container.ts calls notifyRecovered only from retryDeferred for degraded keys, so a healthy first initialization never re-triggers a pending site. src/cli.ts skips eager init for stdio and src/commands/mcp/start-command.ts starts it unawaited before wiring the jobs and scheduler; its own prod-state comment records this race occurring (8 failures against 8 successes). The new gate in wireKnowledgeScheduler (src/mcp/boot-persistence-consumers.ts) bypasses the in-memory fallback still present in src/commands/mcp/scheduler-wiring.ts, so when the race is lost a configured scheduler never starts, while the startup jobs, which already failed in this race, lose their warning. The fixtures in src/mcp/boot-persistence-test-fixtures.ts await initialize() before wiring, so the tests do not cover it.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/mcp/boot-persistence-wiring.ts",
+   "line": 170,
+   "side": "RIGHT",
+   "summary": "On stdio boot, persistence that is not registered yet is treated like a degraded one, so a site waits for a recovery event that a healthy database never produces.",
+   "details": "livePersistence() returns null when container.has(\"persistence\") is false, and wireOnPersistence then leaves the site pending until onRecovered fires. The container calls notifyRecovered only from retryDeferred, which runs only for keys in deferredKeys. A key that initializes healthily through resolveAllRegistrations never notifies.\n\nFor stdio, src/cli.ts skips the eager init, and start-command.ts starts container.initialize() in the background without awaiting it. It then reaches the startup jobs and wireKnowledgeScheduler. If the database connection is slower than the remaining boot steps, these sites stay pending for the life of the process. The comment beside the prod-state refresh in start-command.ts records this race happening at that call site (8 failures against 8 successes).\n\nThe knowledge scheduler is the main regression: buildScheduler still has an in-memory fallback for an absent provider, but the new livePersistence gate returns before it is reached, so configured scheduled syncs never start. The three startup jobs did not run in this race before either, but container.get() threw and reached their log.warn handlers. Now only a log.debug promises wiring on recovery.\n\nSuggested fix: wait for the initial registration (for example with waitForPersistenceReady) before the first attempt, or have the container notify when initialize() completes with a healthy key. Add a test that wires the sites before initialize() resolves with a healthy provider."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 294125,
+  "completionTokens": 2934,
+  "cachedTokens": 192081,
+  "totalTokens": 297059
+ }
+}

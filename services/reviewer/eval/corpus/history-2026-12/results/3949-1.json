@@ -1,0 +1,36 @@
+{
+ "pr": 3949,
+ "merge": "a90c6a59f3d7e9b67552bc4ab85efab54d5d1272",
+ "run": 1,
+ "at": "2026-12-23T05:53:37.677Z",
+ "seconds": 30,
+ "files": 11,
+ "additions": 25,
+ "deletions": 14,
+ "diffChars": 9828,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues in this 11-file refactor. The shared `sleep` is a plain ref'd `setTimeout` promise, identical to each copy it replaces, and the delay expressions and injection seams are unchanged in the diff. The `./sleep` subpath is exported, both `packages/domain` and `services/reviewer` declare `@minsky/shared`, and the reviewer Dockerfile copies `packages/shared/src`, so the new runtime import should resolve in the deployed image. Two non-blocking notes: a shadowed `sleep` name in `openai-responses-client.ts`, and no reported typecheck for `packages/domain` or `services/reviewer`. Coverage gaps: no task spec was available, I did not sweep the repo for leftover `sleep` copies, and I checked `postgres-retry.ts` and `github-pr-operations.ts` from the diff only.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/openai-responses-client.ts",
+   "line": 341,
+   "summary": "The new module-level `sleep` import is shadowed by the existing `const sleep` inside `createResponsesChatClient`, so `defaultSleep` now exists only to avoid a self-reference.",
+   "details": "`import { sleep } from \"@minsky/shared/sleep\"` now shares a name with the local `const sleep = options.sleep ?? defaultSleep` inside `createResponsesChatClient`. Behaviour is correct today, because the local resolves through the `defaultSleep` alias.\n\nThe risk is a later cleanup. `const defaultSleep = sleep` looks redundant, and inlining it to `options.sleep ?? sleep` would refer to the local binding in its own temporal dead zone. That throws a `ReferenceError` whenever no `sleep` option is injected, which is the production path. Tests that inject `sleep` would not catch it.\n\nOptional fix: drop the alias and rename the local, for example `const sleepFn = options.sleep ?? sleep`. This matches the shape `pollForMergeableStatus` uses in `github-pr-operations.ts`. This is a naming and readability preference, not a defect."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/at-merge-sync.ts",
+   "line": 42,
+   "summary": "NEEDS VERIFICATION: were `services/reviewer` and `packages/domain` typechecked after the merge with main?",
+   "details": "The PR's execution evidence lists only `bun run typecheck:scripts`. Nine of the eleven changed files are under `packages/domain/src` or `services/reviewer/src`. The root `package.json` has a separate `typecheck:packages` script for `packages/domain`, and `services/reviewer/package.json` has its own `typecheck` script. Neither is reported as run.\n\nI found no type error by reading. `sleep` is declared `(ms: number): Promise<void>`, which matches every injected-seam type it now fills (`delay`, `sleepFn`, `ResponsesClientOptions.sleep`). `./sleep` is present in the `exports` of `packages/shared/package.json`. I could not confirm whether CI covers both typechecks, so this is a question about evidence and not a claimed failure."
+  }
+ ],
+ "fileToolCalls": 26,
+ "usage": {
+  "promptTokens": 374859,
+  "completionTokens": 3912,
+  "cachedTokens": 233101,
+  "totalTokens": 378771
+ }
+}

@@ -1,0 +1,48 @@
+{
+ "pr": 3902,
+ "merge": "804226aca1d53fc363249b458fd8b17cb6c55c3d",
+ "run": 1,
+ "at": "2026-12-23T05:40:03.351Z",
+ "seconds": 73,
+ "files": 1,
+ "additions": 86,
+ "deletions": 16,
+ "diffChars": 8416,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core fix is sound: a named pipe with no reader makes the child's first stdout write raise EPIPE regardless of scheduling, and asserting exit code 0 is stricter than the old check. One blocking issue remains: the `startServingServer` and `findFreePort` docblocks still say the exit assertion depends on a readiness wait and cannot be told apart from a startup error, which this PR makes false. I also ask whether the \"exits before the server binds\" claim holds without `MINSKY_MCP_AUTH_TOKEN`, since the only pre-bind stdout write I found is conditional on a token. My file-read budget ran out before I had read all of `src/commands/mcp/start-command.ts`, so that point is a non-blocking question. Unread stderr in the first test is a further non-blocking diagnosability gap.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "tests/mcp/logger-broken-pipe-exit.test.ts",
+   "line": 148,
+   "lineEnd": 162,
+   "side": "RIGHT",
+   "summary": "The `startServingServer` and `findFreePort` docblocks still describe the old design, and this PR makes both false.",
+   "details": "The first test no longer calls `startServingServer()`, but that helper's docblock was left unchanged. It still says:\n\n> Waiting for the ready marker is not politeness, it is what makes the exit assertion mean something (PR #2991 R1). [...] the child then exits on a bind error, which is indistinguishable from the exit this test asserts. Requiring readiness FIRST removes that reading entirely: a process that never bound fails here [...] instead of passing the assertion below.\n\nAfter this PR:\n- The exit assertion has no readiness wait. The only remaining caller is the stay-alive control test.\n- A bind-error exit is now distinguishable, because `expect(exit).toEqual({ code: 0, signal: null })` rejects exit code 1.\n\nThe `findFreePort` docblock (around lines 133-136) has the same problem. It says a `--port 0` validation exit \"looks EXACTLY like the exit this test is asserting\". The new file header says the opposite: that error exits 1 and the assertion rejects it.\n\nThe file now argues both that readiness is required for the exit assertion to mean anything and that no readiness wait is needed. A maintainer who trusts the older text could put the readiness wait back, which would restore the mt#4886 flake.\n\n**Fix:** reword both docblocks. `startServingServer` now serves only the control test, where readiness ensures the 12s stay-alive window observes a serving process. The `--port 0` ambiguity is now resolved by the exit code."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/mcp/logger-broken-pipe-exit.test.ts",
+   "line": 273,
+   "lineEnd": 277,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: is \"the exit comes before the server binds, so the port race does not apply here\" true when `MINSKY_MCP_AUTH_TOKEN` is unset?",
+   "details": "In the parts of `src/commands/mcp/start-command.ts` I could read, the only stdout write before the bind is conditional on auth:\n\n- Line 480: `log.cli(\"HTTP MCP auth: bearer-token required ...\")` runs only when a token is configured. The `else` branch uses `log.warn`, which does not go to stdout in the default HUMAN mode (`resolveDiagnosticSink` returns `\"stderr\"` or `\"discard\"`).\n- The next `log.cli` calls I found (`\"Minsky MCP Server started with HTTP transport\"` and the lines after it) are inside `onListening`, so they run **after** the bind.\n- On `EADDRINUSE` without `--local-daemon`, the server calls `log.cliError(...)`, which writes to stderr, and then `exit(1)`.\n\nIf there is no other earlier stdout write, a tokenless environment such as CI would first hit EPIPE after binding. Losing the `findFreePort()` race would then exit 1 and fail `expect(exit).toEqual({ code: 0, signal: null })`. This test also no longer has the `READY_ATTEMPTS` retry that used to absorb that race.\n\nI could not settle this. My file-read budget ran out before I had covered all of `start-command.ts`, and the PR's own probe reports `port taken: exit 0`. However, the child inherits `...process.env`, so that probe would also give exit 0 on a machine that has a token set.\n\n**Question:** was the port-taken probe run with `MINSKY_MCP_AUTH_TOKEN` unset? If the result depends on the token, either set a dummy token in the child's env for this test, which makes the pre-bind write deterministic, or correct the comment and retry on a port conflict."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/mcp/logger-broken-pipe-exit.test.ts",
+   "line": 338,
+   "side": "RIGHT",
+   "summary": "The first test never reads the child's stderr, so a startup failure shows only an exit code with no cause.",
+   "details": "`spawnServer({ readerlessStdout: true })` pipes stderr, but nothing in the first test consumes it. The old path went through `spawnAndAwaitReady()`, which attached `data` listeners to stderr.\n\nIf the child now fails for an unrelated reason (config validation, port in use, import error), the only output is a mismatch such as `{ code: 1, signal: null }` against `{ code: 0, signal: null }`. The explanatory text is left unread in the pipe. This test has a history of failures that were hard to diagnose in CI, so the missing cause matters.\n\n**Suggestion:** collect stderr into the observed result and include it in the thrown or asserted value when the exit is not `{ code: 0, signal: null }`. Draining it also removes any chance of the child blocking on a full stderr pipe."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 515197,
+  "completionTokens": 8369,
+  "cachedTokens": 413023,
+  "totalTokens": 523566
+ }
+}

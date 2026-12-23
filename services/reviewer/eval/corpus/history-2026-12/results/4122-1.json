@@ -1,0 +1,91 @@
+{
+ "pr": 4122,
+ "merge": "d149219f5106ec6a5a1f12c2a71478bb2f583384",
+ "run": 1,
+ "at": "2026-12-23T05:20:47.909Z",
+ "seconds": 79,
+ "files": 19,
+ "additions": 3238,
+ "deletions": 12,
+ "diffChars": 143165,
+ "event": "REQUEST_CHANGES",
+ "summary": "The trust boundary, identity proof and bounded history read look careful, but the recommendation gives wrong guidance in reachable cases. An unreported allowance yields the summary `Cannot rank yet: .` and asks for demand already supplied, and demand above 100 points returns a `wait` that can never succeed. A Codex catalog with more than 16 visible models makes eligibility reject the whole request, including a healthy Claude account. `docs/conductor-capacity.md` also still says eligibility has no CLI or MCP surface. These four need fixing before merge. No task spec was provided, so I reviewed against the PR description, and I did not check the history query against the database schema or run any tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/recommendation.ts",
+   "line": 720,
+   "lineEnd": 727,
+   "side": "RIGHT",
+   "summary": "An unreported allowance gives an empty explanation (`Cannot rank yet: .`) and tells the caller to supply demand they already supplied.",
+   "details": "This push makes an allowance the latest answer omits `window-unreported`, so the option becomes `unknown` and the decision becomes `needs-evidence`. Two consumers of that reason code were not updated:\n\n- **`nextCheck` (lines 723-726):** it tests `reasons.some((c) => c.startsWith(\"evidence-\"))`. `window-unreported` and `no-windows` do not match, so the answer is `{ at: null, reason: \"supply-demand\" }`, and any `nextCheckHint` is dropped.\n- **`summaryOf` (line 578):** it filters with `/^(evidence|demand|model-scope)/`, which excludes the same two codes.\n\n**Scenario:** this is the PR's own test, \"an allowance the latest answer omitted is unknown, never a fit\". Demand is stated for both windows and evidence is fresh, so the only reason is `window-unreported`. The default concise answer is then `Cannot rank yet: .` with `nextCheck.reason = \"supply-demand\"`. The caller is sent to fix an input that is already complete, when the real remedy is a refresh. The test asserts only `fit`, `decision` and `reasons`, so it misses this.\n\n`model-scope-unknown` alone also falls through to `supply-demand`, which is wrong for the same reason.\n\n**Fix:** classify reason codes once, for example with an exhaustive map from `ReasonCode` to remedy. Use it for both `nextCheck` and the summary. Assert `nextCheck` and `summary` for the `window-unreported`, `no-windows` and `model-scope-unknown` cases."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/recommendation.ts",
+   "line": 706,
+   "lineEnd": 719,
+   "side": "RIGHT",
+   "summary": "Demand larger than a whole allowance returns `wait` until renewal, although no renewal can ever make it fit.",
+   "details": "The `wait` branch computes `waitUntil` from the reset times of the exceeding windows. It never checks whether the demand would fit an empty window.\n\n**Scenario:** `--workers 64 --demand '{\"all/300\":5,\"all/10080\":1}'` needs 320 points of the session allowance. `evaluateWindow` marks that window `exceeds`. The answer is `wait`, with `waitUntil` set to the session reset and `nextCheck: window-renews`. After the reset, usage is 0% and 320 > 100 still exceeds, so the caller gets the same answer with a new time, indefinitely.\n\nWorker count goes up to 64 and demand has no upper cap, so ordinary input reaches this. `docs/conductor-recommend.md` presents `waitUntil` as the time to wait for, so the recommendation is misleading.\n\n**Fix:** when `demandPercent[bound] > 100` for a window, treat that option as never clearing. Exclude it from the `waitUntil` candidates. If no option can clear, return a distinct reason code such as `demand-exceeds-allowance`, and point the caller to fewer workers. Add a test with demand above 100 points."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/codex-catalog.ts",
+   "line": 24,
+   "side": "RIGHT",
+   "summary": "The catalog reader accepts up to 256 models, but eligibility rejects a candidate with more than 16, so a 17-model Codex catalog breaks the whole command, including Claude.",
+   "details": "`CATALOG_MAX_MODELS = 256` caps catalog entries, and `modelsFromCatalog` returns every visible slug. `capacity-recommend.ts` passes that list unchanged to `fromVerifiedAccount(client.handle, verified, clientModels)`.\n\nIn `packages/domain/src/capacity/eligibility.ts`, `MAX_MODELS = 16` and `validCandidate` requires `models.length <= MAX_MODELS`. One candidate over the limit makes `validRequest` false for the **entire** request.\n\n**Scenario:** the local Codex client lists 17 or more visible, API-available models. Every `capacity.recommend` call that assesses Codex returns `{ kind: \"rejected\", reason: \"eligibility-rejected\", eligibility: \"invalid-request\" }`. That holds even for a healthy Claude account, or a pin on `claude/sonnet`. `--models` does not help, because by design it adds exclusions and leaves the candidate's model list intact. More than 64 excluded models would also break `MAX_POLICY_ENTRIES`.\n\nThe catalog is external and changes at run time, so its size is outside this repo's control. The module's contract says an unusable catalog leaves Codex unknown, not that it disables the other provider.\n\n**Fix:** share one limit between the two modules. Either treat more than `MAX_MODELS` usable slugs as `catalog-unavailable`, or raise the eligibility limits to match. Add a command test with 17 visible models that shows Claude is still recommended."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-capacity.md",
+   "line": 270,
+   "lineEnd": 273,
+   "summary": "`docs/conductor-capacity.md` still says `resolveEligibility` has no CLI or MCP surface, which this PR makes false.",
+   "details": "The section \"Routing eligibility policy (domain contract)\" says: \"It is a pure domain function with no CLI or MCP surface yet\" and \"A later ranking layer consumes its output.\"\n\nThis PR adds that ranking layer (`buildRecommendation`) and exposes the result as `capacity.recommend` on both the CLI and MCP.\n\nThe same section describes `verified` as \"the exact object `verifyClaudeAccount` / `verifyCodexAccount` returned\". The PR adds `verifyNativeClaudeAccount` and `verifyNativeCodexAccount` as issuers whose proofs are also accepted, and the new command uses only those.\n\n**Fix:** update both statements and link to `conductor-recommend.md`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/recommendation.ts",
+   "line": 16,
+   "lineEnd": 18,
+   "side": "RIGHT",
+   "summary": "The module header documents the old ranking order, with paid fallback ahead of unknown.",
+   "details": "The header says: \"Order: fit class (fits, tight, paid fallback, unknown, exceeds)\". The `CLASS` table has `unknown: 2` and `\"paid-fallback\": 3`, and both the PR description and `docs/conductor-recommend.md` agree with the table. The ranking fix in this push left the header behind.\n\nThis ordering decides whether money is offered before evidence is requested, so the header should match. Swap the two terms."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/recommendation.ts",
+   "line": 438,
+   "lineEnd": 445,
+   "side": "RIGHT",
+   "summary": "`supportedWorkers` returns 64 when demand is unbounded, although the field is documented to be null in that case.",
+   "details": "`RankedOption.supportedWorkers` is documented as \"null when unbounded or not computable\". `supportedWorkersOf` starts at `best = MAX_WORKERS` and returns it unchanged when every window has zero stated demand. It also returns 64 when the real supported count is higher.\n\nA `--detail` reader cannot tell \"exactly 64\" from \"capped\" or \"unbounded\". Return `null` when no window constrains the count, or document the value as capped at 64."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/capacity-recommend.ts",
+   "line": 275,
+   "lineEnd": 291,
+   "side": "RIGHT",
+   "summary": "The Codex catalog is checked before the session, so a machine without Codex reports `catalog-unavailable` instead of `no-local-client`.",
+   "details": "For Codex, `deps.codexModels()` runs first and a null result does `continue` before `requestFor` is called. On a machine with no Codex client, both the catalog and the session are missing. The user is told the catalog is unavailable, which suggests a broken client, when the accurate reason is `no-local-client`.\n\nThe test for the no-session case injects a working catalog, so it does not cover this. Calling `requestFor` first gives the more specific reason and skips a needless file read."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/recommendation.ts",
+   "line": 720,
+   "side": "RIGHT",
+   "summary": "`evidence-conflict` cannot be produced from a real eligibility answer, so disagreement between fresh sources is never detected.",
+   "details": "`evaluateWindow` emits `evidence-conflict` when `w.gaps` includes `conflicting-evidence`. In `advice.ts`, `toConstraint` raises that gap only when a demand value is supplied: `demand.value === null ? [] : ...`. `windowsFor` in `eligibility.ts` calls `adviseCapacity` without demand, so the gap never appears.\n\nIf an account has two fresh sources that disagree, this builder judges the fit on the current source alone, while `capacity.assess` would report the fit as unknown. The live cache allows one source per provider today, so the command is not affected. Other callers of the exported builder could be. Either detect the conflict from per-source readings, or remove the code and document the single-source assumption."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 535421,
+  "completionTokens": 9743,
+  "cachedTokens": 384312,
+  "totalTokens": 545164
+ }
+}

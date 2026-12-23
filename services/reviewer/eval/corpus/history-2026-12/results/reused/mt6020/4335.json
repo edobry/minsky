@@ -1,0 +1,39 @@
+{
+ "pr": "4335",
+ "merge": "3961c5c1d",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/persistence/unmerged-migration-guard.ts",
+   "line": 389,
+   "summary": "The override audit line and the \"check skipped\" notice go through `log.warn`, which discards them in the CLI and in any terminal run, so a live database can be changed with no record.",
+   "details": "`refuseUnmergedMigrationsAtStart` passes `(line) => log.warn(line)` as `say`. That callback carries the two messages that explain why an unmerged migration was let through:\n\n- the `override active ... Applied to: ...` audit line\n- the `These migrations were not compared with origin/main` notice\n\nIn `packages/shared/src/logger.ts`, `resolveDiagnosticSink` returns `\"discard\"` in the default HUMAN mode in two cases, and `emitDiagnostic` then drops the line:\n\n- **One-shot commands.** `src/cli.ts` calls `setProcessRole(\"one-shot-command\")` before anything else. With `MINSKY_AUTO_MIGRATE=1 MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1`, an ordinary `minsky <cmd>` that initializes persistence applies the unmerged migration to a live database and writes no audit line, even when stderr is redirected.\n- **stderr is a terminal.** The refusal text tells the operator to run `MINSKY_SKIP_UNMERGED_MIGRATION_CHECK=1 bun services/reviewer/scripts/migrate.ts` and says \"(this is logged)\". Run by hand, `log.warn` drops the line, and the script only prints its generic success message. `reconcile-schema.ts --execute` and a Reviewer started by hand behave the same way.\n\nThis contradicts three statements: \"this is logged\" in the refusal, the updated `docs/persistence-configuration.md` (\"audit-logged ... by a starting process to its log\"), and the PR description (\"The check then says so in the log\"). The `persistence migrate` path is not affected, because it uses `log.cli`.\n\nThe reverse case also breaks the docblock's claim that the output never reaches standard output. With `MINSKY_LOG_MODE=STRUCTURED` or `ENABLE_AGENT_LOGS=true`, `log.warn` goes to the agent logger on **stdout**.\n\n**Suggested fix:** use a channel that always writes to stderr. `log.cliWarn` does this: `programLogger` lists `warn` in `stderrLevels`, whatever the mode or process role. It also increments `cliOutputLineCount`, which the CLI bridge reads to decide whether to render a command's result, so check that effect or write through a stderr sink that does not count. Injecting `say` into `refuseUnmergedMigrationsAtStart` would let a test check the override and skipped cases directly, without spying on the logger."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/integration/unmerged-migration-guard.integration.test.ts",
+   "line": 209,
+   "lineEnd": 243,
+   "side": "RIGHT",
+   "summary": "The new tests do not cover the override or the skipped check on the two startup paths.",
+   "details": "The added cases cover refusal on a live server and acceptance on a throwaway one. None of them sets `MINSKY_SKIP_UNMERGED_MIGRATION_CHECK` for `startMinsky` or `startReviewer`, and none runs those paths where `origin/main` is unavailable.\n\nThose are the two branches where an unverified migration is applied to a live database, and where the operator message is lost (see the blocking finding). An injected `say` callback on `refuseUnmergedMigrationsAtStart` would let a test assert on the reported line as an explicit output."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/persistence/postgres-migration-operations.ts",
+   "line": 749,
+   "summary": "`runPostgresSchemaMigrationsForBackend` still bootstraps and migrates an explicit connection without the unmerged-migration check.",
+   "details": "The PR description says two other ways had no such check. This exported function is another one: it runs `bootstrapFreshPostgres` and then `migrate(db, { migrationsFolder })` without calling the guard. It is exposed through `runSchemaMigrationsForBackend` in `packages/domain/src/persistence/migration-operations.ts`.\n\nI did not find a caller. The `persistence migrate --to` handler in `src/adapters/shared/commands/persistence.ts` does not use it, but I could not search the whole repository. The function predates this PR, so this does not block.\n\nAs a follow-up, either delete it if it is unused or call `refuseUnmergedMigrationsAtStart(sql, migrationsFolder, MINSKY_MIGRATIONS)` before its bootstrap."
+  }
+ ],
+ "summary": "The refusal is placed correctly: both startup paths check before the bootstrap or `migrate()`, and the module move keeps the existing check's logic. One problem blocks the merge. The startup path reports the break-glass override and the skipped check through `log.warn`, which the shared logger discards for every one-shot CLI process and whenever stderr is a terminal. An unmerged migration can therefore reach a live database with no audit record, although the refusal text and the docs say it is logged. I also noted missing tests for those two branches and an older unguarded function, `runPostgresSchemaMigrationsForBackend`. No task spec was provided, I did not run any tests, and I did not read `services/reviewer/src/server.ts` or `.github/workflows/deploy-reviewer.yml`.",
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 581149,
+  "completionTokens": 7387,
+  "cachedTokens": 423243,
+  "totalTokens": 588536
+ },
+ "promptChars": 94148
+}

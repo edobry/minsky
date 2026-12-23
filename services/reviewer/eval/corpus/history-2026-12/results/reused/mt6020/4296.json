@@ -1,0 +1,42 @@
+{
+ "pr": "4296",
+ "merge": "bd82a4675",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/claude-cli-provider.ts",
+   "line": 339,
+   "lineEnd": 345,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a burst of parallel CLI runs hit a transient 429 that is then misreported as \"plan has no usage left\"?",
+   "details": "`parseResult()` maps every `api_error_status === 429`, and any text matching `/rate limit/i`, to `SubscriptionUsageLimitError`. That class is documented in `subscription-limit-error.ts` as \"retrying immediately cannot succeed\", and `runWithFallback()` in `reviewer-routing.ts` treats it as plan exhaustion: it moves to the next provider, or throws `all_reviewers_out_of_usage` when none is left.\n\nWhile the queue existed, this process ran at most one Claude review at a time, so a short-lived request-rate or concurrency 429 caused by the reviewer itself was unlikely. This PR removes that limit. In the PR's own scenario (ChatGPT plan used up, 18 reviews in flight), a transient 429 on some of those runs would drop those reviews with a \"no plan usage left\" message although usage remains. The README says failed runs are not retried on the Claude plan, and that this detection \"has not yet been observed against a real limit\".\n\nI could not verify whether the plan or CLI returns transient 429s at this concurrency, or whether the CLI absorbs them with its own retries. The PR also states that many real Claude reviews at once is UNVERIFIED. Question for the author: does a burst of real runs produce 429s with usage remaining? If so, distinguish a transient rate limit from an exhausted plan, for example with a separate `code` on the error and a bounded retry with backoff."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/claude-cli-provider.ts",
+   "line": 504,
+   "lineEnd": 505,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: the \"any number of reviews may run at once\" comment lists per-review resources but omits the shared Claude sign-in state and host memory.",
+   "details": "The new comment justifies unbounded concurrency because each review has its own process, scratch directory, relay and time limit. I checked those four and they are per review: `mkdtemp` in `realScratch`, `port: 0` plus a random secret in `startToolRelay()`, and an `AbortController` per `runOnce()`.\n\nTwo things are still shared:\n\n- **Sign-in and config state.** `CLAUDE_CHILD_ENV_ALLOWLIST` passes the same `HOME`, `XDG_CONFIG_HOME` and `CLAUDE_CONFIG_DIR` to every child, so all concurrent `claude` processes use one credential and config location. If the CLI refreshes a login token or rewrites its config during a run, parallel processes could race. I could not verify how the CLI handles this. The live check used a fake `claude`, so it could not exercise it.\n- **Memory.** The PR measured about 205 MB for one trivial run. At 18 reviews that is roughly 3.7 GB on the operator's Mac, and the PR says a real review was not measured.\n\nThe lack of a cap is recorded as the operator's decision, so I am not asking for one. Please confirm with a small burst of real runs (the post-merge `/health` check is a natural place), and have the comment name the shared sign-in so it does not read as full isolation."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "services/reviewer/src/claude-cli-provider.ts",
+   "line": 10,
+   "lineEnd": 12,
+   "summary": "The module header still says the child has \"no MCP servers\" and \"No file tools\", which contradicts the code.",
+   "details": "The header states: \"no settings sources and no MCP servers ... No file tools: the reviewer sees the prompt and nothing else.\" `runClaudeCliReview()` starts a relay and writes an MCP config whenever `request.fileTools` is set, and `callAnthropic()` in `providers.ts` supplies it whenever tools are available. The `DEFAULT_CLAUDE_EFFORT` comment has the same stale premise (\"when it has no file tools, which is this path's situation\"). This PR did not introduce either statement. Since it adds a new isolation statement to the same file, correcting both here or in a follow-up would keep the file consistent."
+  }
+ ],
+ "summary": "I found no blocking issues. The queue removal preserves the body of `runClaudeCliReview()`, and the scratch directory, relay port and secret, call counter, and abort timer are all created per review; chunks of one review still run sequentially. Two non-blocking questions remain about real parallel load: whether a transient 429 would be misreported as an exhausted plan, and whether concurrent `claude` processes safely share one sign-in and the host's memory. The PR itself says many real Claude reviews at once is unverified, so the post-merge `/health` check matters. No task spec was available, so I reviewed against the PR description only, and I did not check `server.ts`, `sweeper.ts` or `review-worker.ts`.",
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 436475,
+  "completionTokens": 5483,
+  "cachedTokens": 311089,
+  "totalTokens": 441958
+ },
+ "promptChars": 59917
+}

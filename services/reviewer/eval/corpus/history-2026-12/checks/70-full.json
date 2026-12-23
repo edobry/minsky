@@ -1,0 +1,29 @@
+{
+ "id": 70,
+ "variant": "full",
+ "pr": 4008,
+ "at": "2026-12-23T07:04:00.002Z",
+ "seconds": 19,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | The new cockpit-android/README.md lines 139-150 allow any Railway or custom domain, name only the Android pairing variables, and say \"Nothing else changes\". In src/cockpit/server.ts the `isPublicDeployment` branch defaults rpID to `cockpit-preview-production.up.railway.app` and derives the origin from it, and src/cockpit/passkey-auth.ts uses both in registration and login, so sign-in fails on any other hostname; services/cockpit/src/server.ts, its Dockerfile and infra/index.ts set no override. The effect is limited to an incomplete document: the code is unchanged, the existing default Railway hostname works, and the failure is visible and fixed by setting environment variables. docs/architecture/cockpit.md (\"Relying-party id\") already documents those variables and the need to re-enroll passkeys.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/README.md",
+   "line": 139,
+   "lineEnd": 150,
+   "side": "RIGHT",
+   "summary": "The Railway move steps omit MINSKY_COCKPIT_RP_ID / MINSKY_COCKPIT_ORIGIN and then say \"Nothing else changes\", which is wrong for any hostname other than the hardcoded default.",
+   "details": "Step 1 allows any Railway-provided or custom domain but names only the Android pairing variables. In src/cockpit/server.ts the public deployment's rpID defaults to `cockpit-preview-production.up.railway.app`, and the origin is derived from it. src/cockpit/passkey-auth.ts uses both values for registration and login. On another hostname the browser rejects the passkey ceremony, so nobody can sign in until the variables are set. The assetlinks.json check in step 2 still passes, so it does not reveal the problem.\n\nFix: add a step to set `MINSKY_COCKPIT_RP_ID=<domain>` (and `MINSKY_COCKPIT_ORIGIN` if it is not `https://<domain>`), state that passkeys must be re-enrolled when the rpID changes, link to the \"Relying-party id\" note in docs/architecture/cockpit.md, and reword \"Nothing else changes\"."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 212502,
+  "completionTokens": 2270,
+  "cachedTokens": 124887,
+  "totalTokens": 214772
+ }
+}

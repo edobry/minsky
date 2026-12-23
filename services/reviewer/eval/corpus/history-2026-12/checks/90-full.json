@@ -1,0 +1,28 @@
+{
+ "id": 90,
+ "variant": "full",
+ "pr": 3870,
+ "at": "2026-12-23T07:09:50.034Z",
+ "seconds": 11,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | This change added the `session-end-common.ts` row at docs/architecture/hook-module-inventory.md:436 under \"Real domain importers\", but .minsky/hooks/session-end-common.ts:12-13 imports only `node:os` and `node:path`, and the file never mentions the domain package. The last test in .minsky/hooks/hook-module-inventory.test.ts checks only the Divergence table against the derived imports, so nothing catches the false row. The effect is a wrong documentation row only: the module's immovable classification is correct and no runtime behaviour depends on this table.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hook-module-inventory.md",
+   "line": 436,
+   "side": "RIGHT",
+   "summary": "`session-end-common.ts` is listed under \"Real domain importers\" but imports no domain code.",
+   "details": "The module's only imports are `node:os` and `node:path` (.minsky/hooks/session-end-common.ts:12-13), and neither `packages/domain` nor `@minsky/domain` appears anywhere in the file. The row this change added to the \"Real domain importers\" table is therefore false. The inventory test does not catch it: `realImporters` is computed but only used for a count comparison and to derive the Divergence table, never compared with this table's rows. The effect is limited to documentation, since the module's immovable row and the totals are correct. Fix: delete this row."
+  }
+ ],
+ "fileToolCalls": 4,
+ "usage": {
+  "promptTokens": 25506,
+  "completionTokens": 1213,
+  "cachedTokens": 10695,
+  "totalTokens": 26719
+ }
+}

@@ -1,0 +1,48 @@
+{
+ "pr": "4316",
+ "merge": "4a3c413f4",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-008-attention-allocation-subsystem.md",
+   "line": 214,
+   "side": "RIGHT",
+   "summary": "ADR-008 §Router still documents detection-time policy consultation as live behaviour, and cites the Detection bullet this PR rewrote to say the opposite.",
+   "details": "This PR removes the only production caller of `isActionCovered`, as the PR body itself states. It also rewrites the Detection bullet and the \"Policy as transport\" note to match. The third description of the same mechanism, in §Router, was left untouched:\n\n> For emit sites that consult policy at detection time (see §The 8-stage lifecycle, Detection), phase-1 consultation has already happened before any Ask exists — the router's phase 1 then only sees the uncovered residue from those sites. Detection-time consultation passes explicit action tokens rather than deriving tokens from the ask title...\n\nAfter this change no such emit site exists. The cross-reference now lands on a paragraph that says a session commit is *not* a detection site and that consulting policy first only hid the asks. A reader of §Router would conclude that the router sees a pre-filtered residue, when it now sees every `authorization.approve` ask.\n\n**Fix:** delete the bullet, or mark it as historical (e.g. \"`sessionCommit` did this until mt#4926; no emit site consults policy at detection time now\")."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/stale-suspended-close.ts",
+   "line": 136,
+   "side": "RIGHT",
+   "summary": "The sweep applies its 200-row oldest-first cap before filtering by kind, so asks it can never close hold batch slots permanently, and this PR adds commit asks to that group.",
+   "details": "`runStaleSuspendedAskCloseSweep` lists all `suspended` asks, sorts them oldest first, slices to `batchLimit`, and only then skips anything that is not `quality.review`. Asks of other kinds are never retired here, so they stay at the front of every pass. If 200 or more old non-review asks accumulate, no newer `quality.review` ask is ever examined, and the \"deferred to next pass\" log line is untrue.\n\nThe ordering predates this PR. Before it, though, commit-authorization asks drained through supersession, the 7-day TTL and parent-terminal closes. Now they are permanent occupants until someone closes them by hand. The PR body reports only four open today, so this is not an immediate failure.\n\n**Suggested fix:** now that a single kind is eligible, filter before the cap:\n\n```ts\nconst candidates = suspended.filter((a) => a.kind === KIND_QUALITY_REVIEW);\n```\n\nThen sort and slice `candidates`, and compute `deferred` from it. `scanned` and `untouched` would change meaning, so the tests that assert `untouched` for other kinds would need updating."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/policy.ts",
+   "line": 483,
+   "side": "RIGHT",
+   "summary": "The `isActionCovered` docblock still names `sessionCommit` as its example caller, although this PR removes that call.",
+   "details": "The docblock reads: \"For emit sites that know the action they are about to take (e.g. `sessionCommit`'s \\\"commit\\\"), this checks policy coverage BEFORE any Ask is created\". `sessionCommit` no longer calls it, and the PR body says the function now has no production caller.\n\nThe PR leaves the function to mt#3233 / mt#3715, which is a reasonable scope decision. The docblock does not say so, however, so a reader will look for a call site that is gone. A one-line note that it has been uncalled since mt#4926, with its disposition owned by those tasks, would be enough."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/router.ts",
+   "line": 561,
+   "side": "RIGHT",
+   "summary": "The `buildPolicyClosedEvent` comment cites the deleted `isCommitAuthAsk` and describes mt#4926 as future work.",
+   "details": "The comment says \"`isCommitAuthAsk` in `stale-suspended-close.ts` calls it 'a designed-for-purpose marker...'\", but this PR deletes that function. It also says \"mt#4926 owns removing the machine-filed emission entirely; once it lands, the type-level flip becomes correct and this field becomes uniformly false.\"\n\nThe PR body discloses the first point and defers `router.ts` to mt#3233 / mt#3715. It does not mention the second: the condition for the `ask.policy_closed` category flip is met when this PR merges. Please make sure one of those tasks explicitly carries that follow-up, since the comment is the only record of it I found in the files I read."
+  }
+ ],
+ "summary": "The code removal looks sound: `sessionCommit` no longer consults policy or files an Ask, the positional-parameter change is carried through the production caller and the session-commit tests I read, and the new tests run the real command and record every insert. One blocking documentation gap remains: ADR-008 §Router (line 214) still describes detection-time policy consultation as live and points to the Detection bullet this PR rewrote to say the opposite. Non-blocking notes cover the sweep's batch cap being applied before the kind filter, and stale comments in `policy.ts` and `router.ts`. No task spec was available, so SC/AT claims were not checked against one. I did not sweep `src/`, `services/` or `.minsky/hooks/` for other readers of the removed symbols, and I read only part of `src/cockpit/sweepers.ts`.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 825866,
+  "completionTokens": 7051,
+  "cachedTokens": 614741,
+  "totalTokens": 832917
+ },
+ "promptChars": 146554
+}

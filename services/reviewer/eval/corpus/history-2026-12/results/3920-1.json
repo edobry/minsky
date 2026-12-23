@@ -1,0 +1,92 @@
+{
+ "pr": 3920,
+ "merge": "a43563b7868000307e8a5886b3f1c5ee112581e3",
+ "run": 1,
+ "at": "2026-12-23T02:57:48.411Z",
+ "seconds": 80,
+ "files": 11,
+ "additions": 556,
+ "deletions": 625,
+ "diffChars": 178187,
+ "event": "REQUEST_CHANGES",
+ "summary": "Most of the id and date removal is careful, and the anchors kept for the two sessiondb guides resolve, but three rewrites damaged content. `cockpit-deeplinks.md` now states that short-id refs stay bare in the terminal, which the shipped linkifier contradicts. `communication-contract.md` corrects a quoted premise that this PR reworded, and its \"recurrence history\" section lost the history the always-loaded rule points to. Non-blocking items cover undated pool measurements, conflicting restart advice, an incident retold as if current, and a leftover dated narrative. Not covered: I had no repo-wide search for inbound links to the other renamed headings, and I did not check every \"not built yet\" statement against task state.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/rules-rationale/cockpit-deeplinks.md",
+   "line": 118,
+   "lineEnd": 124,
+   "side": "RIGHT",
+   "summary": "The rewritten text says `ask#N` / `mem#N` / `ws#N` refs stay bare in the terminal, but the short-id map that links them is already implemented.",
+   "details": "The PR turns this passage into present-tense fact, and the result is false at HEAD:\n\n- Lines 118-121: \"Only refs whose target is derivable from the label can be rewritten ... resolving a short id needs an id-set the display path cannot read. Those stay bare\".\n- Lines 26-28 (also rewritten here): the hook rewrites \"bare `mt#NNNN` and `PR #N`\" and \"Discipline still owns ... every ref whose target is not derivable from its label\".\n\nThe code does otherwise:\n\n- `.minsky/hooks/entity-linkify.ts` rewrites `ask#N` / `mem#N` / `ws#N` through `SHORT_ID_REF` and `resolveShortId()` when a map is supplied.\n- `.minsky/hooks/linkify-message-display.ts` calls `readShortIdMap()` and passes the result to `decideDisplay()` on every delta.\n- `.minsky/rules/cockpit-deeplinks.mdc` says \"An id in the map is linked; an id absent from it ... stays bare\".\n- `.minsky/rules/hook-observers.mdc` lists all five ref forms as rewritten.\n\nThe old text attributed closing the gap to a named follow-up task. The rewrite dropped that pointer and substituted \"A cached short-id → UUID map ... is the mechanism that closes it\". The paragraph now says both that short ids stay bare and that a map closes the gap, without saying the map exists.\n\n**Fix:** state that `mt#` / `PR #` are derived by string transform, and that short ids are linked through the out-of-band cached map, staying bare only when absent from it. Update lines 26-28 and the \"Status: built\" paragraph to match."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/rules-rationale/communication-contract.md",
+   "line": 332,
+   "lineEnd": 338,
+   "side": "RIGHT",
+   "summary": "The correction section quotes a \"premise above\" that this PR rewrote, so the quote no longer matches anything and the correction has lost its context.",
+   "details": "Line 332 says \"One premise above is corrected\" and quotes: _\"The family's only enforcement-tier fix is the wall-of-text detector … and it fired accurately elsewhere in the R6 session.\"_ This PR changed that premise (around line 278) to \"In the session that exposed this failure it fired accurately on other turns\". The quoted sentence no longer exists in the document, and \"the R6 session\" is not defined anywhere in it.\n\nThe rewrite also removed the sentence saying the defect was found by \"Replaying the R7 session\". As a result:\n\n- \"on that turn\" (line 336) has no antecedent.\n- The heading's \"Revisited after R7\" is unexplained.\n- A reader cannot tell that the 597-word / 854-word turn came from a different session than the one the premise describes.\n\nThe PR description says \"the later correction in the same section is unchanged\", but the diff rewrites that paragraph.\n\n**Fix:** quote the premise as it now reads, and say in one clause that the mis-measured turn came from replaying a later session in which a long turn-end report was not flagged."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/rules-rationale/communication-contract.md",
+   "line": 83,
+   "lineEnd": 89,
+   "side": "RIGHT",
+   "summary": "The \"recurrence history\" section no longer contains any recurrence history, though the always-loaded rule sends readers here for it.",
+   "details": "`.minsky/rules/communication-contract.mdc` says: \"Recurrence history (4x/14 days across 4 surfaces) + full rationale: `docs/rules-rationale/communication-contract.md §Decision artifacts lead with the decision`\". This document's own header also promises \"incident recurrence history\", and the heading still ends in \"— recurrence history\".\n\nThe PR replaced the only supporting evidence (four recurrences in 14 days, with their surfaces) with a general claim: \"the failure arises on every surface that obtains a decision\". That drops the frequency and count, and it is broader than what was observed. The PR description says no facts of substance were deleted.\n\n**Fix:** keep the bounded fact without ids or dates, for example: \"this failure recurred four times in 14 days, across chat reports, planning-gate output and RFCs, each time on a surface whose own fix did not exist yet\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/persistence-configuration.md",
+   "line": 111,
+   "lineEnd": 113,
+   "side": "RIGHT",
+   "summary": "The measurement dates were removed from the pool-budget inputs, so readers cannot judge how stale the values are, which is the risk this section warns about.",
+   "details": "The `POOLER_CLIENT_BUDGET` row used to say `max_connections = 120` was \"measured 2026-08-24\". It now states the value with no sign of when, or that, it was measured. The holder-count row became \"the last recorded measurement\", also undated.\n\nA few lines below, the same section says \"The value is only as fresh as the last time somebody ran the query\" and \"a stale reading copied forward into a new document reads as current\". The undated row now does that. The PR description discloses the dropped date for the holder row but not for the budget row.\n\nAn as-of date on a measurement is provenance, not change-history narrative. Suggest restoring \"(measured 2026-08-24)\" on both rows."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/persistence-configuration.md",
+   "line": 937,
+   "lineEnd": 938,
+   "side": "RIGHT",
+   "summary": "This sentence still says the no-attempt state \"calls for a restart\", which conflicts with the init-failure table row the PR changed to \"no restart is needed\".",
+   "details": "The PR changed the \"Configured, init failed\" row to \"no restart is needed — a later DB-backed call re-initializes the provider\". The edited sentence here keeps \"the first state calls for a restart\", where the first state is \"No attempt recorded\".\n\nIn `packages/domain/src/composition/container.ts`, `get()` calls `retryDeferred()` for any enrolled key, and a key with no prior attempt has `lastAttemptAtMs === null`, so the backoff gate does not block it. A provider with no recorded attempt therefore normally needs a DB-backed call, not a restart.\n\nThe restart advice predates this PR, but the PR edited this sentence and introduced the conflicting row. Suggest: \"the first state calls for a DB-backed call to trigger the retry (restart only if no attempt is then recorded)\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/rules-rationale/communication-contract.md",
+   "line": 111,
+   "lineEnd": 119,
+   "side": "RIGHT",
+   "summary": "The incident is now told in the present tense, so it reads as a current outage, and its duration was lost.",
+   "details": "Under `### The incident`, the text now opens \"The reviewer bot's OpenAI credits are exhausted, so every review 429s\". Read literally, that is a claim about current state. It described one past, resolved event.\n\nThe measured gap (\"roughly four hours\") also became \"hours later\", while `.minsky/rules/communication-contract.mdc` cites \"~4h of avoidable downtime\" and points here for full detail.\n\nPast tense without dates or ids would meet the PR's goal, for example: \"The reviewer bot's OpenAI credits were exhausted ... the operator found it roughly four hours later\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/pr-workflow.md",
+   "line": 276,
+   "side": "RIGHT",
+   "summary": "A dated incident narrative remains in `docs/pr-workflow.md`, contrary to the PR's claim that none is left.",
+   "details": "The final paragraph still reads \"The hook exists because three squash-merges landed on main on 2026-04-24 despite the policy being cited in every one of those bypass commit messages\". The PR description says the 11 files carry no change-history narrative and that \"No dates-as-narrative remain outside headings and example payloads\".\n\nEither reword it (for example, \"The policy alone did not prevent squash-merges, even when cited in the bypass commit message\") or correct the claim in the description."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/persistence-configuration.md",
+   "line": 49,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do any inbound links use the old slugs of the renamed headings that did not get a compatibility anchor?",
+   "details": "The PR dropped ids from 11 headings and added `<a id>` anchors for three. I confirmed that the anchor links in `docs/sessiondb-troubleshooting.md` and `docs/sessiondb-migration-guide.md` still resolve.\n\nI had no search tool, so I could not check the rest of the repo (ADRs, `docs/architecture/hooks/`, rules, code comments) for links to the other old slugs. Examples are the former slugs for \"Behavior When Initialization Fails at Boot\", \"Socket Inactivity Bound\", \"Boot-time init failure: re-initialization on use\" and \"Cockpit daemon: unhandled-rejection dispositions\".\n\nCould you run a repo-wide grep for `persistence-configuration.md#` and record the result?"
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 399592,
+  "completionTokens": 10004,
+  "cachedTokens": 231673,
+  "totalTokens": 409596
+ }
+}

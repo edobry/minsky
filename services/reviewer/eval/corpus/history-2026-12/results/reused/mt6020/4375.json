@@ -1,0 +1,34 @@
+{
+ "pr": "4375",
+ "merge": "4184e6eee",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/TerminalAskNotice.tsx",
+   "line": 57,
+   "lineEnd": 60,
+   "side": "RIGHT",
+   "summary": "The comment claims an ask with its own options never offered \"Request changes\", but option labels are free text, so the claim is unproven.",
+   "details": "The comment says an ask with its own options \"never offered 'Request changes'\". `AskOption.label` in `src/cockpit/web/widgets/AskDetail.tsx` is free text supplied by the producer, so a `quality.review` ask can carry `[\"Approve\", \"Request changes\"]`.\n\nIf such an ask is closed with `{approved: false}`, `resolveChosenOption` finds no `chosen` or `option` key. The ladder then falls to the `approval` rung and the page reads \"Denied\", which is the wording this PR sets out to fix.\n\nThe impact is limited. The cockpit's `composeResolvePayload` writes `{option, chosen}` whenever options exist, so this needs a response written by another path. The PR also states and tests the \"Denied\" behaviour as intended.\n\nSuggested change: reword the comment to the real reason, for example \"the page cannot tell which of the ask's own options a bare boolean meant, so it uses neutral words\". Passing the literal `\"authorization.approve\"` as a stand-in for \"use the plain words\" also hides that intent. Giving `defaultAnswerLabels` the ask (`Pick<AskItem, \"options\" | \"kind\">`, as `inlineActionsFor` takes) would keep the rule in one place."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/pages/AskPage.tsx",
+   "line": 128,
+   "lineEnd": 136,
+   "side": "RIGHT",
+   "summary": "Defer and Escalate still bypass `sendingRef`, so Send followed at once by Defer can send two conflicting requests.",
+   "details": "`sendAnswer` now guards Send and Confirm, but `onDefer` and `onEscalate` call `deferMutation.mutate` and `escalateMutation.mutate` directly. Their only protection is `disabled={actions.acting !== null}`, which comes from `isPending`. The comment on `sendingRef` says that value is published a tick late.\n\nA tap on Send followed by Defer or Escalate before the re-render can therefore put both requests on the wire. The reverse order can too, because `sendAnswer` does not know about a defer in flight.\n\nThe inbox already covers resolve and defer together: `useInlineAskActions` in `src/cockpit/web/pages/AsksPage.tsx` checks one `inFlight` set in both `resolve` and `defer`.\n\nThis PR neither introduced the gap nor claims to close it; its stated scope is the two answer controls. A follow-up task could route all three mutations through one guard."
+  }
+ ],
+ "summary": "No blocking issues found. `sendAnswer` in `AskPage.tsx` is now the only caller of `resolveMutation.mutate`, and `onSettled` releases its guard on both success and failure. The card's removed guard is therefore covered at page level, and the new tests exercise both tap orders and retry after failure. I raised one non-blocking note about an unproven comment and stand-in kind in `TerminalAskNotice.tsx`, and one pre-existing gap: Defer and Escalate still bypass the shared guard. No task spec was supplied, so I reviewed against the PR description only. I did not run the tests or view the screenshot, and my documentation check was partial.",
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 306031,
+  "completionTokens": 4035,
+  "cachedTokens": 204160,
+  "totalTokens": 310066
+ },
+ "promptChars": 60507
+}

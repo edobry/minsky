@@ -1,0 +1,39 @@
+{
+ "pr": 4255,
+ "merge": "2c808ec90cf90334b8feb35aaeed6a1b6a2a6720",
+ "run": 4,
+ "at": "2026-12-23T03:39:08.342Z",
+ "seconds": 60,
+ "files": 13,
+ "additions": 424,
+ "deletions": 100,
+ "diffChars": 37367,
+ "event": "REQUEST_CHANGES",
+ "summary": "The runner extraction is sound: `runShardedSuite` keeps the main suite's argument order, report checks and timing-cache behaviour, and it now also checks the plan for dropped or duplicated files. One small documentation fix is needed before merge: the existing refresh procedure for `scripts/ci/test-shard-weights.json` would now delete every hook weight this PR adds, and the lost balance would cause no failure. One non-blocking question remains: whether `bun run test:hooks -t <name>` fails when some processes have no matching test. No task spec was provided, so no criteria were verified. The `.minsky/hooks` directory listing came back empty, so I could not independently check the 210-file count or the claim that only two files share state outside their temporary folders.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/testing-patterns.md",
+   "line": 482,
+   "lineEnd": 492,
+   "side": "RIGHT",
+   "summary": "The existing table-refresh procedure now tells the maintainer to delete all 14 hook weights this PR adds.",
+   "details": "This PR puts hook-suite weights into `scripts/ci/test-shard-weights.json`, which previously held only main-suite files. The refresh procedure above the edited paragraph was not updated. It says:\n\n> To refresh the table, use a clean checkout [...] Take three successful runs of `TEST_SHARD_COUNT=8 bun run test:sharded` [...]\n>\n> Keep only files present in all three samples with at least one second in each.\n\n`test:sharded` gets its files from `discoverTestFiles()` over the main `ROOTS`, and `.minsky/hooks` is not part of that suite. No hook file can therefore appear in any of the three samples. Followed literally, \"keep only files present in all three samples\" removes every `.minsky/hooks/*` entry.\n\n**Consequence:** nothing fails. `planHookShards` reads a missing weight as `0` (`weights[member] ?? 0`), and `binPackFiles` then distributes those files round-robin by index. The slow files (`post-merge-pull`, `typecheck-on-edit.e2e`, `typecheck-on-stop`) are no longer kept apart by weight, so the balance this PR measured is lost without any signal. The tests in `scripts/run-tests-hooks.test.ts` check completeness and grouping, not that weights exist.\n\nThe new \"Hook tests\" paragraph describes a separate refresh for hook weights, but it does not say that the main refresh must preserve them.\n\n**Fix:** one sentence in the main procedure is enough, for example: \"This replaces only the main suite's entries; keep the `.minsky/hooks/` entries, which are refreshed separately (see Hook tests).\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-hooks.ts",
+   "line": 52,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does `bun run test:hooks -t \"<name>\"` fail whenever one of the processes has no matching test?",
+   "details": "The header advertises `-t <name>`, and `parseHookArgs` forwards it to every process. With the default of up to four processes, a name that exists in one hook file matches nothing in the others.\n\nMy understanding is that `bun test -t` exits 1 and prints `error: regex \"...\" matched 0 tests` in place of the usual `Ran N tests across M files` line when the filter leaves no tests. I could not run bun here, so please confirm this on the pinned version.\n\nIf that holds, `evaluateReportedRun` in `scripts/run-tests-gated.ts` rejects those shards, both because the completion summary is missing and because the exit code is non-zero. `bun run test:hooks -t \"one test\"` would then exit 1 even though the test passed. The old single-process command did not have this problem.\n\nExisting tests do not settle it:\n- The `-t` case in `scripts/run-tests-nested-summary.test.ts` uses one shard.\n- The new `run-tests-hooks.ts` cases never run with `-t`; only argument parsing is covered.\n\n**To check:** `bun run test:hooks -t \"waits out a lock that another process holds for two seconds\"`.\n\n**If it fails:** the simplest fix is to use one process when a name filter is given and `--shards` is not. An end-to-end case with two files and a filter that matches only one would cover it."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 354966,
+  "completionTokens": 7175,
+  "cachedTokens": 215791,
+  "totalTokens": 362141
+ }
+}

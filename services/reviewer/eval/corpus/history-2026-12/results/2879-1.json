@@ -1,0 +1,64 @@
+{
+ "pr": 2879,
+ "merge": "59e31d032ce485438901a6aeadd54eae7c81a326",
+ "run": 1,
+ "at": "2026-12-23T02:35:17.496Z",
+ "seconds": 69,
+ "files": 6,
+ "additions": 112,
+ "deletions": 14,
+ "diffChars": 14541,
+ "event": "APPROVE",
+ "summary": "The root-cause fix is sound: `tasks-modular.ts` dropped `readsPresence` when re-projecting task commands, and the spread now carries it to the bridge, with a regression test that runs the real factory and registration path. I found no blocking defects. The main non-blocking points are that the re-projections still drop `validate` (and `requiresSetup` at six sites), that `CommandMapper` keeps a hand-written flag projection the narrowed helper cannot serve, and that the \"full chain\" test stops at a stub mapper. Coverage gaps: my file-tool budget ran out before I could read the `tools/call` call site in `src/mcp/server.ts`, so whether `writeSessionAttachment` still writes presence for `readsPresence` tools is an open question. I also did not check prose docs or every command directory for further re-projection sites. The PR can merge, but the author's post-merge live probe remains the only end-to-end confirmation and should be run.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/tools.ts",
+   "line": 44,
+   "summary": "The six defensive spreads still silently drop `requiresSetup`, and all seven sites drop `validate`, so the re-projection hazard is only partly closed.",
+   "details": "`pickAdapterBehaviorFlags` carries only `mutating` and `readsPresence`. `requiresSetup` and `validate` are classified as `CommandExecutionKey` in `command-registry.ts`, described as fields \"which adapters never carry\". A re-projection into the registry is not an adapter, though. It must preserve those fields, because the bridge reads both off the registered command (`command.requiresSetup !== false` and `if (command.validate)` in `shared-command-integration.ts`).\n\nState at the touched sites:\n- `tools.ts` (3 sites) and `principal-corpus.ts` (3 sites) forward neither `requiresSetup` nor `validate`.\n- `tasks-modular.ts` forwards `requiresSetup` but not `validate`. Its wrapper `(params, ctx) => command.execute(params, ctx)` also discards the third `validated` argument.\n\nFailure scenario: a `tools.*` command sets `requiresSetup: false` and is still blocked by the setup guard. Or a tasks command adds an ADR-004 `validate` and its precondition never runs, with no error.\n\nThis is latent. The `tools.*` classes and `principal_corpus.index-embeddings`, which I read, declare neither field. I did not check every task command. A follow-up could add a registry-level helper that carries every non-identity field, or spread the source definition and override only `category` and `execute`."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/mcp/command-mapper.ts",
+   "line": 355,
+   "summary": "`CommandMapper.addCommand` is another hand-written flag projection, and the helper's new `id` + `name` constraint prevents it from being used there.",
+   "details": "Line number is approximate. Both the eager and lazy branches of `addCommand` build `toolDefinition` by naming `mutating: command.mutating` and `readsPresence: command.readsPresence` by hand. Its parameter type also re-declares each flag. This is the same pattern the PR removes elsewhere, one layer further downstream.\n\nBoth current flags are carried, so nothing is broken today. A third key added to `ADAPTER_BEHAVIOR_FLAG_KEYS` would be spread correctly by the registry and bridge, then dropped here.\n\nThe new signature `T extends { id: string; name: string }` also rejects this call site, because the mapper's `command` has `name` but no `id`. Consider constraining on `name` alone, then adopting the helper in both branches as a follow-up. `BaseTaskCommand.getRegistration()` in `tasks/base-task-command.ts` is a further field-by-field projection that omits all flags. I did not trace its consumers."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/mcp/shared-command-integration.test.ts",
+   "line": 1460,
+   "summary": "The \"FULL production chain … → tool\" test stops at a fake mapper and never reaches the registered tool.",
+   "details": "The comment says the test \"asserts at the far end, on the registered tool\". In fact `makeToolCapturingMapper` captures the argument passed to a stub `addCommand`. The real `CommandMapper` builds a new `toolDefinition` literal after that point, and the server reads the flag from that object.\n\nThe mapper hop is covered separately in `presence-write-path.test.ts`, but that test supplies its own input. So the chain is still verified in two disconnected pieces, which is the blind spot this PR describes. The live defect is properly covered here, so this does not block.\n\nSuggested change: pass a real `CommandMapper` with a fake server whose `addTool` collects the tools, as `presence-write-path.test.ts` already does, and assert on the collected `tasks.claims.list` tool. Otherwise, narrow the test name and comment."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/mcp/server.ts",
+   "line": 1723,
+   "summary": "NEEDS VERIFICATION: does a `readsPresence` tool still write a session-grain presence claim through `writeSessionAttachment`?",
+   "details": "The guard `if (readsPresence) return;` exists only in `writeTaskClaim`. The sibling `writeSessionAttachment(args, actorId)` takes no `readsPresence` parameter. When only `taskId` is supplied, it resolves the task's session and calls `repo.upsertClaim({ subjectKind: \"session\", ... })`.\n\nIf the `tools/call` handler invokes it unconditionally, `tasks.claims.list` on a task with a session would still record the prober as attached to that session. `session.ps` would then report that attachment. This would contradict the `readsPresence` docblock: \"invoking it must not WRITE presence\".\n\nI could not read the call site before my file-tool budget ran out, so this is a question. It would not affect the task-grain `lastRefreshedAt` that this PR targets. Is the call gated by the caller?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/principal-corpus.ts",
+   "line": 54,
+   "summary": "The rationale comment is self-contradictory: \"None … declares one today; the spread keeps that true if one ever does.\"",
+   "details": "Read literally, the spread keeps it true that no command declares a flag, even once one does. The same wording appears in `tools.ts` (\"the spread is what keeps that true if one ever does\"). The intended meaning is that a flag declared later will be carried through rather than dropped.\n\nSuggested wording for both files: \"None of the three declares one today; the spread ensures any flag added later reaches the adapter.\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/command-registry.ts",
+   "line": 287,
+   "summary": "The PR description no longer matches the diff in two places.",
+   "details": "1. The description says `pickAdapterBehaviorFlags` \"now takes a bare object\". The diff constrains it to `T extends { id: string; name: string }`.\n2. The description says \"the test now clears and restores the category\". The diff uses an isolated registry from `createSharedCommandRegistry()`, and the test comment says the clear-and-restore version was an earlier revision.\n\nThe description also omits the new injection seams: `McpSharedCommandConfig.registry` and the `targetRegistry` parameter on `registerTasksCommands` and `registerAllCommands`. Please update it so the merge record describes what shipped. It is also unclear whether the pasted test output and negative control were run against this final revision."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 494915,
+  "completionTokens": 8560,
+  "cachedTokens": 363777,
+  "totalTokens": 503475
+ }
+}

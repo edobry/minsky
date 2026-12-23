@@ -1,0 +1,48 @@
+{
+ "pr": "4290",
+ "merge": "0c2b7d376",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 72,
+   "side": "RIGHT",
+   "summary": "The live `turn-end-bare-ref-scan` Stop guard does not recognise web links, so an agent that follows this new rule can be flagged and told to write `minsky://`.",
+   "details": "The new section says to link every entity to the https `link` and to \"never write `minsky://`\". The Stop guard that polices closing messages was not updated, and it enforces the opposite.\n\nVerified at HEAD:\n\n- In `.minsky/hooks/bare-entity-ref-scan.ts`, `collectLinks` and `collectLinkLabelRanges` match only `/\\[([^\\]]*)\\]\\(minsky:\\/\\/([a-z]+)\\/([^)\\s]+)\\)/gi`. An `https://` target is never seen as a link.\n- The short-id scan `/\\b(ask|mem|ws)#(\\d+)\\b/gi` still matches the label text inside `[ask#7415](https://…)`. With no `minsky://` label range around it, the ref counts as bare.\n- If the id is not in the cached short-id map (just minted, or no cockpit is refreshing the map), it is pushed to `flagged` as `bare-short-id`, with the reason \"link it yourself; nothing downstream will\".\n- `formatBareRefAdvisory` in `.minsky/hooks/turn-end-bare-ref-scan.ts` then injects: \"Link them … before ending the turn: `[ask#N](minsky://ask/<uuid>)`, `[mem#N](minsky://memory/<uuid>)`\".\n\n**Failure scenario:** in a Claude desktop chat, an agent creates an ask and closes with `[ask#N](https://<cockpit>/…)`, as this rule requires. The guard says the reader cannot click it and prescribes the scheme the Claude app refuses. The agent then either writes the broken link or spends an extra turn. A freshly minted ask in a closing message is also the case the guard says it exists for.\n\n**Suggested fix:** have the scanner treat a short id inside the label of any `http(s)` markdown link as linked, and make the advisory's remedy surface-aware (use the `link` from `refs_status` in a Claude app chat). Add fixtures to the scanner's tests for `[ask#N](https://…)` and `[mem#N](https://…)`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 59,
+   "lineEnd": 76,
+   "summary": "Several unchanged sentences in the same always-loaded rule now contradict the new Claude app section.",
+   "details": "The PR adds an exception but leaves these instructions unqualified in the same file:\n\n- Line 59: \"**No host or port in the link.** … This governs terminal/**chat**/cockpit emission\". Chat is the surface that now requires a host-carrying link. The exception clause covers only \"surfaces that reject the scheme outright\" and points to the https-only section below, which does not list the Claude app.\n- Line 61: \"**Task and PR refs linkify themselves on Claude Code (mt#2565) — write the clean bare ref.**\" The desktop app's Code tab is Claude Code, and the new section says to hand-link these refs there.\n- Line 76: \"`minsky://` stays canonical everywhere else.\" This follows a list (Notion, GitHub-rendered bodies, Slack, email) that omits Claude app chats, so it is now false.\n\nThe rule is `alwaysApply: true`, so an agent sees both instructions each time. Line 61 matters most: following it in a Claude app chat leaves a bare ref in the stored message, which the display hook then turns into the refused `minsky://` form.\n\n**Suggested fix:** qualify line 61 with \"in a terminal session\", remove \"chat\" from line 59 or name the Claude app exception there, and add Claude app chats to the line 76 surface list. Then recompile and update the shipped copy in `packages/domain/src/rules/corpus/cockpit-deeplinks.mdc`, which has the same text."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/corpus/cockpit-deeplinks.mdc",
+   "line": 75,
+   "side": "RIGHT",
+   "summary": "The new section does not say what to do when no `link` is returned, which is the case for any project that has not configured `mcp.entityLinks`.",
+   "details": "The section requires linking \"every entity to the `link` a Minsky tool returned\" and forbids `minsky://`. `attachRefLinks` in `src/adapters/shared/commands/refs.ts` adds `link` only to `found` rows, and only when a base is configured. This copy ships to other projects, where that setting may be absent.\n\nThe fallback (\"Without a `link`, leave the ref bare\") appears only in the next section, scoped to \"such a surface\". On desktop, a bare `mt#N` or `PR #N` is then rewritten to `minsky://` by the display hook, so the fallback does not avoid the refused scheme there.\n\nConsider stating the fallback in this section and noting that `mcp.entityLinks` must be set for the exception to work."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 72,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do the recognition criteria cover chats that reach the phone without starting in the desktop app?",
+   "details": "The failure was observed in the Android app, but the criteria identify only the desktop app: a system prompt naming the desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` equal to `claude-desktop`. The section ends with \"Terminal sessions keep `minsky://`\".\n\nCan a session started from the phone, from the web, or in a terminal and then viewed remotely be read in the Android app? If so, it would match none of the criteria and would still emit the refused links. I could not verify which entrypoint values those sessions report. If they are known, list them. Otherwise, record the gap in `docs/rules-rationale/cockpit-deeplinks.md`, which currently says \"the rule covers every Claude app chat\"."
+  }
+ ],
+ "summary": "The new guidance is sound in direction, and I confirmed that `refs_status` can return a `link` for all five entity types. Two issues block merge. The live `turn-end-bare-ref-scan` Stop guard recognises only `minsky://` links, so a correctly web-linked `ask#N` or `mem#N` missing from the short-id map is flagged, and the agent is told to write the scheme this rule forbids. The same always-loaded rule also keeps unqualified sentences that contradict the new section, including \"write the clean bare ref\" on Claude Code. Two non-blocking notes cover the missing no-`link` fallback and whether phone, web or remotely viewed sessions are recognised. No task spec was provided, so there were no criteria to verify; I did not recompute the generated version hash or re-run the compile check.",
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 264076,
+  "completionTokens": 6104,
+  "cachedTokens": 180018,
+  "totalTokens": 270180
+ },
+ "promptChars": 58776
+}

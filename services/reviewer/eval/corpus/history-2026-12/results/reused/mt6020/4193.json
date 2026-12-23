@@ -1,0 +1,42 @@
+{
+ "pr": "4193",
+ "merge": "b55d95b7d",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/conductor.ts",
+   "line": 84,
+   "lineEnd": 91,
+   "side": "RIGHT",
+   "summary": "The `createRefreshTick` comment still makes the unconditional no-overrun claim that this PR removed from the runbook.",
+   "details": "The JSDoc says the tick, \"including the host's outcome record, ends before the next due check\". `refreshTickPlan` in `packages/domain/src/capacity/claude-refresh.ts` similarly says the whole tick \"ends inside the tick budget\".\n\nThat is not always true. `recordOutcome` in `src/commands/ops/loop-host.ts` can retry for about 12 s (`STATE_LOCK_WRITE_ATTEMPTS` × 20 ms) when a dead process left the state lock, while `REFRESH_HOST_RESERVE_MS` is only 1 s. The updated `docs/conductor-history.md` and the `REFRESH_HOST_RESERVE_MS` comment both state this exception correctly.\n\nThere is no behavioral risk, because the in-flight guard skips the next check. Suggested wording: \"normally ends before the next due check\", with a pointer to `REFRESH_HOST_RESERVE_MS`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/conductor.test.ts",
+   "line": 287,
+   "lineEnd": 303,
+   "side": "RIGHT",
+   "summary": "New tests observe deadlines by patching `globalThis.setTimeout` instead of using an injected or returned observable.",
+   "details": "`recordingTimers` replaces the global timer to discover the watchdog delay. The `run()` snippet in `scripts/refresh-claude-usage.test.ts` does the same inside the helper process, then asserts the exact list `[5000, 27000]`. Any unrelated timer added to the helper or its dependencies would break those exact-list assertions without a deadline regression.\n\nThis is the patched-collaborator shape described in `testing-standards.mdc §Testable Design`. A cheap extraction is available: `createConductorTick` and `createRefreshTick` could accept an injected `schedule(callback, ms)` like the `OpsShutdownClock` seam in `src/commands/ops/shutdown.ts`. The helper could resolve its effective limits in a pure function that returns `{ usageMs, exitGraceMs }`. This is advisory only."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-claude-refresh.sh",
+   "line": 54,
+   "side": "RIGHT",
+   "summary": "The smoke script's `hang` client sleeps a fixed 30 s, now only 3 s longer than the 27 s production usage deadline.",
+   "details": "The smoke script runs the real CLI with production limits. In `hang` mode the fake client sleeps 30000 ms and then prints a valid result. The margin over the first-output deadline falls from 15 s to 3 s with this PR.\n\nThe case still times out today. However, a future deadline increase of a few seconds would let the client finish successfully, and the `if tick;then exit 1` check would then fail for a misleading reason. The PR lists this script as an invoker of the changed default but does not report running it.\n\nSuggested follow-up: make the hang clearly longer than any tick budget, for example 120 s. The helper kills the client at its deadline, so this adds no run time."
+  }
+ ],
+ "summary": "I found no blocking defects. The claim time is captured before `buildContainer`, setup is deducted from the usage wait, and setup plus watchdog plus reserve totals 59 s. The helper can only shorten its default wait, and unusable values exit before any client launch or ledger write. Three non-blocking notes cover an overstated code comment, tests that patch the global timer, and a thin 3 s margin in the smoke script's `hang` case. No task spec was available, so intent was checked only against the PR description, and I could not run the tests or confirm the reported results. The PR can proceed.",
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 360102,
+  "completionTokens": 5426,
+  "cachedTokens": 237100,
+  "totalTokens": 365528
+ },
+ "promptChars": 84502
+}

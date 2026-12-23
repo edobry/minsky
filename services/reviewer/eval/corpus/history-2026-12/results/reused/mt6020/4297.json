@@ -1,0 +1,60 @@
+{
+ "pr": "4297",
+ "merge": "e93e5a94e",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/main-watch-alert.ts",
+   "line": 55,
+   "lineEnd": 58,
+   "side": "RIGHT",
+   "summary": "Manually dispatched runs on `main` are reported as `P0: main CI red`, including exploratory ones with custom inputs.",
+   "details": "`ignoreReason()` filters out `pull_request`, forks and other branches, but lets `workflow_dispatch` through. No test or PR text says whether that is intended.\n\nThis PR makes it matter more by adding `Clock-Shifted Tests`. Its `workflow_dispatch` takes a free `days` input (`.github/workflows/clock-shifted-tests.yml`). Dispatching it from `main` with, say, `days=365` to see which fixtures expire will probably fail, and that would file a P0 or comment on the open one.\n\nA blanket exclusion would be wrong, because a failed manual `Deploy MCP` dispatch is a real failure. Please decide the behaviour explicitly and add a test case for `event: \"workflow_dispatch\"`. One option is to ignore dispatches only for workflows whose inputs change what is tested."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/main-watch.yml",
+   "line": 40,
+   "side": "RIGHT",
+   "summary": "`Clock-Shifted Tests` and `npm staleness` are advance or informational signals, but they will be filed as `P0: main CI red`.",
+   "details": "The header of `clock-shifted-tests.yml` says: \"THIS JOB IS INFORMATIONAL\" and \"a red run here means a fixture is going to break, not that anything is broken now.\" `npm-staleness.yml` reports that the published package is behind `main`, which its header calls \"the normal state between releases\" up to a threshold.\n\nBoth will now get the same title and `p0` label as a broken `main`. The PR description says both have failed recently, so they are likely to be among the first issues filed after the watcher is switched on. That weakens the P0 signal this change is meant to restore.\n\nThe PR discloses this for `Clock-Shifted Tests`, so I am not blocking on it. Consider a small per-workflow severity map that keeps `main-red` for dedupe but uses a different title and no `p0` for these two. It would be best settled before the workflow is enabled."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/main-watch.yml",
+   "line": 71,
+   "lineEnd": 74,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does GitHub accept `queue: max` under job-level `concurrency` in this repository?",
+   "details": "I could not verify this key with the tools I have. The PR says it was checked only against GitHub's syntax page and never run.\n\nIf GitHub rejects the key, the whole workflow file is invalid and layer 3 reports nothing. The new tests would not catch that, because `main-watch-workflows.test.ts` parses the file as generic YAML and does not validate it against the Actions schema.\n\nCan this be confirmed before or immediately after the watcher is enabled? Checking that GitHub registers the workflow without a syntax error would be enough, and it does not require a real failure on `main`. The PR's current plan is to wait for the first real failure, which is when a broken backstop costs the most."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/main-watch-alert.ts",
+   "line": 188,
+   "lineEnd": 201,
+   "side": "RIGHT",
+   "summary": "A single transient `gh` failure loses the alert, because `runGh` does not retry and nothing watches `main-watch`.",
+   "details": "`runGh` throws on the first non-zero exit. The new flow also has more points of failure before an issue is filed: checkout, `setup-bun`, the paginated list call, then create or comment.\n\nFailing instead of filing blind is the right choice for dedupe. However, a brief 5xx or rate limit on the list call means a workflow that failed once is never reported. The PR acknowledges that a red `main-watch` run is reported by nobody.\n\nA bounded retry on the read-only list call would be safe, since it cannot create duplicates. Retrying create is riskier because a timed-out create may have succeeded, so re-list before trying it again."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/main-watch-workflows.test.ts",
+   "line": 33,
+   "lineEnd": 49,
+   "side": "RIGHT",
+   "summary": "The drift guard does not detect workflows that run on `main` through other triggers, such as `workflow_run`.",
+   "details": "`runsOnMain()` recognises only `push` and `schedule`. A future workflow chained with `workflow_run` after CI on `main`, for example a split-out deploy, would run on `main` unwatched while this test stays green. That is the silent gap the guard is meant to close.\n\nThe test's stated scope is push and schedule, so it does what it claims. I could not check whether such a workflow exists today, because listing `.github/workflows` returned an empty result. `main-watch` itself is the only one I saw.\n\nConsider treating `workflow_run` as running on `main`. `main-watch` is already in `NOT_WATCHED`, so it would not trip the guard."
+  }
+ ],
+ "summary": "I found no blocking defects: the per-workflow dedupe, body marker, REST listing and fork/PR filtering are coherent, and the main test runner's `./scripts` root picks up the new tests. The five non-blocking findings are best settled before the watcher is switched on. The main ones are that manual dispatches and informational workflows are filed as `P0: main CI red`, and that `queue: max` has never been validated by GitHub. The others are that one transient `gh` error loses an alert, and that the drift guard ignores `workflow_run`-triggered workflows. No task spec was supplied, so no criteria were verified. Listing `.github/workflows` returned nothing, so I read only some of the watched workflows and did not independently confirm that the 14-name list is complete.",
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 422214,
+  "completionTokens": 8517,
+  "cachedTokens": 307369,
+  "totalTokens": 430731
+ },
+ "promptChars": 80446
+}

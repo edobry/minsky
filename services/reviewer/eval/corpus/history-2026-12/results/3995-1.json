@@ -1,0 +1,76 @@
+{
+ "pr": 3995,
+ "merge": "8296afd6668bc0f7721b4dad94ac9b27aa0c30ee",
+ "run": 1,
+ "at": "2026-12-23T02:27:25.502Z",
+ "seconds": 72,
+ "files": 33,
+ "additions": 774,
+ "deletions": 208,
+ "diffChars": 74399,
+ "event": "REQUEST_CHANGES",
+ "summary": "The runtime design holds up: the process id travels under its own key, is read only after every declared key fails, and is tested through the real `Server`. I found no runtime defect in the paths I read. Two contract problems need fixing before merge: the new `isConversationGrain` docblock justifies a wake-routing boundary with the shim behavior removed in R1, and the `keyThatAnswered`/`keysTried` contracts no longer match what the resolver returns. Both are small edits. Coverage gaps: no task spec was provided, so no success criteria were verified; I read only parts of `src/mcp/server.ts`; and I reviewed the regenerated `.codex/hooks/*` files from the diff without comparing them to `.claude/hooks`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/agent-identity/resolve.ts",
+   "line": 209,
+   "lineEnd": 214,
+   "side": "RIGHT",
+   "summary": "The new `isConversationGrain` docblock describes the design removed in R1: it says the shim declares a process id at Layer 2, which this PR prevents.",
+   "details": "The docblock justifies the scope check with: \"the shim now DECLARES a process-scoped id at Layer 2 when it has no conversation to stamp, and the desktop app routes every Code-tab conversation through one such shim.\"\n\nThat is false at this head:\n- `handleLine` in `src/mcp/shim/main.ts` calls `injectProcessAgentIdMeta`, which writes `io.minsky/process_agent_id`.\n- `resolveAgentIdWithLayer` reads that key only after every declared key has failed, and returns `layer: 1`.\n- `PROCESS_AGENT_ID_META_KEY`'s docblock, `ShimProcessIdentity`'s docblock and ADR-006 §Layer 1 all say the opposite of this comment.\n\nThis comment is the stated rationale for a wake-routing correctness boundary. A maintainer who sees that the shim never declares at Layer 2 could conclude the scope check is dead code and remove it. The actual reason is the one in ADR-006 and the PR body: a cooperating caller may declare a `proc`/`hash` id under `io.minsky/agent_id`.\n\n**Fix:** replace the shim rationale with the cooperating-caller rationale. `ShimProcessIdentity.agentId()` in `src/mcp/shim/identity.ts` has the same leftover (\"The declared process id\") and should be corrected too.\n\nThis is a documentation defect. The function's runtime behavior is correct. It is blocking because the text is new in this PR, in scope, and has a known fix."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/agent-identity/resolve.ts",
+   "line": 105,
+   "lineEnd": 106,
+   "side": "RIGHT",
+   "summary": "The documented contracts of `keyThatAnswered` and `keysTried` are now false, and fallback events do not report the process key as consulted.",
+   "details": "The PR changes what the resolver returns but leaves the exported contracts describing the old behavior:\n\n- `AgentIdResolution.keyThatAnswered` is documented as \"The `_meta` key that answered, or null when Layer 1 or Layer 3 answered.\" It now returns `PROCESS_AGENT_ID_META_KEY` with `layer: 1`, and a new test asserts this. A consumer that relies on the documented rule and treats non-null as \"declared\" would misclassify a process hash.\n- `IdentityFallbackEvent.keysTried` is documented as \"Every `_meta` key that was consulted, in order.\" The resolver now also consults `io.minsky/process_agent_id`, but `keysTried` is still only `declaredKeys.map((k) => k.key)`. A resolution can therefore return a `keyThatAnswered` that is absent from its own `keysTried`.\n\n`identityFallbackLogDetail` forwards `keysTried` but not the answering key. The fallback record therefore does not directly say whether the id came from the shim or from the connection hash. It can only be inferred from `metaKeys`, which also lists the key when its value was rejected.\n\n**Fix:** update the `keyThatAnswered` doc. Then either document `keysTried` as declared keys only, or include the process key when Layer 1 consults it. Adding `keyThatAnswered` to `IdentityFallbackEvent` would make the source a designed observable."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 2026,
+   "lineEnd": 2028,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does `resolveCallerAgentId` still have production callers? It passes no session key, so on HTTP it would return the old daemon-wide hash.",
+   "details": "`resolveCallerIdentity` gained an optional `sessionKey`, but the wrapper `resolveCallerAgentId(server, extras)` still calls it without one. On HTTP, a call through the wrapper falls back to the daemon's own pid/start-time hash, which is the defect this PR fixes. It would also give a different id from the main dispatch path for the same request.\n\nThe only callers I found are in `src/mcp/agent-identity-integration.test.ts`. I did not read all of `server.ts`, so I could not confirm there are no production callers.\n\nBecause `sessionKey` is optional, the compiler does not flag the omission. Consider making it a required `string | undefined` parameter and either threading it through the wrapper or deleting the wrapper."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 2031,
+   "lineEnd": 2039,
+   "side": "RIGHT",
+   "summary": "Nearby comments still say the layer alone identifies conversation scope and that Layer 1 is always a process hash.",
+   "details": "Several existing comments were left describing the previous model:\n\n- The `resolveCallerIdentity` docblock says \"The layer is what tells a conversation-SCOPED identity (Layer 2/3 …) apart from an ascribed Layer 1 process hash.\" The PR adds `isConversationGrain` because the layer alone is not sufficient.\n- The `reportIdentityFallback` docblock says \"Layer 1 is a hash of (hostname, user, pid, start-time)\". On HTTP it is now either a connection hash or a client-supplied id.\n- The `IDENTITY_FALLBACK_REPORT_CAP` comment sizes the cap on \"each client PROCESS contributes one id\". A direct HTTP client now contributes one id per connection, so reconnects add entries and first-occurrence warnings. The set is still bounded because it clears at the cap.\n- The file header of `packages/domain/src/agent-identity/layer1.ts` still gives only the pid/start-time formula and says the hash is stable for \"one MCP server process\".\n\nThese are worth updating in the same pass as the blocking comment fixes."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/agent-identity/layer1.test.ts",
+   "line": 123,
+   "lineEnd": 132,
+   "side": "RIGHT",
+   "summary": "The test \"is the same for one connection across a server restart\" describes a situation the ADR text in this PR says cannot occur.",
+   "details": "The test holds `connectionKey` at `\"conn-a\"` while changing pid and start time, and labels that a server restart. ADR-006, as edited here, says a daemon restart forces a reconnect and the HTTP connection \"gets a fresh id\". The per-session key is a UUID generated for each connection.\n\nThe test actually shows that pid and start time are excluded from the keyed hash. As named, it suggests connection-hash ids survive restarts, when only the shim's process id does. Suggested name: \"does not depend on the server's pid or start time when keyed\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/shim/identity.ts",
+   "line": 51,
+   "lineEnd": 56,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: is ADR-006's stated shim bundle size (13,504 bytes) still accurate now that the shim imports `layer1`?",
+   "details": "ADR-006 §Layer 3 states that \"the shim's bundle is 13,504 bytes against `rss-budget.test.ts`'s 51,200-byte gate, and its RSS is 31 MB\". This PR adds a runtime import of `@minsky/domain/agent-identity/layer1` plus new code to the shim, so the exact figure has probably changed.\n\nI could not build the bundle to measure it. The PR reports the `src/mcp/shim` tests passing, and that directory contains the size gate, so this concerns the accuracy of the quoted number rather than a budget breach. Could you re-measure, or reword the ADR to cite only the gate?"
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 579368,
+  "completionTokens": 8739,
+  "cachedTokens": 413056,
+  "totalTokens": 588107
+ }
+}

@@ -1,0 +1,30 @@
+{
+ "pr": 3964,
+ "merge": "40a1c96f293e2c67b6a0e021de8ef169124476bf",
+ "run": 1,
+ "at": "2026-12-23T04:04:57.870Z",
+ "seconds": 21,
+ "files": 9,
+ "additions": 18,
+ "deletions": 12,
+ "diffChars": 9351,
+ "event": "APPROVE",
+ "summary": "The refactor preserves behavior: the shared `escapeRegExp` body is the same expression as the inline code removed at all seven sites and in the two regenerated `.claude/hooks` copies. The `@minsky/shared/escape-regexp` subpath is exported, and every changed file except `scripts/grant-ask-action.ts` already imported from `@minsky/shared`, so those files gain no new package dependency. The one non-blocking question is whether any executed test covers `exactCommandPattern` in `scripts/grant-ask-action.ts`. I had no search tool, so I did not independently confirm the PR's grep claim that no other inline copies remain, nor read `src/hooks/pre-commit.ts`, the hook files, `policy.ts` or `criterion-reconciliation.ts` beyond their diff hunks. No blocking issues; the PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/grant-ask-action.ts",
+   "line": 77,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does any test that was run cover `exactCommandPattern`, the authorization-relevant site in this refactor?",
+   "details": "`exactCommandPattern()` builds the anchored regex that decides which command an approved Ask grant authorizes, so it is the most safety-sensitive of the seven sites. Its doc comment says \"Exported for testing\", but `scripts/grant-ask-action.test.ts` does not exist at HEAD. The PR's execution evidence lists the hooks suite, `packages/domain` and `src/hooks/pre-commit`, and no `scripts/` run. A test may live elsewhere (for example under `.minsky/hooks`, which was run); I did not locate one.\n\nI see no defect here. The shared `escapeRegExp` body in `packages/shared/src/escape-regexp.ts` is the same expression as the removed inline code, and the rest of `scripts/grant-ask-action.ts` has no conflicting local binding. If no test exists, a follow-up could assert on the return value, e.g. that the pattern for `rm a.b` matches `rm a.b` but not `rm aXb`."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 129196,
+  "completionTokens": 2502,
+  "cachedTokens": 79845,
+  "totalTokens": 131698
+ }
+}

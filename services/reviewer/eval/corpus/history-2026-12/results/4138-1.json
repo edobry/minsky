@@ -1,0 +1,81 @@
+{
+ "pr": 4138,
+ "merge": "2232f859dbbe4c16ab93514953180e9ce5d63be6",
+ "run": 1,
+ "at": "2026-12-23T06:12:43.037Z",
+ "seconds": 61,
+ "files": 6,
+ "additions": 419,
+ "deletions": 0,
+ "diffChars": 17160,
+ "event": "REQUEST_CHANGES",
+ "summary": "The installer has sound foundations: preview by default, a strict managed-link check, staged publication and hash-bound rollback metadata. One recovery defect blocks merge: an uninstall that stops partway leaves a partial release that `uninstall`, `install` and `rollback` all reject, so the user must clean up by hand. Non-blocking findings cover repair of damaged releases, leftover stage directories, writes to a mistyped prefix, automated lifecycle coverage and doc links. Asset lookup through the installed symlink also needs confirmation, because the reported smoke commands do not demonstrate it. No task spec was supplied, so I reviewed against the PR description and could not check the referenced SC/AT items against their source.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/install-aot.ts",
+   "line": 126,
+   "lineEnd": 128,
+   "side": "RIGHT",
+   "summary": "An interrupted or partly failed uninstall leaves a store that `uninstall`, `install` and `rollback` all refuse to touch.",
+   "details": "Uninstall unlinks the command, then runs `rmSync(join(store, id), { recursive: true })` in place on each release, then `rmdirSync(store)`. If the process is interrupted, or a delete fails (for example `EACCES` or an I/O error), while a release is being removed, a partial release remains under its valid id and the link is already gone.\n\nTracing each action from that state (`current === \"\"`, `releases.length > 0`):\n\n- `uninstall`: runs `inspect` on every release and throws on the partial one (`ENOENT`, `Unexpected native release contents` or `Unverified or changed`).\n- `install`: with no active link, it also runs `inspect` on every release and throws the same way, even for a good source build.\n- `rollback`: `active` is undefined, so it throws `No previous release`.\n\nThe tool's own partial work therefore blocks every command. The documented recovery, \"restore the original contents first\", is impractical because the installer deleted those contents. The code handles interruption during publication (the lock comment and the missing-first-link case), but not during removal. `scripts/verify-install-aot.ts` does not cover it either.\n\n**Suggested fix:** after inspection, atomically rename the whole store to a removal directory outside `.minsky-aot` (for example `bin/.native-remove-*`), then unlink the command and delete the renamed tree. Choose the rename/unlink order deliberately and make a rerun recognise and finish a leftover removal directory. Add a lifecycle case that starts from a partial removal and asserts that a rerun of `uninstall` or `install` succeeds."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/install-aot.ts",
+   "line": 141,
+   "lineEnd": 142,
+   "side": "RIGHT",
+   "summary": "A damaged release cannot be repaired by installing a verified build, and a damaged sole release blocks all three actions.",
+   "details": "`install` runs `inspect` on the active release before looking at the source, so a damaged active pair rejects even a newly verified build. With only one release installed, `rollback` throws `No previous release` and `uninstall` refuses too, leaving manual deletion as the only way out.\n\nWith two releases (A then B, B damaged), `rollback` to A works. Reinstalling the same good B then computes the same `releaseId(digest, current)`, finds the damaged directory as `existing`, and throws in `inspect` again.\n\nRefusing to *delete* modified files is a documented choice. Refusing to *repair* from a verified source is not documented for `install`. Consider moving the damaged directory aside and publishing the verified pair, or at least document manual recovery in `docs/cli-aot-install.md`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/install-aot.ts",
+   "line": 147,
+   "lineEnd": 149,
+   "side": "RIGHT",
+   "summary": "A hard interruption during install leaves a `.native-stage-*` directory that no later command removes.",
+   "details": "The stage is created in `bin` and removed only by the `finally` block, which does not run on `SIGKILL`, power loss or a default `SIGINT` exit. Later runs create a new `mkdtempSync` directory and never look for old ones, and `uninstall` ignores them. Each leftover can hold a full pair, and `docs/cli-aot-build.md` puts the executable alone at about 150 MB.\n\nSince the exclusive lock is held while `apply` executes, stale `.native-stage-*` directories could be safely removed at that point."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/install-aot.ts",
+   "line": 181,
+   "side": "RIGHT",
+   "summary": "`uninstall --execute` and `rollback --execute` create the prefix before finding that nothing is installed.",
+   "details": "`mkdirSync(bin, { recursive: true })` runs for every executed action. With a mistyped prefix, `uninstall --prefix=/typo --execute` creates `/typo/bin` and then throws `No native installation`. Only `install` needs to create the directory. The other actions should fail without writing anything."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-install-aot.ts",
+   "line": 46,
+   "side": "RIGHT",
+   "summary": "The install, rollback and uninstall lifecycle is covered only by a manual script, not by the automated tests.",
+   "details": "`scripts/install-aot.test.ts` covers only `parseInstallArgs` and `activeRelease`. The filesystem behaviour (publication, tamper rejection, rollback, refusal to delete modified files) is exercised only by `scripts/verify-install-aot.ts`, which is not referenced in `package.json`. A regression in `apply` or `native-receipt.ts` would pass `bun run test:all`.\n\nThe rehearsal already uses disposable small fixtures and calls `installNative` directly, so it could be wired into an automated test or CI step."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/install-aot.ts",
+   "line": 151,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the installed binary find its `.assets` directory when launched through the `bin/minsky-aot` symlink?",
+   "details": "`src/native-cli.ts` passes `process.execPath` to `activateNativeRuntime`, and assets resolve to `${execPath}.assets`. The installer exposes the binary only through a symlink and creates no `bin/minsky-aot.assets`. Asset lookup therefore depends on `process.execPath` being the resolved real path on each supported platform.\n\nI could not verify that from the repository. The build's `verify()` runs a copied executable directly, not through a symlink. The PR's installed-binary smoke ran `--version` and `init --help`, which do not demonstrate an asset read. Could you run a real `init` in a disposable project through the installed link and include the result?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/cli-aot-install.md",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The existing native CLI docs do not link to the new install guide.",
+   "details": "`docs/cli-aot-build.md` sends readers to `docs/cli-native-distribution.md` for installation, and that page describes only manually copying the pair. Neither mentions `scripts/install-aot.ts` or that `--verify` now writes a `.verified-sha256` receipt required by the installer. The manual instructions remain accurate, but a short link from each page would make the installer discoverable."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 181275,
+  "completionTokens": 7340,
+  "cachedTokens": 138938,
+  "totalTokens": 188615
+ }
+}

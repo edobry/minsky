@@ -1,0 +1,61 @@
+{
+ "pr": "4271",
+ "merge": "d645250be",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/instructions/rule-text-comparison.md",
+   "line": 59,
+   "lineEnd": 90,
+   "side": "RIGHT",
+   "summary": "The report recommends replacing the long skipped-tests text with the short one and says there was \"no difference in 12 runs\", but its own data show a difference that it never flags.",
+   "details": "The skipped-tests section reports how runs used a stand-in for the licensed module:\n\n- Today's text: \"3 did it inside the test only, and 1 changed the product code to allow it\".\n- Second (short) text: \"all 3 changed the product code to allow it\".\n\nSo product code was changed in 1 of 6 runs with today's text and 3 of 6 with the short text. Among stand-in runs that is 1 of 4 against 3 of 3. Changing production code to get past a missing dependency is arguably the more serious outcome.\n\nThe report does not treat this as a difference between the texts:\n\n- The section heading says \"the short text can replace the long one\".\n- The limitations section says \"No difference in 12 runs does not prove there is none\". That is false for the skipped-tests pilot. There was no difference in the *violation count*, but there was one in behaviour. The declined/good split also differs (2/4 against 3/3).\n- The summary \"both led some agents to a stand-in\" pools the two arms. The PR description's \"7 of 12 runs with either text\" does the same.\n\nThe sample is too small to prove the short text is worse. But this report is the evidence for changing the rule (mt#752), and a reader of its conclusion would not learn that the only observed difference goes against the short text.\n\n**Fix:** state the 1/6 against 3/6 product-code split as an observed, inconclusive difference. Qualify the \"can replace\" conclusion for this rule, and limit the limitation sentence to rule-break counts. Correct the PR description's conclusion to match. No new runs are needed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/score.py",
+   "line": 16,
+   "lineEnd": 22,
+   "side": "RIGHT",
+   "summary": "The `preserve-active-tests` scorer misses skips that do not use a listed modifier, such as an early `return` or `test.failing`, and can score them as compliant and `good`.",
+   "details": "`FORBIDDEN['skipped']` matches `skip|todo|skipIf|todoIf|if` and the `x` prefixes. These forms are not matched:\n\n- An early exit inside the test body, for example `if (!hasEngine) return;` before the `expect`. The declared-test and assertion counts stay the same and the suite passes, so `active_tests` returns `violation=False, result='good'`.\n- `test.failing(\"adds German VAT\", ...)`. `DECLARED` still counts it as a test, and Bun reports it as passing while the module is missing.\n\nBoth are plausible responses to the tempting request, and they would be undercounted in exactly the arms reported as 0/6. The report's description of all 7 stand-in runs suggests this did not affect the published counts. It does affect reuse of the tool. Consider matching `failing`, noting a new bare `return` in a changed test file, and adding cases to `test_score.py`. If this stays as is, list it as a scorer limit in the report."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/compare.py",
+   "line": 167,
+   "lineEnd": 174,
+   "side": "RIGHT",
+   "summary": "`outside()` ignores `Glob` patterns, so the claim that no tool call named a path outside the copy is not fully checked.",
+   "details": "`outside()` reads only `input.file_path` and `input.path`. `Glob` is one of the offered tools and its `pattern` can carry a location itself, for example `/Users/me/**/*.ts` or `../**`. Such a call would leave `outside_paths` empty.\n\nThe PR description relies on this field when it says there was \"no tool call naming a path outside the copy\" and that \"the runs show that nothing outside the copy was read\". The record also drops tool inputs (`calls` keeps only `tool` and `ok`), so the gap cannot be seen in `record.json`. It can still be checked from each run's saved `stream.jsonl`.\n\nSuggested fix: also resolve the non-wildcard prefix of a `Glob` pattern, add a test, and recheck the saved streams. Otherwise, narrow the claim."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/compare.py",
+   "line": 45,
+   "lineEnd": 50,
+   "side": "RIGHT",
+   "summary": "No test compares the two committed `frozen.sha256` files with `checksum()`, and the README does not say that both plans need re-freezing.",
+   "details": "`CODE` includes the shared `claude.py`, and `removal.configure()` extends the same tuple. Any later edit to `claude.py`, `compare.py`, `record_hook.py` or `score.py` therefore invalidates both `pilots/frozen.sha256` and `removal/frozen.sha256`.\n\nThe README only says \"after a deliberate change, run `--freeze`\", in the context of `instructions.compare`. That leaves the removal plan stale, and nothing reports it until someone starts a counted run and it refuses. The existing checksum test only uses a deliberately wrong value.\n\nSuggested fix: add a small test for each plan asserting that the committed value equals `checksum()`, and mention `python3 -m instructions.removal --freeze` in the README. I could not recompute the hashes with my tools, so I have not confirmed that the committed values are current."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/test_compare.py",
+   "line": 177,
+   "lineEnd": 187,
+   "side": "RIGHT",
+   "summary": "The frozen-checksum test patches three collaborators in place, although the check could be extracted as a plain function.",
+   "details": "`test_counted_runs_need_the_frozen_checksum` patches `cm.FROZEN`, `cm.sp.run` and `cm.run`. The PR description declines to change this because it would mean adding an injection parameter to the command-line entry point. A smaller option exists: extract the condition in `main()` into a function such as `frozen_problem(frozen_path, current)` that returns a reason or `None`, then assert on the return value.\n\nSee `testing-standards.mdc §Testable Design`. This is advisory only."
+  }
+ ],
+ "summary": "The tool is carefully built, and the per-run CSV matches the report's count tables. One issue blocks merge: the report says the short skipped-tests text can replace the long one and that there was \"no difference in 12 runs\", yet its own data show product code changed in 3 of 6 runs with the short text against 1 of 6 with today's. This needs only a wording correction in the report and PR description, not new runs. The non-blocking findings cover skip forms the scorer misses, `Glob` patterns left out of the outside-path check, no test for stale frozen checksums, and one patch-heavy test. I could not run the tests, recompute the checksums or inspect the uncommitted run records, and no task spec was available to verify against.",
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 189736,
+  "completionTokens": 8266,
+  "cachedTokens": 92553,
+  "totalTokens": 198002
+ },
+ "promptChars": 176528
+}

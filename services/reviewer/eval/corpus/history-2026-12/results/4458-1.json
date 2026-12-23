@@ -1,0 +1,57 @@
+{
+ "pr": 4458,
+ "merge": "56441173ce3c05fabacaf78a6991bf628ccb8032",
+ "run": 1,
+ "at": "2026-12-23T02:50:14.406Z",
+ "seconds": 88,
+ "files": 7,
+ "additions": 907,
+ "deletions": 121,
+ "diffChars": 58158,
+ "event": "APPROVE",
+ "summary": "The change installs the socket inactivity bound on TLS connections, counting received bytes only and using a doubled bound. I found no BLOCKING defect. The root `Dockerfile` pins Bun 1.5.0, the version the byte-counter measurement was made on, and the one production caller I read, `postgres-provider-factory.ts`, is compatible with the removed parameter.\n\nThe main concern is NON-BLOCKING: the stated guarantee of a full `idle_timeout` per query does not follow for connections held idle in a transaction or `reserve()`, where a healthy statement could be cut early. The other findings are an inconsistent cut-off time in the docs, a test title that contradicts its assertion, and duplicated certificate helpers.\n\nCoverage gaps: I could not read the postgres-js source at this ref, so claims about driver internals rest on the PR's driver tests. I did not sweep `scripts/` for other callers of `buildPostgresClient`. No task spec was supplied, so no criteria were verified, and the PR itself states that the live tunnel path is unverified.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/providers/postgres-provider.ts",
+   "line": 408,
+   "lineEnd": 414,
+   "side": "RIGHT",
+   "summary": "The claim that a query under TLS always keeps a full `idle_timeout` of silence does not hold for connections held idle inside a transaction or `reserve()`.",
+   "details": "The comment (repeated in `docs/persistence-configuration.md:522-527`) argues that the doubled bound always leaves a query one full `idle_timeout`, because the plaintext rule only keeps a connection that saw a byte within the last `idle_timeout`. But the plaintext rule does not run on this socket. The TLS rule does, and it keeps a silent socket for `2 * idle_timeout`.\n\nFailure scenario at the default of 60 s:\n1. A `sql.begin()` or `sql.reserve()` holder receives its last byte at t=0 and does other work for 110 s.\n2. The TLS check leaves the socket alone, because 110 s is under 120 s.\n3. The holder sends its next statement. Its bytes are invisible, so the clock is not restarted.\n4. The socket can be destroyed from about t=120 s, so a healthy statement may get only about 10 s, not 60 s.\n\nWithout TLS that connection would have been cut while idle, before the statement was sent. Under TLS the cut can land mid-statement, where the caller cannot tell whether a write was applied. The argument therefore depends on postgres-js's own `idle_timeout` closing the connection first.\n\n**NEEDS VERIFICATION:** does that driver timer run for reserved or in-transaction connections? I could not read `node_modules/postgres/src` at this ref. If it does not, this is a third difference from plaintext.\n\nSuggested fix: limit the guarantee to connections sitting in the open pool, and add the held-connection case to the list of remaining differences in both the comment and the document. A driver test that reserves a connection, idles about 1.7 times `idleTimeout`, then runs a short `pg_sleep` would settle it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/persistence-configuration.md",
+   "line": 535,
+   "lineEnd": 536,
+   "side": "RIGHT",
+   "summary": "The silent-query bullet gives cut-off times that contradict the sampling overshoot described elsewhere in the same section.",
+   "details": "The bullet says a silent query is cut \"after one to two `idleTimeout`s\" under TLS and \"after exactly one\" without TLS. The same section says the check samples every quarter of the bound and that a silent socket is destroyed \"after between one bound and about one and a half\". The code agrees with that second statement: `checkMs = max(250, boundMs / 4)`, and `lastActivityAt` is set when a check notices the byte, not when it arrives.\n\nSo without TLS the cut lands between about 60 s and 90 s at the default, not at exactly 60 s. Under TLS it can land up to about 180 s after the last received byte. An operator matching a `CONNECTION_CLOSED` error to this bound would look for the wrong duration. Suggested wording: \"about one to one and a half\" without TLS, and include the same overshoot in the TLS range."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/providers/postgres-provider.test.ts",
+   "line": 1300,
+   "side": "RIGHT",
+   "summary": "The test title still says \"and no socket factory\", but the body now asserts that the socket factory is present.",
+   "details": "The title reads `\"the pooled client gets one explicit options object with a verified ssl block and no socket factory\"`. The changed assertion is now `expect(typeof options.socket).toBe(\"function\")`, which is the opposite. A failure report would describe the pre-mt#3603 contract and could lead someone to restore the old behavior.\n\nRename it, for example to \"... with a verified ssl block and the bounded socket factory\". The next test, `\"the pooled client carries the inactivity bound on the verified-TLS path (mt#3603)\"`, makes the same single assertion on the same path, so one of the two can go."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/persistence/postgres-bounded-socket.harness.ts",
+   "line": 35,
+   "lineEnd": 80,
+   "side": "RIGHT",
+   "summary": "The new harness adds a second copy of the CA and identity fixture helpers that `postgres-tls.driver.test.ts` already has.",
+   "details": "The PR description says the new harness \"has its own copy of the CA and identity helpers; the two are not merged in this change\". Two copies of the certificate-generation code can drift apart, for example in validity dates, SAN handling or the key algorithm. The two suites would then exercise different certificate shapes while both claiming to cover the same verified-TLS path.\n\nThe harness is already an importable module, so a follow-up can have `postgres-tls.driver.test.ts` import `authority`, `identity` and `material` from it and delete its local versions."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 379579,
+  "completionTokens": 9093,
+  "cachedTokens": 256504,
+  "totalTokens": 388672
+ }
+}

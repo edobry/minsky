@@ -1,0 +1,28 @@
+{
+ "id": 67,
+ "variant": "full",
+ "pr": 4125,
+ "at": "2026-12-23T07:03:14.432Z",
+ "seconds": 38,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | packages/domain/src/ask/blocking-wait.ts:86 (new in this change) hashes `option.value` raw; createAskWithFormLint in src/adapters/shared/commands/asks.ts (about lines 1620-1645) hashes the in-memory params, while waitForBlockingAsk rehashes the row read back from the `jsonb` `options` column (packages/domain/src/storage/schemas/ask-schema.ts). `askOptionSchema` (asks.ts, about lines 729-738) accepts any value and I found no canonicalization on the create or read path I read, so an object value with reordered keys leaves the waiter permanently `unarmed`. It needs a multi-key object as an option value, which is very unlikely: values are normally strings or default to the label, and the code comments say response writers stringify `option.value`, so object values already work poorly. The failure is closed, with no false approval and the Ask row kept.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/blocking-wait.ts",
+   "line": 86,
+   "side": "RIGHT",
+   "summary": "The scope digest embeds `option.value` as a raw object, so an object-valued option whose keys jsonb reorders makes the waiter permanently `unarmed`.",
+   "details": "`blockingWaitDigest` runs JSON.stringify over `[option.value, option.label, option.description]`. `createAskWithFormLint` (src/adapters/shared/commands/asks.ts, about lines 1620-1645) computes the digest from the caller's in-memory params. `waitForBlockingAsk` recomputes it from the row returned by `getById`, whose `options` column is `jsonb` and does not preserve object key order. `askOptionSchema` declares `value: z.unknown().optional()` and only defaults an absent value to the label, so an object value is accepted. For a value such as `{\"region\":\"us\",\"id\":1}` the two digests differ, and every wait or claim returns `unarmed(\"Receipt absent, already consumed or scope changed\")`.\n\nThe effect is limited. String values, and values defaulted from the label, are the documented usage and are unaffected. The askOptionSchema and AskOption comments say response writers stringify `option.value`, so object values are already poorly supported. The failure is closed: no false approval is produced and the Ask row is kept.\n\nSuggested fix: canonicalize `option.value` with a recursive key sort before hashing, and add a unit test that two scopes differing only in nested key order give the same digest."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 413031,
+  "completionTokens": 4899,
+  "cachedTokens": 300054,
+  "totalTokens": 417930
+ }
+}

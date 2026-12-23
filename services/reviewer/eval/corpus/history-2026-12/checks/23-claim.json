@@ -1,0 +1,29 @@
+{
+ "id": 23,
+ "variant": "claim",
+ "pr": 4189,
+ "at": "2026-12-23T07:23:21.193Z",
+ "seconds": 31,
+ "verdict": "REAL-MINOR",
+ "kind": "test-does-not-test",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: test-does-not-test | The change made src/cockpit/sweepers.ts:604-613 hard-release a tick whether or not it is abandoned, and added `guard === owner` checks in the settle handler and finally block. In src/cockpit/sweepers.test.ts the only injected-timer test (about lines 170-297) keeps the clock at 1.5x the timeout and asserts zero hard releases, while the hard-release test (about lines 299-331) uses real timers where abandonment normally comes first and a body that never settles. No test in that file deliberately drives an unabandoned hard release or a late settlement against a successor's guard. The code reads as correct, so the effect is a coverage gap, not wrong behaviour.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/sweepers.ts",
+   "line": 604,
+   "lineEnd": 613,
+   "side": "RIGHT",
+   "summary": "No test covers a hard release of a tick that is not yet abandoned, or the owner-identity checks that protect the successor's guard afterwards.",
+   "details": "The only test using the injected timers and clock (sweepers.test.ts, 'an overrunning tick is not run concurrently with the next tick (mt#4335)') holds the guard clock at 1.5x tickTimeoutMs, below the ceiling, and asserts abandonedTickHardReleases is 0. The real-timer hard-release test ('an abandoned tick that NEVER settles is still force-released at the ceiling') uses a 20ms timeout and a 60ms ceiling, so the tick is normally abandoned first, and its body never settles, so no late settlement meets a successor's guard. Dropping the `guard === owner` checks in the settle handler or the finally block would therefore not be caught by a dedicated assertion. The code itself reads as correct, so this is a coverage gap only. Suggested fix: with the injected timers, advance guardNowMs past 3x tickTimeoutMs, fire the interval before the timeout, assert that a second tick starts and the hard-release counter is 1, then settle or time out the first tick while the second is gated and assert that a further interval does not start a third."
+  }
+ ],
+ "fileToolCalls": 29,
+ "usage": {
+  "promptTokens": 545120,
+  "completionTokens": 4104,
+  "cachedTokens": 299462,
+  "totalTokens": 549224
+ }
+}

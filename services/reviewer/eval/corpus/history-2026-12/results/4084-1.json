@@ -1,0 +1,73 @@
+{
+ "pr": 4084,
+ "merge": "6e597e97b2413db63c0faf2410a69b03ee355a7f",
+ "run": 1,
+ "at": "2026-12-23T04:12:21.124Z",
+ "seconds": 60,
+ "files": 4,
+ "additions": 1143,
+ "deletions": 1,
+ "diffChars": 50191,
+ "event": "REQUEST_CHANGES",
+ "summary": "The identity binding, pin handling and per-account isolation held up when I traced them, but the evidence rules have gaps that contradict the documented contract. Disagreement between fresh sources is never surfaced, so an allowance one source reports as exhausted can come back eligible with empty `gaps`. An offline status received after `assessedAt` still excludes an account, and unknown fields inside `candidate.account` pass validation. These three need fixes and tests before merge. No task spec was provided, so I reviewed against the PR description and the new doc section; the description's test counts also look stale (16 reported, 20 in the file).",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/eligibility.ts",
+   "line": 431,
+   "lineEnd": 438,
+   "summary": "Conflicting fresh sources are silently ignored: an allowance that one fresh source reports as exhausted can be returned as eligible with an empty `gaps` list.",
+   "details": "`judge()` checks only `w.exhaustion`. `toView()` in `assess.ts` derives that from the single reading chosen by `currentOf()`, the one with the latest `observedAt`. `CapacityState` keeps one current reading per source (`latestBySource`), and `advice.ts` handles disagreement between fresh sources through `conflicting-evidence`.\n\nThat signal can never fire here. In `toConstraint()`, `verdicts` is an empty set whenever `demand.value === null`, and `windowsFor()` passes no `demand`. `conflict` is therefore always `null`.\n\n**Failure scenario:** within one epoch, source A reports 100% at `T0` and source B reports 20% at `T0 + 1s`. Both are inside their horizons at `assessedAt`.\n- The assignment is returned as eligible with `usedPercent: 20`.\n- `sources` lists both A and B.\n- `gaps` is `[]`.\n\nThis contradicts two statements in the new doc section: fresh, applicable, exhausted evidence excludes, and \"an empty `gaps` means fully evidenced\". A ranker relying on that promise would treat a disputed, possibly exhausted account as clean.\n\n**Fix:** evaluate every fresh, available reading in the current epoch, not just the selected one. Either exclude when any of them is exhausted, or keep the assignment eligible and add a `conflicting-evidence` gap when they disagree on exhaustion. Add a two-source test. No current test has two sources for one window."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/eligibility.ts",
+   "line": 421,
+   "summary": "An offline or interrupted status received after `assessedAt` still excludes the account, bypassing the future-evidence rule this PR adds.",
+   "details": "`if (record.availability !== \"answered\") return out(\"unavailable\")` never compares `record.availabilityAt` with `request.assessedAt`. `AccountRecord` carries `availabilityAt`, which `setAvailability()` in `derive-state.ts` sets to the frame's `receivedAt`.\n\n**Failure scenario:** an account answered at `T0 + 1s`, and an offline frame arrived at `T0 + 60s`. Calling `resolveEligibility` with `assessedAt = T0 + 30s` returns `unavailable`, based on an event that had not happened at the assessment time.\n\nA few lines below, the code says \"Evidence not yet observed and received at `assessedAt` cannot exclude\". The doc says only evidence \"observed and received by `assessedAt` excludes; later evidence is a `future-evidence` gap\". The new test for that rule covers only future readings, not future availability.\n\nThe `reported` flag has the same weakness. It comes from `latestAnswer`, whose `receivedAt` is also not checked, so a future answer can add an `unreported-window` gap.\n\n**Fix:** exclude as `unavailable` only when `record.availabilityAt <= request.assessedAt`. Otherwise keep the assignment eligible and surface `future-evidence` at assignment level. Add a test with an offline frame received after `assessedAt`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/eligibility.ts",
+   "line": 269,
+   "summary": "Unknown and identity-like fields inside `candidate.account` are accepted, although the contract says any unknown field rejects the request.",
+   "details": "`validCandidate()` limits the candidate's own keys, but for the nested object it checks only `isRecord(account)`, `provider` and `accountRef`. A candidate with `account: { provider, accountRef, email: \"x@y\" }` or `account: { ..., requester: \"someone\" }` therefore passes validation.\n\nThe doc added here says \"Any unknown field, including an identity-like one such as `requester`, rejects the whole request as `invalid-request`\", and the PR description says \"Any identity-like field rejects the request\". `workload`, selectors, `pin` and catalog entries all use `hasOnly`. `account` is the one policy input that does not, and it is the most likely place for an identity field to appear. The extra field does not reach the output today, so the defect is a false validation guarantee, not a leak.\n\n**Fix:** use `hasOnly(account, new Set([\"provider\", \"accountRef\"]))` and add a nested-account case to the identity-field test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/eligibility.ts",
+   "line": 283,
+   "summary": "`state` and `horizons` are allowed keys but are never validated, so a malformed request can throw instead of returning `invalid-request`.",
+   "details": "`validRequest()` accepts `state` and `horizons` as known keys but never inspects them. If `state` is missing or lacks `accounts`, `ownValue(request.state.accounts, ...)` in `judge()` throws a `TypeError`. Other malformed inputs return a structured `rejected` result.\n\nTypeScript callers are protected at compile time, so this matters only for untyped input. Since the function already performs runtime validation, a shallow `isRecord` check on `state`, `state.accounts` and `horizons` would make its behavior consistent."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/eligibility.ts",
+   "line": 466,
+   "lineEnd": 468,
+   "summary": "Duplicate catalog entries for the same provider and model are resolved silently by last-wins.",
+   "details": "The catalog is folded into a `Map` keyed by `[provider, model]`. If a caller supplies the same model twice with different tiers, the last entry decides whether `minCapabilityTier` excludes it, and nothing reports the contradiction. Duplicate handles and duplicate account identities are both rejected. Consider rejecting duplicate catalog keys as `invalid-request`, or documenting the last-wins rule."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/subscriptions.ts",
+   "line": 26,
+   "summary": "`isVerifiedAccount` is a new export with no consumer in this PR.",
+   "details": "`eligibility.ts` imports only `verifiedIdentity`, and neither the module nor the new tests call `isVerifiedAccount`. It is also the weaker check: it confirms that an object was issued by a verifier but not for which account. A future caller could pick it and miss the account-binding comparison. Consider removing it until it is needed.\n\nThe PR also adds more than 10 exports in `eligibility.ts` with no production consumer. That matches the stated scope of a domain contract without a surface, so one follow-up adoption task, such as the ranking work in mt#5587, is enough."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/eligibility.test.ts",
+   "line": 1,
+   "summary": "The verification evidence in the PR description does not match the submitted test file, which has 20 tests where the description reports 16.",
+   "details": "The description reports \"16 pass, 0 fail, 72 expects\" and says `test:all` ran \"only the 16 new tests\". The `eligibility.test.ts` in this diff contains 20 `test(...)` blocks. The recorded run therefore appears to predate the submitted revision, and the lint and typecheck claims may as well. Please re-run on the head commit and update the description."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 122427,
+  "completionTokens": 7567,
+  "cachedTokens": 57792,
+  "totalTokens": 129994
+ }
+}

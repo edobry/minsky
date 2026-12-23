@@ -1,0 +1,42 @@
+{
+ "pr": "4292",
+ "merge": "3035da15f",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-android/app/src/main/java/dev/minsky/cockpit/CockpitCheck.java",
+   "line": 58,
+   "lineEnd": 59,
+   "side": "RIGHT",
+   "summary": "Every non-timeout `IOException` becomes `UNREACHABLE`, so a host that did answer (TLS error, dropped connection, non-HTTP reply) is reported as \"No answer… check Tailscale\" and the launch is held.",
+   "details": "`catch (IOException e) { return Outcome.UNREACHABLE; }` ignores both the exception type and the `connected` flag, which the timeout branch just above does use. Two kinds of failure are misreported:\n\n1. **TLS failures.** The origin is always HTTPS (`cockpitOrigin()` in `build.gradle.kts` enforces it), so `c.connect()` includes the handshake. An expired or mismatched certificate, or a wrong phone clock, throws an `SSLException` subclass, which is an `IOException`. The host answered, but the user is told `No answer from <host>. Check that Tailscale is connected…`, or to check the internet connection. Before this PR, the launch went straight to Chrome, which can show the certificate error. The new gate hides that diagnosis behind wrong advice on every launch and every retry. An origin using a user-installed CA is also affected: the manifest sets no `networkSecurityConfig`, and apps targeting API 24+ do not trust user CAs by default, while Chrome can.\n\n2. **Failures after connecting.** If the connection is accepted and then reset or closed before a status line, `connected` is `true` but the result is still `UNREACHABLE`. `forStatus(-1)` does the same for a non-HTTP reply. This contradicts the enum's own definition (`no route, no such name, refused, or silence`).\n\nIt also contradicts the README added here, which says the app \"opens Chrome as soon as anything answers\". The exception is not logged either, so `adb logcat -s CockpitLaunch` prints only `UNREACHABLE` and cannot reveal the real cause.\n\n**Suggested fix:** catch `SSLException` before `IOException` and return an outcome that opens Chrome (`REACHABLE`) or a distinct one with its own message. For other `IOException`s, use `connected` to avoid the no-connection result. Add JVM tests for a server that accepts and then closes without replying, and for a TLS failure (for example, an `https://` origin pointed at a plain-text local server). The current tests cover only a refused connection and a direct `forStatus(-1)` call."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/main/java/dev/minsky/cockpit/CockpitLauncherActivity.java",
+   "line": 94,
+   "lineEnd": 100,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a leftover message screen reopen an old link when the user presses Back out of a newer one?",
+   "details": "The class doc says every incoming link creates a new instance, and the manifest sets no `launchMode`. Possible sequence:\n\n1. Link A fails and its instance stays on the message screen with `waiting == true`.\n2. The user turns Tailscale on, then taps link B in a chat instead of returning to A.\n3. Instance B opens the Cockpit.\n4. The user presses Back. If A is below B in the same task, `onResume` sees `waiting`, runs `startCheck()`, gets `REACHABLE` and opens link A without being asked.\n\nBefore this PR, the activity launched immediately and never remained in this waiting state. I could not confirm the task stacking or `android-browser-helper` 2.8.0's instance handling, because the library source is not in the repo. Please try this sequence on the emulator. If it reproduces, finish older waiting instances when a newer one launches."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-android/app/src/main/res/values/themes.xml",
+   "line": 3,
+   "lineEnd": 9,
+   "summary": "The `Theme.Cockpit` comment is now false, and the message screen does not get the system bar colours used by the update screen it claims to match.",
+   "details": "The comment says \"The launcher activity hands off to the browser immediately; keep it invisible\". The activity now draws the logo for up to 6 seconds and can stay on a message screen indefinitely.\n\n`activity_unreachable.xml` says \"Same look as the 'Update available' screen\", but that screen uses `Theme.Cockpit.Update`, which sets `statusBarColor` and `navigationBarColor` to `@color/cockpit_background`. `Theme.Cockpit` sets neither, so on Android versions that honour these attributes the bars fall back to AppCompat defaults on both new screens. Update the comment and add the two bar colours to `Theme.Cockpit`."
+  }
+ ],
+ "summary": "The launch check is well structured: attempts are counted, the 6-second deadline is separate from the socket timeouts, and the README is updated. One issue blocks merge: `CockpitCheck` reports every non-timeout `IOException` as `UNREACHABLE`, so certificate errors and dropped connections show \"No answer… check Tailscale\" and hold back a launch that previously went straight to Chrome. Two non-blocking findings cover a possible stale-link relaunch from a leftover message screen, and an outdated theme comment with missing system bar colours. I reviewed the whole diff, but could not inspect the `android-browser-helper` source, and no task spec was provided to verify against.",
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 162930,
+  "completionTokens": 8214,
+  "cachedTokens": 104572,
+  "totalTokens": 171144
+ },
+ "promptChars": 73396
+}

@@ -1,0 +1,58 @@
+{
+ "pr": 4185,
+ "merge": "d598220d9c2fe1b5293056648f735b369b919fae",
+ "run": 1,
+ "at": "2026-12-23T05:44:19.833Z",
+ "seconds": 61,
+ "files": 18,
+ "additions": 838,
+ "deletions": 1580,
+ "diffChars": 117807,
+ "event": "APPROVE",
+ "summary": "The PR replaces copied test logic with calls to real Minsky code, and I found no blocking defects. The `resolvePrDescription` extraction matches the code it replaced, the new injection defaults preserve runtime behavior, and the backfill script's `import.meta.main` guard makes it safe to import. The main non-blocking concern is that the merge-cleanup test uses a bare `265` task ID, which hides an existing bug: cleanup never matches real `task/mt-265` branches. Three historical approval tests also still exercise no production code. No task spec was available, so I verified no success criteria, and I could not run the tests or reproduce the reported mutation results.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session-approve-branch-cleanup.test.ts",
+   "line": 11,
+   "summary": "The merge-cleanup test uses a bare task ID (`265`) and a branch named `265`, so it passes on a shape Minsky does not create for qualified tasks.",
+   "details": "The fixture sets `taskId = \"265\"` and lists a local branch literally named `265`. Per `packages/domain/src/tasks/task-id.ts`, qualified IDs look like `mt#265` and `taskIdToBranchName` produces `task/mt-265`.\n\nWith those values, `cleanupLocalBranches` finds no match (see the companion PRE-EXISTING finding). The test title, \"a successful merge deletes the PR branch and the existing task branch afterwards\", therefore claims more than it shows. This is the kind of false confidence the PR sets out to remove.\n\nThe bare ID was carried over from the original fixture. Suggested follow-up: add a case with `taskId: \"mt#265\"` and branch `taskIdToBranchName(\"mt#265\")`, together with the production fix. That case would fail today, and this PR states that runtime behavior stays unchanged."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/session/session-branch-cleanup.ts",
+   "line": 61,
+   "summary": "Post-merge cleanup never matches the task branch for a qualified task ID, because it looks for `mt265` rather than `task/mt-265`.",
+   "details": "`taskId.replace(\"#\", \"\")` turns `mt#265` into `mt265`. The candidates tried are then the session ID, `mt265`, `taskmt265` and `task#mt265`. `taskIdToBranchName(\"mt#265\")` in `packages/domain/src/tasks/task-id.ts` returns `task/mt-265`, which is not among them.\n\nIf that branch exists in the main checkout, it is silently left behind after the merge. This PR does not touch the file. Suggested follow-up task: use `taskIdToBranchName(taskId)` or the session record's `branch` as a candidate."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/session/session-pr-operations.ts",
+   "line": 174,
+   "summary": "An empty `bodyPath` file is silently replaced by the existing PR's body, and this fallback, which production can reach, has no test.",
+   "details": "`SessionPRParametersSchema` requires `title` with `min(1)`, so `sessionPrImpl` cannot reach the title-less branch of `resolvePrDescription`. The fallback it can reach is `!bodyToUse`: a valid title plus a `bodyPath` whose file is empty.\n\nIn that case `loadExisting()` runs and `bodyToUse || prDescription.body` substitutes the old body. The caller's file is ignored without an error, which is close to the original \"body-path ignored\" bug.\n\nThe logic was moved unchanged from `sessionPrImpl`, so this PR did not introduce it. The new tests cover title-less inputs and non-empty files, but not this case. Suggested follow-up: decide whether an empty file should be an error or an explicit empty body, then pin that choice with a test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/adapters/cli/session-approval-display.test.ts",
+   "line": 50,
+   "lineEnd": 72,
+   "summary": "The three \"historical demonstration\" tests exercise only local object literals, so they still pass with no Minsky implementation.",
+   "details": "Each test builds a `LegacyResponse` literal and asserts on optional chaining over it. No production function is called, so no Minsky regression can fail them. That is the defect the PR description gives as its motivation: \"Those tests could pass with no Minsky implementation.\"\n\nThe comment and PR body disclose this honestly, so it is not hidden, but the tests still add three passes to the suite's count. The retired response shape would be better recorded in a comment or in the task record. The two live tests above already cover the current `result.sessionId` contract."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks/taskService.ts",
+   "line": 156,
+   "summary": "The new `deps` parameter on `createConfiguredTaskService` is an all-or-nothing inferred type, and the tests that use it bypass the default configuration loader.",
+   "details": "`deps = { createTaskService, loadTaskConfiguration }` has no named type, so a caller must supply both members to override one. A nearby seam, `CreateTaskSimilarityServiceDeps` in `similarity-commands.ts`, uses a named interface with `Partial<...>` and per-field defaults. The same pattern here would document the contract and allow single overrides.\n\nIn addition, `tasks-config-loading.test.ts` always injects `loadTaskConfiguration`. The production `loadTaskConfiguration()` wrapper around `getConfiguration()` is therefore not exercised by those tests. They do cover how `config.tasks.backend` is consumed, which is the original bug."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 660822,
+  "completionTokens": 7510,
+  "cachedTokens": 448400,
+  "totalTokens": 668332
+ }
+}

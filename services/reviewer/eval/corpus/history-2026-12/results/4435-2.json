@@ -1,0 +1,58 @@
+{
+ "pr": 4435,
+ "merge": "62f5d5a91922429702e7402c294fad91d658c718",
+ "run": 2,
+ "at": "2026-12-23T03:30:01.657Z",
+ "seconds": 79,
+ "files": 9,
+ "additions": 539,
+ "deletions": 82,
+ "diffChars": 40323,
+ "event": "REQUEST_CHANGES",
+ "summary": "The shared variable list and the value-based guard in `resolveLocalMigrationLogin()` close the reported hole for the managed local database, and the tests for it are broad. Two problems remain in how several variables are reconciled. `databaseTarget()` ignores the user name, so two Supabase projects behind one pooler host count as one database, and `reconcile-schema.ts --execute` can migrate the wrong one without an error. The list also moves `MINSKY_SESSIONDB_POSTGRES_URL` to last place, so a DDL login given there, as `DEPLOY.md` instructs, is silently replaced by another login on the same database. Refusing two variables that share a target but differ in login would fix both; two further points are questions I could not verify.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/configuration/database-address.ts",
+   "line": 61,
+   "lineEnd": 68,
+   "side": "RIGHT",
+   "summary": "`databaseTarget()` ignores the user name, so two different Supabase projects behind one pooler count as the same database and the conflict check passes silently.",
+   "details": "The target is `host:port/database`. The `ADDRESS` pattern matches the login but does not capture it. On the Supabase pooler the project is chosen by the user name, not by the host. The repo's own `docs/persistence-configuration.md` shows this address form for a preview branch:\n\n```\npostgresql://(userinfo removed)aws-0-us-east-1.pooler.supabase.com:5432/postgres\n```\n\nEvery project or branch on that pooler host has the same host, port and database name `postgres`. `services/reviewer/DEPLOY.md` tells operators to run `reconcile-schema.ts --execute` with `<your-supabase-pooler-url>`, so this is a documented input.\n\n**Failure scenario**\n- The shell has `MINSKY_PERSISTENCE_POSTGRES_URL=postgres://(userinfo removed)aws-0-us-east-1.pooler.supabase.com:5432/postgres`.\n- The operator runs `MINSKY_SESSIONDB_POSTGRES_URL=postgres://(userinfo removed)aws-0-us-east-1.pooler.supabase.com:5432/postgres bun services/reviewer/scripts/reconcile-schema.ts --execute`.\n- `databaseFromEnvironment()` computes equal targets, throws no `DatabaseAddressError`, and keeps the first variable found.\n- Production is migrated instead of the branch. Before this PR, `reconcile-schema.ts` read `MINSKY_SESSIONDB_POSTGRES_URL` first and would have used the branch.\n\nThis is the same failure the PR sets out to remove. It also contradicts the new doc sentence \"They stop when two of them name different databases\". The line that `migrate.ts` prints (`Database: host:port/postgres`) cannot reveal the mistake either.\n\n**Suggested fix:** make the conflict check aware of the pooler tenant. For example, on a `*.pooler.supabase.com` host, include the project reference after the `.` in the user name in the compared identity. A simpler option is to refuse when two variables agree on the target but differ in user name. Add a test with two project references on one pooler host."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/configuration/database-address.ts",
+   "line": 27,
+   "lineEnd": 30,
+   "side": "RIGHT",
+   "summary": "`MINSKY_SESSIONDB_POSTGRES_URL` moved from first or second place to last, so a login given there is silently replaced by another login on the same database.",
+   "details": "`databaseFromEnvironment()` returns the first variable in `ALL_DATABASE_ADDRESS_VARIABLES` (`found ??= …`), and `MINSKY_SESSIONDB_POSTGRES_URL` is the last entry. The order was different before:\n\n- `reconcile-schema.ts`: `MINSKY_SESSIONDB_POSTGRES_URL`, then `MINSKY_POSTGRES_URL`.\n- `migrate.ts` and `services/reviewer/src/db/client.ts` (`CONNECTION_STRING_ENV_VARS`): `MINSKY_PERSISTENCE_POSTGRES_URL`, then `MINSKY_SESSIONDB_POSTGRES_URL`, then `MINSKY_POSTGRES_URL`.\n\nThe conflict check compares only host, port and database, so two different logins on one database raise no error. That setup is real here: `infra/index.ts` describes the DML-only `minsky_app` role and the DDL-capable `postgres` role on the same database.\n\n**Failure scenario:** the environment holds the `minsky_app` address in `MINSKY_PERSISTENCE_POSTGRES_URL` or `MINSKY_POSTGRES_URL`. The operator follows `services/reviewer/DEPLOY.md` and runs `MINSKY_SESSIONDB_POSTGRES_URL='<DDL login>' … reconcile-schema.ts --execute`. The script used to connect with the DDL login. It now ignores it and connects as `minsky_app`, which cannot apply the repair.\n\nThe new header of `reconcile-schema.ts` drops the old \"Same resolution order as `client.ts`\" statement but does not say that the order changed. The new test in `client.test.ts` uses `arrayContaining`, so it does not check order.\n\n**Suggested fix:** refuse when two variables name the same target with different logins, and name both variables in the message. This also covers the pooler finding. Otherwise, keep the Reviewer's order in the list, test it, and document in `DEPLOY.md` which variable wins."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/configuration/database-address.ts",
+   "line": 49,
+   "lineEnd": 50,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a query parameter such as `?database=` make the driver open a different database than the printed target?",
+   "details": "`ADDRESS` accepts any query string without `@` or `#`, and `databaseTarget()` ignores it. As I recall, postgres-js forwards unknown query parameters as startup parameters, merged over `user` and `database`. If so, `postgres://(userinfo removed)127.0.0.1:60000/test?database=minsky` would be reported as `…/test` but connect to `minsky`. libpq-style clients also honour `?host=` and `?port=`, which matters for the unread variables that `refuseOtherDatabase()` judges by value.\n\nI could not read the driver source (`node_modules` is not in the repository), so this is a question. If it holds, treat an address whose query contains `host`, `port`, `database`, `dbname` or `user` as unclear and return `null`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/configuration/database-address.ts",
+   "line": 49,
+   "lineEnd": 50,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the hosted `MINSKY_PERSISTENCE_POSTGRES_URL` secret pass the stricter pattern?",
+   "details": "`migrate.ts` used to pass the address to the driver as it was. It now stops with `DatabaseAddressError` when the address has a raw `@` in the password, a percent-encoded database name, or no database path. A URL parser accepts a raw `@` in a password, so such an address could have worked until now.\n\nThe migrate step in `.github/workflows/deploy-reviewer.yml` is fatal, so a refusal there blocks the deploy. The PR says this workflow did not run, and `DEPLOY.md` says it is currently disabled. Can someone check the form of the secret before the workflow is enabled again? The stricter rule could also be mentioned in the hosted migrate section of `DEPLOY.md`."
+  }
+ ],
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 461026,
+  "completionTokens": 9673,
+  "cachedTokens": 326981,
+  "totalTokens": 470699
+ }
+}

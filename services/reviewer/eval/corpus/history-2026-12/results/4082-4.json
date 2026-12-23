@@ -1,0 +1,89 @@
+{
+ "pr": 4082,
+ "merge": "e2a3a766b0ecb43ec14cec33d68b6c6dcb4c8873",
+ "run": 4,
+ "at": "2026-12-23T02:57:04.587Z",
+ "seconds": 129,
+ "files": 8,
+ "additions": 875,
+ "deletions": 297,
+ "diffChars": 61723,
+ "event": "REQUEST_CHANGES",
+ "summary": "Sending TERM to the leader first and holding the child handle until its group exits is a sound fix for owned daemons, and the tests cover that path well. The adopted path has a blocking gap: if the process closes its listener while draining and then hangs, the deadline never escalates, and Quit waits forever while ignoring further commands. The stored PID and birth stamp are enough to escalate safely without the listener check. Non-blocking findings cover changed failed-Stop reporting for Cockpit and MCP, Quit waiting behind a synchronous build, and missing quit status in the menu. No task spec was provided. My tool budget ran out before I could check the `Cargo.lock` entry, the Reviewer and Ops shutdown code, the poll-interval constants, or ADR-014, and I saw only parts of `supervisor.rs` outside the diff.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/native_drain.rs",
+   "line": 174,
+   "lineEnd": 178,
+   "side": "RIGHT",
+   "summary": "An adopted daemon that closes its listener while draining and then hangs is never force-stopped, so Quit waits forever with no way out.",
+   "details": "At the deadline, the `Target::Adopted` arm sends SIGKILL only if `listener(port, path)` still returns the same PID and birth stamp. A process that has begun shutting down may already have closed its listening socket. If it then wedges, `pid_on_port` returns `None` and `poll` returns `Progress::Refused`. `forced` stays `false`, so every later tick takes the same branch. The process is never escalated, however long it hangs.\n\n**Consequences**\n- **Stop/Restart:** the entry stays in `drain` indefinitely. `drive_supervisor` skips polls for draining entries, and a later Start or Restart only rewrites `drain.next`.\n- **Quit:** `drive_supervisor` breaks only when no entry is draining. Once `quit` is true, the `next()` and `polls` branches are both disabled. A second Quit is never read, no daemon is supervised, and `app.exit(0)` is never reached. `menu.rs` no longer calls `app.exit(0)` itself, so the user has to kill the tray externally.\n\nThis contradicts the updated `cockpit-tray/README.md`, which says the tray \"allows 300s for the application to drain (default 280s) before forcing termination\". The PR description admits that Quit can keep waiting, but neither README mentions it.\n\nThe listener check is not needed for safety here. `Target::Adopted` already stores the PID and its `lstart` birth stamp, and those identify the process whether or not it holds the port.\n\n**Suggested fix**\n- At escalation, compare `started(*pid)` with the stored stamp and drop the listener requirement:\n  - same stamp: send SIGKILL;\n  - different stamp: the original process has exited, so return `Exited(None)`;\n  - `ps` failure: keep `Refused`.\n- Give Quit a bounded or operator-triggered escape for a drain that stays `Refused`, for example a second Quit that calls `app.exit(0)`. Otherwise, document the unbounded wait in the README.\n- Add a test where the adopted process closes its socket on TERM and stays alive past the deadline. The current adoption test covers only a changed birth stamp with the listener still open."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 1184,
+   "lineEnd": 1195,
+   "side": "RIGHT",
+   "summary": "The shared `stop_entry` rewrite changes failed-Stop reporting for Cockpit and MCP, which the PR does not mention.",
+   "details": "Two behaviors changed for daemons outside the native drain:\n\n1. **Our own daemon fails to release its port on Stop.** The old code logged `\"{} stop: port {port} still held after escalation\"` and set the label `stop failed: port {port} still held`. The new code drops that log line and calls `report_conflict`. Its label format is `\":3737 held by pid 4242 (not started by tray)\"`, as pinned by `conflict_label_names_holder_pid`. That is misleading for a daemon the tray did start. The old `restart blocked: port ... was not released` warning is gone too.\n2. **Stop against a foreign listener.** With `child.is_none() && !ours` and the port in use, `released` is false, so `sup.stop_failed = next == Effect::Stop` is now true. Previously this path only called `report_conflict` and left `stop_failed` alone.\n\nSuggested fix: keep the distinct log line and label when the daemon was ours, and set `stop_failed` only in that case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 2195,
+   "lineEnd": 2201,
+   "side": "RIGHT",
+   "summary": "An expired adopted drain spawns `lsof` and `ps` on every tick, and the `biased` select can then starve polling of the other daemons.",
+   "details": "Once an adopted drain passes its deadline without a matching listener, `poll` calls `listener()` on every drain tick for as long as the state lasts. That shells out synchronously for the port lookup and, if a PID is found, again for `ps`.\n\nThe select is `biased` with `tick` ahead of `polls`. If one drain pass takes longer than `PORT_RELEASE_POLL_MS`, the next tick is already due when the loop returns, so `polls.tick()` is never chosen. That would break the README claim that \"Other daemons stay supervised during a Stop or Restart\".\n\nI could not read the value of `PORT_RELEASE_POLL_MS` or measure the probe time, so the starvation part is conditional. The repeated process spawning follows directly from the code. Suggested fix: back off after `Refused`, and place `polls` ahead of `tick` in the select."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 2121,
+   "side": "RIGHT",
+   "summary": "Quit now waits behind any effect already running, including a synchronous cockpit bundle build.",
+   "details": "`Effect::Rebuild` calls `run_cockpit_build(&bun, &root, &path)` synchronously on the supervisor loop. The menu handler used to call `app.exit(0)` itself, so Quit took effect during a build. Now only the supervisor calls `app.exit(0)`, after `drive_supervisor` returns, so `Shutdown` sits in the channel until the build finishes. The same applies to a slow boot `BringUp` sequence.\n\nThe PR description covers waiting for drains but not this delay. Consider running the build off the loop, or documenting the delay."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 2221,
+   "side": "RIGHT",
+   "summary": "The menu gives no sign that a Quit is in progress, although it can now last up to 300 seconds.",
+   "details": "On `Shutdown`, Cockpit and MCP are signalled at once. The `Effect::Shutdown` branch of `stop_entry` returns without calling `set_status`, and polling is disabled while `quit` is set. For the rest of the Reviewer drain, the menu can keep showing the last status, such as `Cockpit daemon: running`, for daemons that were just stopped. Start, Stop and Restart clicks are silently ignored.\n\nThis did not matter when Quit exited immediately. Suggested fix: set each signalled entry's label to stopped or stopping, and show a visible \"quitting, waiting for reviews\" state."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 1155,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a watchdog restart of Reviewer or Ops be recorded as a source change?",
+   "details": "`poll_entry` sets `sup.cause = Cause::WatchdogNotReady` and calls `stop_entry(..., Effect::Restart)`. For a drainable entry, the drain keeps that cause for the exit record. On completion, `sup.cause = next.cause()` maps `Effect::Restart` to `Cause::SourceChange`, so the replacement's spawn would be attributed to a source change.\n\nI could not confirm whether the Reviewer or Ops policy ever reports not-ready and reaches this path. If it can, reuse `drain.cause` when `next` has not changed since the drain began."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/Cargo.toml",
+   "line": 10,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the committed `Cargo.lock` list `libc` under the `cockpit-tray` package?",
+   "details": "The diff adds `libc = \"0.2\"` as a direct dependency but shows no `Cargo.lock` change. Adding a direct dependency normally adds an entry to the root package's `dependencies` list in the lockfile, even when the crate is already locked transitively. Without that entry, `cargo test --locked` fails.\n\nThe PR reports that the locked suite passed, so the lockfile change may simply have been left out of the diff I was given. I ran out of tool budget before reaching the `cockpit-tray` entry."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/menu.rs",
+   "line": 427,
+   "side": "RIGHT",
+   "summary": "The comment on the app-menu handler still describes the removed `app.exit` call.",
+   "details": "The comment above `app.on_menu_event` says \"(Shutdown + app.exit are idempotent, so a double \\\"quit\\\" is benign)\". The `quit` arm no longer calls `app.exit`. A double Quit is still harmless, but for a different reason: the supervisor stops reading commands after the first `Shutdown`. Please update the comment."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 335591,
+  "completionTokens": 16159,
+  "cachedTokens": 237039,
+  "totalTokens": 351750
+ }
+}

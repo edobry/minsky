@@ -1,0 +1,51 @@
+{
+ "pr": "4382",
+ "merge": "60578a8c3",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/HANDOFF.md",
+   "line": 111,
+   "lineEnd": 117,
+   "side": "RIGHT",
+   "summary": "The runbook tells the operator to run the comparison on the real `.env.local` and promises it \"prints names and never values\", but the PR description says this is not yet true and that it must not be run.",
+   "details": "`HANDOFF.md:112` says \"Compare it before each move. This prints names and never values\". The header of `reviewer-settings.ts` makes the same promise.\n\nThe PR description contradicts both: \"Until that is merged, do not run it on the real file, because a line inside a key that spans several lines could be printed as a name.\"\n\nThe code confirms the hazard. `parseSettings()` (`deploy/minikube/reviewer-settings.ts:238-245`) splits on newlines and matches each line against `^\\s*(?:export\\s+)?([A-Z][A-Z0-9_]*)\\s*=`. It has no notion of a quoted value that spans lines. If `MINSKY_REVIEWER_PRIVATE_KEY` is stored as a multi-line PEM, a continuation line such as an all-caps padded base64 tail (`AB12==`) parses as a setting. `differences()` then prints it as `OPEN  AB12: the chart does not know this setting`. The exposed fragment would normally be short, but it is secret material sent to stdout.\n\nThe warning exists only in the PR description, which an operator following the committed runbook will not see.\n\n**Fix, either one:**\n- Make `parseSettings()` handle or refuse multi-line quoted values and unrecognized lines now, reporting only a line number, and add a test with a multi-line key.\n- Put the \"do not run on the real file until mt#6003\" warning in `HANDOFF.md` and the file header, and remove the \"never values\" promise until it holds."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/reviewer-settings.ts",
+   "line": 256,
+   "lineEnd": 271,
+   "side": "RIGHT",
+   "summary": "`differences()` only walks the live file's entries, so it can report `0 open` while the pod sets things the live Reviewer does not.",
+   "details": "The function is documented as \"Where a dotenv file and the pod differ\", and `HANDOFF.md` says the command ends with an error while a difference has no reason. Two kinds of difference are never reported:\n\n- **Settings the pod sets and the live file lacks.** The loop is `[...live].flatMap(...)`. If `.env.local` has no `REVIEWER_INCREMENTAL_DIFF_ENABLED`, `REVIEWER_COMPOSITION_CONVERGENCE_ENABLED` or `REVIEWER_STRUCTURAL_CLAIM_VERIFICATION_ENABLED`, the pod's `\"true\"` goes unmentioned. These values came from `infra/index.ts` (the hosted setup), and the PR says the real local file was not read, so this case is plausible.\n- **`elsewhere` settings with a different value.** `if (!(\"value\" in setting) || ...) return []` silently drops entries such as `REVIEWER_DRAIN_TIMEOUT_MS`.\n\nThe new test has the same gap: its sample file omits `MINSKY_REVIEWER_TIER2_ENABLED` and expects no mention of it.\n\nThis is non-blocking because the missed direction mostly adds functions rather than losing them, and reporting it well means deciding how to treat code defaults. Suggested change: also return entries for `value` settings absent from the live file (for example \"set in the pod, not in the file\") and for skipped `elsewhere` names. Otherwise, narrow the documented claim."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/HANDOFF.md",
+   "line": 116,
+   "side": "RIGHT",
+   "summary": "The comparison command uses repository-root paths, but this runbook tells the reader to work from `deploy/minikube`.",
+   "details": "The runbook's \"Offline rehearsal\" section starts with \"From this directory use Bun 1.5.0\", and its other commands are relative to it (`bun handoff.ts`, `bun enrollment.ts`, `bun test ./preflight.test.ts`). The new command, `bun deploy/minikube/reviewer-settings.ts services/reviewer/.env.local`, resolves only from the repository root. Either say \"from the repository root\" or use `bun reviewer-settings.ts ../../services/reviewer/.env.local`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/chart.ts",
+   "line": 109,
+   "lineEnd": 115,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the synthetic staging lab still start and stay healthy now that it also runs the sweepers and the PR watch?",
+   "details": "`application()` is shared by the staging lab (`synthesize()`), the inactive handoff and the migration target. The lab therefore now gets `SWEEPER_ENABLED`, `MERGE_STATE_SWEEPER_ENABLED` and `PR_WATCH_ENABLED` set to `\"true\"`; all three were `\"false\"` before.\n\n`deploy/minikube/README.md` describes that lab as having DNS intentionally blocked, an unusable GitHub key (`\"synthetic-unusable\"`), and a database seeded by hand with only `tasks` and `work_package_members`. The merge-state sweeper runs a cycle at boot, so it will meet missing tables or failing GitHub calls straight away, and again on every interval.\n\n`runMergeStateSweep()` and its scheduler catch their errors. I did not read the equivalent paths in `sweeper.ts` and `pr-watch-scheduler.ts`. This matters because `server.ts` exits the process on any unhandled rejection. The PR states that no cluster was run with these settings. Could you confirm the lab stays ready, or keep the jobs off when `target` is absent?"
+  }
+ ],
+ "summary": "The core change holds up. `cleanupSession: false` is honoured by `applyPostMergeStateSync` on both the webhook and sweeper paths, leaving the variable unset keeps today's behaviour, and the settings table is checked against the Reviewer's real source.\n\nOne issue blocks the merge: `HANDOFF.md` tells the operator to run the comparison on the real `.env.local` and promises it never prints values, while the PR description says not to run it yet because it could print part of a multi-line key. Fix the parser or move that warning into the committed docs.\n\nThe non-blocking findings cover the one-directional comparison, a command path that does not match the runbook's working directory, and whether the synthetic lab stays healthy with the jobs now on. Not covered: I did not read `sweeper.ts`, `pr-watch-scheduler.ts`, `infra/index.ts` or the domain's Telegram code, and no task spec was available to check against.",
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 465988,
+  "completionTokens": 7892,
+  "cachedTokens": 285311,
+  "totalTokens": 473880
+ },
+ "promptChars": 86250
+}

@@ -1,0 +1,60 @@
+{
+ "pr": "4328",
+ "merge": "7759d42ae",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/communication-contract.mdc",
+   "line": 102,
+   "summary": "The rule puts questions \"outside the report budget\", but the live `wall-of-text` detector counts them and tells the agent that the budget covers the whole turn.",
+   "details": "The new text says: \"Four lines each, outside the report budget; number several.\" The mechanism that enforces this budget has no such exemption, and this PR neither changes it nor mentions it.\n\n**Evidence**\n- `.minsky/hooks/wall-of-text-detector.ts`: `run()` measures `measureWallOfText(collectTurnProse(turnLines, finalText))`, which is the turn's prose. The only suppressions applied afterwards are the depth-request and question-answer overrides. Neither looks at whether the text is a question to the principal.\n- `buildInjectionReminder()` in the same file can tell the agent: \"The budget covers the whole turn, so trimming only the last message does not meet it.\" It then cites `communication-contract.mdc`, the rule that now says the opposite.\n- `.minsky/rules/hook-observers.mdc` lists the detector as `LIVE mt#3112`.\n- §The Tier-1 turn-report contract, in this same rule file, still says the detector warns at 1.5x the ~200-word budget, with no carve-out.\n\n**Failure scenario**\nThe rationale page holds up a message with eight numbered questions as the shape that worked. At four lines of about 15 words each, five or six questions already reach about 300 words before any report text. If the principal's last message was not a substantive question containing `?` (for example \"ok, go on\"), nothing suppresses the fire. The agent is then told it violated the contract for following the contract. The likely reaction is to shorten the questions to names again, which is the failure this PR is meant to fix.\n\n**Suggested fix (either one)**\n- Teach the detector to leave out question blocks, and have it return the excluded word count as a field of its measurement.\n- If the hook change belongs in another task, state in the rule that the detector still counts questions and that its warning does not apply to them. Name the task that owns the hook change."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/communication-contract.mdc",
+   "line": 98,
+   "summary": "A question written out as the rule asks can trigger the live ask-routing reminder, because that hook only recognizes an ask cited in the same sentence.",
+   "details": "The rule asks for the whole question with options in the chat, and for repeats in later turns. `ask-routing-deferral-detector` flags prose such as \"Want me to X or Y?\" and injects a reminder.\n\nTwo of its suppressions could cover this case:\n- **`asks_create` in the same turn.** This does not hold when the ask was filed in an earlier turn, which is the case for every permitted repeat.\n- **An ask citation in the matched sentence.** `resolveAskCitation()` tests `m.sentence`, not the paragraph. `docs/architecture/hooks/ask-routing-deferral-detector.md` confirms that a question sentence next to a cited ask still fires.\n\nA numbered item with the `ask#N` link in its heading and the options in the next sentence can therefore draw a reminder to route a decision that is already routed.\n\nThe PR body discusses this hook only for its recognition of the old block, not for this interaction. A short addition such as \"link the ask in the question sentence itself\" would avoid it. Otherwise it should be recorded on mt#4658, which the PR says will replace that reminder."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/rules-rationale/communication-contract.md",
+   "line": 420,
+   "lineEnd": 423,
+   "summary": "The 41% baseline that decides whether this text is removed appears to include six messages the page itself says were not asking back.",
+   "details": "The page says 59 messages \"looked like asking back\". It then breaks them down as 22 + 13 + 10 + 5 + 3 = 53, plus \"Six were new requests\". The removal criterion uses \"59 and 84\" to get 41%.\n\nWithout the six new requests the share is 53 / (53 + 84), about 39%. If those six count as acting at once, it is 53 / 143, about 37%. A later measurement that classifies messages properly would show a drop of 2 to 4 points with no change in behavior.\n\nThe criterion also says only \"has not dropped\", so any drop passes, including noise.\n\nPlease state whether the follow-up script counts the same way as the baseline, and name a minimum drop. I could not see the mt#5929 script, so I cannot tell which count it uses."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/key-workflows.mdc",
+   "line": 44,
+   "lineEnd": 45,
+   "summary": "The edited sentence is hard to parse and its line breaks are off, in a rule that also ships to consumers.",
+   "details": "The result reads: \"surface the filed items in the closing message for routing*, one line each / and no ask unless it blocks work, NOT walk and not a bare stop. Walk only if it blocks the current deliverable's correctness or\".\n\n- \"it\" has no singular referent, because the subject is \"the filed items\".\n- \"no ask unless it blocks work\" now sits directly before \"NOT walk\" and \"Walk only if it blocks\", so two different blocking conditions run together.\n- One line breaks early and the next runs well past the wrap width used in the rest of the file.\n\nSuggested wording: \"… in the closing message for routing*, one line each. File an ask only for an item that blocks work. Do NOT walk, and do not stop bare.\"\n\nThe same text is in `packages/domain/src/rules/corpus/key-workflows.mdc`. Changing it there means regenerating the version list and the compiled files."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/rules-rationale/communication-contract.md",
+   "line": 382,
+   "summary": "NEEDS VERIFICATION: do skills, agent definitions or architecture docs still refer to the removed section?",
+   "details": "The PR body's evidence is a `grep` limited to `.minsky/rules`. The removed heading, `§The terminal actionables block`, was also cited outside that directory: `.minsky/hooks/actionables-block.ts` still quotes it as the current contract (\"allows one marked terminal section to close a report\"). The PR discloses the two hook files.\n\nI have no search tool and could not check `.minsky/skills`, `.minsky/agents` or `docs/architecture` as a whole. The two hook pages and the one skill I read there do not name the section. Could you run the same search over the whole repository and add the result to the PR body?"
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/hooks/wall-of-text-detector.md",
+   "line": 5,
+   "summary": "The detector's detail page says it is log-only and fires at 2x the budget, while the roster and the rule say it is live and warns at 1.5x.",
+   "details": "The page says \"log-only, `INJECTION_ENABLED = false`\" and \"fires at >= 2x the contract's ~200-word budget\". `.minsky/rules/hook-observers.mdc` lists it as `LIVE mt#3112`, the hook's header comment says injection was turned on, and `communication-contract.mdc` says the threshold was narrowed from 2x to 1.5x.\n\nThis PR did not cause that. It matters here because someone checking whether questions really fall outside the budget would read this page and wrongly conclude that the detector is silent. A follow-up task is enough."
+  }
+ ],
+ "summary": "The replacement section is clear and well motivated, and the source, shipped and compiled copies in the diff carry the same text. One problem should be fixed before merge: the rule places questions \"outside the report budget\", but the live `wall-of-text` detector has no exemption for them and can tell the agent that the budget covers the whole turn, so following the new rule can draw a violation warning. Non-blocking points are a similar conflict with the ask-routing reminder, a 41% baseline that appears to include six messages that were not asking back, and an unclear sentence in `key-workflows`. No task spec was provided, so I reviewed against the PR description. I could not search the whole repository for leftover references, did not see the mt#5929 script, and did not recompute the generated version hash.",
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 381316,
+  "completionTokens": 7836,
+  "cachedTokens": 271395,
+  "totalTokens": 389152
+ },
+ "promptChars": 67849
+}

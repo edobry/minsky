@@ -1,0 +1,47 @@
+{
+ "pr": 4448,
+ "merge": "cda9c39e7f8d791bb495d7856dfbd2e19a6647da",
+ "run": 1,
+ "at": "2026-12-23T03:23:44.164Z",
+ "seconds": 72,
+ "files": 11,
+ "additions": 825,
+ "deletions": 97,
+ "diffChars": 53926,
+ "event": "APPROVE",
+ "summary": "I found no blocking defect. The stored `/review` request, the bounded retry and the shared `reviewedCommit` rule fit together, and `resolveDiffScope` still limits the diff to the pull request's own files now that the comparison starts from the marker commit. Three non-blocking points remain: a possible race that closes a stored request when the drain timeout aborts its review, a 404 that boot recovery leaves open, and two outdated comments. No task spec was provided, so I judged the change against the PR description only. Not covered: most of README lines 1-667 and the parts of `server.ts` outside the diff that the tool output cut off, including the `/retrigger` handler.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/server.ts",
+   "line": 696,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a `/review` that the drain timeout aborts be marked `skipped` before the process exits, so that boot recovery never restarts it?",
+   "details": "The PR's Limits section says a `/review` cut off by a restart \"is now started again by boot recovery\". That holds for a hard kill. The drain-timeout path looks different.\n\n1. `ReviewDrain.close()` calls `this.interruption.abort()` and then resolves `\"timed_out\"`.\n2. The abort rejects the running provider call, so the promise in `startDetachedReview` reaches this `.catch`.\n3. The `.catch` calls `settleRequest(requestRow, \"skipped\")`. `skipped` is terminal and is not in `RECOVERABLE_OUTCOMES`.\n\nIf that UPDATE reaches Postgres before `process.exit` runs, the stored request is closed and the next start ignores it. The outcome depends on a race between the abort rejection and `stop()` followed by `process.exit`. I could not determine from the code which side wins. The delivery row of an ordinary webhook already had the same race, but the stored request exists to survive a restart.\n\n**Suggested fix:** do not settle the request row when the failure comes from the shutdown interruption. For example, expose an `interrupted` getter on `ReviewDrain` and leave the row at `reviewer_called` when it is true. A test can call `gracefulShutdown()` with a short drain timeout while a review is pending, then assert the outcome of the `held-…` row. No current test covers this path."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/boot-recovery.ts",
+   "line": 687,
+   "side": "RIGHT",
+   "summary": "Boot recovery never closes a stored request whose pull request returns 404, although the live handler does.",
+   "details": "In `server.ts`, `fetchFailed` ends the stored request as `skipped` when `isNotFoundError(err)` is true. In boot recovery, `retriedSnapshotFor` stops retrying on a 404, but its `catch` only calls `lookupFailed` and returns `null`. `chooseRecovery(unread, null)` then produces neither a review nor a skip, so the row stays `received`.\n\nEvery further start within the age limit reads the same missing pull request again and logs `boot_recovery.lookup_failed`. The first lookup in `snapshotFor` also discards the error, so a 404 there still leads to a pause and one more read.\n\nThe age limit bounds the effect, so this does not block. The two paths should still agree: on a 404, call `skip` for the unread rows with a dedicated reason. The new tests cover a 503 in boot recovery but not a 404."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/server.ts",
+   "line": 801,
+   "lineEnd": 805,
+   "side": "RIGHT",
+   "summary": "The doc comment on `requestReview` is now false for `/review`, and one `commit_id` comment elsewhere is also out of date.",
+   "details": "The comment above `requestReview` still says: \"A review that somebody asked for by name has no such record (`recorded` false)\". After this PR, a `/review` is stored first and passes `recorded = stored`, normally `true`, together with a `requestRow`. The statement now holds only for `/retrigger` and for a `/review` whose storage failed. The new `requestRow` parameter is not described there either.\n\nThe same kind of leftover is in `services/reviewer/src/incremental-diff-scope.ts`, where `priorReviewCommitId` is documented as \"The most recent prior review's `commit_id`\". It now carries the result of `reviewedCommit`, which is the marker first.\n\nThe PR description says the out-of-date passages in comments are corrected, so these two should be included."
+  }
+ ],
+ "fileToolCalls": 26,
+ "usage": {
+  "promptTokens": 665991,
+  "completionTokens": 8330,
+  "cachedTokens": 512593,
+  "totalTokens": 674321
+ }
+}

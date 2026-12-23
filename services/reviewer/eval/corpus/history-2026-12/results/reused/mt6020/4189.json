@@ -1,0 +1,34 @@
+{
+ "pr": "4189",
+ "merge": "9753ab37c",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/sweepers.ts",
+   "line": 604,
+   "lineEnd": 613,
+   "side": "RIGHT",
+   "summary": "The new hard-release path for a tick that is not yet abandoned, and the owner-identity protection after it, have no test.",
+   "details": "The PR description makes two claims beyond \"no overlap below the ceiling\":\n\n- \"a late settlement cannot unlock a successor\"\n- \"The watchdog counts a hard release even if cancellation was delayed\"\n\nBoth are behavior changes. Previously `abandonedTickHardReleases` was incremented only when `abandonedSinceMs !== null`. Also, a non-abandoned tick that was force-released and later settled would clear `running` unconditionally in `finally`, which freed its successor's guard.\n\nNo test in the `createIntervalSweeper` suite pins either change:\n\n- The rewritten mt#4335 test holds the guard clock at `tickTimeoutMs * 1.5`. The ceiling is never crossed, and it asserts `abandonedTickHardReleases` is `0`.\n- `\"an abandoned tick that NEVER settles is still force-released at the ceiling\"` uses a 20 ms timeout and a 60 ms ceiling on real timers. It normally reaches the ceiling after abandonment, and its first body never settles, so it cannot exercise a late settlement.\n- `\"the watchdog force-releases the guard even if the primary timeout somehow did not\"` uses a 30 ms timeout, so the ceiling is now 90 ms. The primary timeout normally fires first, so the test no longer approximates the case in its title. It asserts only `callCount >= 2`.\n\nAs a result, restoring `if (guard.abandoned) entry.abandonedTickHardReleases++`, or dropping `guard === owner` from either release site, would not be reliably caught.\n\n**Suggested fix:** the new `timers` and `guardNowMs` options make this deterministic. Add a test that does the following:\n\n1. Gate body 1, move the guard clock past `3 * tickTimeoutMs`, and fire the interval **without** firing the timeout.\n2. Assert that body 2 starts, `abandonedTickHardReleases === 1` and `abandonedTicks === 0`.\n3. Keep body 2 gated, settle body 1, and fire the interval again. Assert that no third body starts.\n4. Cover the variant where body 1's timeout fires after the hard release and body 1 then settles. This exercises the `guard === owner` check in the abandoned-settle handler.\n\nAlso retitle the stale watchdog test or replace it with this one."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/sweepers.ts",
+   "line": 606,
+   "lineEnd": 612,
+   "side": "RIGHT",
+   "summary": "A hard release of a not-yet-abandoned tick starts the successor without first aborting the predecessor.",
+   "details": "When the watchdog crosses the ceiling while `guard.abandoned` is `false`, it clears the guard and `runTick` goes on to start a new body. The predecessor's `AbortController` is local to its own `runTick` call and is aborted only when that call's timeout wins the race. The successor therefore starts beside a body that has not yet been told to cancel.\n\nThe old code did the same, at the lower `tickTimeoutMs` threshold, so this PR narrows the window rather than creating it. The new `guard` object would be a natural place to carry an abort handle, so the watchdog could signal cancellation before handing the guard over. This is suitable for a follow-up task."
+  }
+ ],
+ "summary": "The core fix looks sound: one hard ceiling plus an identity-owned guard closes the window where an overdue interval runs before the timeout callback, and the rewritten test fixes that callback order deterministically. One gap blocks merge. The hard release of a not-yet-abandoned tick, its changed counter behavior, and the protection of a successor's guard from a late settlement are all claimed in the description but not tested, and the existing watchdog test no longer approximates the case in its title. The new `timers` and `guardNowMs` options make that test straightforward to add. I also noted one pre-existing, non-blocking issue: a hard release does not abort the predecessor first. No task spec was provided, so there were no criteria to verify, and I did not read `docs/architecture/cockpit.md` in full.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 402672,
+  "completionTokens": 7417,
+  "cachedTokens": 284625,
+  "totalTokens": 410089
+ },
+ "promptChars": 66982
+}

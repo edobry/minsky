@@ -1,0 +1,75 @@
+{
+ "pr": 4128,
+ "merge": "a11da4223ba05434239940191805308b6ec08743",
+ "run": 1,
+ "at": "2026-12-23T02:47:49.174Z",
+ "seconds": 72,
+ "files": 6,
+ "additions": 1809,
+ "deletions": 3,
+ "diffChars": 72772,
+ "event": "REQUEST_CHANGES",
+ "summary": "The launcher's pre-browser checks are careful: the link command, challenge path and code format match the enrollment source, and the code stays out of arguments and the status file. Two defects in the code-display stage should be fixed before merge. The helper stops watching the pod and forward until Enter is pressed, which contradicts the new docs, and an Enter typed before the code appears clears it immediately with no way to show it again. The test fakes for `waitForDismiss` hide both problems. No task spec was available, so there are no criteria to verify, and the PR states that real Terminal automation and a live login were not exercised. I did not sweep for consumers of the new exports; there are more than ten, so a single follow-up adoption check is enough.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/reviewer-link.ts",
+   "line": 332,
+   "lineEnd": 336,
+   "side": "RIGHT",
+   "summary": "While the code is displayed, the helper stops watching the pod and the forward, so a dead code stays on screen and port 1455 can stay held after the pod ends.",
+   "details": "`runHelper()` awaits `adapters.waitForDismiss(expiry - now)` with nothing else running. The production adapter (`reviewer-link.ts:637-642`) races only Enter against a sleep for the rest of the window. Pod UID, phase and `forward.alive()` are not checked until the operator presses Enter.\n\nThis is the stage where the confirmation normally finishes. `submit()` in `services/reviewer/src/subscription-link.ts` settles the attempt on the first valid-attempt POST, right or wrong, and the pod then exits.\n\n**Failure scenarios**\n- The operator mistypes the code or email. The page says `Invalid or expired confirmation`, the pod ends and the challenge is removed. The Terminal still shows the dead code and says to type it into the page, for up to eight minutes.\n- The operator confirms successfully and never presses Enter. The code stays on screen, and the helper does not stop its forward when the pod ends. If `kubectl` has not exited by itself, a retry against a new pod is refused as an occupied port.\n- The forward dies while the code is shown. The browser form can no longer submit, and the helper says nothing.\n\n**Contradicts the docs in this PR**\n- `HANDOFF.md`: \"It keeps the forward until the pod ends or the window closes\".\n- `services/reviewer/README.md`: \"Everything aborts, and the forward is stopped, if the pod UID, phase, ... differ, or if the forward ... fails\".\n\nThe tests miss this because each `waitForDismiss` fake returns at once. `the forward dying after dismissal` covers only the later loop.\n\n**Fix:** race dismissal against the same pod and forward poll used after dismissal. Clear the display and stop the forward when either ends. Add a test whose `waitForDismiss` never resolves while the pod moves to `Succeeded`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/reviewer-link.ts",
+   "line": 637,
+   "lineEnd": 642,
+   "side": "RIGHT",
+   "summary": "An Enter pressed before the code appears is buffered by the terminal and dismisses the code immediately, and the code is never shown again.",
+   "details": "`waitForDismiss()` first reads stdin (`for await (const _line of console) return;`) after the code has been printed. Nothing reads or discards stdin during the earlier `Waiting for the one-time code from ...` stage. That stage lasts for the whole browser sign-in, which can be minutes.\n\nThe terminal is in normal line mode, so an Enter pressed in that window stays queued. When the code arrives, `runHelper()` prints it, `waitForDismiss()` consumes the queued line at once, and the `finally` block writes `CLEAR_DISPLAY`, which also erases scrollback. The code flashes and disappears.\n\nThe helper then prints `Code cleared` and only polls the pod. It has no way to show the code again. The operator must abandon the live confirmation, or bypass the helper and read the code manually. Pressing Enter in an apparently idle window that has just taken focus is an ordinary action, and this tool exists to make the code easy to find.\n\nThe fakes hide this because `waitForDismiss` is always stubbed and the real adapter has no test.\n\n**Fix:** start reading stdin when the helper starts and discard lines received before the code is displayed, or flush pending terminal input just before printing. Accept only a line that arrives after display. Cover it with an injected line source that has a line queued before the code."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/reviewer-link.ts",
+   "line": 278,
+   "lineEnd": 281,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: on SIGHUP from a closed Terminal window, can the clear write throw before the forward is stopped?",
+   "details": "The signal handler calls `adapters.write(CLEAR_DISPLAY)` before `forward?.stop()`. The production `write` is `writeSync(1, text)`, which throws on error. If the Terminal window has been closed, its tty may already be gone and the write could fail with `EIO`. In that case neither `forward?.stop()` nor the adapter's `process.exit(130)` would run.\n\n`kubectl` may still die from its own hangup because it probably shares the foreground process group, so I could not confirm an orphaned forward. The PR says SIGHUP was tried, but not whether the window was really closed or the signal was sent to a live terminal.\n\nStopping the forward first and guarding the write would remove the question. A test can use a `write` that throws and assert that the injected forward was stopped."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/reviewer-link.ts",
+   "line": 342,
+   "lineEnd": 351,
+   "side": "RIGHT",
+   "summary": "After dismissal, one failed `kubectl get` is treated as the pod ending and silently drops the forward during the confirmation.",
+   "details": "The production `inspectPod()` returns `undefined` for any non-zero `kubectl` exit, including a brief API error or the ten-second kill. `podProblem()` reports that as `the link pod is not present`, and the loop breaks. The outer `finally` then stops the forward and the function returns `\"shown\"` with no message.\n\nThe documented flow lets the operator press Enter and then submit the browser form, so one transient failure here makes the POST fail with no explanation in the Terminal. Failing closed is reasonable before the code is shown. At this stage it conflicts with the stated behavior of keeping the forward until the pod ends.\n\nConsider separating a failed query from a confirmed ended or replaced pod, tolerating a few failed queries, and stating why the forward stopped."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/reviewer-link.ts",
+   "line": 105,
+   "lineEnd": 118,
+   "side": "RIGHT",
+   "summary": "`parsePod()` ignores container `args`, so the check that the container runs exactly the `link` command is weaker than documented.",
+   "details": "Kubernetes runs `command` followed by `args`. `parsePod()` reads only `command`, so a `subscription` container with the expected `command` plus any `args` passes `sameCommand()`. The README says the running container command \"must be exactly the `link` command\", and the test `extra container argument` covers only extras inside `command`.\n\nThe practical impact is low. `subscription-enrollment.ts` reads only `Bun.argv[2]`, the template in `enrollment.ts` sets no `args`, and the operator pins the pod UID. Requiring `args` to be absent or empty would make the claim true."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/reviewer-link.ts",
+   "line": 96,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the ten-second cap leave enough time for the first macOS Automation permission prompt?",
+   "details": "`openTerminal()` runs `osascript` with a timeout from `budget()`, which is capped at `CALL_CAP_MS` (10 seconds), and kills it with SIGKILL. On first use macOS may ask the operator to allow control of Terminal. If `osascript` blocks on that prompt, an operator who takes longer than ten seconds gets `the private terminal could not be opened`, with no mention of the permission.\n\nThe PR says real Automation permissions were not exercised, so this is an open question. A longer limit for this one call, still bounded by the link window, or a message that names the permission would help."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 192385,
+  "completionTokens": 8533,
+  "cachedTokens": 132014,
+  "totalTokens": 200918
+ }
+}

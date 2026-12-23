@@ -1,0 +1,19 @@
+{
+ "id": 13,
+ "variant": "claim",
+ "pr": 3923,
+ "at": "2026-12-23T07:19:37.238Z",
+ "seconds": 49,
+ "verdict": "FALSE",
+ "kind": "concurrency",
+ "event": "APPROVE",
+ "summary": "VERDICT: FALSE | KIND: concurrency | It is true that wireWakeBridge (src/mcp/boot-persistence-consumers.ts:89-101) and buildWakeServiceForBridge (src/commands/mcp/start-command.ts, from about line 1121) never call isRecovering, but the stale capture does not follow. While persistence is degraded the builder returns null on `capabilities.sql`, and recovery-driven attempts run only after reresolveDependents has finished and recoveringKeys is cleared (retryDeferred in packages/domain/src/composition/container.ts), so only a boot attempt that first reads persistence inside the window could be affected. In that window sessionProvider is the first dependent rebuilt (packages/domain/src/composition/domain.ts registers it right after persistence), its rebuild starts synchronously once the live provider is registered, and it needs only an already-loaded import plus getDatabaseConnection, which does no I/O (postgres-provider.ts). The wake builder must start after that and await an import, the same getDatabaseConnection and a second import before it reads sessionProvider, so by my reading of the await order (not run) it gets the rebuilt instance; the slow part of the window is later keys such as taskService, which it never reads.",
+ "findings": [],
+ "fileToolCalls": 26,
+ "usage": {
+  "promptTokens": 393633,
+  "completionTokens": 5463,
+  "cachedTokens": 279455,
+  "totalTokens": 399096
+ }
+}

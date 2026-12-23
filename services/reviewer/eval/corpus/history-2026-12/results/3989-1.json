@@ -1,0 +1,72 @@
+{
+ "pr": 3989,
+ "merge": "ea74bb4c52624bf20c7462834158a5dd2bd93a0a",
+ "run": 1,
+ "at": "2026-12-23T03:03:17.460Z",
+ "seconds": 69,
+ "files": 1,
+ "additions": 263,
+ "deletions": 0,
+ "diffChars": 44067,
+ "event": "REQUEST_CHANGES",
+ "summary": "The input-side measurements are detailed, and the SessionEnd registrations and timeouts match `.claude/settings.json`. The output side has gaps that undercut the \"mostly holds\" conclusion: `additionalContext` on `Stop` is marked not applicable although `dispatch-stop.ts` relies on it, and `permissionDecision: \"allow\"`, `updatedInput` and Stop `continue: false` are never assessed. The headline claim that tool events lack `agent_id` rests on main-thread captures, which cannot show what a subagent call carries. These three need a probe or an explicit untested label before merge. No task spec was available, so I did not verify the success criteria, and I could not check the vendor page or the live Codex runs.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/codex-hook-runtime.md",
+   "line": 101,
+   "side": "RIGHT",
+   "summary": "The `Stop` row marks `additionalContext` as `—` (not applicable), but it is the output channel Minsky's Stop dispatcher uses.",
+   "details": "The evidence key defines `—` as \"not applicable\". The `Stop` row uses it in the `additionalContext` column, and the row's deny/block cell covers only `decision: \"block\"` and exit-2 shapes.\n\nMinsky's Stop guards depend on this channel:\n\n- `.claude/settings.json` registers `dispatch-stop.ts` as the sole entry for every Stop guard in `GUARD_REGISTRY`.\n- The header of `.minsky/hooks/dispatch-stop.ts` says the dispatcher emits `hookSpecificOutput.hookEventName = \"Stop\"`, \"the shape hooks.md requires for Stop-hook feedback (an advisory continuation beat)\".\n- `docs/architecture/hooks/turn-end-retro-scan.md` says the guard is \"never `decision: \\\"block\\\"`\" and emits `hookSpecificOutput.additionalContext`, which \"continues the conversation one beat\".\n\n**Failure scenario:** a reader deciding what to emit for Codex concludes that `Stop` works if the block shape is right. If Codex ignores `additionalContext` on `Stop`, the advisory turn-end guards using this path do nothing and report no error. That is the silent-failure class this document exists to expose. The three Stop shapes tested in r3 do not include this one.\n\n**Fix:** run a Stop probe that emits `hookSpecificOutput.additionalContext` with exit 0, and record whether the turn continues and the model sees the text. Otherwise mark the cell **untested**, name `dispatch-stop.ts` as the affected consumer, and add it to Bounds. Recheck the `—` in the `SubagentStop` row the same way."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/codex-hook-runtime.md",
+   "line": 116,
+   "lineEnd": 119,
+   "side": "RIGHT",
+   "summary": "The doc never assesses `permissionDecision: \"allow\"`, `updatedInput`, or Stop `continue: false`, all of which registered Minsky hooks emit.",
+   "details": "This section covers `deny`, `decision: \"block\"`, and `ask`, and dismisses `ask` because no guard emits it. It omits three outputs that registered hooks do emit:\n\n- **`permissionDecision: \"allow\"`**: `.minsky/hooks/ask-permission-bridge.ts` emits it on `Bash|mcp__minsky__session_exec`. The hook consumes a one-shot grant before emitting the allow. If Codex does not honor `allow`, the grant is spent and the approval has no effect.\n- **`updatedInput`**: `.minsky/hooks/record-agent-dispatch.ts` returns it on `Agent` to stamp the dispatch key into the prompt. Its header calls a lost stamp \"unrecoverable\". The `Agent` row discusses only input fields.\n- **`continue: false` with `stopReason` and `systemMessage` on Stop**: `renderUnresolved()` in `.minsky/hooks/typecheck-on-stop.ts` uses it to end the turn loudly after repeated identical failures. The doc mentions `continue` and `stopReason` only as unsupported on PreToolUse and says nothing about Stop.\n\nThe Bottom line says \"Minsky's hook contract mostly holds\" and lists four breaking differences. That conclusion is unsupported while these output shapes are unmentioned, and Bounds does not disclose the gap.\n\n**Fix:** add an output-side table, parallel to the payload field diff, covering each `HookOutput` field Minsky emits, its emitters, and its live/doc/untested status. At minimum, list these three as untested in Bounds and qualify the Bottom line."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/codex-hook-runtime.md",
+   "line": 30,
+   "lineEnd": 38,
+   "side": "RIGHT",
+   "summary": "\"No `agent_id` on tool events\" is stated as a finding, but the captures come only from the main thread, where `agent_id` is absent under Claude too.",
+   "details": "Item 3 states without qualification that Codex tool events carry no `agent_id`, and that \"Under Codex these hooks treat every call as the main agent's.\" The field diff (line 141) labels the absence \"live, main-thread captures\".\n\nA main-thread capture cannot distinguish the two cases. `agent_id` marks subagent calls: `.minsky/hooks/block-subagent-merge-without-grant.ts` documents that when `agent_id` is absent, the call is a main-thread call. A main-thread payload without the field is therefore the expected result under either hypothesis.\n\nThe other source quoted in Bounds, \"Subagent hooks use the parent session id\", concerns `session_id`. It does not say `agent_id` is missing from a subagent's `PreToolUse` or `PostToolUse` payload. Bounds also admits that no subagent call was exercised.\n\nThis matters because the claim is one of four headline breakages and concerns the subagent merge blocks. A follow-up could redesign about 20 hooks around an unobserved absence.\n\n**Fix:** capture a tool call made inside a `spawn_agent` subagent, or quote vendor text that specifically lists the fields on subagent tool events. Failing that, change item 3 and the field-diff row to untested for subagent calls, and phrase the consequence conditionally. The PR description's Key findings bullet needs the same change."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/codex-hook-runtime.md",
+   "line": 92,
+   "side": "RIGHT",
+   "summary": "The `PreToolUse *` and `PostToolUse *` rows say `doc`, but the document's own r7b run observed both firing live.",
+   "details": "The \"Fires under Codex\" cells for `PreToolUse` `*` (line 92) and `PostToolUse` `*` (line 99) are marked `doc`. The Method section says r7b \"registered `*` on PreToolUse and PostToolUse\" and that \"All four hooks fired\" for one web search and one Bash call.\n\nBy the evidence key, these cells should read **live** for Bash and `webrun`, and `doc` for the remaining tools."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/codex-hook-runtime.md",
+   "line": 148,
+   "side": "RIGHT",
+   "summary": "`permission_mode` is labelled a Codex extension, but it is already part of Minsky's Claude hook input type.",
+   "details": "The last field-diff row groups `permission_mode` with `turn_id` and `tool_target_is_remote` as \"Codex extensions\". `ClaudeHookInput` in `.minsky/hooks/types.ts`, the repository's type for the Claude Code hook stdin contract, declares `permission_mode?: string`.\n\nMove `permission_mode` to a shared-field row so a reader does not treat it as a signal for detecting Codex."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/codex-hook-runtime.md",
+   "line": 104,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: is SessionEnd `reason` really \"always `other`\", or only `other` in these `codex exec` runs?",
+   "details": "The `SessionEnd` row says `reason` is \"always `other`\". The field diff says only \"present (live), value `other`\", and every run was a non-interactive, ephemeral `codex exec`. I could not check whether the vendor page supports \"always\".\n\nThe value affects behavior: the `.claude/settings.json` comment for `release-work-package-claims-on-session-end.ts` says the hook forwards `reason` verbatim and the command releases nothing under `clear` or `resume`. If the vendor page is the source, cite it. Otherwise write \"`other` in every captured run\"."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 327324,
+  "completionTokens": 8336,
+  "cachedTokens": 219987,
+  "totalTokens": 335660
+ }
+}

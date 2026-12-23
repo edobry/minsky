@@ -1,0 +1,77 @@
+{
+ "pr": 4085,
+ "merge": "de879c7e99f05b88cf397ab1fa2405cd6bdc62a9",
+ "run": 1,
+ "at": "2026-12-23T05:05:32.885Z",
+ "seconds": 68,
+ "files": 9,
+ "additions": 1366,
+ "deletions": 2,
+ "diffChars": 59776,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ledger is carefully validated and its transactional guards are sound, but two defects undermine the data it exists to collect. A second recorded launch on the same decision is ignored by attribution, so a two-worker delta is reported as isolated and enters the estimate-error baseline, contradicting the module header and docs. The recorder also accepts unknown commands, writes nothing and exits 0, silently losing events. Non-blocking notes cover the over-broad secret pattern, full-table parsing under a 20 ms busy timeout, hidden id conflicts, a handle leak and a stale PR description. No task spec was provided, so intent was judged from the description and docs; no tests were run as part of this review.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/dispatch-ledger.ts",
+   "line": 267,
+   "lineEnd": 275,
+   "summary": "A second recorded launch on the same decision is ignored by attribution, so a two-worker usage delta is labelled isolated and used for estimate error.",
+   "details": "`withAttribution` only looks for overlap with *other* decisions (`o !== r`). `fold` reduces every launch after the first to a counter (`rec.extraLaunchAttempts += 1`, line 237) and discards its time.\n\nFailure scenario:\n1. `recordDecision(d1)` with an estimate of 1000 tokens.\n2. `recordLaunch(d1, l1)`, then `recordLaunch(d1, l2)`. Both are stored, and `l2` is documented as a launch id reported when \"a worker really starts\".\n3. `recordCompletion(d1, ...)` with an account-level delta covering the window, e.g. 2000 tokens from two workers.\n\nThe result is `attribution: \"isolated-window-unverified\"`. `baselineMetrics` then takes it as an `estimateError` sample with 100% error.\n\nThis contradicts two statements in the PR:\n- The module header defines isolated as \"no other Minsky-recorded launch on the same provider overlapped\".\n- `docs/conductor-dispatch-ledger.md` defines `ambiguous-overlap` as \"another recorded launch on the same provider overlapped the delta's observed window\".\n\nThe ledger holds the evidence of ambiguity and reports the opposite, which corrupts the baseline this PR exists to produce. The first test records `launch-2` but never completes the decision with usage, so nothing covers this case.\n\n**Fix:** keep the extra launch times in the fold and return `ambiguous-overlap` when one falls before `observedTo` and the decision's window overlaps. Treating any `extraLaunchAttempts > 0` with usage as ambiguous is a simpler conservative option. Add a test for two launches on one decision with a usage delta."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/dispatch-ledger-recorder.ts",
+   "line": 63,
+   "lineEnd": 78,
+   "summary": "An unknown or misspelled command falls through the switch, records nothing, and the script still exits 0.",
+   "details": "`scripts/record-dispatch-ledger.ts:21` casts untrusted JSON with `JSON.parse(raw) as LedgerCommand`. `applyLedgerCommand` then switches on `cmd.command` with no `default` branch and no runtime validation.\n\nInput such as `{\"command\":\"completed\",\"decisionId\":\"d1\",...}` or `{\"command\":\"ack\",...}` matches no case and returns `undefined`. The script prints `undefined` and exits 0.\n\nThe operator or agent sees a successful exit while the event was dropped. A lost completion or launch silently skews `starts`, `failedStarts` and `interventions`. It also leaves the decision's window open to `asOf`, so later same-provider deltas become ambiguous. The function's own comment promises it \"never swallows\" refusals, and the docs say unknown fields are rejected, but the command envelope is never checked.\n\n**Fix:** parse the envelope with a `z.discriminatedUnion(\"command\", ...)` of strict objects, or at minimum add a `default` that throws `unknown-command`. Test that an unknown command throws."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/dispatch-ledger.ts",
+   "line": 40,
+   "summary": "`SECRET_SHAPE` is unanchored and case-insensitive, so ordinary ids containing `task-`, `disk-` or `risk-` are refused as secrets.",
+   "details": "The docs call this a \"credential-prefix denylist\", but `/(sk-|ghp_|...|eyJ|AKIA|bearer)/i` matches anywhere in the string. `task-5584-launch` contains `sk-` and is rejected as `secret-shaped`. The `i` flag also makes any id containing `eyj` or `akia` fail.\n\nIn a task-dispatch ledger, `task-...` is a natural correlation-id shape. Producers following the documented random-hex advice are unaffected, so this does not block.\n\n**Fix:** require a segment boundary, e.g. `(^|[^A-Za-z0-9])sk-`. That still catches the tested `claude-sk-synthetic...`. Make the JWT and AWS prefixes case-sensitive."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/sqlite-ledger-store.ts",
+   "line": 25,
+   "lineEnd": 34,
+   "summary": "Each append parses the entire ledger inside the write lock, while competing writers wait only 20 ms.",
+   "details": "`append` calls `build(this.all())` inside the `IMMEDIATE` transaction, so it selects and `JSON.parse`s every stored event (up to 50,000) while holding the write lock. `busy_timeout` is 20 ms. As history grows, lock hold time grows with it, and a parallel worker recording a launch or completion can fail with `SQLITE_BUSY` and lose that event unless the caller retries.\n\nI found no automated repeating caller in this PR (the only entry point is a hand-run script), so this is not blocking. It should be fixed before `tasks_dispatch` is wired in.\n\n**Fix:** the builders only need events for one decision. Store an indexed `decision_id` column, pass only those rows to `build`, and raise the busy timeout. The existing tests use a single shared `:memory:` connection, so they do not exercise lock contention."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/dispatch-ledger.ts",
+   "line": 149,
+   "lineEnd": 157,
+   "summary": "Reusing an event id with a different payload is reported as an ordinary replay, hiding the conflict.",
+   "details": "Stores dedupe on key alone. A second `recordDecision` with the same `decisionId` but a different chosen model, task or estimate returns `false`, the same result as an exact replay. The same applies to `acknowledge` with the same `ackId` when `applied` changes from `false` to `true`, and to a replayed `completionId` with different usage.\n\nLater launches and completions then attach to the first decision's data. Since ids are caller-generated and their provenance is explicitly not verified, collisions are plausible. Consider comparing the stored payload and throwing something like `conflicting-replay`, as is already done for a second completion id."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/dispatch-ledger-recorder.ts",
+   "line": 48,
+   "lineEnd": 52,
+   "summary": "The database handle leaks if `SqliteLedgerStore` construction throws.",
+   "details": "The `SqliteLedgerStore` constructor runs a PRAGMA and `CREATE TABLE`, either of which can throw (busy, corrupt or read-only file). `openDispatchLedger` has no cleanup for that path. The sibling `openPrivateStore` in `packages/domain/src/capacity/live.ts` wraps the same step in `try/catch` and calls `db.close(false)` before rethrowing. Mirror that pattern here."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/record-dispatch-ledger.ts",
+   "line": 1,
+   "lineEnd": 27,
+   "summary": "The PR description is stale and omits the persistent recorder, the environment variable and the `live.ts` change.",
+   "details": "The description says the only consumers are \"library + replay script only\" and does not list these parts of the diff:\n- `scripts/record-dispatch-ledger.ts`\n- `packages/domain/src/capacity/dispatch-ledger-recorder.ts`\n- the `MINSKY_DISPATCH_LEDGER` switch, which writes a file under `~/.local/state/minsky/conductor`\n- the newly exported `ensurePrivateDir` and `ensurePrivateFile` in `live.ts`\n\nIt also reports 13 tests, while the test file now defines more than that, so the quoted gate results appear to predate the current commit. Please update the description and re-report the gates for this head."
+  }
+ ],
+ "fileToolCalls": 4,
+ "usage": {
+  "promptTokens": 117116,
+  "completionTokens": 8563,
+  "cachedTokens": 62306,
+  "totalTokens": 125679
+ }
+}

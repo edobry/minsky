@@ -1,0 +1,62 @@
+{
+ "pr": "4233",
+ "merge": "3092382a6",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/transcript-usage.ts",
+   "line": 285,
+   "summary": "Merging repeated lines with `Math.min` on `cacheWriteUnsplit` under-reports, or zeroes, the cache writes priced by assumption.",
+   "details": "`dedupeMessages` takes the largest `cacheWrite` across a message's lines but the smallest `cacheWriteUnsplit`. That minimum is only right when one line has the lifetime split and another lacks it. It is wrong when an earlier partial line has a smaller `cacheWrite`.\n\nExample, with no `cache_creation` split on either line:\n- Line A (partial): `input_tokens: 5`, `cache_creation_input_tokens: 0`. This gives `cacheWriteUnsplit = 0`. The line is kept because its input is non-zero.\n- Line B (final): `cache_creation_input_tokens: 100`. This gives `cacheWriteUnsplit = 100`.\n- Merged: `cacheWrite = 100`, `cacheWrite1h = 0`, `cacheWriteUnsplit = 0`.\n\n`weighMessage` then prices all 100 tokens at the five-minute rate, while `weighting.cacheWriteWithoutLifetimeAssumedFiveMinute` reports 0. That field exists to disclose this assumption, so the report understates its own uncertainty. The PR description says the same id does appear with differing usage values. I have not shown how often `cacheWrite` is the class that differs.\n\nSuggested fix: carry the five-minute count as its own field, merge it with `Math.max` like the others, and derive the unsplit part after merging:\n\n```ts\nunsplit = Math.max(0, cacheWrite - cacheWrite1h - cacheWrite5m)\n```\n\nAdd a test with a partial line whose `cacheWrite` is lower than the final line's. No current test asserts on `cacheWriteWithoutLifetimeAssumedFiveMinute`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/transcript-usage.ts",
+   "line": 172,
+   "lineEnd": 178,
+   "summary": "NEEDS VERIFICATION: do `iterations` entries carry their own `cache_creation` split? If so, one-hour writes there are priced as five-minute writes.",
+   "details": "For lines with zeros at the top and real counts under `iterations`, `countsOf(item)` reads only the four flat counters. The lifetime split is read only from the top-level `usage.cache_creation`.\n\nIf the iteration entries include `cache_creation.ephemeral_1h_input_tokens`, those writes are weighed at `cacheWrite5m` (for example 2.5 instead of 4 for Sonnet 5.6). They are also reported as having no stated lifetime, although the transcript states it. I could not check a real transcript line. The test fixture's iteration has no `cache_creation`, so it does not settle the question.\n\nIf the field is present, sum the split across iterations as well."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/transcript-usage.ts",
+   "line": 304,
+   "lineEnd": 307,
+   "summary": "The long-prompt threshold is applied to counts summed across iterations, although the price table defines it per request.",
+   "details": "`transcript-usage-prices.ts` describes `longPrompt` as \"Higher rates for one request whose whole prompt exceeds `overTokens`\". `usageOf` can replace the prompt counts with the sum over `usage.iterations`, and `weighMessage` compares that sum with `overTokens`.\n\nA `claude-haiku-5-5` message with two 60k-token iterations therefore crosses the 100k threshold and is weighed at 5x, although neither prompt does.\n\nNEEDS VERIFICATION: does the provider apply the threshold per iteration, and do multi-iteration Haiku lines occur locally? If the summed rule is intended, say so in the docs' \"Not handled\" list."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/transcript-usage.test.ts",
+   "line": 291,
+   "summary": "The fast-mode and long-prompt pricing branches have no tests.",
+   "details": "The `weights` tests cover standard Sonnet rates, a one-hour cache write and an unlisted model. Nothing sets `speed: \"fast\"` or uses `claude-haiku-5-5`, so these paths in `weighMessage` are never exercised:\n- the fast multiplier (2x)\n- the `null` result for a fast message on a model with no listed fast price\n- the long-prompt rates (5x) and their strict `>` boundary\n\nA regression in any of them would change the weighted totals without a failing test. `weighMessage` is pure, so each case is a short return-value assertion."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/report-transcript-usage.ts",
+   "line": 61,
+   "lineEnd": 63,
+   "summary": "An inverted range or a missing projects directory produces an all-zero report with exit code 0.",
+   "details": "Two input mistakes look like \"no usage\":\n\n1. `--since` at or after `--until` is accepted. No message can satisfy `inRange`, so every total is 0. Other bad flag values are rejected through `fail(...)`.\n2. A wrong `CLAUDE_CONFIG_DIR` makes `fs.list(root)` throw inside `walk`. The catch in `findTranscripts` adds one to `unreadable`, so the only sign is `scan.unreadableFiles: 1`, although a directory failed, not a file.\n\nSuggested fix: reject `sinceMs >= untilMs` with `fail(...)`, and treat an unreadable root as an error, separate from an unreadable subfolder."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/transcript-usage-files.ts",
+   "line": 64,
+   "lineEnd": 70,
+   "summary": "The transcript layout rules are defined a second time, and worker files without an `agent-` prefix are dropped with no counter.",
+   "details": "`packages/domain/src/transcripts/claude-code-transcript-source.ts` already defines transcript discovery for this same directory tree. The two definitions disagree:\n- The existing one accepts every `.jsonl` under `subagents/` except the basename `journal`. Its comment on `NON_CONVERSATION_BASENAMES` rejects name-shape matching because it \"would silently drop real transcripts the day it adds another\" id convention.\n- The new walker requires `entry.name.startsWith(\"agent-\")`. Any other `.jsonl` below `subagents` is ignored and counted nowhere, so usage could go missing without a sign in `scan`.\n- The existing walk is limited by `MAX_SUBAGENT_TREE_DEPTH`; the new one has no depth limit.\n\nReusing discovery directly may not suit this command, since `discoverSessions` also opens each file to recover `cwd`. Sharing the classification rule, or returning a count of ignored `.jsonl` files in `TranscriptRead`, would make a layout change visible."
+  }
+ ],
+ "summary": "The pure/IO split is clean, and the count-once, range and record-total rules are well tested. One defect should be fixed before merge: `dedupeMessages` merges `cacheWriteUnsplit` with `Math.min`, so a partial line with a smaller cache write makes the report understate how many tokens were priced by the five-minute assumption. The non-blocking findings cover iteration-level pricing questions, untested fast and long-prompt rates, all-zero output for an inverted range or missing directory, and transcript layout rules that differ from the existing discovery code. No task spec was provided, so no criteria were verified. I could not check the published prices or the live-run figures.",
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 480598,
+  "completionTokens": 9236,
+  "cachedTokens": 358494,
+  "totalTokens": 489834
+ },
+ "promptChars": 102123
+}

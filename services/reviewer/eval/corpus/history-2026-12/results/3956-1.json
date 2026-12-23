@@ -1,0 +1,37 @@
+{
+ "pr": 3956,
+ "merge": "5bf71d70ce523e751836cd7132012de3de01f63b",
+ "run": 1,
+ "at": "2026-12-23T05:16:09.115Z",
+ "seconds": 27,
+ "files": 3,
+ "additions": 0,
+ "deletions": 433,
+ "diffChars": 14773,
+ "event": "APPROVE",
+ "summary": "This is a deletion-only cleanup, and I found no blocking issues. `session.ts` and `session/session-service.ts` both import `SessionReviewResult` from `session-review-operations.ts`, and that version is a superset of the deleted twin. The `tasks` and `session` barrels do not re-export anything removed, and the live ID parsing in `task-id.ts` is independent of the deleted module. Two non-blocking questions remain: whether the `TASK_GH_ID` test constant is now orphaned, and whether the reference grep should be re-run across the whole repo. I had no search tool, so I checked the main candidate files directly and did not independently confirm that no references exist repo-wide.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/utils/test-utils/test-constants.ts",
+   "line": 211,
+   "summary": "NEEDS VERIFICATION: does `TEST_DATA_PATTERNS.TASK_GH_ID` still have any consumer after this deletion?",
+   "details": "The deleted `backend-qualified-id.test.ts` used `TEST_DATA_PATTERNS.TASK_GH_ID` (`\"task#gh:issue-123\"`) in its branch-name conversion and round-trip tests. That value uses the colon-qualified session format that only the deleted module handled; the live `packages/domain/src/tasks/task-id.ts` parses `backend#localId`.\n\nThe constant is still defined in `src/utils/test-utils/test-constants.ts`, along with an identical value at `TEST_ENTITIES.TASK_QUALIFIED_ID`. I have no search tool, so I could not confirm whether other tests use either one. If `grep -rn 'TASK_GH_ID\\|TASK_QUALIFIED_ID' src packages services tests` finds only the definitions, remove them as residue of the same dead format."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks/backend-qualified-id.ts",
+   "line": 1,
+   "side": "LEFT",
+   "summary": "NEEDS VERIFICATION: the AT1 reference sweep skipped several top-level directories, including `docs`, `infra`, `cockpit-tray`, `eslint-rules` and `.cursor`.",
+   "details": "The PR description limits the `backend-qualified-id` grep to `src packages scripts services .minsky tests .claude`. The repo root also contains `docs`, `infra`, `cockpit-tray`, `eslint-rules`, `.cursor`, `.github`, `contract` and root config files.\n\nThis matters slightly because `packages/domain/package.json` has a wildcard export (`\"./*\": \"./src/*.ts\"`), which made the module importable as `@minsky/domain/tasks/backend-qualified-id` from any workspace. A code import is unlikely given the reported clean typecheck and build, but those checks would not catch a stale path in docs or rule text.\n\nI read lines 973-1348 of `eslint.config.js`, `docs/architecture/multi-backend-task-system-design.md`, both multi-backend guides, `docs/session-task-association.md` and `docs/domain-schema-architecture.md`. None names the deleted file. Could you re-run the grep from the repo root, excluding only `node_modules` and `.git`?"
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 275872,
+  "completionTokens": 3542,
+  "cachedTokens": 183154,
+  "totalTokens": 279414
+ }
+}

@@ -1,0 +1,77 @@
+{
+ "pr": 4407,
+ "merge": "053002a6dad6231a95c92df15608fd69871cd563",
+ "run": 1,
+ "at": "2026-12-23T03:29:42.108Z",
+ "seconds": 87,
+ "files": 28,
+ "additions": 632,
+ "deletions": 738,
+ "diffChars": 76605,
+ "event": "APPROVE",
+ "summary": "I found no blocking defect: reading the rule files directly removes the empty in-memory store that made every query return zero, and unreadable files are now reported. The main non-blocking concerns are that query words found in no rule are ignored, which can give a mostly unmatched query `\"high\"` confidence, and that `executeSuggestRules` has no test for threshold forwarding or printed output. Two older problems in `suggestRules` matter more now that the search returns matches: the limit is applied before the type filter, and a non-string `description` makes the classifier throw. No task spec was supplied, so I reviewed against the PR description only. I did not run the tests, and without text search I could not rule out leftover references to `rules index-embeddings` in files I did not open.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/rule-text-search.ts",
+   "line": 117,
+   "lineEnd": 123,
+   "side": "RIGHT",
+   "summary": "Dropping query words that no rule contains inflates the score, so a mostly unmatched query can be reported as `\"high\"` confidence.",
+   "details": "Words found in no rule are removed from `weighted`, and `total` is then computed only from what is left. For a query such as `kubernetes ingress git`, if no rule mentions the first two words, only `git` counts. Every rule with `git` in its id then scores at least `0.8 * 1 = 0.8`, the same base score as for the query `git` alone.\n\n`toTextSuggestion` in `src/commands/context/suggest-rules.ts:38` maps `score >= 0.7` to `confidenceLevel: \"high\"`. `context suggest-rules --json` would therefore claim high confidence although two of the three query words matched nothing. `--threshold` cannot filter this case either.\n\nThe long-prompt problem is already handled by the `SCORED_WORDS` cap. Consider returning the share of query words that matched as a separate field on `RuleTextMatch` or `RuleSearchOutcome`, and deriving the confidence from both values. No test covers a short query with mostly unknown words."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/context/suggest-rules.ts",
+   "line": 65,
+   "lineEnd": 71,
+   "side": "RIGHT",
+   "summary": "`parseNumberOption` accepts out-of-range numbers, so `--limit -1` silently drops the last match and `--threshold 5` silently returns nothing.",
+   "details": "The helper only rejects values that are not finite numbers. `--limit -1` reaches `kept.slice(0, limit)` in `RuleSimilarityService.search`, and `slice(0, -1)` returns every match except the last instead of raising an error. `--threshold 5` lies outside the documented 0 to 1 range and yields `0 results` with no explanation.\n\nThe sibling command `rules search` already declares `limit` as `z.number().int().positive()`. The old `parseInt` path had the same negative-limit behaviour, so this is not a regression. The new helper's comment does say that bad input is \"refused, not searched with\", so adding a positive-integer check for the limit and a 0 to 1 check for the threshold would make that true."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/context/suggest-rules.ts",
+   "line": 114,
+   "side": "RIGHT",
+   "summary": "The fixed command path (`executeSuggestRules`) has no test: neither threshold forwarding nor printed output is asserted.",
+   "details": "The PR says the command used to print nothing and ignored `--threshold`, and that both are fixed. `suggest-rules.test.ts` tests only `toTextSuggestion`, `toTextResponse`, `parseNumberOption` and the help text. If the `threshold` argument to `search.search(...)` were removed, or the output went back to `log.debug`, all of those tests would still pass.\n\nSuggested seam: split out a function that takes the query, the options and an injected search service and returns the response or the output lines. The commander action then only prints them, and a test can assert the return value without spying on the logger. The new `degraded` and `rulesSearched` branches in `result-formatter.ts` also have no test in this diff."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/rule-similarity-service.ts",
+   "line": 87,
+   "side": "RIGHT",
+   "summary": "`searchByText` discards `degraded` and `degradedReason`, so the workspace-rules context component cannot tell that its search was partial.",
+   "details": "`search()` reports unreadable files and wrong-typed frontmatter, but `searchByText()` keeps only `matches`. `suggestRules` calls `searchByText`, and `workspace-rules.ts` builds agent context from the result with `filteredBy: \"enhanced-suggestion\"` and no sign of a partial corpus. The PR surfaces degradation in `rules search` and `context suggest-rules`, but not in this third consumer.\n\nA possible follow-up is to have `suggestRules` return the search outcome next to the rules, so that the component can put `degraded` in its metadata."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/similarity/score-orientation.test.ts",
+   "line": 139,
+   "summary": "Stale comment: it still names `RuleSimilarityService.searchByText` as a consumer of the shared similarity backends.",
+   "details": "The comment in the test \"a `score >= threshold` filter keeps the NEAREST results, on either backend\" lists `RuleSimilarityService.searchByText` among the consumers that filter `SimilaritySearchService` output. This PR removes that dependency by deleting `create-rule-similarity-core.ts`, and the service no longer uses either backend. The threshold list in `similarity-score.ts` (\"`memory.search`, `tasks_search`, `tools_search`, rule suggestion\") is stale in the same way, because rule suggestion scores are now text scores and not cosine similarities. Please update both comments. The line number is approximate."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/rules/rule-suggestion-enhanced.ts",
+   "line": 106,
+   "summary": "`suggestRules` applies `limit` before it filters to agent-requested rules, so always-apply and glob rules can use up the result slots.",
+   "details": "`searchByText(strippedQuery, limit, threshold)` ranks all rules and cuts the list at `limit`. Only afterwards does the loop keep ids in `agentRequestedIds`. Always-apply and auto-attached rules that match the query take slots and are then thrown away, so relevant agent-requested rules ranked below the cut are never suggested.\n\nThis code is unchanged by the PR. It had no visible effect while the search always returned nothing, and it matters now that the search returns matches. A follow-up could restrict the searched corpus to agent-requested rules, or apply the limit after the type filter."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/rules/rule-classifier.ts",
+   "line": 47,
+   "summary": "A rule with a non-string `description` still breaks enhanced suggestion, because only the text search normalizes frontmatter types.",
+   "details": "`classifyRuleTypeWithWarnings` calls `rule.description.trim()`. With `description: true`, which is the case the new test covers for search, this throws a `TypeError`. `suggestRules` classifies the raw `allRules` before it reaches the search, so the exception escapes to `workspace-rules.ts`. That component then falls back to its simple substring filter for the whole corpus.\n\n`normalizeRuleText` is applied only inside `RuleSimilarityService.search`, so the PR's tolerance for wrong-typed frontmatter does not reach this consumer. The classifier is unchanged here. Normalizing in `RuleService` would cover every reader. The line number is approximate."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 404530,
+  "completionTokens": 10587,
+  "cachedTokens": 269565,
+  "totalTokens": 415117
+ }
+}

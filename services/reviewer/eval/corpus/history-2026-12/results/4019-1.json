@@ -1,0 +1,38 @@
+{
+ "pr": 4019,
+ "merge": "835babe08eaa38a428d5f74b2133bd0d41945fbb",
+ "run": 1,
+ "at": "2026-12-23T06:22:29.278Z",
+ "seconds": 37,
+ "files": 6,
+ "additions": 209,
+ "deletions": 24,
+ "diffChars": 15647,
+ "event": "REQUEST_CHANGES",
+ "summary": "The status mapping is correct: `health.ok` and the anomaly flags now drive the home band, the reviewer dot and the header, and the new tests cover the down, healthy and unreadable cases. One issue blocks merge. The plant board now calls the full `reviewer-bot-status` endpoint every 15 s, which runs 15 uncached Postgres queries per poll, one of them an all-time aggregate over `reviewer_convergence_metrics`, to read a boolean that comes only from the HTTP probe. A health-only path or a server-side TTL cache would fix it. There is also one non-blocking doc omission. No task spec was provided, so no criteria were verified, and I did not independently check the `SupportNodes.tsx` pass-through claim or read the two docs in full.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/hooks/useSystemHealth.ts",
+   "line": 94,
+   "side": "RIGHT",
+   "summary": "The plant board now runs the reviewer widget's 15 Postgres stats queries every 15 s to read one boolean that does not come from the database.",
+   "details": "`fetchSystemHealth()` adds `fetchWidgetData(\"reviewer-bot-status\")` and uses only `payload.health.ok`. That value comes entirely from the HTTP probe (`probeReviewerHealth()`), but the endpoint does much more.\n\n**What each call costs**\n- `runFetch()` in `src/cockpit/widgets/reviewer-bot-status.ts` awaits the probe and then always runs `fetchDbStats()`, which issues 15 SQL statements.\n- There is no result cache. `inflightByScope` only coalesces overlapping requests and is deleted on settle. The route in `src/cockpit/routes/health.ts` calls `widget.fetch()` directly.\n\n**Repeating caller**\n- `useSystemHealth()` has `refetchInterval: 15_000`. The PR's own docs say this query does not share the card's TanStack cache.\n- Each open plant board therefore adds about 60 statements per minute, at twice the card's 30 s cadence.\n\n**What grows**\n- The \"Recent mt# tasks\" query has no time bound. It runs `SELECT head_ref, MAX(created_at) ... FROM reviewer_convergence_metrics WHERE head_ref LIKE 'task/mt-%' GROUP BY head_ref ORDER BY last_seen DESC LIMIT $1`, so it aggregates every matching row ever stored before applying the limit.\n- The 7-day percentile and verdict queries also grow with review volume.\n- The widget's comments record that this fan-out previously wedged the shared pool (mt#2765).\n\n**Latency side effect**\n- `Promise.allSettled` waits for the slowest source, so the whole snapshot (MCP, Postgres, credentials, header) now also waits for the probe plus the DB stats. The only outer cap is the route's 30 s `WIDGET_FETCH_TIMEOUT_MS`. A slow DB would delay the board's own Postgres dot.\n\n**Suggested fix (either one)**\n- Give the widget a health-only path that returns after `probeHealth()` and skips `fetchDbStats()`, for example a query param passed through `WidgetContext.query` and included in the single-flight key. Have `useSystemHealth` request that.\n- Or cache the DB stats server-side with a TTL of at least the widget's 30 s interval, so extra pollers do not re-run the queries.\n\nA test with a counting `queryRows` dep can assert that zero queries run on the health-only path."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/cockpit.md",
+   "line": 326,
+   "side": "RIGHT",
+   "summary": "The new list of conditions that expand the reviewer card omits the widget-level `degraded` state.",
+   "details": "The paragraph says the home page expands the reviewer card when the health probe fails, any anomaly flag is set, or `db.queryFailureCount > 0`. `isSubsystemAnomalous()` in `src/cockpit/web/pages/HomePage.tsx` also returns `true` for any widget with `data.state === \"degraded\"`, before the per-subsystem checks.\n\nThis matters because the same paragraph says a degraded widget leaves the plant-board dot `unknown`. The two surfaces deliberately differ in that case, and a reader would wrongly conclude that home stays calm too. Adding \"or the widget itself is degraded\" to the list fixes it."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 425188,
+  "completionTokens": 4583,
+  "cachedTokens": 300612,
+  "totalTokens": 429771
+ }
+}

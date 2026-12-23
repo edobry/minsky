@@ -1,0 +1,84 @@
+{
+ "pr": "4256",
+ "merge": "efeb28845",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/types.ts",
+   "line": 639,
+   "lineEnd": 641,
+   "side": "RIGHT",
+   "summary": "`readInput` overwrites `tool_name` in place, so recorders and logs lose the real server name, including for tools that are not Minsky's.",
+   "details": "The PR justifies treating a same-named foreign tool as Minsky's for **gates** (\"a check too many can be overridden\"). The rewrite sits in `readInput`, so it also applies to every hook that only records.\n\n- `record-conversation-run-state.ts` runs on matcher `*` and forwards the whole payload (`buildIngestBody` spreads `...input`).\n- `two-strikes-record.ts` keys its streaks on `input.tool_name`.\n- Fire-log rows write `toolName: input.tool_name`.\n\nAfter this change none of them can tell a connector call from a `minsky` call, and the original value is not kept anywhere.\n\nThe list has 270 names, many of them generic: `git_status`, `git_commit`, `git_diff`, `git_log`, `git_checkout`, `init`, `setup`, `compile`, `memory_search`. A Git or memory MCP server exposing one of these would be recorded as `mcp__minsky__git_commit`, and two-strikes would merge the two servers' error streaks. `record-conversation-run-state.ts` belongs to the baseline that `.minsky/hooks/SPEC.md` says is installed into other projects, where the author's check of \"servers connected in the author's chat\" says nothing.\n\nSuggested fix: keep the original in the payload (for example `raw_tool_name`) for recorders, or canonicalize only the names that a matcher or guard consumes. At minimum, document the telemetry effect beside the gate rationale."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/types.ts",
+   "line": 628,
+   "lineEnd": 631,
+   "side": "RIGHT",
+   "summary": "`ask-permission-bridge.ts` can no longer detect a foreign server itself; its `minsky`-only restriction now rests on the `settings.json` matcher alone.",
+   "details": "The PR keeps the bridge bound to `minsky` because it can emit `permissionDecision: \"allow\"` and \"a server name does not prove that the server is Minsky\". Before this change the script enforced that too: `BRIDGE_TOOLS = new Set([\"Bash\", \"mcp__minsky__session_exec\"])` rejected `mcp__other__session_exec`.\n\n`readInput` now rewrites that name to `mcp__minsky__session_exec` before `extractCommand` and `findValidAskGrant` see it. If the hook is ever started for another server, it will match and consume a grant and answer allow. The in-script check is now ineffective for this case.\n\nThis is not reachable today, because the matcher is still exact and the \"same hooks run before and after\" test would fail if it were widened. It is still a lost second layer on the one hook that can skip a prompt. With the raw name preserved (see the previous finding), the bridge could check it directly."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/sweep-guard-cli-blindness.ts",
+   "line": 103,
+   "lineEnd": 105,
+   "side": "RIGHT",
+   "summary": "The matcher parser accepts any `^…$` string, including `^A|B$`, whose meaning differs from the list it is read as.",
+   "details": "The docblock says \"One regular expression is understood\", but the second branch of `/^\\^(?:\\(\\?:(.*)\\)|(.*))\\$$/` strips anchors from an ungrouped alternation too. `^Bash|Edit$` becomes `Bash|Edit` and passes the `NON_LITERAL_SYNTAX` check. As a JavaScript regex it means \"starts with `Bash`\" or \"ends with `Edit`\", so it also matches `BashOutput` and `NotebookEdit`.\n\nForgetting the `(?:…)` group is the likeliest mistake with the new matcher style. This function is documented to throw rather than guess, and here it guesses.\n\nSuggested fix: allow the ungrouped form only when it contains no `|`, for example `([^|]*)` in the second branch, and add a test that `^Bash|Edit$` throws."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/minsky-server-names.test.ts",
+   "line": 292,
+   "side": "RIGHT",
+   "summary": "Refusals for connector calls still tell the agent to call `mcp__minsky__…` tools, which may not exist in that session.",
+   "details": "The tests require the refusal text to be identical under every server name. `buildDenialReason` in `check-task-spec-read.ts` says ``Before retrying, call mcp__minsky__tasks_spec_get taskId:…``, and `buildAskAdvisoryReason` does the same.\n\nThese hooks did not run for connector calls before, so this PR is what first shows that text to those users. In a session that has only the claude.ai connector or `minsky-server`, the named tool is not available and the remedy cannot be followed literally. The agent has to infer the equivalent name.\n\nSuggested follow-up: name the tool without its server prefix (`tasks_spec_get`) in the messages, or build the name from the preserved original server part."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".claude/settings.json",
+   "line": 322,
+   "side": "RIGHT",
+   "summary": "The `_comment` above a changed matcher, and `dispatch-intent-write-gate.md`, still quote the old dispatcher matcher string.",
+   "details": "This block's `_comment` says `dispatch-pretooluse.ts` is registered \"only under the 'Bash|mcp__minsky__session_exec' matcher block above\". That block's matcher is now `^(?:Bash|mcp__.+__session_exec)$`. The only block still using the quoted string is the `ask-permission-bridge` one, so a reader searching for it lands on the wrong block.\n\n`docs/architecture/hooks/dispatch-intent-write-gate.md` (\"Registration\") has the same sentence: \"registered in `settings.json` only under the `Bash|mcp__minsky__session_exec` matcher\".\n\nThe word \"only\" was already wrong before this PR, since the dispatcher is also registered for `session_commit`, `session_pr_create`, `tasks_create` and others. The quoted string is what this PR made stale. The PR updated the same quotation in `guard-dispatcher-framework.md` and `codex-hook-runtime.md` but missed these two."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/transcript.ts",
+   "line": 116,
+   "lineEnd": 134,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do any hooks read tool names from a transcript, or from stdin, without `parseTranscript` or `readInput`?",
+   "details": "The fix depends on every consumer going through these two functions. The PR body says all hooks other than `post-merge-pull.ts` get the name from `readInput`, but no test enforces it for hooks added later.\n\nI confirmed that these use `readInput`: `check-task-spec-read.ts`, `two-strikes-record.ts`, `record-conversation-run-state.ts`, `ask-permission-bridge.ts`, `dispatch-intent-write-gate.ts`, `handoff-at-work-boundary.ts`, `block-subagent-merge-without-grant.ts`, `post-session-start.ts`, `record-subagent-invocation.ts` and the dispatcher.\n\nTranscript reads that bypass `parseTranscript` do exist. `record-subagent-invocation.ts` uses `readTranscriptLines` from the domain package, and `post-session-start.ts` reads raw text. The uses I saw look for models, metrics and ids rather than tool names. I could not check the remaining hooks because the directory listing came back empty and my file-read budget ran out. Is there a remaining reader that compares names on unparsed lines?"
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/replay-claim-provenance.ts",
+   "line": 81,
+   "side": "RIGHT",
+   "summary": "`readHostCapSec` finds the wrong `tasks_spec_patch` block and returns 15s instead of the dispatcher's 47s.",
+   "details": "`find` returns the first PreToolUse block whose matcher contains `tasks_spec_patch`. In `.claude/settings.json` that is the single-tool block for `warn-peer-task-activity.ts` (timeout 15). The dispatcher entry that runs the claim-provenance guard is in the next block (timeout 47).\n\nThe old string `mcp__minsky__tasks_spec_patch` selected the same wrong block, so this PR did not introduce the problem. It did edit this exact line. A follow-up could select the block whose command ends in `dispatch-pretooluse.ts`."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".claude/settings.json",
+   "line": 305,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: `session_edit-file` is a separate listed tool that no write-guard matcher covers.",
+   "details": "The generated list contains both `session_edit-file` and `session_edit_file`, and `tool-effect.ts` classifies `session.edit-file` as `mutates`. The matchers for `check-generated-file-edit.ts`, `dispatch-intent-write-gate.ts` and `typecheck-on-edit.ts` name only `session_edit_file`. `canonicalMinskyToolName` replaces dots but not hyphens, so the hyphenated name stays distinct.\n\nIf `session.edit-file` is exposed over MCP, it edits files without these guards under every server name, `minsky` included. I did not verify whether it is exposed. The gap predates this PR, but it is the same class of defect (a tool reachable under a name the matchers do not list), so it deserves a follow-up task."
+  }
+ ],
+ "summary": "The approach holds up: anchored matchers accept any server name, and `readInput` and `parseTranscript` give the guards one canonical name, with tests that run the real hooks as processes. I found no blocking defect. The main concern is that the rewrite happens in place for every hook, so recorders lose the real server name and `ask-permission-bridge.ts` loses its own check against foreign servers; keeping the raw name would fix both. Smaller points are a matcher parser that accepts `^A|B$`, refusal texts that name `mcp__minsky__` tools a connector session may not have, and two stale matcher quotations. Coverage gaps: no task spec was available, so the declared exception to the \"second success criterion\" could not be checked, and I could not list the hooks directory or read every hook, so the claim that all of them use the two shared readers is only partly verified.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 872602,
+  "completionTokens": 11475,
+  "cachedTokens": 606643,
+  "totalTokens": 884077
+ },
+ "promptChars": 123972
+}

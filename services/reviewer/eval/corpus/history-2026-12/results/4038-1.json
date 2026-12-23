@@ -1,0 +1,66 @@
+{
+ "pr": 4038,
+ "merge": "cac2005d4e2551bc407d28ef8dfb855c50e95a96",
+ "run": 1,
+ "at": "2026-12-23T05:14:10.795Z",
+ "seconds": 49,
+ "files": 3,
+ "additions": 1003,
+ "deletions": 0,
+ "diffChars": 39177,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects in the Claude cache and status-line adapters: refusal paths, account binding and share joining are consistent with the existing capacity types and normalizer. The main open question is whether real `resets_at` values can carry microseconds, because the current pattern would then refuse the entire cache. Two interactions with the existing state fold should be settled before wiring: status-line-only accounts stay on their first reading, and a status-line frame marks scoped limits as unreported. The remaining notes cover inconsistent handling of a missing `resets_at`, loose script argument checks and follow-up adoption. No task spec was available, so I reviewed against the PR description, and I did not run the tests. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/claude-source.ts",
+   "line": 40,
+   "summary": "NEEDS VERIFICATION: can Claude Code 2.1.353 write `resets_at` with more than three fractional-second digits? If so, the whole cache is refused.",
+   "details": "`ISO_INSTANT_PATTERN` allows only `(?:\\.\\d{1,3})?`. A server timestamp with microseconds, such as `2026-12-20T05:50:00.123456+00:00`, fails the regex. `isoInstantOf` then throws `Malformed` and `fromClaudeCache` refuses every window, not just the affected one.\n\nThe `+00:00` offset style in the fixtures is typical of serializers that emit six-digit fractions when the fraction is non-zero. A single sample with whole seconds would not reveal this. No test covers any fractional value, not even the 1-3 digit form the pattern accepts.\n\nI could not check the native format from this repository. Please confirm it against several real samples. If microseconds are possible, widen the pattern (for example `\\.\\d+`), make sure the resulting epoch is an integer for `instantOf`, and add a fractional test case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/claude-source.ts",
+   "line": 289,
+   "summary": "With only status-line input, the existing state fold keeps the first undated reading as current, so later values never show.",
+   "details": "Every status-line reading has `observedAt: null`. In `packages/domain/src/capacity/derive-state.ts`, `applyObservation` stores an undated reading in `record.undated` only when that slot is still `null`. Every later, different undated reading goes to history. `currentOf` in `assess.ts` then returns `record.undated`, which is the oldest value.\n\n**Scenario:** an account has no cache frames. The status line reports 10%, then 100%. `assessAccount` still returns `usedPercent: 10` and `exhaustion: \"not-exhausted\"`. Freshness is correctly `unknown`, but the value and exhaustion are stuck at the first receipt.\n\nThe retention rule predates this PR and is outside the diff, so this does not block. `fromClaudeStatusLine` is a source that emits only undated readings, however, and its tests apply just one frame. Before wiring this source, decide how undated receipts should replace one another (for example by `receivedAt`) and add a two-frame test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/claude-source.ts",
+   "line": 309,
+   "summary": "A status-line frame applied after a cache frame marks scoped limits such as Fable as `reported: false`, although this source can never report them.",
+   "details": "`fromClaudeStatusLine` emits an `answered`, `complete: true` frame containing at most the session and weekly `all` windows. `nextLatestAnswer` in `derive-state.ts` replaces the account's reported membership with the allowances named by the newest answered frame, regardless of source.\n\n**Scenario:** a cache frame reports session, weekly and `model:fable`. A later status-line repaint for the same `accountRef` then flips `AllowanceView.reported` to `false` for `model:fable`. That matches the field's literal definition, but a consumer could read it as the provider no longer listing the limit.\n\nNothing consumes both sources yet, so this is follow-up work. Consider tracking membership per source, or document that status-line frames are partial. A test that applies a cache frame and then a status-line frame would pin the intended result."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/claude-source.ts",
+   "line": 280,
+   "lineEnd": 282,
+   "summary": "The two adapters treat a missing `resets_at` differently: the cache reads it as unknown, while the status line refuses the whole input.",
+   "details": "`cacheReading` uses `isoInstantOf(limit.resets_at ?? null)`, so an omitted field becomes `resetAt: null`. `statusReading` checks only `resetsAt !== null`, so an omitted field is `undefined`, fails the `typeof` test and throws `Malformed`. One window without `resets_at` therefore discards the other valid window too.\n\nNeither omission case is tested, and the header comment does not mention the difference. If it is intentional, state it and add a test. Otherwise normalize with `?? null` in `statusReading` as well."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-capacity-claude-source.ts",
+   "line": 59,
+   "lineEnd": 62,
+   "summary": "The argument check ignores a dangling `--claude-version` and any unknown flags.",
+   "details": "Mode selection depends on `version !== undefined`, not on whether the flag was present. `--status-line --claude-version` (with no value) leaves `version` undefined, so the script runs in status-line mode instead of printing usage and exiting 2. Unrecognized arguments are also ignored.\n\nThe effect is limited to a manually run diagnostic. Comparing against `versionIndex >= 0` and requiring a value would match the documented usage contract."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/claude-source.ts",
+   "line": 235,
+   "summary": "The new adapters have no production consumer in this diff, so a follow-up wiring task is needed.",
+   "details": "In this diff, `fromClaudeCache`, `fromClaudeStatusLine` and `summarizeClaudeFrame` are used only by `claude-source.test.ts` and `scripts/verify-capacity-claude-source.ts`. The PR description explicitly excludes file discovery and scheduling, so this is expected at this stage.\n\nThe module adds more than ten exports, so I recommend one adoption task rather than a finding per symbol. That task should also settle the undated-reading and `reported` interactions described in the other findings."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 162116,
+  "completionTokens": 5910,
+  "cachedTokens": 108784,
+  "totalTokens": 168026
+ }
+}

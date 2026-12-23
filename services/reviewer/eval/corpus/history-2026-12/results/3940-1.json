@@ -1,0 +1,31 @@
+{
+ "pr": 3940,
+ "merge": "e159c8e8d36f1e06822c3f0bd5450c6bc3b1f124",
+ "run": 1,
+ "at": "2026-12-23T03:28:57.423Z",
+ "seconds": 21,
+ "files": 6,
+ "additions": 166,
+ "deletions": 131,
+ "diffChars": 17840,
+ "event": "APPROVE",
+ "summary": "I read the full diff and the post-change source of all four subcommands and the helper, and found no behavior change. The refusal messages match the deleted text once the command label is substituted, and the `ValidationError` then `ResourceNotFoundError` order is preserved. Check-run line-range validation still runs after the session and PR checks and before the backend is built. The ordering test is effective: its fixture has no `repoUrl`, so building the backend first would raise a different error. The one non-blocking finding is that the helper's success path has no direct test, a gap that predates this PR. No task spec was provided, so I reviewed against the PR description only, and the PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/commands/resolve-session-record.test.ts",
+   "line": 47,
+   "lineEnd": 110,
+   "side": "RIGHT",
+   "summary": "The new helper's success path (backend built, `prNumber` and `resolvedContext` returned) has no direct test.",
+   "details": "All four new tests end in a rejection: non-GitHub session, missing PR, `beforeBackend` throwing, and `beforeBackend` not running. None checks that `resolveGithubSessionBackend` returns the right `prNumber`, or that it builds the backend from `sessionRecord.repoUrl` (`resolve-session-record.ts:87-94`).\n\nThe existing check-run tests do reach backend creation (`endLine equal to startLine is accepted`), but they only assert that any error is not about `endLine`. A wrong `repoUrl` or `prNumber` would pass them.\n\nThe gap existed before this PR, when the code was inlined. It matters more now because one helper feeds four write commands. A follow-up could add an optional injected backend factory, like the `createBackend` seam on `SessionPrChecksDependencies` in `pr-checks-subcommand.ts`, and assert on the returned value and the config passed in. This is non-blocking because the moved code is unchanged."
+  }
+ ],
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 139369,
+  "completionTokens": 2671,
+  "cachedTokens": 84576,
+  "totalTokens": 142040
+ }
+}

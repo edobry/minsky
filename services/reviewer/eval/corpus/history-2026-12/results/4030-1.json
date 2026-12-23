@@ -1,0 +1,76 @@
+{
+ "pr": 4030,
+ "merge": "9fccdd3329578f41bd05e96c60d7d22713cdd7c5",
+ "run": 1,
+ "at": "2026-12-23T04:56:08.028Z",
+ "seconds": 85,
+ "files": 17,
+ "additions": 1798,
+ "deletions": 97,
+ "diffChars": 87894,
+ "event": "REQUEST_CHANGES",
+ "summary": "The loop host is carefully built: due times survive restarts, abandoned ticks keep the loop held, and only the instance on the configured port hosts the loops. Two blocking issues share one cause: the PR assumes every loop has an `_EXECUTE` gate, but `toil-miner` has none. As a result `verify-ops-loops-local.ts --tick-once toil-miner`, documented as shadow-only, would make LLM calls and file real tasks, and the new docs tell operators that enabling any loop only logs a plan. Non-blocking findings cover contradictory restart documentation, ticks silently lost to a daemon restart, and a malformed interval variable aborting cockpit startup. Coverage gap: I could not read the body of `createIntervalSweeper` in `src/cockpit/sweepers.ts` because the tool output was cut off, so I did not independently check that its hard-release timing matches the host's 45-minute ceiling.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/verify-ops-loops-local.ts",
+   "line": 75,
+   "lineEnd": 83,
+   "side": "RIGHT",
+   "summary": "The shadow-only guard does not cover `toil-miner`: it has no `_EXECUTE` flag, so `--tick-once toil-miner` runs the real miner and writes tasks to the live database.",
+   "details": "The script header says `--tick-once` \"Refuses to run when the loop's `<PREFIX>_EXECUTE` variable is set, so it can only ever run a loop in shadow mode.\" That is false for one of the four loops in the table.\n\n- `refuseIfExecuteSet` only checks whether `<PREFIX>_EXECUTE` is set. It assumes an unset flag means shadow mode.\n- `toilMinerOpsTick` (`src/commands/ops/toil-miner-tick.ts`) never reads `TOIL_MINER_EXECUTE` and passes no dry-run option.\n- `toilMinerTick` (`packages/domain/src/engprod/toil-miner-tick.ts`) always writes ledger rows, makes paid LLM calls, calls `fileProposal` and inserts into `engprodMinerRunsTable`.\n- `fileProposal` calls `taskService.createTaskFromTitleAndSpec(..., { status: \"TODO\", ... })`.\n\n**Failure scenario:** someone runs `bun scripts/verify-ops-loops-local.ts --tick-once toil-miner`. The guard passes and `tickOnce` force-enables the loop through its `env` override. The real miner then files up to 5 tasks in the shared database, from a command documented as shadow-only.\n\n`--isolated` has the same hole. It passes no `env`, so the host reads `process.env`. With `TOIL_MINER_ENABLED=true` set, it starts the real miner as well.\n\n**Suggested fix:** declare the property on the loop table, e.g. a required `hasShadowMode: boolean` on `OpsLoopDefinition` (false for `toil-miner`). Refuse any loop without a shadow mode in `--tick-once`, and refuse or force-disable it in `--isolated`. The guard then follows the table rather than a naming convention."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/deployment-platforms.md",
+   "line": 546,
+   "lineEnd": 548,
+   "side": "RIGHT",
+   "summary": "The new docs say every loop only logs its plan when `<PREFIX>_EXECUTE` is unset, which is false for `toil-miner`; enabling it writes immediately.",
+   "details": "The added text reads: \"Each loop's `<PREFIX>_EXECUTE` flag has no default and is read from the environment only; unset means the loop logs its plan and writes nothing.\" The preceding sentence tells the operator that `<PREFIX>_ENABLED` turns a loop on.\n\n`toil-miner` has no `_EXECUTE` flag. `src/commands/ops/toil-miner-tick.ts` reads only tuning variables such as `TOIL_MINER_WINDOW_DAYS` and `TOIL_MINER_LLM_CAP`, and the domain tick files tasks unconditionally. An operator who sets `TOIL_MINER_ENABLED=true` expecting a logged plan gets LLM spend and real tasks. The loop has no recorded start on the machine, so it runs as soon as the daemon starts.\n\nThe module docblock in `src/cockpit/ops-loop-host.ts` repeats the claim: \"Each loop's `<PREFIX>_EXECUTE` flag is read by the loop itself from the environment and has no default here: unset means shadow.\"\n\n**Suggested fix:** in both places, name the three loops that have a shadow mode (`adoption-sweeper`, `remainder-expiry`, `package-lifecycle`). State that `toil-miner` has none and that enabling it writes ledger rows and files proposal tasks."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/deployment-platforms.md",
+   "line": 525,
+   "lineEnd": 526,
+   "side": "RIGHT",
+   "summary": "The same document now gives two opposite accounts of whether the cockpit daemon restarts itself, and the `minsky-ops` config follows the outdated one.",
+   "details": "The new section says \"The cockpit daemon restarts whenever its source changes\". The unchanged paragraph at the end of \"Local adapter\" says the cockpit \"does not declare `local.selfRestart`: the daemon is restarted from the tray menu after the checkout is updated.\" `services/cockpit/deploy.config.ts` also says \"The daemon does not restart itself on a checkout update\".\n\n`cockpit-tray/src-tauri/src/watcher_backend.rs` supports the new text. It watches `src/` and `packages/*/src` and sends `SupervisorCmd::AutoRestart(DaemonId::Cockpit)`.\n\nThis affects behavior too. `services/minsky-ops/deploy.config.ts` declares no `selfRestart`, so `LocalDeploymentAdapter` reports a stale instance with \"waiting will not help: ... restart it with ...\". The PR itself relies on the automatic restart (\"after merge, wait for the cockpit daemon to restart on the merge commit\").\n\nConsider declaring `selfRestart` for `minsky-ops` and correcting the older paragraph. The cockpit's own config predates this PR and could be a follow-up.\n\nTwo smaller points in the same section:\n- It sits under \"## Not deployed\", although it describes a `local` service.\n- \"Two things differ\" introduces four bullets."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/ops-loop-host.ts",
+   "line": 378,
+   "lineEnd": 385,
+   "side": "RIGHT",
+   "summary": "A tick killed by a daemon restart uses up the whole interval and is never reported as failed.",
+   "details": "`attempt` saves `lastStartedAt` before the work begins, and `isLoopDue` anchors on that value alone when it is present. If the daemon is restarted mid-tick, neither `lastRunAt` nor `lastErrorAt` is written. The next process sees a recent start and waits the full interval: 24h for `adoption-sweeper`, 5 days for `toil-miner`.\n\nThe PR says the daemon restarts on most merges, and an overdue loop runs at boot. Two restarts in quick succession can therefore kill the roughly 18-second adoption tick. `/api/ops/health` would then show `errorCount: 0` and an old `lastRunAt`, with nothing saying the attempt was lost.\n\nWaiting may be a deliberate choice to avoid duplicate runs, but the loss should be visible. At host creation, a persisted `lastStartedAt` newer than both `lastRunAt` and `lastErrorAt` means the attempt was interrupted, or is still running in another process. The host could expose that as a health field, or retry after `tickTimeoutMs` has passed since the start. No test covers a restart during a tick."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/cockpit/start-command.ts",
+   "line": 888,
+   "lineEnd": 894,
+   "side": "RIGHT",
+   "summary": "A malformed `<PREFIX>_INTERVAL_MS` value, even for a disabled loop, now throws out of cockpit startup.",
+   "details": "`startOpsLoopHost` calls `createOpsLoopHost`, which calls `resolveLoopSettings` for every definition. That parses the interval whether or not the loop is enabled, and throws on a bad value; the new test asserts the throw. The call here has no `try/catch`, and it runs after the port is bound but before the signal and exit cleanup handlers are registered.\n\nUnder `ops start`, a bad value stopped only the ops process. Here `TOIL_MINER_INTERVAL_MS=5d` rejects the cockpit's start action, so an ops setting can take the UI down. Likelihood is low because the tray spawns the daemon with a fixed environment.\n\nConsider catching the failure at this call site and leaving the host unstarted. `/api/ops/health` already answers 503 with `status: \"not-started\"` in that case."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/commands/ops/start-command.ts",
+   "line": 885,
+   "lineEnd": 911,
+   "side": "RIGHT",
+   "summary": "The adoption sweep that now runs daily in the cockpit daemon reads one spec per DONE task and re-lists all tasks for every gap, so its cost grows with the task table.",
+   "details": "This PR does not change `adoptionSweeperTick`, but it does start running it on a repeating local schedule. Two costs grow with stored data:\n\n- It calls `taskService.getTaskSpecContent(taskId)` once per task that passes the recency filter. That filter keeps any task whose `updatedAt` is missing or is not a string. The PR's own run shows `tasksChecked: 3788` with a 14-day default lookback, which suggests the filter excludes little or nothing.\n- For every signal with no callsites, it calls `taskService.listTasks()` in full to search for a matching title. The same run proposed 45 gaps, so it made at least 45 full listings.\n\nSuggested follow-up: check the type of `updatedAt` that `listTasks` returns and fix the filter, and load the full task list once per tick for title deduplication."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 741781,
+  "completionTokens": 10766,
+  "cachedTokens": 549903,
+  "totalTokens": 752547
+ }
+}

@@ -1,0 +1,60 @@
+{
+ "pr": "4366",
+ "merge": "5c813e7f1",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/commands/ops/table-writes-tick.ts",
+   "line": 97,
+   "side": "RIGHT",
+   "summary": "The reading file ignores `--state-file` and does not record which database it came from, so a hand-run Ops daemon can corrupt the supervised job's baseline and cause a false task.",
+   "details": "`readingFile()` always returns `join(getMinskyStateDir(), \"ops-table-writes.json\")`. The rest of the local daemon keeps its record where `--state-file` says. The option text in `src/commands/ops/start-command.ts` states the contract: it is required with another `--port` \"so a hand-run daemon shares no record with the supervised one\". This job breaks that contract.\n\nThe PR also adds `TABLE_WRITES` to `LOCAL_DEFAULT_ENABLED_PREFIXES`. A hand-run `ops start --local-daemon --port X --state-file Y` with an empty state file therefore runs the job at once, in dry-run, unless it is switched off. `checkTableWrites` calls `keep()` in dry-run too.\n\n**Failure 1: different database.**\n1. The hand-run daemon points at a scratch or staging Postgres, for example through `MINSKY_PERSISTENCE_POSTGRES_URL`. If its counters are lower than the stored ones, `compareReadings` returns `restarted` and the small counters overwrite the live baseline.\n2. At least 12 hours later, the supervised daemon compares the live lifetime totals with that near-zero baseline. No counter went down, so nothing flags a restart.\n3. The whole history (14.5 million updates for `agent_tool_call_projection`) is reported as about one day's work. In live mode this files a false task. It is the 'old totals' error that comparing two readings was meant to prevent.\n\n**Failure 2: same database.** The dry-run daemon replaces the baseline. If the supervised job runs within 12 hours, it returns `too-early` and skips its judgement for that day. A finding can also be consumed by the dry-run process and never be filed by the live one.\n\n**Suggested fix:** keep the reading beside the loop state file in use, by passing the state path or directory to the tick. Also store a database identity in `TableWriteReading` and treat a mismatch as a first reading. Add a test in which the stored reading belongs to another database."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/storage/table-writes.ts",
+   "line": 38,
+   "lineEnd": 42,
+   "side": "RIGHT",
+   "summary": "The comment that justifies the limits contradicts the PR's own measurements.",
+   "details": "The comment says \"tables that were fine stayed at 41,000 or less, and the lowest wasteful one was at 99,000\". The PR description's table lists `agent_transcript_turns` at 79,661 updates a day and marks it \"fine\". That is well above both 41,000 and the 50,000 limit. Only the `MAX_UPDATES_PER_INSERT` ratio keeps it from being reported.\n\nSomeone tuning these constants would conclude that the update limit alone separates good tables from bad ones, and might relax the ratio. Please correct the comment to say that a healthy table exceeded the limit and is excluded by its insert count."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/table-writes-tick.ts",
+   "line": 80,
+   "lineEnd": 83,
+   "side": "RIGHT",
+   "summary": "While any `table-writes` task is open, a newly wasteful table never reaches a task.",
+   "details": "The duplicate check looks only at the tag, not at the tables named. The PR expects `agent_transcripts` to be reported first and to stay open until the next step of mt#5941 ships. During that time a new regression on another table returns `already-open` and appears only in the log, where the PR says \"probably nobody sees it\".\n\nThe one-open-task rule is documented, so this does not block. A follow-up could compare the found tables with those named in the open task, and return the uncovered tables as part of the outcome."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/storage/table-writes.ts",
+   "line": 104,
+   "lineEnd": 106,
+   "side": "RIGHT",
+   "summary": "One table whose counter went down discards the comparison for every table.",
+   "details": "`changes.some(...)` returns `restarted` for the whole reading. Dropping and recreating a single `public` table, for example in a migration, resets only that table's counters, yet every other table goes unjudged for that window.\n\nThe loss is normally one day, and the documentation mentions only a crash or restore. Either exclude just the affected table when the others kept counting, or document this case."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/deployment-platforms.md",
+   "line": 612,
+   "lineEnd": 614,
+   "side": "RIGHT",
+   "summary": "The paragraph edited here still says live mode can be set only through the environment, which `ops.jobs` already made false.",
+   "details": "The text says each loop's `<PREFIX>_EXECUTE` flag \"is read from the environment only; unset means the loop logs its plan and writes nothing\". A later paragraph says there is \"no setting\" for these variables short of the tray's environment. `src/commands/ops/job-settings.ts` and `src/commands/ops/README.md` show that `ops.jobs.<job>: live` in the user config makes a job write with no variable set.\n\nThis PR did not introduce the error. However, it tells operators to use exactly that setting for `table-writes`, so a short correction or a link to the Ops README would help."
+  }
+ ],
+ "summary": "The comparison logic is small and well tested, and the scheduling, default task filter, package export and referenced rule all check out against the code. One issue blocks the merge: the reading is stored at a fixed path with no database identity, although the daemon promises that a hand-run copy with `--state-file` shares no record with the supervised one. Because the job is on by default, such a copy can replace the baseline and make lifetime totals look like one day's writes, which files a false task in live mode. The non-blocking findings cover an inaccurate comment on the limits, new tables hidden behind an open task, and one reset table discarding the whole comparison. No task spec was supplied, so the SC and AT claims in the PR description were not checked against one, and I did not read the `deploy/minikube` documents.",
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 355510,
+  "completionTokens": 6816,
+  "cachedTokens": 221646,
+  "totalTokens": 362326
+ },
+ "promptChars": 80832
+}

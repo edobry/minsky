@@ -1,0 +1,94 @@
+{
+ "pr": 4446,
+ "merge": "0707e8e7bf063c5c5660dc72502560dbc36a374a",
+ "run": 1,
+ "at": "2026-12-23T02:54:33.594Z",
+ "seconds": 93,
+ "files": 20,
+ "additions": 2275,
+ "deletions": 81,
+ "diffChars": 114058,
+ "event": "REQUEST_CHANGES",
+ "summary": "The structure is sound: one gate, a compare-and-replace write, and a scan for other writers. However, three verified holes let an open criterion disappear without a record. `reworded:` accepts any substring of the document and writes no entry, a hand-written `[id]` line is saved and then trusted on the next edit, and a stored text with CRLF line endings parses to zero criteria, which turns the gate off. Each has a small, local fix and needs a test. The non-blocking findings cover fence handling, re-added criteria, an overstated concurrency claim for `tasks.edit`, error masking, and a false success for backends that cannot write a text. No task spec was supplied, so I reviewed against the PR description only, and I did not read `bulk-edit.ts`, the two excepted projection writers, or most of `docs/`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/tasks/plan-accounting.ts",
+   "line": 158,
+   "lineEnd": 163,
+   "side": "RIGHT",
+   "summary": "`reworded:` accepts any substring of the new text, so `reworded: the` settles every lost criterion and leaves no record in the task.",
+   "details": "`entryProblem()` validates a `reworded` entry with `newText.includes(normalizeLine(entry.detail))`, where `newText` is the whole normalized document. The check is not limited to a line, to a criterion, or to text that is new in this edit.\n\nConsequences:\n- `{\"a1b2\": \"reworded: the\"}` is accepted for any lost line whenever the text contains `the`. The doc comment on `settlePlanEdit` says the entry \"must quote a line of it\", which the code does not enforce.\n- Quoting an unrelated criterion that already existed also passes. The test \"reworded: names a line of the new text and writes no entry\" locks this in: the lost line is \"A failed upload is retried three times…\" and the accepted successor is the unchanged neighbour \"The export writes one file per day.\"\n- `reworded` is the only accepted verb that writes nothing under `## Removed from the plan` (`settlePlanEdit` pushes to `reworded`, not to `entries`). The criterion therefore disappears from the stored text with no trace, which is the loss this gate exists to prevent. Only the transient reply mentions it.\n\n**Fix:** require the detail to equal the `norm` of an open criterion in `parsePlan(after)` that was not in the old text and is not already the successor of another lost line. Alternatively, write an entry for `reworded` too. Add tests for a one-word detail and for an unchanged neighbour."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/tasks/plan-loss.ts",
+   "line": 217,
+   "lineEnd": 224,
+   "side": "RIGHT",
+   "summary": "A hand-written `[id]` line under \"Removed from the plan\" is saved unchecked and counts as a genuine entry on the next edit, which bypasses the gate in two calls.",
+   "details": "The file header says \"A line written into the new text under 'Removed from the plan' is not an entry: entries come from the caller's accounting and are written by the gate.\" That holds only within a single edit.\n\nTrace:\n1. Edit 1 adds `## Removed from the plan` with `- [a1b2]` and leaves the criterion in place. `checkPlanEdit` finds nothing lost. `writeTaskSpecThroughGate` saves `after` as sent, because `withRemovedEntries` only adds missing entries and never strips or rejects unknown ones.\n2. Edit 2 deletes the criterion. `parsePlan(before)` now puts `a1b2` in `accountedIds`, since any line in that section matching `/\\[([0-9a-f]{4})\\]/` qualifies, with no verb, date or reason needed. The `!old.accountedIds.has(c.id)` filter in `checkPlanEdit` drops it from `gone`, so nothing is asked.\n\nThe refusal message prints the ids, so an agent that writes the section by hand and splits its edits reaches this without intending to. After step 1 alone, `openBoxes()` already treats the still-present open box as settled. The PR exports that function for the closing check, so the bypass carries over there.\n\nThe existing test \"a line written by hand under Removed from the plan is not an entry\" covers only the case where both changes arrive in one edit.\n\n**Fix:** in the gate, compare `parsePlan(spec).removedEntries` with those of `before`. Strip or refuse any entry line that is neither in the old text nor produced by this call's `settlement.entries`. Add a two-edit test."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/tasks/plan-loss.ts",
+   "line": 173,
+   "lineEnd": 174,
+   "side": "RIGHT",
+   "summary": "A stored text with CRLF line endings parses to zero criteria, so the gate silently lets every loss through.",
+   "details": "`parsePlan` splits on `\"\\n\"` only, so each line of a CRLF text keeps a trailing `\\r`. `HEADING` (`/^(#{1,6})\\s+(.*)$/`) and `LIST_ITEM` (`…(.*)$`) have no `m` flag. In JavaScript `.` does not match `\\r`, and `$` without `m` matches only at the end of input. Neither pattern can match a line that ends in `\\r`.\n\nConsequences:\n- **Old text is CRLF:** `old.criteria` is empty, so `gone` is empty and a replacement that deletes every open criterion is saved without a question. `openBoxes()` also returns `[]`.\n- **Old text is LF, new text is CRLF:** every open criterion is reported as lost although nothing was removed.\n- `withRemovedEntries` cannot find an existing \"Removed from the plan\" section in a CRLF text, so it neither recognises nor restores its entries.\n\nNothing on the path normalizes line endings. `tasks.edit` passes `--spec-file` and `specContent` through as given, and `specSafeForStorage` is described as handling only codepoints Postgres cannot store.\n\n**Fix:** split with `/\\r?\\n/` in `parsePlan`, or normalize both texts at the gate entry while keeping the raw `before` for the compare-and-replace. Add a test with a CRLF version of `BASE`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks/plan-loss.ts",
+   "line": 465,
+   "lineEnd": 468,
+   "side": "RIGHT",
+   "summary": "`withRemovedEntries` finds the section heading without tracking code fences, while `parsePlan` ignores fenced lines, so entries can be written into a code block.",
+   "details": "If a text quotes `## Removed from the plan` inside a fenced example, `lines.findIndex(...)` picks that fenced heading and the new entries are spliced in there. This is plausible for tasks about this very feature. `parsePlan` skips fenced lines, so those entries never appear in `removedEntries` or `accountedIds`. They do not settle the id, and a later replacement that leaves them out does not get them back. The search for the section's end has the same gap.\n\nSuggestion: have `parsePlan` return the line index of the real section heading and reuse it here."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks/plan-loss.ts",
+   "line": 355,
+   "lineEnd": 357,
+   "side": "RIGHT",
+   "summary": "A criterion that was dropped once and later added back can be removed again without any question.",
+   "details": "Ids are derived from the text alone and entries never expire. Once `[a1b2] dropped …` is stored, re-adding the same criterion leaves `a1b2` in `accountedIds`. From then on `checkPlanEdit` excludes it from `gone`, and `openBoxes` reports the live open box as settled. The PR description states that an existing entry excuses the id, but it does not mention the re-added case, and the planned closing check would inherit it. Consider ignoring an entry while an open criterion with the same id is present in the old text."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks/spec-write-gate.ts",
+   "line": 10,
+   "lineEnd": 14,
+   "side": "RIGHT",
+   "summary": "The claim that a changed text is \"never overwritten with an edit built on the older one\" does not hold for `tasks.edit`.",
+   "details": "`TasksEditCommand` calls `updateTaskSpecFromParams` without `basedOn`, so the gate compares only against the text it reads itself at write time. If a caller reads the text, another writer adds a note, and the caller then sends a full `specContent`, the note is overwritten silently. Only the short window between the gate's own read and its `UPDATE` is protected, which is all that the test \"a full replacement is not written over a text that changed meanwhile\" exercises through `beforeFirstReplace`.\n\nEither narrow the wording here and in the PR description, or let `tasks.edit` accept a base version, such as a hash or the spec's `updatedAt`, as a follow-up."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/tasks/edit-commands.ts",
+   "line": 414,
+   "lineEnd": 421,
+   "side": "RIGHT",
+   "summary": "In non-JSON mode, a refusal that quotes a criterion containing \"Backend\" and \"does not support\" is replaced by an unrelated error.",
+   "details": "The existing `catch` block classifies errors by substring: `errorMsg.includes(\"Backend\") && errorMsg.includes(\"does not support\")` yields \"Backend does not support specification editing\". The new `PlanLossError` message quotes criterion text verbatim and passes through this same block. A lost criterion such as \"Backend X reports that it does not support tags\" would hide the whole refusal, including the ids needed for the second try.\n\nSuggestion: rethrow `PlanLossError` (and `SpecChangedError`) before the substring checks. `PlanLossError` is already imported in this file."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks/multi-backend-service.ts",
+   "line": 328,
+   "lineEnd": 332,
+   "side": "RIGHT",
+   "summary": "The fallback in `replaceTaskSpec` returns `replaced: true` for a backend that never writes the text.",
+   "details": "`GitHubIssuesTaskBackend` implements neither `replaceTaskSpec` nor `setTaskMetadata`. For such a backend, `updateTask(taskId, { spec })` takes the branch that handles only status and tags, so the spec is dropped. The dropped write existed before this PR, and that backend is disabled by default. The new method now asserts `{ replaced: true }`, and the gate returns `saved` and `removedFromPlan` for a text that was never stored. Consider throwing when the backend has neither method, as `tasks.edit` already does."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 518381,
+  "completionTokens": 11384,
+  "cachedTokens": 367815,
+  "totalTokens": 529765
+ }
+}

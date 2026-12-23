@@ -1,0 +1,29 @@
+{
+ "id": 40,
+ "variant": "full",
+ "pr": 3950,
+ "at": "2026-12-23T06:54:59.059Z",
+ "seconds": 7,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | In .github/workflows/docker-build-smoke.yml, header lines 10-12 still say the workflow runs `docker build` against every protected Dockerfile \"on every PR\". The `pull_request.paths` filter this change added makes PR runs conditional, and the generator script scripts/generate-dockerfile-workspace-copies.ts matches no listed pattern. The diff shows the filter is new and the header was left untouched, so the change made the sentence false. Only a comment is wrong: the filter's own comment states the real behaviour, and push-to-main runs remain unfiltered.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/docker-build-smoke.yml",
+   "line": 10,
+   "lineEnd": 12,
+   "side": "RIGHT",
+   "summary": "The header comment still says the workflow builds every protected Dockerfile \"on every PR\", but the new pull_request.paths filter makes that conditional.",
+   "details": "Lines 10-12 say the workflow \"actually runs `docker build` against every protected Dockerfile on every PR\". This change added a `paths:` filter under `pull_request`, so PRs that touch none of the listed paths no longer trigger it. The header was not updated. The effect is limited to a stale comment: the filter comment in the same file correctly describes the new behaviour, and push-to-main runs stay unfiltered. Suggested wording: \"on every main push, and on every PR that changes a Dockerfile build input (see the `paths:` filter below)\"."
+  }
+ ],
+ "fileToolCalls": 1,
+ "usage": {
+  "promptTokens": 14010,
+  "completionTokens": 783,
+  "cachedTokens": 9870,
+  "totalTokens": 14793
+ }
+}

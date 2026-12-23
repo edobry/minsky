@@ -1,0 +1,29 @@
+{
+ "id": 15,
+ "variant": "full",
+ "pr": 4177,
+ "at": "2026-12-23T06:46:53.014Z",
+ "seconds": 17,
+ "verdict": "REAL-MINOR",
+ "kind": "error-handling",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: error-handling | errorCategory() in completion-transforms.ts (lines 36-48) returns \"unknown\" for plain Errors and TimeoutErrors, and these are what embedding-service-openai.ts, embedding-service-gemini.ts, notion-provider.ts and google-docs-provider.ts produce for 5xx responses or, in the embedding services, timeouts. request-resilience.ts selects many of them for retry, so the new getAIErrorLogContext(lastError) call in intelligent-retry-service.ts logs them with no cause, and a wrapper around a plain Error loses its category too (lines 58-68). The effect is small: in the retry service this is only a log.debug line, retry, delay and breaker decisions do not use the category, and the original error is still thrown with its full message. The embedding services also still record timeouts and the error message separately through EmbeddingsHealthTracker when a request finally fails.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ai/completion-transforms.ts",
+   "line": 36,
+   "lineEnd": 74,
+   "side": "RIGHT",
+   "summary": "Retryable failures that are plain Errors or TimeoutErrors are logged as category \"unknown\" with no status, so the retry debug line no longer shows the cause.",
+   "details": "errorCategory() recognises only the typed error classes or a numeric own statusCode (on the error, its lastError or its cause). The OpenAI and Gemini embedding services throw a plain Error for 5xx, the Notion and Google providers throw a plain Error for every HTTP failure, and AbortSignal.timeout rejects with a TimeoutError. isRetryableAIError / isRetryableGoogleDocsError select many of these for retry, and IntelligentRetryService then logs them as category \"unknown\". The same happens to an AIProviderError / AICompletionError whose details.originalError is a plain Error: the original is classified and the wrapper's category is lost. The effect is limited to diagnostics: retry, breaker and delay logic do not use this value, and the original error is still thrown with its message. Suggested fix: map isRequestTimeoutError() to a fixed \"timeout\" category, fall back to the wrapper when the original is unknown, and attach a numeric statusCode to the provider errors."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 80812,
+  "completionTokens": 2132,
+  "cachedTokens": 32957,
+  "totalTokens": 82944
+ }
+}

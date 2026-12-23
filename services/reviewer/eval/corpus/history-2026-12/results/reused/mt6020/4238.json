@@ -1,0 +1,59 @@
+{
+ "pr": "4238",
+ "merge": "2f5ee80a5",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/rules/enforcement-lint-mappings.ts",
+   "line": 107,
+   "summary": "The rule rewrite makes two entries in the rule-to-lint mapping false, and the mapping was not updated.",
+   "details": "`LINT_MAPPINGS` records which rule files state what each lint rule enforces. `backs: { rules: [...] }` is the opposite of `{ none: \"no rule file states it...\" }`. This PR removes the backing text from two rule files but leaves their entries in place:\n\n1. **Line 107, `no-cli-execution-in-tests`** is backed by `[\"testing-boundaries\", \"bun-test-patterns\"]`. The PR deletes both CLI-execution sections from `bun-test-patterns.mdc` (\"Domain Functions vs CLI Execution\" and \"CLI Execution in Tests\"). The new text never mentions running the CLI from a test. The PR description says this content was dropped.\n2. **Line 57, `no-jest-patterns`** is backed by `[\"bun-test-patterns\", \"test-infrastructure\"]`. The old `test-infrastructure.mdc` stated the ban: \"`no-jest-patterns.js` flags direct `jest.fn()`...\". The new text names only `no-global-module-mocks` and defers to `bun-test-patterns` for \"the other lint bans\". It no longer mentions Jest.\n\nFailure mode: anything reading this mapping is told that `bun-test-patterns` covers CLI execution and that `test-infrastructure` covers Jest patterns, and neither is true at this commit. This is the same kind of rule/enforcement drift the PR sets out to fix.\n\n**Fix:** drop `\"bun-test-patterns\"` from line 107 and `\"test-infrastructure\"` from line 57. Alternatively, restore a short statement in each rule, for example a `no-cli-execution-in-tests` row (a warning) in the lint table."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/rule-code-examples.test.ts",
+   "line": 31,
+   "summary": "The stricter check on `TEACHING_FILES` turns off silently if a listed file is renamed or moved.",
+   "details": "The main test walks `readdirSync` results and passes `teaching.has(file)` as `requireResolvable`. Nothing asserts that each `TEACHING_FILES` entry was actually found. If `bun-test-patterns.mdc` is renamed, or a skill becomes `skill.ts`, its path no longer matches. Unresolvable relative imports in it then stop being reported, and the test stays green. An empty listing would also pass, because `findings` would be `[]`.\n\n**Suggested fix:** assert that every normalized `TEACHING_FILES` path is in `files` before computing findings, e.g. `expect(files).toEqual(expect.arrayContaining([...teaching]))`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/rules/rule-code-examples.test.ts",
+   "line": 55,
+   "lineEnd": 72,
+   "summary": "The example parser has blind spots: nested fences, `export *`, and comments inside fragments that do not parse.",
+   "details": "Three cases give wrong results, judging from the code:\n\n- **Nested fences:** `codeBlocks` treats any line starting with three backticks as a toggle and ignores fence length. In a four-backtick `markdown` block that wraps a `typescript` block, the inner opening fence is read as the outer block's close. The inner code is never checked, so a recommended `mockModule()` there passes.\n- **`export *`:** `exportedNames` only handles `ExportNamedDeclaration`. A valid import from a module that uses `export * from \"./x\"` is reported as \"does not export\".\n- **Comments in unparseable fragments:** the regex fallback in `moduleMockFindings` also matches comments. `// never call mockModule()` next to an elided `{ ... }` is reported unless it is marked `❌`. The file header says that naming a banned call in order to forbid it is not a finding.\n\nI did not find a current rule or skill that hits these cases, so this is about future edits. Tracking the opening fence length and following or skipping `ExportAllDeclaration` would cover the first two."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/bun-test-patterns.mdc",
+   "line": 70,
+   "summary": "The `createMock()` note covers only `async` implementations, but the lint rule also warns on any arrow function containing `Promise`.",
+   "details": "The closing line says an `async` implementation passed to `createMock()` draws a `no-unreliable-factory-mocks` warning. In `eslint-rules/no-unreliable-factory-mocks.js`, the `createMock` branch also matches when the arrow function's text includes `\"await\"` or `\"Promise\"`. The obvious rewrite, `createMock(() => Promise.resolve(x))`, therefore still warns, and the PR description says the pre-commit gate allows zero warnings.\n\n**Suggested wording:** \"An implementation passed to `createMock()` that is `async` or returns a `Promise` draws a `no-unreliable-factory-mocks` warning.\""
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "eslint-rules/no-jest-patterns.js",
+   "line": 35,
+   "summary": "The `mockImplementation` lint message recommends `mock().mockImplementation(...)`, which the same rule rejects.",
+   "details": "The message reads \"Use Bun mock patterns: `mock(() => returnValue)` or `mock().mockImplementation(() => returnValue)`\". The handler reports every `.mockImplementation()` call unless the receiver text contains `spyOn`, so the second suggestion triggers the same error. It also contradicts the new table in `bun-test-patterns`, which lists `.mockImplementation()` as rejected.\n\nThis PR did not introduce the message. It is the same defect class as the `jestMock` message corrected here, and it is not in the PR's \"Found, not changed\" list. It fits the follow-up for the other broken autofixes."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/utils/test-utils/README.md",
+   "line": 28,
+   "summary": "The test-utils README still teaches `mockModule()` and other helpers that do not exist.",
+   "details": "The README's \"Basic Mocking\" example imports `mockModule` from `../utils/test-utils` and calls `mockModule(\"fs\", ...)`. `mocking.ts` does not export it, there is no `index.ts` in the directory, and `custom/no-global-module-mocks` rejects the call. It also documents `mockFunction`, `mockReadonlyProperty`, `createTestSuite` and `withCleanup`.\n\nThe PR discloses this and removes the rule's pointer to the README. An agent that opens the directory listed in `test-infrastructure` will still find the banned recipe, and the new test does not scan this file. Please make sure a follow-up task exists."
+  }
+ ],
+ "summary": "The rewrite is sound: the helpers it lists exist, the injection example matches the real `detectPackageManager` signature, and removing the `jest.mock()` autofix is correct. One issue blocks merge: `enforcement-lint-mappings.ts` still says `bun-test-patterns` backs `no-cli-execution-in-tests` and `test-infrastructure` backs `no-jest-patterns`, but this PR deleted that text from both rules. The fix is two small edits to the mapping, or a short statement restored in each rule. The non-blocking findings cover gaps in the new test and an incomplete note about `createMock()`. My file-read budget ran out before I could check the main severity section of `eslint.config.js`, the `fix-skipped-tests` and `test-driven-bugfix` skills, and `package-manager.test.ts`; no task spec was provided, so no criteria were verified.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 522545,
+  "completionTokens": 9254,
+  "cachedTokens": 372726,
+  "totalTokens": 531799
+ },
+ "promptChars": 186390
+}

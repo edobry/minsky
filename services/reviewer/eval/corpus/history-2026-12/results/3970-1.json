@@ -1,0 +1,40 @@
+{
+ "pr": 3970,
+ "merge": "8332ec505e0ed3bc5a8363d5d6a3701d8ea282fa",
+ "run": 1,
+ "at": "2026-12-23T02:37:41.429Z",
+ "seconds": 26,
+ "files": 7,
+ "additions": 103,
+ "deletions": 130,
+ "diffChars": 19064,
+ "event": "APPROVE",
+ "summary": "No blocking findings: the shared helpers reproduce each removed copy's git commands, order, prefixes and flags, including `-b main` and `commit.gpgsign false` for the mass-deletion tests. I read all six converted files at HEAD and found no missing or leftover imports from the extraction. The adapter test's import path resolves through the `./*` export in `packages/domain/package.json`. Two non-blocking notes cover remaining duplication: renamed copies in `session-update-push-confirmation.test.ts` that the AT1 grep cannot see, and hook variants that still inline the shared setup. No task spec was available, so scope was judged from the PR description, and I could not run the tests to confirm the reported pass counts.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/test-utils/git-repo-fixtures.ts",
+   "line": 26,
+   "lineEnd": 56,
+   "side": "RIGHT",
+   "summary": "Renamed copies of the same fixtures remain in sibling tests, and the PR's name-based AT1 grep cannot detect them.",
+   "details": "The PR's evidence that duplication is gone is `grep 'function addLocalRemote\\b'`, which only finds copies that kept the original name.\n\nCopies that remain at HEAD:\n- `packages/domain/src/session/session-update-push-confirmation.test.ts`: `makeTmpGitRepo()` has the same init/config/empty-commit body as `makeTmpCleanGitRepo`, differing only in prefix. `addPlainBareRemote()` has the same body as `addLocalRemote`.\n- `packages/domain/src/session/session-commit-stash-restore.test.ts`: `makeRepoWithRemote()` inlines the same bare-clone and `remote add origin` steps. Its initial commit contains a file, so only the remote half is directly replaceable.\n\nThe first file tests `session_update`, so it falls outside this PR's stated session-commit scope. That is why this is non-blocking. A follow-up could import the shared helpers there."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/session/workflow-commands-commit-push-outcome.test.ts",
+   "line": 50,
+   "lineEnd": 76,
+   "side": "RIGHT",
+   "summary": "The hook variants left local still inline the setup that the new fixture module provides.",
+   "details": "`makeTmpCleanGitRepoWithSlowPreCommitHook` repeats the full `makeTmpCleanGitRepo` body before installing its hook, both here and in `packages/domain/src/session/session-commit-push-outcome.test.ts`. `addHangingBareRemote` in this file repeats the `addLocalRemote` body.\n\nOther variants already compose: `addLocalRemoteWithHook` calls `addLocalRemote`, and `makeTmpCleanGitRepoWithFailingPreCommitHook` calls the clean-repo helper.\n\nThe PR description declares these variants out of scope, so this does not block. A follow-up could keep the hook installation local and replace the setup lines with `makeSharedCleanGitRepo({ prefix: ... })` and `addLocalRemote(repoDir)`. A later change to the shared setup would otherwise miss these copies."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 210556,
+  "completionTokens": 3263,
+  "cachedTokens": 117938,
+  "totalTokens": 213819
+ }
+}

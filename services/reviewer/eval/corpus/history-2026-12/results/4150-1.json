@@ -1,0 +1,62 @@
+{
+ "pr": 4150,
+ "merge": "9b1afac6fdc8523121fe2c4d3b7ad196d4628daf",
+ "run": 1,
+ "at": "2026-12-23T02:59:17.749Z",
+ "seconds": 73,
+ "files": 13,
+ "additions": 7381,
+ "deletions": 5,
+ "diffChars": 35527,
+ "event": "REQUEST_CHANGES",
+ "summary": "Persisting the intent before `pr.merge` and writing it as a single column is sound, and the webhook and sweeper paths now honor it. One caller still defeats the fix: `session.apply_post_merge_state_sync` declares `cleanupSession` with `defaultValue: true`, and the MCP bridge turns an omitted argument into an explicit `true`. That overrides the persisted intent and deletes a workspace the user asked to keep, so it must be fixed before merge. The non-blocking findings cover outcome attribution, two tests that do not prove what their names claim, and a preserve flag that is never cleared. No task spec was supplied, so no criteria were verified. The file-tool budget ran out before I could read `services/reviewer/README.md`, and I did not check the standalone repair scripts under `scripts/` or the contents of `0126_snapshot.json`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/session/apply-post-merge-state-sync-command.ts",
+   "line": 50,
+   "lineEnd": 57,
+   "summary": "`session.apply_post_merge_state_sync` still turns an omitted `cleanupSession` into an explicit `true`, which overrides the persisted preserve intent and deletes the workspace.",
+   "details": "The fix depends on `undefined` meaning \"this caller cannot express intent\". `session-merge-status-sync.ts` resolves cleanup as `requested ?? persistedIntent !== true`. This caller of `applyPostMergeStateSync` never sends `undefined`.\n\n- The command declares `cleanupSession` with `required: false, defaultValue: true` (lines 50-57).\n- The MCP bridge fills in that default when the caller omits the argument: `convertMcpArgsToParameters` in `src/adapters/mcp/shared-command-integration.ts` runs `result[key] = paramDef.defaultValue`.\n- `buildPostMergeStateSyncParams` then forwards `cleanupSession: true`.\n\n**Failure scenario**\n1. `session_pr_merge` runs with `skipCleanup: true`, so `preserve_workspace = true` is persisted.\n2. An agent or operator calls `session_apply_post_merge_state_sync({ task: \"mt#N\", trigger: \"repair_pass\" })` without mentioning cleanup.\n3. `requested` is `true`, the persisted intent is ignored, and `cleanupSessionImpl` removes the directory and the record. The session is already `MERGED`, so the git-state and liveness guards are bypassed too.\n\nThe missing-record branch has the same hole. `requested === true` holds, so the orphan directory is removed for a caller that only defaulted. The new comment there says exactly that must not happen.\n\nThis is the bug class the PR sets out to close. The PR description says repair callers \"omit `cleanupSession`\", but on this path omission does not survive the adapter. The file header calls this command the canonical entry point for all non-`session_pr_merge` paths. The new `repair_pass` test calls the domain function directly, so it cannot catch this. The existing command test passes `{}` straight to `buildPostMergeStateSyncParams`, which also skips default materialization.\n\n**Suggested fix**\n- Remove `defaultValue: true` from `cleanupSession`, so omission reaches the domain function as `undefined`.\n- Update the parameter description, which says \"default: true\", to state the real resolution order: explicit value, then persisted intent, then clean up.\n- Update the `PostMergeStateSyncParams.cleanupSession` docblock, which still says \"Default: true\".\n- Add a test that goes through parameter-default materialization with a `preserveWorkspace: true` record.\n- Consider returning `cleanupDecision` from this command. Its hand-built result currently drops the field, so callers cannot see why cleanup did or did not run."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/session-merge-status-sync.ts",
+   "line": 430,
+   "lineEnd": 440,
+   "summary": "`recordRemoved` is inferred from a second `getSession` call instead of this call's own cleanup result, so it can misattribute a removal and costs extra reads.",
+   "details": "The outcome event exists to attribute a removal to a trigger, but `recordRemoved = (await sessionDB.getSession(sessionId)) === null` only shows that the record is absent now.\n\n- **Misattribution:** if a concurrent caller deletes the record, this caller logs `recordRemoved: true` under its own `trigger`, even with `action: \"preserved\"`. `directoryRemoved` has the same weakness.\n- **Failed read looks like a fact:** if the re-read throws, the event reports `recordRemoved: false` and `outcome.errors` stays empty. Only a separate warning shows that the value is unknown.\n- **Extra work:** the production provider is `SessionAutoRepairProvider`. Its `getSession` treats a just-deleted UUID as a repair candidate and calls `listSessions()` with no filter. Every ordinary cleanup therefore loads the whole sessions table to compute one boolean.\n\n`cleanupSessionImpl` already returns `sessionDeleted` and `directoriesRemoved`. Using those as the source would be cheaper and would describe what this caller did. When cleanup was not attempted, both values are simply false for this caller."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/session-merge-ask-emission.test.ts",
+   "line": 469,
+   "lineEnd": 473,
+   "summary": "The \"ordinary merge still cleans up via the in-band explicit request\" test never asserts that anything was cleaned up.",
+   "details": "The test checks only that `persist-intent` was not recorded and that the task is `DONE`. It would still pass if ordinary merges stopped removing workspaces.\n\nThe name is also inaccurate. The stubbed webhook runs inside `pr.merge` with no persisted intent, so the webhook does the cleanup. The in-band call then takes the missing-record branch.\n\nAssert that the directory no longer exists and that `getSession(WS_ID)` is `null`. To cover the in-band explicit request as named, add a variant in which the webhook does not fire.\n\nA similar gap exists in `session-post-merge-sync.test.ts`: the test titled \"records the ACTUAL removal outcome when cleanup runs (record and directory gone)\" does not assert `directoryRemoved: true`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/session-post-merge-sync.test.ts",
+   "line": 1009,
+   "lineEnd": 1024,
+   "summary": "The \"stale full-row read cannot erase the preserve flag\" test passes with or without the race fix.",
+   "details": "The test runs against `FakeSessionProvider`, whose `updateSession` does `{ ...existing, ...updates }`. The `stale` object has no `preserveWorkspace` key, so the spread always keeps the existing `true`. Nothing in the test models a write built from an earlier read, and it would pass against the pre-fix repository logic too.\n\nThe real protection is covered by the capturing-stub tests in `drizzle-session-repository.test.ts`. Either remove this test or retitle it so it does not claim to prove the race property."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/session-merge-operations.ts",
+   "line": 543,
+   "lineEnd": 554,
+   "summary": "The preserve flag is set before the merge and never cleared, so a failed or superseded `skipCleanup` attempt leaves it set.",
+   "details": "If `pr.merge` throws (conflict, rate limit, degraded API), `preserve_workspace` stays `true`. No production code in this diff ever writes `false`.\n\nA later `session_pr_merge` without `skipCleanup` does clean up, because its in-band request is an explicit `true`. If the PR is instead merged through the GitHub UI, or the in-band process dies after the merge, the webhook and sweeper honor the old flag and keep the workspace. `identifyCleanupCandidates` skips `MERGED` sessions, so `session cleanup` will not collect it either.\n\nThis fails in the safe direction (a leaked directory, not lost data), so it is not blocking. Question for the author: should a later merge attempt with cleanup authorized write `setPreserveWorkspace(id, false)` before merging, so the record reflects the latest request?"
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 668127,
+  "completionTokens": 9215,
+  "cachedTokens": 461999,
+  "totalTokens": 677342
+ }
+}

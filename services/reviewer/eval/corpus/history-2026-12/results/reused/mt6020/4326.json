@@ -1,0 +1,45 @@
+{
+ "pr": "4326",
+ "merge": "b20ee55af",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/ci-check-never-ran-playbook.md",
+   "line": 166,
+   "lineEnd": 168,
+   "summary": "The playbook's `## Root cause` section still says neither workflow has a `concurrency:` group and that a cancellation always leaves a record, contradicting the bullet this PR rewrote in the same file.",
+   "details": "The PR description says of this playbook that it \"said that these workflows have no concurrency group, and that a cancelled run always leaves a check. Both were wrong.\" Only the copy in §2 was corrected. The same claim is still in `## Root cause`, under \"Checks that separate the explanations\":\n\n> No `concurrency:` group exists on `ci.yml` or `bundle-boot-smoke.yml`, so a cancellation-based explanation is ruled out (and would in any case leave a `cancelled` run record, not zero records).\n\nBoth workflows have a `concurrency:` block at HEAD. After this PR, a replaced run on `main` produces exactly the symptom this playbook diagnoses: zero `check_runs` on the commit.\n\n**Failure scenario:** someone investigating a `main` commit without checks follows the `## Root cause` checklist. It tells them to rule out cancellation, which is now the most likely cause, and points them to the push-credential hypothesis. The file now gives opposite answers in §2 and `## Root cause`.\n\n**Fix:** replace this bullet with the new §2 explanation, or a pointer to it. For example: both workflows have a `concurrency:` group, so look for a `cancelled` run with `forge_ci_run_list`. A replaced run on `main` leaves that run record but no `check_runs`, while a missed dispatch leaves no run at all."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/deploy-smoke-sweep.ts",
+   "line": 18,
+   "summary": "The deploy-smoke sweep assumes every push to `main` gets a `bundle-boot-smoke` check. For a replaced commit it now retries for the life of the process and never emits `deploy.smoke`.",
+   "details": "The module doc says \"The bundle-boot-smoke workflow runs on every push to `main`\" and relies on this to answer whether the deployed commit passed its boot smoke check. With the new concurrency group, a deployed commit can have no such check.\n\n`deriveSmokeStatus()` returns `null` both for \"not completed\" and for \"not present\". `triggerDeploySmokeSweep()` then logs \"not completed yet, will retry\" and returns `true`. For a replaced commit this repeats on every tick, calls the Checks API each time, and reports the sweep as healthy although the event can never arrive.\n\nThe PR description discloses that the event never comes, but neither the module nor `docs/ci-workflows.md` records it. Suggested follow-up: update the module comment, and consider a distinct outcome for \"no check will exist for this commit\", for example a returned `superseded` status when the workflow run is `cancelled` with no jobs."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/ci-workflows.md",
+   "line": 33,
+   "summary": "The `Bundle checks` section still says the workflow \"runs on every PR and every push to `main`\", which the new `Runs on main` section above it qualifies.",
+   "details": "`## Bundle checks` opens with \"`.github/workflows/bundle-boot-smoke.yml` runs on every PR and every push to `main`.\" A push whose waiting run is replaced now never executes this workflow. The first section of the same page explains this, so a reader of the whole page is not misled, but someone who jumps to this section is. Suggested wording: \"is triggered by every PR and every push to `main` (a waiting run on `main` can be replaced, see above)\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/testing-patterns.md",
+   "line": 671,
+   "summary": "The documented list of conditions that count as `runs-on-pr` does not include the new `strategy.job-index == 0` rule.",
+   "details": "The section \"A workflow triggering on a PR is not the same as its jobs RUNNING on one\" lists which `if:` expressions `scripts/test-reachability.ts` credits as `runs-on-pr`: no condition, `always()`, `success()`, `!cancelled()` and `github.event_name != 'schedule'`. This PR adds `strategy.job-index == 0` to `classifyCondition()` without extending the list. The earlier `matrix.<key> == '<value>'` rule (mt#5882) is missing too, so the list was already incomplete. Adding both would keep it usable as the reference for what the invariant accepts."
+  }
+ ],
+ "summary": "I found no defect in the workflow changes: the concurrency expression separates PR, `main` push, manual and repeated runs as described, and the gate tests cover both the one-part and two-part layouts. One documentation defect blocks the merge. The `## Root cause` section of `docs/ci-check-never-ran-playbook.md` still says these workflows have no `concurrency:` group and rules out cancellation, which contradicts the corrected §2 and misdirects anyone diagnosing the zero-check symptom this PR makes normal on `main`. The non-blocking findings cover the deploy-smoke sweep's outdated assumption and two smaller doc gaps. No task spec was supplied, so the criteria named in the PR description were not verified, and I did not reproduce the simulation figures or the claims about hosted runs.",
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 392612,
+  "completionTokens": 6242,
+  "cachedTokens": 258180,
+  "totalTokens": 398854
+ },
+ "promptChars": 78771
+}

@@ -1,0 +1,67 @@
+{
+ "pr": 4020,
+ "merge": "c4773be4f98c00b5f1ec72522b0fa3254f2abdde",
+ "run": 1,
+ "at": "2026-12-23T06:01:21.956Z",
+ "seconds": 65,
+ "files": 22,
+ "additions": 319,
+ "deletions": 50,
+ "diffChars": 32267,
+ "event": "REQUEST_CHANGES",
+ "summary": "The `not-deployed` platform and the `processStartedAtMs` fallback are cleanly built, but four issues block merge. The main one is that the cockpit config and docs say the daemon does not restart itself, while the tray's backend watcher restarts it on `src/` and `packages/*/src` changes; deploy tools will therefore tell agents to ask the operator for needless restarts. Filtering out not-deployed services also makes the after-merge hook report a false \"no `deploy.config.ts`\" map gap for site and minsky-ops merges, and `scripts/smoke-mt2401-cockpit-deploy-config.ts` now always exits 1. No task spec was supplied, so I verified no criteria. I did not check `infra/`, the `cockpit-preview.yml` state, or `docs/deploy-minsky-railway.md`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/cockpit/deploy.config.ts",
+   "line": 14,
+   "lineEnd": 15,
+   "summary": "The config says the cockpit daemon does not restart itself, but the tray auto-restarts it on backend source changes, so `selfRestart` is wrongly omitted.",
+   "details": "The new header says: \"The daemon does not restart itself on a checkout update, so no `selfRestart` is declared\". The repo contradicts this.\n\n**Evidence**\n- `cockpit-tray/src-tauri/src/watcher_backend.rs`: `start_backend_watcher` watches `src/` and every `packages/*/src`. On a relevant module change it sends `SupervisorCmd::AutoRestart(DaemonId::Cockpit)` after a 2s debounce. If a driven session is mid-turn, the restart is deferred by at most 60s (`TURN_ACTIVE_GRACE`).\n- `cockpit-tray/README.md` §Backend auto-restart: \"a debounced ... filesystem watcher on the same roots restarts the daemon on any relevant backend module change\".\n- `.minsky/hooks/deploy-verification-after-merge.ts`, a file this PR edits, already says `src/cockpit/**` is \"auto-rebuilt + auto-restarted by the tray, mt#2297/mt#2299\".\n\n**Consequences**\n- `LocalDeploymentAdapter.waitForLatestDeployment` branches on `selfRestart`. Without it, a CLI wait never polls and throws at once.\n- `localRestartRemedy` then tells the caller \"waiting will not help ... restart it with ...\". For a backend merge that is false, because updating the checkout is enough.\n- `renderLocalTargetLines` puts the cockpit in the manual group and tells agents to \"ask before restarting it\". Its own doc comment says the self-restart branch was added to stop exactly that needless operator request.\n\n**Fix**\nDeclare `local.selfRestart`, as `services/minsky-mcp/deploy.config.ts` does. The `how` clause should state the real trigger: a non-test `.ts`/`.mts`/`.cts`/`.json` change under `src/` or `packages/*/src`, excluding `web/**`. Set `expectWithinSeconds` to cover the 60s turn grace plus boot. `web/**`-only changes rebuild the bundle without a process restart, so `how` should say so. Correct the header comment and the matching docs text too."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/deployment-platforms.md",
+   "line": 483,
+   "lineEnd": 486,
+   "summary": "The new docs state that the cockpit is restarted only from the tray menu, and the same section still says only two services use the local adapter.",
+   "details": "**New false text.** The added paragraph says the cockpit \"does not declare `local.selfRestart`: the daemon is restarted from the tray menu after the checkout is updated\". `cockpit-tray/README.md` §Backend auto-restart and `watcher_backend.rs` show the tray restarts it automatically when backend source changes.\n\n**Existing text this PR makes false.** The opening of `## Local adapter` still reads: \"Two services use it: the reviewer, published through a tunnel, and `minsky-mcp`\". There are now three. The same section says health reports \"`startedAt`, which both services emit\", which does not hold for the cockpit.\n\n**Fix**\nDescribe the tray's auto-restart and its trigger, including that `web/**` changes only rebuild the bundle. Update the service count and the `startedAt` sentence at the top of the section."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/deploy-verification-after-merge.ts",
+   "line": 504,
+   "summary": "Filtering out not-deployed services sends their merges into the \"no `deploy.config.ts`, MAP gap\" reminder, which is false and gives the wrong instruction.",
+   "details": "`listAvailableServices` now returns `listDeployableServices(cwd)`. Take a merge that touches only `services/site/deploy.config.ts`, `services/site/Dockerfile` or `services/minsky-ops/deploy.config.ts`:\n\n1. The file still matches `DEPLOY_SURFACE_PATTERNS`, so the reminder fires.\n2. `findAffectedServices` drops the service because it is no longer in the available list, so `services` is `[]`.\n3. `buildDeployVerificationReminder` takes its empty branch.\n\nThat branch tells the agent that \"every touched deploy-surface file maps to a service with no `deploy.config.ts`\". It adds that this \"is a MAP gap, not a deploy to verify: either the file should not be deploy surface, or its service needs a `deploy.config.ts`\". Both statements are false here: the config exists and deliberately says `not-deployed`. The agent is sent to edit `DEPLOY_SURFACE_SERVICE_MAP` or add a file that already exists. Before this PR the service was named, so this path is new.\n\n`sessionPrDrivePostMerge` has a similar problem. For the same merge it returns `skipReason: \"no deploy-surface files changed by this PR\"` alongside a non-empty `matchedFiles`.\n\n**Fix**\nDistinguish \"declared not-deployed\" from \"no config\". For example, compute the affected services from the full list, partition them with `isDeclaredNotDeployed`, and say \"declared not deployed, nothing to verify\" for that group. Give `skipReason` the same distinction. Add a `decideDeployReminder` test for a site-only merge. The `PostMergeDeps.listAvailableServices` doc comment also still says production wires `listServicesWithDeployConfig`. Regenerate the `.claude` and `.codex` copies."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/smoke-mt2401-cockpit-deploy-config.ts",
+   "line": 48,
+   "lineEnd": 51,
+   "summary": "Switching the cockpit to `platform: \"local\"` makes this committed smoke script fail every time.",
+   "details": "The script resolves the `cockpit` config and then runs:\n\n```ts\nif (config.platform !== \"railway\") {\n  console.error(`FAIL: expected platform \"railway\", got \"${config.platform}\"`);\n  return 1;\n}\n```\n\nWith this PR the platform is `\"local\"`, so its \"always runs\" static layer exits 1 before checking anything. The PR does not touch the script. Its header calls it a regression guard for the cockpit's deploy config, and it now guards a target the PR declares gone.\n\n**Fix**\nDelete the script as obsolete, or change it to validate the dormant `config.railway` IDs when present and drop the live Railway lookup while the platform is `local`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/commands/pr-drive-post-merge-subcommand.ts",
+   "line": 190,
+   "summary": "On broad-impact merges the cockpit is watched first, and its immediate restart error aborts the watch before `minsky-mcp` and `reviewer` are checked.",
+   "details": "`findAffectedServices` adds every available service for unscoped files such as `infra/**` and the root `Dockerfile`, sorted by name, so `cockpit` comes first. The `for (const service of services)` loop awaits each wait with no per-service error handling.\n\nAn `infra/`-only merge does not touch the roots the tray watches, so the cockpit does not restart. The local adapter throws `LocalRestartRequiredError`, and the other services are never examined.\n\nThe abort-on-first-error loop predates this PR, and the old Railway cockpit target would also have failed here, so this is not a clear regression. It does undercut the docs' claim that the new selection keeps broad-impact changes from waiting on impossible deployments. A follow-up could collect a per-service error, as `readEveryDeploymentStatus` does."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-post-deploy-health-monitor.ts",
+   "line": 136,
+   "summary": "The monitor's smoke script claims to mirror production discovery but does not skip `not-deployed` services.",
+   "details": "The production monitor now has `if (platform === \"not-deployed\") continue;`. The smoke script's `discoverServices` says it matches \"the production monitor's discovery logic\", but it accepts any config that has a `railway` block and ignores `platform`.\n\n`site` and `minsky-ops` keep dormant Railway blocks, so they are still discovered. `minsky-ops` also still enters the GHCR digest phase through `railway.source.image`. The script already ignored `platform` for local services, so the drift is older than this PR, but this change widens it. Adding the same skip would realign the two."
+  }
+ ],
+ "fileToolCalls": 27,
+ "usage": {
+  "promptTokens": 512751,
+  "completionTokens": 8372,
+  "cachedTokens": 324296,
+  "totalTokens": 521123
+ }
+}

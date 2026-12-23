@@ -1,0 +1,60 @@
+{
+ "pr": "4320",
+ "merge": "43ac2f57e",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/transcripts/agent-spawns-pipeline.ts",
+   "line": 504,
+   "lineEnd": 506,
+   "side": "RIGHT",
+   "summary": "The stored-spawn snapshot is never updated after a write, so when one `tool_use` id sits in two turn rows, `parent_turn_index` flips on every ingest and the result differs from a full rewrite.",
+   "details": "`stored.spawns` is read once per run, and `isStoredAlready()` keeps comparing against that snapshot after `upsertSpawn()` has changed the same key. The conflict key is `(parent_agent_session_id, parent_tool_use_id)`, so two turn rows holding the same Agent call target one row.\n\nTrace, with `toolu_X` present at turns 5 and 900 and read in that order:\n\n- **Old code:** upserts 5, then 900. It ends at 900 on every run.\n- **New code, stored = 5:** turn 5 matches and is skipped. Turn 900 differs and is written. It ends at **900**.\n- **New code, stored = 900:** turn 5 differs and is written. Turn 900 matches the *stale snapshot* and is skipped. It ends at **5**.\n\nThe row then alternates on each ingest, with a write every time. That breaks both properties the PR claims: a run with nothing new writes nothing, and the table equals a full rewrite. `spawned_at` flips too when the two turns have different end times.\n\n**Reachability is documented in this repo.** `docs/architecture/adr-019-transcript-pipeline-staging.md` records \"**107** `(session, tool_use_id)` pairs appeared in more than one turn row across **27** conversations\". The later orphan delete removes such rows, but `writeTurnsLocked()` in `turn-writer.ts` skips it whenever `erroredChunks > 0`. The ADR says such a session \"keeps its stale rows\". A renumbering with one failed chunk can therefore leave the same id in both a shifted row and a stale row. `IngestSessionResult.error` documents turn-extract failures as best-effort, with ingest continuing.\n\n**Fix:** collapse the derived spawns to one per `parentToolUseId` with a deterministic winner before comparing (for example, order the turns query by `turn_index` and keep the last). Alternatively, call `stored?.spawns.set(parentToolUseId, ...)` after each successful upsert, preserving a kept child. That restores last-wins but still writes twice per run. Add a test with one id in two turns, run twice, asserting a stable result."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/tool-call-projection-pipeline.ts",
+   "line": 214,
+   "lineEnd": 217,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can two concurrent ingests of one session deadlock, now that up to 500 rows are locked per statement in an unspecified order?",
+   "details": "Previously each statement covered one turn, with rows in `ordinal` order. Now one `INSERT ... ON CONFLICT DO UPDATE` can lock 500 rows across many turns. Their order comes from the turns `SELECT` in `runForSession()`, which has no `ORDER BY`. `ON CONFLICT DO UPDATE` locks each conflicting row even when `setWhere` is false, so the new guard does not avoid the locks.\n\nThe PR itself plans for \"a second writer\", and ADR-019 says the ingest service, the `--all` sweep and `--session` indexing \"can all run concurrently\" for turn writes. `turn-writer.ts` takes a per-session advisory lock for that reason. This pipeline takes none.\n\nIf two writers receive the rows in different orders, Postgres can abort one with `40P01`. That loses the whole chunk and skips orphan removal for the run. I could not establish that the orders differ in practice, so this is a question and not a block.\n\nSorting is cheap insurance: add `.orderBy(agentTranscriptTurnsTable.turnIndex)` to the turns query. `flatMap` and `filter` preserve that order, so every writer would lock rows in key order."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/tool-call-projection-pipeline.ts",
+   "line": 220,
+   "lineEnd": 226,
+   "side": "RIGHT",
+   "summary": "A 500-row chunk that times out is not split, and the comment that the next ingest writes the rows holds only for transient failures.",
+   "details": "The comment says \"The next ingest finds these rows still missing or different, and writes them then.\" It finds them, but it sends the same rows in the same size of statement. A failure caused by statement size would repeat on every ingest. Each repeat also sets `turnsErrored > 0`, which skips orphan removal for that session.\n\nADR-019 covers this for the sibling turn writer: a 500-row statement failed at 31.2s against the 30s timeout, chunks \"are sized against the statement timeout, not against Postgres's ~65535 bind-parameter ceiling\", and `turn-writer.ts` splits and retries on timeout. The new `PROJECTION_INSERT_CHUNK_SIZE` comment justifies 500 by the parameter ceiling alone.\n\nProjection rows are much smaller and have no GIN or HNSW index, so the ADR timings do not transfer directly. I have no evidence that 500 rows time out here. Please record a measured time for a full 500-row chunk against the production database, or reuse the split-on-timeout approach, and narrow the comment to transient failures."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/agent-spawns-pipeline.ts",
+   "line": 486,
+   "lineEnd": 490,
+   "side": "RIGHT",
+   "summary": "Spawns without a metadata child still cost one heuristic `SELECT` each on every ingest, and the new constant-statement test does not cover them.",
+   "details": "`resolveChildByCwdTimeWindow()` runs for every single-spawn turn whose call has no `child_agent_session_id`, even when `stored.spawns` already holds a resolved child. A chat with N such spawns therefore still issues N queries per ingest.\n\nThe test \"one more spawn after fifty writes one spawn and one link, in as few statements as after two\" builds every spawn through `makeAgentToolCall({ sessionId: ... })`, so all children resolve from metadata and the heuristic never runs. The flat statement count is shown only for that case.\n\nThese are reads that existed before this PR, so they do not undermine the write reduction. A follow-up could skip the heuristic when a child is already stored, or batch the lookups. That would change the `childLinkedFromHeuristic` and `childUnresolved` counters, so it needs its own decision."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/tool-call-projection-pipeline.ts",
+   "line": 684,
+   "side": "RIGHT",
+   "summary": "The backfill script's per-batch progress line does not show the new `rowsWritten`, and its header still describes the old rewrite behavior.",
+   "details": "`toolCallsProjected` now counts rows that are correct after the run, not rows written. `scripts/backfill-agent-tool-call-projection.ts` still prints only `toolCallsProjected` in its `onBatchComplete` line, so an operator watching a long run cannot see how many rows are being repaired. The final JSON does include `rowsWritten`, because it serializes the whole result.\n\nThe script header also says that resuming without `--after-id` \"re-walks (and re-upserts, harmlessly but slowly) the whole completed prefix\". After this PR, unchanged rows are read and compared but not upserted.\n\nSuggested fix: add `rowsWritten=${partial.rowsWritten}` to the batch line and correct that sentence."
+  }
+ ],
+ "summary": "The compare-then-write approach is sound, and the `IS DISTINCT FROM` guard is built from the same column map as the SET clause. The link check also matches the two-column primary key of `minsky_session_links`. One correctness regression blocks: the spawns pipeline compares against a snapshot it never updates, so a `tool_use` id present in two turn rows (a state ADR-019 documents) makes `parent_turn_index` alternate on every ingest. Non-blocking points cover row lock order under concurrent writers, chunk failures that would repeat, remaining per-spawn heuristic reads, and backfill output. No task spec was provided, so the SC and AT claims in the description were not checked against a source, and the Postgres measurements could not be reproduced here. I did not read the middle of `agent-transcript-ingest-service.ts` (the call sites of both pipelines) or the start of `turn-writer.ts`.",
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 390795,
+  "completionTokens": 8499,
+  "cachedTokens": 263779,
+  "totalTokens": 399294
+ },
+ "promptChars": 91697
+}

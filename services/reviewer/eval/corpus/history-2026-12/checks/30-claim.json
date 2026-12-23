@@ -1,0 +1,29 @@
+{
+ "id": 30,
+ "variant": "claim",
+ "pr": 4086,
+ "at": "2026-12-23T07:25:36.386Z",
+ "seconds": 23,
+ "verdict": "REAL-SERIOUS",
+ "kind": "logic",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: logic | In the new file packages/domain/src/capacity/claude-handoff.ts, scope is first examined at line 441 (parseScopeFileList, which throws on prose) and lines 454-460 (scope-too-large), after step 5 has called deps.startSession; no earlier guard exists there or in prepare-claude-handoff-command.ts, where scope is only an optional string. That adapter calls SessionService.start with skipInstall: false, and executeMutations in packages/domain/src/session/start-session-operations.ts clones, adds the session record and installs dependencies before returning. An ordinary bad scope on a task without a session therefore leaves a persistent workspace and record behind a rejected call, although a retry on the same task reuses them. The oversized-scope test in claude-handoff.test.ts asserts only the blocked reason, not that no session was started.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/claude-handoff.ts",
+   "line": 441,
+   "lineEnd": 460,
+   "side": "RIGHT",
+   "summary": "`scope` is first validated after deps.startSession has already cloned a workspace, written a session record and installed dependencies.",
+   "details": "prepareClaudeHandoff checks premise, model and instructions length up front, but never looks at input.scope before step 5 calls deps.startSession. The first use of scope is parseScopeFileList at line 441, which throws ValidationError on prose entries. The batch check at lines 454-460 then blocks scopes of more than 40 files. Both rejections depend only on the input, yet for a task with no session they come after startSessionImpl has cloned the repository, added the session record and run the install (the adapter passes skipInstall: false). A rejected call therefore leaves a persistent session and workspace behind, contrary to the function's own step 3 comment, 'Bound the work text before creating anything'. The scope-too-large advice to split the task makes that session likely to be orphaned. A corrected retry on the same task does reuse the session, which limits the damage. Fix: validate the scope's shape and file count before the session lookup/start, then resolve the paths against sessionDir afterwards, and assert in tests that startSession was not called."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 178768,
+  "completionTokens": 2724,
+  "cachedTokens": 118545,
+  "totalTokens": 181492
+ }
+}

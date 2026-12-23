@@ -1,0 +1,69 @@
+{
+ "pr": 2695,
+ "merge": "fab106df0e376dd00620af29d8d6e1a6f49d4c1e",
+ "run": 1,
+ "at": "2026-12-23T03:06:46.162Z",
+ "seconds": 67,
+ "files": 13,
+ "additions": 446,
+ "deletions": 32,
+ "diffChars": 31267,
+ "event": "REQUEST_CHANGES",
+ "summary": "The codec change and `resolveRunningCockpit` are small and tested, and I confirmed that the tray and SPA pass the URI through without inspecting its type. One blocking issue: accepting `conversation` leaves three docs false, including an always-applied rule and an operator guide that repeats the ADR-022 misattribution this PR sets out to correct. Non-blocking points cover the skill's untested harness permissions, a possible false \"OPENED\" on Linux, pid-only liveness, and two inaccurate comments. No task spec was available, so I verified no success criteria, and I did not read the middle of `docs/architecture/cockpit.md`. The PR can proceed once the stale docs are corrected.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/lib/entity-codec.ts",
+   "line": 128,
+   "lineEnd": 135,
+   "summary": "Adding `conversation` to the accept set makes three existing docs false, and one still repeats the ADR-022 misattribution this PR says it corrects.",
+   "details": "The PR widens `parseMinskyUri` to six types and corrects the \"ADR-022 stage-1 constraint\" claim in the codec header. The same claim, and descriptions of the old behavior, remain elsewhere at HEAD (all read this round):\n\n1. `docs/cockpit-ui.md`, §Identity registration and deeplinks: \"(the `minsky://` URI type set is pinned by ADR-022 stage 1)\". This is the misattribution the PR's header and `docs/rules-rationale/cockpit-deeplinks.md` now say is wrong. I read ADR-022, and it contains no mention of `minsky://`. After this merge the operator guide contradicts both the code and the rationale doc.\n2. `.minsky/rules/terminology-workspace-conversation.mdc`, §`minsky://` deeplink URI types are NOT renamed: \"The `minsky://<type>/<id>` scheme (`cockpit-deeplinks.mdc`) keeps its five URI types — `task`, `ask`, `session`, `memory`, `changeset` — exactly as they are.\" This is an `alwaysApply: true` rule. It now conflicts with the updated `cockpit-deeplinks.mdc`, so agents would load two contradictory statements about the scheme.\n3. `cockpit-tray/README.md`, §`minsky://` deep links, Routing: lists only task/ask/memory/session, then says \"`pr`/`changeset`/unknown → no-op (no route yet, mt#2410)\". By that text `minsky://conversation/<id>` is a no-op, yet it is the path `/cockpit` depends on. The `changeset` part was already stale before this PR.\n\n**Fix:** correct the `docs/cockpit-ui.md` parenthetical. Reword the terminology rule to say the existing types are not *renamed*, that the codec also accepts `conversation`, and that `session` still means the workspace; then recompile the rule outputs. Add `conversation` → `/conversation/<id>` (and `changeset`) to the tray README routing list."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/cockpit/SKILL.md",
+   "line": 7,
+   "lineEnd": 9,
+   "summary": "NEEDS VERIFICATION: do the `allowed-tools` patterns authorize the injected multi-statement script, and has the block ever run through the harness?",
+   "details": "`allowed-tools` grants only `Bash(open:*)` and `Bash(minsky cockpit url*)`. The injected block is a compound script: it defines `launch()`, runs `command -v`, `echo`, `[ ... ]` and `exit`, and may call `xdg-open`. `xdg-open` matches neither pattern, although the script has an explicit branch for it.\n\nThe PR's live evidence runs the block as `bash <the skill's injected block>`, which bypasses the harness permission check. So nothing shows that `/cockpit` works for an operator who is not in a bypass-permissions mode. I could not verify Claude Code's matching behavior for `!` blocks from this repo.\n\nCould you run `/cockpit` in default permission mode and paste the result? If it is denied, moving the logic into one CLI command (for example `minsky cockpit open`) would reduce the grant to a single matching pattern and make the logic unit-testable.\n\nAlso, AT1 is marked `[at1-deferred: mt#3800]`, which defers to this same task. Nothing separate will track the outstanding check once this task closes."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/skills/cockpit/SKILL.md",
+   "line": 34,
+   "lineEnd": 48,
+   "summary": "On Linux the script still tries `minsky://` first and, if `xdg-open` exits 0, reports a tray window that cannot exist there.",
+   "details": "The script's own comment says the tray, and so the `minsky://` handler, is macOS-only. `cockpit-tray/README.md` agrees (\"macOS-only: registration uses `CFBundleURLTypes`\"). Even so, `launch \"minsky://conversation/$ID\"` runs unconditionally, including through `xdg-open`.\n\nThe browser fallback is reached only if that call exits non-zero. NEEDS VERIFICATION: on desktops where `xdg-open` hands an unknown scheme to a generic browser handler and exits 0, the script would print `OPENED ... (tray cockpit window)`, exit, and never try the working `http://localhost:<port>` URL.\n\n**Suggested fix:** attempt the `minsky://` form only when `uname` is `Darwin`, and go straight to `minsky cockpit url` elsewhere."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/cockpit/url-command.ts",
+   "line": 50,
+   "lineEnd": 53,
+   "summary": "Liveness is only a pid-exists check, so a stale state file whose pid was recycled is still returned as a running cockpit.",
+   "details": "The docblock says \"a stale file is treated exactly like a missing one\". `isProcessAlive` (`src/cockpit/port-recovery.ts`) only does `kill(pid, 0)`, and it also returns true on `EPERM`. After a SIGKILL or a reboot, the state file survives and its pid may belong to an unrelated process. `cockpit url` would then print a URL nothing is serving. For a session workspace it would also shadow a healthy `main` cockpit, because `own` wins before the fallback is tried.\n\nThe same module already has a stronger check: `classifyPortHolder` compares the pid actually holding the port with `state.pid`. Consider having `isAlive` take the whole state and confirm `findPortHolder(state.port)?.pid === state.pid`, keeping the pid check where `lsof` is unavailable. Otherwise, narrow the docblock's claim."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/entity-codec.ts",
+   "line": 94,
+   "lineEnd": 96,
+   "summary": "The new comment says the transcript linkifier \"already excludes these at match time\", but it does not exclude `:`, `!` or `?`.",
+   "details": "`_URL_BODY` in `src/cockpit/web/lib/entity-linkifier.tsx` is `(?:[^\\\\s<>\",.);\\\\]]|[,.);\\\\]](?=...))`. It handles whitespace, `<`, `>`, `\"`, `,`, `.`, `)`, `;` and `]`. It does not handle `:`, `!` or `?`, which this PR adds to `TRAILING_PROSE_PUNCTUATION`.\n\nSo for `see minsky://task/mt%232370: it explains why`, the linkifier's token includes the colon. The link now routes correctly because `parseMinskyUri` strips it, but the rendered link text still contains the trailing `:`. The comment was accurate for the old character set and stopped being accurate when the set grew.\n\n**Fix:** add `:!?` to the linkifier's trailing class, or correct the comment to say the two sets differ."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/entity-codec.ts",
+   "line": 35,
+   "summary": "The header still ends with `@see mt#2769 — added \"conversation\" (web-route only)`, which this PR makes untrue.",
+   "details": "The rewritten header explains that `conversation` is now an accepted `minsky://` type, but the trailing `@see` line still calls it \"web-route only\". Update it to note that mt#3800 added it to the URI accept set."
+  }
+ ],
+ "fileToolCalls": 29,
+ "usage": {
+  "promptTokens": 605346,
+  "completionTokens": 8609,
+  "cachedTokens": 442097,
+  "totalTokens": 613955
+ }
+}

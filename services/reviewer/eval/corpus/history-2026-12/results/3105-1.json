@@ -1,0 +1,63 @@
+{
+ "pr": 3105,
+ "merge": "5163d9a5310e9fcf3d98fb20bae145e759ff571a",
+ "run": 1,
+ "at": "2026-12-23T02:22:03.648Z",
+ "seconds": 49,
+ "files": 5,
+ "additions": 490,
+ "deletions": 1,
+ "diffChars": 26433,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ADR is well argued and the pure-core/shell split is clean, but the shipped gate does not deliver what the ADR claims. It is wired only into `validate-all`, which `ci.yml` never runs. It also has two false-clean paths: server-level declarations like `mcp__github` are treated as built-ins, and configured server names count as provisioned even when the real resolver would reject them. All three have small, known fixes and should be addressed before merge. Coverage gaps: no task spec was supplied, so no criteria were verified; I read `ci.yml` but not the other workflows, and saw only the opening of `src/hooks/pre-commit.ts`; the ADR's live `claude` probe results and its RFC and task references could not be checked from here.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "package.json",
+   "line": 93,
+   "side": "RIGHT",
+   "summary": "The new gate is wired only into `validate-all`, which `ci.yml` never runs, so it does not catch a mismatch \"before it ships\" as ADR-043 claims.",
+   "details": "The script header calls this a GATE meant \"to turn a silent runtime mismatch into a build failure\". ADR-043 §\"Immediate\" says it retires the failure class \"by catching it before it ships\".\n\nI read `.github/workflows/ci.yml` at HEAD. It never calls `validate-all`. It lists each check as its own step (`format:check`, `lint:strict`, `typecheck*`, `test*`, `audit:interceptors`, and so on), and `check:agent-tool-provisioning` is not among them. `.husky/pre-push` only runs `scripts/run-tests-gated.ts`. This PR changes no workflow or hook file.\n\n**Failure scenario:** a PR adds `mcp__supabase__execute_sql` to an agent's `tools:`. The `ci.yml` jobs stay green, it merges, and the mismatch again surfaces as `No such tool available` at call time.\n\n`ci.yml` already documents this defect class next to the interceptor audit (mt#4129): \"a completeness check nothing invokes reproduces the outcome it exists to prevent\".\n\n**Fix:** add a step to the `build` job, matching the sibling gates:\n\n```yaml\n- name: Agent tool provisioning\n  if: ${{ always() }}\n  run: bun run check:agent-tool-provisioning\n```\n\nCI has no operator config, so it would check against the committed default set, which is deterministic."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/lib/agent-tool-provisioning.ts",
+   "line": 53,
+   "side": "RIGHT",
+   "summary": "`parseMcpServer` treats a server-level rule such as `mcp__github` as a built-in, so an unprovisioned server declared that way passes silently.",
+   "details": "The regex `/^mcp__(.+?)__(.+)$/` requires a second `__` and a tool segment. For `mcp__github` it returns `null`, and `findUnprovisionedTools` skips every `null` as a built-in.\n\nThe ADR in this same PR states that this form is valid: an MCP rule is a server name \"optionally followed by the name of a tool from that server\". `AgentDefinition.tools` is a plain `string[]` (`packages/domain/src/definitions/types.ts`), so nothing else rejects the entry.\n\n**Failure scenario:** an agent declares `tools: [\"Read\", \"mcp__supabase\"]`. The gate prints \"All declared MCP tools resolve\" and exits 0, although a driven session has no `supabase` server. This is a false clean on the broadest possible declaration, in a check whose purpose is to remove silent mismatches. The `reviewer` and `auditor` definitions I read do not use this form today, but the gate exists for future declarations.\n\n**Fix:** make the tool segment optional, e.g. `/^mcp__(.+?)(?:__(.+))?$/`, and add tests for `mcp__github` in both `parseMcpServer` and `findUnprovisionedTools`. If the bare form is not meant to be allowed in `tools:`, report it as a finding instead of classifying it as a built-in."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/check-agent-tool-provisioning.ts",
+   "line": 105,
+   "lineEnd": 107,
+   "side": "RIGHT",
+   "summary": "The gate treats configured server names as provisioned, but the real resolver rejects remote or undeclared servers, so following the gate's own fix advice can produce a false clean.",
+   "details": "`provisioned` is built from `drivenSessionMcpServerNames()`, which returns the names REQUESTED in config. What a driven session actually gets is decided later by `selectInheritableServers` in `src/cockpit/driven-session-mcp-config.ts`. That function drops a name when:\n\n- it is \"not declared in the operator's .mcp.json\", or\n- it is a \"remote server (no `command`)\", because a headless child cannot complete OAuth.\n\n**Failure scenario:** an agent declares a tool from a remote server such as `notion`. The gate fails and `formatFindings` advises \"adding the server to `cockpit.drivenSession.mcpServers`\". The operator does so and the gate now reports \"All declared MCP tools resolve\". At spawn, the resolver rejects the remote entry and the tool is still absent. The remedy silences the check without fixing the mismatch.\n\nThe module docblock explains that `.mcp.json` is gitignored and cannot be the baseline, but it uses that to justify the driven-session scope. Neither it nor the ADR says that a clean result means \"requested\", not \"provisioned\". The ADR says the opposite: \"the server set driven sessions actually provision\".\n\n**Fix:**\n- When `.mcp.json` is readable, run the names through `selectInheritableServers` and report the rejections.\n- When it is absent (CI, session clones), have the output say the set is configured but unverified.\n- Correct the remediation text to state that only local command servers can be added, and correct the ADR wording."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/check-agent-tool-provisioning.ts",
+   "line": 85,
+   "lineEnd": 97,
+   "side": "RIGHT",
+   "summary": "The result of `validate-all` now depends on each operator's personal cockpit config.",
+   "details": "The check deliberately reads the operator's configured `cockpit.drivenSession.mcpServers`. The resolver's docs describe an explicitly empty list as \"a legitimate thing to want back\" (`src/cockpit/driven-session-mcp-servers.ts`). An operator who sets `[]` or `[\"minsky\"]` will see `validate-all` fail on every branch, because the committed `reviewer` and `auditor` definitions declare `mcp__github__get_file_contents`. The opposite also holds: an operator who adds a server locally gets a pass that the shipped default would fail.\n\nConsider separating the two questions: gate the repository against `DEFAULT_DRIVEN_SESSION_MCP_SERVERS`, and keep the operator-config reading as a report or an opt-in flag. This is a design choice, so I am not blocking on it."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/cockpit.md",
+   "line": 885,
+   "summary": "The driven-session section still says the spawned child \"inherits the operator's MCP config\", which contradicts the mechanism ADR-043 describes.",
+   "details": "The \"Nested-scope note\" in the driven-session section of `docs/architecture/cockpit.md` reads: \"the spawned `claude` child inherits the operator's MCP config and may call back into Minsky MCP tools mid-turn.\" (The line anchor is approximate.)\n\nSince mt#3377 and mt#4239, the child is launched with `--mcp-config ... --strict-mcp-config` and receives only the selected servers. This PR did not cause the error, but ADR-043 now depends on the opposite fact. A follow-up should correct the sentence and link to the ADR."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 416337,
+  "completionTokens": 5567,
+  "cachedTokens": 309856,
+  "totalTokens": 421904
+ }
+}

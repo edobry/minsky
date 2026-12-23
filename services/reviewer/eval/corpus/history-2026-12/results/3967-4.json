@@ -1,0 +1,65 @@
+{
+ "pr": 3967,
+ "merge": "2a0a8fc66424b560d56f4db96787214df6916e6b",
+ "run": 4,
+ "at": "2026-12-23T02:56:28.254Z",
+ "seconds": 41,
+ "files": 12,
+ "additions": 69,
+ "deletions": 70,
+ "diffChars": 12596,
+ "event": "APPROVE",
+ "summary": "The extraction preserves behavior. I compared all seven replaced `nav` blocks with `Breadcrumb` and read each page at HEAD: the class strings, routes, labels and trailing elements match, and `WorkspaceDetailPage` still renders with no margin class. `Link` remains imported only in the two pages that still use it, and `ConversationPage` and `DrivenSessionPage` contain no leftover breadcrumb copy. There are no blocking findings. The non-blocking notes cover a misleading `className` prop doc, no direct test of the `className` contract, a stray comment re-indent, the new screenshot directory with branch-based links, and a possible design-system inventory row. No task spec was supplied, so I reviewed against the PR description only, and I did not inspect the screenshots or run the tests.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/Breadcrumb.tsx",
+   "line": 23,
+   "lineEnd": 24,
+   "side": "RIGHT",
+   "summary": "The `className` prop doc says \"Extra nav classes\", but passing it drops the default `mb-3`.",
+   "details": "The prop JSDoc reads \"Extra nav classes after the fixed base classes. Defaults to `mb-3`.\" The file header says `className` REPLACES the default margin. The code matches the header, because `className = \"mb-3\"` is a default parameter.\n\nEditors show the prop-level doc on hover, not the file header. A future caller who writes `<Breadcrumb className=\"font-mono\">` expecting an addition would silently lose the bottom margin. All seven current callers are correct.\n\nSuggested wording: \"Classes appended to the fixed base classes. Passing this REPLACES the default `mb-3`; pass `\"\"` for no margin.\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/Breadcrumb.tsx",
+   "line": 29,
+   "lineEnd": 35,
+   "side": "RIGHT",
+   "summary": "No test covers the `className` contract, which is the only branching logic in the new component.",
+   "details": "The `components` directory has no `Breadcrumb.test.tsx`. The existing `WorkspaceDetailPage.chrome.test.tsx` only checks that the element labelled `Breadcrumb` sits inside the pinned container. It does not look at the nav's classes.\n\nIf someone changed the default, or made `className` merge with `mb-3`, the workspace page's pinned chrome would gain a margin and that test would still pass. Seven pages now depend on this one component.\n\nA small render test on the output would cover it:\n- the default render has `mb-3`\n- `className=\"\"` has no margin class and no trailing space\n- the link has the given `href` and label"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/AskPage.tsx",
+   "line": 164,
+   "lineEnd": 166,
+   "side": "RIGHT",
+   "summary": "The JSX comment's continuation lines lost their alignment, which adds unrelated diff noise.",
+   "details": "The comment starting `displayId=ask.shortId (mt#2965)` had its continuation lines indented to align with the text after `{/* `. The diff moves them left to the column of the opening brace, with no change in wording. Other multi-line JSX comments in this file, such as the `mt#3365` one, keep the aligned style. Restoring the original indentation would remove two changed lines from the diff."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/pr-assets/task-5407/task-before.png",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The screenshots start a third evidence directory, and the PR body links them through the task branch.",
+   "details": "The repo already has `docs/evidence/` (e.g. `docs/evidence/mt5359/`) and `docs/render-evidence/` (e.g. `docs/render-evidence/attention-kind-badges/before.png`). This PR adds `docs/pr-assets/`, which contains only `task-5407`, for the same kind of content.\n\nThe PR description embeds the images through `blob/task/mt-5407/...` URLs. Those will stop resolving if the branch is deleted after merge, even though the PNGs stay on `main`. Consider using one of the existing directories and linking by commit SHA."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/Breadcrumb.tsx",
+   "line": 29,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: should `Breadcrumb` have a row in the component inventory in `docs/design-system.md`?",
+   "details": "`src/cockpit/CLAUDE.md` calls `docs/design-system.md` the declared artifact for the cockpit \"component inventory with interaction states\". That table already lists non-primitive shared components such as `components/PaneDivider.tsx`. `Breadcrumb` is now shared by seven pages and has a hover state (`hover:text-foreground`).\n\nI read the document from line 110 to the end and found no breadcrumb row. I did not see the inventory rows before line 110, so I can't say for certain that it is missing. If it is, a one-line row would help later pages find the component instead of writing the markup by hand again."
+  }
+ ],
+ "fileToolCalls": 26,
+ "usage": {
+  "promptTokens": 501256,
+  "completionTokens": 5032,
+  "cachedTokens": 407786,
+  "totalTokens": 506288
+ }
+}

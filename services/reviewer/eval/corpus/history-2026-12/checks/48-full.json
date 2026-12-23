@@ -1,0 +1,19 @@
+{
+ "id": 48,
+ "variant": "full",
+ "pr": 3992,
+ "at": "2026-12-23T06:57:14.424Z",
+ "seconds": 10,
+ "verdict": "UNDECIDED",
+ "kind": "other",
+ "event": "COMMENT",
+ "summary": "VERDICT: UNDECIDED | KIND: other | The rule the claim cites is real: DEPLOY_SURFACE_SERVICE_MAP in packages/domain/src/deployment/deploy-surface.ts maps /^src\\// to minsky-mcp, and checkDeployVerification() in .minsky/hooks/require-deploy-verification-before-merge.ts blocks such a PR unless its body has a non-deferral Deploy verification section or its title has [no-deploy-impact]. The deciding fact is the PR's title and body at merge time, which are not in the repository, so I could not read them or confirm that the section was missing. The change is already merged, which fits the body having been fixed, an override, or a fail-open path in the hook, and nothing I read tells these apart. The claim names no fault in the code at src/adapters/shared/commands/deployment.ts:478, which is only part of the status command's description string.",
+ "findings": [],
+ "fileToolCalls": 3,
+ "usage": {
+  "promptTokens": 49645,
+  "completionTokens": 987,
+  "cachedTokens": 12669,
+  "totalTokens": 50632
+ }
+}

@@ -1,0 +1,29 @@
+{
+ "id": 82,
+ "variant": "full",
+ "pr": 4032,
+ "at": "2026-12-23T07:07:52.900Z",
+ "seconds": 9,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | The docstring at evals/agent/js_profiles.py lines 13-15, added by this change, says the tutanota command runs the whole node suite and that file arguments are only informational. TUTANOTA_TEST in the same file builds `wanted` from process.argv, exits 2 for files not listed in Suite.ts, and blanks all other suite imports through the `minsky-only-requested` plugin. The comment directly above TUTANOTA_TEST, evals/hard51/README.md (\"It builds only the requested suites\") and evals/pilot/preflight.md (\"over only the requested suites\") state the real behaviour. The error is confined to the docstring and changes no behaviour.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/js_profiles.py",
+   "line": 13,
+   "lineEnd": 15,
+   "side": "RIGHT",
+   "summary": "The module docstring says tutanota's test command runs the whole node suite and ignores its file arguments, but the command runs only the requested suites.",
+   "details": "Lines 13-15 say the test command \"runs the whole node suite; file arguments only name what the agent is looking at.\" TUTANOTA_TEST in the same file builds `wanted` from process.argv, exits 2 for any file not imported in test/tests/Suite.ts, and uses the `minsky-only-requested` esbuild plugin to blank every other suite import. The comment above TUTANOTA_TEST, evals/hard51/README.md and evals/pilot/preflight.md all describe the filtered behaviour correctly. Only the docstring is wrong; runtime behaviour is unaffected. Fix: say the command bundles and runs only the requested suites from Suite.ts and rejects files not listed there."
+  }
+ ],
+ "fileToolCalls": 3,
+ "usage": {
+  "promptTokens": 35404,
+  "completionTokens": 1063,
+  "cachedTokens": 14170,
+  "totalTokens": 36467
+ }
+}

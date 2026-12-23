@@ -1,0 +1,42 @@
+{
+ "pr": "4263",
+ "merge": "9b2cf164e",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/find-related-tests.ts",
+   "line": 97,
+   "lineEnd": 116,
+   "side": "RIGHT",
+   "summary": "`readingOnce` says it reads each file at most once, but failed reads are not cached and `Buffer` contents are decoded again on every hit.",
+   "details": "The doc comment on `readingOnce` says \"reading each file at most once\". Two details fall short of that:\n\n- If `fs.readFileSync(p)` throws, nothing is stored. `buildDataReadGraph` and `buildReverseDependencyGraph` both catch the error and continue, so an unreadable test file is attempted twice in one selection. The result is still correct, and the case is rare.\n- With `realFs`, the cached value is a `Buffer`. `readTextFile` therefore runs `utf8Decoder.decode(data)` twice for every test file, once per graph. Caching the decoded text would remove that repeated work.\n\nNeither changes which tests are selected. Either say \"each successful read\" in the comment, or cache decoded text. The new test cannot show either point, because its fixture returns strings and has no unreadable files."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/find-related-tests.ts",
+   "line": 266,
+   "lineEnd": 272,
+   "side": "RIGHT",
+   "summary": "The new public `mask` parameter exists only for a test, and its length-preserving requirement is not stated where a caller would see it.",
+   "details": "The doc comment gives the reason for the parameter: \"`mask` is injectable so a test can see which sources are masked at all\". An injected collaborator is an accepted seam and is better than a spy, so this is a design note and not a defect.\n\nThe parameter does widen an exported function's contract. `resolveConstStringBinding(code, content, name)` finds an offset in the masked text and reads the literal from the original at that same offset. A `mask` that changes the length would silently return wrong specifiers. The parameter's documentation does not mention this.\n\nA smaller alternative is to export the pre-check as a pure predicate over `MAY_IMPORT_IDENTIFIER_RE` and assert on its return value, leaving `resolveIdentifierImports` with one argument. The trade-off is that such a test would not prove the predicate is wired in. If the parameter stays, add a sentence saying `mask` must preserve length."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/test-shard-weights.json",
+   "line": 78,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: the `start-command.test.ts` weight changes from 10100 to 13900 although this PR does not touch that test. Is this rebalance intended here?",
+   "details": "The PR description discloses this change and says the weight is the median of twelve hosted readings ranging from 8.8 to 22.1 s. It does not list the individual readings, so I could not check the median. By contrast, the six readings for `find-related-tests.test.ts` are listed, and their median (5.45 s) supports the new 5500 weight.\n\nThe description also says the task spec quotes about 17,400 for this file. No spec was supplied to me, so I could not check that difference. A wrong weight affects only shard balance, not correctness. Listing the twelve readings in the description would settle it."
+  }
+ ],
+ "summary": "I found no blocking issues. I tried to break the new early return in `resolveIdentifierImports` and could not: `maskNonCode` only replaces characters with spaces and keeps quotes, so any masked `import(IDENT)` match must come from source that `MAY_IMPORT_IDENTIFIER_RE` admits. Sharing `projectFiles` between the two graphs also keeps the same roots and exclusions as before. The three non-blocking notes cover uncached failed reads and repeated decoding in `readingOnce`, the undocumented length requirement on the test-only `mask` parameter, and the `start-command.test.ts` weight, whose readings are not listed. No task spec was supplied, so I verified no success criteria, and I could not re-run the reported timings or the 302-selection comparison.",
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 268034,
+  "completionTokens": 4332,
+  "cachedTokens": 191134,
+  "totalTokens": 272366
+ },
+ "promptChars": 55552
+}

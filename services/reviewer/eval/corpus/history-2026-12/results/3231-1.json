@@ -1,0 +1,90 @@
+{
+ "pr": 3231,
+ "merge": "71206826f046844a91bb30138a8017d3341f1d70",
+ "run": 1,
+ "at": "2026-12-23T03:33:01.184Z",
+ "seconds": 88,
+ "files": 7,
+ "additions": 1576,
+ "deletions": 24,
+ "diffChars": 90258,
+ "event": "REQUEST_CHANGES",
+ "summary": "Deriving the prescribed set from the removed text is a sound idea, and the row stays record-only, but it can record `clean` when it checked nothing useful. Unrelated literals from one file are fused into unmatchable phrases, and an emptied phrase set is logged as `clean` while the field meant to reveal that is emitted only on `matched`. The row also adds up to nine unbounded synchronous git calls under a registration that still says \"no git subprocess\", and the guard's detail page still describes v1 only. These four issues should be fixed before merge, since the calibration data is the purpose of this change. Coverage gaps: no task spec was supplied, so I verified no criteria; I did not reproduce the replay figures; and I did not see all of `dispatcher.ts` or the inventory's movable table, including this module's `Effects` cell, which should be checked now that it spawns processes.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/enumeration-scope-check.ts",
+   "line": 504,
+   "summary": "`messagePhrases` joins every removed literal in a file with `\"\"`, which fuses independent messages into phrases that cannot match and yields a false `clean`.",
+   "details": "`literals.join(\"\")` is correct only when the literals are adjacent `+` chunks of one message. `runMessageConstantRow` passes it every removed literal for a path (`byPath`), across separate statements and separate `session_search_replace` calls.\n\nFailure scenario: a session retires two standalone messages in one file, `\"Could not connect to the server\"` and `\"Failed to load configuration file\"`. The joined text is `Could not connect to the serverFailed to load configuration file`. `CLAUSE_BOUNDARY` finds no split, so one phrase is searched and it exists nowhere. Both originals may still render in `src/` or `packages/`, yet the row records `clean`.\n\nMessages ending in `.` fuse too: `\"...failed.\"` + `\"Check...\"` has no whitespace after the period, and the boundary regex requires `\\s+`.\n\n`replacedLiterals` also drops chunks under 24 chars before the join. A short middle chunk disappears and its neighbours are glued into text that was never rendered.\n\nThe docblock calls a window spanning two unrelated statements \"the harmless direction\". It is not harmless: the fused phrase replaces the two valid ones. The module itself says a false negative is \"the direction that costs this row its purpose\". The tests cover only genuinely adjacent chunks.\n\n**Fix:** join only literals connected by `+` within one edit's `search`, apply the length floor after joining, and keep other literals separate. Add a test with two unrelated literals removed from the same file."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/enumeration-scope-check.ts",
+   "line": 755,
+   "lineEnd": 764,
+   "summary": "When filtering leaves zero phrases, the row records `clean` without running any search, and the field meant to expose this is only emitted on `matched`.",
+   "details": "If every candidate is dropped by the `${` or length filter, `searched` is empty, the loop never runs, `stale.size === 0`, and the outcome is `clean` with the reason `\"no unedited file still contains any phrase this session replaced\"`. No `git grep` ran. A single removed template literal such as `` `the ${backend} persistence backend is configured but` `` triggers this, and the PR's own test shows `messagePhrases` returns `[]` for it.\n\nThis is the \"failed probe reads as a pass\" defect the module says it avoids, reached by another path.\n\nThe comment on `phraseCandidatesDropped` says it exists because the filters \"can silently empty the candidate set\" and that recording it makes over-filtering \"measurable from the calibration log\". The field is written only in the `matched` record, which an empty candidate set can never reach. `phrasesSearched` and `phrasesTruncated` are also missing from both `clean` records, so a `clean` based on 8 of N phrases is not logged as partial, despite the comment \"logged, never silent\".\n\nThe value is also wrong. `replaced.length - phrases.length` subtracts clauses from literals, which are different units. One literal can yield several clauses, and `Math.max(0, …)` then hides real drops.\n\n**Fix:** return a distinct non-`clean` outcome (e.g. `skipped`, reason `no searchable phrase`) when `phrases.length === 0`. Have `messagePhrases` return its actual dropped count, and include the searched, dropped and truncated counts in every row-2 record. Test the interpolation-only case through `run()`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/enumeration-scope-check.md",
+   "line": 1,
+   "summary": "The guard's detail page still describes the v1-only behavior and is now false in several places.",
+   "details": "`hook-observers.mdc` still sends readers to `enumeration-scope-check.md` for detail, and the module header cites it as \"mechanism + calibration\". The PR does not touch it. Sentences this diff falsifies:\n\n- `## v1 coverage`: \"**Declines:** every other change type, recorded as `declined`.\" Message-literal edits are now decided.\n- `## v1 coverage`: \"**Asserts:** `docs` only.\" Row 2 can report `src`, `packages`, `services`, `tests` and `.github`.\n- `## Mechanism`: \"Three exact reads, all over the same window\". Row 2 also spawns `git rev-parse` and up to 8 `git grep` calls against the working tree.\n- Opening line: \"Records when a PR changes a **serialized contract**…\".\n- `## Measured behavior` reports 98.8% `declined`; the PR's own replay reports 70.3%.\n\n**Fix:** document row 2 on this page: trigger, clause-based search unit, exclusions, `skipped` conditions, known false-positive source and re-measured rates."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/enumeration-scope-check.ts",
+   "line": 565,
+   "lineEnd": 569,
+   "summary": "Up to nine synchronous git subprocesses run with no timeout, while the guard's registration still budgets it as having \"no git subprocess\".",
+   "details": "`staleOccurrences` calls `Bun.spawnSync` with no `timeout`, up to `MAX_PHRASES_SEARCHED` (8) times in series, after an equally unbounded `git rev-parse` in `searchableRepo`.\n\nThe entry in `.minsky/hooks/registry-pr-create-guards.ts` was not updated. It justifies `timeoutMs: 10000` with: \"A pass over transcript lines the dispatcher already parsed, with no git subprocess and no DB round trip — cheaper than its diff-reading siblings.\" That is now false.\n\n`spawnSync` blocks the event loop, so an in-process timer cannot interrupt a hung or slow git call. The sibling `new-surface-design-pass.ts` handles this with `execWithPath([...], { cwd, timeout: 10_000 })` and records a `skipped` outcome on `timedOut`. The `stale-signal-sweep` registration comment gives the reason: a guard's own deadline must fire first, because \"a dispatcher kill records nothing and an infra outage reads as a clean pass\".\n\n**Fix:** use `execWithPath` with a per-call timeout, or one `git grep` with multiple `-e` patterns, under a total below `timeoutMs`. Map a timeout to `{ ok: false }`, and correct the registry comment and budget."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/enumeration-scope-check.ts",
+   "line": 769,
+   "lineEnd": 782,
+   "summary": "Any search that reached a directory discharges the row, even one unrelated to the replaced phrase.",
+   "details": "`missing` removes every directory in `sessionSweptDirectories(...)`, which records where the session searched, not what it searched for. A session that ran `grep -rn someUnrelatedSymbol src/` and left a stale renderer in `src/` is recorded as `clean`, with the reason \"every directory still rendering a replaced phrase was swept\".\n\nThe module's own figure is that `src` is swept in 92.1% of sessions, and row 1 declines to assert `src` for that reason. Row 2 derives its prescribed set from the change but discharges it with the same uninformative signal, so stale files under `src/` will rarely be reported.\n\nConsider discharging only on searches whose pattern overlaps a removed phrase, or recording a separate outcome when `staleFiles` is non-empty but the directories were swept. At minimum, read the `clean` rate during calibration with this in mind."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/replay-enumeration-scope.ts",
+   "line": 87,
+   "summary": "The documented replay script cannot report row 2 properly: it drops the row-2 fields and collapses distinct row-2 fires when deduplicating.",
+   "details": "The script runs the shipped `run()`, so it now exercises row 2 with `cwd: process.cwd()`, meaning today's tree rather than each window's. Its `Fire` type keeps only `serializedSurfaces` and `swept`. `row`, `staleFiles` and `missingDirectories` are discarded.\n\nThe dedupe key is `${f.file}|${(f.serializedSurfaces ?? []).join(\",\")}`. Row-2 records have no `serializedSurfaces`, so all row-2 fires in one transcript collapse to a single \"distinct situation\", printed as `surfaces=undefined`. The `--seam-compare` line \"where an EDIT touched one\" also counts row-2 decisions as serialized-surface edits.\n\nThe detail page names this script as the way to re-measure, so the PR's per-row table cannot be reproduced from it. Carry `row` and `staleFiles` through and key the dedupe on them."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hook-module-inventory.md",
+   "line": 332,
+   "summary": "The Divergence heading was bumped to 30, but the prose above still says 64 grep matches and 29 without an import.",
+   "details": "The PR adds a row and changes the heading from 29 to 30. The same document still says \"Of the 64 modules the pinned command returns, **29 contain no `packages/domain` import at all**\", and the Reproduce block still shows `# 64`. With 30 divergent modules and 35 real importers the figure is 65. The inventory test does not check these prose counts.\n\nThe PR description also says \"30 → 31\", while the diff shows 29 → 30."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/enumeration-scope-check.ts",
+   "line": 275,
+   "lineEnd": 320,
+   "summary": "Docblocks are detached from their functions, and some describe designs the PR abandoned.",
+   "details": "- The docblock for `quotedLiterals` (\"Quoted runs in a payload, single-line only\") sits directly above the `stripCommentLines` docblock, so `quotedLiterals` has no doc of its own.\n- `messagePhrases` is documented as \"Sliding word-windows over the reassembled removed text\", and `MAX_PHRASES_SEARCHED` refers to \"many overlapping windows\". The shipped code splits on clauses, and the adjacent comment explains why windows were rejected.\n- `stripCommentLines` claims replace-side stripping is \"LOAD-BEARING\" because the row \"would have gone `clean` on its own originating incident\". The PR's own test comment says the assertion on that fixture passed with the rule disabled, and that the rule \"earns its place on the SEARCH side\". Only one of these can be right.\n\nMove the first docblock and correct the other two."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/enumeration-scope-check.ts",
+   "line": 359,
+   "lineEnd": 363,
+   "summary": "The claim that an escaped quote \"can only under-match\" is incorrect.",
+   "details": "For `\"say \\\"hello\\\" to everyone\" + other + \"next\"`, the regex ends the first run at the escaped quote. Every later quote on the line can then pair with the wrong partner, so source text between two strings is extracted as a literal. That can yield long runs of code that pass the 24-char floor, and through the per-file join they can corrupt otherwise valid phrases.\n\nAn escape-aware pattern such as `\"((?:[^\"\\\\\\n]|\\\\.)*)\"` avoids this without a full parse."
+  }
+ ],
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 385628,
+  "completionTokens": 11010,
+  "cachedTokens": 276197,
+  "totalTokens": 396638
+ }
+}

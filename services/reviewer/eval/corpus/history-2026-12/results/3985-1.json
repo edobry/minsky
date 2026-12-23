@@ -1,0 +1,76 @@
+{
+ "pr": 3985,
+ "merge": "b754ce17bcb765fada231b1ef59d9d9407fbbde5",
+ "run": 1,
+ "at": "2026-12-23T05:12:40.853Z",
+ "seconds": 69,
+ "files": 7,
+ "additions": 390,
+ "deletions": 13,
+ "diffChars": 22556,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core fixes look sound: reading the `MERGE_HEAD` file and intersecting the two staged diffs addresses the merge false positive, and `relatedTestEnv()` stops the git variable leak at the right call site. Two issues should be fixed before merge. The new tests re-emit a nested `bun test` summary into the outer run, so `evaluateBunTestSummary` can read a silently truncated suite as a pass. The new `overrideReason` text also says the pre-commit steps read `MINSKY_HOOK_OVERRIDE`, but the related-test and NUL-byte steps use their own variables. Non-blocking notes cover a timeout inversion in AT2, a remaining false block when a doc was renamed on the task branch, an orphaned JSDoc block, and an unpinned env-var list. No task spec was provided, and I did not read all of `src/hooks/pre-commit.ts` or `ci.yml`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/related-tests-git-env.test.ts",
+   "line": 63,
+   "lineEnd": 97,
+   "side": "RIGHT",
+   "summary": "The nested `bun test` runs print their own passing completion summary into the outer run's output, which defeats the fail-closed truncation gate.",
+   "details": "Both new tests that call `runBunTest` (lines 63 and 91) start a real nested `bun test` through `spawnWithWatchdog`. When stdio is captured, `spawnWithWatchdog` re-emits the child's output: `if (stdout) process.stdout.write(stdout); if (stderr) process.stderr.write(stderr);`. The nested ` 0 fail` and `Ran 17 tests across 1 file` (or `Ran 1 test across 1 file`) lines therefore land in the outer test process's own output.\n\n`evaluateBunTestSummary` in `scripts/run-tests-gated.ts` decides whether a run was truncated by searching that combined text. It uses an unanchored `/Ran \\d+ tests? across \\d+ files?/` and the last `^ *\\d+ fail$` line.\n\n**Failure scenario:**\n1. The main suite, or a related-test partition containing this file, runs one of these tests.\n2. `bun test` then silently truncates with exit 0 and no summary, which is the defect the gate exists to catch.\n3. The gate finds the nested summary and nested ` 0 fail`, sees exit 0, and reports a pass.\n\n`./scripts` is in `ROOTS` in `scripts/run-tests-main.ts`, so this file is in the pre-push main suite. The doc comment on `evaluateBunTestSummary` says it is kept aligned with `ci.yml`'s grep logic, so CI is likely exposed too. I did not read `ci.yml`.\n\n**Suggested fix:** keep nested runner output out of the parent's stdio. For example, add an option on `spawnWithWatchdog`/`runBunTest` that captures without re-emitting, and use it in these tests. Alternatively, test the environment through a non-`bun test` child, as the last test in this file already does with `bun -e`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/session-parameters.ts",
+   "line": 315,
+   "lineEnd": 316,
+   "side": "RIGHT",
+   "summary": "The new `overrideReason` text says the pre-commit steps read `MINSKY_HOOK_OVERRIDE`, but several steps use their own override variables.",
+   "details": "The added sentence says the pre-commit hook's \"steps read MINSKY_HOOK_OVERRIDE from the committing process's environment\". That is not true of the steps in general:\n\n- The related-test gate, which is the other step this PR fixes, is overridden with `MINSKY_SKIP_RELATED_TESTS=1`, per `docs/architecture/hooks/fast-related-test-gate.md` §Override mechanism.\n- The NUL-byte check is overridden with `MINSKY_SKIP_NUL_CHECK` (`NUL_BYTE_CHECK_OVERRIDE_ENV` in `src/hooks/nul-byte-detector.ts`).\n- `doc-task-id-check` does read `MINSKY_HOOK_OVERRIDE`.\n\nThis string is the user- and agent-facing contract for `session_commit`, and correcting misdirection about overrides is the stated purpose of SC3. As written, an agent blocked by the related-test gate is told to set a variable that is not that gate's documented override.\n\n**Suggested fix:** say that each pre-commit step has its own environment override, named in its failure message or docs. For example: \"it is not passed to the git pre-commit hook, whose steps each have their own environment-variable override (for example `MINSKY_HOOK_OVERRIDE` or `MINSKY_SKIP_RELATED_TESTS`)\". Then regenerate `src/generated/completion-manifest.json`, which carries the same text."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/related-tests-git-env.test.ts",
+   "line": 91,
+   "lineEnd": 97,
+   "side": "RIGHT",
+   "summary": "AT2 gives its nested run a 120s budget, but the pre-commit gate runs this test under a 15s per-test timeout.",
+   "details": "`runBunTest` always passes `--timeout=15000`, and this file is selected whenever `scripts/run-related-tests.ts` or `scripts/spawn-with-watchdog.ts` is staged, because it imports both. Under the gate, AT2 must finish a whole nested `bun test` run of `status-operations.test.ts`, including real `git init`/`commit`/`push`, within 15s. Its inner watchdog is 120000ms, so it can never fire first. The probe test's 30000ms budget has the same inversion.\n\nIf a loaded machine exceeds 15s, the result is a failed test that blocks the commit, not the gate's non-blocking timeout deferral. The PR's quoted run used `--timeout=100000`, so it does not exercise the gate's limit. I could not measure the real duration, so this is a flake risk and not a demonstrated failure.\n\n**Suggested fix:** set an explicit per-test timeout as the third argument to `test(...)`, and keep the inner budget below it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/doc-task-id-detector.ts",
+   "line": 123,
+   "lineEnd": 129,
+   "side": "RIGHT",
+   "summary": "A merged-in task-ID line still blocks when the task branch has renamed the doc file.",
+   "details": "The intersection is keyed on `filePath:line`, and both diffs use `--no-renames`. Suppose the task branch renamed `docs/a.md` to `docs/b.md`, and `main` added a task-ID line to `docs/a.md`. Git's merge puts that line in `docs/b.md`.\n\n- Against `HEAD`, the line is added in `docs/b.md`.\n- Against the merged-in commit, `docs/b.md` does not exist, so the whole file reads as added, including that line.\n\nBoth diffs report it, so the merge is blocked even though the line came from the other parent. This is the original defect again on a narrower path. It also contradicts the new header comment's framing that a line the merged-in branch brings is not reported.\n\nThe failure direction is a false block, not a missed violation. Either document the limit in the header, or, for merge commits, also drop a violation when the same line text exists in the merged-in commit's version of the renamed file."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/spawn-with-watchdog.ts",
+   "line": 483,
+   "lineEnd": 494,
+   "side": "RIGHT",
+   "summary": "`mergeChildEnv` was inserted between `spawnWithWatchdog` and its doc comment, which orphans the fail-closed contract.",
+   "details": "The existing JSDoc (\"Spawn a child under a wall-clock watchdog, escalating SIGTERM -> SIGKILL. FAIL-CLOSED: ...\") now sits directly above `mergeChildEnv`'s own JSDoc, and `spawnWithWatchdog` has no doc comment. Editor hover and generated docs lose the fail-closed contract for the exported function, and a reader sees two stacked blocks over an env helper.\n\n**Suggested fix:** move `mergeChildEnv` and its comment above the `spawnWithWatchdog` JSDoc block. While there, the comment in `scripts/run-tests-gated.ts` `runStep` that quotes the merge as `{ ...process.env, ...options.env }` is now slightly stale."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-related-tests.ts",
+   "line": 108,
+   "lineEnd": 124,
+   "side": "RIGHT",
+   "summary": "`GIT_REPO_LOCAL_ENV_VARS` is a hand-copied mirror of `git rev-parse --local-env-vars`, and no test pins it.",
+   "details": "The doc comment says this is the list `git rev-parse --local-env-vars` prints, and the PR says that was checked once by hand. Nothing in the suite checks it. The sibling test `src/hooks/doc-task-id-detector-merge.test.ts` derives the same list from git at runtime \"so the list cannot drift\", so the PR now holds two definitions of the same concept. The new `relatedTestEnv` test iterates the constant itself, so it passes whatever the list omits.\n\n**Suggested fix:** derive the list from git once at gate startup, or add a test asserting that every name git prints is in the constant. A subset check avoids failures across git versions that drop a name."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 373386,
+  "completionTokens": 8695,
+  "cachedTokens": 236996,
+  "totalTokens": 382081
+ }
+}

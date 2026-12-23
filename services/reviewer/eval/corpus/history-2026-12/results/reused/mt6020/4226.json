@@ -1,0 +1,48 @@
+{
+ "pr": "4226",
+ "merge": "4485af873",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/bundle-boot-smoke-gate.md",
+   "line": 66,
+   "lineEnd": 71,
+   "side": "RIGHT",
+   "summary": "The override guidance still asks only for a local boot check, although the override now waives five checks.",
+   "details": "This PR adds a section to this file saying the gate now denies on any of the five checks. The **Override mechanism** paragraph below it is unchanged. It still says to use `MINSKY_SKIP_BUNDLE_SMOKE=1` when the operator \"has manually verified local boot (`bun run build && bun dist/minsky.js mcp start --http ...` then `curl .../health`)\" and the workflow itself is broken.\n\nA local `/health` probe says nothing about `cold-start-hooks`, `cold-start-cockpit-web`, `cold-start-migrate` or `npm-pack-install-smoke`. `docs/ci-check-never-ran-playbook.md` §5 has the same gap (\"manually confirmed the bundle boots locally\").\n\nThis is not blocking for two reasons:\n- The \"AND the workflow itself is what's broken\" condition still limits use of the override.\n- Three of these checks were not gated by this hook before, so the override does not reduce earlier protection.\n\nSuggested fix: tell the operator to verify the check or checks named in the job summary, and list the local command for each, such as `bun scripts/smoke-cold-start-hooks.ts` or `bun scripts/verify-npm-pack-install.ts`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/bundle-boot-smoke.yml",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The merge gate now depends on live npm registry installs, because `npm-pack-install-smoke` is part of the gated job.",
+   "details": "`scripts/verify-npm-pack-install.ts` states that it \"Requires network access (the tarball's ~577 transitive dependencies resolve from the registry)\". It runs both `bun add <tarball>` and `bun add -g <tarball>`, with no retry in the script.\n\nThe removed `npm-pack-install-smoke.yml` said it was deliberately \"Not registered as a merge-gate required check\", and that adding it \"is a separate, deliberate decision\". After this change, a registry failure in that step fails `bundle-boot-smoke`, and `evaluateBundleBootSmokePresence` then refuses the merge. Recovery means re-running the whole folded job.\n\nThe PR description discloses the wider gate, so this is not a silent change. The new dependency on an external service is not mentioned there or in `docs/ci-workflows.md`. Consider documenting it, or adding a bounded retry around the two install commands if flakes appear."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/mirror-ci-images.yml",
+   "line": 20,
+   "lineEnd": 22,
+   "summary": "The mirror workflow's comment still describes the pgvector image as a service container.",
+   "details": "The header says `pgvector/pgvector:pg16 and postgres:16 — service containers. A service container starts before a job's first step, so a job cannot fetch a missing image for itself`.\n\nThis PR moves both pgvector consumers I found, `bundle-boot-smoke.yml` and `integration-tests.yml`, from `services:` to a `docker run` step. That rationale no longer holds for pgvector there. It still holds for `postgres:16`, which `deploy-reviewer.yml` uses as a service.\n\nThe mirror is still needed because of Docker Hub rate limits, so only the comment is wrong. The PR updated similar references elsewhere and missed this one."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/smoke-cold-start-cockpit-web.ts",
+   "line": 88,
+   "summary": "The cockpit smoke still probes fixed port 34173, inside the ephemeral range this PR moves other probes out of.",
+   "details": "The new workflow comment explains that ports from 32768 up are risky because \"from that range a probe can connect to itself while the server is still starting (mt#5767)\". The PR moves three workflow probes to 20000-29999 for that reason.\n\n`const PORT = 34173` in this script has the same exposure. `waitForServer` calls `fetch` on that port every 300ms while the server boots, and an unrelated outgoing connection could also hold the port when the server tries to bind.\n\nThe line predates this PR and the chance per run is small. The consequence is larger now, because a flake here fails `bundle-boot-smoke` and blocks the merge. A one-line follow-up to a port below 32768 would complete the fix."
+  }
+ ],
+ "summary": "I found no blocking defects, so this PR can proceed. The folded job keeps each check independent, its last step fails on any result other than success, and the `cold-start-migrate` job uses `always()` so a skipped required check cannot pass. I also confirmed that `classifyCondition` accepts `!cancelled()` and that the two `.gitleaksignore` line pins match the new `integration-tests.yml`. Three non-blocking notes cover boot-only override guidance, the merge gate's new dependency on the npm registry, and a stale comment in `mirror-ci-images.yml`; one pre-existing note covers the cockpit smoke's port 34173. Not covered: no task spec was supplied, I did not open the linked CI runs, a listing of `.github/workflows` came back empty so I could not sweep every workflow for leftover references, and I saw only parts of `ci.yml`, `CLAUDE.md`, `docs/deploy-minsky-railway.md` and the merge-gate hook.",
+ "fileToolCalls": 29,
+ "usage": {
+  "promptTokens": 556576,
+  "completionTokens": 9269,
+  "cachedTokens": 379867,
+  "totalTokens": 565845
+ },
+ "promptChars": 143831
+}

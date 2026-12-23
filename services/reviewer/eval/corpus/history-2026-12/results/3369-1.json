@@ -1,0 +1,75 @@
+{
+ "pr": 3369,
+ "merge": "a92e290670b8016738aafd9e36c13c56170e1d43",
+ "run": 1,
+ "at": "2026-12-23T03:05:04.169Z",
+ "seconds": 75,
+ "files": 12,
+ "additions": 4109,
+ "deletions": 1,
+ "diffChars": 194171,
+ "event": "REQUEST_CHANGES",
+ "summary": "The blind-payload allowlist and the `cohensKappa` degenerate-case handling are sound, but the label-consuming half does not work as described. `score-human-labels.ts` defaults to a gitignored path the judge runner never writes by default, instead of the durable `judge-verdicts-v1.json` this PR commits. The scorer-configuration script also promises a number-to-option-name fallback that `readExportedRecord` does not implement, on a branch the PR itself says may occur. Both need fixing before merge; the non-blocking findings cover how kappa is interpreted on a 2-judge split panel, empty-panel rows, duplicate labels, stale operator guidance and the untested liveness guard. No task spec was supplied, so no criteria were verified, and `HARNESS.md`, `DEPLOY.md` and `docs/` were not checked.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/scripts/score-human-labels.ts",
+   "line": 251,
+   "summary": "The scorer defaults to a gitignored artifact path that the judge runner never writes by default, not to the durable artifact this PR commits.",
+   "details": "`DEFAULT_ARTIFACT` is `services/reviewer/eval/results/disagreement-subset-v1.json`. Two verified facts make this default broken:\n\n1. `.gitignore` ignores `services/reviewer/eval/results/`, and that directory does not exist at HEAD. `services/reviewer/eval` contains only `corpus` and `run-test-shape-eval.ts`.\n2. `buildDefaultOutputPath()` in `run-judge-pass.ts` writes `disagreement-subset-${corpusVersion}-${timestamp}.json`. The un-timestamped name exists only if someone passed a matching `--out`.\n\nThis PR adds `extract-judge-verdicts.ts` and commits `eval/corpus/judge-verdicts-v1.json` because the join data \"had no durable home\". The script that performs the join still defaults to the non-durable location. On any fresh clone, `score-human-labels.ts --labels <export>` fails with ENOENT while the correct file sits committed next to the corpus. On a machine with a stale local results file, it would silently score against the wrong run.\n\n**Fix:** default to `services/reviewer/eval/corpus/judge-verdicts-v1.json`, ideally resolved from `import.meta.url` as `run-judge-pass.ts` does, so it is not cwd-dependent.\n\n**Same pattern elsewhere:** `push-braintrust-gold-set.ts` (`DEFAULT_ARTIFACT`) and `extract-judge-verdicts.ts` (`input` default) use the same un-timestamped results path. They do need the raw run artifact, but their default does not match the runner's default output name either. Require the flag there or align the names."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/scripts/configure-braintrust-scorer.ts",
+   "line": 220,
+   "lineEnd": 228,
+   "summary": "The fallback warning says `score-human-labels.ts` can map a stored number back to its option name, but no such mapping exists.",
+   "details": "If Braintrust does not honor `destination: \"expected\"`, this warning tells the operator the outcome is \"still usable — the option values are distinct, so score-human-labels.ts can map the number back to its option NAME\", and that the export reader \"must be pointed at the score\".\n\nNeither is possible with the code in this PR:\n\n- `readExportedRecord` (`score-human-labels.ts:115`) reads only `record.expected`. It never looks at `record.scores`, and there is no flag to point it there. Labels stored as a score are all tallied as `\"unlabeled (no `expected` value)\"`, and `cohensKappa` then throws on 0 pairs.\n- If the number lands in `expected` (e.g. `0.67`), the property lookups on a number give `undefined`, so the record is rejected as `unrecognized label`.\n- `SCORE_CATEGORIES`, the only name/value table, is not imported by the scorer.\n\nThe PR description says it is unproven whether `destination` takes effect for categorical scores. This is therefore a live branch, and the design rationale for distinct option values (\"a stored number maps 1:1 back to an option NAME\") rests on code that was never written.\n\n**Fix:** implement the reverse lookup from `SCORE_CATEGORIES`, reading `record.scores[\"reviewer-finding-label\"]` when `expected` is absent, and add a test. Otherwise, remove the claim from the warning and docblock and say this path is unsupported.\n\n**Related source-of-truth duplication:** `HUMAN_LABELS` in `score-human-labels.ts:52` hand-copies the names in `SCORE_CATEGORIES`. Deriving one from the other fixes the drift risk and supplies the table this mapping needs."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/score-human-labels.ts",
+   "line": 228,
+   "summary": "On this subset, kappa against `entry.aggregate` largely measures the 2-judge tie-break rule, and the subset is selected for disagreement.",
+   "details": "With the panel reduced to two judges, any split is a tie. `aggregateVerdicts` in `src/judge.ts` resolves ties to the LOWER ordinal, so every `BUG_HIT`/`NOISE` or `VALID`/`NOISE` split becomes `NOISE` (e.g. `pr-2140-r1-f0`: gpt-5 `BUG_HIT`, sonnet `NOISE`, aggregate `NOISE`). The pushed rows were chosen because the judges split or the aggregate contradicts the label, so this rule decides many of the paired ratings.\n\nThe resulting number is neither a corpus-representative kappa nor either judge's kappa, yet the output prints a bare `Cohen's kappa` that mt#2991 is expected to gate on.\n\nThe committed artifact already holds `perJudge` verdicts. Consider also returning a per-judge kappa in `ScoreResult`, and stating in the output that the sample is disagreement-weighted. Which statistic to gate on may belong to mt#2991, so this is not blocking."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/extract-judge-verdicts.ts",
+   "line": 79,
+   "lineEnd": 81,
+   "summary": "A row whose whole judge call threw (`perJudge: []`, aggregate `VALID`) is treated as clean by the projector, the scorer and the liveness guard.",
+   "details": "The catch block in `run-judge-pass.ts` pushes `{ verdict: \"VALID\", agreement: true, perJudge: [] }`. That is now persisted into `judgeVerdicts` as `aggregate: \"VALID\"` with no judges. All three checks miss it:\n\n- `contaminatedIds` uses `.some(j => j.parseError !== undefined)`, which is false for an empty array.\n- `scoreLabels` uses the same predicate, so the row would be scored as a real `VALID`.\n- The liveness loop iterates `perJudge`, so the row adds nothing to `attempted`.\n\nThe projection also drops the run artifact's `errors` array, the only other record of the failure.\n\nThis is the phantom-verdict class the PR sets out to refuse. I rate it non-blocking because `callOneJudge` currently catches its own errors, so I found no path that makes `judgeFinding` throw today, and the committed artifact has no empty `perJudge`. The fix is to treat `perJudge.length === 0` as contaminated in one predicate shared by both scripts."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/score-human-labels.ts",
+   "line": 206,
+   "lineEnd": 212,
+   "summary": "Duplicate row ids in the export are scored more than once, and `judgeOnly` counts rows that were never sent for labeling.",
+   "details": "**Duplicates.** `labels` is iterated without a uniqueness check. If an export contains the same `rowId` twice (concatenated exports, or two reviewers), each copy adds a pair, inflating `n` and shifting kappa with nothing reported. Conflicting labels for one row are also silently both counted. Count duplicates as another held-out population, or throw.\n\n**`judgeOnly`.** It is computed over every key in `judgeVerdicts` (114), but only 76 rows were pushed. A fully labeled export will still print `judged but not labeled: 38`, which reads as an incomplete labeling pass. The durable artifact carries `selectedIds`, so the count could be restricted to those."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/push-braintrust-gold-set.ts",
+   "line": 294,
+   "lineEnd": 298,
+   "summary": "The closing \"Next\" message tells the operator to hand-create a scorer in the UI, which this PR replaces with a script.",
+   "details": "After a push, the script says to \"configure ONE categorical Human Review score in the Braintrust UI ... (string labels, not the 0-100% score)\". This PR ships `configure-braintrust-scorer.ts` for that step, and its docblock says a string-valued categorical score does not exist and that the Starter tier allows only one human-review score per project. The message therefore asks for something unavailable and never mentions the script. Point it at `configure-braintrust-scorer.ts --execute`.\n\nThe `cohensKappa` docblock in `src/eval-metrics.ts` (around lines 248-254) has the same stale premise: it says mt#2746 \"stores labels as strings in `expected` rather than as Braintrust's percentage-valued categorical score\". The PR description records the opposite as a deviation."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/run-judge-pass.ts",
+   "line": 383,
+   "summary": "The new judge-liveness guard, which changes the exit code, is inlined in `main()` and has no test.",
+   "details": "The guard decides whether a run exits 1, using the threshold `ok * 2 <= attempted`. `run-judge-pass.test.ts` covers only `selectJudgeCandidateRows` and states that `main` is intentionally not unit-tested, so the threshold and the all-failed case are unverified.\n\nExtract a pure function such as `computeJudgeLiveness(configs, judgeResults)` that returns per-judge counts and the dead list, then test the return value.\n\nA related gap: a panel member skipped for a missing API key never enters `configs`, so a panel reduced to one judge still exits 0 with `agreement` trivially true on every row. The header comment above `JUDGE_PANEL_MODELS` also still describes the panel as mirroring `gpt-5 / gemini-2.5-pro / claude-sonnet-4-6`."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 242762,
+  "completionTokens": 9523,
+  "cachedTokens": 118827,
+  "totalTokens": 252285
+ }
+}

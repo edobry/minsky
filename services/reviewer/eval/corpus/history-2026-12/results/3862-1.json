@@ -1,0 +1,29 @@
+{
+ "pr": 3862,
+ "merge": "c5252bdb9a64992334c790d8b2d092b4ea0149a7",
+ "run": 1,
+ "at": "2026-12-23T03:46:03.274Z",
+ "seconds": 32,
+ "files": 119,
+ "additions": 1553,
+ "deletions": 1186,
+ "diffChars": 247001,
+ "event": "REQUEST_CHANGES",
+ "summary": "The tooling change is consistent: `format`, `format:check`, the lint-staged glob, the CI mtime pin and both cache keys all now cover TSX, and the new `*.tsx` lint-staged glob does not overlap the existing ones. I read the TSX hunks for silent behavior changes, including JSX whitespace and the re-indented `SessionFilmStage.tsx` and `PanZoomSVG.tsx`, and found only formatting differences. One issue blocks merge: `docs/development-workflow.md` (lines 70 and 452) still says formatting covers only `.ts`, `.js`, `.json` and `.md`, which this PR makes false. Updating those two lines resolves it. No task spec was available, so I reviewed against the PR description only; I could not run Prettier or the tests, and I did not check the compiled rule files for similar extension lists.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/development-workflow.md",
+   "line": 70,
+   "summary": "The development workflow guide still says formatting covers only `.ts`, `.js`, `.json` and `.md`, which this PR makes false.",
+   "details": "This PR adds TSX to staged formatting (`.lintstagedrc.json`), to `format` and `format:check` (`package.json`), and to the CI mtime pin. `docs/development-workflow.md` documents this layer and was not updated. I read it at HEAD, and two places are now wrong:\n\n- Line 70, in the pre-commit \"Code Formatting Layer\" section: ``**Files affected**: `.ts`, `.js`, `.json`, `.md` ``\n- Line 452, in the \"package.json scripts\" excerpt: `\"format\": \"prettier --write \\\"**/*.{ts,js,json,md}\\\"\"`\n\nA contributor who follows this guide will conclude that TSX is not auto-formatted or gated. That is the old gap this PR closes. The guide's own contribution section also says \"**Document Changes**: Update this guide and README\" when the workflow is modified.\n\n**Fix:** add `.tsx` to the list on line 70, and change the glob on line 452 to `**/*.{ts,tsx,js,json,md}`. Other parts of that excerpt had already drifted before this PR (for example `test`, `lint`, and the missing `--log-level silent`), and those are not part of this finding."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 684964,
+  "completionTokens": 3951,
+  "cachedTokens": 492589,
+  "totalTokens": 688915
+ }
+}

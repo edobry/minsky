@@ -1,0 +1,28 @@
+{
+ "id": 6,
+ "variant": "claim",
+ "pr": 3904,
+ "at": "2026-12-23T07:16:18.834Z",
+ "seconds": 16,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | docs/architecture/hooks/ask-routing-deferral-detector.md line 16 now says in the present tense that an ungated `main()` kills \"all 15 UserPromptSubmit guards\"; the diff shows this replaced a note dated 2026-07-15 about a past outage. The current registry has at least 28: 10 in .claude/hooks/registry-prompt-injection-guards.ts, 17 in .claude/hooks/registry-prompt-scan-guards.ts, and `calibration-review-cadence-detector` inline in .claude/hooks/registry.ts. The change therefore turned a dated count into a wrong current one. The effect is small, because the note's warning that the whole process dies does not depend on the number and no behaviour changes.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/ask-routing-deferral-detector.md",
+   "line": 16,
+   "side": "RIGHT",
+   "summary": "\"all 15 UserPromptSubmit guards\" is a historical incident count now stated as a present-tense fact; the registry holds at least 28 such guards.",
+   "details": "The removed text was a correction note dated 2026-07-15 that described a past outage, where 15 was the count at that time. The rewrite dropped the date and says in the present tense that an ungated `main()` kills \"all 15 UserPromptSubmit guards\". At the merge commit, `PROMPT_INJECTION_GUARDS` has 10 UserPromptSubmit entries, `PROMPT_SCAN_GUARDS` has 17, and `.claude/hooks/registry.ts` adds `calibration-review-cadence-detector` inline, giving at least 28. The point of the note (the whole process dies) still holds, so only the number misleads. Suggested fix: say \"every UserPromptSubmit guard, this one included\" with no number."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 239480,
+  "completionTokens": 1898,
+  "cachedTokens": 145335,
+  "totalTokens": 241378
+ }
+}

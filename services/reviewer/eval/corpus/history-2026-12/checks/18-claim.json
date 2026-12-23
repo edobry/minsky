@@ -1,0 +1,29 @@
+{
+ "id": 18,
+ "variant": "claim",
+ "pr": 4026,
+ "at": "2026-12-23T07:21:10.704Z",
+ "seconds": 23,
+ "verdict": "REAL-SERIOUS",
+ "kind": "test-does-not-test",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: test-does-not-test | trial.ts:23-25 returns an unresolved tmpdir path and trial.ts:47-50 prefix-matches it, while the LocalNetworkSandbox constructor in sandbox.ts uses realpathSync(o.root), so on macOS's default temp dir `/var/...` never matches the `/private/var/...` paths commands run under. The npm shim in sandbox.ts only links node_modules to the staged directory (stage.ts `.stage/`), so the real CLI binaries are also outside ROOT. The probe.ts `cleanup` check requires `processes_left === 0`, a condition that a leftover CLI does not make fail, and README.md reports it as measured. The separate `live_handles` count does catch survivors in tracked process groups, but not one that left its group, and no test exercises processesUnder.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/vercel/trial.ts",
+   "line": 47,
+   "lineEnd": 50,
+   "side": "RIGHT",
+   "summary": "processesUnder(root) compares process paths with an unresolved temp path, so `processes_left` reads 0 even if a CLI survives.",
+   "details": "`scratch()` (trial.ts:23-25) returns `mkdtempSync(join(tmpdir(), ...))` without realpath. On macOS the default temp dir is under `/var/folders/...`, a link to `/private/var/folders/...`. `LocalNetworkSandbox` resolves its root (`this.root = realpathSync(o.root)`, sandbox.ts) and builds every command's cwd, HOME and PATH from the resolved path. `trial()` passes the unresolved `root` to `processesUnder`, whose `startsWith(root)` cannot match a `/private/var/...` path. In addition, the npm shim only links `node_modules` to the staged directory under the checkout (`.stage/<harness>`), and node and bun are host installs, so the real CLI executables are outside ROOT.\n\n`processes_left === 0` is therefore a condition in the probe.ts `cleanup` check that does not fail for a leftover CLI, and README.md reports it as measured. `live_handles` still catches survivors that stay in a tracked process group, but not one that moved to its own group or session, which is the case an independent process scan would add.\n\nSuggested fix: resolve the root before it is removed (or use `sb.root`), and identify leftovers by something that covers staged binaries, such as the staged directory paths, cwd or open files under ROOT, or a per-trial environment marker. Add a positive control that leaves a process running and expects a non-zero count."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 107479,
+  "completionTokens": 2562,
+  "cachedTokens": 60108,
+  "totalTokens": 110041
+ }
+}

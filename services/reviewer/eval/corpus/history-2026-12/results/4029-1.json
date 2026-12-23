@@ -1,0 +1,70 @@
+{
+ "pr": 4029,
+ "merge": "4e70523eb6c588e1d26591a9fce14a36ae97a10a",
+ "run": 1,
+ "at": "2026-12-23T06:20:55.567Z",
+ "seconds": 53,
+ "files": 9,
+ "additions": 344,
+ "deletions": 3,
+ "diffChars": 23465,
+ "event": "REQUEST_CHANGES",
+ "summary": "The `/services` page is wired into the route, rail, command palette and home links, reuses the existing cards and query keys, and ships with docs. Two in-scope issues need fixing before merge: `SERVICES` duplicates `SUBSTRATE_WIDGETS` even though the new home links depend on both lists matching, and each section exposes its raw widget id as its accessible name while the readable `label` goes unused. Non-blocking notes cover an off-contract embeddings fixture, the fixed 5s re-align window, a missing test for the project-filter cue, and a stale adopter list in a comment. No task spec was available, so intent was judged from the PR description. I did not read `docs/architecture/cockpit.md` in full, `docs/cockpit-ui.md` lines 1-289, or the full `App.tsx` and `CommandPalette.tsx` beyond their diff hunks.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/pages/ServicesPage.tsx",
+   "line": 25,
+   "lineEnd": 33,
+   "side": "RIGHT",
+   "summary": "`SERVICES` is a hand-copied duplicate of `SUBSTRATE_WIDGETS` in `HomePage.tsx`, and the new home links depend on the two staying in sync.",
+   "details": "`src/cockpit/web/pages/HomePage.tsx` already defines `SUBSTRATE_WIDGETS` with the same three entries: identical `id`, `label` and `Card` values in the same order. This PR adds a second copy.\n\nThe PR also couples the two lists. `SubstrateBand` builds `/services#${s.id}` from `SUBSTRATE_WIDGETS`, while the anchor targets are rendered from `SERVICES`. If a service is added or renamed in only one list, the home link points at an anchor that does not exist. The scroll then silently does nothing, because `target()?.scrollIntoView?.()` swallows the miss.\n\nNothing catches that drift:\n- The new type widens `id` to plain `string`, whereas the home list uses the `SubstrateId` union, so the compiler cannot help.\n- `HomePage.test.tsx` and `ServicesPage.test.tsx` each hard-code their own id list and never compare the two.\n\n**Fix:** move the descriptor list and the `SubstrateId` type into one shared module and import it from both pages. I found no third copy of this `id`/`label`/`Card` table in the files I read. `useSubstrateHealth` and `isSubsystemAnomalous` also enumerate the ids, but both are typed against `SubstrateId`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/pages/ServicesPage.tsx",
+   "line": 82,
+   "side": "RIGHT",
+   "summary": "Each section's accessible name is the raw widget id, while the human-readable `label` field is defined but never used.",
+   "details": "`<section id={id} aria-label={id}>` creates a named region landmark, so assistive tech announces `mcp-server-status`, `reviewer-bot-status` and `embeddings-health` instead of a service name. Those are internal registry ids.\n\nEvery `SERVICES` entry already carries a `label` (`\"MCP\"`, `\"reviewer\"`, `\"embeddings\"`), but the map destructures only `{ id, Card }`. `label` is therefore dead data on this page. The other sections in this UI use readable names, for example `aria-label=\"Substrate health\"` in `HomePage.tsx`.\n\n**Fix:** destructure `label` and use it, or a fuller name matching the card title such as `\"MCP Server\"`, for `aria-label`. Keep `id` for the anchor only."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ServicesPage.test.tsx",
+   "line": 75,
+   "side": "RIGHT",
+   "summary": "The embeddings fixture uses `errorCount24h`, which is not a field of the widget contract, although the PR says the tests use full widget-contract payloads.",
+   "details": "`EmbeddingsHealthPayload` in `src/cockpit/widgets/embeddings-health.ts` and its mirror in `EmbeddingsHealth.tsx` both declare `errorCountLastHour`. The fixture supplies `errorCount24h` and omits the real field.\n\nThe card does not render this value today, so the test still passes. However, the PR description's claim of \"full widget-contract payloads\" is inaccurate for this card, and the fixture would yield `undefined` if the field were ever displayed. The fixtures are untyped literals, so the compiler does not flag it. Rename the field, and consider typing the fixtures against the payload interfaces."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ServicesPage.tsx",
+   "line": 59,
+   "side": "RIGHT",
+   "summary": "Re-alignment stops 5s after mount regardless of whether the cards have loaded, so a slow response still leaves the reader at the wrong position.",
+   "details": "The timer starts when the effect runs, not when data settles. If the MCP or reviewer card resolves after `SETTLE_WINDOW_MS`, the grid grows after the observer has disconnected, and a cold `/services#embeddings-health` visit is pushed off its target. This is the case the effect exists to handle.\n\nThe PR states that live verification did not delay responses, and no test covers the timeout. Ending the window when the three widget queries have settled, with the timer as an upper bound, would tie it to the real condition. I did not measure how long these endpoints take, so the practical frequency is unknown."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ServicesPage.test.tsx",
+   "line": 112,
+   "side": "RIGHT",
+   "summary": "No test covers the instance-wide cue on `/services` while a project filter is active.",
+   "details": "The PR description and both docs state that the page says it is instance-wide while a specific project is selected. Both test cases render without selecting a project, and `InstanceScopeCue` returns `null` in that state. Removing `<InstanceScopeCue />` from the page would leave every test green. A case with a selected project asserting `data-testid=\"instance-scope-cue\"` would pin the documented behavior."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/InstanceScopeCue.tsx",
+   "line": 4,
+   "summary": "The component's header comment enumerates its adopting surfaces and now omits `/services`.",
+   "details": "The docblock lists the deliberately-global surfaces: `/proposals`, `/embeddings`, `/interceptors`, `/protection`, `/settings`, the vitals cards and the home substrate band. This PR adds `/services` as another adopter without updating the list. Add it, or reword the comment so it does not read as an exhaustive list."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 233030,
+  "completionTokens": 6775,
+  "cachedTokens": 129112,
+  "totalTokens": 239805
+ }
+}

@@ -1,0 +1,33 @@
+{
+ "pr": "4273",
+ "merge": "db4c3c5f4",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ConductorPage.test.tsx",
+   "line": 416,
+   "lineEnd": 426,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can the `MutationObserver` in the \"never commits the example\" test still deliver its records once the clock is fake?",
+   "details": "This test proves an absence: `sawExample` stays `false` unless the `MutationObserver` callback actually runs while \"Example only\" is in the DOM. Before this PR, a real 20 ms wait followed the render, so pending observer records had real event-loop time to be delivered before `observer.disconnect()`. Now `passTime(20)` only moves the fake clock and flushes `act`.\n\n`tests/dom-setup.ts` registers happy-dom before any fake clock is installed. If happy-dom schedules observer delivery on a timer reference it captured at that point, `advanceTimersByTime` does not drive it. Delivery would then depend on incidental real event-loop turns inside `act` and `findByText`. If records are not delivered before `disconnect()`, or arrive only after the example has gone, the test passes whatever the page does.\n\nI could not read happy-dom's source with my tools, so this is a question, not a claim that the test is vacuous. The PR reports that all 19 `ConductorPage` faults are still caught, but does not say whether one of them briefly showed the example between load and reading.\n\nPlease confirm that such a fault fails this case. If it does not, either keep this one case on the real clock (it costs 20 ms) or add a positive control that asserts the observer callback ran."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/ci/test-shard-weights.json",
+   "line": 8,
+   "side": "RIGHT",
+   "summary": "The new `post-merge-pull` weight (8300) is well below the 11.8 s CI median in the PR description, while the other changed weights are close to or above theirs.",
+   "details": "The PR's CI table gives these medians after the change, against the weights set here:\n\n| File | CI median | Weight |\n| --- | ---: | ---: |\n| `post-merge-pull` | 11.8 s | 8300 |\n| `session-tool-coverage` | 12.9 s | 13300 |\n| `ConductorPage` | 6.9 s | 8000 |\n| `ConversationView.windowing` | 5.6 s | 5700 |\n| `Credentials` | 0.8 s | 900 |\n\nOnly `post-merge-pull` is about 30% under its measured median. `planProcesses` in `scripts/run-tests-hooks.ts` feeds these values straight into `binPackFiles`, so an underweighted heavy file can attract extra files to its process and lengthen the step this PR wants to shorten. Correctness is not affected.\n\nWas 8300 taken from a different basis, such as a run on a faster machine or a deliberate normalisation? If not, set it on the same basis as the other four."
+  }
+ ],
+ "summary": "I found no blocking defect. The recorded-and-replayed update in `post-merge-pull.test.ts` checks each replayed command against the recording and runs all later commands on real git, and the 0.1 s cut-off in `formatSlowReport` still catches brief cases over half of a low default limit. Two non-blocking questions remain: whether the `MutationObserver` in the \"never commits the example\" test can still observe anything under the fake clock, and why the `post-merge-pull` weight is about 30% below its reported CI median. No task spec was supplied, so the SC and AT items cited in the description could not be checked against their source. I also could not run the tests, read happy-dom's source, or confirm the timing and fault-injection figures, and I read `ConductorPage.test.tsx` mainly through its diff. The PR can proceed.",
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 597666,
+  "completionTokens": 8696,
+  "cachedTokens": 452896,
+  "totalTokens": 606362
+ },
+ "promptChars": 107897
+}

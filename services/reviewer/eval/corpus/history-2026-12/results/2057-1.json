@@ -1,0 +1,72 @@
+{
+ "pr": 2057,
+ "merge": "b17bdb44fac04c507490aa371295ec4c2cdac4e4",
+ "run": 1,
+ "at": "2026-12-23T02:34:06.983Z",
+ "seconds": 73,
+ "files": 47,
+ "additions": 262,
+ "deletions": 114,
+ "diffChars": 53654,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core change is sound: a dedicated `src/cockpit/web/tsconfig.json` is wired into `bun run typecheck`, CI, pre-commit and `validate.typecheck`, and I found no regressions in the production type fixes. Three small issues block merge. The `validate.typecheck` changes have no automated check, and the PR's only recorded evidence for the rewritten explicit-workspace path is a failing AT-3 run; the `workspace` parameter description and the pre-commit section of `CONTRIBUTING.md` also still describe the old coverage. Non-blocking notes cover the undeclared `unified` import and an undocumented `lib` downgrade, and I flagged a pre-existing conditional-hook bug in `GoToActionButton` for follow-up. No task spec was provided, so no criteria were verified, and I could not run the type-checker or the tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/validate.ts",
+   "line": 557,
+   "lineEnd": 566,
+   "side": "RIGHT",
+   "summary": "Neither `validate.typecheck` behavior change has an automated check, and the PR's only recorded evidence for the single-workspace path is a failing run.",
+   "details": "This PR makes two behavior changes to `validate.typecheck`:\n\n1. Default mode now appends `src/cockpit/web`.\n2. The explicit-`workspace` branch was rewritten. It resolves to an absolute path, drops `-p`, and spawns the checker from inside the target directory instead of the repo root.\n\nNeither is guarded:\n\n- `src/adapters/shared/commands/validate.test.ts` covers only `discoverTypecheckWorkspaces`, `resolveValidateWorkspace`, `buildSessionDirResolver` and the param sets. It never exercises the new block or the rewritten branch.\n- In `scripts/smoke-validate-typecheck-workspaces.ts`, AT-2 asserts that `workspaces` includes `\".\"` and `\"services/reviewer\"`, but not `\"src/cockpit/web\"`. Deleting the whole new `if (existsSync(...))` block would leave both suites green. That silently reopens the gap this PR closes, because the block also skips without any signal when the tsconfig is missing.\n- The PR description says AT-3 (`workspace: \"services/reviewer\"`) **failed** and calls the cause out of scope (mt#2930). The diff now claims to fix that bug, but no passing run is recorded. The rewrite also changes the spawn cwd, so `bunx` now resolves `@typescript/native-preview` from `services/reviewer`, whose `package.json` does not declare it. That makes a real run worth having.\n\n**Fix:**\n- Add an AT-2 assertion that `clean.workspaces.includes(\"src/cockpit/web\")`. Alternatively, extract target selection into a pure function that returns the target list and unit-test it with the existing in-memory `WorkspaceFs`.\n- Re-run the smoke script and record AT-1/2/3 passing.\n- Update the PR description, which still says the relative-path bug is unfixed."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/validate.ts",
+   "line": 61,
+   "lineEnd": 64,
+   "side": "RIGHT",
+   "summary": "The `workspace` parameter description still gives the old default coverage and now disagrees with the command description updated in this PR.",
+   "details": "`typecheckParams.workspace.description` still reads: \"When omitted, typechecks the root tsconfig AND every workspace (packages/*, services/*) that declares its own `typecheck` script, reporting per-workspace errors.\"\n\nAfter this PR, omitting `workspace` also typechecks `src/cockpit/web`, which is neither under `packages/*`/`services/*` nor a package with a `typecheck` script. The command-level `description` was updated, but this one was missed. Agents read this text in the MCP tool schema when deciding what a default call covers, so the tool now gives two different answers.\n\n**Fix:** add `src/cockpit/web` to this description and regenerate `src/generated/completion-manifest.json` if it carries the option text."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "CONTRIBUTING.md",
+   "line": 300,
+   "side": "RIGHT",
+   "summary": "The Pre-commit Hooks section still describes the type-check step as a single `tsgo --noEmit` run, which this PR makes untrue.",
+   "details": "Step 4 of `## Pre-commit Hooks` reads: \"**TypeScript type checking** — `tsgo --noEmit` (~1.5s)\".\n\n`runTypeCheck()` in `src/hooks/pre-commit.ts` now runs two sequential checks: the root project, then `-p src/cockpit/web/tsconfig.json`. A contributor blocked by a `cockpit-web` failure who follows this line would run plain `tsgo --noEmit`, see it pass, and be unable to reproduce the failure. The PR updated the `bun run typecheck` comment earlier in this same file but missed this line.\n\n**Fix:** describe both targets, point to `bun run typecheck` as the local reproduction, and re-measure or drop the `~1.5s` figure."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/components/Prose.tsx",
+   "line": 28,
+   "side": "RIGHT",
+   "summary": "`PluggableList` is now imported from `unified`, which the root `package.json` does not declare.",
+   "details": "`unified` appears in neither `dependencies` nor `devDependencies` in the root `package.json`. The import resolves only because a transitive copy (via `react-markdown`/`remark-gfm`) is hoisted. It is type-only, so there is no runtime risk. However, a change in hoisting or a second `unified` major version could break the new typecheck gate or resolve to a mismatched type.\n\nEither declare `unified` as a dev dependency, or derive the type from the declared package, e.g. `NonNullable<Options[\"rehypePlugins\"]>` using the `Options` type from `react-markdown`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/tsconfig.json",
+   "line": 16,
+   "side": "RIGHT",
+   "summary": "The `lib` override also lowers the ECMAScript lib from `ESNext` to `ES2022`, but the comment says it only adds `DOM.Iterable`.",
+   "details": "The root `tsconfig.json` sets `\"lib\": [\"ESNext\", \"DOM\"]`. This file sets `[\"ES2022\", \"DOM\", \"DOM.Iterable\"]`, while its header comment describes the override as \"adds DOM.Iterable for browser iteration APIs\".\n\nThe lower ES level may be a deliberate browser target, but it is not stated. Any root-program module imported by the frontend is also checked under this different lib. Either use `ESNext` to match the comment, or document why `ES2022` was chosen."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/widgets/Agents.tsx",
+   "line": 650,
+   "side": "RIGHT",
+   "summary": "`GoToActionButton` calls `useEffect` after a conditional early return, so a row whose attach state changes between polls violates the Rules of Hooks.",
+   "details": "`GoToActionButton` returns early when `action.type === \"disabled\"` and calls `useEffect` only after that return.\n\n`resolveGoToAction` returns `disabled` for `attachState` values `\"detached\"` and `null`, and `focus`/`navigate` for `\"attached-external\"`/`\"in-cockpit\"`. Rows are keyed by `agent.sessionId` and the widget refetches every 5s, so the same component instance can move between these states. Going from disabled to enabled makes React throw \"Rendered more hooks than during the previous render\"; the reverse throws \"Rendered fewer hooks than expected\".\n\nThis PR edits `handleClick` in the same component but did not introduce the ordering, and a type-checker cannot detect it. Suggested follow-up: move `outcomeShowing` and the `useEffect` above the early return, and add a test that rerenders one row from `detached` to `attached-external`."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 436634,
+  "completionTokens": 9407,
+  "cachedTokens": 269117,
+  "totalTokens": 446041
+ }
+}

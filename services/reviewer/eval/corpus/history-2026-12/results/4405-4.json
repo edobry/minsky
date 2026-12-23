@@ -1,0 +1,61 @@
+{
+ "pr": 4405,
+ "merge": "9fe9b4ccae2151fe2b62764dd62a45624abbfc92",
+ "run": 4,
+ "at": "2026-12-23T02:37:50.269Z",
+ "seconds": 65,
+ "files": 32,
+ "additions": 1848,
+ "deletions": 76,
+ "diffChars": 117339,
+ "event": "REQUEST_CHANGES",
+ "summary": "The routing, the sign-in handling and the checksum-verified download are carefully built, and the PR includes a detailed rehearsal run. I found no blocking defect in the code. One documentation gap blocks: `deploy/minikube/DEPLOY.md` still promises a gap of \"some seconds\" and a timer that starts after the migrations, while the new `prepare` init container can add a download of several minutes after the old pod has ended. Non-blocking points are the missing claim and egress rules when `deploy.ts` runs on an older cluster, an open question about self-updates of `claude`, a duplicated settings list and an outdated line in the description. No task spec was provided, so no criteria were verified. I did not read `review-worker.ts`, `server.ts` or `sweeper.ts` beyond the diff.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/DEPLOY.md",
+   "line": 38,
+   "lineEnd": 54,
+   "summary": "`DEPLOY.md` still describes a swap without the new `prepare` init container, so its statements on downtime and on the rollback timer are now wrong.",
+   "details": "This PR adds a second init container, `prepare`, after `migrate` (`deploy/minikube/chart.ts`, `initContainers`). It runs in the Reviewer's real pod, after the old pod has ended, because the strategy is `Recreate`. It waits up to about 30 s for services. When the pinned version changes or the claim is empty, it then downloads about 350 MB with a 5-minute timeout (`DOWNLOAD_TIMEOUT_MS` in `claude-program.ts`). The PR updated the `PREPARE_MS` comment in `deploy.ts` for this, but not the operator document.\n\nSentences in `DEPLOY.md` that are now false:\n\n- \"Between the end of the old pod and the start of the new one nothing answers for some seconds.\" On the first start, or after any bump of `CLAUDE_PROGRAM.version`, the gap also contains the download. By the PR's own comment that can last \"five and a half minutes\".\n- \"does not answer within three minutes after its migrations are applied\". The three-minute timer in `Deploy.arrives()` starts at the pod condition `Initialized`, which now comes after `prepare`, not after the migrations.\n- \"The migrations themselves may take 20 minutes.\" That budget (`PREPARE_MS`) is now shared with the wait and the download.\n- Step 2, \"Then it ends, pending Reviewer migrations are applied, and the new version starts\", leaves out the fetch.\n\n**Fix:** mention the `prepare` step in **Swap**, say that the three minutes start after both init containers, and state the longer gap when the `claude` version changes."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/chart.ts",
+   "line": 272,
+   "lineEnd": 284,
+   "summary": "`deploy.ts` replaces only the Deployment, so a cluster installed before this change would get a pod that needs a claim and egress rules it does not have.",
+   "details": "The new pod template mounts the claim `reviewer-claude` and needs egress to `api.anthropic.com` and `downloads.claude.ai`. `Deploy.once()` only runs `kubectl replace` on the Deployment from `renderService()`. It creates neither the claim nor the updated `CiliumNetworkPolicy`.\n\nThe trial pod cannot catch this, because `trialPod()` drops the init containers and the claims. On an older cluster the old Reviewer would be stopped, the new pod would stay Pending until `PREPARE_MS` (20 minutes) runs out, and then the deploy would roll back.\n\nRepeating `install.ts install` creates the missing claim. It does not update an existing network policy, because it only creates objects that are absent (`lacks`).\n\nThe PR says the chart is installed nowhere, so nothing breaks today. The same trap returns with every later change to claims or egress. A follow-up could make `deploy.ts` check before the swap that the claims the manifest names exist, and return that as a reason not to deploy."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/claude-program.ts",
+   "line": 16,
+   "lineEnd": 23,
+   "summary": "NEEDS VERIFICATION: can the pinned `claude` program update itself inside the pod, now that `downloads.claude.ai` is reachable?",
+   "details": "The PR says that \"a new version comes only through a pull request\". The Reviewer's mount of `/opt/claude` is read-only, so the pinned file itself cannot be replaced.\n\nHowever, `HOME` is the writable `/tmp`, and the Reviewer's own egress rules now allow `downloads.claude.ai`. `buildClaudeChildEnv()` passes only an allowlist, which contains no switch against automatic updates. Setting one in the chart would therefore not reach the child either.\n\nI could not verify whether `claude -p` in 2.1.353 tries a background update in this setup. If it does, reviews could each download about 350 MB into the `/tmp` `emptyDir`. Was this checked in the rehearsal, for example by looking at `/tmp` after several reviews? If it is possible, have `buildClaudeChildEnv()` set the program's documented switch explicitly."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/reviewer-settings.ts",
+   "line": 235,
+   "lineEnd": 239,
+   "summary": "`CLAUDE_ONLY` is a second, hand-kept list of names that `REVIEWER_SETTINGS` already defines.",
+   "details": "`reviewerEnvironment(false)` leaves out the names in `CLAUDE_ONLY`. A Claude setting added later to `REVIEWER_SETTINGS` as a `value` or `secret` would reach the lab chart unless someone also remembers this list. A required secret added that way would keep the lab pod from starting.\n\nA marker on the entry itself, such as `claude: true` on the `Setting`, would keep one source of truth. I found no other copy of this list in the file."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-background-ask-wait.ts",
+   "line": 65,
+   "summary": "The PR description lists a change to this file that is not in the diff.",
+   "details": "The description says that one line in `scripts/verify-background-ask-wait.ts` repairs main's lint check. The diff does not contain this file. At the head commit the `eslint-disable-next-line custom/require-isolated-service-start` line is present, so it probably reached main another way and dropped out of this diff after a merge. Please remove that point from the description, so that the merge record matches the change."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 402896,
+  "completionTokens": 7742,
+  "cachedTokens": 271249,
+  "totalTokens": 410638
+ }
+}

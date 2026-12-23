@@ -1,0 +1,72 @@
+{
+ "pr": 4081,
+ "merge": "04dd8af4701839ce55dd05d8f1474dd50d7eb34c",
+ "run": 1,
+ "at": "2026-12-23T02:46:35.240Z",
+ "seconds": 96,
+ "files": 13,
+ "additions": 1928,
+ "deletions": 10,
+ "diffChars": 77097,
+ "event": "REQUEST_CHANGES",
+ "summary": "The enrollment flow is careful about PKCE, state, nonce, subject matching and durable intent before spending a token, but two issues should be fixed before merge. First, `getAccessToken()` now joins in-flight refreshes in the existing non-exclusive mode, so one failed forced refresh can fail concurrent reviews, contrary to the claim that existing launches are unchanged. Second, when a rejected grant cannot be revoked, the command reports a plain `failed`, hiding a possibly live grant for the wrong account. Non-blocking notes cover permanent fencing on transient failures, a possible `fsGroup` mode conflict, missing automated tests for `ownSubscription()`, and a response race on failure. Coverage gaps: I did not inspect `providers.ts` to confirm it resolves the same token path as the owned store, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/openai-subscription-auth.ts",
+   "line": 240,
+   "lineEnd": 241,
+   "side": "RIGHT",
+   "summary": "`getAccessToken()` now joins any in-flight refresh on every deployment, so one failed forced refresh also fails concurrent reviews in the existing non-exclusive mode.",
+   "details": "The new first line of `getAccessToken()`, `if (inFlight) return inFlight;`, is not gated on `store.exclusivePlan`. Before this PR, a caller whose stored token was still inside its expiry window got that token back even while another caller's `forceRefresh()` was running. Now every caller waits on that refresh and inherits its rejection.\n\n**Failure scenario (legacy file store, `REVIEWER_EXCLUSIVE_SUBSCRIPTION` unset):**\n1. Review A gets a 401, and `createResponsesChatClient` calls `tokens.forceRefresh()`.\n2. The token endpoint returns a 5xx or times out (up to 30s).\n3. Review B calls `getAccessToken()` during that window with a stored token that has not expired.\n4. Previously B proceeded. Now B blocks for up to 30s and then throws. `create()` awaits `getAccessToken()` outside its retry loop, so the error is not retried.\n\nThe same function also applies `redirect: \"error\"` (line 160) to legacy refreshes. A 200 with an unparseable body now throws a generic `Invalid renewal response` there too.\n\nThe PR description says \"Existing launches remain unchanged unless explicitly opted in\". That is not true for this shared module, and the changes are neither documented nor tested for the legacy path.\n\n**Fix:** gate the join on exclusive mode, e.g. `if (store.exclusivePlan && inFlight) return inFlight;`. Add a legacy-mode test where a fresh stored token is returned while a forced refresh is pending and then fails. Either gate `redirect: \"error\"` the same way or state it as an intended change for all launches."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/subscription-authorization.ts",
+   "line": 272,
+   "lineEnd": 281,
+   "side": "RIGHT",
+   "summary": "When an issued grant fails validation and its revocation also fails, the failure is swallowed and the operator sees only `failed`, the same as a denied consent.",
+   "details": "After a successful code exchange, `exchangeAuthorization` can reject the grant for a wrong account, scope or nonce. It then calls `revokeAuthorization` and discards any failure in an empty `catch`. The rethrown error carries only the validation code.\n\n`enrollmentHandler` (`services/reviewer/src/subscription-enrollment.ts:60`) then sees `grant === undefined`, skips its own revoke branch, and reports `\"failed\"`. Its bare `catch {` also drops the `SubscriptionAuthorizationError.code`.\n\n**Failure scenario:** the operator approves with the wrong ChatGPT account and the revoke endpoint times out. A live refresh token for the wrong account now exists at the provider. The command logs `failed`, which is exactly what it logs for `access_denied`, a cancelled window or a 400 from the token endpoint.\n\nThe `Result` type already has `\"revocation-unconfirmed\"` for this situation, but it is only reachable when `save` fails. The README tells the operator to revoke in ChatGPT settings \"if uncertain\", yet the output never signals that uncertainty. The existing test `a failing revocation still reports the original failure` locks in the loss of this information.\n\n**Fix:** return the cleanup outcome as structured data, for example a `revocation: \"confirmed\" | \"unconfirmed\" | \"not-needed\"` field on `SubscriptionAuthorizationError`. Have `enrollmentHandler` map it to `revoked` or `revocation-unconfirmed`, and pass the fixed, secret-free `code` through `finish`. Assert on the result passed to `finish`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/openai-subscription-auth.ts",
+   "line": 171,
+   "side": "RIGHT",
+   "summary": "Any transient renewal failure (DNS, 429, 503) permanently fences the volume, and the error drops the HTTP status that would explain it.",
+   "details": "In exclusive mode the marker is written before the request. Every non-OK response or transport error then leaves it armed. A brief network outage or a 503 at renewal time therefore requires disconnecting the registration in ChatGPT settings, retiring the volume and enrolling again. The README documents this as deliberate, so I am not blocking on it, but the operational cost is high for a recurring renewal.\n\nTwo follow-ups are worth considering:\n- `throw Error(\"Plan renewal failed\")` omits `response.status`. The status is not secret, and it separates `invalid_grant` from a provider outage. A structured error with a `status` field would carry it.\n- Decide whether an explicit rejection such as 429 can safely disarm the marker, since the refresh token may not have been spent. This needs confirmation of the provider's behavior."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/subscription-owner.ts",
+   "line": 72,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the exact `0700` directory check reject volumes where Kubernetes applies `fsGroup`?",
+   "details": "`assertPrivateEntry` compares `entry.mode & 0o7777` with exactly `0o700`, so a setgid bit fails the check. The repo's chart sets `fsGroup: uid` on the Reviewer pod (`deploy/minikube/chart.ts`, `workload()`). On volume types where Kubernetes applies `fsGroup`, the volume root normally becomes setgid, and on Linux a new `/state/minsky` inherits that bit as `02700`. Ownership would then fail with `Unsafe subscription storage`.\n\nThe reported Minikube smoke passed, so its `standard` storage class apparently does not trigger this. I could not test other provisioners. If it is a real case, either ignore `S_ISGID` for directories or state the restriction in the README storage requirements. The check fails closed, so this is an availability problem and not an exposure."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/subscription-owner.ts",
+   "line": 113,
+   "side": "RIGHT",
+   "summary": "`ownSubscription()`, which holds the real lock, marker, fsync and recovery wiring, has no committed automated test.",
+   "details": "The new tests cover `recoverPending`, `publishEnrollment`, `requireGrant` and `assertPrivateEntry` with in-memory fakes. Nothing committed exercises the SQLite `BEGIN EXCLUSIVE` contention, creation of the `.renewing` marker, refusal to start when the marker exists, or `finishRenewal` ordering on a real filesystem. The PR relies on manual smoke runs for these, so a later regression in the single-owner guarantee would not be caught by CI.\n\nThe obstacle is that `exclusiveSubscription` requires `XDG_CONFIG_HOME === \"/state\"` and `owner` is module state. Extracting a function that takes a directory and uid and returns the owned store would let a test use a temp directory and a second process."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/subscription-enrollment.ts",
+   "line": 110,
+   "side": "RIGHT",
+   "summary": "On failure, `server.stop(true)` may close the browser's connection before the 400 response is delivered.",
+   "details": "`enrollmentHandler` calls `flow.finish(status)` before it returns `invalid()`. `finish` resolves `done.promise`, and `enroll()` then calls `server.stop(true)`, which closes active connections. The operator may see a connection reset instead of \"Invalid or expired sign-in\". I did not run this, so the exact ordering is unconfirmed. A graceful `server.stop()` with a short deadline before forcing closure would avoid the race."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 398641,
+  "completionTokens": 11771,
+  "cachedTokens": 276377,
+  "totalTokens": 410412
+ }
+}

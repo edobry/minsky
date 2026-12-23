@@ -1,0 +1,28 @@
+{
+ "id": 44,
+ "variant": "full",
+ "pr": 4080,
+ "at": "2026-12-23T06:56:08.080Z",
+ "seconds": 16,
+ "verdict": "REAL-SERIOUS",
+ "kind": "error-handling",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: error-handling | In scripts/reviewer-forward.ts, `release()` (line 367) uses its reason only when `this.route` is set, and the route is set only at the end of `admit()`, so the reasons at lines 252, 300, 305 and 322 are never logged before the first route. No other path reports the cause: `tick()` drops the caught error, `step()` returns silently at line 268 for null, zero or multiple pods, both real kubectl spawns use `stderr: \"ignore\"`, and `/ready` says only `not routed`. A missing kubectl, wrong context or denied RBAC therefore retries indefinitely with no output while `/health` returns 200, and `main()` and docs/reviewer-forward.md offer no preflight check or diagnostic. The file is new in this change, and the tests assert only the unrouted state, not that a cause is reported.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/reviewer-forward.ts",
+   "line": 367,
+   "side": "RIGHT",
+   "summary": "Failure reasons are dropped whenever no route exists, so a permanent startup misconfiguration is silent.",
+   "details": "`release(reason)` uses `reason` only via `if (this.route) this.unroute(this.route, reason)`. `this.route` is assigned only at the end of `admit()`, so before the first route the reasons passed from `tick()`, `establish()` and `admit()` are never logged. `tick()` also drops the caught error, `step()` returns silently when the pod list is null, empty or has several entries, and both real kubectl spawns ignore stderr. With kubectl missing, a wrong context or denied RBAC, the bridge retries indefinitely with no log line, `/health` returns 200 `ok` and `/ready` returns only 503 `not routed`. Suggested fix: keep a fixed, non-sensitive unrouted reason as bridge state, log it when it changes, and return it in the `/ready` 503 body. Also distinguish a failed pod listing (`pods === null`) from a changed pod, which is currently logged as `pinned pod changed`."
+  }
+ ],
+ "fileToolCalls": 3,
+ "usage": {
+  "promptTokens": 45400,
+  "completionTokens": 1822,
+  "cachedTokens": 18219,
+  "totalTokens": 47222
+ }
+}

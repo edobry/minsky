@@ -1,0 +1,57 @@
+{
+ "pr": 4397,
+ "merge": "10759c16c291afe02c6fae88301f8800f40126dd",
+ "run": 1,
+ "at": "2026-12-23T02:52:46.223Z",
+ "seconds": 55,
+ "files": 16,
+ "additions": 353,
+ "deletions": 27,
+ "diffChars": 25831,
+ "event": "REQUEST_CHANGES",
+ "summary": "The shared `sendOnce` guard covers Send, Confirm, Defer and Escalate, releases on both success and failure, and is tested for all twelve ordered pairs. One defect blocks: `MARKER_BLOCK` ends at the first triple backtick even inside the JSON string, so such a suggestion is cut in half, raw JSON leaks into the message, and the prose after it renders as a code block. That input rendered intact before this PR. The other findings are two inaccurate comments and a question about a possibly unused export. No task spec was supplied, so no criteria were verified; I also did not view the screenshots, the first part of `ConversationView.tsx`, or all of the cockpit docs.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/lib/resolve-proposal.ts",
+   "line": 67,
+   "lineEnd": 70,
+   "side": "RIGHT",
+   "summary": "A suggestion whose text contains triple backticks is cut in the middle: raw JSON leaks back into the message and the prose after it becomes a code block.",
+   "details": "`MARKER_BLOCK` ends at the first run of three backticks anywhere, including inside the JSON string. Markdown closes a fence only on a line of its own. `wordResolveProposals` now cuts and rewrites the message at that wrong boundary, so the mismatch becomes visible.\n\nTrace for this reply, which is valid JSON:\n\n````text\n```minsky-resolve-proposal\n{\"optionLetter\": \"B\", \"rationale\": \"run ```bun test``` first\"}\n```\nAfter.\n````\n\n1. The match stops at the backticks before `bun test`. The body is `{\"optionLetter\": \"B\", \"rationale\": \"run `, so `parseResolveProposal` returns `null`.\n2. `inWords` prints \"could not be read. It sent:\" followed by only that truncated half.\n3. The remainder, ``bun test``` first\"}``, is appended as unescaped Markdown.\n4. The real closing fence is now an *opening* fence. `After.` and everything up to the next fence renders inside a `<pre>`, which scrolls sideways.\n\nBefore this PR, Markdown rendered the same reply as one intact code block with `After.` as normal prose. This is therefore a regression for that input. It also contradicts the PR's claim that \"a block that does not parse is shown as typed, wrapping\". Rejection by the shared parser is existing behaviour; the wrong cut is new.\n\nSuggested fix: when the located block does not parse, extend its end to the next closing fence on its own line (`\\n```` followed by optional spaces and end of line), or to the end of the text if there is none. Keep the current boundary when the parser accepts the block, so the two still agree. Add a `wordResolveProposals` test with backticks in the rationale and prose after the block, asserting that the whole body is shown and the trailing prose is untouched."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/AskPage.tsx",
+   "line": 109,
+   "lineEnd": 115,
+   "side": "RIGHT",
+   "summary": "The `sendOnce` comment says it is \"the one way a request leaves this page\", but the credential form's Save bypasses it.",
+   "details": "For a credential-request ask, `AskDetail` renders `CredentialRequestForm`. Its `handleSave` calls its own `addMutation.mutate(...)`, guarded only by `addMutation.isPending` and `callerBusy`. Both are render-time values, which is the late-publish problem that `sendingRef` exists to avoid. Save followed by Defer, Escalate or Decline before a re-render can still send two requests. Defer and Escalate also never learn that a save is pending, because `acting` does not include it.\n\nThe PR scopes itself to four controls, so guarding Save is follow-up work. The comment should be narrowed to those four controls so a later reader does not assume the credential path is covered."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/resolve-proposal.ts",
+   "line": 124,
+   "side": "RIGHT",
+   "summary": "The comment \"The parser takes the last block that reads\" misstates what `parseResolveProposal` does.",
+   "details": "`parseResolveProposal` takes the last *closed* marker block and returns `null` if that one is invalid. It does not fall back to an earlier block that reads. For a valid B block followed by a closed malformed block, there is no card from that message at all.\n\nThe code is still correct, because `cardBlockId` equals `block.id` only when the last closed block parsed. That is the actual invariant, and the comment should state it. As written, it invites someone to rely on a fallback that does not exist."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/resolve-proposal.ts",
+   "line": 56,
+   "lineEnd": 61,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does `findLatestResolveProposal` still have a production consumer?",
+   "details": "`EntityThreadPanel.tsx` was a consumer and now imports `findLatestResolveProposalBlock` instead. In the files I read, the only remaining user of the old wrapper is `resolve-proposal.test.ts`. I had no repository-wide search, so I could not confirm this. If nothing else uses it, consider removing the wrapper and pointing its tests at `findLatestResolveProposalBlock`, so the tests cover the function the panel runs."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 306167,
+  "completionTokens": 6336,
+  "cachedTokens": 204955,
+  "totalTokens": 312503
+ }
+}

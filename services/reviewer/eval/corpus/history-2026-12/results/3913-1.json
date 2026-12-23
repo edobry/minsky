@@ -1,0 +1,44 @@
+{
+ "pr": 3913,
+ "merge": "2daaa23090a56621c292192a7d539e0bcca6486c",
+ "run": 1,
+ "at": "2026-12-23T05:18:52.793Z",
+ "seconds": 49,
+ "files": 9,
+ "additions": 84,
+ "deletions": 28,
+ "diffChars": 14955,
+ "event": "REQUEST_CHANGES",
+ "summary": "Pointing the restart instruction at the launchd job is the right correction, and the README, `DEPLOY.md` and platform docs are consistent with it. Three issues block merge. The health-down alert gives only a `kickstart` command, which fails when the job is gone after a reboot or logout. The `LocalDeploymentConfig` field docs still describe the old `startCommand` and `workingDirectory` semantics. The PR body cites a monitor test file that does not exist at HEAD, and no monitor run output is provided. I could not verify the out-of-repo launchd state or log path.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/post-deploy-health-monitor.ts",
+   "line": 374,
+   "summary": "The health-down alert now gives a command that cannot work when the launchd job is missing, which is the outage a keep-alive job is most likely to leave for a human.",
+   "details": "`formatHealthDownDetails()` renders `restartHint` as the alert's **Action**: \"This service runs locally; on the machine that runs it, restart it with `launchctl kickstart -k gui/$(id -u)/local.minsky.reviewer` ...\".\n\n`kickstart` acts only on a job that is already loaded. This PR's own README says the job is created with `launchctl submit`, \"which does not survive a reboot or logout\", and that launchd already restarts the process whenever it exits. An ordinary process exit therefore heals itself. A sustained `health-down` is then likely to mean the Mac rebooted or the user logged out, so the job no longer exists and `kickstart` fails because there is no such service.\n\nThis is a regression for that case: the previous `bun scripts/local-start.ts` hint did bring the service back after a reboot. The caveat was added to `DEPLOY.md`, the README and `docs/deployment-platforms.md`, but not to the alert, which is what an operator reads during an outage.\n\n**Fix:** carry the missing-job path in the alert. For example, add an optional field to `LocalDeploymentConfig` (such as a recovery note or runbook path) and render it in `restartHint`: \"if the job is not loaded, recreate it per `services/reviewer/README.md#running-it-under-launchd`\"."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/shared/src/deployment/config.ts",
+   "line": 102,
+   "lineEnd": 105,
+   "summary": "The `LocalDeploymentConfig` contract still defines `startCommand` as a start command run from `workingDirectory`, which this PR makes false in both the config and the rendered messages.",
+   "details": "The type that defines these fields was not updated. It still says:\n\n- `startCommand`: \"Command that starts the service, run from `workingDirectory`.\"\n- `workingDirectory`: \"Repo-relative directory the command runs from.\"\n\nAfter this PR, the only local target sets `startCommand` to a restart of an already loaded job. It does not start the service when the job is absent, and it does not depend on a directory.\n\nThe PR also removed the \"from `<workingDirectory>`\" wording from `LocalRestartRequiredError`, the hook reminder and the monitor hint. Anyone who follows the documented contract with a relative command, such as `bun scripts/local-start.ts` (still the fixture in `adapter.test.ts`), now gets instructions that never say where to run it. The renderers and the type disagree about what the fields mean.\n\n**Fix:** update these doc comments to the new semantics: `startCommand` is the command that restarts the running service and must be runnable from any directory, and `workingDirectory` identifies the checkout to update. Renaming the field to `restartCommand` would be clearer still."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/post-deploy-health-monitor.ts",
+   "line": 374,
+   "summary": "The changed health monitor has no run evidence, and the monitor test file the PR body cites does not exist at HEAD.",
+   "details": "The PR body's Round 1 evidence lists `scripts/post-deploy-health-monitor.test.ts` in its `bun test` command, and Round 2 claims \"monitor, hook and deployment tests: 376 pass\". At HEAD, `read_file` returns `not_found` for `scripts/post-deploy-health-monitor.test.ts`. The `scripts/` listing contains only `post-deploy-health-monitor.ts` and `smoke-post-deploy-health-monitor.ts`, and `tests/scripts/` has no monitor test either. The passing counts therefore cannot include a test from the cited file, and I found no test of the changed `restartHint` string.\n\nThe `packages/domain/src/deployment/monitor-*.test.ts` files exist, but this string is built in `discoverServices()` inside the script itself. The smoke script has its own copy of `discoverServices()` that never reads `restartHint`, so it does not cover the change.\n\nThis is a health-check script that probes an external service, and the \"Live evidence\" section shows only `launchctl print` output, not a monitor run.\n\n**Fix:** correct the evidence claim, and include redacted output from a `DRY_RUN=true` monitor run plus the rendered `health-down` body for the reviewer. Exporting a pure function that returns the hint from a local config would let a test assert on its return value."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 481378,
+  "completionTokens": 6040,
+  "cachedTokens": 368672,
+  "totalTokens": 487418
+ }
+}

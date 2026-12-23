@@ -1,0 +1,32 @@
+{
+ "pr": "4245",
+ "merge": "f5e38243e",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/pr-validation.ts",
+   "line": 110,
+   "lineEnd": 112,
+   "summary": "A first line such as `Reverts: <title>` or `Note: <title>` is still deleted, although the prefix makes it more than a copy.",
+   "details": "`removeRepeatedTitle` compares `normalizeTitleText(line)` with the normalized title, and the normalizer strips any `word:` prefix through `/^[a-z]+!?:\\s*/i`. With the title `fix(mt#4747): Keep label lines in PR text`, a first body line of `Reverts: Keep label lines in PR text` normalizes to the same text and is removed. The word `Reverts:` carries meaning the title does not.\n\nThe PR description discloses this as a residual, and the removal now appears in the logged warnings and in the returned `body`. It also needs the whole title on the first line, so I am not blocking on it.\n\nSuggested follow-up: in the deletion path, strip a prefix only when its word is a known conventional-commit type. `pr-create-command.ts` already imports from `@minsky/domain/git/conventional-commit-types`, which looks like the natural source for that list. No test pins the current residual behavior either way."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/session/pr-validation.ts",
+   "line": 91,
+   "lineEnd": 92,
+   "summary": "The commit-msg hook still rejects commit bodies whose first line merely quotes, or is a fragment of, the title.",
+   "details": "`isDuplicateContent` keeps the two-way substring match. `CommitMsgHook.validateTitleDuplication` in `src/hooks/commit-msg.ts` turns a match into a failed commit.\n\nWith the title `fix(mt#4747): Keep label lines in PR text`, a commit body whose first line is `PR text`, `label`, or `Keep label lines in PR text, and explain why.` is still refused as a duplicated title. The new tests list these same strings as lines that are not copies of the title, but only for `sanitizePrBody` and `preparePrContent`.\n\nThe PR fixes only the empty-normalization case for the hook and says the substring match stays for reporting callers. This behavior predates the PR. A follow-up could use the same equality rule in the hook."
+  }
+ ],
+ "summary": "I found no blocking defects. The cleanup now removes only a first non-blank line that starts at the margin and equals the normalized title, and the empty-normalization bug in `isDuplicateContent` is fixed for the commit-msg hook as well. I traced the returned `body` through `sessionPrImpl` to the GitHub create call, and it matches what is sent, as the new documentation says. Two items do not block: a first line such as `Reverts: <title>` is still removed (disclosed in the PR), and the commit-msg hook still rejects first lines that only quote or partly match the title (pre-existing). I did not run the tests, no task spec was supplied to verify against, and the PR itself states that the stored text on GitHub is unverified until after deployment.",
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 363137,
+  "completionTokens": 4193,
+  "cachedTokens": 261922,
+  "totalTokens": 367330
+ },
+ "promptChars": 62606
+}

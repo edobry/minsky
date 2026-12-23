@@ -1,0 +1,73 @@
+{
+ "pr": 4033,
+ "merge": "5c7f6241ac453dd49e6b04c2aabb3dc9caf28e87",
+ "run": 1,
+ "at": "2026-12-23T04:07:48.870Z",
+ "seconds": 52,
+ "files": 14,
+ "additions": 1051,
+ "deletions": 101,
+ "diffChars": 72327,
+ "event": "REQUEST_CHANGES",
+ "summary": "The two Python profiles and the allowlisted `--before` baseline are well structured, but the shared pytest counting change has an effect the PR does not account for. It also applies to the reference-with-original-tests run, so import-level obsolete-test conflicts that `preflight.md` calls usable are now rejected as empty. The committed openlibrary 322d7a46 record (65 tests, then 1) appears to come from the old counting, so its rejection reason and the README explanation would not reproduce. The memory-limit comment also cites measured peaks that do not exist. These three need fixing before merge; no task spec was supplied, so no criteria were verified, and claims about Docker image contents could not be checked.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/development.py",
+   "line": 71,
+   "lineEnd": 74,
+   "side": "RIGHT",
+   "summary": "The new executed-count rule also gates the reference-with-original-tests run, so import-level obsolete-test conflicts are now rejected as \"empty\" instead of flagged `obsolete-test`.",
+   "details": "`executed_tests()` now returns 0 for a pytest run that only errors at collection. `run_tests()` in `evals/agent/task_preflight.py` raises `Failed('Empty or unreadable test run ...')` on `if not n`. `container_checks()` calls it for all three public runs: `unchanged`, `reference, original tests` and `reference, updated tests`.\n\nFor the middle run, a collection error is a legitimate outcome. If the reference renames or removes a symbol that the original test module imports, that module cannot be collected until the grading patch replaces it. `evals/pilot/preflight.md` §Obsolete-test conflicts describes this case: \"A reference solution sometimes changes an interface that an original test still uses, and the grading patch replaces that test ... The task stays usable.\" Before this PR the error counted as executed, the file landed in `obsolete_test_files_runtime`, and the preflight continued. Now a pytest task whose public modules all fail to import under the reference is rejected before `runtime_obsolete` is computed.\n\nThis PR's own data contains the case. The 322d7a46 record has `public_unchanged.executed: 65`, then `public_reference_original` with `exit: 1, executed: 1` for the same unmodified test file.\n\nThe code comment and step 5 of `preflight.md` justify the rule only for a run that should have executed tests, but the guard sits on every caller. The new tests cover `executed_tests()` alone, never `run_tests()` or `container_checks()` with a collection error on the reference/original run.\n\nSuggested fix: keep the strict count for `unchanged` and `reference, updated tests`. For `reference, original tests`, accept a readable summary with zero executed tests when `failing_files` is non-empty, so it is still recorded as an obsolete-test conflict. `missing_evidence()` in `evals/agent/hard51.py` also requires a truthy `executed` for `public_reference_original`, so it needs the same adjustment. Add a test for this path."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/pilot/preflight/instance_internetarchive__openlibrary-322d7a46cdc965bfabbf9500e98fde098c9d95b2-v13642507b4fc1f8d234172bf8129942da2c2ca26.json",
+   "line": 17,
+   "lineEnd": 23,
+   "side": "RIGHT",
+   "summary": "The 322d7a46 record appears to have been produced by the old counting logic, so its recorded rejection reason would not reproduce with the code in this PR.",
+   "details": "The record shows `public_reference_original: {exit: 1, executed: 1, failing_files: [test_update_work.py]}`. The same original file ran 65 tests on the unchanged checkout, and the grading patch had not yet been applied. A drop from 65 to 1 with that file failing is the signature of one collection error counted as a test (`1 error in ...`).\n\nUnder this PR's `executed_tests()` that run returns 0. `run_tests()` would then raise `Empty or unreadable test run (reference, original tests)`, and Harbor would never start. The committed reason, `Verifier executed no tests for nop`, is only reachable if that step passes.\n\nThis makes several committed claims inconsistent with the shipped code:\n- the `preflight_reasons` and `receipt` for this row in `evals/hard51/inventory.json`;\n- the README text \"every development check passes\" and its explanation that this is \"a different gate from ansible b748edea's\";\n- the PR description's account of the same row.\n\nRegenerating the inventory does not detect this, because it only copies the record, and `stale_field()` is applied only to `supported` records.\n\nSuggested fix: settle the reference/original semantics (see the finding on `development.py`), rerun the preflight for 322d7a46 with the final code, and update the record, inventory and README to match."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/profile.py",
+   "line": 153,
+   "lineEnd": 154,
+   "side": "RIGHT",
+   "summary": "The comment justifying the 3 GiB limit cites \"measured peaks recorded in pilot/preflight.md\", but no such measurements exist.",
+   "details": "The new comment says `3 GiB pending the measured peaks recorded in pilot/preflight.md`. I read `evals/pilot/preflight.md` at HEAD and it contains no memory peaks for any repository. This PR's `evals/hard51/README.md` says the opposite: \"no peak was recorded\". The PR description also says the records don't capture a peak.\n\nThe Element Web limit in the same comment block rests on real measurements after an OOM incident, so a reader will take this pointer as equivalent evidence. The fix is one line: state that 3 GiB is unmeasured, and that every preflight development command completed within it without an OOM kill."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/hard51/README.md",
+   "line": 101,
+   "side": "RIGHT",
+   "summary": "README prose left from the previous change now contradicts the updated table and the baseline definition.",
+   "details": "Directly under a table reporting 8 supported tasks, the text still reads \"The four supported tasks are ansible d33bedc4, d62496fe, de5858f4 and e9e60012\". The following paragraph then adds \"Four more\". Rewording to \"Four of the eight supported tasks are ansible ...\" would fix it.\n\nThe file's introduction also still describes `before.json` as \"the toolchains that existed before this change (no asset roots, no ansible profile)\". The baseline is now pinned to pre-mt#5461 and also excludes Open Library and qutebrowser, so \"this change\" is ambiguous."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/hard51/README.md",
+   "line": 165,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: were the Open Library and qutebrowser images actually checked for pyflakes, pylint and mypy?",
+   "details": "The Limits entry was widened from ansible to all three Python repositories: \"the images carry no pyflakes, pylint or mypy\". Nothing in the diff or the preflight records shows this was checked in the four Open Library images or the qutebrowser image. I could not verify it, because the image contents are outside the repository.\n\nThis claim is the stated reason for using only a syntax compile as the project check. If any image does ship a linter, the weaker check is a choice rather than a constraint. Please confirm how it was established, or limit the statement to the images that were inspected."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/development.py",
+   "line": 50,
+   "side": "RIGHT",
+   "summary": "`colocated` is true for every repository with a `PUBLIC_TEST` pattern, including ansible and qutebrowser, whose tests are not co-located.",
+   "details": "The flag is computed as `PUBLIC_TEST.get(repository) is not None`. The comment above it says \"Such a repository has no separate test root\", which is false for ansible (`test`) and qutebrowser (`tests`).\n\nIt is harmless today because their patterns only match paths already under their separate test roots. But `PUBLIC_TEST` selects which grading files are public, and using it as a layout flag means a future pattern that matches inside an editable root would silently widen what `./dev test` accepts. Deriving the flag from the layout (no root outside `editable`, plus a pattern) would make the code match its comment."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 154013,
+  "completionTokens": 6470,
+  "cachedTokens": 71082,
+  "totalTokens": 160483
+ }
+}

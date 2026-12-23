@@ -1,0 +1,65 @@
+{
+ "pr": 4275,
+ "merge": "e851f23b5b6375c972a78ec2cfd1e9dff5a62c60",
+ "run": 3,
+ "at": "2026-12-23T02:39:09.932Z",
+ "seconds": 71,
+ "files": 9,
+ "additions": 571,
+ "deletions": 25,
+ "diffChars": 33248,
+ "event": "APPROVE",
+ "summary": "The change addresses both halves of the silent-hang failure: the reaper no longer closes a session with a request in progress, and the shim turns a cleanly closed stream with no reply into a `connection-lost` error without retrying. I found no blocking defects. Excluding `idle_timeout` from the process-wide shutdown flag is correct and is tested. Five non-blocking findings remain: no visible upper bound on a session held by a half-open connection, serial notices in `close()`, an inaccurate `closeCauses` comment, a possible duplicate reply for batched requests, and a muddled paragraph in the cadence rule. No task spec was supplied, so I reviewed against the PR description only. I did not run the tests, and I did not read all of ADR-038 or the Railway deployment guide.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/open-calls.ts",
+   "line": 8,
+   "lineEnd": 10,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: the claim that an abandoned client \"cannot keep a connection alive\" holds only if the socket close is observed; is there any bound for a half-open connection?",
+   "details": "The docblock says a request stops counting when its response closes, so \"An abandoned client therefore cannot keep a connection alive.\" That holds when the peer sends FIN or RST, which is the case the abort test on loopback covers. A peer that vanishes silently (laptop sleep, NAT or proxy drop) may never cause `res` to emit `\"close\"`.\n\nBefore this PR, `reapIdleSessions()` still closed such a session after the idle limit (10 minutes local, 2 hours default). Now `isIdle()` returns false for as long as `isBusy()` is true, with no upper bound. If the tool never settles, or runs without writing to the dead socket, the `Server` and transport pair stays pinned and keeps counting toward `MINSKY_MCP_MAX_SESSIONS`.\n\nI could not verify whether the HTTP listener sets TCP keepalive or a socket timeout that would bound this. The local daemon is loopback-only, where closes are reliable, so the exposure is mainly non-loopback HTTP use.\n\nQuestion: is there a bound elsewhere? If not, consider a generous absolute ceiling on how long one open call can hold a session, above the shim's `REQUEST_TIMEOUT_MS` (1920s). At minimum, narrow the comment to \"once the socket close is observed\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 3077,
+   "side": "RIGHT",
+   "summary": "`close()` notifies sessions one after another, so one unresponsive client delays the \"may have taken effect\" notice for every later session.",
+   "details": "`failOpenCalls()` is awaited inside the `for (const [sessionId, entry] of this.httpSessions.entries())` loop, and each call can wait up to `CLOSE_REPLY_FLUSH_MS` (500 ms) for its responses to close. Normally the flush is quick. A client that is not draining its socket costs the full 500 ms, and the cost adds up per such session.\n\nThe PR description already says shutdown runs against a hard limit that normally expires first. Serial waiting makes it less likely that later callers receive the notice at all.\n\nSuggested fix: run `failOpenCalls()` for all sessions with `Promise.all` before the close loop. The total wait is then bounded by one 500 ms window, and every caller is told before any teardown starts. The only test of this path uses a single session, so it cannot show the ordering effect."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 676,
+   "lineEnd": 681,
+   "side": "RIGHT",
+   "summary": "The `closeCauses` comment says \"Absent means the close was not ours\", but `MinskyMCPServer.close()` closes per-session Servers without setting a cause.",
+   "details": "The comment describes the map as \"why this process is about to close a per-session Server\" and says an absent entry means the close was not ours. Only `reapIdleSessions()` writes to the map. `close()` also closes every per-session transport and `Server`, and it sets nothing.\n\nWhen `close()` runs without a prior signal or staleness record, `isCleanShutdownInitiated()` is false. `wireDisconnectHooks` then falls back to `defaultCause` and records each of those server-initiated closes as `\"unknown\"`. That cause is not in `SERVER_INITIATED_CAUSES`, so the closes can count toward escalation.\n\nThe recording behaviour predates this PR, but the comment is new and inaccurate. Either set `\"server_close\"` in the `close()` loop, which is what that cause is documented for, or change the comment to say that only the idle reaper is recorded here."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 1454,
+   "lineEnd": 1469,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: for a JSON-RPC batch, `failOpenCalls()` may send an error for an id that has already been answered.",
+   "details": "`OpenCalls.track()` stores all ids of a POST body as one `OpenCall` and removes them together when the HTTP response closes. For a batch, `pendingIds()` therefore still lists ids whose results were already sent while a sibling request is running. `failOpenCalls()` then sends each of them a \"may have taken effect\" error.\n\nThe `catch` comment assumes `transport.send()` throws when an id \"was already answered\". I could not verify that against the SDK transport. If `send()` instead accepts the message while the shared stream is open, the caller would receive a result and then a contradictory error for the same id.\n\nThe shim sends one request per POST, so it is not affected. Only direct HTTP clients that batch would be. Does the SDK reject a second response for an answered id in a batch that is still open? If not, track answered ids individually. A batch test would settle it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/mcp-disconnect-cadence.mdc",
+   "line": 456,
+   "side": "RIGHT",
+   "summary": "The inserted sentence breaks the paragraph's logic, and \"adding cause markers cannot reduce it\" now reads as contradicting this PR.",
+   "details": "The new sentence \"The idle reaper is the one server close that names itself.\" sits directly before \"That is a property of the protocol, not a gap in this taxonomy — adding cause markers cannot reduce it.\" As written, \"That\" refers to the reaper naming itself, which is not a property of the protocol. It originally referred to the transport's inability to distinguish client closes from server closes.\n\nThis PR also shows that a cause marker can reduce the `unknown` share when the server starts the close, so the unqualified statement misleads.\n\nSuggested fix: move the reaper sentence to the end of the paragraph and limit the claim to client-initiated closes. For example: \"adding cause markers cannot reduce the client-initiated share; server-initiated closes can be named, as the idle reaper now does.\" Then recompile `.cursor/rules/mcp-disconnect-cadence.mdc`."
+  }
+ ],
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 366339,
+  "completionTokens": 8632,
+  "cachedTokens": 231390,
+  "totalTokens": 374971
+ }
+}

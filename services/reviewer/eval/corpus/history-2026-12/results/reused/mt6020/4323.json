@@ -1,0 +1,45 @@
+{
+ "pr": "4323",
+ "merge": "053330dc0",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/minsky-mcp/deploy.config.ts",
+   "line": 61,
+   "summary": "`expectWithinSeconds: 120` is left unchanged, so deploy verification reports a normal wait as a failed restart and tells the caller to force one, which cuts off the calls this PR protects.",
+   "details": "The PR raises the upper bound of a stale daemon's exit from about 30 seconds to 31-61 minutes, and rewrites the `how` text just above to say so. The bound that code consumes, `expectWithinSeconds`, is still 120.\n\nConsumers I checked:\n\n- `packages/domain/src/deployment/local/adapter.ts`, `startWaitBudget()`: the CLI `deployment wait-for-latest` waits at most `Math.min(timeoutSeconds, selfRestart.expectWithinSeconds)`. It therefore gives up after 120 s even if the caller asked for longer, and throws `LocalRestartRequiredError`.\n- `localRestartRemedy()` in the same file tells the caller: \"If it has still not restarted `${selfRestartOverdueMinutes(selfRestart)}` minutes ... the change did not touch what triggers its restart or the restart failed; `minsky mcp restart --execute` forces one.\" `docs/deployment-platforms.md` puts that threshold at five times the declared delay, so 10 minutes.\n\n**Failure scenario:** a 20-minute `session_pr_wait-for-review` is running when a merge lands. An agent verifies the deploy as instructed. After 10 minutes it is told the restart failed and is given `minsky mcp restart --execute`. By this PR's own docs, that gives running calls five seconds. The daemon was healthy and doing what this PR designed, and the review wait is killed anyway.\n\nThe Cockpit card avoids this because it reads `restartWait`. The deployment adapter does not: `observe()` destructures only `commit, startedAt, schema, pid`, although `readReportedRuntime()` already parses `restartWait`.\n\n**Suggested fix:** have the adapter use the reported `restartWait`. While `waitsFor === \"running-work\"` and `waitedSeconds < maxWaitSeconds`, say the restart is being held for running calls, give the remaining time, and do not offer the force command. At minimum, make the overdue threshold account for the new maximum."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/deployment-platforms.md",
+   "line": 370,
+   "summary": "This doc still says the MCP daemon cuts running calls off after 30 seconds, which this PR makes false.",
+   "details": "The line number is approximate. The text is in the \"Local adapter\" section, in the \"Over MCP it never polls and answers at once\" bullet:\n\n> its restart waits for the calls in flight and cuts them off after 30 seconds.\n\nAfter this PR the daemon waits for the running calls' own limits, 31 to 61 minutes. The PR updates `docs/local-mcp-daemon.md`, `docs/architecture/stdio-proxy.md` and the cadence rule, but not this file.\n\nThe sentence is also the stated reason why the tool does not poll over MCP, so that rationale needs restating. A poll held open there would now delay the restart for up to its own limit, rather than being cut off with it after 30 seconds.\n\nThe same section says a service that has not restarted \"after five times its declared delay\" either was not triggered or failed to restart. That is also wrong for a daemon holding its restart for running work (see the `expectWithinSeconds` finding).\n\n**Fix:** update both passages to describe the new bound and `restartWait`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 958,
+   "lineEnd": 962,
+   "summary": "The drift-gate refusal promises a restart \"at the latest about 31 minutes\" after the server noticed, but the real bound can be 61 minutes.",
+   "details": "The message computes its figure from `callLimitMs(undefined, undefined)`, which is always the shortest limit (31 minutes). The actual deadline is `latestExitMs` in `src/mcp/restart-wait.ts`, the maximum over the calls that were running. It reaches 61 minutes when one of them declared longer waits, for example `session_pr_drive`.\n\nA caller refused under those conditions gets a wrong \"at the latest\". `src/mcp/drift-gate.test.ts` asserts the fixed text, so the tests lock in the inaccuracy.\n\nThe exact deadline is already stored by `setProcessRestartHold()` and exposed through `processRestartWait()`. The message could use `maxWaitSeconds - waitedSeconds` when a hold exists, and fall back to the current text otherwise."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 98,
+   "summary": "`SESSION_WORK` exempts every `session.pr.*` command by prefix, including the irreversible `session.pr.merge` and any mutating PR command added later.",
+   "details": "`/^session\\.(commit|update|pr\\.)/` matches the whole `session.pr.` namespace. `session.pr.merge` cannot be undone, yet the refusal text and the `checkDriftGate` docblock describe the gate as covering what is irreversible. The PR description discloses this as a judgment call, so I am not blocking on it.\n\nTwo consequences are worth a decision:\n\n- A future `session.pr.*` command marked `mutating: true` because it is destructive will silently skip the gate. The flag's author sees nothing at the definition site beyond a docblock note.\n- Merges can now run on code up to 61 minutes old, including merge-gate logic that a just-landed PR may have changed.\n\nAn explicit list of exempt command names would make each exemption deliberate."
+  }
+ ],
+ "summary": "The wait mechanism looks sound: the exit decision and the admission cutoff happen in the same turn, `failOpenCalls` has a flush timeout, and the Cockpit reader already understands `running-work`. Two things block the merge. `expectWithinSeconds` stays at 120, so deploy verification treats a normal wait as a failed restart after about 10 minutes and points callers to `minsky mcp restart --execute`, which kills the calls this PR protects. `docs/deployment-platforms.md` also still says calls are cut off after 30 seconds.\n\n**Coverage gaps:** the mt#5927 spec was not supplied, so I verified no success criteria; the description itself reports \"new code goes live promptly\" as unmet and names mt#5970 as the second step. My file-read budget ran out before I could read `src/mcp/open-calls.ts` or check the `callLimitMs` two-wait assumption against every tool schema. I saw only parts of the `tools/call` handler in `src/mcp/server.ts`, and I did not find the source of `selfRestartOverdueMinutes`, so the 10-minute figure comes from the docs.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 667372,
+  "completionTokens": 8154,
+  "cachedTokens": 500120,
+  "totalTokens": 675526
+ },
+ "promptChars": 114214
+}

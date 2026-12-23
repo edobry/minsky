@@ -1,0 +1,93 @@
+{
+ "pr": 3918,
+ "merge": "f848441e43488cf665ac3fe359c9aa0a2c67f3fb",
+ "run": 1,
+ "at": "2026-12-23T03:59:13.808Z",
+ "seconds": 73,
+ "files": 13,
+ "additions": 380,
+ "deletions": 425,
+ "diffChars": 176312,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ID removal is thorough, and the backfill and log-mode claims I checked match source, but the rewrite introduced four defects that need small wording fixes before merge. `docs/local-mcp-daemon.md` calls an RFC requirement \"PARTIALLY IMPLEMENTED\" while saying both halves are implemented, and its `db` key rationale contradicts itself. `docs/mcp-memory-forensics.md` says the memory defaults were derived from the footprint band, while `src/mcp/orphan-exit.ts` says they came from RSS figures. The multi-backend docs now describe `mt#NNNN` as \"task 123\". Coverage gaps: I read the full diff, but could not read the tray's memory-ceiling code in `supervisor.rs`, did not re-check the corpus measurements, and did not verify the claim that no other file cites the changed headings.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/local-mcp-daemon.md",
+   "line": 274,
+   "lineEnd": 278,
+   "side": "RIGHT",
+   "summary": "The rewritten RFC entry says \"PARTIALLY IMPLEMENTED\" and then \"Both halves are implemented\".",
+   "details": "The original verdict was `PARTIALLY IMPLEMENTED, across three tasks`, because one half was still attributed to a separate task. This PR rewrote the body to say \"Both halves are implemented: `ready` is an observed round trip ... and the Rust tray's supervisor restarts a daemon that stays not-ready\", but kept the bold verdict `PARTIALLY IMPLEMENTED`.\n\nThis is a decision record, and its headline status now contradicts its own evidence. A reader cannot tell whether work remains.\n\nThe code supports the body: `cockpit-tray/src-tauri/src/supervisor.rs` has `assess_not_ready` plus restart handling, with `the_mcp_entry_reports_readiness_from_its_ready_field` covering the MCP entry.\n\n**Fix:** change the verdict to `IMPLEMENTED`, or name the RFC requirement that is still outstanding."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/local-mcp-daemon.md",
+   "line": 163,
+   "lineEnd": 168,
+   "side": "RIGHT",
+   "summary": "The rewritten `db` rationale contradicts itself: it credits the matching `db` key for a policy that reads `ready`, not `db`, on the MCP daemon.",
+   "details": "The new text says matching the `db` key \"is what lets one not-ready policy read both daemons (the tray supervisor reads `ready` for the MCP daemon and `db` for the cockpit)\". If the supervisor reads `ready` for the MCP daemon, the matching `db` key is not what enables the shared policy. The parenthetical refutes the sentence it is attached to.\n\nThe same sentence still says in the present tense that \"the tray's DB-degraded policy is cockpit-only\". That conflicts with one policy covering both daemons.\n\nVerified in `cockpit-tray/src-tauri/src/supervisor.rs`: `readiness_from_body(&DaemonPolicy::Mcp, ...)` keys on `ready`. The test `a_health_body_without_ready_abstains_rather_than_faulting` confirms that a body without `ready` abstains.\n\nThe original described a planned use of `db`. The shipped design went another way, and the rewrite merged the two.\n\n**Fix:** state what is true now. The supervisor's not-ready watchdog covers both daemons, reading `ready` for MCP and `db` for the cockpit. The MCP body's `db` uses the cockpit's key name for consistency, and the watchdog does not depend on it. Drop the \"cockpit-only\" clause."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/mcp-memory-forensics.md",
+   "line": 36,
+   "lineEnd": 38,
+   "side": "RIGHT",
+   "summary": "\"Both defaults were derived against the footprint band\" is false; the 2048 MB default was derived from RSS figures and later kept after a re-check.",
+   "details": "The original said both defaults were \"re-derived against the new band and deliberately kept\". The rewrite turns that into an origin claim: \"Both defaults were derived against the footprint band\".\n\nThe source of truth says otherwise. In `src/mcp/orphan-exit.ts`, the docblock on `DEFAULT_MEMORY_CEILING_MB` lists the derivation inputs (ADR-038 census, the 0.38-0.44 GB stackshot band, the 4083 MB orphan) and then states \"Every figure above is in RSS\". It adds that after the unit change \"**2048 MB is deliberately KEPT**\".\n\nThis matters because the section exists to tell operators which unit the thresholds were reasoned in.\n\nThe PR description also says the original `~4.5x` \"could not be reproduced\". The same docblock explains it: ~4.5x is measured above the top of the 0.38-0.44 GB stackshot band, not the 644 MB band. The replacement `~3.2x` is correct arithmetic against 644 MB, but it now sits beside a code comment giving ~4.5x for RSS with no reconciliation.\n\n**Fix:** for example, \"Both defaults were originally chosen from RSS measurements, then re-checked against the footprint band and kept: 2048 is ~5x the footprint band top.\" Then either drop the 3.2x aside or say which RSS band it uses."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/multi-backend-user-guide.md",
+   "line": 21,
+   "lineEnd": 37,
+   "side": "RIGHT",
+   "summary": "Example IDs became `mt#NNNN` but their descriptions still say \"task 123\", so the ID-format examples no longer make sense.",
+   "details": "The replacement changed the ID and left the text explaining it. The section that teaches the ID format now reads:\n\n```bash\nmt#NNNN      # Minsky database backend, task 123\ntask-mt#NNNN     # Session for Minsky task 123\n```\n\nThe same defect is in `docs/multi-backend-quick-reference.md:11`: ``| Qualified | `mt#NNNN` | Minsky database backend, task 123 |``.\n\nA new user can no longer see how `123` maps to `mt#123`, which is the only purpose of these lines. The adjacent `gh#456` / \"issue 456\" rows still show the mapping, so the two halves of each example are now inconsistent.\n\n**Fix:** update the descriptions in all three places to match the placeholder, for example \"Minsky database backend, task NNNN\", and state once that `NNNN` stands for the task number."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/mcp-memory-forensics.md",
+   "line": 70,
+   "lineEnd": 81,
+   "side": "RIGHT",
+   "summary": "Fixed runtime literals (two log prefixes and the artifact's `task` value) are now shown as `mt#NNNN`, so the documented strings cannot be searched for.",
+   "details": "`src/mcp/orphan-exit.ts` and `src/mcp/memory-capture.ts` emit constant prefixes on these lines, and `MemoryCaptureRecord.task` is typed as a single string literal. The doc now shows all three as `mt#NNNN`.\n\nThe added parenthetical says the two log prefixes differ, but the JSON example does not say that `task` is a constant. An operator following \"Matching a capture to a breach log line\" could search for the placeholder and find nothing, or read `task` as varying per capture.\n\nThe no-task-ID rule can still be met. Suggest telling readers to search for the stable text (`Resident memory`, `MB ceiling; self-terminating`, `capture watermark; wrote`), and adding a comment on the JSON line such as `// constant tag identifying the capture module`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/mcp-memory-forensics.md",
+   "line": 17,
+   "lineEnd": 20,
+   "side": "RIGHT",
+   "summary": "The heading still announces a change on 2026-08-13, but the body no longer says what changed or that earlier numbers were in RSS.",
+   "details": "The heading reads \"What these numbers MEASURE changed on 2026-08-13\". The section below is now a static comparison of RSS and footprint, and never mentions a change or that date.\n\nThe PR description says the heading was kept because only ID drops are allowed. The result is still a heading its section does not support. It also loses a useful fact: thresholds tuned, or artifacts captured, before that date are in RSS units.\n\nEither add one sentence saying that readings before that date were RSS, or rename the heading as an explicit exception to the rule."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/mcp-memory-forensics.md",
+   "line": 194,
+   "lineEnd": 200,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the new tray-ceiling sentence conflict with the \"shared daemon must not inherit the ceiling\" bullet below it?",
+   "details": "The new text says a tray-spawned daemon \"IS policed from outside (the tray enforces the memory ceiling on its own child)\". Two bullets later the doc still says a shared daemon \"must not inherit the _ceiling_\", because terminating the one process that serves every conversation causes a fleet-wide outage.\n\n`cockpit-tray/src-tauri/src/supervisor/registry.rs` shows that the tray-supervised MCP daemon is that shared daemon (`mcp start --local-daemon`). Read together, the bullets say the ceiling is enforced on it and must not be.\n\nI could not read the enforcement arm in `supervisor.rs` because the tool output was cut off, so I have not confirmed its behavior. If the tray does enforce it, should the last bullet be limited to in-process self-termination, with a note on how the tray's external ceiling fits?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/development-workflow.md",
+   "line": 31,
+   "side": "RIGHT",
+   "summary": "The rewritten line in the ASCII pipeline diagram is one column short, so the box's right border is misaligned.",
+   "details": "The line `│    worse than no hook\" anti-pattern; it would also false-  │` has 60 interior columns where the box border has 61. Add one space before the closing `│`."
+  }
+ ],
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 558286,
+  "completionTokens": 8900,
+  "cachedTokens": 388309,
+  "totalTokens": 567186
+ }
+}

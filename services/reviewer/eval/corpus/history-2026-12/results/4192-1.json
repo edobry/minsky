@@ -1,0 +1,49 @@
+{
+ "pr": 4192,
+ "merge": "1e61c03e8500c2fd979d23075ac35293d8f11e60",
+ "run": 1,
+ "at": "2026-12-23T06:23:02.665Z",
+ "seconds": 33,
+ "files": 2,
+ "additions": 156,
+ "deletions": 14,
+ "diffChars": 9361,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects, and the change can proceed. Adopting the first verified file's heap preserves the cap, selection, insertion order, exclusion counts and ownership updates, and an absent plan map behaves the same as the former empty sets in both merging and output. The three non-blocking points are an unreachable duplicate-id branch in `plansOf()`, an inaccurate comment on the exclusion carry, and a benchmark that covers only a single plan-free file. No task spec was supplied, so I reviewed against the PR description. I did not run the tests or independently check the reported timings and CI results.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/history-preview.ts",
+   "line": 305,
+   "lineEnd": 318,
+   "side": "RIGHT",
+   "summary": "The `plans?.delete(...)` branch in `plansOf()` handles duplicate observation ids within a frame, which `normalizeFrame()` already rejects.",
+   "details": "The docstring says \"a later observation with the same id wins\", and the PR description presents the deletion as preserving earlier last-write behavior. That case cannot reach this function:\n\n- `plansOf()` is called only from `addFile()`, on `normalized.frame.observations` from an accepted frame.\n- `assertUniquePerSource()` in `packages/domain/src/capacity/normalize.ts` rejects a frame with `duplicate-reading` if two observations share `[source, limitId, scope, durationMinutes]`. Those are the same fields `observationId()` serializes.\n- `toReadings()` in `codex-source.ts` also refuses duplicate windows, and it applies one `plan_type` to every slot. An event therefore cannot mix plan-bearing and plan-free observations.\n\nThe `else` branch and the final `plans.size > 0` check are therefore dead code, and no new test exercises them. The behavior is correct, but the comment tells readers that duplicate ids are possible here.\n\nSuggested simplification: `if (!o.planType) continue;`, then `return plans`, with a note that ids are unique per normalized frame."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/history-preview.ts",
+   "line": 644,
+   "lineEnd": 650,
+   "side": "RIGHT",
+   "summary": "The comment \"Keep exclusions from earlier empty files\" describes a state that cannot occur with a positive cap.",
+   "details": "`EarliestEvents.add()` increments `excluded` only once `heap.length >= cap`, and an eviction always inserts a replacement. For any cap of at least 1, `excluded > 0` therefore implies `held.size > 0`. When `events.held.size === 0`, `events.excluded` is necessarily 0, and an empty file contributes no exclusions.\n\nThe carry in `local.excluded += events.excluded` matters only for `createCodexHistoryPreview(0)`, where every event is excluded and nothing is held. Keeping the line is reasonable because it preserves the old result for that input. The comment should give the zero-cap reason instead of \"earlier empty files\". No test covers a zero cap, so nothing would catch the line being removed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/history-preview.test.ts",
+   "line": 523,
+   "lineEnd": 550,
+   "side": "RIGHT",
+   "summary": "The benchmark measures the best case for both optimizations, so it does not support the claim that actual histories benefit to a similar degree.",
+   "details": "The PR says the change \"benefits actual histories as well as CI\". The only measurement is the 2M-observation test, which favors both optimizations:\n\n- It uses one file. Heap adoption applies only while `events.held.size === 0`, so only the first verified file with events avoids re-insertion. `scripts/preview-capacity-history.ts` calls `addFile()` once per `*.jsonl` file, with up to 100,000 files allowed, and every later file still goes through the merge loop.\n- Its events come from the default `tokenCount()` fixture, which has no `plan_type`. Events that name a plan still allocate a `Map` and a `Set` each, as before.\n\nThe 25–28% memory and 29–64% time reductions therefore apply to a single large plan-free file. This is not a correctness problem, and the CI goal is supported. Please narrow the description, or add a measurement with many files and plan-bearing events."
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 259615,
+  "completionTokens": 3903,
+  "cachedTokens": 166899,
+  "totalTokens": 263518
+ }
+}

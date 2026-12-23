@@ -1,0 +1,29 @@
+{
+ "id": 42,
+ "variant": "full",
+ "pr": 4126,
+ "at": "2026-12-23T06:55:26.820Z",
+ "seconds": 12,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | Lines 37-38 of the new ADR leave a pair unscored on 'a transport interruption or incomplete accounting' and never mention timeouts or turn caps. The linked evals/agent/accounting.py sets SCORED_OUTCOMES to completed, turn_cap and timeout, and runproc in evals/agent/client.py and evals/pilot/methods.md both treat a client timeout as scored, so the ADR wording is ambiguous against the existing rule. The effect is small: the change adds only this document, its status is Proposed, it grants no permission to launch scored runs, and the scoring code is untouched. The claimed dropping of slow pairs would need a later implementation to adopt the broad reading.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-049-benchmark-trial-boundary.md",
+   "line": 37,
+   "lineEnd": 38,
+   "side": "RIGHT",
+   "summary": "The ADR's scoring rule does not say how client timeouts and turn caps are treated, and can be read as unscoring outcomes the harness scores.",
+   "details": "Lines 37-38 name only transport interruptions, incomplete accounting and completed attempts. The linked evals/agent/accounting.py defines SCORED_OUTCOMES = ('completed', 'turn_cap', 'timeout'), runproc in evals/agent/client.py says 'A timeout is a scored outcome, not a lost trial', and evals/pilot/methods.md states the same rule. A client killed at its deadline with a request in flight could be read as 'incomplete accounting' and so unscored. The ADR is a proposed document and no code changed, so current scoring is unaffected. Suggested fix: say that client deadline and turn-cap terminations stay scored, distinct from provider or network interruptions, or state explicitly that the ADR changes the scored set."
+  }
+ ],
+ "fileToolCalls": 4,
+ "usage": {
+  "promptTokens": 36955,
+  "completionTokens": 1405,
+  "cachedTokens": 10362,
+  "totalTokens": 38360
+ }
+}

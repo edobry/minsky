@@ -1,0 +1,64 @@
+{
+ "pr": 2915,
+ "merge": "ee17283b60f316b3496bf41cf7cb829e871a79a1",
+ "run": 1,
+ "at": "2026-12-23T03:05:14.084Z",
+ "seconds": 55,
+ "files": 5,
+ "additions": 190,
+ "deletions": 1,
+ "diffChars": 14058,
+ "event": "REQUEST_CHANGES",
+ "summary": "Naming the cockpit as the cause is the right goal, and the resume path behind \"send anything\" does exist in `startEntityThreadSession`. However, the new notice is not gated on an unanswered turn. Thread agents stay alive between turns, so after a restart every idle, fully answered thread will falsely say its agent was stopped \"mid-task\". The PR description also claims the rendering and precedence are tested against the real component, but the new panel tests only call the pure string helper. Both need fixing before merge; the three non-blocking findings cover overstated certainty about `reconnecting`, inaccurate `unrecoverable` copy, and a duplicated union. No task spec was supplied, so I could not verify its criteria, and I saw only the opening part of `docs/architecture/cockpit.md`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/widgets/EntityThreadPanel.tsx",
+   "line": 469,
+   "lineEnd": 478,
+   "side": "RIGHT",
+   "summary": "The restart notice is not gated on an unanswered turn, so every idle, fully answered thread falsely says its agent was stopped \"mid-task\" after a cockpit restart.",
+   "details": "The new branch renders whenever `agentStopReason` is set. The stranded line it outranks renders only when `isThreadStranded(...)` is true, i.e. no send is pending, `live === false`, and the last block is a `user-prompt`. The new branch drops the first and last of those conditions.\n\n**Why `reconnecting` does not mean mid-task**\n- A thread's `claude` child stays alive between turns, waiting on stdin.\n- In `src/cockpit/driven-session-host.ts`, `wireChildProcess` handles a `result` event by recording cost only. It sets no terminal status and does not call `notifyStateChange`.\n- The persisted `driven_sessions` row therefore stays non-terminal while the agent sits idle after answering.\n- `loadPersistedDrivenSessions` registers every such row with a harness id and an existing cwd as `reconnecting`.\n- `deriveAgentStopReason` maps `reconnecting` straight to `\"cockpit-restart\"`.\n\n**Failure scenario**\n1. The operator asks a question and the agent answers fully.\n2. Later, any merge touching `src/cockpit` restarts the daemon.\n3. The operator reopens the thread. Under the complete answer it says: \"The cockpit restarted and stopped this agent mid-task — send anything to pick it back up.\"\n\nNothing was in progress. This is likely the common case, because `isDrivenSessionMidTurn` exists so the tray can defer restarts while a turn is streaming, which biases restarts toward idle agents. The notice stays until the operator sends a message, and following its advice spawns a real `claude --resume` that spends credit for no reason.\n\nThe existing suite already names this regression. The `isThreadStranded` test \"a thread resting after the agent's reply is idle, not stranded\" says: \"flagging every not-live thread would put a warning under every normal, fully-answered conversation.\" The `unrecoverable` branch has the same problem.\n\n**Second effect:** the notice also stays up while a send is in flight. Polling is paused then, so the cached reason persists and the panel says \"send anything\" while the operator's message is being delivered.\n\n**Suggested fix:** use the cause to refine the stranded state instead of bypassing it, e.g. `const stoppedNotice = stranded ? deriveAgentStoppedNotice(query.data?.agentStopReason) : null;`. If an agent killed after a partial reply (last block `assistant-text`) must also be covered, the daemon needs a real mid-turn signal, because `reconnecting` does not carry one. Otherwise use wording that does not claim work was interrupted."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/widgets/EntityThreadPanel.test.tsx",
+   "line": 446,
+   "lineEnd": 467,
+   "side": "RIGHT",
+   "summary": "No test renders the new notice or checks its precedence, although the PR description claims both are covered against the real component.",
+   "details": "The PR description says AT2 verifies that the panel \"renders the restart-kill state\" and that the notice \"takes precedence over the stranded notice\". It also says \"the notice copy and its precedence over the stranded line are covered by the component suite against the real component\".\n\nI read the whole test file at HEAD, and that is not the case:\n- The three new tests call the pure function `deriveAgentStoppedNotice(...)` and check its string or `null`.\n- No test passes `agentStopReason` through `stubFetch` to `renderPanel()`.\n- Nothing queries `data-testid=\"entity-thread-agent-stopped\"`.\n- No test asserts that the stranded line is absent when the new notice shows.\n\nDeleting the JSX branch or swapping the ternary order would leave the suite green. The negative control only stubbed the helper, so it does not exercise the render either. The description also marks the live render as UNVERIFIED, so the rendered behavior has no evidence at all. The missing gate in the companion finding went unnoticed for this reason.\n\n**Suggested fix:** add render tests using the existing `stubFetch` / `renderPanel` helpers:\n1. `live: false`, `agentStopReason: \"cockpit-restart\"`, last block an operator turn: the restart notice shows and \"The agent stopped before answering\" does not.\n2. The same response with the last block an `assistant-text`: no \"mid-task\" notice.\n3. `live: false` with no reason and an unanswered operator turn: the stranded fallback shows.\n4. `pendingReplies` and `agentStopReason` both present: the pending-replies notice wins."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/routes/entity-threads.ts",
+   "line": 128,
+   "side": "RIGHT",
+   "summary": "The docblock treats `reconnecting` as proof that the cockpit killed a live actuator, but a failed terminal-status write or a second daemon produces the same state.",
+   "details": "The docblock says a `reconnecting` record means \"an actuator that was alive when the process went away, rather than one that exited and wrote its own terminal status.\" The code only establishes that the last successful write was non-terminal. Two paths break the inference:\n\n1. **Lost terminal write.** `createDrivenSessionPersistObserver` is fire-and-forget, and `upsertDrivenSessionRecord` logs and swallows errors. If the agent exits or crashes on its own during a database outage, the row stays non-terminal and the next boot reports `cockpit-restart`. The PR description says the pool was unreachable from `03:28:45Z`, ten minutes before the restart, so this combination is realistic.\n2. **Two daemons.** `driven-session-registry-store.ts` calls a dev cockpit running beside the tray daemon \"a routine situation\". The second daemon loads the first one's live rows as `reconnecting`, so its panel would say the agent was stopped while it is still running elsewhere.\n\nBoth are limits of the persisted signal and probably belong with the shutdown record in mt#4040. In this PR, please soften the docblock so it does not present the inference as certain."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/widgets/EntityThreadPanel.tsx",
+   "line": 321,
+   "side": "RIGHT",
+   "summary": "The `unrecoverable` notice says the \"conversation is gone\", which is wrong when only the workspace directory was deleted.",
+   "details": "`unrecoverable` covers two causes in `loadPersistedDrivenSessions`: no harness session id was ever linked, or the cwd is missing (`missingCwdReason`). The new `AgentStopReason` docblock acknowledges both (\"there is no transcript to resume, or its workspace is gone\"). The copy asserts only the first: \"its conversation is gone\".\n\nIn the missing-cwd case the row still has a harness session id, so what is known to be missing is the directory, not the conversation. In either case the thread's stored turns are still displayed directly above the notice, so the wording can read as data loss.\n\nCause-neutral copy would hold for both, e.g. \"This agent can't be resumed. Send a message to start a fresh one; it won't remember this discussion.\" The last part is supported by `respawnThreadActuator`, whose docblock says the seed prompt carries no discussion history."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/widgets/EntityThreadPanel.tsx",
+   "line": 109,
+   "side": "RIGHT",
+   "summary": "The stop-reason union is written by hand in both the route and the panel, so the two can drift without a compile error.",
+   "details": "`AgentStopReason` is declared here as `\"cockpit-restart\" | \"unrecoverable\"`. The same union appears inline as the return type of `deriveAgentStopReason` in `src/cockpit/routes/entity-threads.ts:125`. If the route gains a reason, the panel compiles unchanged and `deriveAgentStoppedNotice` returns `null` for it, silently falling back to the line that blames the agent.\n\nThis feature already has a pattern for this: `@minsky/shared/entity-thread-types` holds the supported entity types because a hand-written union in the panel could drift (PR #2467 R1, cited in both files). Moving `AgentStopReason` there and importing it on both sides would close the gap.\n\nIn the same file, `PendingRepliesInfo` is also a panel-local declaration of a daemon response shape. It predates this PR and could move at the same time."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 497657,
+  "completionTokens": 6782,
+  "cachedTokens": 368491,
+  "totalTokens": 504439
+ }
+}

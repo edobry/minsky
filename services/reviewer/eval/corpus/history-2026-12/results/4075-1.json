@@ -1,0 +1,66 @@
+{
+ "pr": 4075,
+ "merge": "de0b7024748545d8688cb412a7655d2788f5c964",
+ "run": 1,
+ "at": "2026-12-23T03:05:38.201Z",
+ "seconds": 50,
+ "files": 5,
+ "additions": 443,
+ "deletions": 0,
+ "diffChars": 21207,
+ "event": "APPROVE",
+ "summary": "The probe is additive and isolated: it requires exact byte equality, uses a synthetic truncation control and leaves the benchmark arms and gates unchanged. I confirmed that `CODEX_DOC_MAX_BYTES` and `ROOT` exist in `evals/agent/client.py`, and that the new files fall outside the `harness_preflight` `INPUTS` list and `agent/` directory. I found no blocking defects. The non-blocking findings cover silently dropped rules in the report, missing automated tests for the Git and subprocess paths, a traceback on an unresolvable revision, README placement and one unverified assumption about blank override files. No task spec was supplied, so I could not check the success criteria cited in the description, and I did not run the probe or its tests.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/codex.py",
+   "line": 77,
+   "lineEnd": 80,
+   "side": "RIGHT",
+   "summary": "Rules whose body does not occur verbatim in the expected files are dropped silently, so `missing_rules: []` can overstate rule coverage.",
+   "details": "In `assess()`, `if start < 0: continue` skips any rule from `.minsky/rules` that is not found byte-for-byte in the joined documents. The row records neither the skipped names nor a count. If the compiler starts transforming rule bodies, or a rule is left out of `AGENTS.md`, that rule disappears from the evidence. In the extreme case where no rule matches, the row reports `missing_rules: []` and `last_complete_rule: null` and can still be `verified`.\n\nThe README defines \"identifiable\", but the JSON gives a reader no way to see how many rules were not identifiable. The overall verdict is unaffected because it relies on byte equality, so this does not block.\n\nSuggested fix: return an `unidentified_rules` list, or an `identified_rules` count, in the `assess()` result and assert on that value."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/codex.py",
+   "line": 97,
+   "lineEnd": 114,
+   "side": "RIGHT",
+   "summary": "`snapshot()`, `measure()` and `compare()` have no automated tests.",
+   "details": "`test_codex.py` covers the pure helpers (`assess`, `chain`, `verdict`, `cap_args`, `client_gate`, `clean_control`). Nothing exercises these paths:\n\n- `snapshot()`: the `git ls-tree` and `git show` reads, and frontmatter stripping. Frontmatter with no closing `---` yields an empty body, and the rule is silently discarded.\n- `measure()`: the exception mapping that keeps CLI diagnostics out of the report.\n- `compare()`: staging and the early-return report shapes.\n\nThe PR description says a disposable Git fixture was checked by hand, but that check is not committed. `measure()` already takes `executable`, and `snapshot()` already takes `root`. A temporary Git repository and a small stub executable would cover both without patching."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/codex.py",
+   "line": 138,
+   "lineEnd": 146,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does Codex 0.179.0 fall back to `AGENTS.md` when `AGENTS.override.md` in the same directory is blank?",
+   "details": "`chain()` moves on to the next candidate name when a file is whitespace-only. `test_explicit_override_wins_and_empty_files_do_not_hide_parent` fixes that behaviour in place. The test checks only the probe's own model, not the client.\n\nIf the client picks the first existing file and then drops it for being empty, a blank override would hide the sibling `AGENTS.md`. The probe would then report a false failure. I could not check the client's behaviour from this repository, and the PR's evidence does not mention this case. Was it observed against the pinned CLI?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/instructions/codex.py",
+   "line": 156,
+   "side": "RIGHT",
+   "summary": "An unresolvable `--revision` ends in a traceback instead of the structured JSON report.",
+   "details": "`compare()` calls `snapshot(root, revision)` outside any error handling. A mistyped revision, or one missing from a shallow clone, raises `CalledProcessError` from `git rev-parse`. Because `stderr=sp.DEVNULL` discards Git's message, the user sees only a Python traceback. Client failures, by contrast, return `status: unavailable` with a `reason`.\n\nThis matters because the README tells users to pass `--revision d4590f760`, which a shallow clone may not contain. Suggested fix: return the same structured `status`/`reason` shape for a failed revision lookup."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/README.md",
+   "line": 23,
+   "lineEnd": 37,
+   "side": "RIGHT",
+   "summary": "The new probe text sits ahead of the \"Harness preflight\" section's own introduction, and the README omits the new test command.",
+   "details": "The two new paragraphs come directly under `## Harness preflight`, before the paragraph that explains what the harness preflight is. A reader could take `instructions.codex` for part of that preflight or its gate, although the PR deliberately keeps it standalone. A separate heading such as `## Codex instruction probe` would make the boundary clear.\n\nThe README also lists `python -m unittest ...` commands for many of the other eval test modules, but not `instructions.test_codex`."
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 135685,
+  "completionTokens": 6038,
+  "cachedTokens": 96941,
+  "totalTokens": 141723
+ }
+}

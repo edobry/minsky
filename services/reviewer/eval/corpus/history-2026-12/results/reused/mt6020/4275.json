@@ -1,0 +1,50 @@
+{
+ "pr": "4275",
+ "merge": "e851f23b5",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/open-calls.ts",
+   "line": 8,
+   "lineEnd": 10,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a cancelled request, or a client that vanished without closing its socket, keep a session busy with no server-side upper bound?",
+   "details": "The header claims \"An abandoned client therefore cannot keep a connection alive\". That holds only if the server observes the response's `close` event. Two cases may break it:\n\n1. **Cancelled requests.** The shim forwards `notifications/cancelled` like any other frame. If the SDK suppresses the reply to a cancelled request and leaves its POST stream open, `isBusy()` stays true although nothing is running. The session then stays pinned until the client drops the socket. For the shim that is `REQUEST_TIMEOUT_MS` (1920s), versus the 10-minute reap before this PR. I could not read the SDK source to confirm how it treats that stream.\n2. **Half-open sockets.** If a remote peer disappears without FIN/RST while a silent tool never returns, nothing is written and `close` may never fire. `isIdle()` returns false whenever `isBusy()` is true, so the former 2-hour backstop no longer applies.\n\nThe abandoned-client test covers only an explicit `AbortController.abort()`, which closes the socket cleanly. Does a cancelled call release its session? A test that sends `notifications/cancelled` for a running call and waits for `sessions.size === 0` would settle it. Otherwise, narrow the comment to clients whose socket closure the server observes."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 676,
+   "lineEnd": 681,
+   "side": "RIGHT",
+   "summary": "The `closeCauses` comment says an absent entry means \"the close was not ours\", which is false for `close()`.",
+   "details": "The comment reads \"Absent means the close was not ours.\" However, `MinskyMCPServer.close()` also closes every per-session `Server` and never sets `closeCauses`. Unless a signal or staleness cause was already recorded, `wireDisconnectHooks` falls back to `\"unknown\"` for those closes, even though the server initiated them.\n\nThe fallback itself predates this PR, but the comment is new and will mislead a reader of the log. Reword it to say that only the idle reaper sets a cause today. Recording `server_close` here instead would need care, because `recordDisconnect` sets the process-wide `cleanShutdownInitiated` flag for that cause."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 3077,
+   "side": "RIGHT",
+   "summary": "`close()` waits for close notices one session at a time, so shutdown delay grows by up to 500 ms per stuck session.",
+   "details": "`await this.failOpenCalls(sessionId, entry)` runs inside the sequential `for` loop over `httpSessions`. Each call can wait up to `CLOSE_REPLY_FLUSH_MS` (500 ms) when a response does not finish closing, for example because the peer has stalled. With N such sessions, `close()` takes up to N × 500 ms longer, and callers on later sessions get their notice only after the earlier waits end.\n\nThe PR description already says the shutdown hard limit usually wins the race against this notice, so serial waiting makes delivery less likely on a daemon shared by many conversations. Sending all notices first with `Promise.all` over the sessions, then closing the transports, would bound the added delay at about 500 ms in total."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/mcp-disconnect-cadence.mdc",
+   "line": 456,
+   "side": "RIGHT",
+   "summary": "The inserted sentence breaks the antecedent of \"That is a property of the protocol\".",
+   "details": "The paragraph now reads: \"...at the protocol level. The idle reaper is the one server close that names itself. That is a property of the protocol, not a gap in this taxonomy — adding cause markers cannot reduce it.\"\n\n\"That\" used to refer to the transport's inability to distinguish client closes from server closes. It now appears to refer to the reaper naming itself, which is not a protocol property. The following claim that cause markers \"cannot reduce\" the `unknown` share also sits awkwardly beside this PR, which reduces it with a cause marker. Move the new sentence to the end of the paragraph and qualify the claim, then recompile so the `.cursor` copy matches."
+  }
+ ],
+ "summary": "The fix addresses both halves of the described failure: `OpenCalls` stops the reaper from closing a session with a running request, and the shim now reports a reply-less response as `connection-lost` instead of silently writing nothing. I found no blocking defects. The main open question is whether cancelled requests or half-open sockets can keep a session busy, since the idle limit no longer acts as a backstop for busy sessions. The other non-blocking findings are an inaccurate `closeCauses` comment, serial flush waits in `close()`, and a muddled sentence in the cadence rule. No task spec was available, and I did not review the SDK's cancellation behavior, the first 259 lines of the Railway deployment guide, or the body of ADR-038.",
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 441940,
+  "completionTokens": 6570,
+  "cachedTokens": 322991,
+  "totalTokens": 448510
+ },
+ "promptChars": 79399
+}

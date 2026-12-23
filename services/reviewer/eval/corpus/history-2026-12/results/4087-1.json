@@ -1,0 +1,65 @@
+{
+ "pr": 4087,
+ "merge": "715c70e9903fce60d69df1c29bb413aa0b9ef9dc",
+ "run": 1,
+ "at": "2026-12-23T04:52:15.572Z",
+ "seconds": 62,
+ "files": 5,
+ "additions": 1765,
+ "deletions": 1,
+ "diffChars": 77681,
+ "event": "REQUEST_CHANGES",
+ "summary": "The two-pass design is careful and well tested around disputes and drift, and the existing `quota-v1` fields are left unchanged. However, any quiet window followed by another is scored `unscorable.interrupted`, even after a normal scheduled reset, so `trueNegatives` are lost for all but the last window of each series. `evidence.excluded` also counts some rows twice, and two new doc statements contradict the code. These four issues need fixing before merge. Two non-blocking points cover the unmeasured runtime against the job's 120-second limit and the mixed `leadMinutes` figure. No task spec was provided, so I reviewed against the PR description and the docs.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/burst-calibration.ts",
+   "line": 665,
+   "summary": "Quiet windows that end normally are scored `interrupted` as soon as the next window is observed, so `trueNegatives` can only come from the last window of each series.",
+   "details": "`observe()` sets `win.superseded = true` whenever a later reading has a reset more than 60 s newer. It does not check whether the old window had already reached its own `resetAt`. An ordinary scheduled rollover therefore looks the same as an early, unexpected reset. `conclude()` then tests `if (win.superseded) out.unscorable.interrupted++` **before** the coverage and true-negative branches.\n\nCounterexample, extending the PR's own quiet-window test:\n\n```ts\nrow(0, 10, { resetAt: 100 * minute }),\nrow(5700, 12, { resetAt: 100 * minute }), // covered in its last 30 min\nrow(7000, 5, { resetAt: 400 * minute }),  // next window, after the old reset\n```\n\nWithout the third row, `static-80` gives `trueNegatives: 1`. With it, the first window becomes `unscorable.interrupted: 1`.\n\nThe job replays up to 365 days per series, so nearly every completed quiet window has a successor. True negatives are therefore systematically lost and `interrupted` is inflated, which defeats the comparison this section exists to provide. It also contradicts the new doc text: \"a quiet, closed window with coverage in its last 30 minutes is a `trueNegative`\".\n\nThe tests miss this because every true-negative assertion is on the final window of its series. The outcome-sum invariant cannot detect a wrong bucket.\n\nLine 660 has the same problem for warned windows. A window that rolled over normally without a follow-up reading is reported as `interrupted` instead of `sparse`.\n\n**Fix:** mark a window as superseded only when the replacing reading was observed before the old window's `resetAt`, for example `if (observedAt < win.resetAt) win.superseded = true`. Add a test with two or more consecutive quiet, covered windows that expects a true negative for each."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/burst-calibration.ts",
+   "line": 494,
+   "summary": "`evidence.excluded` counts the same row two times when its reset is missing or already expired.",
+   "details": "Three places add to `evidence.excluded` without coordinating:\n\n1. `evaluateBursts()` adds every ineligible row (`all.filter((a) => !a.eligible).length`).\n2. `observe()` does `ev.excluded++` when `resetAt === null || resetAt <= observedAt`.\n3. `receive()` does `replay.excluded++` when `resetAt <= at`, and `evaluateSeries()` adds that total for the `break` variant.\n\nTwo cases double count:\n\n- **Valid receipt, `resetAt <= observedAt`:** since `at >= observedAt`, both (2) and (3) fire, so one row gives `excluded: 2`. This also happens on the `observed` basis, where `at === observedAt`.\n- **No valid receipt, `resetAt` null or expired:** both (1) and (2) fire, again giving 2 for one row.\n\nThe comment on line 493, \"outcome already counted it\", acknowledges the earlier count and then increments anyway. `excluded` can therefore exceed the number of input rows, so it cannot be used as an evidence-quality count.\n\n**Fix:** count each row once. For example, in `receive()` increment only when `resetAt > observedAt && resetAt <= at`, and in `observe()` skip rows already counted as ineligible. Separate counters for outcome-side and receipt-side exclusions would also work. Add a test that asserts `excluded` is 1 for a single row in each case."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-calibration.md",
+   "line": 101,
+   "lineEnd": 102,
+   "summary": "The doc says `quota-v1` counts exhaustion from rows without a valid receipt, but `quota-v1` drops those rows entirely.",
+   "details": "The new text says a row with a missing, negative or late receipt is excluded from warnings, \"but its observed exhaustion still counts as an outcome (as in `quota-v1` replay)\".\n\n`calibrateQuota()` in `packages/domain/src/capacity/calibration.ts` does the opposite on the receipt basis:\n\n```ts\nif (at === null || at > cutoffMs || at < row.observedAt || at - row.observedAt > GRACE)\n  continue;\n```\n\nThose rows never reach `replay()`, so their exhaustion is never recorded. The same document already says this under \"Replay and prediction\": \"The receipt replay uses only actual receipts through cutoff, rejecting negative lag and lag over two minutes\".\n\nThis matters because `static80` in `quota-v1` and `static-80` in `burst-v1` sit in the same report. A reader would assume their receipt groups share an exhaustion denominator, and they do not.\n\n**Fix:** remove the parenthetical and state the difference: unlike `quota-v1`, `burst-v1` counts exhaustion observed without a receipt, so exhaustion and miss counts are not comparable between the two."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-calibration.md",
+   "line": 163,
+   "summary": "The doc says drop and drift evidence comes from the `break` pass, but it comes from the variant-independent outcome pass.",
+   "details": "The text says \"Drop and drift evidence is taken from the `break` pass.\" In the code, `ev.drops.*`, `ev.resetDrift`, `ev.resetChanges` and `ev.staleReset` are incremented only in `observe()`. That pass runs once per series over all readings, including those without a receipt, and its own comment says \"Variant independent\". The `break` replay contributes only `excluded` and `stale`.\n\nThe difference affects how the report is read. On the `receipt` basis, `evidence.drops` includes drops the receipt replay never saw, so it does not explain the gap between `variants.break` and `variants.skip` as the sentence implies.\n\n**Fix:** say that drop, drift and reset evidence comes from the outcome pass over all readings, and that only `stale` and part of `excluded` come from the `break` receipt replay."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/calibration-job.ts",
+   "line": 36,
+   "summary": "NEEDS VERIFICATION: does the added replay fit the job's 120-second limit at the supported row count, given that a burst failure also loses the `quota-v1` report?",
+   "details": "`scripts/calibrate-capacity.ts` runs the evaluation in a child process with `timeout: 120_000` and `SIGKILL`, and `MAX_ROWS` is 2,500,000. `evaluateBursts()` runs synchronously before anything is published. It serializes JSON keys several times per row, builds a second set of `Arrival` objects per basis, and replays each series for two variants on two bases.\n\nThe only scale test uses 200,000 rows, 12.5 times below the limit, and allows 10 seconds. Passing that test does not show the job fits in 120 seconds at the limit. I could not measure the runtime.\n\nIf the burst step times out, runs out of memory or throws, no report is written, so the additive section can stop `quota-v1` reports that work today. Has this been timed near `MAX_ROWS`? Computing each row's stratum key once would be a cheap saving."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/burst-calibration.ts",
+   "line": 644,
+   "summary": "`leadMinutes` mixes early, useful and late leads, while `quota-v1`'s mean lead covers useful hits only, and the doc does not mention the difference.",
+   "details": "`leadMinutes.count`, `mean`, `min` and `max` are updated before the lead is classified, so they include `early` warnings. In a weekly window, one 80% warning days before exhaustion can dominate the mean and hide the lead of actual hits. In the same report, `quota-v1` publishes `meanLeadMinutes` over useful hits only, and its doc section says so.\n\nConsider reporting lead for hits only or per outcome, or state in the doc that this figure covers every warning that arrived before exhaustion."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 205868,
+  "completionTokens": 7488,
+  "cachedTokens": 139571,
+  "totalTokens": 213356
+ }
+}

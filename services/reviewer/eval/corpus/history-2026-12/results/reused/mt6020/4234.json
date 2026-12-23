@@ -1,0 +1,60 @@
+{
+ "pr": "4234",
+ "merge": "688fd9677",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/ops-test-postgres.ts",
+   "line": 72,
+   "lineEnd": 79,
+   "side": "RIGHT",
+   "summary": "The signal handler discards a failed container removal, so an interrupted `test:ops` can leave a running container and print nothing.",
+   "details": "The listener is `try { stop(); } finally { process.exit(code); }`. If `stop()` throws, `process.exit()` in the `finally` ends the process before the exception is reported. `removeThrowawayPostgres()` builds errors that name the container (`Could not inspect ${name}; remove it by hand`, `Could not remove container ${id}`), but nobody sees them. `removeHome()` is skipped too, so the scratch directory also stays. The handle exists only in memory, so the user gets exit 130/143 with no container name and no retry command.\n\n**How it can happen:** a second Ctrl-C during cleanup. Terminal SIGINT goes to the whole process group, including the `docker inspect` or `docker rm` child started by `Bun.spawnSync`. If `inspect` is killed, `found.ok` is false, stderr does not match `no such container`, and the function throws before it issues `rm`. A stalled Docker daemon that hits the 30 s timeout has the same effect.\n\nThe shell wrapper added in this PR handles both cases. It runs `trap '' HUP INT TERM` with the comment \"A second interrupt must not stop the removal half way\", and it prints the retry command on failure. The `test:ops` path does neither. The interrupt runs listed in the PR description do not include a repeated interrupt or a failed removal.\n\n**Suggested fix:**\n- Catch the error from `stop()` and write its summary, including `handle.name` and a `docker rm --force` hint, to stderr before exiting.\n- Protect the Docker child from a repeated group interrupt, for example by running the cleanup in a detached process group or by retrying the removal once.\n- Extract the handler body with an injected `stop` so the failure path can be tested through its return value."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/throwaway-postgres.sh",
+   "line": 9,
+   "lineEnd": 18,
+   "side": "RIGHT",
+   "summary": "A smoke run whose container removal fails still exits 0.",
+   "details": "In `throwaway_cleanup`, the `else` branch only echoes to stderr, so the EXIT trap keeps the script's original status. A rehearsal that passes but leaves its container running therefore reports success. The new test locks this in with `expect(run.exitCode).toBe(0)`.\n\nThe old `pg_ctl ... || true` trap also swallowed failures, so this is not a regression. An automated caller that checks only the exit code would still miss the leak. Consider capturing `$?` at the start of the function and exiting non-zero when removal fails and the original status was 0."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/throwaway-postgres.sh",
+   "line": 6,
+   "lineEnd": 7,
+   "side": "RIGHT",
+   "summary": "Moving `psql` from a Unix socket to TCP makes an inherited `PGSSLMODE` matter, and the wrapper does not clear it.",
+   "details": "The wrapper unsets `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`. Before this PR, `query()` connected with `-h \"$root\"`, a Unix socket, where libpq ignores `sslmode`. It now connects to `127.0.0.1`, and the container is created without any TLS configuration.\n\nA developer who exports `PGSSLMODE=require` or `verify-full` for a hosted database will see all three rehearsals fail at the first `query`. The failure is loud, so this does not block. Adding `PGSSLMODE` (and arguably `PGOPTIONS`) to the `unset` line fixes it and matches the sampler header's \"Never inherit client or DB settings\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/architecture/no-native-postgres-start.test.ts",
+   "line": 19,
+   "side": "RIGHT",
+   "summary": "The check scans an extension allowlist, not every tracked file as its header and the PR description say.",
+   "details": "`trackedFiles()` filters `git ls-files` through `SCANNED`. That regex covers a fixed list of extensions plus names with no dot. Files such as `*.plist`, `*.txt`, `*.mts`, `*.cts`, `*.jsonc`, `*.service`, `Dockerfile.dev` and `.envrc` are never read. The PR description says the test \"fails on a server-tool name or service start in any tracked file\", and the file header says it \"reads every tracked text file\".\n\n`.plist` matters most here, because a launchd job is a natural way to start a server on macOS. Either reverse the filter (skip known binary extensions or files containing a NUL byte) or correct the wording. I did not find an actual native start in an unscanned file."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/ops/start-command.test.ts",
+   "line": 12,
+   "lineEnd": 17,
+   "side": "RIGHT",
+   "summary": "The 90 s hook limit is shorter than the helper's own worst-case start-up time, and a timed-out `beforeAll` leaves `afterAll` with nothing to stop.",
+   "details": "`startPrivatePostgres()` runs `preflight()` twice (two Docker calls each time), then `create`, `start` and `port`, each allowed 30 s by `DOCKER_TIMEOUT_MS`. It then waits up to 60 s for readiness (`READY_TIMEOUT_MS`). On a slow Docker Desktop this can exceed the 90 s set by `setDefaultTimeout(90_000)`.\n\n`fixture` is assigned only after the await resolves. If the hook times out first, `afterAll(() => fixture?.stop())` does nothing and the container's removal depends on the abandoned promise finishing before the process exits.\n\nNEEDS VERIFICATION: does `bun test` keep the process alive long enough for that? I could not run it. A hook limit above the helper's total bound, or one overall deadline inside the helper, would remove the question."
+  }
+ ],
+ "summary": "The Docker helper is careful about ownership, loopback-only publishing and readiness, and the smoke scripts' URLs and migration fixtures are consistent with the code at HEAD. One defect blocks: the `test:ops` signal handler calls `process.exit()` in a `finally`, which hides a failed container removal. A second Ctrl-C or a stalled Docker daemon can therefore leave a running container with no message, a case the PR's own shell wrapper guards against. The non-blocking findings cover a zero exit status after failed cleanup, an inherited `PGSSLMODE`, the architecture check's narrower-than-stated file coverage, and the hook timeout. No task spec was supplied, so no success criteria were verified. I also did not inspect the `test:ops` step in `ci.yml` or run anything.",
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 126877,
+  "completionTokens": 7541,
+  "cachedTokens": 56281,
+  "totalTokens": 134418
+ },
+ "promptChars": 87879
+}

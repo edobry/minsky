@@ -1,0 +1,29 @@
+{
+ "id": 68,
+ "variant": "full",
+ "pr": 3914,
+ "at": "2026-12-23T07:03:26.633Z",
+ "seconds": 12,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | docs/background-polling.md lines 573-574 call the call-start fallback \"(the default)\", while lines 570-571 and §2.11 (lines 202-204) say the default `since` is the PR's `created_at`. The diff shows this change caused it by shortening \"the pre-mt#2043 default\" to \"the default\". The header of packages/domain/src/session/commands/pr-wait-for-review-subcommand.ts confirms `created_at` is the default and call-start only the fallback. The effect is small: the sentence is still limited to backends lacking `getPullRequestCreatedAt`, and no behaviour changes.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/background-polling.md",
+   "line": 573,
+   "lineEnd": 574,
+   "side": "RIGHT",
+   "summary": "§6.1 labels the call-start fallback \"(the default)\", contradicting the statement three lines earlier that the default `since` is the PR's `created_at`.",
+   "details": "The original text read \"fall back to call-start (the pre-mt#2043 default)\", meaning the former default. Removing only the task ID left \"(the default)\", which now names a second, different default in the same paragraph. Lines 570-571, §2.11 (lines 202-204) and the header of pr-wait-for-review-subcommand.ts all give the PR's `created_at` as the default, with call-start only as a fallback. The sentence is still scoped to backends that don't implement `getPullRequestCreatedAt`, so the worst outcome is confusion or a redundant pre-fetch. Fix: delete \"(the default)\", as was done in §2.11."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 116638,
+  "completionTokens": 1181,
+  "cachedTokens": 72404,
+  "totalTokens": 117819
+ }
+}

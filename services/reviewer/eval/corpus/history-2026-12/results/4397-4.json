@@ -1,0 +1,56 @@
+{
+ "pr": 4397,
+ "merge": "10759c16c291afe02c6fae88301f8800f40126dd",
+ "run": 4,
+ "at": "2026-12-23T02:40:45.879Z",
+ "seconds": 56,
+ "files": 16,
+ "additions": 353,
+ "deletions": 27,
+ "diffChars": 25831,
+ "event": "APPROVE",
+ "summary": "No blocking issues found, so this can proceed. The shared `sendOnce` guard covers all four Ask page controls and is released through `onSettled` on success and failure; the tests exercise all twelve ordered pairs and a retry for each control. The marker locator agrees with the shared parser on which closed block the card carries. Two non-blocking rendering edge cases are worth fixing: triple backticks inside a suggestion's JSON break the rest of the message, and blank-line collapsing alters unrelated code blocks. No task spec was supplied, so intent was judged from the PR description; I did not view the screenshots or run the tests, and documentation coverage was partial as noted.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/resolve-proposal.ts",
+   "line": 67,
+   "lineEnd": 70,
+   "side": "RIGHT",
+   "summary": "A suggestion whose JSON contains triple backticks is cut mid-block, and its leftover closing fence turns the rest of the agent's message into a code block.",
+   "details": "`MARKER_BLOCK` ends at the first run of three backticks anywhere, not at a closing fence on its own line. Take a rationale that quotes a fence, e.g. `\"rationale\": \"use ```bash here\"`:\n\n1. The match stops at the inner backticks, so `parseResolveProposal(match[0])` returns `null`.\n2. `inWords` shows only the first part of the body under \"could not be read. It sent:\".\n3. The tail (`bash here\"}`) is emitted as ordinary Markdown, not through `literal()`.\n4. The real closing fence is left with no opener, so it OPENS a code block that swallows all prose after it.\n\nBefore this PR, Markdown parsed the original fence correctly and the following prose rendered normally. The case also contradicts the PR's claim that an unparsable block is \"shown as typed\".\n\nThis is non-blocking because the input is unusual (the seed prompt asks for a one-sentence rationale) and the early stop is inherited from `FENCE_PATTERN` in the shared parser, which this PR deliberately leaves unchanged. Suggested fix: when a located block does not parse, extend its end to the next line-anchored closing fence (`\\n[ \\t]*```[ \\t]*(?=\\n|$)`), so the whole block is consumed and shown. Add a test with prose after such a block."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/resolve-proposal.ts",
+   "line": 135,
+   "side": "RIGHT",
+   "summary": "Blank-line collapsing runs over the whole message, so it also changes unrelated code blocks in the agent's reply.",
+   "details": "`(shown + content.slice(from)).replace(/\\n{3,}/g, \"\\n\\n\")` is meant to tidy the gaps left around replaced markers, but it applies to all of the agent's content. If a reply contains a marker and also a fenced code or log excerpt with two or more consecutive blank lines, that excerpt is silently altered in the discussion. The doc comment promises only that \"each marker block ... [is] replaced by words\".\n\nSuggested fix: trim only at the seams, e.g. `trimEnd()` the slice before a marker and strip leading newlines from the slice after it, then join with `\\n\\n`. The effect is cosmetic, hence non-blocking."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/resolve-proposal.ts",
+   "line": 56,
+   "lineEnd": 61,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does `findLatestResolveProposal` still have a production caller?",
+   "details": "`EntityThreadPanel.tsx` was switched to `findLatestResolveProposalBlock`, and the old function is now a thin wrapper. In the files I read, the only remaining user is `resolve-proposal.test.ts`. I have no repository-wide search, so I could not confirm there are no others.\n\nIf there are none, the wrapper exists only for its tests. Point those tests at `findLatestResolveProposalBlock`, which also covers the new `blockId` result, and delete the wrapper."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/cockpit/web/components/ResolveProposalCard.tsx",
+   "line": 137,
+   "side": "RIGHT",
+   "summary": "The normal confirm card's rationale has no overflow wrapping, unlike the missing-option rationale this PR adds.",
+   "details": "The new missing-option paragraph uses `[overflow-wrap:anywhere]`. The rationale in the valid-option branch is still `<p className=\"text-sm text-muted-foreground\">` with no wrap rule of its own. A rationale containing a long path, URL or hash could therefore overflow a phone-width card unless an ancestor sets wrapping, which I did not check.\n\nThe line is unchanged here, but it matters more now: on an open question the card is the only place the reason appears. Applying the same class would make the two branches consistent."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 457746,
+  "completionTokens": 6386,
+  "cachedTokens": 316269,
+  "totalTokens": 464132
+ }
+}

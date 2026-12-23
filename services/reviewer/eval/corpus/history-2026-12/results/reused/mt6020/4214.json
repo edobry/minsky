@@ -1,0 +1,40 @@
+{
+ "pr": "4214",
+ "merge": "add213ca8",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-task-filter-contrast.ts",
+   "line": 374,
+   "lineEnd": 377,
+   "summary": "Omitting the bundle directory exits 0 as a SKIP even when `CHROME_PATH` is set, which contradicts the script header.",
+   "details": "The header says the script exits \"0 with a SKIP line when CHROME_PATH is unset\". The guard is `if (!chromePath || !distDir)`, so a caller who sets `CHROME_PATH` but forgets the required positional `<dir>` also gets exit 0. That is a usage error, not an absent environment precondition, and a caller reading only the exit code would take it for a non-failure.\n\nSuggested fix: keep the SKIP for a missing `CHROME_PATH`, and exit non-zero with the usage line when `distDir` is missing. A nonexistent `distDir` could get the same early, named error. Today it only surfaces later as a pill-render timeout."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-task-filter-contrast.ts",
+   "line": 354,
+   "lineEnd": 360,
+   "summary": "NEEDS VERIFICATION: was the pasted AT1 output produced by the committed version of this script?",
+   "details": "The committed script prints `labels are 12px: true` and `no color transition: true` among its invariants. The PR body's AT1 block instead shows `font sizes: 12px` and has no `no color transition` line. It therefore appears to come from an earlier revision, or to have been edited by hand.\n\nThe contrast figures are plausible against the tokens in `index.css`. However, the no-transition invariant, which the comment in `TaskList.tsx` relies on, has no browser evidence in the PR. Could the final script be re-run against the final bundle and its verbatim output pasted?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-task-filter-contrast.ts",
+   "line": 1,
+   "lineEnd": 20,
+   "summary": "The new measurement script is not listed in `scripts/README.md`.",
+   "details": "`scripts/README.md` has a \"Measurement / benchmark / monitoring\" table that lists other `measure-*.ts` scripts, and this one is absent. Its prerequisites also differ from the browser-driving scripts described there: it needs `CHROME_PATH` and a built bundle directory, and it does not use a running cockpit or the shared CDP endpoint on port 9222.\n\nThe README is already not exhaustive, so this does not block. A one-line entry would make the script discoverable."
+  }
+ ],
+ "summary": "The product change is small and confined to the filter bar in `TaskList.tsx`. Unselected pills now use a readable neutral token with no fading, and selected pills add a check mark whose 12px width is offset exactly by the reduced padding (`px-2.5` to `px-1`). I found no blocking defects in the toggle, clear or zero-results paths after reading `useListControls.ts`, `status-colors.ts` and `index.css`. The three non-blocking findings all concern the new measurement script: it exits 0 when the bundle directory is omitted, the pasted AT1 output does not match what the committed version prints, and it is missing from `scripts/README.md`. No task spec was provided, so there were no criteria to verify, and I did not view the binary screenshots. The PR can proceed.",
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 288564,
+  "completionTokens": 4718,
+  "cachedTokens": 191360,
+  "totalTokens": 293282
+ },
+ "promptChars": 73862
+}

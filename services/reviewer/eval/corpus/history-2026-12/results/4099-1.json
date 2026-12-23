@@ -1,0 +1,76 @@
+{
+ "pr": 4099,
+ "merge": "084903689b288b98693e15a7fe3765769c090243",
+ "run": 1,
+ "at": "2026-12-23T04:11:20.647Z",
+ "seconds": 81,
+ "files": 8,
+ "additions": 1350,
+ "deletions": 51,
+ "diffChars": 71159,
+ "event": "REQUEST_CHANGES",
+ "summary": "The opt-in fails closed in most places, and its configuration validation is well tested. One lifecycle gap blocks merge: if the Reviewer launcher dies while its server survives, the tray drops the process group and can no longer stop or replace that server, even on Quit. Legacy mode recovered from this by adopting the server, and the new guards remove that path. Please also confirm that every real daemon binds an address the IPv4-only `sole_listener` lookup can see, because a mismatch would leave healthy services stuck on `starting...`. Coverage was incomplete: the tool budget ran out before I could check the daemons' bind addresses, `services/reviewer/DEPLOY.md`, or all of `supervisor.rs` and `daemon_core.rs` outside the diff.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 2030,
+   "lineEnd": 2035,
+   "side": "RIGHT",
+   "summary": "With the database opt-in on, if the Reviewer launcher dies the tray forgets a process group whose server is still alive, and can no longer stop or replace it.",
+   "details": "The Reviewer child the tray tracks is a wrapper. `services/reviewer/scripts/local-start.ts` starts `bun run src/server.ts` with `Bun.spawn` and only forwards SIGINT/SIGTERM. If the wrapper is SIGKILLed or crashes, the server keeps running in the tray's process group and keeps port 3000.\n\nWhat happens next in restricted mode:\n1. `poll_can_claim` calls `try_wait`, sees the wrapper has exited, and returns false.\n2. The `ChildState::Exited` arm sets `sup.daemon.child = None` and calls `take_spawned(...)`. This drops the group registration without checking whether the group still has members.\n3. `entry_is_ours` now returns false because of the new `blocks_adoption() && child.is_none()` guard. The port is still held, so the exit is classified as `Conflict` and nothing is respawned.\n4. Stop, Restart and Quit all go through `native_drain::begin`, which now returns `None` when there is no child. The server is never signalled.\n\nThe result is an orphaned Reviewer that still holds its database credentials and still handles webhooks. It survives Quit and needs a manual kill. In legacy mode the same event was recovered by adopting the incumbent. This PR removes that recovery without replacing it. It also undermines the single-writer goal in `local-database.md`.\n\n`native_drain::Drain::poll` already handles this case correctly: it keeps the child handle and group registration until `gone(-leader)`. The new lifecycle test does not cover it, because its Python child is both the group leader and the listener.\n\n**Suggested fix:** in restricted mode, when the leader has exited but its group still has members, keep the handle and registration and drain or terminate the remaining group before classifying the exit. Add a test where the wrapper is killed while its forked listener survives."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/daemon_core.rs",
+   "line": 653,
+   "lineEnd": 665,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do all four real daemons listen on a socket that `lsof 4tcp@127.0.0.1:<port>` reports?",
+   "details": "`sole_listener` searches only for an IPv4 socket at `127.0.0.1`. The existing comment on `lsof_port_args` in this file records that the `127.0.0.1` form returns nothing for an IPv6-only listener, which is why the other probes use `tcp@localhost`.\n\nIf a daemon binds `::` (dual-stack), `::1` or a wildcard address, `managed_listener` may return `None` even though the HTTP probe to `127.0.0.1` succeeds. `poll_can_claim` would then never succeed. A healthy service would stay on `starting...`, trigger repeated \"unresponsive\" alerts, and never confirm an operator restart.\n\nThe synthetic test binds `127.0.0.1` explicitly, so it cannot detect this. I ran out of tool budget before I could check the bind addresses, and the Reviewer server on port 3000 is the one I would check first. Can you confirm the bind address of each daemon, and add a test with a wildcard or dual-stack listener?"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/service_db.rs",
+   "line": 10,
+   "lineEnd": 13,
+   "side": "RIGHT",
+   "summary": "The module comment says the DSN is read at spawn time, but it is read once at supervisor start and cached.",
+   "details": "The header says \"The tray reads the DSN at spawn time\". In the code, `apply_db_opt_in` runs once in `run_supervisor`. `validate` reads the DSN file there and stores the value in `sup.db`, and every later spawn reuses it.\n\nThis matters for credential rotation. After the DSN file changes, a menu **Restart** or a crash respawn still uses the old password. The TLS files are passed as a path, so the new child would read the new ones, giving a mixed credential set.\n\n`local-database.md` says only to rotate \"with a coordinated restart\" and that the tray reads \"the selection\" once per start. Neither tells the operator that the **tray** must be restarted, not just the daemon. Please correct the comment and state this in the guide."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 1577,
+   "lineEnd": 1582,
+   "side": "RIGHT",
+   "summary": "The new `unverified listener (database opt-in)` branch in `handle_healthy_poll` cannot be reached, so operators never see that label.",
+   "details": "`handle_healthy_poll` is called only inside `if ours`. In restricted mode, `poll_can_claim` returns true only when `sup.daemon.child` exists and `try_wait()` reports it running. The guard's condition, `blocks_adoption() && child.is_none()`, can therefore never hold there.\n\nA matching but unmanaged listener goes to the unhealthy no-child path instead, so the intended diagnostic is lost. Either move the label to the `ChildState::Unknown` path or remove the branch."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 746,
+   "lineEnd": 753,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the `database config refused (see tray log)` status survive the next 5-second poll?",
+   "details": "`do_spawn` sets this label when it refuses to launch. The entry then has no child, so the next poll takes the `ChildState::Unknown` path. The README describes that path for Ops as showing the reason only \"until the next poll, five seconds later\" and `stopped` afterwards.\n\nIf the same happens here, a refused configuration will look like an ordinary stopped daemon, followed later by a generic health alert. I could not read the whole no-child arm, so this is a question. If confirmed, consider having the poll path re-derive the label from `sup.db.refusal()`. The new label is also missing from the README status-line table."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/service_db.rs",
+   "line": 44,
+   "lineEnd": 68,
+   "side": "RIGHT",
+   "summary": "`SCRUBBED_ENV` omits `PGOPTIONS`, which can change the session role for libpq clients started by a child.",
+   "details": "The list is meant to stop an inherited environment from supplying \"a different database or role\". `PGOPTIONS` is not in it. For any libpq-based descendant such as `psql` or `pg_dump`, a value like `-c role=...` or `-c search_path=...` applies even when the connection URL is explicit.\n\nI did not verify that any current daemon launches such a tool, so this is defence in depth. Adding `PGOPTIONS` to the list would close the gap."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 468815,
+  "completionTokens": 10418,
+  "cachedTokens": 364569,
+  "totalTokens": 479233
+ }
+}

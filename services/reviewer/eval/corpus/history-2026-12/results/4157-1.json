@@ -1,0 +1,36 @@
+{
+ "pr": 4157,
+ "merge": "605f5dca98307041b308822cf50c669fdab2acf5",
+ "run": 1,
+ "at": "2026-12-23T03:15:25.770Z",
+ "seconds": 36,
+ "files": 4,
+ "additions": 23,
+ "deletions": 8,
+ "diffChars": 4340,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects in this test-only change. The fixture stamps match the clocks their readers use in `sync-file-lock.ts`, `post-session-start.ts` and `tab-watcher.sh`, and the stale-lock test returns the original mtime untranslated, so an unreaped lock still fails the 30-second assertion. Two non-blocking points remain: the host time derived from `performance` may drift from the wall clock in long runs, and the shim's guidance still recommends exemptions over re-stamping. Coverage gaps: I did not see the body of `withWatermarkLock` in `calibration.ts`, so I inferred its use of the test clock from the tests and the PR's reported results. I could not run any tests, and no task spec was available to verify against.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/tab-watcher/session-resolution.test.ts",
+   "line": 109,
+   "summary": "NEEDS VERIFICATION: can `performance.timeOrigin + performance.now()` drift from the host wall clock in a long test process, making ordinary unshifted runs flakier than `Date.now()` did?",
+   "details": "`spawnStub()` used to read `Date.now()` directly. It now adds monotonic elapsed time to an origin captured earlier in the process. The comment calls this \"the host clock\", but the two agree only if the wall clock was not stepped (NTP, manual change) and the monotonic source did not pause (laptop sleep) since the origin was captured.\n\n`tab-watcher.sh` compares `startedAt` with `ps -o lstart=` and allows `START_TOLERANCE_SEC = 5`. More than about 5s of divergence would blank the ids in every `claude-agents` test. This also affects unshifted runs, which previously had no such dependency. The producer block runs only on macOS, where developer machines do sleep, and the full suite shares one long-lived process.\n\nI could not run Bun to check how its `timeOrigin` and `performance.now()` behave across sleep or a clock step, so this is a question and not a confirmed defect.\n\nThe same expression appears at `src/adapters/shared/commands/calibration.test.ts:830`. The 30s assertion there leaves more slack.\n\nPossible fix: expose one host-clock reader from `tests/clock-shift.ts`, which already holds the real `Date` constructor when it installs the shift, and use it in both files. That removes the drift question and the duplicated derivation."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/clock-shift.ts",
+   "line": 35,
+   "summary": "The shim's guidance still sends filesystem-timestamp failures to the exemption list, while this PR establishes re-stamping the fixture as the preferred remedy.",
+   "details": "The `Filesystem timestamps` bullet in the `tests/clock-shift.ts` header says such tests \"are `probe-artifact` entries in `clock-shift-exemptions.ts`\". The failure message in `scripts/run-tests-clock-shifted.ts` likewise tells the reader to add a case the shim cannot represent to the exemption list.\n\nThis PR handles file-lock, directory-lock and transcript mtimes by stamping them with `utimesSync` from the test clock, and its description says an exemption \"would lose coverage\". The next person to hit this failure will still be directed to the option this PR rejected.\n\nSuggested follow-up: mention `utimesSync(path, new Date(), new Date())` in both places as the first remedy, with exemption as the fallback. The remaining exemption, `packages/domain/src/git/lock-operations.test.ts`, is described as the same fresh-mtime case and may be retirable the same way. I did not read that test, and this PR deliberately leaves the list unchanged."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 459546,
+  "completionTokens": 4475,
+  "cachedTokens": 298086,
+  "totalTokens": 464021
+ }
+}

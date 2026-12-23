@@ -1,0 +1,59 @@
+{
+ "pr": "4303",
+ "merge": "fb687d84e",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/server.ts",
+   "line": 1097,
+   "side": "RIGHT",
+   "summary": "The documented precedence when both tokens are set has no test.",
+   "details": "`const retriggerToken = cfg.retriggerToken ?? cfg.mcpToken` makes `REVIEWER_RETRIGGER_TOKEN` replace `MINSKY_MCP_AUTH_TOKEN` on this route. The README states this as a contract: \"When both variables are set, `/retrigger` accepts only this one.\"\n\nThe new `server.test.ts` cases cover only a retrigger token with no MCP token, and the end-to-end script never sets both. If someone later changed the route to accept either token, or swapped the operands, every new test would still pass.\n\nSuggested fix: add a case with `retriggerToken: \"a\"` and `mcpToken: \"b\"`. Assert that `Bearer b` gets 401 on `/retrigger` and `Bearer a` gets past auth (400 on an empty body)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/local-start.ts",
+   "line": 152,
+   "lineEnd": 165,
+   "side": "RIGHT",
+   "summary": "An unreadable config is reported as \"not configured\", and the config is loaded even when the environment already supplies the token.",
+   "details": "There are two diagnostic problems in `resolveRetriggerAuth()`:\n\n1. When `loadConfiguration()` throws, `configured` stays `undefined`, so `resolveRetriggerToken` prints `retrigger token: not configured, so POST /retrigger answers 503`. The token may well be configured, and the config merely failed validation. The PR description tells the operator to look in `reviewer-stdout.log` for the line starting `retrigger token:` to learn why. The real reason goes to stderr through `console.error`, so that stdout line gives the wrong cause.\n2. The config is loaded before checking whether `REVIEWER_RETRIGGER_TOKEN` is already set. With an env-supplied token and a broken config, the launcher prints a `could not read mcp.auth.token` error that has no effect on the outcome. `resolveDatabaseUrl()` avoids this by checking `isSet(...)` first.\n\nSuggested fix: skip the load when the env var is set, and pass the read failure into `resolveRetriggerToken` so the returned `source` says the config was unreadable. `source` is already a return value, so this can be tested directly."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/README.md",
+   "line": 963,
+   "lineEnd": 964,
+   "side": "RIGHT",
+   "summary": "The claim that a reviewer started by `local-start.ts` answers 503 on `/alert-test` is only true when `MINSKY_MCP_AUTH_TOKEN` is absent from its environment.",
+   "details": "The new text says \"a reviewer started by `local-start.ts` answers 503 here\". `startCommand` spawns the server with the launcher's full environment (`env`, which is `process.env`), and Bun auto-loads `.env.local`. If the operator has `MINSKY_MCP_AUTH_TOKEN` exported or in `.env.local`, the server receives it. `/alert-test` then accepts that token, and with `MINSKY_MCP_URL` set the MCP features switch on too.\n\nThis matters because exporting that variable is a documented way to supply `mcp.auth.token` to the `reviewer.retrigger` command, so the two can coincide in one shell.\n\nSuggested wording: \"so a reviewer started by `local-start.ts` answers 503 here unless `MINSKY_MCP_AUTH_TOKEN` is also set in its environment\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/.env.local.example",
+   "line": 20,
+   "lineEnd": 24,
+   "summary": "The example env file does not list the new `REVIEWER_RETRIGGER_TOKEN` override.",
+   "details": "`.env.local.example` lists the values `local-start.ts` resolves when unset, as commented-out overrides (`MINSKY_PERSISTENCE_POSTGRES_URL`, `MINSKY_REVIEWER_APP_ID`, `MINSKY_REVIEWER_WEBHOOK_SECRET` and others). This PR adds another value resolved the same way, `REVIEWER_RETRIGGER_TOKEN`, but does not add it there.\n\nSuggested fix: add a commented `# REVIEWER_RETRIGGER_TOKEN=` entry. Note that it defaults to `mcp.auth.token`, and that `MINSKY_MCP_AUTH_TOKEN` should not be set for this purpose."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/README.md",
+   "line": 607,
+   "lineEnd": 608,
+   "side": "RIGHT",
+   "summary": "The docs do not say that the token is copied at launch, so rotating `mcp.auth.token` breaks direct retriggers until the reviewer restarts.",
+   "details": "`local-start.ts` reads `mcp.auth.token` once and passes it to the child as an environment variable, and `loadConfig()` reads that once at boot. The `reviewer.retrigger` command resolves the token from the current config on its side.\n\nAfter a rotation, the command sends the new value while the running reviewer still expects the old one, so `/retrigger` answers 401. `401` is in `FALLBACK_ELIGIBLE_STATUSES`, so the tool falls back to posting a `/review` comment, which is the symptom this PR sets out to remove. The old token also stays valid on the public endpoint until the restart. The self-restart in `server.ts` is triggered by code changes in the checkout, not by config changes.\n\nSuggested fix: add one sentence here saying to restart the reviewer after changing `mcp.auth.token`."
+  }
+ ],
+ "summary": "I found no blocking defects. The new `REVIEWER_RETRIGGER_TOKEN` is read only by `/retrigger`, the hosted fallback to `MINSKY_MCP_AUTH_TOKEN` is preserved, and the `claude` child process does not inherit the token because its environment is allowlisted. The five non-blocking findings are an untested both-tokens-set precedence, a launcher message that reports an unreadable config as \"not configured\", an overstated `/alert-test` claim in the README, a missing `.env.local.example` entry, and an undocumented restart requirement after token rotation. No task spec was supplied, so the acceptance criteria named in the PR description could not be checked against their source. I did not search the top-level `docs/` tree, and live behavior stays unverified until after merge, as the PR states.",
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 400407,
+  "completionTokens": 7043,
+  "cachedTokens": 247856,
+  "totalTokens": 407450
+ },
+ "promptChars": 82608
+}

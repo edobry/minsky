@@ -1,0 +1,67 @@
+{
+ "pr": 1933,
+ "merge": "5ce277cd62743643330dedb3ab39cefe0e2bc239",
+ "run": 1,
+ "at": "2026-12-23T03:17:25.278Z",
+ "seconds": 53,
+ "files": 9,
+ "additions": 419,
+ "deletions": 1,
+ "diffChars": 35335,
+ "event": "REQUEST_CHANGES",
+ "summary": "The rule is cleanly structured and documented, but it does not catch the drift it targets in the shapes this codebase actually uses. The `session/` maps I read are bare `const` objects passed by identifier, which no visitor inspects, so enforcement there is effectively a no-op. In `tasks/`, the blanket spread skip exempts every map in `task-parameters.ts` that uses the standard context/output fragments, including the mt#2741-annotated `tasksIndexEmbeddingsParams`. The clean-tree result therefore says little about coverage, and both gaps need fixing with matching invalid test cases before merge. No task spec was supplied, I did not read every command file in the two directories, and I could not execute the lint or test runs.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "eslint-rules/no-entity-id-param-drift.js",
+   "line": 158,
+   "lineEnd": 181,
+   "side": "RIGHT",
+   "summary": "The rule never inspects plain `const xParams = { ... }` maps, which is how every map I read in the enrolled `session/` directory is written, so session-family enforcement is effectively a no-op.",
+   "details": "The three visitors match only an object under `satisfies CommandParameterMap`, an object literal directly under a `parameters:` property, or an object literal in a `parameters` class field. The `session/` family uses none of these in the files I read:\n\n- `src/adapters/shared/commands/session/session-parameters.ts` exports about 30 maps as bare literals, e.g. `export const sessionGetCommandParams = { sessionId: ..., task: ... };`. None has `satisfies CommandParameterMap`, and the file does not import that type.\n- `session/apply-post-merge-state-sync-command.ts` (`applyPostMergeStateSyncCommandParams`) and `session/prompt-command.ts` (`promptCommandParams`) are also bare literals.\n- Registrations reference them by identifier, e.g. `parameters: sessionGetCommandParams` in `session/basic-commands.ts`. `looksLikeParamMap()` therefore receives an `Identifier` and returns `false`.\n\n**Failure scenario:** change `sessionId` to `session` in `sessionGetCommandParams`, or add a new session command in the house style with `session: { schema: z.string(), ... }` and no `sessionId`. That is exactly the declared `sessionId`/`session` drift, and lint stays green.\n\nThe tasks family has the same hole: `tasks/claims-command.ts` declares `tasksClaimsListParams = { ... } as const`, passed by identifier.\n\nThe \"zero findings on current tree\" result is therefore uninformative for `session/`. The live-fire probe covered only `commands/tasks/`. The only session invalid test uses a `satisfies` form that I did not find in that directory.\n\n**Fix:** also resolve `parameters: <Identifier>` to its same-file `const` initializer, and check variable declarators whose initializer is a param-map-shaped object, unwrapping `as const` and `satisfies`. `session-parameters.ts` only exports its maps, so the declarator check is the one that covers it. Building-block fragments such as `taskContextParams` (which legitimately has `session` in `tasks/`) remain safe because aliases are family-scoped. Add invalid cases for the bare-const and `as const` shapes under `sessionFile`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "eslint-rules/no-entity-id-param-drift.js",
+   "line": 138,
+   "lineEnd": 142,
+   "side": "RIGHT",
+   "summary": "The blanket spread skip disables the rule for the dominant `tasks/` map shape, including the in-tree map whose own comment cites mt#2741.",
+   "details": "`if (hasSpread) return;` skips any map with any spread. In `src/adapters/shared/commands/tasks/task-parameters.ts`, every `satisfies CommandParameterMap` map ends with `...taskContextParams, ...outputFormatParams`. Neither fragment carries `taskId`: they contain `repo`/`workspace`/`session`/`backend` and `json`, and both are defined at the top of that same file.\n\n**Failure scenario:** `tasksIndexEmbeddingsParams` in that file carries the comment \"mt#2741: canonical name is `taskId` ... `task` is kept as a back-compat alias\". Delete its `taskId` entry and you have the mt#2741 drift: `task: CommonParameters.task` alone. The rule reports nothing, because the map spreads `taskContextParams`. Any new tasks command that spreads the standard context/output fragments is exempt in the same way.\n\nThe stated rationale is that the canonical may arrive via a spread \"this per-file rule cannot see\". That is broader than the facts. Here the spread sources are `const` object literals in the same file and can be resolved.\n\nThe tests lock the gap in: `__fixtures__/no-entity-id-param-drift/valid.ts` asserts that `{ ...taskContextParams, task }` is clean, although the real `task-parameters.ts` fragment of that name has no `taskId`.\n\n**Fix:** resolve spread arguments to same-file `const` object literals and recurse. For imported fragments, use a declared list of known canonical-free spreads (`taskContextParams`, `outputFormatParams`), consistent with the PR's \"declared, not inferred\" approach. Resolve local bindings first, because `tasks/context-commands.ts` defines a different local `taskContextParams` that does contain `taskId`. Skip only when a spread is genuinely unresolvable, and add an invalid case for `{ ...taskContextParams, task }` with a canonical-free fragment."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "eslint-rules/no-entity-id-param-drift.js",
+   "line": 83,
+   "lineEnd": 100,
+   "side": "RIGHT",
+   "summary": "The shape guard rejects inline maps built only from shared parameter references, such as `parameters: { task: CommonParameters.task }`.",
+   "details": "`isParamDefShaped()` accepts only an inline `ObjectExpression` with a `schema` key. The codebase routinely uses member references as param definitions (`task: CommonParameters.task`, `sessionId: commonSessionParams.sessionId`). An inline `parameters: { task: CommonParameters.task, json: CommonParameters.json }` therefore has no `schema`-shaped value, `looksLikeParamMap()` returns `false`, and the alias-only map is not flagged.\n\nI did not find an inline map of this form in the files I read, so this is a latent gap rather than a demonstrated miss.\n\nSuggested fix: also accept the object as a param map when the enclosing object has sibling `id` and `execute` properties, or when a value is a member expression on a known `*Parameters`/`*Params` object. Either keeps the `{ parameters: { task: \"mt#1\" } }` case clean."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "eslint.config.js",
+   "line": 798,
+   "lineEnd": 802,
+   "side": "RIGHT",
+   "summary": "The session globs miss `commands/session-parameters.ts`, which holds the live params map for `session.commit`.",
+   "details": "`session/workflow-commands.ts` imports `sessionCommitCommandParams` from `../session-parameters`, i.e. `src/adapters/shared/commands/session-parameters.ts`. That top-level file is outside `commands/session/**`, and `familyForFilename()` also returns `null` for top-level files. A session-family command's map is therefore not covered.\n\nAdding the glob alone would not be enough. The file's maps are mostly `composeParams({...}, {...}) satisfies CommandParameterMap`, where `node.expression` is a `CallExpression` and `checkMapObject()` returns immediately.\n\nEither relocate that map into `session/`, or map this file to the `session` family and look through `composeParams` arguments. Otherwise, state the exclusion in the rule doc, which currently describes coverage only by directory."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "eslint.config.js",
+   "line": 787,
+   "lineEnd": 807,
+   "side": "RIGHT",
+   "summary": "The PR description no longer matches the diff on where the rule is registered and how many valid cases exist.",
+   "details": "The description says the rule is \"Registered at error severity in the existing mt#2779 scoped config block (`src/adapters/shared/commands/**`, test files excluded)\". The diff registers it in a new, separate block limited to `commands/tasks/**` and `commands/session/**`. The description also says \"10 valid / 5 invalid cases\", but the test file has 12 valid cases.\n\nPlease update the description so the merge record reflects the actual scope, and confirm that the quoted test and live-fire output was produced against the current revision."
+  }
+ ],
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 352476,
+  "completionTokens": 6719,
+  "cachedTokens": 228597,
+  "totalTokens": 359195
+ }
+}

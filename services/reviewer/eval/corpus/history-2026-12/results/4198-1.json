@@ -1,0 +1,56 @@
+{
+ "pr": 4198,
+ "merge": "fb8d5d47fef7319a4217abcf26a2533968f4d159",
+ "run": 1,
+ "at": "2026-12-23T02:39:59.733Z",
+ "seconds": 48,
+ "files": 8,
+ "additions": 286,
+ "deletions": 4,
+ "diffChars": 24990,
+ "event": "REQUEST_CHANGES",
+ "summary": "The owner-first and status-only directive is clear, and the rule source and compiled copies shown in the diff agree. One finding blocks: the new wait table's `session_pr_get` row was copied from a planning audit without re-reading the code, and it is wrong about `pulls.list`, the possible second `pulls.get`, and what happens when no session exists. Three non-blocking notes cover merged PRs reading as `closed`, the missing row for unowned merge, deploy or activation waits, and shell `for` loops and `watch` escaping the scanner. No task spec was provided, so I could not verify success criteria. I also did not run the tests or confirm the backend endpoints behind the review-wait row.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/rules-rationale/work-completion.md",
+   "line": 34,
+   "side": "RIGHT",
+   "summary": "The \"One-off status read\" row misstates what `session_pr_get` requests and when it needs a session; the PR body admits this row was not checked against the code.",
+   "details": "The table exists to tell agents what each call costs upstream, and the skill links to it for that purpose. This row says `session_pr_get` requests \"`pulls.get`, plus `pulls.list` to find the PR. Without a session for the PR, `pull_request_read` with method `get` returns the one PR object.\" The PR body says this entry was \"not re-read; taken from the spec's planning audit\". `packages/domain/src/session/commands/pr-get-subcommand.ts` disagrees:\n\n1. **`pulls.list` is not part of a normal call.** With a session record, it runs only in the repair branch, guarded by `if (!pr && sessionRecord.backendType === \"github\")`. When the record already holds the PR, no list request is made.\n2. **There is a second `pulls.get` the row omits.** The enrichment branch issues one when `createdAt`, `updatedAt` or `headBranch` is missing from the stored PR. The repair and enrichment writes both leave `updatedAt` out (`REMOVED: title, body, updatedAt`), so a record written by either one meets that condition again on the next call. The live-data block then issues its own `pulls.get`.\n3. **A missing session does not require the GitHub tool.** When called with `task` and no session record exists, the command calls `lookUpTaskPullRequestWithoutSession` (mt#5438). That does a `pulls.get` from the event record, with a `pulls.list` by head branch as fallback.\n\n**Fix:** rewrite the row from the implementation. For example: \"With a session record: one `pulls.get` for live data, plus another when stored metadata is incomplete; `pulls.list` only when the record has no PR. With `task` and no session record: `pulls.get` by the recorded number, or `pulls.list` by head branch.\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/rules-rationale/work-completion.md",
+   "line": 34,
+   "side": "RIGHT",
+   "summary": "The recommended one-off status read cannot distinguish merged from closed-unmerged while a session record exists.",
+   "details": "On the session-backed path, `pr-get-subcommand.ts` returns `status: livePrData?.state || fp?.state || ...`. GitHub's `pulls.get` `state` is only `open` or `closed`, and the returned object has no `mergedAt` field. A merged PR therefore reads as `closed`, the same as an abandoned one. Only the session-free path maps `merged_at` to `\"merged\"` (`toTaskPullRequestSnapshot` in `task-pull-request-lookup.ts`).\n\nThe table and the skill paragraph both send agents here for a one-off look at PR state, and \"did it merge\" is a likely question. The tool behaviour predates this PR, so changing it is a separate task. A short caveat in this row would stop an agent from misreading `closed`, for example by pointing to `pull_request_read` method `get` when merged-versus-closed matters."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/rules-rationale/work-completion.md",
+   "line": 29,
+   "lineEnd": 35,
+   "side": "RIGHT",
+   "summary": "The wait table has no row for an unowned merge, deploy or activation wait, which is the kind of event the originating incident depended on.",
+   "details": "The rows cover an owned wait, an unowned review, unowned CI, a one-off read and content review. The \"Merge is not activation\" section then says the event that mattered was activation, and that watching for the merge \"watches the wrong thing\". It names no mechanism for the case where nobody has promised to report the activation, deploy or merge.\n\nAn agent in that position gets no answer from the table and falls back to the generic `until`-loop in the rule. Consider adding a row that names a status-only check for these events, or stating that no dedicated wait exists and what a bounded check should read."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/domain/dependency-wait-read-cost.test.ts",
+   "line": 69,
+   "lineEnd": 77,
+   "side": "RIGHT",
+   "summary": "The scanner misses shell `for ... do ... done` polling loops and `watch`, and the PR's list of known gaps does not mention either.",
+   "details": "`shellLoops` matches only `until` and `while`. `scriptLoops` matches `for` only when a parenthesis follows. A bounded shell poll therefore produces no hit:\n\n```bash\nfor i in $(seq 1 40); do gh pr diff 4191; sleep 45; done\n```\n\n`watch -n 45 gh pr view 4191` is also missed, because `watcherCalls` does not list `watch`. The bounded `for` loop is a common way to write a poll with a timeout, so it is a plausible form for a future wait example.\n\nThe PR's \"Not verified\" section lists prose-only loops, Python `while` loops and reads hidden in functions, but not these two. I did not find a current example that slips through, so this is a gap in future protection rather than a live failure. Adding `for` to the `shellLoops` alternation would cover the first form, since the existing `do`/`done` depth logic already applies. A fixture for each form would pin the behaviour."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 268977,
+  "completionTokens": 5961,
+  "cachedTokens": 181217,
+  "totalTokens": 274938
+ }
+}

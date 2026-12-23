@@ -1,0 +1,67 @@
+{
+ "pr": 3980,
+ "merge": "2bc73a60f4fdc9c8dd08f52ad14722f239c2ec4d",
+ "run": 1,
+ "at": "2026-12-23T02:51:49.918Z",
+ "seconds": 51,
+ "files": 10,
+ "additions": 494,
+ "deletions": 43,
+ "diffChars": 37713,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core fix is sound: both guards now read `apply_patch` targets, deny a patch when any target is prohibited, and normalize `..` segments before prefix checks. One finding blocks: `scanTargetsForBanner` reports `anyScanned: true` for missing files because the production `readFirstLines` returns `[]` instead of throwing, so the PR's stated `decided` semantics are false, and the new tests hide it with a reader that throws. Please also check whether Codex's parser accepts whitespace-padded hunk headers, since that would bypass both guards; I could not verify this from the repository. No task spec was provided, so I reviewed against the PR description only.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/check-generated-file-edit.ts",
+   "line": 322,
+   "lineEnd": 328,
+   "side": "RIGHT",
+   "summary": "`anyScanned` is true for missing files in production, so an all-missing patch is still recorded as `decided`, and the new test hides this with a reader that behaves differently from the real one.",
+   "details": "`scanTargetsForBanner` treats a target as unread only when `scanFileForBanner` returns a `skipReason`. That field is set only when the reader **throws**. The production reader, `readFirstLines`, does not throw for a missing file:\n\n```ts\nconst exists = await file.exists();\nif (!exists) {\n  return [];\n}\n```\n\n**Failure scenario:** a Codex patch contains only `*** Add File: new.ts`. `readFirstLines` returns `[]`, `scanFileForBanner` returns `{ found: false }` with no `skipReason`, and `anyScanned` becomes `true`. `main()` then calls `recordAndExit(\"allow\", undefined, \"decided\")`.\n\nThis contradicts three statements in the PR:\n- The new docstring: \"A target that cannot be read (missing, unreadable) is skipped\" and \"`anyScanned` says whether any target was actually read\".\n- The new comment in `main()`: \"a clean scan is a verdict, a run of missing files is not\".\n- The PR description: \"`decided` is recorded only when at least one file was actually scanned\".\n\nThe new tests `does not stop at an unreadable (to-be-added) target` and `reports anyScanned false when every target is unreadable` pass because their injected `readLines` throws `ENOENT` for missing paths. The default reader never does that, so the tests cover a contract production does not have.\n\nThe deny decision is not affected: a missing file yields no match and the loop continues. The defect is in the fire-log `guardOutcome` evidence. The old single-target path recorded the same value for missing files, but this PR introduces `anyScanned` specifically to make the distinction, and it does not.\n\n**Suggested fix:** make the missing case distinguishable. For example, have `readFirstLines` throw on a missing file (`scanFileForBanner` already converts that to `skipReason` and fails open), and update any existing test that relies on `[]`. Then add a test that calls `scanTargetsForBanner` with the default reader on a nonexistent path and asserts the returned `anyScanned === false`. The compiled `.claude/hooks` copy needs regenerating too."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/require-session-for-main-workspace-edits.ts",
+   "line": 223,
+   "lineEnd": 225,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does Codex's patch parser accept hunk headers with leading whitespace? If so, a padded header bypasses both guards.",
+   "details": "Both guards now rely on `extractPatchFilePaths` in `.minsky/hooks/edited-file-paths.ts`, which matches headers with `line.startsWith(header)`, i.e. column 0 only. That module's comment says this follows the Codex grammar.\n\nMy recollection is that `parse_one_hunk` in `codex-rs/apply-patch/src/parser.rs` trims the first line of each hunk before matching the marker, to tolerate extra padding. I could not check that source from here, so this is a question, not an assertion.\n\nIf it does trim, this patch would be applied by Codex while the extractor returns `[]` and both guards allow it:\n\n```text\n*** Begin Patch\n  *** Update File: /main/README.md\n@@\n-old\n+new\n*** End Patch\n```\n\nIn a mixed patch, only the padded target would go unseen. The extractor was written for a PostToolUse type-check, where a missed path is a skipped check. Here a missed path is a missed denial, so any leniency gap matters more.\n\nPlease check the parser at the Codex version in use (the PR cites CLI 0.177.4). If it is lenient, the guards need a matcher at least as permissive as the parser. A context line in an update body can look like a padded header, so over-matching would need to be weighed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/require-session-for-main-workspace-edits.ts",
+   "line": 169,
+   "lineEnd": 170,
+   "side": "RIGHT",
+   "summary": "The conflict-marker carve-out now also permits `Delete File` and `Move to` operations on conflicted main-workspace files, which are not marker stripping.",
+   "details": "The carve-out in `checkFilePathDenial` is justified as \"the edit is conflict resolution (stripping `<<<<<<<`/`=======`/`>>>>>>>` lines), not new code work\". `collectEditTargets` flattens every patch header to a bare path, so the operation type is lost before the carve-out runs.\n\nAs a result, `*** Delete File: <main>/src/a.ts` is allowed whenever `a.ts` currently holds conflict markers. So is `*** Move to: <main>/src/a.ts` over such a file. Neither operation existed for the `Edit`/`Write` tools the carve-out was designed around.\n\nDeleting a file can be a legitimate conflict resolution, so this may be acceptable. It is currently an unstated widening, and no `apply_patch` test exercises the carve-out. Please either document that the carve-out applies to all patch operations or limit it to `Update File` targets."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/warn-main-workspace-mutation.ts",
+   "line": 21,
+   "lineEnd": 22,
+   "side": "RIGHT",
+   "summary": "The matching description of `FILE_EDITING_TOOLS` in `.claude/settings.json` was not updated and is now stale.",
+   "details": "This PR updates the comment here to list `apply_patch`, but the same statement appears in the `mt#2358` PostToolUse `_comment` in `.claude/settings.json`:\n\n> \"require-session-for-main-workspace-edits.ts matches only Edit/Write/NotebookEdit (FILE_EDITING_TOOLS, line 99)\"\n\nThe set now has four members, and the added docstring moves the declaration off line 99. The comment's conclusion, that Bash is uncovered, still holds. Update the list and drop the hardcoded line number."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".minsky/hooks/require-session-for-main-workspace-edits.ts",
+   "line": 226,
+   "lineEnd": 227,
+   "side": "RIGHT",
+   "summary": "`NotebookEdit` appears to be unguarded for the same reason `apply_patch` was: its path is not in `file_path`.",
+   "details": "`NotebookEdit` is in `FILE_EDITING_TOOLS`, but `collectEditTargets` reads only `file_path` for every non-Codex tool. Claude Code's `NotebookEdit` names its target `notebook_path`, to my knowledge; I could not confirm that from this repository. If so, the target list is empty and every main-workspace notebook edit is allowed.\n\nThe old entry point also read only `file_path`, so this PR did not introduce the gap. It is the same defect class the PR fixes, and the new docstring (\"Claude's edit tools name one `file_path`\") restates the assumption. A follow-up task should check the live payload and read `notebook_path` as well."
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 215994,
+  "completionTokens": 6286,
+  "cachedTokens": 133558,
+  "totalTokens": 222280
+ }
+}

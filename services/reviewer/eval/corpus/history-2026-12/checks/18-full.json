@@ -1,0 +1,29 @@
+{
+ "id": 18,
+ "variant": "full",
+ "pr": 4026,
+ "at": "2026-12-23T06:47:55.111Z",
+ "seconds": 23,
+ "verdict": "REAL-SERIOUS",
+ "kind": "test-does-not-test",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: test-does-not-test | trial.ts:47-50 matches `ps` comm values against the raw `scratch()` path, while the sandbox.ts constructor runs everything under `realpathSync(o.root)`; summary.json's `/private$TMPDIR/mt...` traceback path shows the two prefixes differed on the recorded run. The npm shim in sandbox.ts also links `node_modules` to the staged install in the checkout, so the CLI files are not really under ROOT either. `processes_left` is therefore effectively always 0, yet it feeds the `cleanup` check in probe.ts and is cited as measured in the README Cleanup row. `liveCount()` still covers tracked process groups, but not a descendant that left its group, and no test gives `processesUnder` a positive control.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/feasibility/vercel/trial.ts",
+   "line": 47,
+   "lineEnd": 50,
+   "side": "RIGHT",
+   "summary": "`processes_left` is effectively always 0 on macOS, because it matches the unresolved temp path and the staged CLIs and system binaries live outside ROOT.",
+   "details": "`trial()` calls `processesUnder(root)` with the raw `scratch()` path (`mkdtempSync(join(tmpdir(), ...))`). The sandbox sets `this.root = realpathSync(o.root)` (sandbox.ts constructor) and derives cwd, HOME, TMPDIR and the PATH bin directory from that resolved path. The committed summary.json shows the two differ on the recorded run: the claude-code/python-src traceback path reads `/private$TMPDIR/mt...`, so `tmpdir()` was the unresolved form. An executable launched through a sandbox path therefore starts with `/private/...` and fails `startsWith(root)`.\n\nThe npm shim also links `node_modules` to the staged install under the checkout's `.stage/`, and sh, node, bun and python3 are outside ROOT, so a leftover using those real paths would not match even with a resolved root.\n\nThe value feeds the `cleanup` check in probe.ts (`processes_left === 0`) and is cited as measured evidence in the README Cleanup row. The other process signal, `liveCount()`, only probes process groups the sandbox recorded, so a descendant that moved to its own session or group is missed by both.\n\nFix: compare against `sb.root`, identify survivors by something that follows the process (cwd or open files under ROOT, or a unique environment/argv marker), and add a positive control in which a deliberately leaked process is counted."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 99396,
+  "completionTokens": 2584,
+  "cachedTokens": 52691,
+  "totalTokens": 101980
+ }
+}

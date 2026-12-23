@@ -1,0 +1,43 @@
+{
+ "pr": "4286",
+ "merge": "711fbc736",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/testing-patterns.md",
+   "line": 675,
+   "lineEnd": 680,
+   "side": "RIGHT",
+   "summary": "The documented `if:` classification rules for `check:test-reachability` no longer match the script, which now decides `matrix.<key> == '<value>'` conditions.",
+   "details": "This PR changes `classifyCondition` in `scripts/test-reachability.ts`. A step guarded by `matrix.<key> == '<value>'` is now `runs-on-pr` when the job's matrix has that value, and `never-on-pr` when it does not. Before, both cases were `conditional`.\n\n`docs/testing-patterns.md` describes these verdicts as a closed list, and the PR edits other sections of the file but not this one:\n\n- `runs-on-pr`: \"no condition, `always()`, `success()`, `!cancelled()` (...), or `github.event_name != 'schedule'` (...)\". The matrix case is missing, although the PostgreSQL ops step in `ci.yml` now depends on it.\n- `never-on-pr`: \"an expression requiring some other event and never naming `pull_request`\". This is no longer the only way to get the verdict. A leftover matrix value now yields it too, and drops the suite from coverage entirely.\n\nSomeone who gets `RUN BY NOTHING` after changing `part` to `1/3` would find no explanation here.\n\n**Fix:** add the matrix rule to both bullets. Also state the limit that the code comment records: only one-line lists directly under `matrix:` are read, and any other matrix stays `conditional`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/architecture/ci-gates.test.ts",
+   "line": 136,
+   "lineEnd": 137,
+   "side": "RIGHT",
+   "summary": "The gate test does not notice if the hook suite is dropped from the forced-timezone completeness check.",
+   "details": "`outputsOf()` skips any suite whose output is not declared on the leg (`if (leg.outputs?.[name])`). This test then only requires `names.length >= parts.length`.\n\nFor `test-forced-tz-part`, `main-1` and `main-2` alone satisfy that bound. Suppose an edit removes `hooks-1` and `hooks-2` from the job's `outputs` and `\"hooks\"` from `SPLIT_SUITES`. Every test in this file would still pass, and `test-forced-tz` would no longer verify that the hook parts add up to the whole suite. The other tests assert only on the `main suite` line.\n\nIt takes two coordinated edits, so this is not a defect in the current workflow.\n\n**Suggested fix:** derive the expected count from the commands the leg runs, for example `parts.length * (number of SUITE_COMMANDS found in the leg's steps)`, and assert equality. You could also assert that each such suite is listed in the gate's `SPLIT_SUITES`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/test-reachability.ts",
+   "line": 705,
+   "lineEnd": 713,
+   "side": "RIGHT",
+   "summary": "The matrix reader ignores `exclude:`, so a value that is excluded from the matrix is still credited as running on every PR.",
+   "details": "The parser records every one-line list at indent 8 under `matrix:`, and `classifyCondition` returns `runs-on-pr` if the value is in that list. It does not look at a sibling `exclude:` block. With\n\n```yaml\nmatrix:\n  part: [\"1/2\", \"2/2\"]\n  exclude:\n    - part: \"1/2\"\n```\n\na step guarded by `matrix.part == '1/2'` never runs, yet its suite counts as unconditional coverage. The rest of this function fails closed on anything it cannot decide, so this is the one fail-open case in the new rule. The `JobMatrix` doc comment (\"Every one of them runs as a job of its own\") states the assumption, but nothing enforces it.\n\nThe jobs this PR changes do not use `exclude`, so there is no effect today.\n\n**Suggested fix:** when `exclude:` appears under `matrix:`, discard the collected values so that the step stays `conditional`."
+  }
+ ],
+ "summary": "The split is well guarded: each part checks its own plan, and the three gate jobs fail on failed, missing, repeated or misnumbered parts. I found no way in the current workflow for a lost part to stay green. One blocking item remains: `docs/testing-patterns.md` still lists the old `if:` classification rules for `check:test-reachability`, which this PR changes. Two non-blocking gaps are a gate test that would miss the hook suite being dropped from the forced-timezone check, and a matrix reader that ignores `exclude:`. No task spec was provided, so no criteria were verified. I did not open the linked CI runs or search the whole repository for other references to the renamed jobs.",
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 373952,
+  "completionTokens": 7381,
+  "cachedTokens": 259119,
+  "totalTokens": 381333
+ },
+ "promptChars": 114647
+}

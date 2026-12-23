@@ -1,0 +1,48 @@
+{
+ "pr": 3881,
+ "merge": "0b002ddab5fa56df9381823763110bcd216a56af",
+ "run": 1,
+ "at": "2026-12-23T05:19:27.892Z",
+ "seconds": 34,
+ "files": 4,
+ "additions": 402,
+ "deletions": 159,
+ "diffChars": 26252,
+ "event": "REQUEST_CHANGES",
+ "summary": "The extraction appears behavior-preserving: I compared all eight converted sites with their removed blocks, and the `honor` flags, `??` fallthrough, lazy `resolveRepoPath` read and persistence guard all match. The one blocking item is a comment-only fix: the mt#4808 rationale in `createTaskFromTitleAndSpec` still refers to an `if (!taskService)` block this PR deletes, and a related note in `packages/domain/src/tasks.ts` is also out of date. Two non-blocking notes cover an inaccurate \"structural subset\" doc claim and the undocumented reason `getTaskFromParams` was left inline. No task spec was available, so intent was judged from the PR description; I did not run the tests or typecheck, or read the files under `docs/`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/tasks/commands/mutation-commands.ts",
+   "line": 492,
+   "lineEnd": 495,
+   "side": "RIGHT",
+   "summary": "The mt#4808 comment in `createTaskFromTitleAndSpec` points to an `if (!taskService)` block that this PR deletes.",
+   "details": "The comment on `projectId` in `createTaskFromTitleAndSpec` still says:\n\n> the `if (!taskService)` block above — where `workspacePath` is resolved — is skipped entirely whenever a service is injected, which that path always does.\n\nThis PR replaces that block with `await resolveTaskService(...)`. The function now has no `if (!taskService)` and no `workspacePath`. The comment explains why `projectId` must be forwarded per call, so a reader checking that reasoning is sent to code that no longer exists.\n\nThe staleness is introduced by this diff, is in the refactored function, and has a known fix, so it is in-scope actionable work. No runtime behavior is affected.\n\n**Fix:** reword it, for example: \"`resolveTaskService` returns an injected `deps.taskService` before resolving any workspace path, which is always the case on that path.\"\n\n**Same pattern elsewhere:** the note in `packages/domain/src/tasks.ts` beginning \"this file no longer constructs a TaskServiceInterface directly\" says the persistence guard \"now lives solely in those files' own `requirePersistence` helpers, which is where the actual `createConfiguredTaskService` calls happen\", meaning `tasks/commands/{query,mutation}-commands.ts`. After this PR `mutation-commands.ts` has neither, and `query-commands.ts` keeps them only in `getTaskFromParams`. Both now live mainly in `shared-helpers.ts`. Update it in the same pass."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks/commands/shared-helpers.ts",
+   "line": 82,
+   "lineEnd": 84,
+   "side": "RIGHT",
+   "summary": "The `TaskServiceResolutionDeps` doc wrongly says every command's `deps` type is a structural subset of it.",
+   "details": "The doc says \"each command's own `deps` type is a structural subset of this one\". Two converted commands declare fields this interface lacks: `setTaskStatusFromParams` has `taskGraphService`, and `listTasksFromParams` has `onScopeResolved`. The calls compile because passing a variable with extra properties is allowed, not because the types are subsets.\n\nSuggested wording: \"each command's `deps` type is assignable to this one; commands may declare additional fields the helper ignores.\""
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/tasks/commands/query-commands.ts",
+   "line": 205,
+   "side": "RIGHT",
+   "summary": "The reason `getTaskFromParams` keeps its inline resolution block is recorded only in the PR description.",
+   "details": "`getTaskFromParams` is now the only command with an inline copy of the resolution block. The PR table gives the reason: it uses a ternary rather than `??`, which differs on a nullish `resolveMainWorkspacePath` result, and debug logs sit between the two steps. Nothing in the code says so, so a later cleanup could convert it and change that behavior unknowingly.\n\nA one-line comment at the block would preserve the decision. The line anchor is approximate."
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 157558,
+  "completionTokens": 4230,
+  "cachedTokens": 103825,
+  "totalTokens": 161788
+ }
+}

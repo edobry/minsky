@@ -1,0 +1,29 @@
+{
+ "id": 39,
+ "variant": "full",
+ "pr": 3903,
+ "at": "2026-12-23T06:54:51.402Z",
+ "seconds": 7,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | In docs/architecture/evaluation-loop-phase2.md the heading at line 287 still reads \"The routed ask (durable id)\", while the body at lines 289-293 says the ask's id is not reproduced. The diff shows this change removed the id and added that sentence, so it introduced the mismatch. The lost filing date matters little, because the parent heading \"First review record (2026-07-18)\" and the fire-log timestamp below still give the date. The effect is a misleading heading only, with no change in behaviour.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/evaluation-loop-phase2.md",
+   "line": 287,
+   "lineEnd": 293,
+   "side": "RIGHT",
+   "summary": "The heading \"The routed ask (durable id)\" promises an id that the section body now says is not reproduced.",
+   "details": "The change removed the ask id from the body and added \"The ask's id is not reproduced here\", but left the heading `### The routed ask (durable id)` unchanged, so the heading is now false. The effect is limited to documentation. The reporter's secondary point is weaker: the filing date was removed from this paragraph, but the parent heading `## First review record (2026-07-18)` and the fire-log record timestamp (2026-07-18T13:46:39Z, written after the ask was filed) still give the date. Fix: rename the heading to `### The routed ask`."
+  }
+ ],
+ "fileToolCalls": 1,
+ "usage": {
+  "promptTokens": 30307,
+  "completionTokens": 775,
+  "cachedTokens": 14944,
+  "totalTokens": 31082
+ }
+}

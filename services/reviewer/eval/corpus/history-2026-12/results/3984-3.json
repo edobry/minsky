@@ -1,0 +1,49 @@
+{
+ "pr": 3984,
+ "merge": "1fdb5b2c20730bef6dc2b10d04c7148e35b09572",
+ "run": 3,
+ "at": "2026-12-23T03:09:32.686Z",
+ "seconds": 45,
+ "files": 10,
+ "additions": 75,
+ "deletions": 82,
+ "diffChars": 19835,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues, so this can merge. The relative paths are resolved at each place I found that uses them: `instance()`, `controls_config()` and `dev-pilot`. `evals/.gitignore` ignores `jobs/`, and the scripts I read that scan it (`summary.ts`, `analyze.py`, `gate`) match only files inside job directories, so the new `.yaml` and `.log` files there do not affect them. Three non-blocking points remain: `portable()` rewrites the whole record without path boundaries, including the exactly compared `baseline`; the new `mounts`, `compose` and `env` stale checks have no test; and the committed-record test is narrower than the description claims. I did not run the tests or the live preflight, and I did not read `live`, `screen`, `controls` or `pilot/screen-controls`.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/task_preflight.py",
+   "line": 184,
+   "lineEnd": 187,
+   "side": "RIGHT",
+   "summary": "`portable()` does an unanchored replace over the whole serialized record, including fields that are later compared exactly.",
+   "details": "`preflight()` runs `portable()` on the full JSON text, so it rewrites functional fields (`baseline`, `mounts`, `env`, `check`, `test`) as well as `reasons`.\n\n- **No path boundary.** With home `/Users/ed`, the text `/Users/edward/x` becomes `~ward/x`. With root `/x/evals`, `/x/evals-old/y` becomes `.-old/y`.\n- **Container output can be rewritten.** If the host home is `/root`, any `/root/...` in container output captured in `baseline` becomes `~/...`. `Bridge.invoke` in `evals/agent/development.py` compares `out != self.profile.baseline` exactly, and `container_checks` does the same with the previous record. The task would then fail with `Unexpected baseline` although nothing changed.\n- **Non-ASCII paths are missed.** `json.dumps` escapes non-ASCII characters before the replace runs, so a home directory such as `/Users/josé` is never matched and leaks.\n\nNeither committed record is affected, and the documented host is an arm64 Mac, so this does not block. A safer shape is to apply `portable()` to the `reasons` strings before serialization, matching on path boundaries. The mount and Compose fields are already relative by construction."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/profile.py",
+   "line": 138,
+   "lineEnd": 139,
+   "side": "RIGHT",
+   "summary": "No test covers the new `mounts`, `compose` and `env` stale-record checks.",
+   "details": "`RecordTests.test_load_refuses_unapproved_or_stale_records` in `evals/agent/test_development.py` exercises staleness only through `public_tests`. Dropping any of the three new keys from the tuple would leave the suite green.\n\nThis check is what rejects an old record with absolute `/Users/.../minsky-harbor/...` mounts. Without it, `host()` would accept such a record, because `ROOT/'/abs/path'` evaluates to `/abs/path` in `pathlib`.\n\nSuggested fix: in the existing test, set `mounts`, `compose` and `env` to stale values in turn, including an absolute mount source, and assert `stale for <key>`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/test_development.py",
+   "line": 36,
+   "lineEnd": 39,
+   "side": "RIGHT",
+   "summary": "The committed-record test looks only for `/Users/` and `minsky-harbor`, so it is narrower than the PR description says.",
+   "details": "The PR description says the tests check that committed records \"hold no absolute or `minsky-harbor` paths\". The record loop only searches for the literals `/Users/` and `minsky-harbor`. A record generated under `/home/...`, `/private/var/folders/...` or `/opt/...` would pass.\n\nA blanket ban on absolute paths would not work, because records legitimately hold container paths such as `/opt/bun` and `/app/...`. Instead, parse each record and assert that every `mounts[*][0]` and `compose[*]` entry is relative. Keep the text search as a backstop and add `/home/` to it.\n\nMinor: `f'Missing development mount pilot/dev/bun'` in `test_rejection_reasons_hold_no_machine_paths` is an f-string with no placeholder."
+  }
+ ],
+ "fileToolCalls": 28,
+ "usage": {
+  "promptTokens": 259539,
+  "completionTokens": 5492,
+  "cachedTokens": 182257,
+  "totalTokens": 265031
+ }
+}

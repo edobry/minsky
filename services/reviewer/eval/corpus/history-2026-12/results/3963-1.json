@@ -1,0 +1,31 @@
+{
+ "pr": 3963,
+ "merge": "3745f60c90eeead44bdd652c7b98191e7e578229",
+ "run": 1,
+ "at": "2026-12-23T05:54:45.541Z",
+ "seconds": 34,
+ "files": 11,
+ "additions": 21,
+ "deletions": 38,
+ "diffChars": 13893,
+ "event": "APPROVE",
+ "summary": "The seven replacements preserve behavior. The shared `UUID_RE` in `packages/shared/src/constants.ts` matches every removed regex, including the `i` flag, and has no `g` flag, so sharing one instance carries no `lastIndex` state. `BYTES_PER_MB` and `PROVENANCE_TAG_NAMESPACES` also have the same values as the removed copies, and both import subpaths are exported by `@minsky/shared`. The two baseline hooks that must stay self-contained do not import any changed module. The one non-blocking finding is a lost comment in `memory-service.ts` explaining that the UUID guard prevents a Postgres cast error. No task spec was supplied, so no criteria were verified, and I relied on the PR's reported test results rather than running them. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/memory/memory-service.ts",
+   "line": 399,
+   "lineEnd": 422,
+   "side": "RIGHT",
+   "summary": "Removing the local `UUID_RE` also deleted the only nearby explanation that a non-UUID comparison is a Postgres cast error, not an empty result.",
+   "details": "The deleted doc comment said that `memories.id` is a Postgres `uuid` column, so comparing it with a non-uuid string is a **cast error**, and that this guard turns a malformed id into a clean miss.\n\nThe remaining `memoryIdWhere` doc comment explains why `null` is returned rather than a zero-row clause. It no longer says that running the query would throw. The shared comment in `packages/shared/src/constants.ts` covers only the regex shape and the missing `g` flag.\n\nA later reader could therefore treat `if (UUID_RE.test(trimmed))` as an optimization and relax it, which would turn a miss into a thrown database error.\n\nSuggested fix: move that sentence into the `memoryIdWhere` doc comment, or onto the `UUID_RE.test(trimmed)` line. This is a comment-only loss with no runtime effect, so it does not block."
+  }
+ ],
+ "fileToolCalls": 27,
+ "usage": {
+  "promptTokens": 550488,
+  "completionTokens": 4191,
+  "cachedTokens": 407535,
+  "totalTokens": 554679
+ }
+}

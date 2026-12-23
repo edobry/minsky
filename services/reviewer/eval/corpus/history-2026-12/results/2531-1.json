@@ -1,0 +1,74 @@
+{
+ "pr": 2531,
+ "merge": "95da75f2588df227794381b9a685b579d5b6f42d",
+ "run": 1,
+ "at": "2026-12-23T02:40:30.905Z",
+ "seconds": 61,
+ "files": 5,
+ "additions": 469,
+ "deletions": 14,
+ "diffChars": 27279,
+ "event": "REQUEST_CHANGES",
+ "summary": "The size-bounding approach is sound: it keeps field selection on the server, and a worst-case UTF-8 body still fits under the new 256kb limit. One finding blocks: the rejection signal, half of the PR's stated purpose, has no assertion. The PR says AT4 is covered, but the cited test passes with the new block deleted, and `postRunState` still returns the same `false` for rejected and absent daemons. Non-blocking notes cover unmarked eviction of consumed fields, a quadratic eviction loop, where the stderr line surfaces, the character-versus-byte wording and wider reach of the body limit, and stale \"raw payload\" docblocks. No task spec was provided, so I verified no spec criteria; the parts of the docs I did not read are listed in the documentation assessment.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/record-conversation-run-state.ts",
+   "line": 302,
+   "lineEnd": 311,
+   "side": "RIGHT",
+   "summary": "The new \"daemon rejected us\" signal is half of the PR's stated purpose, but no test asserts it, although the PR says AT4 covers it.",
+   "details": "The PR title promises to \"make daemon rejection visible\", and the body says AT4 (rejections observable) \"is covered by the `postRunState — fail-open contract` cases\". It is not.\n\nThe only non-2xx test is `returns false on a non-2xx rather than treating the write as landed`. It asserts only `expect(ok).toBe(false)`, was not changed by this PR, and passed before the `if (!res.ok)` block existed. Deleting the whole block leaves the suite green. The PR's evidence is a stderr line that appeared in the test output, which is not an assertion. The negative controls cover only the payload bound, not this path.\n\nThe distinction matters because `postRunState` still returns the same `false` for both \"rejected\" and \"absent\". That is the conflation the PR blames for the defect going unnoticed.\n\n**Suggested fix:** expose the outcome as a designed observable instead of spying on stderr. For example, return a discriminated result:\n\n```ts\ntype PostOutcome =\n  | { kind: \"accepted\" }\n  | { kind: \"rejected\"; status: number }\n  | { kind: \"unreachable\" };\n```\n\nThe `import.meta.main` block can then write the stderr line for `rejected`. Tests should assert that a 413 yields `{ kind: \"rejected\", status: 413 }` and that a refused connection yields `{ kind: \"unreachable\" }`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/record-conversation-run-state.ts",
+   "line": 225,
+   "lineEnd": 243,
+   "side": "RIGHT",
+   "summary": "The second pass can drop a consumed field first and leaves no marker, contrary to the comment that consumed fields are \"the last things standing\".",
+   "details": "The comment says \"Consumed fields are short scalars, so they are the last things standing.\" Nothing enforces that. `error_message` is free text read by `event-mapping.ts` for `StopFailure`. After the first pass it can be about 4096 characters plus the truncation suffix, which puts it among the largest entries, and the sort evicts the largest first.\n\nRemoval also leaves no trace in the body. The server then maps the missing key to `null` (`str(payload, \"error_message\") ?? null`), which looks the same as the harness never having sent it. The first pass, by contrast, marks what it cuts.\n\nThis needs a payload whose already-bounded fields still sum past about 64k characters, so I consider it unlikely and am not blocking on it. AT2 does not cover it: its consumed values are tiny and the second pass never triggers. Consider correcting the comment and recording a count of dropped fields in the envelope."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/record-conversation-run-state.ts",
+   "line": 241,
+   "lineEnd": 243,
+   "side": "RIGHT",
+   "summary": "The eviction loop rebuilds and re-serializes the whole remaining payload on every iteration, making it quadratic in a hook that must not delay a turn.",
+   "details": "`while (... JSON.stringify(Object.fromEntries(entries)).length > budget) entries.shift()` re-serializes everything for each entry removed. In the PR's own 4000-key test, that means thousands of serializations of a payload that starts at several hundred kilobytes. This CPU work happens before `postRunState`, so `RUN_STATE_POST_TIMEOUT_MS` does not bound it, while the file header says the hook must never \"delay\" a turn.\n\nHarness payloads normally have few top-level keys, so this is not a practical problem today. A linear version is simple: compute each entry's serialized size once (key via `JSON.stringify(key)`, plus value, colon and comma), keep a running total, and subtract as entries are dropped. The current `entrySize` also uses the raw `key.length`, which undercounts keys that need escaping."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/record-conversation-run-state.ts",
+   "line": 308,
+   "lineEnd": 310,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: will anyone see this stderr line, given that the hook always exits 0, and is a line per event acceptable during a database outage?",
+   "details": "Two questions about the signal's design:\n\n1. The hook always ends with `process.exit(0)`. I could not verify from the repo whether the harness shows stderr from a hook that exits successfully. If it only reaches a debug log, rejections remain effectively unnoticed, which is the condition this PR sets out to fix.\n2. `src/cockpit/routes/conversation-run-state.ts` returns 503 when the SQL store is unavailable, and its comment calls that \"a transient environment condition\". That path now writes a line for every hook event throughout an outage. The `catch` branch avoids logging for this same reason (\"a line per tool call would be pure noise\").\n\nPlease confirm where the line surfaces, and consider treating 4xx (our fault) differently from 503 (transient)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/server.ts",
+   "line": 297,
+   "side": "RIGHT",
+   "summary": "The 256kb limit applies to every route and runs before auth, including on the public Railway deployment, though the bounded hook body does not need the increase in the ASCII case.",
+   "details": "`express.json` is mounted globally, ahead of `mutationAuthMiddleware`. `services/cockpit/src/server.ts` uses the same factory with `isPublicDeployment: true`, which skips the Host allowlist and mutation auth. The change therefore also raises the amount an unauthenticated client can make the public deployment buffer and parse, from 100kb to 256kb per request. The PR description discusses only the local daemon.\n\nThe absolute size is modest, so this is not blocking. There is a real reason for the larger number that the comments omit: `MAX_BODY_CHARS` counts UTF-16 code units, not bytes. A 65,536-character body can reach about 196KB in UTF-8, which would exceed the old 100kb default but fits in 256kb. The comments instead call the bound \"64kb\" and \"BYTES ACTUALLY SENT\". Someone relying on that wording could lower the server limit to 128kb and bring back 413s for non-ASCII payloads. Please document the character-to-byte factor, or measure with `Buffer.byteLength`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/conversation-run-state/event-mapping.ts",
+   "line": 8,
+   "lineEnd": 11,
+   "summary": "This module's docblock still says the hook \"posts the raw payload\", which this PR makes false.",
+   "details": "The docblock says: \"The hook is a dumb forwarder that posts the raw payload.\" `HookPayload` is likewise described as \"The raw hook payload, as forwarded by the writer hook\", and `RunStateEvent.payload` in `repository.ts` as \"The raw hook payload\".\n\nAfter this PR, long strings are truncated at 4096 characters, large objects are replaced with `{ __truncated: true, chars }`, and fields may be removed. These docblocks are where someone adding a new mapping would look. A future mapper that reads a nested value from `tool_input` or `tool_response` would silently get a marker whenever the value is large. The PR updated the matching docblock in the hook but not these. Please note the size bound and marker shape here."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 266056,
+  "completionTokens": 7125,
+  "cachedTokens": 188790,
+  "totalTokens": 273181
+ }
+}

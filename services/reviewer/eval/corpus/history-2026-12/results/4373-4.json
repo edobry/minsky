@@ -1,0 +1,58 @@
+{
+ "pr": 4373,
+ "merge": "39aea626fac4ec349e72697549d3b895e67cb114",
+ "run": 4,
+ "at": "2026-12-23T03:06:03.227Z",
+ "seconds": 58,
+ "files": 25,
+ "additions": 859,
+ "deletions": 162,
+ "diffChars": 73795,
+ "event": "REQUEST_CHANGES",
+ "summary": "The `linkFor` seam is clean, the terminal path keeps its `minsky://` default, and the move to `entity-link-build.ts` is verbatim. Two issues block merge. The address cache is one file per machine while `mcp.entityLinks` can be set per project (the schema recommends `.minsky/config.local.yaml`), so a chat in one project can remove or misdirect links in another for 10 minutes. Two documentation pages and the hook's settings comment also still say the hook loads no domain code, which is no longer true. Two non-blocking notes cover a failed reload discarding a good address and ids without an address being invisible in the fire log. No task spec was supplied, so no criteria were checked, and I did not verify the generated rule hash or the compiled hook's timing.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/linkify-message-display.ts",
+   "line": 486,
+   "lineEnd": 510,
+   "side": "RIGHT",
+   "summary": "The link-address cache is one file per machine, but the address it holds is resolved per project, so one project's result (including \"no address\") is served to every other project's chats for 10 minutes.",
+   "details": "`readCachedOrLoadLinkBases()` stores the record at `getStateDir()/entity-link-bases.json`. The state dir is shared by all chats, and neither the filename nor the record identifies the project.\n\nThe value it caches does depend on the project:\n\n- `loadLinkBasesFromConfig()` calls `ensureHookDomainBootstrap()`, which calls `setupConfiguration()` with `workingDirectory: process.cwd()` (`packages/domain/src/config-setup.ts`).\n- The loader merges `getProjectConfiguration(this.options.workingDirectory)`, which reads `.minsky/config.yaml` and `.minsky/config.local.yaml` under that project root.\n- The schema comment on `mcp.entityLinks` (`packages/domain/src/configuration/schemas/mcp.ts`) names a project file as a supported home: \"it belongs in user config **or `.minsky/config.local.yaml`**\".\n\n**Failure scenario:** `entityLinks` is set in project A's `.minsky/config.local.yaml`, and a second Claude app chat is open in project B.\n\n1. B shows an id first. Its load finds no address and writes `{refreshedAt, bases: {}}`.\n2. For the next 10 minutes every delta in A takes the fresh-record branch of `cachedLinkBases`, gets `{}`, and leaves every id bare. That is the symptom this PR is meant to fix.\n3. In the other order, B's ids link to A's cockpit origin although B configured none. If both set different origins, links open the wrong cockpit, which breaks the documented \"a wrong target is never emitted\" rule.\n\nA project whose configuration fails validation also stores `{}` for every other project, because the failure path writes the same file.\n\nThe `cachedLinkBases` tests inject `read` and `write`, so none of them sees the shared path.\n\n**Suggested fix:** store the resolved project root (or `cwd`) in the record and treat a mismatch as a miss, or put a hash of it in the filename. The filename form avoids two active projects evicting each other. Add a test where a fresh record from another project is not used."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/linkify-message-display.md",
+   "line": 66,
+   "lineEnd": 69,
+   "side": "RIGHT",
+   "summary": "Existing documentation still says this hook loads no domain code, which this PR makes false; one such sentence is on the page the PR edits.",
+   "details": "In a Claude app chat the hook now runs `ensureHookDomainBootstrap()` and loads domain configuration whenever the cache is missing or expired. The PR corrected one sentence on this page and left these statements of the old behaviour:\n\n1. **This page, \"The gap this closes\":** \"The hook is deliberately invisible for the DISPLAY: off the guard dispatcher, no fire-log record, **no domain code**, and every failure path is a no-op.\" This now contradicts the edited paragraph above it.\n2. **`docs/rules-rationale/cockpit-deeplinks.md`, \"What the implementation shows beyond the decision above\":** \"The hook sits in the display hot path, so it **loads no domain code** and touches no DB or network.\" The PR does not touch this file. Its \"Claude app chats use web links\" section also does not say that the hook now writes web links there.\n3. **`.claude/settings.json`, the `MessageDisplay` `_comment`:** \"the hook itself **loads no domain code** ... the measured per-invocation cost is process startup plus a small state-file read.\" The PR description admits this one is stale and leaves it.\n\nThe claim matters because \"no domain code in the hot path\" is the stated reason the hook stays off the dispatcher and has a 5 s timeout. A maintainer relying on it would miss the slow path this PR measured at up to 839 ms.\n\n**Suggested fix:** qualify all three with the app-chat exception, and add a sentence to the rationale page saying the hook writes `mcp.entityLinks` web addresses in app chats."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/linkify-message-display.ts",
+   "line": 454,
+   "lineEnd": 466,
+   "side": "RIGHT",
+   "summary": "One failed reload replaces an expired but valid address with \"no address\", so a brief configuration error removes every link for 10 minutes.",
+   "details": "When a record has expired and `deps.load()` throws, `bases` is still `{}` and is written over the previous record. The last known good address is lost, and links stay off for the full `LINK_BASES_MAX_AGE_MS` even if the next load would succeed.\n\nTransient causes exist. `ensureHookDomainBootstrap()` returns `{ ok: false }` during a local CLI maintenance hold, and a half-saved YAML file fails to parse.\n\nCaching the failure to avoid repeated slow loads is documented and reasonable. Discarding the old address is not needed for that. The code's own comment says the address \"changes rarely\", so a stale one is probably still right.\n\nConsider keeping the parsed expired bases on failure and re-storing them with a new `refreshedAt`, or using a shorter lifetime for failure records."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/entity-linkify.ts",
+   "line": 205,
+   "lineEnd": 224,
+   "side": "RIGHT",
+   "summary": "Ids left bare because no address was available are not counted anywhere, so the fire log cannot tell a broken app-link setup from a message with no ids.",
+   "details": "In `replaceRefs`, each `url === undefined` branch returns without touching `counts`. In an app chat with a missing address, a failed load or a refused base, a message full of ids therefore flushes an all-zero `totals`.\n\nThe hook page defines that record as `ran-idle`: \"Ran, rewrote nothing. Legitimate for a quiet window\". The fire log exists so that a silent stop is distinguishable from nothing to do, and this PR adds a new silent stop that reads as the harmless case. The only other trace is one stderr line per failed load. An unset or refused address leaves none.\n\nThe new test \"ids stay bare and are not counted\" fixes this behaviour in place.\n\nConsider a field on `LinkifyCounts`, parallel to `shortIdUnresolved`, for ids that had no address. It would reach the fire record and the liveness report as a returned value, with no logging needed."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 501343,
+  "completionTokens": 6984,
+  "cachedTokens": 382771,
+  "totalTokens": 508327
+ }
+}

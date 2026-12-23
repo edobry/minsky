@@ -1,0 +1,46 @@
+{
+ "pr": 3821,
+ "merge": "7b9a673d2ce6cf73e539f367936f772abf9e53c5",
+ "run": 1,
+ "at": "2026-12-23T05:56:51.564Z",
+ "seconds": 50,
+ "files": 6,
+ "additions": 9,
+ "deletions": 52,
+ "diffChars": 6736,
+ "event": "REQUEST_CHANGES",
+ "summary": "The refactor looks sound: the `redactAgentId` bodies match the canonical one, neither re-exporting file needs a local binding, and `@minsky/shared/paths` is a declared export and dependency. One blocking issue: the PR says the `~/` branch is covered by existing `expandTilde` unit tests in `packages/shared`, but neither `paths.ts` test file there touches `expandTilde`, and the live run skipped that branch. A small return-value test plus a corrected PR body would resolve it. I also noted a parity test that is now tautological and a pre-existing, diverged `conversationIdFromAgentId` duplicate in both touched files. Not covered: my file-read budget ran out before I could open `conversation-identity.test.ts`, and I did not inspect `proxy.ts`, `rss-budget.test.ts` or the service build files. No task spec was provided.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/auth/github-app-token-provider.ts",
+   "line": 192,
+   "side": "RIGHT",
+   "summary": "The PR relies on \"existing `expandTilde` unit tests in `packages/shared`\" to cover the `~/` branch, but neither test file for `paths.ts` exercises `expandTilde`.",
+   "details": "The PR body says of the live run: \"The `~/` branch was not exercised live; it is covered by the existing `expandTilde` unit tests in `packages/shared`.\" I could not find those tests, and the places they should be do not contain them:\n\n- `packages/shared/src/paths.test.ts` does not exist (`not_found`).\n- The two test files for that module are `paths-state-dir-isolation.test.ts` and `paths-state-dir-override.test.ts`. They import only `getMinskyStateDir`, `getSessionsDir` and `getMinskyStateDirWithOverride`.\n- `packages/domain/src/configuration/credential-resolver.test.ts` uses only `/nonexistent/path/token.txt`.\n- `packages/domain/src/auth/token-provider.test.ts` has `~/.config/minsky/...` key paths, but those tests only assert `toBeInstanceOf` and `isServiceAccountConfigured()`. They never load the key.\n\nI did not open every unrelated test file in `packages/shared/src`. If a test does exist, cite its path.\n\n**Why it matters:** the `~/` branch is the only behavior being consolidated. It now resolves the GitHub App private key and the `token_file` / `api_key_file` credentials through one function. That function also differs from the removed copies, using `process.env.HOME || homedir()` instead of `homedir()`. The live run took only the pass-through branch, so the changed branch has no demonstrated coverage, and the stated evidence for it does not hold up.\n\n**Fix:** add a small `expandTilde` test in `packages/shared/src`. It can assert on return values, with `HOME` saved and restored as `paths-state-dir-override.test.ts` already does. Cover:\n\n- `~/x` with `HOME` set\n- `~/x` with `HOME` unset, falling back to `homedir()`\n- absolute path unchanged\n- bare `~` and `~user/x` unchanged\n\nThen correct the PR body."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/shim/identity.ts",
+   "line": 155,
+   "side": "RIGHT",
+   "summary": "The `redactAgentId agrees with the proxy` parity test is now tautological, because both sides are the same function.",
+   "details": "Both writers now re-export one function, so the loop in `src/mcp/shim/identity.test.ts` comparing `redactAgentId(id)` with `proxyRedactAgentId(id)` compares a function with itself.\n\nThe same test file already has the right pattern for a shared implementation: `expect(resolveLiveConversationAgentId).toBe(proxyResolveLiveConversationAgentId)`. Its comment explains that reference identity fails as soon as a per-writer copy is reintroduced. Using `expect(redactAgentId).toBe(proxyRedactAgentId)` here would protect this deduplication the same way.\n\nThe docblock above that `describe` also still says `identity.ts`'s logic \"is duplicated from `stdio-proxy/conversation-identity.ts` rather than imported\". That was already partly stale and is now less accurate."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "src/mcp/shim/identity.ts",
+   "line": 95,
+   "lineEnd": 99,
+   "summary": "`conversationIdFromAgentId` is still duplicated in both touched files, and both copies differ from the canonical version in `format.ts`.",
+   "details": "Pattern sweep for the duplication this PR removes. `src/mcp/shim/identity.ts` and `src/mcp/stdio-proxy/conversation-identity.ts` each define their own `conversationIdFromAgentId`. The canonical export is in `packages/domain/src/agent-identity/format.ts`, the module both files now re-export `redactAgentId` from.\n\nThese copies are not equivalent. The canonical version also returns `null` when `parsed.id.includes(\"/\")`, so it rejects the compound subagent form `com.anthropic.claude-code:conv:<parent>/task:<sub-id>`. The local copies return `<parent>/task:<sub-id>`, which `injectAgentIdMeta` would then emit as `gen_ai.conversation.id`.\n\nThe current resolver only builds plain UUID ids, so I see no live failure on that path. The canonical docblock warns that \"a second implementation is how the two would drift\", and that has happened. Because replacing the copies changes behavior, it suits a follow-up task better than this mechanical PR."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 370391,
+  "completionTokens": 6268,
+  "cachedTokens": 279149,
+  "totalTokens": 376659
+ }
+}

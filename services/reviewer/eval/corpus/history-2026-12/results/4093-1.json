@@ -1,0 +1,37 @@
+{
+ "pr": 4093,
+ "merge": "b74d1c99c4b1ff87dfa992b5e2b38f8fc92d5856",
+ "run": 1,
+ "at": "2026-12-23T06:26:14.582Z",
+ "seconds": 37,
+ "files": 2,
+ "additions": 35,
+ "deletions": 2,
+ "diffChars": 2812,
+ "event": "APPROVE",
+ "summary": "No blocking defects found. The widened glob matches the rule's own filename regex, and registering the rule on the shared `TSX_CUSTOM_PLUGIN` object avoids ESLint's plugin-redefinition error. The new tests run the real repository config and reject ignored-path and parse-error results as false passes. I left one non-blocking note on the duplicated extension list and one pre-existing note on undetected `skip.each` / `skipIf` forms. Gaps: I had no task spec, could not run the tests or confirm the reported 158-file scan, and saw only part of the main `**/*.ts` / `**/*.js` config block, so its exact `files` and `ignores` for JS tests rest on in-file comments and the PR's reported test results.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "eslint.config.js",
+   "line": 1135,
+   "summary": "The enforcement glob and the rule's own filename regex are two hand-kept lists of the same extensions, with no note that they must stay in sync.",
+   "details": "The new glob `**/*.{test,spec}.{js,jsx,ts,tsx}` repeats the set in `eslint-rules/no-skipped-tests.js:31` (`/\\.(test|spec)\\.(js|ts|jsx|tsx)$/`). That duplication caused the gap this PR fixes: the regex accepted four extensions while the config registered one.\n\nThe two sibling blocks for `require-hook-domain-bootstrap` and `require-guard-outcome-in-fire-log` carry an explicit `COVERAGE IS DECLARED IN TWO PLACES THAT MUST STAY IN SYNC` comment for the same hazard. This block has none. The new config-level tests catch either side narrowing on the current extensions, but not an extension added to only one side.\n\nThis is a maintainability suggestion, not a current defect. Either add the same sync comment, or let the config glob be the only scope declaration."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "eslint-rules/no-skipped-tests.js",
+   "line": 46,
+   "lineEnd": 53,
+   "summary": "Chained and conditional skips such as `test.skip.each(...)` and `test.skipIf(...)` are not detected by the rule.",
+   "details": "The matcher requires `callee.object` to be a plain `Identifier` and the property name to be exactly `skip` or `todo`. In `test.skip.each([1])(\"x\", fn)`, the inner call's callee is a member expression whose object is `test.skip`, and the outer call's callee is a `CallExpression`, so neither matches. `test.skipIf(cond)(...)` fails the property-name check.\n\nThis PR does not touch the rule file, so the gap predates it, but it now applies to the newly covered JS, JSX and TSX files too. Consider a follow-up task to decide whether these forms should be reported. `skipIf` may be a deliberate allowance for environment-gated tests."
+  }
+ ],
+ "fileToolCalls": 23,
+ "usage": {
+  "promptTokens": 253793,
+  "completionTokens": 4440,
+  "cachedTokens": 195913,
+  "totalTokens": 258233
+ }
+}

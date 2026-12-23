@@ -1,0 +1,71 @@
+{
+ "pr": 2779,
+ "merge": "44dd299789a4ed8ec039f9747e4a48d64cf3ba86",
+ "run": 1,
+ "at": "2026-12-23T03:39:23.044Z",
+ "seconds": 48,
+ "files": 7,
+ "additions": 437,
+ "deletions": 40,
+ "diffChars": 36119,
+ "event": "REQUEST_CHANGES",
+ "summary": "Linting the merged post-edit state through the create path's own validator is a sound approach, and re-running the guards next to the write narrows the race window. However, the edit path does not match create in three ways the PR claims it does. It lints a linkified question but persists the raw one, `acknowledgeFormWarnings` on an edit is never recorded despite the error text saying so, and `asks_edit` returns no `formWarnings` although the skill tells agents it does. These need fixing before merge. No task spec was provided, so I reviewed against the PR description only and did not verify its test-run output.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/asks.ts",
+   "line": 2397,
+   "lineEnd": 2400,
+   "side": "RIGHT",
+   "summary": "`asks.edit` lints a linkified question but persists the raw one, so `portal-no-link` can pass on a body that is stored with no link.",
+   "details": "The PR says `asks.edit` \"lints what it will PERSIST\". For external references it does not.\n\n- `validateFormLintNotViolated` normalizes the question internally with `linkifyExternalRefs` before computing matches. Its comment gives the reason: `createAskWithFormLint` linkifies before the repo write, so the lint judges the persisted text.\n- That premise is false on the edit path. `execute` passes raw `params.question` to `editAskContent`, and `packages/domain/src/ask/edit.ts` writes `params.question` verbatim. Neither applies `linkifyExternalRefs`.\n\n**Failure scenario:** edit an `authorization.approve` ask with the question `Grant the permission described in Notion page <32-hex id>`. The lint sees an appended `https://app.notion.com/p/...` URL, so `portal-no-link` does not fire. The stored body has no URL, which is the defect that check exists to block. The same text sent through `asks.create` is stored with the link. Repairing an ask by edit can therefore silently drop links that create would have added.\n\n**Fix:** normalize the question once in `asks.edit`'s `execute` (for example with the existing `normalizeQuestionForLint` or `linkifyExternalRefs`) and pass that same value to both the lint and `editAskContent`. Add a test asserting that the persisted question contains the URL."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/asks.ts",
+   "line": 1824,
+   "side": "RIGHT",
+   "summary": "`acknowledgeFormWarnings` on `asks.edit` is a silent bypass, although the error text and the skill both say it is recorded for calibration review.",
+   "details": "`validateEditFormLintAgainstExistingAsk` returns immediately when `acknowledgeFormWarnings` is set. Nothing else on the edit path records the override:\n\n- `asks.edit`'s `execute` never calls `appendAskFormLintCalibrationRecord`. Only `asks.create`'s `execute` does.\n- The flag is not passed to `editAskContent`, and the `editHistory` note holds only `editedAt`, `editor` and `fields`.\n\nThis PR nevertheless makes the opposite claim in two places:\n\n- The rejection message, now parameterized for edits (`asks.ts:1073-1077`), says: \"pass acknowledgeFormWarnings: true to edit it anyway — this is recorded for calibration review, not a silent bypass.\"\n- `escalation-packaging` item 8 says: \"it is recorded for calibration review, not a silent bypass\".\n\nThe PR description also describes this as the same escape the create path offers. In practice, `/calibration-review` cannot see any edit override. The merge semantics deliberately push callers toward this flag for pre-existing violations, so the unrecorded population could be large.\n\n**Fix:** in `execute`, compute the matches for the merged post-edit state and append a calibration record with `acknowledged` gated on a blocking match, as create does. Return the matches from the guard, or inject the recorder, so a test can assert on the result directly."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/skills/escalation-packaging/SKILL.md",
+   "line": 38,
+   "side": "RIGHT",
+   "summary": "Checklist item 8 says `asks_edit` returns form warnings, but it returns only `{ ask }`, so advisory matches on an edit are dropped.",
+   "details": "Item 8 states: \"`asks_create` and `asks_edit` both hard-reject on a blocking check and both return warnings for the rest\". The second half is false for `asks_edit`.\n\n- `asks.edit`'s `execute` is typed `Promise<{ ask: Ask }>` and returns `editAskContent(...)` directly, with no `formWarnings` field.\n- `validateFormLintNotViolated` returns `void` and discards the non-blocking matches (`unlinkified-reference`, `missing-force-immediate`).\n\nAn agent following this rule will edit an ask, see no `formWarnings`, and conclude the form is clean, even when a malformed Notion citation or a missing `forceImmediate` was detected and thrown away. The rule also tells agents to fix warnings via `asks_edit`, which is the surface that cannot report whether the fix worked.\n\n**Fix:** preferably return `formWarnings` from `asks.edit`, computed on the persisted post-edit state, to match `AsksCreateResult`. Otherwise correct the sentence. The same text is in the compiled copy at `.claude/skills/escalation-packaging/SKILL.md`, so regenerate it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/asks-edit-form-lint.test.ts",
+   "line": 148,
+   "lineEnd": 179,
+   "side": "RIGHT",
+   "summary": "The execute-time guard tests search the source text of `asks.ts` instead of exercising the command.",
+   "details": "These tests read `asks.ts` and check that guard names appear before `editAskContent(repo`. They would still pass if a guard were called with the wrong arguments, placed under a wrong condition, or not awaited. They would fail on a harmless rename or on extracting a helper.\n\nThe missed linkification mismatch shows the limit: no test checks what the edit command actually persists.\n\nConsider extracting the `execute` body into an exported function that takes an `AskRepository`, such as `editAskWithFormLint(repo, params)`, mirroring `createAskWithFormLint`. Tests can then use `FakeAskRepository` to assert on the rejection, the returned result and the stored row."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/asks-edit-form-lint.test.ts",
+   "line": 84,
+   "side": "RIGHT",
+   "summary": "No test rejects an over-budget question edit, which is the regression that motivated this PR.",
+   "details": "The ask#7591 incident was an edit that restored a body over the word budget. Every rejection test here uses an over-long option label instead. The question side is covered only by the pure `mergeEditForFormLint` test.\n\nTwo cases through `validateEditFormLintAgainstExistingAsk` would cover it:\n\n- A question-only edit of more than 150 words on an ask that has valid options.\n- An options-only edit on an ask whose existing question is already over budget. This is the deliberate \"merge, not diff\" behavior and is currently untested end to end."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/form-lint.ts",
+   "line": 23,
+   "summary": "The `form-lint.ts` module docs still describe the hard-reject as belonging to `asks.create` only.",
+   "details": "The module header names only `asks.create`'s `validate` hook as the consequential caller. The `FormLintInput.options` docs also list \"both production call sites (`asks.create`'s `validate` hook and `createAskWithFormLint`)\". With this PR, `asks.edit` is a third production caller that enforces the same checks. Updating these comments would keep the next reader from repeating the scope assumption this PR set out to correct."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 169784,
+  "completionTokens": 5842,
+  "cachedTokens": 111177,
+  "totalTokens": 175626
+ }
+}

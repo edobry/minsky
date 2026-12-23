@@ -1,0 +1,56 @@
+{
+ "pr": 3996,
+ "merge": "78b3d1827a1021ae1559467a2118ecd43ed0bb64",
+ "run": 1,
+ "at": "2026-12-23T02:58:58.252Z",
+ "seconds": 53,
+ "files": 8,
+ "additions": 223,
+ "deletions": 16,
+ "diffChars": 22914,
+ "event": "REQUEST_CHANGES",
+ "summary": "The gate-side check is sound: `pin_mismatches` covers the import closure, handles malformed pins without raising, and has good negative tests. The blocking problem is on the writing side. `verify_dev.py` hashes the live hook files only after the controls finish, so hooks regenerated mid-run are pinned as verified without being exercised, which is the drift this PR is meant to refuse. Hashing before the controls and refusing to pin on a difference would fix it. Three non-blocking findings cover the now-vacuous `verified.log` grep in `dev-pilot`, silently skipped unresolved imports, and a stale README line about ignored logs. No task spec was provided, so I reviewed against the PR description; I did not read the first part of `.codex/hooks/types.ts`, or lines 1-699 of `harness_preflight.py` beyond the opening docstring.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/verify_dev.py",
+   "line": 47,
+   "lineEnd": 49,
+   "side": "RIGHT",
+   "summary": "The pin is hashed after the controls finish, so a hook regenerated during the run is pinned as verified although the controls never exercised it.",
+   "details": "`hp.HOOK_PIN.write_text(hp.hook_pin())` reads the hook files only after every control has run and the container has been torn down. Nothing hashes them before the first `hook(...)` call, and nothing checks that they stayed the same.\n\nThe comment here (\"The pin names the hook files these controls just passed against\") and the PR description (\"the pin always names the files the negative control actually ran against\") are therefore unproven.\n\n**Failure scenario**\n1. `verify_dev` runs the hooks in place from the live checkout, `Path.home()/'Projects/minsky/.{provider}/hooks/...'`. It does not use a snapshot.\n2. The run covers a Docker start, a baseline compile and several compiler runs per provider.\n3. If `minsky compile` or a `git pull` rewrites `.claude/hooks` or `.codex/hooks` during that window, the controls pass on the old bytes. A change to the Claude hooks after the Claude iteration is enough.\n4. The script then pins the new bytes, and `pin_mismatches` returns `[]` for code no control ran.\n\nThat is the drift this PR is meant to refuse (`methods.md`: \"a hook regenerated after the controls ran cannot pass on their old result\"). Here the pin would certify it.\n\n**Suggested fix:** snapshot before the controls and compare before writing.\n\n```python\nfrom agent import harness_preflight as hp\nbefore = hp.hook_pin()          # before the first hook runs\n# ... controls ...\nif hp.hook_pin() != before:\n    sys.exit('hooks changed while the controls ran; re-run agent.verify_dev')\nhp.HOOK_PIN.write_text(before)\n```\n\nPutting the compare-and-write step in a small `harness_preflight` function that takes `before`, `root` and `pin` would let the existing `HookPin` fixture test it. The pin-writing path currently has no unit test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/.gitignore",
+   "line": 9,
+   "side": "RIGHT",
+   "summary": "Committing `verified.log` means `dev-pilot`'s `grep -qx 'All controls passed' pilot/dev/verified.log` passes on any clean checkout, so it is no longer evidence of a local controls run.",
+   "details": "`evals/dev-pilot` still runs `grep -qx 'All controls passed' pilot/dev/verified.log` after `dev-gate`. While `*.log` was ignored, the file existed only on a machine that had produced it, so the grep showed that the controls had been run there. With the log tracked, a fresh checkout satisfies the grep without running anything.\n\nThe new pin check covers most of this, because the committed pin must match the installed hooks. Two gaps remain:\n\n- If someone re-runs `agent.verify_dev` without the redirect and it fails, both the old log and the old pin stay in place. The gate then still accepts the earlier pass.\n- The log embeds its own copy of the 13 hashes, and nothing compares that copy with `hook-sha256`. The refusal text says only \"re-run agent.verify_dev\", which updates the pin but not the log. The redirect is documented only in `methods.md`. The two committed records can therefore disagree without anyone noticing.\n\nConsider dropping the grep in favour of the pin, or removing the existing pin when `verify_dev` starts so that a failed run leaves the gate closed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/harness_preflight.py",
+   "line": 776,
+   "lineEnd": 780,
+   "side": "RIGHT",
+   "summary": "`hook_inputs` silently ignores a relative import it cannot resolve, so that dependency is left out of the pin with no refusal reason.",
+   "details": "The candidates are the exact path, `<name>.ts` and `<dir>/index.ts`. If none is a file inside the root, the inner loop ends without recording anything.\n\nAn ESM-style specifier such as `./types.js` that refers to `types.ts`, or an import of a `.tsx` file, would be dropped this way. Later edits to that dependency would not be detected.\n\nThe hook sources I read (`typecheck-on-edit.ts`, `typecheck-on-stop.ts`, `fire-log.ts`, `edited-file-paths.ts`) use extensionless specifiers, so I found no current miss. The function also documents that package imports are not followed, but it does not mention this case.\n\nSince the gate is meant to fail closed, consider returning unresolved relative specifiers so that `pin_mismatches` can report them as reasons. Comments that look like imports might need excluding."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/README.md",
+   "line": 39,
+   "side": "RIGHT",
+   "summary": "The README's \"Origin and local artifacts\" section still lists `*.log` among the ignored, machine-local files, which is no longer true for `pilot/dev/verified.log`.",
+   "details": "That section says \"Large or machine-local inputs are ignored and stay on the machine that produced them\" and lists \"`jobs/` and `*.log` hold raw trial output.\" This PR un-ignores and commits `pilot/dev/verified.log`, so the statement now has an exception that the README does not mention.\n\nA short note would fix it, for example: \"except `pilot/dev/verified.log`, the committed record of the control probe\"."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 287046,
+  "completionTokens": 6286,
+  "cachedTokens": 195132,
+  "totalTokens": 293332
+ }
+}

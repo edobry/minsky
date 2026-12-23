@@ -1,0 +1,57 @@
+{
+ "pr": 3941,
+ "merge": "63720680175a2e0e3854799420bc8e834a27c227",
+ "run": 1,
+ "at": "2026-12-23T03:03:02.970Z",
+ "seconds": 36,
+ "files": 5,
+ "additions": 334,
+ "deletions": 212,
+ "diffChars": 27205,
+ "event": "APPROVE",
+ "summary": "The swap to `buildAppJwt` preserves behavior. Header, claims, key import and signing match both removed implementations, and the base64url substitution cannot change the output because base64 of ASCII JSON without `?`, `>` or `~` never yields `+` or `/`. There are no blocking findings. The PR description should be corrected before merge: it says `lookupInstallationId` was exported, which is not true at HEAD, and it omits the test-helper extraction. The other non-blocking notes cover the unverified signature in the new test, duplicated fixtures, and stale \"below\" references in the moved comments. I had no way to run the tests, and no task spec was available to check against.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup/github-app/manifest-flow-provisioner.ts",
+   "line": 354,
+   "side": "RIGHT",
+   "summary": "The PR description says `lookupInstallationId` is now exported, but it is still module-private at HEAD.",
+   "details": "The description's \"Other changes\" section says: \"`lookupInstallationId` is now exported so a test can reach it. It was module-private.\" At HEAD the declaration is still `async function lookupInstallationId(` with no `export`. The new test reaches it through `ManifestFlowProvisioner`'s default callback path instead.\n\nThe code is the better design, so the description is what needs fixing. It also omits the extraction of `manifest-flow-provisioner.test-helpers.ts` (167 lines moved out of `manifest-flow-provisioner.test.ts`), which is the largest hunk in the diff.\n\nBecause the description seems to predate the final commit, the quoted `71 pass` run may also predate it. Please correct the text and confirm the test evidence was captured at HEAD."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup/github-app/provisioner-jwt.test.ts",
+   "line": 46,
+   "lineEnd": 61,
+   "side": "RIGHT",
+   "summary": "The new JWT test never verifies the signature, so a wrongly signed token would still pass.",
+   "details": "`expectAppJwtShape` checks only that `parts[2]` matches `/^[A-Za-z0-9_-]+$/`. A signature over the wrong input, or made with the wrong algorithm or hash, would pass this test and be rejected by GitHub.\n\nReading `app-jwt.ts` shows the signing steps are the same as in the removed code, so this is a coverage gap and not a present defect. The directory has no `app-jwt.test.ts`, and both provisioners now depend on this one function.\n\nSuggested follow-up: derive the public key from `TEST_PEM` and verify `${parts[0]}.${parts[1]}` against the decoded signature with `RSASSA-PKCS1-v1_5` / SHA-256."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup/github-app/provisioner-jwt.test.ts",
+   "line": 18,
+   "lineEnd": 35,
+   "side": "RIGHT",
+   "summary": "The new test re-declares `SPEC` and `TEST_PEM` although shared or identical copies already exist.",
+   "details": "`SPEC` is field-for-field identical to `SAMPLE_SPEC`, which this PR exports from `manifest-flow-provisioner.test-helpers.ts`. This file already imports `startProvisionerOnFreePort` from that module, and that function defaults its `spec` argument to `SAMPLE_SPEC`.\n\nSweeping for the same pattern, `TEST_PEM` is a verbatim copy of the constant in `guided-wizard-provisioner.test.ts`, which also holds its own third copy of `SAMPLE_SPEC`.\n\nImport `SAMPLE_SPEC` here. If the PEM is to be shared too, note that `.gitleaks.toml` allowlists `.*\\.test\\.ts` paths, which does not match `*.test-helpers.ts`. Moving the key into the helper file could therefore trip secret scanning."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/setup/github-app/manifest-flow-provisioner.test-helpers.ts",
+   "line": 101,
+   "lineEnd": 121,
+   "side": "RIGHT",
+   "summary": "Comments moved into the helper file still refer to tests \"below\" that are now in another file.",
+   "details": "The JSDoc says \"the `construction-failure path (mt#3124)` test below must NOT use this helper\", and the `probePort` comment says \"the regression test below injects a probe\". Both tests stayed in `manifest-flow-provisioner.test.ts`, so neither is below any more.\n\nThe first is a usage warning, so a reader needs to be able to find the test it names. Replace \"below\" with \"in `manifest-flow-provisioner.test.ts`\", as was already done in that test file's header for `getFreePort`."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 229506,
+  "completionTokens": 4329,
+  "cachedTokens": 166533,
+  "totalTokens": 233835
+ }
+}

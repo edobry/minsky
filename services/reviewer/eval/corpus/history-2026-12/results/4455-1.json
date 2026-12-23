@@ -1,0 +1,64 @@
+{
+ "pr": 4455,
+ "merge": "3780980b3041d9f7c81ba1653213b13e1403b1b4",
+ "run": 1,
+ "at": "2026-12-23T03:23:14.296Z",
+ "seconds": 69,
+ "files": 16,
+ "additions": 510,
+ "deletions": 91,
+ "diffChars": 49860,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects, and the PR can proceed. I traced the project-tagged rows in `TaskList`, the no-snapshot path in `fetchGuardDetail`, the `Claude/` check in `open-in-app.ts`, the registry re-read in `useDrivenSession`, and the measuring script; the main behaviors hold up, and the documentation claims I checked match the code. The non-blocking points are a 15 s retry that keeps polling through a 5 to 35 minute server backoff, a narrow race that can discard a good registry read, status lines that may not be announced, and one unwrapped doc line. Coverage gaps: no task spec was supplied, so no criteria were verified. The file-tool budget ran out before I could read the rest of `useInterceptorAggregates.ts`, `docs/architecture/cockpit.md`, or any consumer of the detail payload outside `InterceptorDetailPage.tsx`.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/hooks/useInterceptorAggregates.ts",
+   "line": 79,
+   "lineEnd": 83,
+   "side": "RIGHT",
+   "summary": "The 15 s retry keeps polling through the server's 5 to 35 minute refresh backoff, when it cannot obtain a snapshot.",
+   "details": "`refetchInterval` asks again every 15 s while `snapshotComputedAt === null`. After a failed refresh, `OnDemandSnapshot` sets `dueAtMs = startedAtMs + MAX_AGE_MS * (1 + skipped)`. That is 5 minutes at first and up to 35 minutes under backoff. Until then `get()` returns `null` without trying.\n\nEach poll in that period still runs the rest of `fetchGuardDetail`: the decision counts, the durations, the canary read, and now a live lifetime read too. That is at least 20 rounds per 5 minutes per open page that cannot bring the snapshot back, against a database that may already be struggling. The page meanwhile says \"Asking again\", which suggests a recovery that is not being attempted.\n\nThis is not blocking. The reads are for a single guard, the window reads are bounded and index-served, and polling happens only while a page is open without a snapshot. The short interval does help when the refresh is merely slow.\n\nSuggested follow-up: have the server return when the next refresh is due and poll at that time, or lengthen the interval after a few answers without a snapshot."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/hooks/useDrivenSession.ts",
+   "line": 227,
+   "lineEnd": 237,
+   "side": "RIGHT",
+   "summary": "If the channel opens before the mount-time registry read finishes, that read is thrown away, and a failed second read leaves the header empty.",
+   "details": "Adding `opened` to the effect dependencies means the effect cleanup sets `cancelled = true` on the mount-time read as soon as the socket opens. If that read is still in flight, its good result is discarded.\n\nIf the read made at channel open then fails, `known.localId` is still `null`, so the `catch` falls back to `UNREAD_RECORD`. `harnessKind`, `authMode` and `askedModel` then stay `null` until the next channel open. Before this PR the mount-time read would have filled them in.\n\nThe new test \"keeps what it knows when the read made at channel open fails\" waits 10 ms so that the mount read settles first. It therefore does not cover this order.\n\nThe impact is small, since this is an informational header and two things must coincide. A possible fix is to cancel only when `localId` changes, and to order results with a sequence number so that an older read never overwrites a newer one."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/InterceptorDetailPage.tsx",
+   "line": 91,
+   "lineEnd": 97,
+   "side": "RIGHT",
+   "summary": "The new `role=\"status\"` lines are mounted together with their text, so screen readers may not announce them.",
+   "details": "Both missing-figures paragraphs (`!detail && failed`, and `snapshotComputedAt === null`) are rendered conditionally, with the `role=\"status\"` element and its text appearing at the same moment.\n\n`src/cockpit/web/widgets/TaskList.tsx`, also touched by this PR, documents the opposite rule: \"Always mounted: a live region announces changes to its content, not its own arrival.\"\n\nEither keep one status element mounted in `ActivitySection` and change its text, or drop the role if no announcement is intended."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/rules-rationale/cockpit-deeplinks.md",
+   "line": 49,
+   "side": "RIGHT",
+   "summary": "The rewritten display-hook paragraph has one line far longer than the file's wrap width.",
+   "details": "The line starting \"The display hook writes web links in Claude app chats\" was joined to the old sentence without rewrapping, while the surrounding prose wraps at about 110 characters. This is cosmetic. Rewrap the paragraph."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/local-mcp-daemon.md",
+   "line": 334,
+   "summary": "The \"Low priority\" section still gives the restart advice that this PR corrects elsewhere.",
+   "details": "The section says: \"Correct the launch entry of the app that started the daemon, then start the app again.\" The new text in `docs/cockpit-ui.md` and `SlowedJobsNotice.tsx` says that restarting is not enough and that the entry must be loaded again with `launchctl bootout`, then `bootstrap`. Until this is fixed, the two documents contradict each other.\n\nThe sentence predates this PR. The PR description discloses it and says it is filed as mt#6141. The line number here is approximate."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 874987,
+  "completionTokens": 8459,
+  "cachedTokens": 692315,
+  "totalTokens": 883446
+ }
+}

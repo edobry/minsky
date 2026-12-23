@@ -1,0 +1,57 @@
+{
+ "pr": 4166,
+ "merge": "8bdc6dcda6cad42dffa9873afc9c783bed037f7f",
+ "run": 1,
+ "at": "2026-12-23T02:42:14.706Z",
+ "seconds": 46,
+ "files": 5,
+ "additions": 317,
+ "deletions": 0,
+ "diffChars": 14407,
+ "event": "REQUEST_CHANGES",
+ "summary": "The `assess` comparison is sound. Tracing the fixtures by hand, I found no case where the pilot's output would contradict the README, and the sandbox and equivalence limits are stated candidly. The blocker is that only `assess` is tested: child execution, selector and coverage classification, the fixtures and the held-out control have no automated assertion, and the pilot exits 0 even when its findings are wrong. A test asserting on the value returned by the exported `pilot()` would close this. No task spec was supplied, so I could not check the AT/SC claims in the PR body against their criteria, and I did not run the code or verify the linked historical commits.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/independent-replay/pilot.ts",
+   "line": 76,
+   "lineEnd": 153,
+   "side": "RIGHT",
+   "summary": "No automated check covers the replay itself: `pilot()` has no consumer, its expected outcomes are never asserted, and a wrong result still exits 0.",
+   "details": "`replay.test.ts` imports only `assess` from `./replay` and feeds it hand-built `Observation` objects. Nothing exercises the code that supports this PR's main claims:\n\n- `run()`: the generated harness, `process.exitCode` handling, JSON parsing, and the empty-stdout to `checks: []` path that `missingImport` depends on\n- `replay()`: selector handling and the `retained` / `moved` / `lost` coverage logic (lines 99-110)\n- subject routing by patch name (line 81)\n- the `heldOut` control\n- every fixture in `patches.ts`\n\n`pilot()` is exported, but its only caller is the `import.meta.main` line at 153. That line prints JSON and exits 0 whatever the findings are.\n\n**Failure scenario:** someone drops `&& item.selected` from line 100. `hidden` then reports `coverage: \"retained\"` instead of `\"lost\"`, which defeats the selector-omission control. The four unit tests stay green and the pilot still exits 0. Likewise, a fixture edit that makes `unrelated` earn `caught` would go unnoticed. The README states these outcomes as facts (\"Only `good` earns credit among `good`, `unrelated`, `missingImport` and `weakened`\"), but the only evidence is a one-off manual `jq` check described in the PR body.\n\n**Suggested fix:** add a test that awaits the already exported `pilot()` and compares its returned value with an explicit table of `name -> { coverage, findings by case id }`, plus `heldOut.finding === \"missed\"` and the held-out before/after observations. No spies or log assertions are needed. The full run is 36 short Bun child processes (18 before/after pairs), so give the test a suitable timeout."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/independent-replay/pilot.ts",
+   "line": 118,
+   "lineEnd": 126,
+   "side": "RIGHT",
+   "summary": "`baseRevision` can name a commit that does not contain the code that ran, and the JSON gives no sign of it.",
+   "details": "The runner records `git rev-parse HEAD` but never checks whether `scripts/independent-replay/` has uncommitted edits. The README discloses this (\"Uncommitted runner edits are outside that revision\") and asks for a clean checkout. The JSON report, which is the evidence artifact, carries no such caveat.\n\nThe per-file SHA-256 values cover the generated `subject.js` and the candidate or reference module. They do not cover `replay.ts`, where the verdict is computed, so a locally edited `assess()` yields a report that looks tied to a clean commit.\n\nConsider returning a `dirty` boolean from `git status --porcelain -- .`, or hashes of the runner files, as fields of the report."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/independent-replay/README.md",
+   "line": 1,
+   "side": "RIGHT",
+   "summary": "The new tool is not listed in the `scripts/README.md` index.",
+   "details": "`scripts/README.md` catalogues scripts by role and has sections for the `lib/` and `supabase/` subdirectories. `independent-replay/` is not mentioned there, and there is no `package.json` script for it, so a reader can find it only by browsing the directory. A one-line entry linking to this README would fix that, for example under \"Measurement / benchmark / monitoring\". No existing sentence in the index becomes false, so this does not block."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/independent-replay/README.md",
+   "line": 45,
+   "lineEnd": 51,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do the two linked historical commits show the patterns the README attributes to them?",
+   "details": "The README says commit `9c302c96` \"replaced six tests with a constant check\" and that `be3520be` \"retained local loader checks\". The `removed` and `localLoader` fixtures are justified by those claims. My tools read only the PR's head tree, not commit history, so I could not confirm either one. Could the author confirm the count of six and name the affected test files in the README?"
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 117201,
+  "completionTokens": 5422,
+  "cachedTokens": 80187,
+  "totalTokens": 122623
+ }
+}

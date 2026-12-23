@@ -1,0 +1,56 @@
+{
+ "pr": 3906,
+ "merge": "d7e60ea4152dea56c8361bbde97d86477b855b85",
+ "run": 1,
+ "at": "2026-12-23T02:28:07.977Z",
+ "seconds": 40,
+ "files": 1,
+ "additions": 54,
+ "deletions": 17,
+ "diffChars": 6433,
+ "event": "APPROVE",
+ "summary": "The change correctly separates \"could not run\" (exit 2) from \"ran and found a defect\" (exit 1), and real failures take precedence when both occur. I checked the riskiest claim, that every row renders both cells, against `src/cockpit/web/widgets/MemoriesList.tsx`: the Created and Tags cells render unconditionally, so the new missing-cell failure will not misfire on untagged rows. The PR body includes live-run output for the pass, fail, incomplete and skip paths. The remaining findings are non-blocking: a horizontally displaced Created column would now exit 2, the `INCOMPLETE:` headline overstates one case, and the docblock omits the preflight's exit 1 paths. No task spec was available, so I reviewed against the PR description only; the PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-memories-table-columns.ts",
+   "line": 283,
+   "lineEnd": 288,
+   "side": "RIGHT",
+   "summary": "The no-row-in-viewport case also covers horizontal displacement of the Created column, which is a layout defect, and it now exits 2 instead of 1.",
+   "details": "`inViewport` in `READ_ROWS` tests both axes: `cx >= 0 && cx <= window.innerWidth && cy >= 0 && cy <= window.innerHeight`. The surrounding comments justify the skip only for rows **below the fold**.\n\nIf a layout regression pushes the Created column past the right edge (the table sits in an `overflow-x-auto` container in `src/cockpit/web/widgets/MemoriesList.tsx`), every row has `cx > innerWidth`. Assertion 1 can still hold, because Tags remains to the right of Created. The run then ends as `INCOMPLETE:` with exit 2. Before this PR it exited 1.\n\nAt these two fixed desktop widths, an unreachable Created column does not depend on data. It is closer to the \"markup changed\" case that round 2 promoted to a failure. The result is still non-zero, and I have no evidence that the current layout does this, so it does not block.\n\nSuggested follow-up: return the horizontal and vertical results separately from `READ_ROWS`. Treat horizontally off-screen as a failure and keep only below-the-fold as `incomplete`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-memories-table-columns.ts",
+   "line": 374,
+   "lineEnd": 379,
+   "side": "RIGHT",
+   "summary": "The `INCOMPLETE:` headline says the column-overlap check was \"NOT performed\", which overstates the no-row-in-viewport case.",
+   "details": "When no tagged row is inside the viewport, `checkViewport` pushes to `incomplete` but does not return. The loop over `withTags` still runs assertion 1 (box non-overlap) on every tagged row. The headline then says `the column-overlap check was NOT performed in N case(s)`, although the geometric half ran and held for that viewport.\n\nThe per-item text is accurate (\"cannot run the paint-order assertion\"), so a careful reader can recover the truth. A wording such as `could not be fully exercised in N case(s)` would fit both cases, and would match the `Also could not be exercised:` wording used in the failure branch."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-memories-table-columns.ts",
+   "line": 54,
+   "lineEnd": 64,
+   "side": "RIGHT",
+   "summary": "The new exit-code list omits the preflight's exit 1 paths, and one paragraph is left badly wrapped.",
+   "details": "The docblock lists only `0 SKIP:` / `2 INCOMPLETE:` as preflight outcomes. `preflightCockpit` in `scripts/lib/verify-preflight.ts` also calls `process.exit(1)` with `FAIL:` in two cases: when the health body is not JSON, and when `assertServiceIdentity` finds the wrong service. It also exits 2 on a malformed budget environment variable, which is neither \"absent\" nor \"too slow\".\n\nThe list exists so a caller can interpret the exit code, so exit 1 from a wrong service is worth naming: it says nothing about column overlap.\n\nSeparately, the `FAIL:` bullet has a leftover mid-sentence break (`exception). A real` / `failure always wins`) that should be re-wrapped."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/README.md",
+   "line": 1,
+   "summary": "`verify-memories-table-columns.ts` is missing from the README's lists of manual verification scripts and of browser-driving scripts that share the preflight.",
+   "details": "`scripts/README.md` lists the browser-driving scripts that use `lib/verify-preflight.ts` under \"Running the browser-driving scripts\", and the manual scripts in a separate table. `verify-memories-table-columns.ts` appears in neither, although it imports `preflightCockpit`. The omission predates this PR, which does not touch the README. A small follow-up could add it, with a note that this script also uses exit 2 after the preflight."
+  }
+ ],
+ "fileToolCalls": 9,
+ "usage": {
+  "promptTokens": 255638,
+  "completionTokens": 4292,
+  "cachedTokens": 183182,
+  "totalTokens": 259930
+ }
+}

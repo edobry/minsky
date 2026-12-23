@@ -1,0 +1,43 @@
+{
+ "pr": "4431",
+ "merge": "2b1c128df",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/reviewer-settings.ts",
+   "line": 80,
+   "lineEnd": 83,
+   "side": "RIGHT",
+   "summary": "If the experiment ends on the Mac before the move, the pre-move comparison reports nothing and the pod silently restarts it.",
+   "details": "The new comment says \"a change there has to show up in the comparison before the move\". That is false for the most likely change, which is the experiment ending.\n\n- `services/reviewer/README.md` (\"Starting and stopping one\") says an experiment is stopped by unsetting the variable: \"unset it and redeploy to stop\".\n- `differences()` iterates only over the settings present in the live file (`[...live].flatMap(...)`). A chart `value` with no line in `.env.local` is never visited.\n\n**Failure scenario:** mt#6069 reports before the move and the supervisor deletes or comments out `REVIEWER_EXPERIMENT_MODEL` in `.env.local`. `bun deploy/minikube/reviewer-settings.ts services/reviewer/.env.local` then prints no line for it and, with no other differences, `0 open` and exit code 0. After the move the pod sets `gpt-6.1-terra`, and `assignArm` again sends every even-numbered pull request on the default provider to the candidate model.\n\nBefore this PR the setting was `unset`, so an ended experiment matched the chart. This PR introduces the risk for a value its own comment calls temporary.\n\n**Suggested fix:** let `differences()` also report this setting when the live file lacks it. Use a marker on the setting, for example `mustMatch: true`, which yields `{ open: true, text: \"set in the pod, not in the compared file\" }`. Reporting every absent `value` would be too noisy, because the chart deliberately writes out defaults the Mac may omit. Existing fixtures that expect exit code 0 without this variable will need it added. If you choose not to detect this, correct the comment and add an explicit check to the move steps."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "deploy/minikube/reviewer-settings.test.ts",
+   "line": 157,
+   "lineEnd": 159,
+   "side": "RIGHT",
+   "summary": "The new test covers only a changed model name, not a removed setting, so it misses the case where the experiment has ended.",
+   "details": "The test passes `new Map([[name, \"gpt-other\"]])` and asserts an open difference. The documented way to end an experiment is to unset the variable, which corresponds to a live map without that key. For `differences(new Map())` the current code returns `[]`, so the pod's extra experiment goes unreported.\n\nAdd that case together with the fix for `reviewer-settings.ts:80-83`, for example:\n\n```ts\n// Ended on the Mac: the pod must not start it again unnoticed.\nexpect(differences(new Map())).toContainEqual(expect.objectContaining({ name, open: true }));\n```\n\nThis asserts on a return value, so no spy is needed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "deploy/minikube/reviewer-settings.ts",
+   "line": 80,
+   "lineEnd": 83,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: how is the experiment ended once the Reviewer runs in the cluster?",
+   "details": "The comment says the comparison \"ends with the report of mt#6069\", but names no step that ends it in the pod. The value is now fixed in the rendered Deployment. `services/reviewer/README.md` says starting and stopping an experiment is not a code change, whereas here it means editing this table, the assertions in `chart.test.ts` and `reviewer-settings.test.ts`, and updating the live Deployment.\n\n`INSTALL.md` describes `deploy.ts` as bringing in a new image, and `MIGRATION.md` warns against routinely reapplying preparation because it sets all replicas to zero. I did not read `deploy.ts` or `DEPLOY.md`, so I could not verify whether a changed environment value reaches a running Deployment through them. Is there a supported path? If so, name it in the comment. If not, a follow-up task tied to mt#6069 would keep the experiment from outliving its report."
+  }
+ ],
+ "summary": "The value is wired into the chart correctly, and `gpt-6.1-terra` passes the same-vendor check in `config-arm.ts` because the provider is `openai`. However, the comment's claim that a change on the Mac shows up in the pre-move comparison is false when the experiment ends: `differences()` never looks at chart values missing from `.env.local`. If the comparison is unset on the Mac before the move, the tool reports nothing and the pod silently restarts it on even-numbered pull requests. The new test misses this case, so both the detection and its test need fixing before merge. I did not read `deploy.ts` or `DEPLOY.md`, so how the experiment is ended in the cluster is left as a non-blocking question.",
+ "fileToolCalls": 21,
+ "usage": {
+  "promptTokens": 352028,
+  "completionTokens": 4893,
+  "cachedTokens": 219027,
+  "totalTokens": 356921
+ },
+ "promptChars": 48261
+}

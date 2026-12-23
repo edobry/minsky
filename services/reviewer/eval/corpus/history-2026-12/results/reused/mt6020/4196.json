@@ -1,0 +1,85 @@
+{
+ "pr": "4196",
+ "merge": "b2ecbdc08",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/surplus-opportunity.ts",
+   "line": 238,
+   "lineEnd": 241,
+   "summary": "A claim stops being reserved at the claimer's own evidence expiry, so a second supervisor holding an older reading can spend the same surplus.",
+   "details": "`isActive()` (`:229`) drops a claim once `expiresAt <= now`. `expiresAt` is the **claimer's** hard expiry, which can be as little as 1 minute away. `poolLine()` never checks whether the second supervisor's reading was captured after the claimed work could have shown up on the meter.\n\n**Failure scenario** (default 7% surplus, 4% jobs, renewal at 02:00):\n- 01:28: A and B each hold a 79% reading. A states `validForMinutes: 5`, B states `validForMinutes: 60`.\n- 01:30: A claims 4% (expires 01:33) and launches.\n- 01:34: B claims a different job with its 01:28 reading. That reading is still fresh by `:258`, and A's claim is now inactive, so `reserved = 0`, surplus is 7%, and the claim is **granted**.\n\nB's reading predates A's launch, so A's 4% appears neither in `usedPercent` nor in `reserved`. The two jobs commit 8% against a 7% surplus. This is the double-spend that claims exist to prevent, and that the header and docs say cannot happen. The docs say to \"recheck with fresh evidence\", but the code does not enforce it. The expiry test only uses a reading captured exactly at the expiry, so it misses this case.\n\n**Suggested fix:** for an unreleased claim, keep counting its share against a pool while `p.capturedAt < c.expiresAt`, as well as while the claim is live. The claim is not extended; older evidence just cannot ignore it. Add a regression test with two different validities."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/surplus-opportunity.ts",
+   "line": 447,
+   "lineEnd": 454,
+   "summary": "Renewed advice is suppressed as `identical` even after the hard expiry the supervisor was told has passed.",
+   "details": "When `adviceKey` matches, delivery checks only whether the new expiry is *earlier* than `prior.hardExpiry`. It never checks whether the prior advice has already expired. `planAdviceDelivery()` does not receive `now`, so it cannot.\n\n**Failure scenario:**\n- 01:30: the supervisor is told `suggest`, hard expiry 01:43.\n- 01:45: the supervisor follows the recheck instruction with a fresh reading, still 79%. The new advice is valid until about 02:00.\n- The key is the same and the expiry is later, so the CLI prints only `surplus advice for sup-a: unchanged (<key>)`.\n\nThe supervisor's only advice has passed its hard expiry, and the output shows neither the new expiry nor that a valid suggestion exists. The recheck loop therefore produces nothing useful in the steady state it was designed for. The existing `later` tests stay inside the original validity window, so they do not catch this.\n\n**Suggested fix:** pass `now` in, and deliver when the prior advice was not an abstention and `prior.hardExpiry <= now`. Add a test that crosses the expiry."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/surplus-opportunity.ts",
+   "line": 437,
+   "lineEnd": 454,
+   "summary": "After a no-job withdrawal, the same suggestion is suppressed as `unchanged` when the job comes back.",
+   "details": "The no-job withdrawal is recorded under `jobKey: null`. When the job returns, `prior` (`:437`) looks only at events with that job's key, so it finds the original `suggest` and ignores the later withdrawal.\n\n**Failure scenario:**\n1. `surplus` with job J: `suggest` is delivered.\n2. `surplus` with `job: null`: prints `withdrawn: the earlier suggestion no longer holds (no-job)`.\n3. `surplus` with J again and the same figures: `adviceKey` equals step 1's and the expiry is no earlier, so the result is `{ deliver: false, reason: \"identical\" }` and the output is `unchanged`.\n\nThe last thing the supervisor was told is that the suggestion is withdrawn, and `unchanged` now confirms that while the real answer is `suggest`. The withdrawal logic at `:438-445` treats a no-job notice as superseding job advice, but the reverse path does not.\n\n**Suggested fix:** if a no-job notice is later than `prior`, treat `prior` as withdrawn and deliver. Prefer log order over `at`, since equal timestamps are possible. Add a suggest, no-job, suggest test."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/surplus-opportunity.ts",
+   "line": 316,
+   "lineEnd": 322,
+   "summary": "A pool named in `job.incremental` but missing from `pools` (or not listing the model) is silently ignored, giving an affirmative `suggest`.",
+   "details": "The applicable pools come only from `input.pools`. Nothing compares them with the keys of `job.incremental`, and `surplusInputSchema` has no cross-field check.\n\n**Failure scenario:** the job suggests `fable` with `incremental: { shared: {low:1,high:2}, fable: {low:1,high:1} }`, but the caller omits the `fable` pool reading, misspells its id, or lists its models as `[\"fable-5\"]`. Only `shared` is assessed. It fits, so the status is `suggest`, and `claim` reserves only `shared`. The input itself says the job draws on a second pool, and that pool may be at 99%.\n\nThis breaks the PR's stated rule that the job's incremental high must fit every applicable pool, and the principle that unknowns are never treated as zero. The reverse case, a listed pool with no incremental entry, does abstain with `incremental-unknown`, so the handling is asymmetric and fails open.\n\n**Suggested fix:** reject the input, or abstain, when any `job.incremental` key is not an applicable pool. Add a test for the omitted `fable` pool."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/offer-delegation.ts",
+   "line": 184,
+   "summary": "`offer --surplus-file` validates one read of the file and then acts on a second read, so an offer can be recorded and the command still exit 2.",
+   "details": "`runOfferCommand()` reads and validates the input at `:161-166`, then discards it. After `runOffer` has recorded its notice, `runSurplusCommand(\"surplus\", flags, …)` calls `surplusInput(flags)` again (`:135`), which re-reads the path.\n\n**Failure scenario:** with `--surplus-file /dev/stdin` or `--surplus-file <(generate-surplus)`, the first read consumes the stream and the second gets empty input. `JSON.parse(\"\")` throws, so the command returns exit 2 with `bad-surplus-input` **after** the offer was recorded. The same happens if a regular file is rewritten while `capacity.recommend` is running.\n\nThis contradicts the comment at `:162-163` and the docs' claim that the whole surplus input is validated before the offer records anything. A caller that retries on exit 2 is then told the offer is `unchanged`.\n\n**Suggested fix:** pass the already parsed `extra` value to `runSurplusAdvice()` directly instead of re-deriving it from `flags`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/conductor-delegation-offer.md",
+   "line": 117,
+   "lineEnd": 122,
+   "summary": "This PR makes the doc's privacy statement and its Verification description false.",
+   "details": "Two existing passages are now wrong:\n\n1. **Trust and privacy (`:117-122`)** says: \"Events hold the opaque decision id, a supervisor label (`[A-Za-z0-9_.:-]{1,32}`), a 16-hex notice key, an enum choice and enum facts.\" It then names `delegation-offers.sqlite` as the file. That file now also holds `surplus_event` rows with caller-supplied pool labels, exact unrounded claim percentages, job-key hashes, claim ids and expiry times. The new section does not say what is stored. A reader deciding whether to opt in is misinformed.\n2. **Verification (`:301` onward)** says \"The first file replays synthetic traces…\" and \"The second drives the real `capacity.recommend` path\". The PR inserted `surplus-opportunity.test.ts` as the second command, so \"the second\" now describes the wrong file and the new one is not described.\n\n**Suggested fix:** list the surplus event fields and the separate 20,000-event bound in the privacy section, and update the Verification paragraph to cover three files."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/surplus-opportunity.ts",
+   "line": 240,
+   "summary": "Claims match only on a free-text pool id, so supervisors who label the same pool differently do not see each other's reservations.",
+   "details": "Reservations are joined by `x.pool === p.id`, and `id` is any label the caller chooses. If A calls the pool `shared` and B calls it `all`, B sees `reserved = 0` and both claims succeed. Conversely, two different accounts that both use `shared` block each other.\n\nThe docs' Limits paragraph covers other machines and launches without a claim, but not this assumption. Choosing a canonical identity (for example provider, account and window) needs a design decision. Until then, state in the docs that supervisors must use the same ids, and consider showing live claims on pools absent from the input as a field on the advice."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/surplus-claim-store.ts",
+   "line": 68,
+   "lineEnd": 71,
+   "summary": "One unreadable row of any type, or reaching 20,000 events, disables claims permanently with no documented recovery.",
+   "details": "Failing closed on corruption is reasonable, but rows are never pruned and the count covers every event type. A single bad `advised` row therefore refuses all later claims and forces every answer to abstain. Because the schema uses `strictObject`, a future field change would make existing rows count as corrupt too. `refused-full` has the same permanent effect, and delivered advice uses up the same budget as claims.\n\nPlease document an operator recovery step. As a follow-up, consider ignoring rows that can no longer matter, such as claims well past expiry."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/surplus-opportunity.ts",
+   "line": 76,
+   "summary": "`incremental` accepts `low` greater than `high`, so a swapped range under-reserves.",
+   "details": "The schema bounds each value to 0-100 but does not order them, and `low` is never used in the assessment. `{ low: 10, high: 2 }` is accepted and assessed as needing 2%, and a claim reserves only 2%. Adding `.refine((r) => r.low <= r.high)` would reject this contradictory input."
+  }
+ ],
+ "summary": "The pure rule is well structured and claims are checked and recorded in one transaction, but the exclusivity and delivery guarantees fail in reachable cases. A claim lapses at the claimer's own evidence expiry, so a second supervisor with an older but longer-lived reading can spend the same surplus. A pool named in `job.incremental` but absent from `pools` is ignored and still yields `suggest`. Delivery prints `unchanged` after the told hard expiry has passed and after a no-job withdrawal, and `offer --surplus-file` re-reads its input after the offer is recorded. The doc's privacy and verification passages also need correcting. No task spec was available, so I reviewed against the PR description and docs; I did not run the tests.",
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 139824,
+  "completionTokens": 10683,
+  "cachedTokens": 73882,
+  "totalTokens": 150507
+ },
+ "promptChars": 131646
+}

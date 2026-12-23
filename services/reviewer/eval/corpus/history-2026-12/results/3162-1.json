@@ -1,0 +1,56 @@
+{
+ "pr": 3162,
+ "merge": "b998ca67dcf65c9e3a7d58edb83490651518a2a1",
+ "run": 1,
+ "at": "2026-12-23T03:10:25.276Z",
+ "seconds": 42,
+ "files": 8,
+ "additions": 652,
+ "deletions": 13,
+ "diffChars": 39542,
+ "event": "REQUEST_CHANGES",
+ "summary": "The reserved-key handling at create and edit is sound, and the per-field design fits the goal, but the capture loop can record a false original in two reachable cases. An ask edited before this ships will have its already-corrected text stored as the \"original\" on its next edit, contradicting the PR's forward-only claim. An ask escalated without `options` or `contextRefs` will have the first edit's value stored as the original on the second edit, which is the ask#6589 shape the PR cites. Both produce permanent, wrong provenance for the measurement corpus this feature serves, and no test covers either. No task spec was supplied, so I reviewed against the PR description only, and I did not run the tests.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/ask/edit.ts",
+   "line": 300,
+   "lineEnd": 306,
+   "side": "RIGHT",
+   "summary": "An ask already edited before this ships gets its corrected text recorded as the \"original\" on its next edit.",
+   "details": "The capture loop skips a field only when `captured[field] !== undefined`. It never checks whether an earlier edit already replaced that field.\n\n**Failure scenario**\n1. A suspended ask had its `question` edited before this change deployed. Its `editHistory` is `[{ fields: [\"question\"] }]` and it has no `originalContent`.\n2. After deploy, someone edits `question` again.\n3. `history.length > 0`, so `priorOriginal` is read and is `undefined`. `captured` becomes `{ capturedAt: now }`.\n4. The loop stores `existing.question`, which is the first **correction**, as `originalContent.question`.\n\nThe escalated text is already gone, but the record now asserts that the correction is what the principal was shown. The first-capture-wins rule makes that permanent. `capturedAt`, documented as \"this Ask was first edited at\", is wrong too.\n\nThis contradicts the PR's SC4 statement that existing edited asks are handled as \"not backfillable\" and \"forward-only\". It is worse than having no value, because the stated consumer is a detector-fixture corpus that would read the false original as ground truth. The new comment in `form-lint.self-resolving-claim.test.ts` tells future authors they can read the substrate. Long-lived suspended asks that are edited repeatedly are the main use case named in this file's header.\n\nNo test covers this. The pre-existing-row test seeds a planted `originalContent` with an empty history, not a non-empty history without a capture.\n\n**Suggested fix:** use the evidence `editHistory` already holds. If any prior note's `fields` includes this field and there is no capture for it, the original is unrecoverable, so do not capture. For example:\n\n```ts\nconst previouslyEdited = (f: string) =>\n  history.some((n) => Array.isArray(n?.fields) && n.fields.includes(f));\n// in the loop, after the already-captured check\nif (previouslyEdited(field)) continue;\n```\n\nAdd a test using `_seedAtState` with a legacy `editHistory` and no `originalContent`. Fields that no prior note names should still be captured."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/ask/edit.ts",
+   "line": 302,
+   "lineEnd": 305,
+   "side": "RIGHT",
+   "summary": "When `options` or `contextRefs` were absent at escalation, the second edit captures the first edit's value as the \"original\".",
+   "details": "`Ask.options` and `Ask.contextRefs` are optional (`packages/domain/src/ask/types.ts`), and `toAsk` maps a null `options` column to `undefined`. The loop uses `captured[field] !== undefined` to mean \"already captured\", so it cannot tell \"not captured yet\" from \"captured, and the original had none\".\n\n**Failure scenario, on asks created entirely after this ships**\n1. An ask is created with no `options`.\n2. Edit 1 adds `options: [A]`. The loop sets `captured.options = undefined`, so nothing is retained.\n3. Edit 2 replaces them with `options: [B]`. `captured.options` is still `undefined`, so the loop stores `[A]`.\n4. `originalContent.options` now says the ask was escalated with `[A]`. It was escalated with no options.\n\nThis is the ORIGINAL-versus-PREVIOUS failure that AT2 is meant to exclude. It is also the ask#6589 / mt#3477 shape cited in the PR as motivation: choices written as prose with no `options` array, then repaired in place by adding one. A missing-options detector fixture built from this record would see options that were never there.\n\nEvery test seeds both `options` and `contextRefs`, or edits only `question`, so the suite cannot catch it.\n\n**Suggested fix:** represent original absence explicitly, for example by storing `null` (which survives JSONB) and typing the fields as `AskOption[] | null` and `ContextRef[] | null`. The existing `!== undefined` checks then work, and a reader can tell \"had none\" from \"never edited\". The `editHistory` check suggested in the other finding would stop the false capture, but alone it would leave the absence unrecorded. Add a test: create without options, edit twice, and assert the first edit's options are never reported as original."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/edit.ts",
+   "line": 316,
+   "side": "RIGHT",
+   "summary": "Concurrent edits to different fields can permanently lose a captured original, because `metadata` is a whole-object read-modify-write.",
+   "details": "`editAskContent` reads the ask, builds the full `metadata` object in memory, and calls `updateContent`. That method's `WHERE` clause checks only the id and non-terminal state, not whether the row changed since the read.\n\nIf edit A (`title`) and edit B (`question`) both read the same row, both content columns are updated but the later `metadata` write wins. If B lands last, A's `originalContent.title` and its history note disappear while A's new title stays. A later title edit would then capture A's title as the original.\n\nThe race predates this PR for `editHistory`, so I am not blocking on it. The cost is higher now that the overwritten value is the only copy of the escalated text. A follow-up could merge in SQL or add a compare-and-set on the prior metadata."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ask/edit.ts",
+   "line": 19,
+   "side": "RIGHT",
+   "summary": "The module header and the `EditAskContentParams.metadata` docblock still describe `editHistory` as the only provenance and the only reserved key.",
+   "details": "The file header's Provenance paragraph describes only the `metadata.editHistory` note. The `metadata` param docblock on `EditAskContentParams` says \"The `editHistory` key is reserved\" and does not mention `originalContent`.\n\nThe PR updated the equivalent text in `src/adapters/shared/commands/asks.ts` but not here, so the domain function's own contract is now incomplete. Mention `originalContent` in both places, ideally by linking to `RESERVED_PROVENANCE_METADATA_KEYS`."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 271820,
+  "completionTokens": 5175,
+  "cachedTokens": 190659,
+  "totalTokens": 276995
+ }
+}

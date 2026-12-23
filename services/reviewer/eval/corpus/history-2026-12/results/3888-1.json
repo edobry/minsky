@@ -1,0 +1,40 @@
+{
+ "pr": 3888,
+ "merge": "dbc6c36d24caec263629fcc2c4439b5c7a9756d9",
+ "run": 1,
+ "at": "2026-12-23T04:39:21.191Z",
+ "seconds": 21,
+ "files": 3,
+ "additions": 55,
+ "deletions": 48,
+ "diffChars": 6475,
+ "event": "APPROVE",
+ "summary": "The extraction is behavior-preserving: the shared `getMessageCounts` matches both removed bodies in query, escaping, empty-input handling, failure handling and warning labels, and both services delegate to it. There are no blocking findings. One non-blocking finding notes that the similarity suite's main fake DB lacks `groupBy`, so its passing tests go through the swallowed-error path and do not support the PR's chain-shape claim for that service; a direct test of the new module would close the gap. The hand-escaped `sql.raw` array is pre-existing and declared out of scope. No task spec was provided, so I reviewed against the PR description, and I did not read `docs/` or the two `project-scope` test files.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/transcripts/agent-session-message-counts.ts",
+   "line": 24,
+   "lineEnd": 49,
+   "side": "RIGHT",
+   "summary": "The cited similarity tests do not exercise the shared query's success path, and the new module has no direct test.",
+   "details": "The PR description says the chain shape is preserved, \"so the chain-mocking tests pass\". For the similarity service, those passing tests are not evidence of that.\n\nIn `transcript-similarity-service.test.ts`, the `whereFn` inside `makeFakeDb` returns only `{ orderBy, limit }`, with no `groupBy`. When a search returns rows, `.where(...).groupBy(...)` therefore throws a `TypeError`. The `catch` in `getMessageCounts` swallows it and returns an empty map. The `countRows` passed to that fake are never used, and no test in that file asserts `messageCount`. The separate `findSimilarTurn` fake does have `groupBy`, but it resolves to `[]`.\n\nThe success path is covered through the FTS suite, whose fake supports `groupBy` and which asserts counts of 12 and 7. In the FTS and similarity test files I read, nothing asserts:\n\n- the empty-input short-circuit in isolation\n- the quote-escaping\n- the degrade-to-empty-map result on failure\n\nComparing the diff directly shows the extracted body matches both originals, so this is a coverage gap and not a regression. The fake's defect predates this PR.\n\n**Suggested follow-up:** add `agent-session-message-counts.test.ts`, which is now easy because `db` is an injected argument. Assert the returned `Map` for populated rows, for empty input without a `select` call, and for a rejecting query. Also add `groupBy` to the similarity fake and assert `messageCount` there."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "packages/domain/src/transcripts/agent-session-message-counts.ts",
+   "line": 37,
+   "lineEnd": 41,
+   "side": "RIGHT",
+   "summary": "The shared helper keeps hand-escaped `sql.raw` array construction where a sibling service uses the parameterized `inArray`.",
+   "details": "The predicate builds `ARRAY['...']` through `sql.raw` with manual quote doubling. This was moved unchanged from both services, and the PR explicitly declares changing it out of scope, so it does not block.\n\n`TranscriptListService.fetchEnrichment` in `transcript-list-service.ts` runs a similar per-session count over the same table using `inArray(agentTranscriptTurnsTable.agentSessionId, ids)`, which binds parameters. The query now has a single owner, so a follow-up could switch it to `inArray` in one place and remove the manual escaping. The empty-array case is already handled by the early return."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 155217,
+  "completionTokens": 2521,
+  "cachedTokens": 90442,
+  "totalTokens": 157738
+ }
+}

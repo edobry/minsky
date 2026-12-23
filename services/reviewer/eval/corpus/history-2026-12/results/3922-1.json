@@ -1,0 +1,97 @@
+{
+ "pr": 3922,
+ "merge": "a474ba5c0bd785efa4d81bfb49b64f12daf77e41",
+ "run": 1,
+ "at": "2026-12-23T06:04:56.281Z",
+ "seconds": 75,
+ "files": 58,
+ "additions": 252,
+ "deletions": 284,
+ "diffChars": 123971,
+ "event": "REQUEST_CHANGES",
+ "summary": "The new five-surface description in `substrate-bypass-detector.md` matches the hook source, and the duplicate unwalked-task doc is removed without leaving a pointer in the hook roster. Two in-scope defects block merge. The `transcript-archive.md` heading rename breaks a line-wrapped verbatim citation in ADR-025, contradicting the PR's \"no citation\" claim, and `substrate-bypass-detector.md` still calls `.claude/hooks/` the source of truth despite the claimed path correction. Non-blocking notes cover an inconsistent `NNN`/`123` example, a leftover ask hash, a misdated ADR-022 decision, and open decisions that lost their locator. Coverage gap: I reviewed the full diff, but I had no repo-wide search and did not check every other renamed heading for citations.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/adr-025-transcript-storage-object-store-system-of-record.md",
+   "line": 41,
+   "lineEnd": 42,
+   "side": "RIGHT",
+   "summary": "The heading rename in `transcript-archive.md` breaks an exact citation in ADR-025, contradicting the PR's claim that no citation of the old heading text exists.",
+   "details": "This PR renames `## Backup / disaster-recovery posture (VERIFIED 2026-07-08)` to `## Backup / disaster-recovery posture` in `docs/architecture/transcript-archive.md`. The PR description says: \"A repo grep found no citation of the old heading text\".\n\nADR-025, a file this PR also edits, still cites the old heading verbatim at HEAD:\n\n```\nrecorded in `docs/architecture/transcript-archive.md §Backup /\ndisaster-recovery posture (VERIFIED 2026-07-08)`.\n```\n\nThe citation wraps across two lines, so a single-line grep for the full heading would miss it. The section reference now names a heading that does not exist.\n\nThe rename also loses information. The heading was the only place in `transcript-archive.md` that recorded when the backup finding was verified, and the section body carries no date. That finding is a time-sensitive claim about vendor behaviour.\n\n**Fix:**\n- Update the ADR-025 citation to the new heading.\n- Move the date into the section body, e.g. `**Finding (verified 2026-07-08):**`.\n- Re-run the citation check for the other renamed headings in a way that tolerates line wraps, for example by searching for the parenthesised suffix alone (`VERIFIED 2026-07-08`, `pinned at planning`, `PR #3165 R1`)."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/substrate-bypass-detector.md",
+   "line": 120,
+   "side": "RIGHT",
+   "summary": "The hook path correction is incomplete: the doc still names `.claude/hooks/substrate-bypass-detector.ts` as the source of truth.",
+   "details": "The PR description says it \"corrected the hook path from `.claude/hooks/` to the source location `.minsky/hooks/`\". The `**Hook file:**` line and the `transcript.ts` reference were changed, but the Env-var registration paragraph still reads:\n\n> The override env-var name's source of truth lives in `.claude/hooks/substrate-bypass-detector.ts` as the exported constant `OVERRIDE_ENV_VAR`\n\nThe doc now gives two different source locations for the same file. The remaining wrong one is the sentence that explicitly says \"source of truth\". `OVERRIDE_ENV_VAR` is exported from `.minsky/hooks/substrate-bypass-detector.ts`. The sibling doc `silent-stretch-detector.md` states that `.claude/hooks/*` is generated and never hand-edited, so this sentence points an editor at the wrong copy.\n\n**Fix:** change this path to `.minsky/hooks/substrate-bypass-detector.ts`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/multi-backend-task-system-design.md",
+   "line": 136,
+   "lineEnd": 137,
+   "side": "RIGHT",
+   "summary": "Replacing `123` with `NNN` in only some places makes the example `SessionRecord` internally inconsistent.",
+   "details": "The example record now pairs `sessionId: string; // \"task#md:NNN\"` with `taskId: BackendQualifiedId; // \"md:123\"`. The point of the example is that the session id is derived from the task id (`task#${taskId}`), and the two values no longer correspond.\n\nThe same file still uses `task#md:123` in the `generateSessionName` examples and in the `/sessions/task#md:123/` path comment. The Current State block now reads `\"task#NNN\", \"task123\"`.\n\nThe description says the substitution was made because `task#123` matched the `ask#NNN` grep. That is a false positive of the grep, not a stale id. `task#md:123` never matched `ask#[0-9]+` at all, so those edits were not needed.\n\n**Suggestion:** restore `123` and use a word-bounded pattern (`\\bask#[0-9]+`), or convert the whole example consistently."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-025-transcript-storage-object-store-system-of-record.md",
+   "line": 279,
+   "side": "RIGHT",
+   "summary": "A bare ask hash (`8bec2e60`) remains in ADR-025 even though this cleanup targets such ids.",
+   "details": "The Cross-references section still reads: \"**Decision record:** ask `8bec2e60` (the principal decision this ADR formalizes)\". The PR removed the equivalent `ask f0782a96` from ADR-022 and the memory hashes in the line directly above this one.\n\nThe AT3 grep only matches `mt#`/`mem#`/`ask#` followed by digits, so it cannot detect leftover hash-form ids. Its clean result is therefore not evidence that they are gone. Either remove this one for consistency or state that it is intentionally kept."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-034-symbol-identification-in-code-mechanism-assertion.md",
+   "line": 9,
+   "side": "RIGHT",
+   "summary": "Decisions that are still open lose their only pointer to the record that tracks them.",
+   "details": "For closed decisions, replacing an ask id with the outcome preserves the fact. For open ones there is no outcome to state, and the id was the reader's route to the answer. ADR-034 now says the disposition is \"a principal decision, still open\", and its reference list has \"The open disposition decision (a principal decision, not yet made)\". Neither lets a reader find the decision or check whether it has since been answered.\n\nThe same loss occurs in:\n- ADR-047: customer-facing auth, \"parked with the principal as an open decision\".\n- ADR-045: point-in-time recovery, \"Routed to the principal as an open question\".\n- ADR-042: ratification \"is routed to the principal\".\n\nConsider keeping a locator for open items, such as the ask's title or a deeplink, even if closed ids are dropped."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/adr-022-session-vs-conversation-terminology.md",
+   "line": 144,
+   "side": "RIGHT",
+   "summary": "The rewritten decision line dates both drive decisions 2026-09-11, but the ADR body dates the first one 2026-09-04.",
+   "details": "The new Cross-references line reads \"Principal decision (2026-09-11): the drive gets its own noun, and the noun is \"drive\"\". Section (c) of the same ADR says \"the principal chose an own noun (2026-09-04), then chose \"drive\"\".\n\nThe original line attached 2026-09-11 only to the second answer. Merging the two answers misdates the first. Suggested wording: \"Principal decisions: own noun (2026-09-04); the noun is \"drive\" (2026-09-11)\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/turn-end-unwalked-task-scan.md",
+   "line": 49,
+   "lineEnd": 52,
+   "side": "RIGHT",
+   "summary": "The folded-in paragraph largely repeats the two paragraphs above it and gives a different account of which prose fixes failed.",
+   "details": "The section \"Why a hook, and not more prose\" already names the `stop-at-handoff` failure mode, says the `/create-task` exit step is bypassed by a direct `tasks_create`, and concludes that enforcement belongs on the tool boundary. The new paragraph restates all three.\n\nThe accounts also differ. The existing text lists the prose surfaces as the `/plan-task` hand-off (a rule plus a Step 4 amendment) and the `/create-task` exit. The new text lists \"the auto-mode skill-chaining rule text, and the `/create-task` exit step\". A reader cannot tell whether these are the same two fixes or three.\n\n**Suggestion:** merge the family tag into the first paragraph, reconcile the list, and move the per-task dedup fact to a behaviour section."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/substrate-bypass-detector.md",
+   "line": 74,
+   "side": "RIGHT",
+   "summary": "The surface 5 description does not say that a single retrospective heading suppresses it, unlike the 2+ threshold documented for surface 2.",
+   "details": "The new text says surface 5 is suppressed when the turn \"renders a retrospective heading shape\". Earlier in the same doc, surface 2 defines the \"inline retrospective shape\" as 2+ section-heading markers. A reader will carry that threshold over.\n\nThe code differs: `detectOperatorInstructionAfterMerge` uses `RETRO_SECTION_MARKERS.some(...)`, so one heading such as `## Fixes` silences the surface. That matters when interpreting misses in the calibration stream.\n\n**Suggestion:** say \"renders any one of the retrospective headings\"."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/guard-calibration-stream-inventory.md",
+   "line": 122,
+   "side": "RIGHT",
+   "summary": "The inventory names the wrong writer file for the `operator-instruction-trigger` stream that this PR newly documents.",
+   "details": "The table row lists the writer as `.minsky/hooks/mcp-daemon-staleness-detector.ts` (guard `substrate-bypass-detector`). The source shows the writer is `.minsky/hooks/substrate-bypass-detector.ts`: `OPERATOR_INSTRUCTION_CALIBRATION_LOG_NAME = \"operator-instruction-trigger\"` is passed to `logCalibrationRecord` there.\n\nThis PR did not introduce the row. However, the updated `substrate-bypass-detector.md` now describes the same stream correctly, so the two docs disagree. It is worth a follow-up fix."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 386152,
+  "completionTokens": 9546,
+  "cachedTokens": 211434,
+  "totalTokens": 395698
+ }
+}

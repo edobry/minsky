@@ -1,0 +1,29 @@
+{
+ "id": 7,
+ "variant": "claim",
+ "pr": 4105,
+ "at": "2026-12-23T07:16:30.951Z",
+ "seconds": 12,
+ "verdict": "REAL-SERIOUS",
+ "kind": "logic",
+ "event": "REQUEST_CHANGES",
+ "summary": "VERDICT: REAL-SERIOUS | KIND: logic | In the new file demand-estimate.ts, individualReason (lines 130-149) has no check for after.usedPercent === 100, while the schema (line 42) caps readings at 100, so a 98 -> 100 bracket is eligible as an exact 2-point cost. pointsOf (line 127) feeds that truncated delta into estimateDemand and evaluateHoldout, and demandEntriesFor forwards `high` as the conservative bound that advice.ts compares with headroom to decide `fits`. No guard, test or documented limit in demand-estimate.test.ts or docs/conductor-demand.md covers saturation. Nothing in the repository records such rows yet, but any supplied outcome that exhausts its allowance triggers the underestimate.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/demand-estimate.ts",
+   "line": 137,
+   "lineEnd": 142,
+   "side": "RIGHT",
+   "summary": "Outcomes whose after-reading is saturated at 100% are accepted as exact costs, although the delta is only a lower bound.",
+   "details": "individualReason rejects null usage, plan changes, resets, regressions, gaps and overlap, but never checks for after.usedPercent === 100. The schema caps readings at 100 (`points`, line 42), so a workload that hits the limit records a truncated delta: a 98 -> 100 bracket counts as exactly 2 points however much the work needed. pointsOf (line 127) passes that value unmarked into low/median/high in estimateDemand and into evaluateHoldout's actuals. demandEntriesFor then forwards `high` as the conservative bound, and adviseCapacity compares it with headroom, so a stratum with censored rows can be reported as fitting when it does not. Suggested fix: reject such rows with a dedicated reason (for example `saturated`), or carry them as censored lower bounds, and add a test and a row in the eligibility table of docs/conductor-demand.md."
+  }
+ ],
+ "fileToolCalls": 6,
+ "usage": {
+  "promptTokens": 55071,
+  "completionTokens": 1454,
+  "cachedTokens": 16543,
+  "totalTokens": 56525
+ }
+}

@@ -1,0 +1,29 @@
+{
+ "id": 47,
+ "variant": "full",
+ "pr": 4107,
+ "at": "2026-12-23T06:57:03.767Z",
+ "seconds": 13,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | In tests/dev-tooling/behavior-replay.ts, lines 220-226 do what the claim says: any rejected event enters the early return, and the `outcomes: unavailable(\"unknown\")` added by this change discards receipts that `evaluateOperation` (line 137) would have scored from a separate evaluator-only channel. No test in behavior-replay.test.ts combines receipts with a rejected event; the gated receipts test uses only `telemetryComplete: false`. The effect is small because the result is a conservative \"unknown\" with `rejected-observations` listed in `unknownReasons`, not a wrong true or false, and `unjudgeableStats` counts the run as unjudgeable. In the files read, only unit tests pass `operation`; the bundles in behavior-scenarios.ts do not.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/dev-tooling/behavior-replay.ts",
+   "line": 223,
+   "lineEnd": 226,
+   "side": "RIGHT",
+   "summary": "One rejected trace event sets all operation outcomes to \"unknown\", even when valid evaluator receipts exist.",
+   "details": "`parseObservations(input.events)` feeds `rejected`, which pushes `rejected-observations` and enters the early return, where the added `outcomes: unavailable(\"unknown\")` skips `evaluateOperation(input.operation)`. The receipts come from a separate evaluator-only channel, so their validity does not depend on event parsing. The effect is limited: the result is a conservative \"unknown\" with `rejected-observations` recorded in `unknownReasons`, never a false pass, and `unjudgeableStats` counts the run as unjudgeable. In the files read, only the unit tests pass `operation`. Possible fix: when `rejected-observations` is the only reason, return `evaluateOperation(input.operation)` for `outcomes`, and add a test with valid receipts plus one rejected event."
+  }
+ ],
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 63294,
+  "completionTokens": 1435,
+  "cachedTokens": 36518,
+  "totalTokens": 64729
+ }
+}

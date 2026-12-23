@@ -1,0 +1,48 @@
+{
+ "pr": 4175,
+ "merge": "9e3e099eec7ff47bda81dfcf483daf88852a3b15",
+ "run": 1,
+ "at": "2026-12-23T04:40:27.443Z",
+ "seconds": 31,
+ "files": 2,
+ "additions": 64,
+ "deletions": 13,
+ "diffChars": 5334,
+ "event": "APPROVE",
+ "summary": "The failed-start test now waits for the scheduler's actual recovery callback. I checked this against `TsyringeContainer.notifyRecovered()` and `wireOnPersistence()`: the callback promise settles only after the `failed` state is recorded, and the recovering window closes before listeners run. I found no blocking defects. Three non-blocking concerns remain: sibling tests still rely on `settle()`, including one that can pass vacuously; the new waiter hangs if a listener unsubscribes before notification; and `retryNow()` uses a one-shot signal that misbehaves outside the current call order. I reviewed the full diff statically and did not run the tests; no task spec was supplied, so the SC/AT claims in the PR description could not be checked against their source.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/boot-persistence-recovery.test.ts",
+   "line": 207,
+   "lineEnd": 210,
+   "side": "RIGHT",
+   "summary": "Sibling recovery tests still depend on `settle()`, and the shutdown-before-recovery test can pass without recovery ever running.",
+   "details": "The PR replaces the fixed-turn `settle()` wait only in the failed-start test. `retryNow()` still uses `settle()` (10 zero-delay timers) whenever no rebuild is held, and these tests rely on it:\n\n- `a recovery after shutdown began does not build or start the scheduler` asserts only negatives (`builds === 0`, `starts === 0`, `holder.current` null). If the listener has not run when `settle()` returns, it passes vacuously, so a late recovery would hide a regression in the `holder.closed` guard.\n- `a shutdown that begins while the scheduler is being built...` asserts `buildEntered === true` straight after `retryNow()` (line 240), so it would fail if recovery were late.\n- The main outage test asserts all sites are wired straight after `retryNow()`.\n\nThe PR says the original CI timing is unknown, so these tests may share the exposure. For the first test, call `await boot.container.waitForRecoveryListeners()` after `retryNow()` so the negative assertions follow a completed callback. The shutdown-during-build test needs a build-entered promise instead, because its listener is deliberately blocked. This is non-blocking because the PR's stated scope is the failed-start test."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/boot-persistence-test-fixtures.ts",
+   "line": 73,
+   "lineEnd": 75,
+   "side": "RIGHT",
+   "summary": "`waitForRecoveryListeners()` never settles if any registered listener unsubscribes before its first notification.",
+   "details": "`onRecovered` pushes an invocation promise for every registration and returns the container's unsubscribe function unchanged. An unsubscribed listener's entry therefore stays in `invocations` and never resolves.\n\n`wireOnPersistence` unsubscribes as soon as its boot attempt returns `wired` or `failed`. A test that mixes a site which succeeds at boot with one that waits for recovery would hang in `Promise.all` until the test timeout, with no indication of which listener was missing. No current caller does this, so nothing fails today.\n\nEither wrap the returned unsubscribe function so it removes or settles the entry, or state in the doc comment that every registered listener must be notified."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/boot-persistence-test-fixtures.ts",
+   "line": 117,
+   "side": "RIGHT",
+   "summary": "`retryNow()` waits on a one-shot `rebuilding` promise, so its behavior is wrong for calls outside the single hold-and-recover sequence.",
+   "details": "`rebuilding` is created once per fixture, while `gate` is replaced on each `holdRebuild()` and never cleared. This has two consequences:\n\n1. After a held rebuild has started, any later `retryNow()` awaits an already resolved promise and returns without the `settle()` it used to perform.\n2. If persistence has already recovered without a hold, `holdRebuild()` followed by `retryNow()` waits forever. The key is no longer in the container's `deferredKeys`, so `get()` starts no retry and no rebuild resolves the promise. Previously this call returned after `settle()`.\n\nThe tests in `boot-persistence-recovery.test.ts` use only the supported order, so this is latent. Creating the entered signal together with the gate in `holdRebuild()` fixes the first case. The second needs a documented precondition or an explicit error."
+  }
+ ],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 103412,
+  "completionTokens": 3799,
+  "cachedTokens": 69799,
+  "totalTokens": 107211
+ }
+}

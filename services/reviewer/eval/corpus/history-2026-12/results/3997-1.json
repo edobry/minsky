@@ -1,0 +1,73 @@
+{
+ "pr": 3997,
+ "merge": "22560fd0d2f0f6d6e4b861c0679fb500d576c0c4",
+ "run": 1,
+ "at": "2026-12-23T05:08:24.126Z",
+ "seconds": 103,
+ "files": 13,
+ "additions": 1464,
+ "deletions": 53,
+ "diffChars": 109990,
+ "event": "REQUEST_CHANGES",
+ "summary": "The memory accounting and crash evidence are carefully built, but three issues should be fixed before merge. Dropping the `DATA` re-export from `agent/development.py` makes `agent.verify_dev` fail with a `NameError`, and that script produces the hook-control evidence `./dev-pilot` and the matrix require. The one-job-per-daemon invariant is not enforced, because `task_preflight`'s Harbor controls, `./controls`, `./live` and `./screen` never take the launch lock and can overcommit a running matrix. `task_ceiling()` also blocks Harbor's asyncio event loop with Docker calls, sleeps and an unbounded `flock`, stalling concurrent trials. No task spec was provided, so I reviewed against the PR description. I did not read lines 1-699 of `agent/harness_preflight.py`, and I could not run the tests or check the live-run claims.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/development.py",
+   "line": 4,
+   "side": "RIGHT",
+   "summary": "Removing `DEV as DATA` from this import breaks `agent.verify_dev`, which gets `DATA` through `from agent.development import *`.",
+   "details": "The diff changes `from agent.profile import Profile, DEV as DATA, ROOT, host` to `from agent.profile import Profile, ROOT, host, dev_memory_mb`. `DATA` looks unused in this file, but it was re-exported.\n\n`evals/agent/verify_dev.py` at HEAD starts with `from agent.development import *`. Its other imports are `load`, `prepare`, `sys`, `tempfile` and `uuid`, and it never defines `DATA`. It then runs:\n\n```python\nlog=DATA/'probe.jsonl'\n```\n\nThe `hook()` helper also uses `DATA/'hooks.log'`. The script now raises `NameError: name 'DATA' is not defined` before it starts a container.\n\nThis script is a required gate:\n- It is the only writer of `pilot/dev/hook-sha256`, and `dev_gate()` checks that pin through `pin_mismatches()`.\n- Its output is `pilot/dev/verified.log`, which both `./dev-pilot` and `pilot/matrix.py` require to contain `All controls passed`.\n- The documented command `python -m agent.verify_dev >pilot/dev/verified.log` truncates the existing log and then crashes. Following the docs therefore blocks every Element Web development run.\n\nThe listed unit tests do not import `verify_dev`, and `verify_matrix_launch` replaces the controls with a fixture, so none of the reported evidence would show this.\n\n**Fix:** import `DEV as DATA` explicitly in `verify_dev.py` (preferred), or restore the re-export here. Add a cheap test that the names `verify_dev` uses resolve, and re-run the script."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/capacity.py",
+   "line": 26,
+   "lineEnd": 29,
+   "side": "RIGHT",
+   "summary": "The one-Harbor-job-per-daemon invariant is not enforced: `agent.task_preflight` and other launchers start Harbor task containers without the launch lock.",
+   "details": "The docstring says one Harbor job runs per Docker daemon at a time and that a job \"shares Docker only with what its own plan already counted\". Only `pilot/matrix.py --execute` and `./dev-pilot` take `launch_lock`. I read the other launchers at HEAD, and these run `harbor run` with no lock and no memory check:\n\n- `evals/agent/task_preflight.py`: `run_controls()` runs a job with `n_concurrent_trials=2` (nop and oracle).\n- `evals/controls`\n- `evals/live`\n- `evals/screen`, which runs two Harbor jobs at once.\n\n**Failure scenario:** `task_preflight` is running its `container_checks()` development container when a matrix starts. No `harbor run` process exists yet, so the matrix's `pgrep` check passes, and it takes the launch lock and plans. The preflight then reaches `run_controls()` and starts two task containers at the full `memory_mb` (4096 MiB each for Element Web). That adds about 8 GiB that the matrix never planned for. On the 16 GiB Mac, two Element trials already reserve 12 GiB. This is the overcommit the PR sets out to prevent.\n\nStarting `./controls` during a matrix run has the same effect. The `pgrep` check only protects a matrix that starts second, not one that is already running. The README's statement that a second launcher on the same daemon \"refuses at once\" is also untrue for these launchers.\n\n**Fix:** run `run_controls()` under `capacity.launch_lock()`, and wrap `controls`, `live` and `screen` with `python -m agent.capacity hold --`, as `dev-pilot` does. `screen` needs one lock around both of its jobs."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/adapter.py",
+   "line": 101,
+   "lineEnd": 109,
+   "side": "RIGHT",
+   "summary": "`task_ceiling()` and its `settle` callback run blocking Docker calls, `time.sleep` and a blocking `flock` on Harbor's asyncio event loop, which stalls every concurrent trial.",
+   "details": "`MacAgent.run` is a coroutine, but `with ceiling as held:` enters and exits a synchronous context manager on the event loop thread. That blocking work includes:\n\n- **Entry:** `docker ps`, `inspect`, `stats --no-stream` and `update`, each a blocking `subprocess.run` with a 30 s timeout.\n- **Exit:** `clear_development()` calls `time.sleep(3)` twice, so at least 6 s on every trial, plus up to five more Docker calls.\n- **Both:** `_holding()` takes `fcntl.flock(f, LOCK_EX)` with no timeout on `capacity.lock`. Another trial's client holds that lock throughout `admitted()`, including its memory snapshot and a `docker run` allowed up to 120 s.\n\nTrials in one Harbor job run concurrently, which is the case this PR targets. While one trial waits here, the loop cannot service the others. Their agent timeouts and cancellations fire late, `p.communicate()` completions are not noticed, and environment setup and grading stall. One slow container start in trial B can freeze the whole job for minutes when trial A finishes.\n\nThe same method already uses `await asyncio.to_thread(...)` for `prepare` and `make_patch`, so this departs from the file's own pattern.\n\n**Fix:** run the enter and exit steps in a worker thread, for example with an async context manager that awaits `asyncio.to_thread`. Shield the exit step so that cancellation cannot skip the restore. Give `_holding()` a deadline as well."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/development.py",
+   "line": 86,
+   "lineEnd": 87,
+   "side": "RIGHT",
+   "summary": "With `--rm` gone, a `docker stop` or `docker run` timeout leaks the development container.",
+   "details": "There are two paths:\n\n1. In `finally`, `sp.run(['docker','stop',...],timeout=25)` can raise `TimeoutExpired`. The following `docker rm -f` is then skipped.\n2. If `docker run` exceeds its new 120 s timeout, `check_output` raises before `cid` is assigned. Nothing in `instance()` can remove a container the daemon still finishes creating.\n\nPreviously `--rm` cleaned up when `sleep 2400` ended. Now the container remains, and while it runs it is charged at its full limit (5 GiB for Element Web). For Harbor trials, `clear_development()` covers running containers only, because it lists them with `docker ps -q` and no `-a`. Preflight and `verify_dev` containers have no trial label and no backstop.\n\nSuggestion: put `rm -f` in its own `finally`, and use `--name` or `--cidfile` so a timed-out creation can be removed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/capacity.py",
+   "line": 189,
+   "side": "RIGHT",
+   "summary": "`task_ceiling()` treats a missing usage sample as zero, so it can lower the limit on a container whose usage is unknown.",
+   "details": "`if use.get(cid, 0.0) > fill * mb` defaults to 0 when `docker stats` returns no row for the container. The ceiling is then applied. The docstring gives the reason for this guard: lowering the limit on a busy container \"would make the kernel reclaim or kill\".\n\n`snapshot()` refuses a missing sample for containers without a limit, and the README says a reading that misses any running container \"is refused rather than counted as zero\". The code here does the opposite. Treating a missing sample as busy, and so keeping the full limit, would be the conservative choice."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/client.py",
+   "line": 328,
+   "side": "RIGHT",
+   "summary": "Any OOM or signal exit during the session discards the trial, including ones caused by the model's own code, which could bias the arm comparison.",
+   "details": "`if bridge.infra: raise RuntimeError(...)` makes the whole trial an unscored `infra_error` if any bridge command was OOM-killed or exited with status 128 or higher. That covers `./dev test` runs of model-edited code. A patch with unbounded allocation, or a test process that dies on a signal such as SIGABRT from a heap limit, is therefore dropped rather than scored as a poor result. This holds even if the model later fixes the problem and the postflight check passes.\n\nAn arm that runs more checks has more chances to be excluded. The README documents the rule but not this selection effect. Consider reporting exclusions per arm, and separating baseline or postflight kills from kills in mid-session test commands."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 442205,
+  "completionTokens": 12438,
+  "cachedTokens": 316525,
+  "totalTokens": 454643
+ }
+}

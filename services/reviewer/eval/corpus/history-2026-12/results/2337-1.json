@@ -1,0 +1,49 @@
+{
+ "pr": 2337,
+ "merge": "57102c1c432ebaed04e2deb811370be9e1469dcf",
+ "run": 1,
+ "at": "2026-12-23T03:36:06.609Z",
+ "seconds": 43,
+ "files": 3,
+ "additions": 235,
+ "deletions": 11,
+ "diffChars": 18398,
+ "event": "REQUEST_CHANGES",
+ "summary": "Using the presence of `response` to separate a real GitHub 5xx from a synthesized one is sound, and responded 5xxs keep their parsed headline. However, the change treats every response-less 5xx as a connection failure on the operator's side. This repo's own 30s `GitHubRequestTimeoutError`, added because GitHub calls hung, now yields \"Unable to connect\" and loses `SERVICE_DEGRADED`, even for a merge request that may have completed. That case is neither mentioned nor tested and should be handled before merge. Two non-blocking notes cover the duplicated 5xx predicate and a contract test for the Octokit error shape. I could not inspect the `@octokit/request` source, so I relied on the PR's description of it.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/repository/github-error-handler.ts",
+   "line": 326,
+   "lineEnd": 329,
+   "side": "RIGHT",
+   "summary": "A hung GitHub request (this repo's own 30s `GitHubRequestTimeoutError`) is now reported as the operator failing to connect, and loses `SERVICE_DEGRADED`; the PR neither mentions nor tests this case.",
+   "details": "The guard assumes every response-less 5xx is a connectivity fault on the operator's side. The new comments list \"DNS failure, connection refused, TLS error, abort\" and call it \"the operator's OWN connectivity failure\". They omit a response-less failure this repo generates itself.\n\n**How it gets here**\n- `createOctokit()` in `packages/domain/src/repository/github-pr-operations.ts` installs `createTimeoutFetch()` on every client.\n- `packages/domain/src/github/octokit-timeout.ts` rejects after 30s with `GitHubRequestTimeoutError`: `GitHub request timed out after 30000ms`. Its `name` is not `AbortError`.\n- By the PR's own description of the fetch wrapper, that rejection is rethrown as `RequestError(message, 500, { request })` with no `response`. It therefore matches `isSynthesizedTransport5xx`.\n\nThe timeout module says it exists because GitHub calls hung (`mt#2186`: single requests taking 27-38 minutes). A slow or hung GitHub API is therefore a known cause of this error, not only a local fault.\n\n**What changes for that case**\n- Before: `GitHub API degraded/unavailable (HTTP 500)`, classified as `degraded` and returned as `McpErrorCode.SERVICE_DEGRADED`.\n- After: `Network Connection Error / Unable to connect to GitHub API / Check your internet connection`. `classifyMergeError` and `classifyOctokitOriginReadError` both return `other`, so merge, checks and wait-for-review all lose the structured code.\n\n**Why the new text is wrong**\n- A deadline expiry does not show that the connection failed. The request may have been received and processed.\n- `mergePullRequest` sends a mutating `pulls.merge` through this path. If that call times out, the merge may have landed, yet the operator is told the tool was \"Unable to connect\".\n- This is the same unearned-cause assertion the PR says it is removing, pointed the other way.\n\n**Suggested fix**\n- Separate deadline expiry from connection failure and give it neutral wording, for example: no response within the deadline; the cause may be GitHub or the network; a mutating operation may have completed, so check before retrying.\n- Decide explicitly whether timeouts keep a structured code, and correct the comments that attribute all response-less 5xxs to the operator.\n- Add a test using the real shape: `status: 500`, no `response`, message `GitHub request timed out after 30000ms`. Assert the chosen headline and classification."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/repository/github-error-handler.ts",
+   "line": 323,
+   "lineEnd": 329,
+   "side": "RIGHT",
+   "summary": "The 5xx range predicate is written out twice, differing only in the `hasResponse` polarity.",
+   "details": "`isServer5xx` and `isSynthesizedTransport5xx` each repeat `info.status !== undefined && info.status >= 500 && info.status < 600`. The two must remain exact complements within the 5xx range. If one is edited alone, a 5xx could fall through to the generic fallback and lose its status.\n\nA single base predicate makes the relationship explicit:\n\n```ts\nconst is5xx = info.status !== undefined && info.status >= 500 && info.status < 600;\nconst isServer5xx = is5xx && info.hasResponse;\nconst isSynthesizedTransport5xx = is5xx && !info.hasResponse;\n```"
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/repository/github-error-handler.test.ts",
+   "line": 434,
+   "lineEnd": 437,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: could a contract test pin the Octokit behavior that `hasResponse` depends on?",
+   "details": "`makeTransportError` is described as \"the exact shape Octokit synthesizes\", but it is a hand-built `Error` with `.status` set. The classification now rests on an undocumented internal of `@octokit/request`: transport failures carry status 500 and no `response`, while responded failures always carry one. That was checked once by hand during planning.\n\nIf an Octokit upgrade changed either half, these tests would still pass while production misclassified. I could not check the dependency source myself, because `node_modules` is not available at the PR head.\n\nThe test can avoid the network. Build an Octokit client with an injected `request.fetch` that rejects, and another that returns a 503 `Response`. Then assert on the return value of `classifyOctokitError` for each caught error. The same setup with `createTimeoutFetch(1, neverSettlingFetch)` would cover the timeout case in the blocking finding."
+  }
+ ],
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 320759,
+  "completionTokens": 5419,
+  "cachedTokens": 217839,
+  "totalTokens": 326178
+ }
+}

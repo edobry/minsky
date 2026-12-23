@@ -1,0 +1,74 @@
+{
+ "pr": 4011,
+ "merge": "ceea4e2947d5103808249819de37a31bc613c35c",
+ "run": 4,
+ "at": "2026-12-23T02:53:10.162Z",
+ "seconds": 79,
+ "files": 19,
+ "additions": 5781,
+ "deletions": 45,
+ "diffChars": 237784,
+ "event": "REQUEST_CHANGES",
+ "summary": "The integrity checks, literal pathspecs and unchanged acceptance gates look sound, and I found no gate that was loosened. One issue blocks merge: the new ansible profile makes all of `lib` editable, but `make_patch` still applies a JS-oriented regex that silently drops any path with a `test` segment, such as `lib/ansible/plugins/test/`. A correct solution there would pass the development checks and then be graded as a partial patch, and the offline controls cannot detect it. The non-blocking findings cover control evidence lost on rejection, launchers that ignore `MINSKY_EVALS_SUITE`, skipped pytest tests counted as executed, a lint command that writes bytecode, and a misplaced `unittest.main()`. No task spec was supplied, so spec criteria were not verified, and I did not read `evals/pilot/methods.md` or `harness_preflight.py`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/adapter.py",
+   "line": 20,
+   "lineEnd": 22,
+   "side": "RIGHT",
+   "summary": "For the new ansible profile, `make_patch` silently drops production edits under any `lib/**/test/` directory that the bridge synced and the profile permits.",
+   "details": "The new root filter on line 22 runs in addition to the older generic `ignored` regex on line 20. That regex drops any path with a `test`, `tests`, `spec`, `specs` or `fixtures` segment, at any depth and ignoring case. The regex was written for JS repositories. This PR adds a Python repository with `editable=['lib']` and does not reconcile the two.\n\n**Failure scenario:** an agent edits or creates `lib/ansible/plugins/test/core.py`. From my knowledge of ansible, that directory holds its production Jinja test plugins; the ansible source is not in this repo, so I could not read it here.\n- `Bridge.sync` copies the file, because it is under `lib/`.\n- `development.prompt` tells the agent \"Your lib, test, changelogs/fragments edits sync automatically\".\n- `./dev check` and `./dev test` pass with the edit in place.\n- `make_patch` then removes the file because of its `/test/` segment, with no error or record.\n- The grader receives a partial fix, so a correct solution can score 0.\n\nThis contradicts the docstring added here: \"the grader receives exactly the edits the development bridge synced and the profile permits\".\n\n**The offline controls cannot catch it.** `profile.resolve` and `hard51.static` accept a reference patch that touches such a path, and Harbor's oracle never goes through `make_patch`. A task could therefore be `supported` while its own reference would be stripped at replay. `test_ansible_roots_hold_at_replay` only covers `lib/ansible/a.py`.\n\n**Suggested fix:** make test-path exclusion profile-aware. For example, when `allowed` is given for ansible, rely on the editable and asset roots plus the tool/config exclusions, since its tests live in the top-level `test/` root, which is already outside `allowed`. Keep the JS patterns for the JS profiles. Add a replay test for `lib/ansible/plugins/test/x.py`. Ideally preflight should also assert that every reference-patch path survives the replay filter."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/task_preflight.py",
+   "line": 247,
+   "side": "RIGHT",
+   "summary": "Control results are discarded on rejection, so the b748edea evidence quoted in the README and PR is not in any committed record.",
+   "details": "`verify_controls` raises before returning `seen`, so `record['controls']` is never set for a rejected task. The committed b748edea record has no `controls` key, and its `inventory.json` receipt shows `\"nop\": null, \"oracle\": null`.\n\n`evals/hard51/README.md` nevertheless states that Harbor scored nop 0 and the reference 1, with 41 tests against 46, and that the five extra tests are graded. It also says `receipt` on a preflighted row records the `nop` and `oracle` rewards with executed and passed counts. A reader cannot check those numbers from tracked files. The same applies to the 106/107 and 82-graded-test figures for element-web 772df302, which come from an earlier run.\n\nConsider carrying the per-agent counts on the `Failed` exception as a structured field and having `preflight` store them under `controls`. Otherwise, state in the README that these figures come from uncommitted job output."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/profile.py",
+   "line": 13,
+   "lineEnd": 15,
+   "side": "RIGHT",
+   "summary": "`MINSKY_EVALS_SUITE` is honoured by preflight but not by the launchers, so it does not point \"every path\" at the other checkout.",
+   "details": "The comment says \"Hashing, profiles, Docker checks and Harbor all use it\", and the PR says it \"points every path at another suite checkout\". That holds only for `agent.task_preflight`:\n- `dev-pilot` hardcodes `git -C suite`, `cd suite/v2` and `suite/v2/tasks/$task`. It launches Harbor through `env -i` without forwarding the variable.\n- `pilot/matrix.py` reads the suite head from `REPO/'suite'`, while its `suite_dir` comes from `profiles.SUITE`. `launch_env` does not forward the variable either.\n\nWith the variable exported, the pre-launch Python checks read one checkout while Harbor and the adapter's `profiles.load` read another. The matrix path check would usually block this, but `dev-pilot` has no equivalent check. Either narrow the comment to preflight, as `preflight.md` already does, or have the launchers forward or refuse the variable."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/development.py",
+   "line": 65,
+   "lineEnd": 67,
+   "side": "RIGHT",
+   "summary": "For pytest, `executed_tests` counts skipped tests as executed, so an entirely skipped public run passes the \"empty run\" gate.",
+   "details": "`pytest_counts` includes `skipped`, and `executed_tests` returns the sum. A public test module whose tests are all skipped, for example because an optional dependency is missing from the image, prints `N skipped in 0.1s` and exits 0. `run_tests` then records `executed: N, exit: 0`, and `missing_evidence` accepts it as a passing public run even though nothing ran.\n\nThe Jest `total` count has the same property, so this matches existing behaviour. For the new runner, consider excluding `skipped` from the executed count, or recording it separately and requiring at least one test that ran."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/profile.py",
+   "line": 82,
+   "side": "RIGHT",
+   "summary": "The ansible `lint` command writes bytecode into the container, despite `PYTHONDONTWRITEBYTECODE=1`.",
+   "details": "`python -m py_compile FILE` exists to write a `.pyc`, and it does so regardless of `PYTHONDONTWRITEBYTECODE`, which only affects import-time caching. Each `./dev lint lib/...` therefore leaves `__pycache__/*.pyc` under `/app/lib`, and later pytest runs in the same container can load them.\n\nThe project check was written specifically to avoid this (\"writes no bytecode\"), and a test asserts it for `check` but not for `lint`. Reusing the in-memory `compile()` approach on the named files would keep the two consistent."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/test_hard51.py",
+   "line": 606,
+   "lineEnd": 607,
+   "side": "RIGHT",
+   "summary": "`unittest.main()` sits in the middle of the file, so running the file directly skips three test classes.",
+   "details": "`if __name__ == '__main__': unittest.main()` comes before `ObsoleteSnapshotTests`, `PinnedHashTests` and `SuiteOverrideTests`. `unittest.main()` exits the process, so executing the module directly, for example with `python -m agent.test_hard51`, never defines or runs those classes and still reports OK. Discovery, which the PR used, is unaffected. Move the block to the end of the file."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 719815,
+  "completionTokens": 9590,
+  "cachedTokens": 517958,
+  "totalTokens": 729405
+ }
+}

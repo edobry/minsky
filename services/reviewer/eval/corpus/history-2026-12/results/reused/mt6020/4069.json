@@ -1,0 +1,49 @@
+{
+ "pr": "4069",
+ "merge": "55fed49b0",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "evals/agent/paired_minsky.py",
+   "line": 248,
+   "lineEnd": 253,
+   "side": "RIGHT",
+   "summary": "`verdict()` marks complete test runs as `invalid` when the submission's code throws or times out, so genuine model failures leave the denominator.",
+   "details": "Take a run where every held test is reported, the `Ran N tests` footer matches, the pass/fail counts match and the exit code is 1. It is still `invalid` if any failure is something other than an `expect(...)` mismatch:\n\n- A thrown `TypeError: x is not a function` matches `^(?:\\w+Error:...)`.\n- A plain `throw new Error(\"boom\")` gives an `error: boom` line, which fails the `startswith((\"expect(received)\", ...))` check.\n- A per-test timeout caused by a hang in the candidate's code matches `timed out after \\d+ms`.\n- Failing before the first `expect()` can push the count below `required`, which fails `int(assertions[0]) < required`.\n\nThese are ordinary ways for a wrong patch to fail, not infrastructure faults. The PR description says only that \"an abnormal exit or incomplete suite is invalid\", and these runs are neither. `test_frozen_test_inventory_checks_assertion_failures` locks in the behavior: it changes one failure in a complete two-test report to `Error: crash` and expects `invalid`.\n\n**Effect on the study:** `pair_results()` in `evals/agent/paired_controller.py` scores a pair only when both arms completed, and the new README says to retry invalid trials with a new root. A crashing submission is therefore dropped or re-rolled, while a submission that returns a wrong value counts as unsolved. That inflates solve rates and biases the arm comparison towards whichever arm crashes more.\n\nThe sibling graders do not do this. `blind_grader.grade()` counts `error` and missing nodes as mismatches that yield `fail`, and `paired_featurebench_grade.phase()` counts every `FAILED` row whatever the exception type. The 18 offline controls cannot reveal the problem, because they are calibrated transcripts rather than new crashing submissions.\n\n**Suggested fix:** when the inventory, footer, counts and exit code all agree, return `unsolved` for any `(fail)` row and record the failure kind in `evidence` (for example `failure_kinds`). Keep `invalid` for incomplete inventories, signals, inconsistent totals and sandbox or runtime failures. Decide explicitly how to treat candidate-caused module-load errors and hangs, and add tests for `TypeError`, a plain `throw` and a per-test timeout."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_minsky.py",
+   "line": 515,
+   "side": "RIGHT",
+   "summary": "The existing study controller declares the historical Minsky family archival, so this adapter has no path into a paired run. Is it still wanted?",
+   "details": "The header of `evals/agent/paired_controller.py` says only FeatureBench F1/F2/F3/F4/F6/F8 are selected. It adds that \"Any other case, including the historical Minsky family, is archival ... never reaches selection, staging, the sample matrix or grading\", and attributes this to \"Eugene's removal of past tasks\". `ACTIVE_KEYS`, `stage_worker()` and `validate_handoff()` enforce it.\n\n`paired_runner.real_adapters()` also binds only `paired_featurebench.open_case`. I found no non-test consumer of `paired_minsky.open_case` in the runner, controller or client files I read.\n\nThe PR describes the module as opt-in but does not mention this scope decision. Please confirm that about 950 lines for an archived family are still intended. If so, state in the new README that the cases are archival and cannot be admitted by the current controller."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_minsky.py",
+   "line": 409,
+   "side": "RIGHT",
+   "summary": "Tests that build a `Case` run the macOS-only `/bin/cp -cR` with no platform guard, so they error on other systems.",
+   "details": "`Case.__init__` always runs `/bin/cp -cR` for an APFS clone. GNU `cp` has no `-c` option, so `check=True` raises `CalledProcessError` on Linux.\n\nEvery test that uses `fake_case()` goes through this path: the rejected-directory, noisy-grader and both native-compiler tests. None has a `skipUnless(sys.platform == \"darwin\")` guard, although the module docstring calls them checks on \"synthetic submissions\".\n\nThe README does limit the adapter to macOS, and I could not see any workflow files to tell whether Python discovery runs on Linux. Consider injecting the copy step, as `runner` already is, or adding an explicit platform skip."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "evals/agent/paired_minsky.py",
+   "line": 353,
+   "side": "RIGHT",
+   "summary": "The output cap applies to stdout and stderr combined, but the PR says it applies to each stream.",
+   "details": "The PR description says \"Production caps each stream at the calibration's 20,000,000 bytes\", and the docstring says it applies the calibration's `maxBuffer`. However, `bounded_run()` uses `stderr=subprocess.STDOUT`, so both streams share one 20,000,000-byte budget.\n\nA run with 12 MB on each stream would fit a per-stream limit but is rejected here as `grader output limit exceeded`, which gives `invalid`. Correct the description and docstring to say the cap is combined, or drain the streams separately if parity with the calibration matters."
+  }
+ ],
+ "summary": "The isolation, replay and dependency checks are careful, but the grader has a scoring-validity defect that should be fixed before merge. `verdict()` returns `invalid` for complete test runs whose failures are thrown exceptions or per-test timeouts, so real model failures are dropped or retried instead of counted as unsolved, unlike in the sibling graders. Non-blocking points: the current controller declares the historical Minsky family archival, several tests depend on macOS-only `cp -c`, and the output cap is combined rather than per stream. No task spec was available, and I could not check the private study artifacts, the live-run results or the sandbox profile's runtime behavior.",
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 253176,
+  "completionTokens": 9551,
+  "cachedTokens": 174784,
+  "totalTokens": 262727
+ },
+ "promptChars": 91421
+}

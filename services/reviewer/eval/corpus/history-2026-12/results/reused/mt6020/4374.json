@@ -1,0 +1,42 @@
+{
+ "pr": "4374",
+ "merge": "2fdc12e7d",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/ci.yml",
+   "line": 180,
+   "lineEnd": 185,
+   "side": "RIGHT",
+   "summary": "The comment blames `tsgo` for every type check in the job, but the reviewer check runs `tsc`.",
+   "details": "The comment opens with \"every type check here runs in FULL\" and gives a `tsgo` (7.0.0-dev.20260419.1) defect as the only reason. The reviewer step, whose saved state this PR also removes, runs `bun run typecheck` in `services/reviewer`, and `services/reviewer/package.json` defines that as `tsc --noEmit` with its own `typescript` `^5.5.0` dependency. The PR description also says only that the reviewer check \"also used saved state\"; it shows no evidence that `tsc` has the same defect.\n\nRunning it in full is safe, so this does not affect correctness. However, a later maintainer could read the comment as evidence about `tsc`, or could upgrade `tsgo` and assume that settles all five checks. Suggested fix: add a clause such as \"the reviewer check uses `tsc`; it runs in full too, for simplicity, not because the defect was shown there\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".github/workflows/ci.yml",
+   "line": 184,
+   "lineEnd": 185,
+   "side": "RIGHT",
+   "summary": "Only a comment prevents the saved incremental state from being added back.",
+   "details": "\"Do not add the state back without showing that such a change fails\" is prose, and no test enforces it. The original defect was silent: per the PR's negative control, `static-checks` passed with the fault planted. If `--incremental` or `--tsBuildInfoFile` returned, CI would stay green in the same way.\n\n`tests/architecture/ci-gates.test.ts` already parses `ci.yml` into jobs and steps. A small follow-up could assert that no `run` command in `static-checks` contains `--incremental` or `--tsBuildInfoFile`. It should inspect the parsed `run` values, not the raw file, because this comment itself contains `--incremental`. This is optional hardening and not needed for the fix to be correct."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": ".github/workflows/ci.yml",
+   "line": 168,
+   "lineEnd": 171,
+   "summary": "The comment explaining `bun run typecheck` sits above the skill budget step, not the type check step.",
+   "details": "The lines starting \"bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json (mt#2424)\" run straight into the mt#3476 comment for `Skill listing description budget`, so they appear to describe that step. This PR did not cause that. It does make the `Type check` step call `bun run typecheck` again, which is the command that comment explains. Moving those lines next to the new mt#5913 comment would put the explanation where readers need it."
+  }
+ ],
+ "summary": "The change removes the restore, save and key steps together with all five uses of `--incremental`, and I found no blocking defect. `bun run typecheck` still expands to the root and cockpit web checks, and `scripts/typecheck-coverage.ts` follows that chain, so the coverage invariant still counts both projects. The PR description reports a negative control, a red run with the planted fault and a green run without it; I could not open those CI runs myself. The non-blocking notes are that the new comment attributes a `tsgo` defect to a job whose reviewer check uses `tsc`, and that no test stops the saved state from returning. No task spec was supplied, so I could not check the PR's statement that some task criteria no longer apply. The PR can proceed.",
+ "fileToolCalls": 26,
+ "usage": {
+  "promptTokens": 233232,
+  "completionTokens": 4314,
+  "cachedTokens": 178149,
+  "totalTokens": 237546
+ },
+ "promptChars": 49405
+}

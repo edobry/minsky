@@ -1,0 +1,73 @@
+{
+ "pr": 3383,
+ "merge": "eec0960d243f822d402920f40c5539bbfa177975",
+ "run": 1,
+ "at": "2026-12-23T03:07:51.935Z",
+ "seconds": 65,
+ "files": 4,
+ "additions": 1068,
+ "deletions": 136,
+ "diffChars": 66538,
+ "event": "REQUEST_CHANGES",
+ "summary": "I found no blocking defect in the repair code: it targets only failed slots, splices by index, reuses `aggregateVerdicts`, and the artifact ends with an empty `contaminatedIds`. The two BLOCKING findings are both in the new corpus README. It wrongly describes the 76 selected rows as exactly those the panel could not settle, without disclosing that eight unselected rows are now split. It also attributes the `VALID` bias to the plurality rule and supports it with a directional result that the aggregation rule forces. Non-blocking items cover missing repair provenance, exit codes and unknown `--only` ids, loss of progress on interruption, and a stale `HARNESS.md` list. No task spec was supplied, so no criteria were verified; I did not read `services/reviewer/README.md`, `services/reviewer/DEPLOY.md`, or artifact lines 982-1304 outside the diff.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/eval/corpus/README.md",
+   "line": 20,
+   "lineEnd": 22,
+   "side": "RIGHT",
+   "summary": "The new README misstates what the 76 selected rows are, and hides that this repair made the frozen subset diverge from the verdicts.",
+   "details": "The README says \"the whole 76-row subset pushed for human labeling is the set of rows the panel could not settle.\" That is false in two ways.\n\n1. **The selection rule is wider.** `findDisagreementWeightedSubset` in `services/reviewer/src/judge.ts` selects on `panelDisagrees || disagreesWithLabel`. Rows where the panel was unanimous but conflicted with the deterministic label are also selected. For example, `pr-1936-r1-f0`, `pr-1907-r1-f1` and `pr-1888-r1-f1` are in `selectedIds` and were not touched by this PR, yet each has `agreement: true`.\n2. **This PR widens the gap.** Six selected rows flipped to `agreement: true` in this diff: `pr-1940-r1-f0`, `pr-1812-r1-f8`, `pr-1812-r1-f9`, `pr-1793-r1-f0`, `pr-1788-r1-f0`, `pr-1786-r1-f0`. In the other direction, eight rows the PR table lists as not selected now have `agreement: false`: `pr-1957-r1-f0`, `pr-1953-r1-f0`, `pr-1953-r2-f0`, `pr-1942-r1-f0`, `pr-1942-r2-f0`, `pr-1818-r1-f0`, `pr-1815-r1-f0`, `pr-1772-r1-f0`. Those eight meet the selection rule but will never be labeled.\n\nFreezing `selectedIds` is a reasonable choice. The defect is that the document written to prevent misreading tells mt#2991/mt#4627 readers the subset equals the panel's unresolved rows. `disagreementCount: 76` likewise no longer matches the verdicts stored beside it.\n\n**Fix:** state the real rule (panel split OR aggregate/label conflict). Say that `selectedIds` and `disagreementCount` are a snapshot of the original contaminated run and are not derivable from the current verdicts. Name the eight now-split rows that are outside the gold set."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/eval/corpus/README.md",
+   "line": 55,
+   "lineEnd": 57,
+   "side": "RIGHT",
+   "summary": "The README's bias explanation names the wrong mechanism, and its supporting evidence is true by construction.",
+   "details": "The README says that on the 2-member panel the fallback `VALID` pulls the aggregate toward `VALID` \"through `aggregateVerdicts`' plurality rule\", and cites that all 16 changed aggregates moved away from `VALID`. Checked against `aggregateVerdicts` in `services/reviewer/src/judge.ts`:\n\n- **Wrong mechanism.** With two judges, one failed and one live, differing votes tie 1-1, so there is no plurality winner. The ordinal-median tie-break decides and takes the LOWER verdict (`NOISE < VALID < BUG_HIT`).\n- **The pull is not uniform.** Live `NOISE` + fallback `VALID` gives `NOISE`, so there is no pull toward `VALID`. Live `BUG_HIT` + fallback `VALID` gives `VALID`, which is a downgrade. `VALID` wins by plurality only when the live judge also said `VALID` or both judges failed.\n- **The evidence cannot come out any other way.** A contaminated 2-member row can only have a stored aggregate of `VALID` or `NOISE`. If it is `NOISE`, the live judge said `NOISE`, and re-judging the other slot still yields `NOISE` because the lower verdict wins. So only `VALID` aggregates can change, and any change is necessarily away from `VALID`. \"Every one moved AWAY from `VALID`\" would hold whatever the fresh judges answered.\n\nThis matters because the README is a durable methodology note for a benchmark, and the PR presents this as its headline finding.\n\n**Fix:** describe the tie-break behavior per case, and replace the directional claim with what was measured: 16 of 21 aggregates changed, 13 to `NOISE` and 3 to `BUG_HIT`. State that the direction of change is forced by the aggregation rule."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/repair-judge-verdicts.ts",
+   "line": 501,
+   "side": "RIGHT",
+   "summary": "The repaired artifact does not record that 28 verdicts came from a later run than `runStartedAt`.",
+   "details": "The repair replaces 28 per-judge entries but carries `runStartedAt: \"2026-08-25T23:25:55.239Z\"` through unchanged and adds no repair marker. The new README calls each rationale evidence of what a model said \"on a specific date\", but for these 28 entries the only date in the file is the wrong one. Once `parseError` is gone, nothing in the artifact distinguishes a repaired entry from an original.\n\nConsider an additive top-level field such as `repairs: [{ repairedAt, rowIds }]`. `RepairableArtifact` already passes unknown fields through, so this would not disturb the frozen fields."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/repair-judge-verdicts.ts",
+   "line": 418,
+   "lineEnd": 421,
+   "side": "RIGHT",
+   "summary": "Mistyped `--only` ids and incomplete repairs both exit 0, so a failed repair looks like a successful one.",
+   "details": "`planRepair` silently skips any requested id missing from `judgeVerdicts`. `--only pr-1942-r3-fO` (a typo) therefore prints \"Nothing to repair\" and exits 0, the same as a clean artifact. The unit test pins that an unknown id yields no target, but the CLI never reports it. `missingCorpusRows` covers a different case.\n\nA live run where every slot is skipped for lack of a key, or where every call fails again, also exits 0. The sibling `run-judge-pass.ts` exits 1 when a panel member contributes on half its calls or fewer.\n\nSuggested shape: return unknown requested ids as structured data from planning, and derive a non-zero exit code from `stillFailingInTargets > 0`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/scripts/repair-judge-verdicts.ts",
+   "line": 501,
+   "side": "RIGHT",
+   "summary": "Results are written only after all calls finish, so an interrupted run loses every completed paid judgment.",
+   "details": "`repairArtifact` runs sequentially and `main` writes once at the end. The PR's log shows a single call taking 84s, with 28 calls in the run. Ctrl-C, or an exception from `resolveKey` or `liveJudgeRunner`, discards every verdict already obtained. Ordinary provider errors are caught inside `callOneJudge`, so this affects interruption and unexpected throws only.\n\nBecause the repair is idempotent, checkpointing after each row through an injected `onRowRepaired` callback would make it resumable."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/HARNESS.md",
+   "line": 32,
+   "side": "RIGHT",
+   "summary": "`HARNESS.md` lists the scripts that use the model-key config fallback but omits the new repair script.",
+   "details": "The \"Config fallback\" section says the provider-key fallback is \"used by `scripts/paired-eval-runner.ts` and `scripts/run-judge-pass.ts`\". `repair-judge-verdicts.ts` now uses it too, through `resolveProviderApiKey`. The new corpus README does mention the credential behavior, so this is a discoverability gap. Add the script to that sentence."
+  }
+ ],
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 257472,
+  "completionTokens": 7960,
+  "cachedTokens": 158283,
+  "totalTokens": 265432
+ }
+}

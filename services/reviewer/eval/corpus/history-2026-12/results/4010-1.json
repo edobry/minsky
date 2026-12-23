@@ -1,0 +1,65 @@
+{
+ "pr": 4010,
+ "merge": "d669b5db66da5a2c4fbac911eac2bdc7c9996985",
+ "run": 1,
+ "at": "2026-12-23T06:16:24.417Z",
+ "seconds": 37,
+ "files": 9,
+ "additions": 191,
+ "deletions": 28,
+ "diffChars": 20772,
+ "event": "APPROVE",
+ "summary": "I found no blocking defects. The threshold stays `NaN`, `createEmbeddingServiceFromConfig` keeps its selection logic, and the script now resolves a primary-only service, so a quota error surfaces instead of moving to the fallback provider. The five non-blocking findings are: no provider or model in the script's output, no test of the script's primary-only wiring, a second copy of the provider-selection rule, and two pieces of stale wording. No task spec was supplied, so I could not check the success criteria, including the labelling criterion the PR body says was made conditional after round 1. The measured scores and live-run results rest on the author's report, because the corpus and run output are outside the repository.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/replay-capability-claim.ts",
+   "line": 859,
+   "lineEnd": 865,
+   "side": "RIGHT",
+   "summary": "The script never reports which provider or model it will use or did use, so the documented provenance of the figures cannot be checked from the run output.",
+   "details": "The new comment says falling back would send text \"to a provider the run was not announced as using\". The script announces no provider: the inventory prints only `To send to the embedding provider`, and neither the inventory nor the report names a provider or model.\n\nThe doc page now states the result was measured \"against OpenAI `text-embedding-3-small`\". The model is configuration-dependent: `OpenAIEmbeddingService.fromConfig` uses `embeddings.model`, then `providers.openai.model`, then the default, and `baseUrl` can be overridden too. A later run with different configuration would print a comparable-looking report with nothing showing that the vector space had changed.\n\nSuggested follow-up: have the resolver or service expose the resolved provider and model as a returned value, and include it in the inventory and the measurement result."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ai/embedding-service-factory.test.ts",
+   "line": 32,
+   "lineEnd": 47,
+   "side": "RIGHT",
+   "summary": "The tests cover the new factory in isolation, but nothing covers the script's use of it, which is the guard that matters.",
+   "details": "The privacy and vector-consistency guarantee depends on `main()` passing `createService: createPrimaryEmbeddingServiceFromConfig` to `resolveNominationDeps`. If that argument were dropped, `resolveNominationDeps` would default to `createEmbeddingServiceFromConfig`, fallback would return, and none of the tests changed in this PR would fail.\n\nThe PR body calls the quota test a \"negative control\" because the default service would call the fallback. The test never exercises the default service, so that contrast is asserted only in a comment.\n\nA small extraction would close this, for example an exported function in the script that resolves its dependencies with an injectable config and provider creator. A test could then assert which provider the returned service uses when a fallback is configured."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/ai/embedding-service-factory.ts",
+   "line": 64,
+   "lineEnd": 67,
+   "side": "RIGHT",
+   "summary": "`primaryProviderName` centralises the provider-selection rule in this file, but an identical copy remains in `embedding-nomination-factory.ts`.",
+   "details": "`resolveEmbeddingProviderName` in `packages/domain/src/detectors/embedding-nomination-factory.ts` has the same expression: `config.embeddings?.provider || config.ai?.defaultProvider || \"openai\"`. The new `EmbeddingsConfigView` also overlaps that file's `EmbeddingProviderConfigView`.\n\nThe script uses both copies in one call. The resolver's copy decides the key check and the `semantic` flag, while this copy decides which service is built. If they drift, the `semantic` flag could describe a different provider from the one receiving the text.\n\nThe duplicated rule predates this PR, so this is not blocking. Now that a named helper exists, exporting it and using it in the resolver would remove the second copy."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/replay-capability-claim.test.ts",
+   "line": 506,
+   "side": "RIGHT",
+   "summary": "The test title still says \"an unmeasured threshold fails it\", the wording this PR removes elsewhere.",
+   "details": "The PR redefines `NaN` for this constant as \"measured, and no threshold on this score works\" and changes the asserted message to `the detector's threshold is NaN: none is set`. The enclosing test is still titled `an unmeasured threshold fails it`. Rename it to something like `a NaN threshold fails it`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/operator-deferral-detector.md",
+   "line": 466,
+   "side": "RIGHT",
+   "summary": "The \"Known limits\" lead-in still warns against over-reading \"a clean band\", although the page now reports that no band exists.",
+   "details": "The unchanged text further down the section reads: \"Known limits of that corpus, stated so a clean band is not over-read\", and its first bullet begins \"A band over ten positive sentences is a starting point for calibration\". Both were written before the measurement.\n\nAfter this PR, a reader needs to know how those limits bear on a negative result. The page partly covers this in the new paragraph beginning \"The measurement is of this exemplar set\". Rewording the lead-in to cover either outcome would make the section consistent."
+  }
+ ],
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 209780,
+  "completionTokens": 4547,
+  "cachedTokens": 127853,
+  "totalTokens": 214327
+ }
+}

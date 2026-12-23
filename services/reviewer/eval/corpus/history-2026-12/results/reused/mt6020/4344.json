@@ -1,0 +1,52 @@
+{
+ "pr": "4344",
+ "merge": "dc9e31866",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/server.ts",
+   "line": 748,
+   "lineEnd": 772,
+   "side": "RIGHT",
+   "summary": "While held, a `/retrigger` or `/review` request is lost for good, yet reported as accepted, if the database insert fails.",
+   "details": "In the held branch, `requestReview` awaits `recordWebhookReceipt(...)` and then always logs `review_left_to_next_process` and returns normally. But `recordWebhookReceipt` (`services/reviewer/src/webhook-events.ts`) catches every database error, logs `webhook_event_record_failed`, and returns `void` (\"Do NOT re-throw\"). The caller cannot tell that nothing was stored.\n\nFailure scenario:\n1. A restart is due and `work.held` is true.\n2. An operator calls `/retrigger`, or somebody comments `/review`, on a head that already has a review.\n3. The insert fails, for example on a dropped connection or a pool timeout.\n4. `/retrigger` still answers `200 {\"ok\":true}`, the PR shows the pending status comment, and the log says the review was left to the next process.\n5. No row exists, so boot recovery finds nothing. The sweeper does not help either, because it only looks for heads without a review.\n\nThis is a regression. Before this PR, `/retrigger` and `/review` called `startDetachedReview` directly, so a failed receipt write could not lose the review. The swallow-errors contract suited a forensic write. Here the row is the only copy of the request.\n\nSuggested fix: have `recordWebhookReceipt` return whether the row was stored (existing callers can ignore it). When it was not stored, either start the review in this process or throw, so that `/retrigger` answers 500. Log `review_left_to_next_process` only after a successful write. The returned value also gives a unit test something to assert on. The new `server.test.ts` case covers only the push path (`recorded` true), so the held named-request branch has no unit test."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "services/reviewer/src/boot-recovery.ts",
+   "line": 503,
+   "lineEnd": 509,
+   "side": "RIGHT",
+   "summary": "Boot recovery still stops at 20 rows, newest first, so held `/review` and `/retrigger` requests can be cut off, and the sweeper does not find them.",
+   "details": "The PR makes boot recovery the only path for requests made during the hold, and doubles its window to one hour. `DEFAULT_MAX_ROWS` stays at 20. Rows are ordered by `RECOVERABLE_ACTIONS` first and then `receivedAt` descending, so the oldest requests drop off first.\n\nThe comment directly above the ordering justifies the cut-off: \"the sweeper finds a pull request whose event is cut off all the same.\" That is not true for the new `HELD_REQUEST_ACTION` rows. The PR description says these exist so that \"asking for a second review of the same commit works too\". Such a head already has a review, so the sweeper does not see it as missing.\n\nFailure scenario: during a wait of up to 35 minutes on a busy day, one `/review` on an already reviewed head is followed by 20 or more pushes, opens or reopens. Several pushes to one PR each use a row, because grouping by PR happens after the `LIMIT`. The named request is row 21 and is not dispatched. It is only picked up if another restart happens within the hour. This contradicts the README text added here (\"left to the next process, which starts them together\") and the description's \"starts everything that was asked for meanwhile\". The PR's own numbers (18 reviews running at once on 2026-12-22) suggest that 20 trigger events in one hold is reachable.\n\nSuggested fix: order `HELD_REQUEST_ACTION` rows ahead of the webhook triggers, since those are the ones nothing else can recover, or exempt them from the limit. Correct the comment as well."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/staleness-exit.ts",
+   "line": 62,
+   "lineEnd": 69,
+   "side": "RIGHT",
+   "summary": "The claim that a working review always reaches its own limit before the cap is false for reviews that need a correction run.",
+   "details": "The new comment says a review that is still working \"is not cut off: its own limit ends it first\", because the cap equals the time one Claude run may take. The time limit applies per run, not per review. `runClaudeCliReview` in `claude-cli-provider.ts` calls `runOnce` a second time when the first output is rejected, and each `runOnce` starts its own `request.timeoutMs` timer. One review may therefore take up to twice the limit, which is more than 30 minutes plus the 280-second drain.\n\nWith the measured maximum of 774 seconds this is unlikely, so it does not block. The comment and the matching sentence in the PR description should still say \"one run\" and name the correction-run case, so that nobody relies on a guarantee that does not hold."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/reviewer/src/boot-recovery.ts",
+   "line": 24,
+   "lineEnd": 38,
+   "side": "RIGHT",
+   "summary": "The module header still says all rows come from one HMAC-verified write site and that `/review` recovery is out of scope; both are now outdated.",
+   "details": "The header states that the invariant \"is enforced at the ONLY production write site: server.ts's `/webhook` handler\", and warns that a second write site must preserve verify-before-persist. This PR adds that second write site in `requestReview`. Rows that come from `/retrigger` are authenticated by bearer token, not by a webhook signature.\n\nI checked the ordering: `/retrigger` checks its token before it gets there, and `/review` arrives through the verified webhook, so I see no security hole. But the header is the written safety argument for this module, and it now describes a system that no longer exists. Its Scope section also still says that recovery of `issue_comment` (`/review`) commands is out of scope, while a held `/review` is now recovered.\n\nPlease update both passages to name the second write site and why it is safe."
+  }
+ ],
+ "summary": "The hold-then-exit design is sound, the process-group guard holds up on reading, and the restart script comes with useful negative controls. Two gaps remain in the handover of requests made by name (`/review`, `/retrigger`), which now depend entirely on a database row. If that insert fails, the error is swallowed and the caller still gets `ok: true`, so the request is lost. The unchanged 20-row, newest-first recovery limit can also cut such requests off, and the sweeper does not find them when the head already has a review. Both have small fixes and should be resolved before merge; two outdated comments are noted as non-blocking. No task spec was provided, so no criteria were verified. I read `server.ts` only in part: the region around `startDetachedReview` and the `/review` comment handler were checked through the diff alone.",
+ "fileToolCalls": 16,
+ "usage": {
+  "promptTokens": 411003,
+  "completionTokens": 7576,
+  "cachedTokens": 238152,
+  "totalTokens": 418579
+ },
+ "promptChars": 94500
+}

@@ -1,0 +1,48 @@
+{
+ "pr": 4082,
+ "merge": "e2a3a766b0ecb43ec14cec33d68b6c6dcb4c8873",
+ "run": 3,
+ "at": "2026-12-23T02:20:25.612Z",
+ "seconds": 95,
+ "files": 8,
+ "additions": 875,
+ "deletions": 297,
+ "diffChars": 61723,
+ "event": "REQUEST_CHANGES",
+ "summary": "Signalling only the launcher and holding the child handle until its group exits is a sound fix for the TERM-then-kill bug, and the owned-process path has good tests. Two issues block merge. An adopted Reviewer or Ops that stops listening but does not exit is never force-terminated, which can leave its entry and menu Quit stuck indefinitely. The merged `stop_entry` failure path also confuses a foreign listener with a failed Stop, changing Cockpit and MCP behavior without saying so. Coverage gaps: my file-tool budget ran out before I could view the `cockpit-tray` entry in `Cargo.lock`, the shutdown handler in `services/reviewer/src/server.ts`, the Ops service's shutdown code and docs, `daemon_core.rs` beyond its header, and parts of `supervisor.rs` outside the diff.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor/native_drain.rs",
+   "line": 160,
+   "lineEnd": 176,
+   "side": "RIGHT",
+   "summary": "An adopted Reviewer or Ops that has stopped listening but not exited is never force-terminated, so its drain, and menu Quit, can hang forever.",
+   "details": "In the `Target::Adopted` branch of `Drain::poll`, escalation after the deadline requires `listener(port, path)` to still return the same pid and birth stamp. If the process has closed its listening socket but is still alive, `listener()` returns `None`. A server that stops accepting before it drains, then hangs, is in exactly this state. The branch then returns `Progress::Refused` without setting `forced`, and `kill_pid_force` is never called.\n\nConsequences visible in the diff:\n- `advance` puts the drain back, so `sup.drain` stays `Some` indefinitely. Start, Stop and Restart only rewrite `drain.next`, so the entry cannot be recovered from the menu.\n- On Quit, `drive_supervisor` breaks only when no entry is draining. `next()` is disabled by `if !quit`, so a second Quit is never read. The tray must be force-killed.\n- `forced` stays false and `until` is not advanced, so every drain tick spawns the synchronous port lookup and, if a listener is found, `ps`. This repeats on the supervisor loop for as long as the process lives.\n- PID reuse has the same result. `gone(pid)` is false for an unrelated process holding the pid, so the drain is held even though the original process has exited.\n\nThis contradicts the README text added here, which says the tray allows 300s to drain \"before forcing termination\". The PR body accepts waiting when \"the OS cannot confirm process exit\", but here the OS can confirm identity: the pid plus the birth stamp from `started(pid)` is enough without a listener.\n\nI did not confirm whether `services/reviewer/src/server.ts` closes its listener on TERM. The defect applies to any adopted process that is alive without its listener at the deadline.\n\n**Suggested fix:** at expiry, compare `started(*pid)` with `stamp`.\n- Same stamp: send the forced kill, whether or not it still listens.\n- A different, successfully read stamp: the original has exited, so return `Exited(None)`.\n- Unreadable stamp: hold.\n\nAlso add tests for the adopted success paths. The current adopted test covers only `begin` and the `Refused` result, never `Exited` or a forced kill."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "cockpit-tray/src-tauri/src/supervisor.rs",
+   "line": 1183,
+   "lineEnd": 1195,
+   "side": "RIGHT",
+   "summary": "The merged `stop_entry` failure path swaps the \"foreign listener\" and \"our Stop failed\" outcomes, including for Cockpit and MCP, which this PR does not claim to change.",
+   "details": "The old `stop_entry` kept two outcomes apart:\n- **Foreign listener** (no child, not ours, port in use): `report_conflict` only. `stop_failed` was not set.\n- **Our daemon did not release the port:** a `tray_error!`, `stop_failed = true`, and the label `stop failed: port {port} still held`.\n\nThe new code reduces both to `!released`:\n- For a foreign listener, `sup.daemon.child.is_none() && !ours` yields `!port_in_use(port)`, which is `false`. The shared block then runs `sup.stop_failed = next == Effect::Stop`. The field's own doc comment says it means the Stop \"could not free the port, even after SIGKILL escalation\", but nothing was signalled. `failed_stop_still_holds(held_stopped, port_held)` treats that as the state to keep reporting while the port is held, so later polls can present a foreign process as a failed Stop of our daemon.\n- For our own daemon surviving escalation, the port is still in use, so the operator now gets `report_conflict` instead of `stop failed: port ... still held`.\n- The old `tray_error!` for a failed stop and the `tray_warn!` for a blocked restart were both removed, so these failures lose their specific log entries.\n\nThis is a silent behavior change on the generic Cockpit and MCP path, inside a refactor described as reusing \"one stop and restart completion path\". No added test covers it.\n\n**Suggested fix:** carry the reason instead of a bool, for example an enum with `Released`, `Foreign` and `StillHeld`. Set `stop_failed` and the \"stop failed\" label only for `StillHeld` on Stop, use `report_conflict` for `Foreign`, and restore the log lines. Returning that enum also makes the outcome testable directly."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "cockpit-tray/src-tauri/Cargo.toml",
+   "line": 10,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the committed `Cargo.lock` list `libc` as a direct dependency of `cockpit-tray`?",
+   "details": "This PR adds `libc = \"0.2\"` as a direct dependency, but the supplied diff contains no `Cargo.lock` change. Even when `libc` is already locked transitively, Cargo records it in the `cockpit-tray` package's own `dependencies` list. Without that entry, `cargo build --locked` fails.\n\nThe PR body reports a passing locked test run, so the lockfile may simply have been left out of the diff shown to me. `cockpit-tray/src-tauri/Cargo.lock` exists at HEAD, but I did not manage to view the `cockpit-tray` package entry within my tool budget. Please confirm that the updated lockfile is committed."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 283890,
+  "completionTokens": 11240,
+  "cachedTokens": 203474,
+  "totalTokens": 295130
+ }
+}

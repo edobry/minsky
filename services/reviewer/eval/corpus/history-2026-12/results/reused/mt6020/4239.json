@@ -1,0 +1,40 @@
+{
+ "pr": "4239",
+ "merge": "d11ea5f36",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/check-guessed-session-path.ts",
+   "line": 98,
+   "side": "RIGHT",
+   "summary": "Correct commands are still refused when one token starting with `/` holds two real session paths, e.g. `cd <real>;<real>/run.sh`, because the compound check only runs after a prefix was stripped.",
+   "details": "The compound-token check is gated on `parent !== rawParent`, so it never runs for a token that already starts with `/`. The leading group `[^\\s'\"]*` in `SESSION_DIR_RE` is greedy and crosses `;`, `&&`, `|`, `:` and `,`, so it swallows the first path and captures the id of the last one.\n\nTrace for `cd /Users/x/.local/state/minsky/sessions/REAL;/Users/x/.local/state/minsky/sessions/REAL/run.sh`, where `REAL` exists:\n\n- `rawParent` = `/Users/x/.local/state/minsky/sessions/REAL;/Users/x/.local/state/minsky/sessions/`\n- Nothing is stripped, so `parent === rawParent`. It starts with `/`, and the compound check is skipped.\n- `fullPath` = `…/sessions/REAL;/Users/…/sessions/REAL`, which does not exist, so the command is **denied**.\n\nThe same happens with `<real>/bin:<real>/lib`, `<real>/a,<real>/b` and `cd <real>&&<real>/run.sh`. The denial message also names a garbled path containing the `;`.\n\nThe old regex refused these too, but this is the defect the PR sets out to fix (a following semicolon read as part of the path), and it survives in the rewritten lines. It also contradicts the PR description:\n\n- \"Where what remains could be more than one local path … the guard still lets it through\"\n- \"A made-up path glued after `;`, `&&` or `|` with no space is still skipped\"\n\nBoth are false when the token begins with an absolute session path. The tests cover only the prefixed form (`A=${REAL};B=${REAL}`), so they miss it.\n\n**Suggested fix:** apply the check unconditionally:\n\n```ts\nif (COMPOUND_TOKEN_RE.test(parent)) continue;\n```\n\nAlternatively, split the token on separators and check each path. Add cases for `cd ${REAL};${REAL}/run.sh`, `${REAL}/a:${REAL}/b` and `${REAL}/a,${REAL}/b` with `onlyRealExists`, and carry the change into the `.claude/hooks` and `.codex/hooks` copies."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/check-guessed-session-path.ts",
+   "line": 51,
+   "side": "RIGHT",
+   "summary": "An id that is only partly a glob or variable (`sessions/0f0f*`, `sessions/task-$ID`) is still refused, now under a truncated id the user never wrote.",
+   "details": "The PR and the doc say a placeholder or variable in the id position (`<id>`, `$ID`, `*`) has no id to check and is allowed. That holds only when the metacharacter comes first.\n\n- `ls …/sessions/0f0f*` captures `0f0f`.\n- `ls …/sessions/task-$ID` captures `task-`.\n\nBoth are then checked as literal folders and denied, even if the glob or expansion would match a real folder. They were refused before as well, so this is not a new denial. The message is now more misleading, though, because it reports `0f0f` or `task-` as the guessed id.\n\nConsider skipping the match when the character right after the captured id is one of `*`, `?`, `[`, `{`, `$` or `<` followed by a word character. Otherwise, state the limit in the doc. No test covers a partial placeholder."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/check-guessed-session-path.ts",
+   "line": 51,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does anything else import `SESSION_DIR_RE`, whose capture group 1 changed meaning?",
+   "details": "`SESSION_DIR_RE` is exported. Group 1 used to be the full path including the session id; it is now only the parent path with a trailing slash. A consumer that reads `m[1]` as the session directory would silently get the sessions root.\n\nThe test file does not import it, and the only use in this module is updated. I could not sweep the other hooks because `list_directory` on `.minsky/hooks` returned an empty list. If there are no other consumers, dropping the `export` would remove the risk."
+  }
+ ],
+ "summary": "The id-boundary change fixes the reported `cd <folder>; ls` case, and the new tests cover many following characters and prefixes. However, the compound-token check runs only when a shell prefix was stripped, so correct commands such as `cd <real>;<real>/run.sh` or `<real>/a:<real>/b` are still denied with a garbled path. That is the same defect class the PR targets, and it contradicts the description's claim that such tokens are let through. Making the check unconditional and adding tests for unprefixed tokens should resolve it. No task spec was available, and I could not sweep the other hooks for `SESSION_DIR_RE` consumers because the directory listing came back empty.",
+ "fileToolCalls": 4,
+ "usage": {
+  "promptTokens": 66670,
+  "completionTokens": 4468,
+  "cachedTokens": 43996,
+  "totalTokens": 71138
+ },
+ "promptChars": 60910
+}

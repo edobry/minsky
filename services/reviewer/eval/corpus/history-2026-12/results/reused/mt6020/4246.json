@@ -1,0 +1,24 @@
+{
+ "pr": "4246",
+ "merge": "0107e1a54",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/claude-source.test.ts",
+   "line": 328,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: does the \"refuses second 60\" assertion exercise the `> 59` comparison, or would `Date.parse` cause the same refusal?",
+   "details": "`isoInstantOf()` in `packages/domain/src/capacity/claude-source.ts` computes `Date.parse(String(value))`, applies the `(second ?? 0) > 59` guard, then passes the result to `instantOf(ms)`. `instantOf()` throws the same `Malformed` error for `NaN`.\n\nIf the runtime parses `\"2026-12-20T05:50:60Z\"` to `NaN`, the second half of this test still passes with the seconds guard loosened to `> 60` or removed. The test title would then claim a two-sided boundary while only the second-59 side is pinned. I could not run Bun to check how it parses second 60.\n\nThis does not affect the reported gap: the second-59 assertion alone fails under `>= 59`. If the parser does return `NaN`, the refusal is still valid observable behavior, but it should not be counted as evidence for the upper side of this comparison."
+  }
+ ],
+ "summary": "This is a tests-only change. I read all eight new tests against their production comparisons, and each has an assertion at the exact boundary that would fail if the operator's inclusivity flipped. I found no blocking issues. One non-blocking question remains: the \"second 60\" assertion in `claude-source.test.ts` may be satisfied by `Date.parse` returning `NaN` rather than by the guard. No task spec was provided and I could not execute tests, so the run counts and the \"Batch 10 evidence\" section cited in the PR description are unverified. The PR can proceed.",
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 315600,
+  "completionTokens": 3680,
+  "cachedTokens": 171086,
+  "totalTokens": 319280
+ },
+ "promptChars": 55064
+}

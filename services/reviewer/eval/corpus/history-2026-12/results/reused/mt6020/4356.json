@@ -1,0 +1,51 @@
+{
+ "pr": "4356",
+ "merge": "ad8ffb6dd",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/dispatch-watchdog.ts",
+   "line": 806,
+   "lineEnd": 811,
+   "side": "RIGHT",
+   "summary": "`buildPresenceQuery` forks the presence-freshness lookup out of its declared single source of truth and leaves two in-repo comments knowingly false.",
+   "details": "`packages/domain/src/session/presence-activity.ts:4-13` exists specifically so that `tasks.dispatch-recover` and this watchdog share one lookup. It says each site used to carry \"its own independently-written copy of the query; this module is the single source of truth both consult, so a future fix to the freshness lookup (or its fail-open/logging posture) lands once, not twice.\"\n\nThis PR removes the watchdog's use of `resolveLastPresenceActivityAtMs`. It adds a second, hand-written raw-SQL copy of the query (`buildPresenceQuery`) and a second copy of the fail-open/warn handling (`getPresenceActivityAtMs` in `createDispatchWatchdogDeps`). That is the duplication mt#3172 removed. A later change to the subject kind, key or freshness rule in the shared module will no longer reach the watchdog, so the two consumers can disagree on whether a dispatch is alive.\n\nTwo comments are now false:\n- `presence-activity.ts:4-13` (quoted above), plus its `@see mt#3172` line naming the watchdog as \"a second consumer\". The PR description admits this one is stale but does not fix it.\n- This file's own header (`src/cockpit/dispatch-watchdog.ts:28-32`) still says the watchdog reads the signal \"via the shared `resolveLastPresenceActivityAtMs` helper\". The description does not mention this one.\n\nBatching does not require the fork. **Suggested fix:** add a bulk variant beside the existing helper, for example `resolveLastPresenceActivityAtMsBulk(subjectIds, provider, logContext): Promise<Map<string, number>>`, backed by a grouped `inArray` query on `PresenceClaimRepository`. Inject it through the `io` argument or a similar seam. It is still one query per run. If the fork is kept on purpose, both comments must at least be corrected to say there are two copies that have to be kept in step."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/dispatch-watchdog.test.ts",
+   "line": 1059,
+   "lineEnd": 1064,
+   "side": "RIGHT",
+   "summary": "No test passes a non-empty event, presence or pull-request row through `createDispatchWatchdogDeps`, so the new result mapping is uncovered.",
+   "details": "The new batching code depends on column aliases matching between SQL text and mapping code:\n- `kind` / `key` / `latest_at` for events\n- `subject_id` / `latest_at` for presence\n- `session` / `pull_request` for pull requests\n\nNeither new test exercises that mapping:\n- `query count per run` uses `createDispatchWatchdogDeps`, but its fake `sql.unsafe` returns `[]` for everything except the listing query.\n- `flags on a mixed set match per-row evaluation` hand-writes `getLatestEventTimes`, `getPresenceActivityAtMs` and `getOpenPrStates`, so it bypasses `createDispatchWatchdogDeps` entirely.\n\n**Failure scenario:** someone renames an alias, swaps the `\"task\"`/`\"session\"` kinds, or passes the wrong key column to `toMsMap`. Every lookup then misses, the watchdog sees no activity, and it falsely flags live dispatches. All tests stay green. The presence `catch` that returns an empty map is also untested, as is the content of `buildPresenceQuery`. The one-off container run in the description is useful evidence but does not guard against regressions.\n\n**Suggested fix:** add a test that builds deps with a fake `DispatchWatchdogSql` returning realistic rows, with `bigint` values as strings as postgres.js does. Assert on the returned maps:\n- task and session events land in the correct map\n- presence is keyed by `subject_id`\n- open, merged and null `pull_request` values map to `true`, `false` and `null`\n- a rejecting presence query yields an empty map while the snapshot still completes\n\nThese are return-value assertions, so no spies are needed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/dispatch-watchdog.ts",
+   "line": 736,
+   "side": "RIGHT",
+   "summary": "The watched-status set is defined twice in this file: in `WATCHED_STATUSES` and as SQL literals in `IN_FLIGHT_INVOCATIONS_QUERY`.",
+   "details": "The PR introduces `WATCHED_STATUSES = [\"IN-PROGRESS\", \"IN-REVIEW\"]` for the producer and detector to share, but the listing query repeats the values as `t.status IN ('IN-PROGRESS', 'IN-REVIEW')`. If a status is added to the constant only, the query silently drops those `mt#` rows before the detector sees them, and flags go missing without an error. The new test pins the SQL literal, not its agreement with the constant.\n\nConsider building the SQL list from the constant, for example `${WATCHED_STATUSES.map((s) => `'${s}'`).join(\", \")}`. The values are compile-time constants, so interpolation is safe here."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/dispatch-watchdog.test.ts",
+   "line": 672,
+   "lineEnd": 675,
+   "side": "RIGHT",
+   "summary": "The listing query's new filter is checked only by substring matching, so its `CASE` semantics have no repeatable test.",
+   "details": "Correctness now depends on the SQL `CASE`: `mt#` rows are filtered by joined status, `unknown` is dropped, and other backends pass through with a null status. The tests assert only that two substrings are present. The query-count fake deliberately returns rows the real query would exclude, and the mixed-set test replaces `listInFlightInvocations`. An inverted `ELSE` branch or a broken join condition would pass.\n\nThe description says a throwaway-container comparison was run. Committing it as an env-gated script, like `scripts/smoke-presence-claims.ts` (described in `docs/architecture/presence-claims.md`), would make that check repeatable. This needs database test infrastructure, so it is reasonable as a follow-up."
+  }
+ ],
+ "summary": "The batching approach is sound: the age and status filter moves into the listing query, lookups run once per sweep, and I found no flag-changing logic error in the diff. Two in-scope issues should be fixed before merge. The PR re-forks the presence lookup that `presence-activity.ts` declares as the single source of truth, leaving two comments false, and no test passes a non-empty event, presence or pull-request row through the new `createDispatchWatchdogDeps` mapping. Two non-blocking notes cover the duplicated status list and the substring-only checks on the listing SQL. Not covered: no task spec was supplied, so the SC/AT claims were not verified against one; I also did not confirm the old `mt#` status-fallback behavior in the multi-backend service, or read all of `docs/architecture/cockpit.md`.",
+ "fileToolCalls": 17,
+ "usage": {
+  "promptTokens": 286088,
+  "completionTokens": 7370,
+  "cachedTokens": 196631,
+  "totalTokens": 293458
+ },
+ "promptChars": 92354
+}

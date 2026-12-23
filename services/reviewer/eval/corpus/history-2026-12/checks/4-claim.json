@@ -1,0 +1,29 @@
+{
+ "id": 4,
+ "variant": "claim",
+ "pr": 4052,
+ "at": "2026-12-23T07:15:49.466Z",
+ "seconds": 114,
+ "verdict": "REAL-MINOR",
+ "kind": "error-handling",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: error-handling | The new sampler.ts:25-30 filters only on observation age, while `resetTime` in codex-source.ts returns `value * 1000` for any finite `resets_at` and `quotaSchema` in history-store.ts requires an integer `resetAt`, so `prepareQuota` throws. scripts/sample-capacity.ts `tick` flattens all Codex sessions into one `appendQuota` call, so one such row loses that tick's whole Codex batch; Claude's batch is written separately. The import path guards this exact case (the `isInstant` check in history-preview.ts, with a test), but the sampler does not. It is minor because it needs a `resets_at` that is not a whole number of milliseconds, and the only such value I found in the repository is that synthetic import test, with all ordinary Codex samples using whole seconds.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/sampler.ts",
+   "line": 25,
+   "lineEnd": 30,
+   "side": "RIGHT",
+   "summary": "`sampleQuota` does not drop readings with a non-integer `resetAt`, so one such Codex row makes the store reject the whole tick's Codex batch.",
+   "details": "`resetTime` in codex-source.ts accepts any finite positive `resets_at` and returns `value * 1000`. `normalizeFrame` and `readingsFromFrame` only require a finite number. The `sampleQuota` filter checks only `observedAt` against `receivedAt`, so a fractional `resetAt` passes through. `quotaSchema` in history-store.ts requires `resetAt` to be an integer, and `prepareQuota` throws on the first bad row. scripts/sample-capacity.ts flattens all sampled Codex sessions into one `appendQuota` call, which is one transaction, so the valid rows from the other sessions are lost for that tick and the tick returns status 1. The import path already guards against this: history-preview.ts rejects events with a non-instant `resetAt`, and history-preview.test.ts covers it.\n\nThe effect is small in practice. It needs a `resets_at` that is not a whole number of milliseconds after conversion, and every ordinary Codex sample in the repository uses whole epoch seconds. The only fractional value is the synthetic one in the import test.\n\nSuggested fix: in `sampleQuota`, drop readings whose non-null `resetAt` is not a safe integer, as the import path does (without rounding), and add a test with a fractional `resets_at`."
+  }
+ ],
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 193440,
+  "completionTokens": 2757,
+  "cachedTokens": 97565,
+  "totalTokens": 196197
+ }
+}

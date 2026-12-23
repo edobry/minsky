@@ -1,0 +1,28 @@
+{
+ "id": 22,
+ "variant": "full",
+ "pr": 3954,
+ "at": "2026-12-23T06:50:12.899Z",
+ "seconds": 32,
+ "verdict": "REAL-MINOR",
+ "kind": "test-does-not-test",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: test-does-not-test | Both new cases in src/adapters/shared/commands/session/prompt-command.test.ts pass `callerActorId` by hand, and the server-level injection tests I read cover only `session.start` (src/mcp/server-tool-name-resolution.test.ts) and `tasks.dispatch-recover` (src/mcp/server-declared-identity-v2-ctx.test.ts), so nothing I found pins the new entry at src/mcp/server.ts:349. The merged code is right as it stands: the constant equals the command id `session.generate_prompt` in prompt-command.ts, the parameter is declared there, and the shared injection path is tested through the other tools. The harm therefore needs a future edit that drops or misspells the entry. I could not view all of src/mcp/server.test.ts, src/adapters/mcp/shared-command-integration.test.ts or the injection call site in server.ts, so the absence of a test is not confirmed across the whole repository.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/server.ts",
+   "line": 349,
+   "side": "RIGHT",
+   "summary": "No test found that pins `session.generate_prompt`'s membership in CALLER_ACTOR_ID_TOOL_NAMES, the server half of the fix.",
+   "details": "The change adds SESSION_GENERATE_PROMPT_TOOL_NAME to CALLER_ACTOR_ID_TOOL_NAMES. The new cases in src/adapters/shared/commands/session/prompt-command.test.ts call `command.execute({... callerActorId })` directly, so they supply the value the server should inject. The server-level injection tests I read cover only other tools: `session.start` in src/mcp/server-tool-name-resolution.test.ts and `tasks.dispatch-recover` in src/mcp/server-declared-identity-v2-ctx.test.ts. Removing or misspelling the new entry would not fail any test I read.\n\nThe effect today is small. The constant `session.generate_prompt` matches the command id in prompt-command.ts, the parameter is declared there, and the shared injection mechanism is tested through the other tools. This is a regression-protection gap, not a present malfunction.\n\nSuggested fix: add a case modelled on the mt#5086 test, using createSessionGeneratePromptCommand, calling `session_generate_prompt` with a spoofed callerActorId and asserting that the recording handler receives the injected id."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 297664,
+  "completionTokens": 4105,
+  "cachedTokens": 197335,
+  "totalTokens": 301769
+ }
+}

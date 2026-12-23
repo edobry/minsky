@@ -1,0 +1,94 @@
+{
+ "pr": 2018,
+ "merge": "f95102f1c82b4a2ac89c3bb0232d2023a569371e",
+ "run": 1,
+ "at": "2026-12-23T03:12:47.987Z",
+ "seconds": 98,
+ "files": 31,
+ "additions": 1968,
+ "deletions": 130,
+ "diffChars": 129500,
+ "event": "REQUEST_CHANGES",
+ "summary": "The error sanitization and the tightened read-path classifier look sound, but the merge-gate fallback should not ship as written. `minsky forge check_runs_list` prints `✅ Success` rather than JSON, so the fallback always fails to parse, and the tests hide this by stubbing JSON output. The extra subprocess can also push `require-review-before-merge.ts` past its 15s host cap, turning a deny into an allow. Once the output is fixed, the synthesized response would still bypass the truncation and latest-run safeguards, a Checks-API-only outage would still read as \"no CI\", and a D8 grant could permit a merge with known-red checks. Coverage gaps: no task spec was provided, so no criteria were verified, and my file-read budget ran out before I reached `cli-bridge-modular.ts`, `cli-command-factory-core.ts` and `parameter-mapper.ts`; I also did not do a full adoption sweep of the new exports.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/pr-context.ts",
+   "line": 639,
+   "lineEnd": 647,
+   "summary": "The forge-CLI fallback cannot work: `minsky forge check_runs_list <sha>` prints `✅ Success`, not JSON, so `synthesizeCheckRunsExecResult` always returns `null`.",
+   "details": "The doc comment says the command \"prints its result object as JSON natively\". The CLI code contradicts this:\n\n- `src/adapters/shared/commands/forge.ts` returns `{ success: true, ...result }`.\n- `command-generator-core.ts` `handleCommandOutput` uses the default formatter unless `format === \"json\"` or a custom `outputFormatter` is registered. The hook passes no `--json`.\n- `src/adapters/cli/setup/command-setup.ts` registers no FORGE customization (only tasks, git, session, config, persistence, tools, mcp, init, compile and ai).\n- `result-formatter.ts` `formatObjectResult` has no `forge.check_runs_list` case, so it falls to `formatGenericObject`. That function checks `result.success !== undefined` and prints `✅ Success`. The JSON branch is reached only when `success` is absent, which may be why the cited `tools asks list` precedent behaves differently.\n\n`JSON.parse(\"✅ Success\")` throws, the fallback returns `null`, and every transport failure still denies as it did before this PR. The headline feature is inert.\n\nThe tests miss this because they stub `exec` with hand-written JSON (`FORGE_CLI_RESULT`), which encodes the wrong assumption.\n\n**Fix:** register an `outputFormatter` or a real `json` parameter for this command. Add a test that sends the actual command result through the real CLI formatter, and include real CLI output in the PR body.\n\nNot read before my tool budget ran out: `cli-bridge-modular.ts` and `cli-command-factory-core.ts`. Both formatter classes in `result-formatter.ts` share this `formatObjectResult` behavior."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/pr-context.ts",
+   "line": 700,
+   "lineEnd": 704,
+   "summary": "Running the fallback after a 10s primary timeout exceeds the merge gate's 15s host cap, turning a delivered deny into a killed hook that allows the merge.",
+   "details": "`isGhTransportClassFailure` returns true for `timedOut`. A `gh` call that uses its full `DEFAULT_GH_TIMEOUT_MS` (10s) is therefore followed by a second subprocess with another 10s budget.\n\n`.claude/settings.json` gives `require-review-before-merge.ts` a `timeout` of **15** seconds, and that hook has already made the PR-ref and reviews calls by this point.\n\n- **Before this PR:** a 10s check-runs timeout went straight to `evaluateCheckRunsPresence`, which wrote a deny at roughly 10-12s, inside the cap.\n- **After this PR:** the hook can still be waiting on the `minsky` CLI at 15s. `types.ts` documents that Claude Code SIGKILLs the hook at the cap, and that a hook dying before it writes a `permissionDecision` is indistinguishable from an allow (the mt#2810 incident).\n\nThis is a fail-open regression in the degraded-GitHub scenario the PR targets. `require-checks-on-bypass-merge.ts` has the same problem: its cap is 30s, and its worst case rises from 30s to 40s (PR info, protection, check-runs, fallback, at 10s each).\n\n**Fix:** give the primary call and the fallback one shared deadline derived from `readHostCap`/`deriveBudgets`, or raise both `settings.json` caps to cover the worst-case sum. Add a test for the timeout-then-fallback budget."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/pr-context.ts",
+   "line": 604,
+   "lineEnd": 624,
+   "summary": "The synthesized response sets `total_count` to the returned array length and drops timestamps, disabling the truncation and latest-run safeguards on the fallback path.",
+   "details": "`getCheckRunsForRef` calls `checks.listForRef` with `per_page: 100`, does not paginate, and discards GitHub's `total_count`. This function then sets `total_count: checkRuns.length`.\n\n**1. Truncation guard.** `evaluateRequiredChecksStatus` denies when `totalCount > runs.length`. On the fallback path these are always equal, so a commit with more than 100 runs passes as if complete. The doc comment on `fetchCheckRunsRaw` says consumers MUST be able to detect that mismatch.\n\n**2. Recency.** `pickLatestRunByName` and `parseBundleBootSmokeResponse` sort by `completedAt ?? startedAt`, so that a later failure overrides an earlier success (PR #1083 R1 BLOCKING). Without timestamps every key is `\"\"`, so the choice depends on API order. The comment that consumers treat these fields as \"optional/nullable already\" is true for parsing but not for the decision. With two same-named runs, the gate can pick the stale success.\n\nBoth cases can allow a merge that the primary path would deny.\n\n**Fix:** carry the real `total_count`, `started_at` and `completed_at` through `ChecksResult`/`CheckRunResult`. Otherwise, reject the fallback when the count reaches 100 or when names are duplicated. Add tests for both cases."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/repository/github-pr-checks.ts",
+   "line": 107,
+   "lineEnd": 109,
+   "summary": "When only the Checks API fails, the function still returns a successful empty or partial result, so an unreadable state is reported as \"no CI\" and the D8 grant is never offered.",
+   "details": "The new guard throws only when BOTH fetches reject. The incident described in this PR is a failure of the `check-runs` endpoint. If that endpoint returns 503 while the legacy combined-status endpoint answers with `statuses: []`, the function returns `checks: []`, `total: 0` with no error. That is the misread the new comment says it prevents: \"indistinguishable from 'this commit legitimately has no CI configured.'\"\n\nOnce the fallback's JSON output works, the hooks would then behave as follows:\n\n- The fallback exits 0 with zero runs, so `allRunsParseResult.ok` is true and `cannotRead` is false. `dispatchBypassCheck` treats this as \"read and failed\" and never consults the grant store.\n- `require-review-before-merge.ts` reports the webhook-miss class and tells the agent to push an empty commit, instead of reporting a transport failure.\n\nThe new test \"only check-runs failing, combined-status succeeding: tolerated\" locks this behavior in.\n\n**Fix:** throw whenever the primary Checks API call rejects, or return an explicit `partial`/`checkRunsUnavailable` field that the fallback and callers treat as unreadable."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/hooks/require-checks-on-bypass-merge.ts",
+   "line": 384,
+   "lineEnd": 398,
+   "summary": "`cannotRead` is true when only branch protection is unreadable, so a grant can permit a merge even though the check-runs were read and are red.",
+   "details": "`const cannotRead = !protectionParseResult.ok || !allRunsParseResult.ok;`\n\nSuppose the branch-protection fetch fails but check-runs are read successfully and show a `failure`. `evaluateRequiredChecksStatus` returns at `!protection.ok` before it looks at the runs. This code then consults the grant store and can return `override`. That contradicts the `checkGrantOverride` contract added in this PR: \"never on a genuinely-red/pending CI state\". The known failure is not mentioned in either the denial or the audit line.\n\nThe denial text is also wrong in this case. It says \"both the gh CLI and the forge-CLI fallback failed\", but the branch-protection fetch has no forge fallback, and the check-runs read may have succeeded. A permanent 403/404 on the protection endpoint is likewise labelled \"transport unreadability\", with advice to check githubstatus.com.\n\n**Fix:** when check-runs are readable, refuse the grant path if any run is failed or pending. Build the denial text from the fetch that actually failed, and separate transport failures from real API errors. Add a test for protection unreadable plus a red check-run; the current tests cover only both-unreadable and check-runs-unreadable."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/pr-data-fetch-layer.md",
+   "line": 64,
+   "lineEnd": 69,
+   "summary": "The timeout-policy paragraph still says this layer has no retries and that retries are forbidden, which this PR makes false.",
+   "details": "The document still says: \"No retries: none of the four gates retried before this module either, and adding retries now would change gate DECISIONS under flaky-network conditions, which the zero-behavior-change requirement for this consolidation forbids.\"\n\nThe section this PR adds to the same file says `fetchCheckRunsRaw` \"now retries via the `minsky forge check_runs_list <sha>` CLI\". The two statements conflict. The header comment in `.minsky/hooks/pr-context.ts` carries the same stale \"No retries\" note.\n\nThe new `required-checks-bypass-merge-gate.md` also says the \"cannot read\" class \"is now reached only when BOTH `gh` AND the forge-CLI fallback fail\". A branch-protection failure alone reaches it, and that fetch has no fallback.\n\n**Fix:** update the timeout-policy paragraph and the source header to describe the fallback and its time budget, and correct the \"only when BOTH\" sentence."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/require-checks-on-bypass-merge.ts",
+   "line": 452,
+   "lineEnd": 457,
+   "summary": "NEEDS VERIFICATION: does Claude Code still honor a JSON deny when a plain-text audit line comes before it on stdout?",
+   "details": "When the fallback fires, this hook writes a plain-text line to stdout and may then call `writeOutput` with a deny object. `require-review-before-merge.ts` does the same. Stdout becomes `[require-...] ...\\n{\"hookSpecificOutput\":...}`, which is not a single JSON document.\n\nIf the harness requires stdout to be pure JSON, the deny is dropped and the hook exits 0, which allows the merge. The repo's own convention (the `buildOverrideAuditLine` comment in `dispatcher.ts`) says non-JSON lines are ignored, and older code mixes them too. I could not confirm the harness behavior from the repository.\n\nCan you confirm this with a live denied call on the fallback path? Carrying the fallback notice inside the structured output (`permissionDecisionReason` or `additionalContext`) would avoid the question."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/require-checks-on-bypass-merge.ts",
+   "line": 376,
+   "lineEnd": 386,
+   "summary": "The D8 grant cannot be reached when `gh pr view` itself fails, which is likely during a broad GitHub outage.",
+   "details": "`dispatchBypassCheck` denies at `!prInfoResult.ok`, before it reaches the grant check. That denial names only `MINSKY_SKIP_REQUIRED_CHECKS=1`, which this PR describes as unreachable for an agent mid-session.\n\nThe grant scope (`owner/repo#PR`) is already known from the parsed command, so it does not depend on the lookup. The docs do list an unresolvable PR as a deny, so this may be intentional. If so, state the limitation in `required-checks-bypass-merge-gate.md`, because the escape valve does not cover an outage that also affects PR lookup."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/repository/github-error-handler.ts",
+   "line": 175,
+   "lineEnd": 176,
+   "summary": "The reset time added to rate-limit errors comes from a process-wide snapshot that may belong to another token or resource bucket, or may be out of date.",
+   "details": "`getLastGithubRateLimitSnapshot()` returns whatever the last Octokit response in the process recorded. It is not keyed by token or by `x-ratelimit-resource`, and the message does not check `remaining`, `resource`, or whether `reset` is already past.\n\nFor example, a secondary-rate-limit 429 can arrive while the snapshot shows thousands of `core` requests remaining. The error would then state an unrelated reset time as fact.\n\n**Suggestion:** prefer the headers on the failing error's own `response.headers`. Use the snapshot only when `remaining === 0` and `reset` is in the future."
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 1162378,
+  "completionTokens": 12406,
+  "cachedTokens": 925369,
+  "totalTokens": 1174784
+ }
+}

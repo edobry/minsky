@@ -1,0 +1,47 @@
+{
+ "pr": 3870,
+ "merge": "40702d77255c240a83d0cb8de0cd36e0f5fbfaf4",
+ "run": 1,
+ "at": "2026-12-23T03:50:15.409Z",
+ "seconds": 35,
+ "files": 9,
+ "additions": 73,
+ "deletions": 45,
+ "diffChars": 16982,
+ "event": "REQUEST_CHANGES",
+ "summary": "The code refactor is behavior-preserving: `isTruthyEnvValue` has the same body as the removed `isTruthy`, `resolveStateDir` moved unchanged, and `@minsky/shared/env-flag` is a declared export. The `transcript-ingest-on-session-end.ts` exemption also holds, since `BASELINE_INSTALL_FILES` and `self-containment.test.ts` both rule out the new imports. One blocking issue remains: the PR lists `session-end-common.ts` under \"Real domain importers\" in `docs/architecture/hook-module-inventory.md`, though it imports only node stdlib, and the inventory test does not check that table. Deleting that row clears the block. No task spec was supplied, so the amended mt#5301 criteria were not checked; I also could not list the hooks directories (listings came back empty), so I did not independently confirm that the removed `isTruthy` export had no importers.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hook-module-inventory.md",
+   "line": 436,
+   "side": "RIGHT",
+   "summary": "`session-end-common.ts` is listed under \"Real domain importers\", but it imports no domain code.",
+   "details": "This PR adds a `session-end-common.ts` row to the table under `## Real domain importers (35)`. That table lists hook modules that actually import `packages/domain` / `@minsky/domain`, as opposed to those merely matched by the text grep.\n\nThe new module's only imports are `node:os` and `node:path` (`.minsky/hooks/session-end-common.ts:12-13`), and the PR description itself calls it \"node stdlib only\". The string `packages/domain` does not appear in the file at all, so it belongs in neither this table nor the `Divergence` table. The row is false.\n\nThe passing test run does not catch this. `.minsky/hooks/hook-module-inventory.test.ts` re-derives the bucket tables, the totals and the `Divergence` table, but it never compares the `Real domain importers` rows with the computed `realImporters` list. `bucketOf()` also returns `undefined` for that section.\n\n**Fix:** delete this row. The `immovable` row and the 85/188 totals are the correct and sufficient classification."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/session-end-common.ts",
+   "line": 21,
+   "lineEnd": 26,
+   "side": "RIGHT",
+   "summary": "The newly exported `resolveStateDir` has no direct test that I could find, although it is now a pure, importable function.",
+   "details": "The function was previously file-private and reachable only through `main()`. It is now an exported pure function of `env`, shared by two hooks, and the diff adds no test for it. `.minsky/hooks/session-end-common.test.ts` does not exist at HEAD.\n\nThe docblock states a contract that deliberately differs from `getMinskyStateDirWithOverride`: a blank override falls back to the default, and XDG rules are not applied. Nothing in this diff pins that, so a later \"consolidation\" could silently move both hooks' log files.\n\nA small return-value test would cover it: an override that is set, one that is whitespace-only, one that is unset, and `XDG_STATE_HOME` being ignored. The body is unchanged from the old copies, so this is not a regression."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/hook-module-inventory.md",
+   "line": 403,
+   "side": "RIGHT",
+   "summary": "The `Real domain importers (35)` heading count does not match its table, even without this PR's row.",
+   "details": "By my count the table holds 38 rows at HEAD, so 37 without the row this PR adds, while the heading says 35. The drift predates this PR. It persists because `hook-module-inventory.test.ts` validates only the bucket heading counts, not this section's rows or count.\n\nSuggested follow-up: in the existing \"grep-vs-import divergence\" test, also assert that the rows of this section equal the already computed `realImporters` list, and that the heading count matches. That would have caught the incorrect row added here."
+  }
+ ],
+ "fileToolCalls": 22,
+ "usage": {
+  "promptTokens": 262269,
+  "completionTokens": 4264,
+  "cachedTokens": 204151,
+  "totalTokens": 266533
+ }
+}

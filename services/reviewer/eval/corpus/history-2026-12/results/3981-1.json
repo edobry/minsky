@@ -1,0 +1,43 @@
+{
+ "pr": 3981,
+ "merge": "8de9980aac242f4609b741e7053cbf0c9522cf95",
+ "run": 1,
+ "at": "2026-12-23T03:33:50.998Z",
+ "seconds": 48,
+ "files": 11,
+ "additions": 276,
+ "deletions": 20,
+ "diffChars": 20637,
+ "event": "APPROVE",
+ "summary": "The fix addresses the reported cause: the refusal now checks only a caller-supplied `callerDir`, which the adapters set only for the CLI. I traced `context.interface` through the CLI generator, the MCP bridge and `tasks-modular.ts`, and both `session.start` and `tasks.dispatch` receive it correctly. There are no blocking findings. Three non-blocking ones remain: whether a session-workspace daemon cwd can now become the `--reference` clone source, no regression test for the `tasks.dispatch` wiring, and a doc sentence that omits CLI dispatch. My file-read budget ran out before I could check the git clone flags, how the daemon's cwd is set, the cockpit driven-launch call site (its output was truncated), or whether any `resolveWorkingDir` references remain. No task spec was provided, so the SC and AT claims in the PR body were not checked against their source text.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/session/start-session-operations.ts",
+   "line": 387,
+   "summary": "NEEDS VERIFICATION: can the daemon's own cwd now become `referenceRepo` when that cwd is a session workspace, a case the old refusal usually blocked?",
+   "details": "The old guard checked `currentDir`, and the same `currentDir` was the fallback for `candidatePath`. A session workspace could therefore never be chosen as the `--reference` clone source through that fallback, because the call had already been refused. That was a side effect of the guard.\n\nOver MCP, `callerDir` is now `undefined`. The check is skipped and `localRepoDir` becomes `process.cwd()`. If `workspace.mainPath` is unset and the daemon was launched from a session workspace, `git remote get-url origin` there matches the project. `referenceRepo` then points at another session's directory.\n\nIf the clone uses `--reference` without `--dissociate`, the new session borrows objects from a workspace that post-merge cleanup deletes, which would corrupt it. I could not check the clone flags or how the daemon's cwd is set, because my file-read budget ran out.\n\nThe PR body says the daemon's real cwd is the main checkout. Nothing in the diff asserts that, and the new `docs/session-recovery.md` text says the server's cwd only describes \"where it was last (re)started\".\n\nQuestion: is the cwd guaranteed, or is the clone dissociated? If neither holds, skip the reference optimization when `isSessionWorkspace(candidatePath)` is true. That does not need to refuse the call."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/tasks/dispatch-command.ts",
+   "line": 618,
+   "summary": "The `tasks.dispatch` wiring of `callerDir` has no test, although the PR fixes this path as well as `session.start`.",
+   "details": "The new MCP-bridge test drives only `createSessionStartCommand`. The existing `dispatch-command.test.ts` never passes a `context` and never reaches the fresh-session branch. Its own comment says that branch builds a real `createGitService()` and `SessionService`, which cannot be injected.\n\nReplacing this line with `callerDir: process.env.PWD`, the same mutation the PR used as its negative control for `session.start`, would bring the reported refusal back for `tasks_dispatch` with every test still green.\n\nI read the wiring and it is correct today: `tasks-modular.ts` forwards `ctx` through `execute: (params, ctx) => command.execute(params, ctx)`, and the MCP and CLI bridges set `interface` to `\"mcp\"` and `\"cli\"`. This is a regression-coverage gap, not a live bug.\n\nSuggested follow-up: extract a pure function that builds the `service.start` params from `(taskId, context)` and assert on its return value, or make the session service injectable. This is non-blocking because it means restructuring a branch that was already untestable."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/session-recovery.md",
+   "line": 76,
+   "summary": "The new section does not say that `minsky tasks dispatch` on the CLI still makes the inside-a-session check.",
+   "details": "The section says `minsky session start` on the CLI refuses, then says \"The `session_start` MCP tool, and `tasks_dispatch`, do **not** make that check.\" The code gates on the interface, not the command: `dispatch-command.ts` passes `sessionStartCallerDir(context)`, which returns the shell `PWD` when `context.interface === \"cli\"`. A CLI dispatch from inside a session workspace is therefore still refused.\n\nThe underscore name implies the MCP tool, but a reader can take the sentence to mean dispatch never checks. Suggested wording: \"`minsky session start` and `minsky tasks dispatch` on the CLI refuse…; the `session_start` and `tasks_dispatch` MCP tools do not.\""
+  }
+ ],
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 907132,
+  "completionTokens": 5946,
+  "cachedTokens": 737416,
+  "totalTokens": 913078
+ }
+}

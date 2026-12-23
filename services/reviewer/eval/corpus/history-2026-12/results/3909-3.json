@@ -1,0 +1,90 @@
+{
+ "pr": 3909,
+ "merge": "8cd9a91de34058c581319b693538efa749bb14a9",
+ "run": 3,
+ "at": "2026-12-23T02:57:44.259Z",
+ "seconds": 84,
+ "files": 28,
+ "additions": 637,
+ "deletions": 78,
+ "diffChars": 64341,
+ "event": "REQUEST_CHANGES",
+ "summary": "The core design holds up: `/health` reports the loaded build's commit rather than HEAD, and one shared helper keeps `deployment_wait-for-latest` and `verify-deploy.ts` on the same verdict. Three issues block merge. `docs/deployment-platforms.md` still shows minsky-mcp's config as `platform: \"railway\"`, the monitor's companion smoke script now probes the loopback URL and fails wherever the daemon is not running, and the changed health monitor has no live or dry-run output in the PR body. The non-blocking findings are mostly comments and messages that contradict the new behaviour, plus a question about open P0s that can no longer auto-close. No task spec was supplied, so there were no criteria to verify. I did not read the first half of `docs/deploy-minsky-railway.md` closely or the monitor script above line 1560.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/deployment-platforms.md",
+   "line": 41,
+   "lineEnd": 52,
+   "summary": "The doc's primary config example still shows `services/minsky-mcp/deploy.config.ts` as `platform: \"railway\"`, which this PR makes false.",
+   "details": "In §\"Service-level, platform-agnostic declaration\", the code block is labelled `// services/minsky-mcp/deploy.config.ts` and reads:\n\n```ts\nexport default defineDeployment({\n  platform: \"railway\",\n  railway: { projectId: \"0e054318-...\", ... },\n});\n```\n\nThis PR changes that exact file to `platform: \"local\"` with a `local` block and a loopback `healthUrl`. The same doc is edited further down (§Local adapter) to say `minsky-mcp` is a local target, so it now contradicts itself.\n\n**Fix:** relabel the example with a service that is still on Railway (`site`, `cockpit` or `minsky-ops`, with that service's ids), or show the new local declaration. The JSDoc example on `defineDeployment` in `packages/shared/src/deployment/config.ts` has the same stale `// services/minsky-mcp/deploy.config.ts` plus `platform: \"railway\"` pairing and should change with it."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/smoke-post-deploy-health-monitor.ts",
+   "line": 173,
+   "lineEnd": 176,
+   "summary": "The monitor's companion smoke script was not updated, so it now probes the loopback URL that the production monitor deliberately skips.",
+   "details": "`scripts/smoke-post-deploy-health-monitor.ts` runs its own `discoverServices()` over the same `deploy.config.ts` files. Its doc comment promises that it \"probes the same service list as the production monitor\". `runHealthPhase` selects every service with `healthUrl !== null && serviceId !== \"\"`, with no platform or loopback check.\n\nThis PR keeps `railway.serviceId` on minsky-mcp and changes `healthUrl` to `http://127.0.0.1:48765/health`, so minsky-mcp is still selected.\n\n- **Before:** the hosted URL's 404 counted as a pass, because the phase asserts reachability only.\n- **After:** on any machine not running the daemon (CI, another developer's machine), the fetch is refused. `fail(\"health-reachable:minsky-mcp\")` fires and the script exits 1.\n\nPhase 2 also hardcodes minsky-mcp as its Railway API test subject and fails with \"unexpected for a live service\" when no deployments come back. That is a poor subject now that the PR declares the hosted app gone.\n\n`docs/deploy-minsky-railway.md` still recommends this script as the local smoke test.\n\n**Fix:** apply `isLoopbackUrl` in `runHealthPhase` and report `skip`. Point Phase 2 at a service whose `platform` is `\"railway\"`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/post-deploy-health-monitor.ts",
+   "line": 1654,
+   "summary": "The health monitor's probe logic changed, but the PR body has no live-run output for the monitor.",
+   "details": "The diff changes `checkService` (loopback URLs are no longer probed), the recovery-check gating, and the `main()` status output (new `UNOBSERVED` branch). This script probes external systems, so its change needs redacted live-run evidence in the PR body.\n\nThe `## Live verification` section covers only `scripts/verify-deploy.ts`. The added unit tests cover `scoreService` and `isLoopbackUrl`. They cannot cover the wiring in `checkService` and `main()`, because the script calls `main()` at module scope and cannot be imported by a test. Nothing shown demonstrates that:\n\n- minsky-mcp prints `UNOBSERVED` and raises no alert, or\n- the tunnelled reviewer is still probed, as the PR claims.\n\n**Fix:** run the monitor with `DRY_RUN=true` (or `gh workflow run post-deploy-health-monitor.yml -f dry_run=true` on this branch) and paste the redacted minsky-mcp and reviewer sections."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/mcp/health-payload.ts",
+   "line": 139,
+   "lineEnd": 145,
+   "summary": "The new JSDoc on `commit` describes semantics the implementation explicitly rejects.",
+   "details": "The comment says `commit` is the \"Git HEAD of the Minsky checkout when this process started\". `resolveLoadedBuildCommit` in `src/mcp/source-freshness.ts` exists because that is wrong for bundles: it returns the launcher-recorded build stamp, which can lag HEAD at start after a failed rebuild. The contract's `$runtimeIdentityNote` and `docs/local-mcp-daemon.md` both state the correct meaning, so the type's own doc is the outlier.\n\nThe header of `packages/domain/src/deployment/local/adapter.ts` repeats the same wording (\"`commit` (git HEAD when it started)\"). The test title \"omits `commit` when git could not answer at boot\" does too.\n\n**Fix:** describe it as the commit the loaded build was made from, omitted when unknown."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/verify-deploy.ts",
+   "line": 197,
+   "lineEnd": 202,
+   "summary": "Removing `looksLikeMissingCredentials` left its JSDoc attached to `fail()`.",
+   "details": "The block beginning \"Railway credentials come from `~/.railway/config.json`... Recognise it by shape.\" now sits directly above `function fail(message: string): never`, which it does not describe.\n\n**Fix:** move the rationale to `isRailwayCredentialError` in `scripts/lib/deploy-credential-error.ts`, whose own doc lacks the explanation of why the error is recognised by shape, or delete it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/minsky-mcp/deploy.config.ts",
+   "line": 17,
+   "lineEnd": 18,
+   "summary": "The comment says the Railway block is \"kept, unread\", but the deploy workflow reads it on every main deploy.",
+   "details": "The \"Trigger Railway redeploy\" step in `.github/workflows/deploy-minsky-mcp.yml` greps this file for `projectId`, `environmentId` and `serviceId`, and exits 1 on a mismatch. Its shared-tag coverage guard also greps for the `image:` line. `scripts/verify-deploy-redeploy-coverage.ts` depends on the same text.\n\nSomeone who trusts \"unread\" and tidies the block away would fail the deploy job, which also redeploys `minsky-ops`. The PR defers retiring that workflow, so the dependency remains.\n\n**Fix:** say the deployment adapter does not read the block, but `deploy-minsky-mcp.yml` still asserts against it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "services/minsky-mcp/deploy.config.ts",
+   "line": 51,
+   "summary": "`workingDirectory: \".\"` makes the restart instruction read \"update the checkout that holds `.`\".",
+   "details": "`LocalRestartRequiredError` and `loadLocalRestartHints` both interpolate `workingDirectory` into \"update the checkout that holds `<dir>`\". For the reviewer that yields `services/reviewer`. Here it yields `.`, which names nothing and could be read as the caller's current directory, often a session workspace rather than the daemon's checkout.\n\nUpdating the wrong checkout and restarting leaves the daemon on the old commit. The SC2 test asserts only the timestamp and the command, so it does not notice.\n\n**Fix:** render `.` as something like \"the main Minsky checkout the daemon runs from\"."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/hooks/deploy-verification-after-merge.test.ts",
+   "line": 379,
+   "summary": "minsky-mcp now receives the hook's local-target text, which says nothing deploys it on merge.",
+   "details": "This assertion confirms that minsky-mcp now goes through `renderLocalTargetLines` in `.minsky/hooks/deploy-verification-after-merge.ts`. That text says \"NOTHING deploys them on merge\" and tells the agent to ask the operator before restarting.\n\nFor this daemon the PR says otherwise elsewhere: it restarts itself once its checkout moves and a server source file changed. The PR corrected this wording in the adapter's error message but not in the hook, so agents get two different accounts after a merge. The `LocalDeploymentConfig` doc in `packages/shared/src/deployment/config.ts` has the same problem (\"published through a tunnel\", \"Nothing restarts it on merge\").\n\n**Fix:** use the adapter's new phrasing in the hook, and mention the self-restart."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/post-deploy-health-monitor.ts",
+   "line": 1652,
+   "summary": "NEEDS VERIFICATION: are there open monitor P0s for minsky-mcp that can no longer auto-close?",
+   "details": "The new comment notes that `not-applicable` \"observes no recovery\". P0s and asks are retired only through `observedRecoveredClasses(result.summary)`. Every minsky-mcp check is now permanently `not-applicable`, so any issue already open for it can never be auto-closed.\n\nOne is plausible: the PR says the hosted URL has been answering 404, which the monitor reports as `health-down`. I could not check the repository's open issues.\n\nIs there an open `[P0] minsky-mcp: ...` issue or matching ask? If so, close it by hand when this merges and mention that in the PR."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 648488,
+  "completionTokens": 10599,
+  "cachedTokens": 469883,
+  "totalTokens": 659087
+ }
+}

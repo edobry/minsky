@@ -1,0 +1,88 @@
+{
+ "pr": 2117,
+ "merge": "1ce11d6ad6c8dfc1b67b40b859c929aaed48bb7e",
+ "run": 1,
+ "at": "2026-12-23T03:36:14.460Z",
+ "seconds": 76,
+ "files": 14,
+ "additions": 1260,
+ "deletions": 23,
+ "diffChars": 60957,
+ "event": "REQUEST_CHANGES",
+ "summary": "The design is sound, and reusing `evaluateBunTestSummary` and the shared `ROOTS` scope is the right approach, but three defects need fixing before merge. The sibling heuristic selects tests under `src/cockpit/web/**` and `services/**`, which the root runner excludes, and runs them without their required setup, so ordinary cockpit and reviewer commits would be blocked. The staged-file lookup also passes the gate when `git diff` fails, and `--diff-filter=ACM` silently skips renamed files. The remaining findings are non-blocking or pre-existing. No task spec was available and I could not execute tests, so the bun behavior in the first finding is reasoned from `bunfig.toml`, `package.json` and the gate code.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/find-related-tests.ts",
+   "line": 374,
+   "lineEnd": 384,
+   "summary": "The self/sibling heuristic selects tests the root runner excludes (`src/cockpit/web/**`, `services/**`), and the gate then runs them with the wrong setup, so valid commits are blocked.",
+   "details": "Step 1 deliberately bypasses `shouldExclude`. The comment justifies this for `src/mcp`, but the code applies it to every entry in `EXCLUDE_DIR_PREFIXES`, including `src/cockpit/web` and `services`. `scripts/run-related-tests.ts` only special-cases `src/mcp/`. Everything else goes to `bun test --preload ./tests/setup.ts ...` from the repo root.\n\n**Concrete case:** stage `src/cockpit/web/widgets/BasicHealth.tsx`.\n- Its sibling `BasicHealth.test.tsx` exists at HEAD, so it is selected as a regular file.\n- `bunfig.toml` says these tests \"require a DOM environment (happy-dom) via tests/dom-setup.ts\" and lists the directory in `pathIgnorePatterns`. `package.json` runs them through `test:components` with an extra `--preload ./tests/dom-setup.ts`.\n- The new runner never loads that preload, and `tests/setup.ts` does not register a DOM.\n\nI could not execute bun here, but both possible outcomes are wrong:\n1. If bun honours `pathIgnorePatterns`, no test runs and there is no `Ran N tests across M files` line. `evaluateBunTestSummary` then fails closed and the commit is blocked.\n2. If bun loads the file, `@testing-library/react` renders without `document`, the tests fail, and the commit is blocked.\n\nIn a mixed commit under outcome 1, the excluded files are silently dropped while the success message still lists them as \"passed\".\n\nThe same applies to `services/reviewer/src/*.ts`, where nearly every file has a sibling test. `bunfig.toml` says those packages are excluded from the root runner and have their own test commands.\n\nThis pushes cockpit and reviewer contributors towards `MINSKY_SKIP_RELATED_TESTS=1` or `--no-verify`, the anti-pattern this PR aims to avoid.\n\n**Fix:** either drop files matching `shouldExclude` unless they are under `src/mcp/`, or route each class to its proper runner (DOM preload for cockpit-web, service cwd for `services/*`). Add tests for a changed `src/cockpit/web/x.tsx` and a changed `services/x/src/y.ts`. The current tests only cover the `src/mcp` exclusion."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/run-related-tests.ts",
+   "line": 43,
+   "lineEnd": 49,
+   "summary": "`getStagedFiles()` ignores git's exit code, so a failed `git diff` is reported as \"no staged files\" and the gate passes.",
+   "details": "`Bun.spawnSync([\"git\", \"diff\", \"--cached\", ...])` returns a non-zero `exitCode` with empty stdout when git fails (for example a corrupt index or an unusable `GIT_DIR`). The function decodes only stdout, so it returns `[]`. The main block then prints `no staged files -- nothing to check.` and calls `process.exit(0)`. Captured stderr is discarded.\n\nThis contradicts the PR's central claim that the gate is fail-closed. It also differs from the existing hook code: `runCompletionManifestRegen` in `src/hooks/pre-commit.ts` explicitly fails closed on git-plumbing errors.\n\n**Fix:** check `proc.exitCode !== 0` and throw an error that includes stderr, so the script exits non-zero. The CLI block in `scripts/find-related-tests.ts` (lines 426-430) duplicates this code with the same defect. Export one shared helper and use it in both places."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/run-related-tests.ts",
+   "line": 44,
+   "summary": "`--diff-filter=ACM` omits renamed files, so a rename with edits gets no related-test run.",
+   "details": "Git's rename detection is on by default for `git diff`, so a staged `git mv a.ts b.ts` plus edits is reported with status `R`. `ACM` filters it out. If that is the only staged change, the gate prints \"no staged files\" and passes, even though the content changed and importers may be broken.\n\nRenames are among the changes most likely to break dependents, and the gate gives no indication that it skipped them. Neither the design doc nor the PR description lists this as an accepted gap.\n\n**Fix:** use `--diff-filter=ACMR` (`--name-only` prints the new path), or pass `--no-renames` so the new path appears as `A`. Apply the same change in the duplicated call at `scripts/find-related-tests.ts:426`. Deleted modules are also invisible to the gate, because `findRelatedTestFiles` drops nonexistent paths. Document that limitation if it is intended."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/find-related-tests.ts",
+   "line": 96,
+   "summary": "The import scanner misses side-effect imports such as `import \"./x\"`.",
+   "details": "The three patterns match `from \"x\"`, `require(\"x\")` and `import(\"x\")`. A bare `import \"./register\";` matches none of them, so a file imported only for its side effects has no reverse edge and its dependents' tests are not selected. The module documents under-inclusion as accepted in general, but its list of matched forms does not mention this omission.\n\nAdding `/\\bimport\\s+[\"']([^\"']+)[\"']/g` with one test case would close it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-related-tests.ts",
+   "line": 55,
+   "summary": "NEEDS VERIFICATION: can related tests that call real git inherit the commit's `GIT_*` environment and touch the repository being committed?",
+   "details": "Git sets variables such as `GIT_INDEX_FILE` for pre-commit hooks. The environment is forwarded unchanged through `src/hooks/related-tests-check.ts` (`...process.env`) and again in `runBunTest`. A selected test that runs real `git` in a temporary directory could then act on the outer repository's index.\n\nI did not verify whether any test in `ROOTS` runs real git without clearing these variables. If one does, strip `GIT_DIR`, `GIT_INDEX_FILE` and `GIT_WORK_TREE` from the environment passed to `bun test`. The mapping step's `git diff --cached` still needs them."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/run-tests-main.ts",
+   "line": 110,
+   "summary": "Child stdin changed from `inherit` to `ignore` for the main suite runner, which is a runtime change described as a type fix.",
+   "details": "The PR describes this as fixing a \"pre-existing `stdio` type error\". It also changes behavior: the spawned `bun test` no longer receives stdin. The file header says extra arguments such as `--watch` are forwarded, so any interactive use through this script loses keyboard input.\n\nThe effect is probably small, but it should be stated as a deliberate behavior change. Otherwise, fix the typing without altering the stdin mode."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/fast-related-test-gate.md",
+   "line": 108,
+   "lineEnd": 112,
+   "summary": "The `src/mcp/**` tradeoff bullet has broken Markdown, with misplaced backticks and a stray escape.",
+   "details": "The bullet reads ``**`src/mcp/**`exclusion ... mirrors`scripts/run-tests-main.ts`'s own exclusion`` and later `` `src/mcp/\\*.test.ts` ``-style escaped text (`src/mcp/\\*.ts`). Spaces around code spans are missing and the continuation lines lost their indentation. It appears the formatter misread the `**` inside the bold code span.\n\nRewriting the lead-in without bold around the glob, for example \"The `src/mcp` directory is excluded from...\", avoids the problem."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/scripts/run-related-tests.test.ts",
+   "line": 30,
+   "summary": "The PR description's test counts do not match the submitted files.",
+   "details": "The description claims 18 tests in `find-related-tests.test.ts` and 8 in `run-related-tests.test.ts`. The diff contains 25 and 6 respectively. The execution evidence therefore appears to predate the current commit, at least in part. Please refresh the counts and the pasted run output so the evidence describes the code being merged."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/testing.md",
+   "line": 101,
+   "summary": "`docs/testing.md` still says pre-commit runs the entire unit suite, which has been false since mt#2716.",
+   "details": "The \"Pre-commit Hook Integration\" section says the hook \"Runs all 1,400+ unit tests with zero failure tolerance\", and the Unit Tests section says \"Always runs on every commit (mandatory quality gate)\". mt#2716 made both statements false before this PR. This PR now defines what pre-commit actually runs, so it is a natural place to correct them and link to `fast-related-test-gate.md`.\n\nThe header of `scripts/run-tests-gated.ts` also says \"Pre-commit keeps only fast static checks\", which this PR makes out of date."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 238683,
+  "completionTokens": 9607,
+  "cachedTokens": 147909,
+  "totalTokens": 248290
+ }
+}

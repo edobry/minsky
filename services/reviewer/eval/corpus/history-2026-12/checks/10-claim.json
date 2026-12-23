@@ -1,0 +1,29 @@
+{
+ "id": 10,
+ "variant": "claim",
+ "pr": 4046,
+ "at": "2026-12-23T07:17:54.477Z",
+ "seconds": 36,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | `isOpsDaemonHealthBody` (src/commands/ops/local-daemon.ts:52-57) has no production caller that I found in the merged code, only src/commands/ops/local-daemon.test.ts, whose comment says the deployment check identifies the daemon from this body. That is untrue: `observe()` in packages/domain/src/deployment/local/adapter.ts accepts any 2xx answer, and `readReportedRuntime` in packages/domain/src/deployment/reported-runtime.ts never reads `service` or `host`. The effect is small, because a wait with `notBefore` or `expectCommitSha` still rejects a body without a start time or commit, so a false SUCCESS needs a foreign program answering `/health` on port 48767 and a call without those arguments. The deleted cockpit modules could not be read at the merge commit, so the earlier caller is inferred from the diff and file list.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/ops/local-daemon.ts",
+   "line": 52,
+   "lineEnd": 57,
+   "side": "RIGHT",
+   "summary": "`isOpsDaemonHealthBody` is now used only by its test, and the deployment check that the test comment credits with identifying the daemon does not check identity.",
+   "details": "In the merged code I found `isOpsDaemonHealthBody` used only in `src/commands/ops/local-daemon.test.ts`. The cockpit handover and ops route modules were deleted by this change. The test comment says \"The tray and the deployment check identify the daemon from this body\", but `observe()` in `packages/domain/src/deployment/local/adapter.ts` accepts any 2xx answer from the health URL as SUCCESS. It reads only commit, start time, schema and pid through `readReportedRuntime`, and never `service` or `host`.\n\nThe effect is small. `deployment_wait-for-latest` with `notBefore` or `expectCommitSha` still rejects a body that lacks a start time or commit. A wrong SUCCESS therefore needs a foreign program on 127.0.0.1:48767 answering `/health` with 2xx, plus a bare status read or a wait without those arguments. The manual script `scripts/verify-ops-loops-local.ts` still asserts `service`.\n\nFix: either assert the service identity in the local adapter, or remove the helper and correct the test comment."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 351537,
+  "completionTokens": 4167,
+  "cachedTokens": 232566,
+  "totalTokens": 355704
+ }
+}

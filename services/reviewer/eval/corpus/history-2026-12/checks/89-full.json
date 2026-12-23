@@ -1,0 +1,19 @@
+{
+ "id": 89,
+ "variant": "full",
+ "pr": 4113,
+ "at": "2026-12-23T07:09:39.253Z",
+ "seconds": 11,
+ "verdict": "FALSE",
+ "kind": "test-does-not-test",
+ "event": "APPROVE",
+ "summary": "VERDICT: FALSE | KIND: test-does-not-test | The literal at tests/scripts/publish-manifest.test.ts:91 is indeed not linked to DEFAULT_AOT_OUTFILE, but the claimed result, that changing the default leaves every check green, is untrue. The parseArgs test \"defaults to the dist outfile without verification\" in scripts/build-aot.test.ts expects parseArgs([]) to equal { outfile: \"dist/minsky-aot\", verify: false }, and parseArgs in scripts/build-aot.ts takes that value from DEFAULT_AOT_OUTFILE, so changing the constant alone fails that test. In the merged code the constant, the package.json exclusion \"!dist/minsky-aot\" and the manifest test all agree, and removing the exclusion fails the manifest test. What remains is a maintainability preference: someone would have to change the default and also update the failing pin without updating the package exclusion.",
+ "findings": [],
+ "fileToolCalls": 8,
+ "usage": {
+  "promptTokens": 114816,
+  "completionTokens": 1278,
+  "cachedTokens": 61832,
+  "totalTokens": 116094
+ }
+}

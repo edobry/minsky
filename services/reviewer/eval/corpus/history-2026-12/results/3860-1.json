@@ -1,0 +1,57 @@
+{
+ "pr": 3860,
+ "merge": "e35c1886b162b586b983d5f3200766831519d2b0",
+ "run": 1,
+ "at": "2026-12-23T03:26:21.690Z",
+ "seconds": 26,
+ "files": 6,
+ "additions": 63,
+ "deletions": 138,
+ "diffChars": 13523,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues. I compared all six converted call sites with the `requireSqlDatabase` source: provider lookup, null handling and both error messages are equivalent, and the calls in `authorship.ts` and `provenance.ts` stay inside their existing `try` blocks, so failure logging is preserved. Four non-blocking findings remain: per-site labels are not pinned by tests, the new test header overstates its coverage, two module headers describe a check that has moved to the helper, and the description says seven blocks where the diff has six. I did not run the tests, and no task spec was available to check scope against. The PR can proceed.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/missing-persistence.test.ts",
+   "line": 39,
+   "lineEnd": 44,
+   "side": "RIGHT",
+   "summary": "The label passed at each converted call site, the only per-site value in this refactor, is not pinned by any test.",
+   "details": "The new cases only exercise the missing-`persistence` branch, whose message does not contain the label. `resolve-sql-database.test.ts` checks label interpolation only with `transcripts.*` labels. A copy-paste error such as `requireSqlDatabase(context, \"observability.reviewer-cost\")` inside `reviewer-events.ts`, or a change to the irregular `\"Authorship recomputation\"` label, would pass every test.\n\nI compared all six labels against the deleted strings and they are correct today, so this is a regression-coverage gap and not a defect.\n\nSuggested change: add a `label` field to `CASES` and a second container whose provider returns `null` from `getDatabaseConnection()`, then assert the rejection contains `${label} requires a PostgreSQL backend`. The thrown error is already the observable, so no spying is needed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/missing-persistence.test.ts",
+   "line": 2,
+   "lineEnd": 5,
+   "side": "RIGHT",
+   "summary": "The test file header implies coverage of every `requireSqlDatabase` consumer, but the table is a hand-picked list of four commands.",
+   "details": "The header says \"Every command that resolves its database through `requireSqlDatabase` must reject...\" and that this file \"covers the commands that have no other command-level test\". `src/adapters/shared/commands/transcripts.ts` also calls `requireSqlDatabase(context, \"transcripts.ingest\")`, and it is neither in `CASES` nor mentioned. A reader could conclude that all consumers are covered here.\n\nSuggested change: limit the wording to the commands converted in mt#5291."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/authorship.ts",
+   "line": 9,
+   "lineEnd": 15,
+   "side": "RIGHT",
+   "summary": "The `DI assumption` headers in `authorship.ts` and `provenance.ts` still describe an inline `context.container?.has(\"persistence\")` check that this PR moved out of both files.",
+   "details": "Both module headers refer to \"all commands in both `authorship.ts` and `provenance.ts` that check `context.container?.has(\"persistence\")`\". After this change neither file contains that expression outside the comment, because the check lives in `resolve-sql-database.ts`. The same text is at `src/adapters/shared/commands/provenance.ts:13-20`.\n\nThe architectural point still holds indirectly, so this is comment drift and not a behavior problem. It does contradict the PR's \"comments accurate\" claim. Suggested change: point both headers at `requireSqlDatabase`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/authorship.ts",
+   "line": 94,
+   "side": "RIGHT",
+   "summary": "The PR description says seven blocks were replaced, but it names six commands and the diff converts six.",
+   "details": "The diff converts `authorship.get`, `authorship.recompute`, `provenance.get`, `guard-events.ingest`, `observability.reviewer-cost` and `observability.reviewer-events`. That is six sites, and the description's own list also has six entries.\n\nI read all five changed files at HEAD and found no remaining hand-rolled lookup in them, so \"seven\" looks like a miscount. Was a seventh site intended in another file? If not, correct the description. No task spec was available to settle this."
+  }
+ ],
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 139472,
+  "completionTokens": 3144,
+  "cachedTokens": 82441,
+  "totalTokens": 142616
+ }
+}

@@ -1,0 +1,54 @@
+{
+ "pr": 4290,
+ "merge": "0c2b7d3764858e37b178104c713f118a22e150d3",
+ "run": 3,
+ "at": "2026-12-23T03:17:05.742Z",
+ "seconds": 50,
+ "files": 7,
+ "additions": 46,
+ "deletions": 5,
+ "diffChars": 13544,
+ "event": "REQUEST_CHANGES",
+ "summary": "The rule change addresses a real failure, and `refs_status` does return a `link` for all five entity types when `mcp.entityLinks` is configured. However, the turn-end scanner recognises only `minsky://` links. A web-linked `ask#N` / `mem#N` / `ws#N` that is missing from the display map is therefore flagged as unclickable, and the agent is told to write the `minsky://` form this PR forbids. That needs fixing before merge. Three non-blocking points cover surface detection that names only the desktop app, missing guidance for absent or bridge-form links, and older bullets that still give the opposite instruction. No task spec was provided, so no criteria were verified, and the tap on a physical phone remains deferred by the author.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 72,
+   "side": "RIGHT",
+   "summary": "The Stop-hook scanner recognises only `minsky://` links, so a message that follows this new rule can be flagged as unlinked and the agent told to write `minsky://`.",
+   "details": "The new section tells an agent in a Claude app chat to write `[mem#728](https://<cockpit>/...)` and \"never write `minsky://`\". The turn-end observer that enforces linking was not updated and contradicts this.\n\n**Evidence (both files read at HEAD):**\n- In `.minsky/hooks/bare-entity-ref-scan.ts`, `collectLinks()` and `collectLinkLabelRanges()` both match only `/\\[([^\\]]*)\\]\\(minsky:\\/\\/([a-z]+)\\/([^)\\s]+)\\)/gi`. An `https://` link is invisible to them, so `insideMatchingLabel` is false for a correctly web-linked `ask#N` / `mem#N` / `ws#N`.\n- If the display map does not hold that id, `scanMessage()` pushes a flagged `bare-short-id` with the reason \"link it yourself; nothing downstream will\". This happens for a just-minted id, or when no cockpit is refreshing the map.\n- In `.minsky/hooks/turn-end-bare-ref-scan.ts`, `formatBareRefAdvisory()` then injects: `Link them ... before ending the turn: [ask#N](minsky://ask/<uuid>), [mem#N](minsky://memory/<uuid>)`.\n\n**Failure scenario:** an agent in the desktop app creates an ask and closes with `[ask#9001](https://<cockpit>/...)`, as the new rule requires. The id is not in the map yet, so the guard says the reader cannot click the ref and prescribes the `minsky://` form. The agent either spends an extra turn or rewrites the link into the form the phone refuses, which is the defect this PR exists to fix.\n\nThe PR says only that `entity-linkify.test.ts` passes with the hook unchanged. It does not mention this second consumer of the link format.\n\n**Suggested fix:** have the scanner treat a short id inside the label of an `http(s)` markdown link as linked, and make the advisory's remedy offer the returned `link` for Claude app chats. Add `scanMessage` cases that assert on the returned `flagged` array for a web-linked short id with no map entry."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 72,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: do the recognition criteria cover chats started on the phone, or terminal sessions read from the Claude mobile app?",
+   "details": "The failure was observed in the Claude **Android** app. The recognition test names only the **desktop** app: a system prompt mentioning \"the Claude desktop app or its Code tab\", or `CLAUDE_CODE_ENTRYPOINT` equal to `claude-desktop`. The paragraph then ends with \"Terminal sessions keep `minsky://`\".\n\nThe rationale doc says \"An agent cannot tell which device a chat will be read on, so the rule covers every Claude app chat\", which is broader than the test the agent is given. A session started from the mobile app, or a terminal session viewed remotely in it, might match neither criterion and still emit refused links.\n\nI could not verify which entrypoint values or prompt text those surfaces produce. Please check, then either widen the criteria or list the uncovered surfaces under Known limits."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 72,
+   "side": "RIGHT",
+   "summary": "The new section does not say what to do when no `link` is returned, or that a bridge-form `link` is a dead end on a phone.",
+   "details": "The section says to link every entity to the returned `link` and never write `minsky://`. Two configurations are not handled, and this rule also ships to other projects through `packages/domain/src/rules/corpus/`.\n\n1. **No `mcp.entityLinks` configured.** `buildEntityLink()` returns `undefined`, so there is no `link`. The \"leave the ref bare\" fallback appears only in the next section, scoped to Notion, GitHub, Slack and email.\n2. **Only `bridgeUrl` configured.** `link` is then `/r/<type>/<id>`. The header of `src/adapters/shared/entity-links.ts` says the bridge form \"hands off to `minsky://` and is a dead end there\", meaning on a device with no scheme handler, such as a phone.\n\nThe new rationale text (`docs/rules-rationale/cockpit-deeplinks.md:40-42`) says the link is \"built from `mcp.entityLinks.cockpitUrl`\" and omits the bridge case. Suggest one sentence in the rule (\"no `link`: leave the ref bare\") and a rationale note that phone use needs `cockpitUrl`, not only `bridgeUrl`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": ".minsky/rules/cockpit-deeplinks.mdc",
+   "line": 14,
+   "side": "RIGHT",
+   "summary": "Unqualified instructions elsewhere in the same rule still tell a Claude app agent to do the opposite.",
+   "details": "The intro and the new section carve out Claude app chats, but the `## Format rules` bullets between them were left as they were:\n\n- \"**Task and PR refs linkify themselves on Claude Code (mt#2565) — write the clean bare ref.**\" The desktop Code tab is Claude Code, and the new section says to hand-link these refs.\n- \"**No host or port in the link.** ... This governs terminal/chat/cockpit emission\". This names chat explicitly. Its exception for surfaces that reject the scheme rescues the new case only by inference.\n- The bridge section still ends with \"`minsky://` stays canonical everywhere else.\"\n\nThe new section does override the first bullet explicitly, so this is a clarity risk rather than an unresolved contradiction. A short \"(not in Claude app chats)\" on the first bullet, and \"terminal/cockpit\" in place of \"terminal/chat/cockpit\" on the second, would remove the competing instructions."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 251446,
+  "completionTokens": 6224,
+  "cachedTokens": 170749,
+  "totalTokens": 257670
+ }
+}

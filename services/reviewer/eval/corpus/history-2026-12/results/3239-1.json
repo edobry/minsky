@@ -1,0 +1,48 @@
+{
+ "pr": 3239,
+ "merge": "29736b19675395ca003ee496cc16387741849b81",
+ "run": 1,
+ "at": "2026-12-23T02:42:29.495Z",
+ "seconds": 58,
+ "files": 5,
+ "additions": 687,
+ "deletions": 68,
+ "diffChars": 40483,
+ "event": "REQUEST_CHANGES",
+ "summary": "The MCP payload trim is sound: it is gated on `context.interface === \"mcp\"`, leaves the CLI result untouched, and drops `message` only when it exactly matches the caller's input. One blocking defect is in the cockpit label: the status sits at the tail of a headline that is then cut to 72 characters, so a failed task with a long summary looks the same as a completed one. Separately, the documented `--amend` with no message case cannot occur, because `commitImpl` rejects empty messages, so that comment and test need correcting (non-blocking). No task spec was supplied, so no criteria were verified. The `.minsky/hooks` and `.claude/hooks` listings came back empty and I had no search tool, so I did not independently confirm the PR's claim that no other consumer reads `message` or `files`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/lib/injected-content.ts",
+   "line": 270,
+   "lineEnd": 279,
+   "side": "RIGHT",
+   "summary": "The failure status is lost whenever the notification summary is long, because it is appended to the tail and then the whole headline is truncated from the head.",
+   "details": "`taskNotificationLabel` builds `headline = \"${summaryText} (${statusText})\"`, then runs `safeTruncate(headline, 72, \"head\")`. In `packages/shared/src/safe-truncate.ts`, `\"head\"` keeps the first 72 code units, so the tail is what gets cut. The status is always at the tail.\n\nThere are two failure paths:\n\n1. **Status appended, then cut.** With a summary of 72 or more characters and `<status>failed</status>`, the ` (failed)` suffix is removed entirely. At 64 to 71 characters it is cut partway, for example `(fai…`.\n2. **Status suppressed, then cut.** The `includes` check runs against the *untruncated* summary. If the summary ends in `… failed.` past character 72, the suffix is skipped as redundant, and truncation then removes the only occurrence.\n\nIn both cases a failed task and a completed task with the same long lead text render identical rows. The function's own comment calls a task that ended some other way \"precisely the case a reader most needs to see\", and the PR description promises that `<status>` is appended when the summary does not imply it.\n\nThe tests miss this. The `(failed)` test uses a short summary, and the 200-character test uses `completed` and asserts only on length, the ellipsis and the leading words.\n\n**Suggested fix:** truncate the summary first, reserving room for the suffix. Then decide whether to append the status by checking the *shown* text:\n\n```ts\nconst shown = safeTruncate(summaryText, MAX, \"head\");\nconst clipped = shown.length < summaryText.length;\nconst needsStatus =\n  statusText !== null && !shown.toLowerCase().includes(statusText.toLowerCase());\nreturn `${noun}: ${shown}${clipped ? \"…\" : \"\"}${needsStatus ? ` (${statusText})` : \"\"}`;\n```\n\nAdd a test with a long summary and `<status>failed</status>` that asserts the label contains `(failed)`. The existing long-summary test asserts `endsWith(\"…\")`, so it will need adjusting."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/session/commit-result-transport.ts",
+   "line": 89,
+   "lineEnd": 90,
+   "side": "RIGHT",
+   "summary": "The documented `--amend` with no message case, where git reuses the previous body, cannot occur on this code path, so the comment and its test describe a nonexistent behavior.",
+   "details": "The docblock, the PR description (\"AT2\") and the test `an --amend with no supplied message keeps the body git reused` all claim that amending without a message returns the body git reused. The code does not support this:\n\n- `workflow-commands.ts` passes `(params.message as string | undefined) ?? \"\"` to `sessionCommit`.\n- `commitImpl` in `packages/domain/src/git/git-core-operations.ts` calls `validateCommitMessageFormat(message)` before running git, including for amends. That function rejects an empty message with `\"Commit message cannot be empty\"`.\n- `commitImpl` always passes `-m <message>` and never uses `--no-edit`, so git never reuses a body.\n- `CommitOperation.executeOperation` returns `message: params.message`, not text read back from git.\n\nAn amend with no message therefore throws. The test passes only because it hand-builds a result the domain layer cannot produce, so it is not evidence for AT2 end to end.\n\nThe shaping code is harmless here, so this does not block. Please remove or correct the bullet and reframe the test as a defensive case for an undefined `suppliedMessage`. If message-less amend is meant to work, that is a separate domain-layer task."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/lib/injected-content.ts",
+   "line": 438,
+   "side": "RIGHT",
+   "summary": "The comment at the `label` field says decoding must not affect the label, but its wording \"Decoding runs before this point\" conflicts with the earlier comment that decoding happens \"AFTER the label is derived\".",
+   "details": "In `matchTurnStartTagBlock`, the comment above `const content` says \"Decoding happens AFTER the label is derived, never before\". In execution order, `content` is decoded first and the label is computed later, inside the returned object. The second comment, at the `label` field, correctly says \"Decoding runs before this point\".\n\nThe behavior is correct, because the label function receives `stripped`. But the two comments contradict each other about the ordering this fix depends on. Suggest keeping one comment that states the real invariant: the label is derived from the undecoded `stripped` value, regardless of evaluation order."
+  }
+ ],
+ "fileToolCalls": 24,
+ "usage": {
+  "promptTokens": 653428,
+  "completionTokens": 7261,
+  "cachedTokens": 520220,
+  "totalTokens": 660689
+ }
+}

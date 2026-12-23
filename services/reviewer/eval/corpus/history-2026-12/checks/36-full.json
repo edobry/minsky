@@ -1,0 +1,27 @@
+{
+ "id": 36,
+ "variant": "full",
+ "pr": 4044,
+ "at": "2026-12-23T06:54:09.320Z",
+ "seconds": 20,
+ "verdict": "REAL-MINOR",
+ "kind": "logic",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: logic | In the new sqlite-snapshot-store.ts, `write` prunes on `received_at` (line 222) before the upsert, so an unchanged observation re-collected after 14 days is inserted again with a new receipt time, contrary to the snapshot-cache.ts header (lines 14-16). No upstream guard stops it: codex-source.ts, claude-source.ts and `readingsFromFrame` reject future or undated observations but not old ones, and the store tests do not re-write the same row after expiry. The effect is small because `observedAt` is preserved and `expiryOf` in assess.ts and `isFreshAt` in advice.ts compute freshness from `observedAt` and `resetAt`, so the old reading is never treated as fresh. What remains is an over-retained row and a later `receivedAt`, with storage still bounded by the row and account caps.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/sqlite-snapshot-store.ts",
+   "line": 222,
+   "summary": "Re-collecting an unchanged observation after the 14-day retention window prunes its row and re-inserts it with a new receipt time, which renews its retention.",
+   "details": "`write` runs PRUNE_EXPIRED (`received_at < nowMs - CACHE_RETENTION_MS`) before the upsert loop. Once the old row is deleted there is no conflict, so the `excluded.observed_at > capacity_reading.observed_at` guard never applies and the same observation is inserted with `received_at` set to the current receipt time. Neither the source adapters nor `readingsFromFrame` rejects old observations, so nothing upstream prevents this. It contradicts the snapshot-cache.ts header, which says re-reading an unchanged value keeps its receipt time and its expiry.\n\nThe effect is small. `observedAt` and `resetAt` are preserved, and both `assess.ts` and `advice.ts` compute freshness from them, so the reading is never treated as fresh and cannot produce a definite fit. The row and account caps still bound storage.\n\nSuggested fix: base retention on `observed_at` in the prune and the select, or skip readings observed before the cutoff. Add a test that re-writes the same row after CACHE_RETENTION_MS."
+  }
+ ],
+ "fileToolCalls": 14,
+ "usage": {
+  "promptTokens": 142873,
+  "completionTokens": 2481,
+  "cachedTokens": 62108,
+  "totalTokens": 145354
+ }
+}

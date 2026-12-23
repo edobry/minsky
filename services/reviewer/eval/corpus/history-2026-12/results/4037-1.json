@@ -1,0 +1,84 @@
+{
+ "pr": 4037,
+ "merge": "cd955a3eba43b2ac8ed2ff08e051f18e2296e711",
+ "run": 1,
+ "at": "2026-12-23T02:55:48.471Z",
+ "seconds": 74,
+ "files": 8,
+ "additions": 2029,
+ "deletions": 0,
+ "diffChars": 77740,
+ "event": "REQUEST_CHANGES",
+ "summary": "The module is well structured, and account isolation, whole-frame rejection and epoch reclassification are tested, but two state defects can produce wrong capacity readings. The first undated reading is pinned as current, so a source without timestamps can keep showing 46.8% and `not-exhausted` after it reports 100%. Future `observedAt` or `confirmedAt` values are also accepted, which can keep a bad reading `fresh` or push all real readings into history. Both need a fix and regression tests before merge. The non-blocking findings cover null readings masking known values, reset evidence identity, unbounded history, malformed containers and adoption; no task spec was available, so I reviewed against the PR description only.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/derive-state.ts",
+   "line": 160,
+   "lineEnd": 166,
+   "side": "RIGHT",
+   "summary": "The first undated reading is pinned as current forever; every later undated reading goes to history, so the view reports an outdated percentage and exhaustion.",
+   "details": "`canHold` requires `record.undated === null`. Once one undated reading is held, any later, different undated reading goes to `toHistory(record, obs, \"undated\")`, even when no dated reading and no epoch boundary exist.\n\n**Failure scenario**\n1. A source never supplies `observedAt`, an input this PR explicitly supports.\n2. A frame received at T0 reports 46.8%.\n3. A frame received at T0+1h reports 100%.\n4. `currentOf` falls back to `record.undated`, so the view still returns `usedPercent: 46.8` and `exhaustion: \"not-exhausted\"`. `reported` is `true`, because the latest answer named the key.\n\nThe allowance stays at its first value until a dated reading or a reset arrives. A reset then clears it to `null`. `freshness: \"unknown\"` does not reveal this, because `exhaustion` is documented as an independent dimension. If a second source also reports undated values, it never appears in `sources`.\n\nThis also contradicts the module's stated rule. The header sends an undated reading to history \"while a dated one exists\", and `AllowanceRecord.undated` is documented as held \"only while no dated reading and no epoch boundary exist\". Neither says the first undated reading wins. The tests cover a single undated reading, undated after dated, and undated after a boundary, but never two successive undated readings.\n\n**Suggested fix:** when no dated reading or boundary exists, let the undated reading with the later `receivedAt` replace the held one, and move the old one to history. This orders receipts without filling `observedAt`. Define the tie case. Also handle a value that returns to an earlier level (46.8, 50, 46.8): `holds()` ignores `receivedAt` and would drop the third reading as a replay. Add tests for successive undated readings in both arrival orders."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/capacity/normalize.ts",
+   "line": 77,
+   "lineEnd": 79,
+   "side": "RIGHT",
+   "summary": "Future `observedAt` and `confirmedAt` values are accepted, so one bad timestamp can pin a wrong reading as current and `fresh`, or push all real readings into history.",
+   "details": "Validation only checks that `observedAt` is finite (line 77) and that `confirmedAt` is finite (line 97). Neither is compared with `frame.receivedAt`, although a measurement or confirmation cannot postdate its own receipt beyond clock skew. The resulting state is sticky.\n\n**Future `observedAt`:** suppose a reading is stamped one day ahead.\n- `applyObservation` stores it in `latestBySource`.\n- Every correct reading from that source for the next day fails the `existing.observedAt >= obs.observedAt` check and is filed as `superseded`.\n- `currentOf` also prefers it over all corroborating sources.\n- `toView` only tests `assessedAt >= expiresAt`, so the allowance reads `fresh` for that day plus the horizon, capped only by `resetAt`. That defeats the PR's freshness guarantee.\n\n**Future `confirmedAt`:**\n- `applyReset` appends the boundary, and all real readings then have `epoch < boundaries.length`.\n- They go to history as `pre-epoch`, and the view shows `usedPercent: null` until the clock passes the bad boundary.\n- Genuine reset evidence confirmed before that boundary is discarded, because boundaries only append.\n\nThe module says it validates because runtime values \"may still be malformed\", and `receivedAt` is available here without reading a clock.\n\n**Suggested fix:** reject the frame as `malformed-reading` or `malformed-reset` when the timestamp exceeds `receivedAt` plus a small, explicit skew tolerance. Add a test for each field."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/assess.ts",
+   "line": 47,
+   "lineEnd": 51,
+   "side": "RIGHT",
+   "summary": "A newer reading with `usedPercent: null` hides a known value from a corroborating source.",
+   "details": "`currentOf` selects only by `observedAt`. If `codex-native` reports 100% at T0 and `codex-cli` reports `usedPercent: null` at T0+1s, the view returns `usedPercent: null` and `exhaustion: \"unknown\"`, while `sources` lists both. A reading that carries no utilization has erased a one-second-old exhausted signal.\n\nThe existing null test uses a single source, so this case is not pinned. Is this intended? If not, prefer the latest reading with a non-null percentage and fall back to a null one only when no source has a value. Otherwise, document the choice and test it."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/derive-state.ts",
+   "line": 134,
+   "lineEnd": 138,
+   "side": "RIGHT",
+   "summary": "Epoch count depends on the arrival order of reset evidence, and a later re-confirmation of the same reset counts as a second reset.",
+   "details": "`applyReset` identifies a reset only by whether `confirmedAt` is greater than the last boundary. This has two consequences:\n\n- **Out-of-order evidence:** if genuine resets B1 < B2 arrive as B2 then B1, B1 is dropped. The epoch ends at 1 instead of 2, and readings from between B1 and B2 share epoch 0 with those before B1. That weakens the claim that history \"keeps window identity across consecutive resets\".\n- **Re-confirmation:** if two sources confirm the same reset one second apart, the epoch advances twice. A post-reset reading observed between the two confirmations moves to history. This can happen within one frame, since `assertUniquePerSource` checks readings but not `resets`.\n\nThe append-only behavior is documented, and the replay and older-evidence cases are tested, so this is a question about the evidence contract. Is `confirmedAt` guaranteed to be stable per reset and delivered in order? If so, state that on `RawResetEvidence`. If not, the evidence needs a reset identity."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/derive-state.ts",
+   "line": 101,
+   "lineEnd": 108,
+   "side": "RIGHT",
+   "summary": "`history` and `quarantine` grow without limit and are scanned or copied on every update.",
+   "details": "Each poll with a new `observedAt` appends the previous reading to `history`, even when the percentage is unchanged. `holds()` then scans the full history for each new reading, and `toHistory` copies the array. Total work is therefore quadratic in the number of polls. `withQuarantine` (line 239) has the same shape for a collector that stays anonymous.\n\nThere is also a replay gap in quarantine. Identity is checked before `receivedAt` is validated, so an anonymous frame with `receivedAt: NaN` is stored. Because `NaN === NaN` is false, each replay appends another entry.\n\nThis PR has no repeating caller, so it does not block. Set a retention rule before a live collector is connected."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/normalize.ts",
+   "line": 139,
+   "lineEnd": 147,
+   "side": "RIGHT",
+   "summary": "Structurally malformed frames throw a `TypeError` instead of returning a rejection.",
+   "details": "The comment at line 35 says frames come from untyped collectors and are re-checked at runtime, but container shapes are not checked. A bound, complete frame with `readings` missing throws at `frame.readings.length` when offline, or at `frame.readings.map` when answered. A `null` element throws inside `toObservation`. The `catch` rethrows anything that is not a `FrameRejection`.\n\nIn `applyFrames`, one such frame aborts the whole fold and loses the results of valid frames in the batch. The declared types forbid these shapes, so this is a robustness gap. Checking `Array.isArray(frame.readings)` and that each element is an object, then returning `malformed-frame` or `malformed-reading`, would match the stated contract."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/capacity/assess.ts",
+   "line": 97,
+   "side": "RIGHT",
+   "summary": "The new capacity exports have no production consumer in this PR.",
+   "details": "The PR adds more than 10 exports, including `applyFrame`, `applyFrames`, `normalizeFrame`, `assessAccount`, `lookupAllowance` and the types. In the diff, only the module itself and its tests use them. The description places collectors, CLI and MCP commands out of scope, so this is expected. I did not sweep the wider codebase for consumers. A single follow-up adoption task under mt#5500 should cover the wiring."
+  }
+ ],
+ "fileToolCalls": 7,
+ "usage": {
+  "promptTokens": 128605,
+  "completionTokens": 9136,
+  "cachedTokens": 71016,
+  "totalTokens": 137741
+ }
+}

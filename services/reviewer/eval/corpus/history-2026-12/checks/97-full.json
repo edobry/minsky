@@ -1,0 +1,29 @@
+{
+ "id": 97,
+ "variant": "full",
+ "pr": 3919,
+ "at": "2026-12-23T07:11:59.920Z",
+ "seconds": 14,
+ "verdict": "REAL-MINOR",
+ "kind": "docs-or-comment-wrong",
+ "event": "COMMENT",
+ "summary": "VERDICT: REAL-MINOR | KIND: docs-or-comment-wrong | docs/ci-check-never-ran-playbook.md lines 165-167 say no `concurrency:` group exists on `ci.yml` or `bundle-boot-smoke.yml`, but both workflow files declare a top-level `concurrency:` block that cancels superseded pull_request runs. The old bullet had the same wording inside a dated incident investigation, and §2 lines 44-46 already made the same false claim, but this change turned the bullet into a standing check. The effect is small because the bullet still correctly says a cancelled run leaves a `cancelled` record rather than zero records, and §1 (lines 23-26) has the reader confirm the current HEAD SHA before any recovery step. No code or gate behaviour depends on the sentence.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/ci-check-never-ran-playbook.md",
+   "line": 165,
+   "lineEnd": 167,
+   "side": "RIGHT",
+   "summary": "The Root cause section says neither CI workflow has a `concurrency:` group, but both declare one that cancels superseded pull_request runs.",
+   "details": "`.github/workflows/ci.yml` and `.github/workflows/bundle-boot-smoke.yml` both declare a top-level `concurrency:` block with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`. The old bullet carried the same words, but as evidence in a dated incident investigation; this change recast it as a standing diagnostic check, which is false for the current workflows. The effect is small: the same bullet still correctly says a cancelled run leaves a `cancelled` record rather than zero records, and §1 already tells the reader to check the PR's current HEAD SHA first. Suggested fix: say both workflows cancel superseded pull_request runs, and rule cancellation out by the absence of a `cancelled` record. The unchanged sentence in §2 (lines 44-46) has the same error and should be corrected with it."
+  }
+ ],
+ "fileToolCalls": 3,
+ "usage": {
+  "promptTokens": 35686,
+  "completionTokens": 1558,
+  "cachedTokens": 16400,
+  "totalTokens": 37244
+ }
+}

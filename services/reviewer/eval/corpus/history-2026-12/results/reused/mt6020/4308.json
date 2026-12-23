@@ -1,0 +1,34 @@
+{
+ "pr": "4308",
+ "merge": "f43ec989a",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/adapters/shared/commands/session/pr-create-command.ts",
+   "line": 341,
+   "lineEnd": 370,
+   "side": "RIGHT",
+   "summary": "When the session lookup throws, `composePrTitle` still discards the caller's own `params.task`, so the mismatch check is skipped and the bug this PR fixes survives on that path.",
+   "details": "`taskId = resolved.taskId || params.task` sits inside the `try`, after the `await`. If `resolveSessionContextWithFeedback` throws, the assignment never runs and `taskId` stays `undefined`, even when the caller explicitly passed `task`.\n\nFailure scenario: `task: \"mt#123\"`, `title: \"md#409: foo\"`, and a transient session-store error during this lookup.\n- `composeConventionalTitle` gets no `taskId`, skips the mismatch check, and returns `feat: md#409: foo`. That is the exact title from the PR description's bug report.\n- `createPr` then runs with that title. If the store has recovered by its own lookup, the PR is created without its task.\n- With a harmless title, the caller's scope is silently lost: `feat: foo` instead of `feat(mt#123): foo`.\n\nReachability is limited to lookups that fail here and succeed later. A session that is permanently missing should also fail in the later lookups. The task id needs no lookup to be known, though, so dropping it is avoidable.\n\nThe sibling command already fixed this defect. `executeSessionPrEdit` in `pr-edit-command.ts` guards only the resolution and then calls `pickTitleScope(params.task, resolvedTaskId, formatTaskIdForDisplay)`. Its comment (mt#4138) describes the old shape as \"discarding `params.task`, which the caller had just supplied and which needs no resolution to be known\". After this PR, create and edit still disagree on the same input.\n\nSuggested fix: keep only the resolved id inside the `try`, and choose the scope after it.\n\n```ts\nlet resolvedTaskId: string | undefined;\ntry {\n  // ...resolve...\n  resolvedTaskId = resolved.taskId;\n} catch (error) { /* warn */ }\nconst taskId = resolvedTaskId || params.task;\n```\n\nReusing the exported `pickTitleScope` would also work. The \"built without a task\" warnings should then depend on the final `taskId`, because they would be false when `params.task` is used. Please add tests with a throwing lookup and `task: \"mt#1\"`: one where `foo` becomes `feat(mt#1): foo`, and one where `md#409: foo` is refused. The current lookup-failure test passes no `task`, so it does not cover this."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/session/pr-conventional-title.ts",
+   "line": 84,
+   "lineEnd": 86,
+   "side": "RIGHT",
+   "summary": "`extractTaskIdDigits` was not given the new `taskId` parameter, so it can disagree with `extractTaskIdPrefix` for project codes outside `KNOWN_TASK_ID_PREFIXES`.",
+   "details": "`extractTaskIdPrefix(title, taskId)` now needs `taskId` to recognise a hyphenated prefix such as `zz-1:` in a session of `zz#1`. The exported wrapper `extractTaskIdDigits(title)` calls it without one, so it now returns `null` for `zz-1: foo`, where it returned `\"1\"` before this PR. `composeConventionalTitle` does not use the wrapper, so title composition is unaffected. I did not sweep the repository for other callers. Either accept and forward an optional `taskId`, or remove the wrapper if nothing uses it."
+  }
+ ],
+ "summary": "Moving title composition out of the lookup's `try` fixes the main case: when the session resolves, a mismatched prefix is refused as a `ValidationError` before anything is created. One path remains: if the lookup throws, `composePrTitle` drops the caller's explicit `params.task`, so `md#409: foo` with `task: \"mt#123\"` can still become `feat: md#409: foo`. `session pr edit` already handles this through `pickTitleScope` (mt#4138), so the fix is small and has a precedent. The narrower hyphen-prefix rule looks sound, with one non-blocking inconsistency in `extractTaskIdDigits`. No task spec was provided, and I did not sweep the repository for other callers of the title helpers or for other docs on title composition.",
+ "fileToolCalls": 11,
+ "usage": {
+  "promptTokens": 172071,
+  "completionTokens": 4209,
+  "cachedTokens": 110278,
+  "totalTokens": 176280
+ },
+ "promptChars": 67121
+}

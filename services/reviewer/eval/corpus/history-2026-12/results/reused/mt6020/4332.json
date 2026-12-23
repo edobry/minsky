@@ -1,0 +1,43 @@
+{
+ "pr": "4332",
+ "merge": "6a6de2779",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/lib/local-copy.ts",
+   "line": 295,
+   "lineEnd": 301,
+   "side": "RIGHT",
+   "summary": "If the whole sessions folder disappears mid-run, every remaining workspace is recorded as \"deleted\", the copy counts as good, and older good copies are pruned.",
+   "details": "The new guard treats `!present(entry.path)` as proof that this one workspace was deleted. `present()` (`lstatSync(..., { throwIfNoEntry: false })`) also returns false when the parent `~/.local/state/minsky/sessions` has been removed, renamed or moved.\n\n**Failure scenario**\n1. `workspaceEntries()` lists N workspaces.\n2. The sessions folder is then moved or wiped while `inParallel` is working.\n3. Each remaining entry throws `ENOENT`, reaches this catch, and becomes a note instead of a problem.\n4. `status.problems` stays empty, so `run()` marks the copy `good`. It then calls `removeCopies(expiredCopies(...))` and removes the earlier `incomplete` copy.\n\nBefore this PR the same event pushed one problem per workspace, so the run ended `incomplete` and no good copy was removed. The file header promises exactly that: \"Anything less is renamed `incomplete-…`, and no good copy is removed.\" The guard therefore drops a protection in the case where a backup matters most. `--check` would also report `ok: a recent good copy exists`. No new test covers this case.\n\n**Suggested fix:** accept the \"deleted\" reading only while the workspaces root is still there, and otherwise fall through to `problems.push`:\n\n```ts\nconst root = join(options.home, WORKSPACES_DIR);\nif (present(root) && !present(entry.path)) { ... }\n```\n\nAdd a test whose copier removes the whole `sessions()` folder during the first copy, and assert `lastResult === \"incomplete\"` and that the previous good copy survives with `keep: 1`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/lib/local-copy.ts",
+   "line": 111,
+   "lineEnd": 112,
+   "side": "RIGHT",
+   "summary": "The `.deleting` suffix is hardcoded, although `DELETING_SUFFIX` is already exported by the module that performs the rename.",
+   "details": "`beingDeleted` uses the literal `\".deleting\"`. The canonical definition is `export const DELETING_SUFFIX = \".deleting\"` in `packages/domain/src/utils/directory-jobs.ts`, next to `removeDirectory()`, which does the rename. `packages/domain/src/session/session-cleanup.ts` already imports that constant for the same check.\n\nThis is a second source of truth across a module boundary. If the suffix changes, the backup silently stops recognizing workspaces being deleted. It would go back to copying half-deleted trees or ending `incomplete`, and the new test would still pass because it hardcodes `gone.deleting` too.\n\nThe import is available: `packages/domain/package.json` exports `\"./*\": \"./src/*.ts\"`, and `scripts/backup-local-copy.ts` already imports from `@minsky/domain`.\n\n**Suggested fix:**\n\n```ts\nimport { DELETING_SUFFIX } from \"@minsky/domain/utils/directory-jobs\";\nconst beingDeleted = (name: string): boolean => name.endsWith(DELETING_SUFFIX);\n```\n\nBuild the folder name in the test with `DELETING_SUFFIX` or `deletingPath()` as well. I found no other copy of the suffix in the `scripts/lib/local-copy*.ts` files I read."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/local-copy.ts",
+   "line": 326,
+   "lineEnd": 327,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can a bundle depend on a commit that neither a branch nor a current pull request head holds?",
+   "details": "`inspectWorkspace()` excludes every commit reachable from the workspace's local GitHub remote-tracking refs, and those refs can be stale. `refs/pull/*/head` only holds each pull request's current head. Two cases still look uncovered by the new step:\n- A branch was force-pushed from another clone, so the old tip is on no ref.\n- A remote branch was deleted without ever having a pull request.\n\nIn either case the bundle fetch would still fail on a missing prerequisite commit, and `RESTORE.txt` gives no next step. The PR says 1 of 29 real bundles needed the pull refs, but I could not check whether any real bundle hits these cases.\n\nConsider adding a fallback line: `git bundle verify <bundle>` lists the missing commits, and `git fetch origin <sha>` can be tried for each one."
+  }
+ ],
+ "summary": "The change handles a single workspace deleted mid-run, and the new tests exercise that path along with the pull-ref restore step. However, the new guard cannot tell one deleted workspace from the whole sessions folder disappearing: that case used to end `incomplete`, and now yields a `good` copy that also prunes older good copies. The `.deleting` suffix also duplicates the exported `DELETING_SUFFIX` constant and should be imported. Both fixes are small, but the first is a data-safety regression and should be fixed and tested before merge. No task spec was available, so I reviewed against the PR description only; its author states the changed script was not re-run against the real folders.",
+ "fileToolCalls": 15,
+ "usage": {
+  "promptTokens": 295111,
+  "completionTokens": 5310,
+  "cachedTokens": 226697,
+  "totalTokens": 300421
+ },
+ "promptChars": 51480
+}

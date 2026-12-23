@@ -1,0 +1,92 @@
+{
+ "pr": 3904,
+ "merge": "c8f51597763f2702f102f939b3edfbcd2b6a6231",
+ "run": 1,
+ "at": "2026-12-23T03:39:18.778Z",
+ "seconds": 81,
+ "files": 15,
+ "additions": 719,
+ "deletions": 906,
+ "diffChars": 198364,
+ "event": "REQUEST_CHANGES",
+ "summary": "The ID and history removal is mostly careful, but converting dated or task-linked statements to the present tense introduced claims that are wrong at HEAD. Five findings block: a shipped Rung-2 climb described as \"not implemented yet\", a stale count of 15 guards (the registry says 24), a pointer in two docs to a nonexistent `hook-files.mdc` section, a \"Not documented yet\" label on a detector with a full page, and undated live-log measurements stated as current. All five are small text fixes. No task spec was provided, so there are no criteria to verify. I read the whole diff but did not confirm `MERGED_CONTEXT_BUDGET_CHARS` = 6627, the render sizes, the full 15-entry `CALIBRATION_LOG_REGISTRY` count, or the current state of responder attribution.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/ask-routing-deferral-detector.md",
+   "line": 498,
+   "summary": "The rewrite says the sibling's Rung-2 climb \"is not implemented yet\", but it has shipped.",
+   "details": "The original text called the `operator-deferral-detector` climb \"phase 2\" and pointed at its task. The rewrite turns that into a present-tense claim: \"The sibling `operator-deferral-detector`'s own Rung-2 climb is not implemented yet\". That is false at HEAD:\n\n- `.minsky/rules/hook-observers.mdc` (Ask-routing deferral entry) says \"**Sibling climb SHIPPED** ... `operator-deferral`'s permission-ask surface now carries the same rung, behind its OWN flag `MINSKY_ODD_RUNG2_NOMINATION`\".\n- `docs/architecture/hooks/operator-deferral-detector.md` has a section on the Rung-2 settled-decision suppressor. It describes `resolvePermissionSettledRung2` and `PERMISSION_SETTLED_RUNG2_THRESHOLD`.\n\nThe PR body does not list this among the claims it changed or could not verify.\n\n**Fix:** say the sibling carries the same rung behind `MINSKY_ODD_RUNG2_NOMINATION`, off by default, with an unmeasured (`NaN`) threshold. Keep the per-detector-evidence rationale."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/ask-routing-deferral-detector.md",
+   "line": 15,
+   "summary": "A dated incident count (\"all 15 UserPromptSubmit guards\") is now stated as a current fact, and it is wrong.",
+   "details": "The original sentence described a July 2026 outage, when the dispatcher ran 15 guards. The rewrite moves the number into a present-tense \"Dispatcher note\": \"kills the whole process (all 15 UserPromptSubmit guards, this one included)\".\n\nThe registry has grown since then. `.minsky/hooks/registry.ts` refers to \"that event's full 24-guard sequence\", and the header of `.minsky/hooks/registry-prompt-scan-guards.ts` says \"the full 24-guard `UserPromptSubmit` sequence\".\n\n**Fix:** drop the number (\"every `UserPromptSubmit` guard, this one included\"). A corrected count would go stale again."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/causal-premise-detector.md",
+   "line": 74,
+   "summary": "Two docs now point readers to a \"Guard-Dispatcher Framework (ADR-028)\" section in `hook-files.mdc` that does not exist.",
+   "details": "The original said `see \"Guard-Dispatcher Framework (ADR-028 Phase 1–2a)\" above`, which was already dangling. The rewrite replaces it with a specific but wrong target: `\"Guard-Dispatcher Framework (ADR-028)\" in .minsky/rules/hook-files.mdc`.\n\nI read `.minsky/rules/hook-files.mdc` in full. Its only headings are `# Hook Files` and `## Adding a hook module: the registries it obliges`. The content lives in `docs/architecture/hooks/guard-dispatcher-framework.md`, which `calibration-review-cadence-detector.md` in this same PR cites correctly.\n\nThe same bad pointer appears in both places:\n- `docs/architecture/hooks/causal-premise-detector.md`, last cross-reference bullet\n- `docs/architecture/hooks/ask-routing-deferral-detector.md`, last bullet of the Cross-references list under \"A sentence citing a filed ask is suppressed\"\n\n**Fix:** point both at `docs/architecture/hooks/guard-dispatcher-framework.md`. The PR body says dangling \"see\"/\"per\" clauses were fixed, so this is in scope."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/calibration-review-cadence-detector.md",
+   "line": 108,
+   "summary": "The new \"Not documented yet\" label is false: `code-mechanism-assertion-detector` has a full detail page, and the contrast with its siblings no longer holds.",
+   "details": "The original was a gap note scoped to its authoring task (\"Known documentation gap (surfaced, not fixed, by this task)\"). The rewrite makes it a standing claim headed \"**Not documented yet:**\" and gets the current state wrong in two ways:\n\n1. `docs/architecture/hooks/code-mechanism-assertion-detector.md` exists and is one of the longest hook pages. `.minsky/rules/hook-observers.mdc` also has an entry for that detector with a `Detail:` pointer, and a separate entry for Pre-narration.\n2. The text says these three lack a section in the rule file, \"unlike their calibration-first siblings (Causal-Premise Detector, Ask-Routing Deferral Detector)\". `.minsky/rules/hook-files.mdc` has no section for those siblings either. It is now a gate index, and observers moved to `hook-observers.mdc`.\n\nA reader would conclude that a well-documented live detector is an undocumented \"zombie\".\n\n**Fix:** delete the paragraph, or restate it accurately. For example: `pre-narration-detector.ts` has only an index entry in `hook-observers.mdc` and no detail page. Check `policy-coverage-detector.ts` before saying anything about it."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "docs/architecture/hooks/build-claim-injection-detector.md",
+   "line": 107,
+   "summary": "Removing the \"as of\" dates turns point-in-time measurements into open-ended present-tense claims about the live log.",
+   "details": "The original tied these statements to a measurement on 2026-08-13 and gave the exposure (\"~31h of organic exposure as of this measurement\"). The rewrite removes both but keeps the time-dependent conclusions in the present tense:\n\n- \"The live log is still empty\"\n- \"`.minsky/build-claim-injection-calibration.jsonl` does not exist, so the detector has never matched in production\"\n- \"no session that fires under current code has actually RUN under current code\"\n- \"143 sessions **now** reach the phrase test\"\n- In the earlier section: \"its live calibration log has never been written\"\n\nEach was true only when measured, and the exposure-limited argument weakens with every day the fixed code runs. The replay table has a start date (`since 2026-07-23`) but no end date, so its 996-session corpus cannot be placed in time. A reader deciding this detector's disposition at the 2026-09-07 review window would take an old snapshot for current state.\n\nThis is a measurement date that qualifies a fact, not change-history narrative.\n\n**Fix:** restore the as-of date (2026-08-13) on the replay table and the live-log paragraph and use the past tense, or remove the claims about the log's current state and keep only how to interpret an absent file."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/block-bulk-process-kill.md",
+   "line": 42,
+   "summary": "The `block-secret-file-read` precedent was replaced with the wrong check.",
+   "details": "The original cited `block-secret-file-read`'s mt#4017 extension. `.minsky/rules/hook-files.mdc` identifies that as the fixed list of secret-EMITTING scripts. The process-listing (argv) check is a different, later extension (mt#3850).\n\nThis PR translates the same reference correctly in `block-concurrent-bulk-mutation.md` (\"secret-emitting-script check\") but writes \"the process-listing check\" here. The header of `.minsky/hooks/block-bulk-process-kill.ts` also still cites mt#4017. The sentence remains loosely true because both checks deny, but the two sibling docs now disagree about the cited precedent.\n\n**Suggested fix:** use \"secret-emitting-script check\" here too."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/calibration-review-cadence-detector.md",
+   "line": 157,
+   "summary": "The Cost paragraph and the `store unreachable` row still describe the removed live database lookup, and the next section contradicts them.",
+   "details": "\"an ordinary turn — nothing past threshold — opens no database connection\" implies that a non-ordinary turn does open one. The next section says \"The hook does not open a Postgres connection.\"\n\nThe four-branch table also still lists `store unreachable` as a current rendering, with a note underneath saying it is superseded. Before the rewrite, the task ids and \"until\" wording marked this as an older design. Without them, both descriptions read as current.\n\n**Suggested fix:** say no turn opens a connection, and replace the superseded row with a pointer to the four unavailable branches."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/architecture/hooks/ask-permission-bridge.md",
+   "line": 69,
+   "summary": "NEEDS VERIFICATION: is server-ascribed responder attribution really still \"not implemented yet\"?",
+   "details": "The original deferred to a tracking task (\"is **mt#2898**; when it lands...\"), so a reader could check its status. The rewrite asserts \"is not implemented yet\" and removes the pointer. I could not verify that task's status or the current `asks_respond` behavior from the files I read.\n\nThe same kind of substitution produced a false statement about the Rung-2 climb in `ask-routing-deferral-detector.md`, so this security-relevant claim should be checked against the code. Has this been confirmed at HEAD?"
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/hooks/calibration-review-cadence-detector.md",
+   "line": 23,
+   "summary": "\"Two independent review-due conditions\" understates what the sweep reports.",
+   "details": "The PR body acknowledges that the sweep also has a `watermark-stranded` kind and leaves the claim as is. `build-claim-injection-detector.md` separately describes a never-reviewed-aging leg driven by `reviewByDays`, which this list also omits. The text predates this PR, so a later docs wave could correct the list against `calibration-sweep.ts`."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/architecture/hooks/block-bulk-process-kill.md",
+   "line": 54,
+   "summary": "The self-backgrounded-PIDs bullet is listed under \"misses, never false fires\" but describes a deny.",
+   "details": "The section title says these are misses, and its closing line says \"a miss, never a wrong deny\". This bullet says such PIDs are \"Not excluded\" and that \"the override covers the case\". That means the guard does deny an agent killing three or more of its own background jobs, which is a false-fire case. The original had the same misplacement. Moving the bullet out of this list would fix it."
+  }
+ ],
+ "fileToolCalls": 29,
+ "usage": {
+  "promptTokens": 742127,
+  "completionTokens": 10575,
+  "cachedTokens": 501885,
+  "totalTokens": 752702
+ }
+}

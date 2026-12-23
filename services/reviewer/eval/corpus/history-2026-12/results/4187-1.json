@@ -1,0 +1,45 @@
+{
+ "pr": 4187,
+ "merge": "73a48aa4005ab57073c6187af6e39ff0e6ffccd5",
+ "run": 1,
+ "at": "2026-12-23T02:27:06.404Z",
+ "seconds": 59,
+ "files": 29,
+ "additions": 666,
+ "deletions": 207,
+ "diffChars": 73306,
+ "event": "REQUEST_CHANGES",
+ "summary": "Embedding the runtime files is well structured, and the PR reports relocation, tamper and missing-payload checks across the release matrix. One problem should be fixed before merge: `replaceNativeFiles` rejects any receipt that does not match the current executable. An interrupted publication or a deleted executable can therefore make every later build fail after compiling, and both the error message and the documented recovery lead back to the same failure. Two non-blocking notes cover the missing unit test for the embedded Cockpit branch and the duplicated definition of the migration payload. No task spec was supplied, so I reviewed against the PR description, and I did not execute any code or independently check the linked CI runs.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/lib/native-distribution-build.ts",
+   "line": 90,
+   "summary": "A stale receipt beside the output makes every later build fail at publication, and the documented recovery and the error message both lead back to the same failure.",
+   "details": "`replaceNativeFiles` runs `if (lstatSync(receiptPath(outfile), ...)) verifiedDigest(outfile);` before replacing anything. `verifiedDigest` throws whenever the receipt does not match the current executable, or when the executable is absent, because `fingerprint` calls `lstatSync(executable)` without `throwIfNoEntry: false`. The rebuild meant to repair that state therefore cannot publish.\n\nReachable cases:\n\n1. **Build killed during publication.** The moves run in this order: old executable to backup, new executable to `outfile`, old receipt to backup, new receipt into place. If the previous build was verified, a kill after the first rename leaves a receipt with no executable. A kill after the second leaves the new executable with the old receipt. `docs/cli-aot-build.md` tells the user to inspect the backup, remove the empty `.publish-lock` directory, and rebuild. That rebuild compiles, then throws `ENOENT` or `Unverified or changed native distribution. Rebuild with --verify.`\n2. **User deletes only `dist-native/minsky-aot`.** The remaining `.verified-sha256` makes the next build fail with a raw `ENOENT` for the file it was about to create.\n3. **Executable modified in place**, for example re-signed or with its mode changed. The build refuses and advises `Rebuild with --verify`, which is the command that just failed.\n\nThe check also runs only after compilation and the optional full verification, so the whole build is wasted each time. `scripts/verify-install-aot.ts` covers only an unrelated file at the receipt path, not these recovery cases.\n\n**Suggested fix:** keep the protection for unrelated files, but separate it from a stale receipt.\n- Treat a regular file containing exactly 64 hex characters as a receipt this tool owns, and retire it to the backup even if it no longer matches or the executable is missing.\n- Refuse only other content, with an error that names the receipt path and says to move it away.\n- Run this preflight before compiling as well as under the lock.\n- Add missing-executable and mismatched-receipt cases to `verifyBuildReplacement()`, and correct the recovery paragraph in the docs."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/server.ts",
+   "line": 150,
+   "lineEnd": 173,
+   "summary": "The new embedded-asset serving branch has no unit test, and the workflow that smokes it does not run on PRs that change only `server.ts`.",
+   "details": "`mountWebFiles(..., embedded = true)` and the embedded `index.html` branch are new request-handling code. The only test added to `src/cockpit/server-static-assets.test.ts` covers the empty override. `embedded` is derived from `getNativeAssetRoot()` and is forced to `false` whenever `overrideWebDistDir` is set, so the existing fixture tests cannot reach this path.\n\nThe process-level smoke does cover it. However, `.github/workflows/release.yml` runs on pull requests only when `release.yml` itself changes, and otherwise on `v*` tags. A later regression in this branch could therefore go unnoticed by that workflow until a release tag.\n\nA cheap seam is to export `mountWebFiles`, or accept an injected `embedded` option. Tests could then assert status, content type and body for GET, HEAD, a missing file and an encoded traversal path against a normal temporary directory. Widening the workflow's path filter is a separate follow-up."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/shared/src/native-asset-digest.ts",
+   "line": 26,
+   "lineEnd": 32,
+   "summary": "`isShipped` is a second hand-maintained definition of the migration payload already defined by the staging filter.",
+   "details": "The `cpSync` filter in `scripts/lib/native-distribution-build.ts:39-43` decides which migration files are embedded. `isShipped` restates that rule independently, and the two already differ slightly: the staging filter accepts `_journal.json` in any directory, while `isShipped` accepts only `meta/_journal.json`.\n\nThe digest applies `isShipped` to both the source and the embedded tree. If a new runtime file type is added to the migrations and neither rule is updated, both digests omit it and still match, so the check passes on an incomplete executable. If staging embeds something `isShipped` ignores, that also goes unnoticed.\n\nIndependence from the staging filter has some value for verification, so this is not a merge blocker. Consider at least a comment linking the two rules, or a check that fails on source files that are neither shipped nor explicitly excluded, such as `meta/*_snapshot.json`."
+  }
+ ],
+ "fileToolCalls": 20,
+ "usage": {
+  "promptTokens": 228360,
+  "completionTokens": 6746,
+  "cachedTokens": 153370,
+  "totalTokens": 235106
+ }
+}

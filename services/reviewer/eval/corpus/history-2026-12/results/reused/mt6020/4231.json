@@ -1,0 +1,43 @@
+{
+ "pr": "4231",
+ "merge": "cf13582bc",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/knowledge/ingestion/sync-runner.test.ts",
+   "line": 269,
+   "lineEnd": 282,
+   "side": "RIGHT",
+   "summary": "The boundary-228 test pins a property read with no observable effect, because `reconcileAfterSync` already returns early on an empty chunk list.",
+   "details": "`reconcileAfterSync` starts with `if (chunks.length === 0) return;` (`packages/domain/src/knowledge/reconciliation/sync-reconciler.ts`). If the guard in `runSync` became `clusteredChunks.length >= 0`, an empty sync would still do no clustering, make no store writes and return the same report.\n\nThe only difference is whether `deps.reconciliation` is evaluated as a call argument. The test can see that only by passing a getter where `SyncRunnerDeps` describes a plain optional data field. By outcome, this mutant is equivalent, like the five the PR lists as equivalent, rather than a \"real gap\".\n\nThe cost is brittleness. A harmless refactor such as `const { embeddingService, vectorStorage, reconciliation } = deps;` would fail this test with no behaviour change. The PR says the test came from an earlier review round, so I am not asking for removal as a merge condition. Consider reclassifying the lead as equivalent, or asserting an outcome such as no `store` calls (which would not kill the mutant)."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/knowledge/ingestion/sync-runner.test.ts",
+   "line": 269,
+   "lineEnd": 282,
+   "side": "RIGHT",
+   "summary": "The new reconciliation test asserts only a zero count and has no committed positive control.",
+   "details": "`expect(optionReads).toBe(0)` also passes if post-sync reconciliation is deleted from `runSync`, or if the options are never forwarded. No other test in `sync-runner.test.ts` passes `reconciliation` or checks the cluster metadata, so this file would not notice either regression.\n\nThe PR body's negative control shows the test catches the one operator mutation. It does not cover the call disappearing. A companion case that syncs one document and asserts that `clusterId` or `representativeChunkId` appears in the stored metadata would cover the non-empty side through an observable result. I checked only this test file, not whether other suites cover that path."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "packages/domain/src/memory/staleness.test.ts",
+   "line": 136,
+   "lineEnd": 144,
+   "side": "RIGHT",
+   "summary": "The empty-`tracksTask` test presents the fall-through as settled semantics, while the conflict with `memory.create` appears only in the PR body.",
+   "details": "The title says an empty list \"declares nothing\", and the comment justifies this only through `memory.update`, where an empty array removes the key. That part is accurate: `planAssociationsUpdate` in `associations.ts` puts empty arrays in `remove`.\n\nThe PR description also says that `memory.create` lets an explicit empty array win over derivation at write time, while the read path still scans the text. On that account, an author who passes `tracksTask: []` on create to opt out can still get a staleness banner. The test now locks in that behaviour, and its comment gives only the supporting half of the story.\n\nSuggested fix: add a sentence to the comment saying this pins current behaviour and that `memory.create` treats an explicit empty array differently, ideally with a follow-up task id. I did not confirm the `memory.create` semantics in source; this relies on the PR's own statement."
+  }
+ ],
+ "summary": "This is a tests-only change, and I found no blocking issues. I checked all six boundary assertions against the production source: the 160-character excerpt cap, the 0.9 fenced ratio, blank-line filtering, the Notion error suffix, the empty `tracksTask` fall-through and the empty-sync guard. By reading, each matches current behaviour and would fail under the corresponding operator change; I could not run the tests. The weakest is the `sync-runner` test, which pins a getter read with no observable effect because `reconcileAfterSync` already returns early on empty input, and which has no positive control. The `staleness` test comment also leaves out the `memory.create` inconsistency that the PR body admits. No task spec was supplied, so the per-lead equivalence reasoning said to be in mt#5754 was not reviewed.",
+ "fileToolCalls": 18,
+ "usage": {
+  "promptTokens": 361030,
+  "completionTokens": 3992,
+  "cachedTokens": 251321,
+  "totalTokens": 365022
+ },
+ "promptChars": 52711
+}

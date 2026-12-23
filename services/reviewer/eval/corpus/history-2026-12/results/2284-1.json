@@ -1,0 +1,58 @@
+{
+ "pr": 2284,
+ "merge": "8730db47acc7249c5ceeffb1d5983825dd6af7ec",
+ "run": 1,
+ "at": "2026-12-23T02:47:14.121Z",
+ "seconds": 37,
+ "files": 6,
+ "additions": 637,
+ "deletions": 39,
+ "diffChars": 40479,
+ "event": "REQUEST_CHANGES",
+ "summary": "The per-call fallback builders are registered before `server.start()` and address the startup-wiring race. However, moving the `emittedForCurrentDegradation` latch after the `await` introduces two new races in `EmbeddingsHealthTracker`. Concurrent failures now insert duplicate `embeddings.provider_degraded` rows, and a recovery during an in-flight emit can leave the latch set and suppress the next cycle's event. Both are reachable through overlapping embedding requests, and the new tests are sequential so they cannot catch either. An in-flight guard, a cycle counter and a payload built before the first `await` would fix them. No task spec was supplied, so spec criteria and the sibling audit in its `## Findings` section were not verified.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/ai/embeddings-health-tracker.ts",
+   "line": 149,
+   "lineEnd": 163,
+   "side": "RIGHT",
+   "summary": "Moving the latch after the `await` breaks once-per-cycle deduplication: concurrent `recordError` calls each insert a duplicate `embeddings.provider_degraded` row.",
+   "details": "Before this PR, `emittedForCurrentDegradation = true` was set synchronously before the `await`. Any second `recordError` call arriving while the emit was in flight saw the latch and skipped. Now the check at line 149 and the set at line 161 are separated by a dynamic import, `getDatabaseConnection()` and a DB insert. Every `recordError` that enters during that window sees `false` and emits too.\n\n**This is reachable in production:**\n- `startup-embedding-sweep.ts` runs `STARTUP_SWEEP_CONCURRENCY = 2` workers through `service.indexTask()`. When quota is exhausted, both workers can fail at about the same time.\n- `OpenAIEmbeddingService.requestWithRetry` awaits `EmbeddingsHealthTracker.getInstance().recordError(...)` on every failure, on a process-wide singleton. Overlapping embedding calls therefore share this latch.\n- The window is widest just after startup, when the per-call builder runs. That is the scenario this PR targets.\n\nThe new tests are all sequential (`await recordError(...)` then `await recordError(...)`), as is the existing dedup test, so none of them can detect this.\n\n**Suggested fix:** keep the retry-on-failure behaviour, but claim the slot synchronously. For example, hold an `emitInFlight: Promise<boolean> | null` field, skip or join when it is set, and clear it in `finally`. `wireSubagentDispatchTrackerWithRetry` in `start-command.ts` already uses this memoization shape. Add a test that runs `Promise.all([recordError(...), recordError(...)])` against an emitter with a deferred `tryEmit` and asserts exactly one emitted event."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "packages/domain/src/ai/embeddings-health-tracker.ts",
+   "line": 159,
+   "lineEnd": 162,
+   "side": "RIGHT",
+   "summary": "A `recordRecovery()` during an in-flight emit is overwritten by the late latch, which can suppress the next degradation cycle's event; the payload can also report `status: \"healthy\"`.",
+   "details": "`recordRecovery()` is synchronous and runs after every successful OpenAI embedding request (`requestWithRetry` in `embedding-service-openai.ts`). It can therefore interleave with the new `await` in `recordError`:\n\n1. Request A fails. `recordError` sets status `exhausted` and starts awaiting `emitDegradationEvent`.\n2. Overlapping request B succeeds. `recordRecovery()` sets status `healthy` and the latch to `false`.\n3. A's insert resolves `true`, and line 161 sets the latch to `true` while the tracker is healthy.\n4. The next request fails and starts a new degradation cycle. The latch is already `true`, so **no event is emitted for that cycle**, until some later success resets it.\n\nThat is the lost-event failure this PR sets out to remove. The old code set the latch before awaiting, so a recovery always won.\n\nThe same reordering affects the payload. `emitDegradationEvent` now awaits `resolveEventEmitter()` before reading `this.currentStatus` and `this.currentReason`. Previously the payload was built synchronously. A recovery during the builder's connection work now produces an `embeddings.provider_degraded` row with `status: \"healthy\"` and `degradedReason: null`.\n\n**Suggested fix:** build the event payload before the first `await`. Also add a cycle or generation counter that `recordRecovery()` increments, and set the latch only if the generation is unchanged when the emit resolves. Add a test that calls `recordRecovery()` while `tryEmit` is pending, then records a new error and expects a second event."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/mcp/start-command.ts",
+   "line": 1104,
+   "lineEnd": 1129,
+   "side": "RIGHT",
+   "summary": "The per-call embeddings builder has no timeout, so a hung `getDatabaseConnection()` would stall the embedding error path that awaits it.",
+   "details": "`requestWithRetry` awaits `recordError()` before rethrowing, and `recordError()` now awaits this builder. If `getDatabaseConnection()` neither resolves nor rejects, the embedding error never reaches the caller, and `FallbackEmbeddingService` never activates its fallback provider. Before this PR, an unwired tracker returned immediately.\n\nThe sibling `wireSubagentDispatchTrackerWithRetry` in this file bounds the same call with `Promise.race` and a 5s timeout, and its comment names a hung `getDatabaseConnection()` as the reason. I did not verify whether the persistence provider enforces its own connect timeout. If it does not, should this builder be bounded the same way? The ask state-counts builder has the same question for `debug.systemInfo`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/commands/mcp/start-command.ts",
+   "line": 1571,
+   "lineEnd": 1581,
+   "side": "RIGHT",
+   "summary": "The call-site comment describes the old latch behaviour in the present tense, and the PR description omits the later `tryEmit` changes.",
+   "details": "The comment says the `emittedForCurrentDegradation` latch \"means a degradation that races this wiring PERMANENTLY loses that degradation cycle's event\". In this same diff, the latch is set only after a confirmed persist, so that is no longer how the latch works. Reword it as pre-fix history.\n\nThe PR description is also out of date. It does not mention the new `EventEmitterWithTryEmit` interface, the changed `createEventEmitter` return type in `packages/domain/src/events/emitter.ts`, or the move to retry-on-failure latching. It also says 5 tests were added to the tracker suite, while the diff adds 7."
+  }
+ ],
+ "fileToolCalls": 13,
+ "usage": {
+  "promptTokens": 186882,
+  "completionTokens": 4713,
+  "cachedTokens": 124392,
+  "totalTokens": 191595
+ }
+}

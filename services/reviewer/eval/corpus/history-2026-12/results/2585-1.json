@@ -1,0 +1,49 @@
+{
+ "pr": 2585,
+ "merge": "af3f5ba6f989630ab2f5dd77cc922455df1f1e26",
+ "run": 1,
+ "at": "2026-12-23T03:14:48.898Z",
+ "seconds": 45,
+ "files": 12,
+ "additions": 367,
+ "deletions": 13,
+ "diffChars": 29072,
+ "event": "REQUEST_CHANGES",
+ "summary": "The renumber to ADR-034 is sound: `docs/architecture/` has no duplicate ADR numbers at HEAD, and the references I checked point to the right ADR. The new guard has a blocking gap: it reads only the local git index, so two branches that each pick the same next free number still pass and merge cleanly, which is the failure the module header describes. The sibling migration check already solves this by comparing against `origin/main`, and this guard needs an equivalent baseline plus a stale-branch test. Two non-blocking notes cover the untested runner and the unbounded `max-lines` disable. No task spec was supplied, and without a search tool I could not confirm the reference sweep repo-wide.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/hooks/adr-numbering-collision-detector.ts",
+   "line": 138,
+   "lineEnd": 149,
+   "side": "RIGHT",
+   "summary": "The guard only reads the local git index, so it misses the stale-branch collision that motivated it.",
+   "details": "`runAdrNumberingCollisionCheck` builds its corpus only from `git ls-files --cached`, i.e. the committing branch's own index. The module header (lines 4-7) describes a different failure: each ADR \"was the next free number against the corpus its author saw\".\n\n**Failure scenario**\n1. Branch B forks from `main` before `adr-036-a.md` lands.\n2. Branch A merges `adr-036-a.md`.\n3. B commits `adr-036-b.md`. B's index has no `adr-036-a.md`, so the check returns \"passed\".\n4. The filenames differ, so the merge has no textual conflict. A server-side PR merge does not run this local hook.\n5. `main` now has two ADR-036 files, the same shape as the 031 pair.\n\nThe PR description's claim that a second `adr-NNN-*.md` for an existing NNN \"can't land again\" is therefore false for this path. The AT2 probe staged a duplicate beside a file already in the same index, so it only exercised the case where the author could already see the collision.\n\n**The repo already has the needed pattern.** `runMigrationCollisionCheck` in `src/hooks/pre-commit.ts` reads `origin/main:<journal>`. Its doc comment says it does so \"to detect drift the LOCAL tree cannot reveal\", and it fails open when there is no baseline.\n\n**Suggested fix**\n- Also read the ADR paths on `origin/main` (e.g. `git ls-tree -r --name-only -z origin/main -- docs/architecture/`). Flag index paths that are not on `origin/main` but whose normalized number is held there by a different path. Fail open if the ref is missing.\n- Do not simply union the two lists. A legitimate renumber like this PR's would then collide with its own pre-rename path on `origin/main`. Exclude baseline paths that this branch itself removed or renamed.\n- `origin/main` can be stale locally. A small test asserting that the real `docs/architecture/` corpus has no duplicates would add a check in CI, which runs on `pull_request` and on pushes to `main`.\n- Cover the stale-branch case with a test, ideally as a pure function taking `(basePaths, indexPaths)`, as `detectMigrationJournalViolations` does."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/adr-numbering-collision-detector.test.ts",
+   "line": 1,
+   "lineEnd": 8,
+   "side": "RIGHT",
+   "summary": "No automated test covers `runAdrNumberingCollisionCheck`, the function that actually blocks commits.",
+   "details": "The test file imports only the pure helpers and the env-var constant. Nothing automated covers the runner's staged-diff early-out, its NUL-delimited parsing, the override result (`overridden: true`), the blocking result, or the fail-closed `catch`. The only evidence for the blocking path is the one-off manual probe in the PR description.\n\nA regression in the pathspec or the `--diff-filter` would make the check return \"passed (n/a)\" every time with all tests still green.\n\nThe result object is already a good observable. Consider either a temporary git repo fixture or an injected git-exec collaborator, asserting on the returned `success`, `message` and `overridden` fields rather than on log output."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/pre-commit.ts",
+   "line": 10,
+   "lineEnd": 17,
+   "side": "RIGHT",
+   "summary": "The file-wide `max-lines` disable removes the ceiling entirely instead of allowing the 2-line overage.",
+   "details": "The file is 2 counted lines over the limit (1502 vs 1500), but `/* eslint-disable max-lines */` lets it grow without bound until mt#3645 lands. Earlier work kept the limit by extracting code, e.g. `./claude-hooks-compile-regen` and `./bun-build-sync-regen`, both noted in this file as extracted \"for the max-lines ceiling\".\n\nA bounded alternative is a file-level `/* eslint max-lines: [\"error\", { max: 1510, skipBlankLines: true, skipComments: true }] */`, matched to the repo's existing rule options. That would still stop further growth.\n\nThe disable also leaves a comment in `runCodeFormatting` out of date: \"this file is at its 1500-code-line cap, so a `const` would not fit\"."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 433163,
+  "completionTokens": 5422,
+  "cachedTokens": 320891,
+  "totalTokens": 438585
+ }
+}

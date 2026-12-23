@@ -1,0 +1,43 @@
+{
+ "pr": "4209",
+ "merge": "ebd111bc6",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/web/lib/conductor.ts",
+   "line": 216,
+   "lineEnd": 217,
+   "side": "RIGHT",
+   "summary": "The per-run budget (`ceiling`) floors to two decimals, so the newly accepted large run counts tell the user each run may use \"at most 0 points\" when the true budget is positive.",
+   "details": "`ceiling` is computed as `Math.floor(round((base * 100) / count)) / 100`. It becomes `0` whenever `count > 100 * base`.\n\nBefore this PR the count was limited to 0-6, so this needed under 0.06 points of room. This PR raises the limit to `maxRuns = 10_000`, which makes it reachable with ordinary balances.\n\n**Failure scenario**, using the PR's own AT2 numbers (86 points, 20 kept, 1 per run) with 10,000 runs entered:\n- `base = 66`, so `66 * 100 / 10000 = 0.66`, which floors to `0`.\n- `verdict()` in `ConductorPage.tsx` only omits the budget sentence when `ceiling === null`. It therefore prints: \"Each run would need to use at most 0 points of that allowance.\"\n- The real budget is 0.0066 points per run, which the per-run field accepts (`step=\"any\"`, minimum `0.00000001`).\n\nWith the per-run estimate blank, `Trace` shows the same error as \"Up to 0 pts per run\". With 20 points of room it starts just above 2,000 runs.\n\nThe page is telling the user that no positive cost can work, which is false. The new tests stop at 1,000 runs and never assert the budget text, so they miss it.\n\n**Suggested fix:** floor at a precision that suits the magnitude, for example two decimals when the quotient is at least 0.01 and eight decimals below that. `number()` in `ConductorPage.tsx` already shows eight decimals below 0.01, but the `number()` call in `Trace` and `points()` in the verdict both need the unfloored value to reach them. Add a case for 66 points of room at 10,000 runs that expects `0.0066`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ConductorPage.tsx",
+   "line": 503,
+   "lineEnd": 508,
+   "side": "RIGHT",
+   "summary": "The reset comparison line does not apply the 10,000-run cap that the main verdict uses.",
+   "details": "`verdict()` now says \"More than 10,000 runs\" when `maximum > maxRuns`. The hypothetical reset line still renders `runs(comparison.maximum) + \" would fit\"` with no cap.\n\nThe example's estimates are editable. Setting all three per-run values to `0.001` makes the verdict say \"More than 10,000 runs fit\", while the line below reports an exact figure in the tens of thousands. Smaller estimates give much larger numbers.\n\nThe value is not wrong, but the two statements on one page follow different rules. A shared helper that formats a maximum, used by both the verdict and this line, would keep them consistent."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/ConductorPage.tsx",
+   "line": 46,
+   "lineEnd": 49,
+   "side": "RIGHT",
+   "summary": "Tiny negative balances render as `-<0.00000001` in the balance column.",
+   "details": "For a nonzero value below `smallest`, `number()` returns `(value < 0 ? \"-\" : \"\") + \"<0.00000001\"`. The right-hand column in `Chart` prints `number(value)` directly.\n\nThe near-miss case tested in this PR (0.3 left, 0.100000001 per run, 3 runs) therefore shows `-<0.00000001` above \"pts short\". That is hard to read, and taken literally the sign and comparison are ambiguous. The verdict and the mark labels avoid this through `points()`. Consider using similar wording here, or dropping the sign because \"pts short\" already gives the direction."
+  }
+ ],
+ "summary": "The single crossing rule, sparse chart columns and renewal summary are consistent with each other in the code I read, and the docs are updated. One defect blocks merge: raising the run limit to 10,000 exposes the two-decimal floor in `ceiling`, so 66 points of room at 10,000 runs reports a budget of \"at most 0 points\" per run instead of 0.0066. Two non-blocking display issues are also noted: the uncapped reset comparison line and the `-<0.00000001` balance text. No task spec was supplied, so no criteria were verified, and I did not run the tests or view the out-of-repo screenshots.",
+ "fileToolCalls": 5,
+ "usage": {
+  "promptTokens": 116285,
+  "completionTokens": 5255,
+  "cachedTokens": 57331,
+  "totalTokens": 121540
+ },
+ "promptChars": 94729
+}

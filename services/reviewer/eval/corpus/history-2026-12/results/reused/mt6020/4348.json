@@ -1,0 +1,43 @@
+{
+ "pr": "4348",
+ "merge": "a7f60a22f",
+ "event": "APPROVE",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/compile-check-scope.ts",
+   "line": 20,
+   "lineEnd": 33,
+   "side": "RIGHT",
+   "summary": "The list omits the process entry point `src/cli.ts` and what it loads at startup, so a commit that breaks `minsky compile` itself can now skip the check.",
+   "details": "The hook runs `bun run src/cli.ts compile --check`. Before it reaches `createCompileCommand`, `src/cli.ts` loads its static imports and awaits `import(\"./adapters/shared/commands/index\")`, then `registerAllSharedCommands(container)`. A startup error in any of that code makes the compile process exit non-zero. The old hook ran on every commit, so it refused such a commit through the `other` error class.\n\nNow a commit that stages only `src/cli.ts`, `src/cli-discriminators.ts` or another `src/adapters/shared/commands/*` file skips the step. This PR itself edits the `compile` branch of `src/cli.ts`, and `isCompileCheckInput(\"src/cli.ts\")` returns `false`.\n\nThe doc comment says the list covers \"the code that compiles, and the files that decide how that code is loaded\". The import-graph test starts from `src/commands/compile/index.ts`, not from the real entry point, so it cannot show this gap. The PR's \"What a skipped commit no longer does\" section names only outdated outputs and size limits, and says the skipped commit \"cannot have caused either\". A startup failure is a third class, and the commit can cause it.\n\nThis does not block, because such a change cannot make an output stale, which is what the guard is for. Suggested fix: add `src/cli.ts` and `src/cli-discriminators.ts` to the list, or state in the module comment that CLI startup failures are deliberately left to other gates."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/compile-check-scope.ts",
+   "line": 74,
+   "lineEnd": 85,
+   "side": "RIGHT",
+   "summary": "A run that exits 0 but does not name every target falls back silently, and no test ties the matched text to the real command's output.",
+   "details": "`allTargetsUpToDate` matches the literal prefix `[compile] Target \"<target>\": `, which is written separately in `src/commands/compile/index.ts`. If that line is reworded, every run returns `false` and the hook starts one process more than it did before this PR. Commits stay correct, but the speed gain disappears.\n\nNothing would reveal it:\n- The `catch` branch logs a line, but the exit-0-with-missing-targets branch returns `false` without saying anything.\n- `compileCli` in `compile-check-scope.test.ts` writes the same wording by hand instead of using the command's renderer, so the test \"up-to-date outputs take one process for all targets\" would still pass.\n\nSuggested fix: export one formatter for the per-target line and use it in the command, the matcher and the test double. Alternatively, return a structured result such as `{ confirmed: false, missingTargets: [...] }`, so the caller can report which targets were not confirmed and a test can assert on the returned value."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/compile-check-scope.test.ts",
+   "line": 32,
+   "lineEnd": 38,
+   "side": "RIGHT",
+   "summary": "NEEDS VERIFICATION: can this test's `git` helper ever run with an inherited `GIT_DIR` or `GIT_INDEX_FILE`? It does not clear them, unlike the sibling test.",
+   "details": "The helper calls `execFileSync(\"git\", ..., { cwd: root })` with the inherited environment, then runs `init`, `add --all`, `commit` and `rm`. If `GIT_DIR` or an absolute `GIT_INDEX_FILE` is set, those commands act on the real repository instead of the temporary one.\n\n`src/hooks/node-shim-detector-merge.test.ts` guards against this by filtering out the names from `git rev-parse --local-env-vars`, with the comment \"a nested repo must not inherit them\". The step under test also reads the staged files through the hook's own git call, which would see the same variables.\n\nI confirmed that the commit-time path is safe: `relatedTestEnv()` in `scripts/run-related-tests.ts` unsets these variables (mt#5381). `tests/setup.ts` does not remove them. I did not check whether the pre-push full-suite runner does.\n\nSuggested fix: apply the same filtering here, so the test's safety does not depend on which runner starts it."
+  }
+ ],
+ "summary": "I found no blocking defect. The combined run can only confirm success, and every other outcome falls back to the existing per-target loop, so refusal messages, per-rule scoping and `MINSKY_SKIP_SIZE_BUDGET` keep their behavior. The compile command takes no container and reads configuration loaded before the `preAction` hook, so skipping container initialization is sound. Three non-blocking points remain: the list omits the `src/cli.ts` startup path, the fallback is silent if the matched output wording drifts, and the new test's `git` helper does not clear inherited git variables. Not covered: no task spec was supplied, so no criteria were verified; the file-tool budget ran out before I could check the pre-push test runner, other docs, or the body of `runGitArgv`; and the PR's timing figures are taken as reported.",
+ "fileToolCalls": 30,
+ "usage": {
+  "promptTokens": 506670,
+  "completionTokens": 7626,
+  "cachedTokens": 357500,
+  "totalTokens": 514296
+ },
+ "promptChars": 75184
+}

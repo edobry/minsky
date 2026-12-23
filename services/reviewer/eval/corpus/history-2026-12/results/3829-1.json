@@ -1,0 +1,44 @@
+{
+ "pr": 3829,
+ "merge": "1828c2c130d864f078f67e6e6107f557a137b1f0",
+ "run": 1,
+ "at": "2026-12-23T03:09:14.351Z",
+ "seconds": 27,
+ "files": 7,
+ "additions": 87,
+ "deletions": 133,
+ "diffChars": 11452,
+ "event": "APPROVE",
+ "summary": "I found no blocking issues. The removed `parseArgs` and `validateAllowlist` bodies match the new shared modules, the re-exports preserve the import surface of `typecheck-coverage.ts` and `test-reachability.ts`, and the differing `isAllowlisted` implementations stay separate. Two non-blocking points remain: the shared `parseArgs` has no direct test (the cited tests never call it), and the PR title still claims the dropped `pulumiEnv` dedupe. I also recorded a pre-existing parser hazard, where a missing value becomes `\"true\"` and `--dry-run <token>` writes a real grant, as a follow-up. No task spec was provided, so I could not check the claimed spec amendment for 9a, and I did not search the rest of `scripts/` for further copies of these helpers.",
+ "findings": [
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/long-flag-args.ts",
+   "line": 8,
+   "summary": "The new shared `parseArgs` module has no direct test, although three grant-issuing scripts now depend on it.",
+   "details": "`parseArgs` was private to each script; it is now an exported pure function and the single parser for three authorization-grant CLIs. The two grant test files at HEAD (`scripts/grant-guard-override.test.ts`, `scripts/grant-subagent-merge.test.ts`) import only `buildGrantFromArgs` and pass it ready-made objects. `scripts/grant-ask-action.ts` has no sibling test. The 81 passing tests cited in the PR therefore never call this function, and the only evidence for it is one manual `--help` run.\n\nMost modules in `scripts/lib/` have a sibling `.test.ts`. A small `long-flag-args.test.ts` could assert on return values for `--key value`, a trailing boolean flag, `--a --b`, ignored stray tokens and a repeated key. This is non-blocking because the body was moved verbatim and the coverage gap already existed."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/lib/long-flag-args.ts",
+   "line": 1,
+   "summary": "The PR title still advertises the `pulumiEnv` dedupe that was dropped.",
+   "details": "The title reads `Dedupe script helpers: pulumiEnv, long-flag parseArgs, allowlist validation`, but the description says 9a was backed out. The diff touches no `pulumiEnv` code, and `scripts/reviewer-alerts/verify-send.ts` at HEAD still has its local `SECRET_KEY` and `pulumiEnv()`. If the title becomes the merge commit subject, history will claim a consolidation that did not happen. Remove `pulumiEnv` from the title before merging. (Anchored here because the title has no diff line.)"
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "scripts/lib/long-flag-args.ts",
+   "line": 15,
+   "lineEnd": 20,
+   "summary": "The parser cannot tell a missing value from a boolean flag, so required grant fields can be silently filled with `\"true\"` and `--dry-run` can be defeated.",
+   "details": "The moved logic is unchanged from the three deleted copies, so this PR did not introduce the problem. It now sits in one place, which makes it cheap to fix in a follow-up. Two concrete failures:\n\n1. **Required values bypassed.** `--guard g --scope s --reason --dry-run` yields `reason: \"true\"`. `buildGrantFromArgs` in `scripts/grant-guard-override.ts` only checks truthiness, so the mandatory audit reason is satisfied by a forgotten value. Likewise `--ask --reason x` yields `askId: \"true\"`, which passes the `ASK_REQUIRED_GUARDS` check at issuance.\n2. **Dry run writes a real grant.** `--dry-run` followed by any stray non-`--` token stores that token as its value. Both `grant-guard-override.ts` and `grant-subagent-merge.ts` test `args[\"dry-run\"] === \"true\"`, so `--dry-run foo` falls through to the append call.\n\nA value that legitimately starts with `--` is also dropped. Suggested follow-up: have callers declare their boolean flags, and return a structured error when a value flag has no value."
+  }
+ ],
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 207633,
+  "completionTokens": 3379,
+  "cachedTokens": 123215,
+  "totalTokens": 211012
+ }
+}

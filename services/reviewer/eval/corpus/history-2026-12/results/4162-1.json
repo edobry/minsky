@@ -1,0 +1,73 @@
+{
+ "pr": 4162,
+ "merge": "875afd587e0c8299fba9e91b4e22f50ffab154cf",
+ "run": 1,
+ "at": "2026-12-23T02:27:35.245Z",
+ "seconds": 78,
+ "files": 5,
+ "additions": 525,
+ "deletions": 822,
+ "diffChars": 58317,
+ "event": "REQUEST_CHANGES",
+ "summary": "Moving both GitHub suites offline is sound: the backend tests drive the real `GitHubIssuesTaskBackend` through Octokit, and the workflow, reachability allowlist and `docs/testing.md` changes agree with each other. One finding blocks merge: the \"reports absent credentials\" test passes whether or not a token is configured, because `/synthetic` is not a git work tree and `getGitHubBackendConfig()` returns `null` for that reason alone. The PR cites this area as AT2/SC2 evidence, so it needs a check that isolates the token branch plus a positive control. Non-blocking findings cover a test name that claims failed-request coverage it lacks, cases that only test the harness, a helper with the wrong rule for `CLOSED`, and a stale environment-variable reference. No task spec was available, so I could not verify acceptance criteria; I did not run the tests or check rule files for stale references.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "tests/integration/github-api.integration.test.ts",
+   "line": 158,
+   "lineEnd": 172,
+   "side": "RIGHT",
+   "summary": "The \"reports absent credentials\" test cannot detect a credential: `getGitHubBackendConfig(\"/synthetic\")` returns `null` whether or not a token is configured.",
+   "details": "`getGitHubBackendConfig()` in `packages/domain/src/tasks/githubBackendConfig.ts` returns `null` for two independent reasons:\n\n1. `config.github.token` is falsy.\n2. `extractGitHubRepoFromRemote(workspacePath)` returns `null`.\n\nThe test passes `\"/synthetic\"`. `isInsideGitWorkTree()` (`packages/domain/src/utils/git-exec.ts`) walks up from that path looking for `.git`. It finds none on a normal machine or CI runner, so reason 2 always applies.\n\n**Failure scenario:** delete the `if (!githubToken) return null` guard, or let a real token leak into the defaults-only provider. `expect(getGitHubBackendConfig(\"/synthetic\")).toBeNull()` still passes. The test only proves that `getConfiguration()` did not throw, not what its name or the PR's AT2/SC2 evidence claims (\"Exercise initialized defaults-only configuration and token mapping\").\n\nThe PR also removes the old conditional assertions on a populated config (`owner`, `repo`, `githubToken`). `githubBackendConfig.test.ts` covers only `extractGitHubRepoFromRemote`, so neither of these files now asserts a successful config result.\n\n**Suggested fix:** isolate the token branch with a paired positive control. `getGitHubBackendConfigFromRepo({ githubOwner, githubRepo })` does no git detection:\n- with the defaults-only provider, expect `null`\n- with a provider whose `overrideSource` sets `github.token`, expect `{ githubToken, owner, repo }`\n\nIf `getGitHubBackendConfig` must be the subject, use a workspace whose origin resolves to GitHub, so that the missing token is the only possible cause of `null`."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/integration/github-issues-backend.integration.test.ts",
+   "line": 243,
+   "lineEnd": 249,
+   "side": "RIGHT",
+   "summary": "The test named \"distinguishes invalid and absent issues from failed requests\" never makes a request fail.",
+   "details": "The body uses `fixture()` with no fault and only checks that three unknown IDs return `null`. The `Fault` union has no read fault, so the \"failed requests\" half of the name is not exercised here. If `getTask()` went back to swallowing API errors and returning `null` (the mt#4457 regression), this test would still pass.\n\nThis is non-blocking because `packages/domain/src/tasks/githubIssuesTaskBackend.test.ts` already asserts that `listTasks`, `getTask` and `getTaskStatus` reject on a failed read. Either add a `\"reject list\"` fault and assert that `getTask(\"gh#2\")` rejects, or rename the test to what it checks."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/integration/github-issues-backend.integration.test.ts",
+   "line": 276,
+   "lineEnd": 314,
+   "side": "RIGHT",
+   "summary": "Several new cases test only helpers defined in the test files, or compare fixture constants with themselves, so they add no production coverage.",
+   "details": "The quota check (`minimumQuota`), the `Promise.allSettled` batching, `cleanup()` and the \"Cleanup failed for …\" error all live inside `fixture()`. These tests therefore verify the harness, not `GitHubIssuesTaskBackend`:\n- \"rejects a low quota before any writes to issues\"\n- \"waits for every sibling after a rejected create\" (it does also show that a rejected create propagates)\n- \"cleans up after a mid-batch check fails\"\n- \"reports failed closes and continues cleanup\"\n\nThe sibling file has the same pattern. \"has enough quota for issue operations\" asserts that the hardcoded `50` is greater than 10. \"can push to the repository\" asserts a hardcoded `permissions: { push: true }`. That second name also reads as a permission check, which the PR says it does not make.\n\nThe cleanup machinery existed to protect a real shared repository. With a per-test in-memory `Map`, nothing outlives the test. Consider dropping the tautological cases, or grouping the rest under a `describe(\"fixture harness\")` so the 31-test count is not read as backend coverage."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "tests/integration/github-issues-backend.integration.test.ts",
+   "line": 177,
+   "side": "RIGHT",
+   "summary": "The `transition()` helper encodes a DONE-only close rule that contradicts production behavior for `CLOSED`.",
+   "details": "`expect(issue.state).toBe(status === TASK_STATUS.DONE ? \"closed\" : \"open\")` expects a `CLOSED` task's issue to stay open. Production closes the issue for both `DONE` and `CLOSED`: see the `updateIssueStatus` comment in `github-issues-api.ts` and the mt#3032 regression test in `github-issues-api.test.ts`.\n\nNo current case passes `CLOSED`, so nothing fails today. The first person to add that transition will get a failure that points at correct production code. Treat both terminal statuses as closed, and ideally add a `CLOSED` case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "docs/testing/environment-variables.md",
+   "line": 52,
+   "lineEnd": 55,
+   "summary": "The `RUN_INTEGRATION_TESTS` reference still describes the flag as the switch for integration tests, but the two GitHub suites no longer check it.",
+   "details": "The page says `RUN_INTEGRATION_TESTS` \"Enables integration test execution\" with unset meaning \"disabled\". Its behavior matrix marks integration tests \"❌ Excluded\" by default. This PR removes the `describe.if(!!(process.env.RUN_INTEGRATION_TESTS && …))` gate from both GitHub suites, so they now run whenever their files are selected, regardless of the flag.\n\n`docs/testing.md` was updated and gives the correct flag-free command, so this is a secondary reference that lags behind. A one-line note that the flag gates only suites that opt into it would fix it."
+  },
+  {
+   "severity": "PRE-EXISTING",
+   "file": "docs/testing.md",
+   "line": 101,
+   "lineEnd": 106,
+   "summary": "The guide says the reachability check excludes `tests/integration`, but `scripts/test-reachability.ts` covers that tree.",
+   "details": "The section states that the check's \"scope explicitly excludes `tests/integration`\". In fact `trackedTestFiles()` lists every tracked `*.test.ts` file, and `REACHABILITY_ALLOWLIST` has individual `tests/integration/...` entries. This PR itself had to delete two of them because the check reported them as stale.\n\nThe paragraph predates this PR and was not touched by it. It is worth correcting in a follow-up, since it tells readers that the check cannot see files it does report on."
+  }
+ ],
+ "fileToolCalls": 25,
+ "usage": {
+  "promptTokens": 441027,
+  "completionTokens": 9649,
+  "cachedTokens": 297939,
+  "totalTokens": 450676
+ }
+}

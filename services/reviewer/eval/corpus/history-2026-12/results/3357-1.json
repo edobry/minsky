@@ -1,0 +1,76 @@
+{
+ "pr": 3357,
+ "merge": "fc9b3b95d0cbad2b2a02d101a342c741475da3d0",
+ "run": 1,
+ "at": "2026-12-23T02:21:11.311Z",
+ "seconds": 69,
+ "files": 11,
+ "additions": 1199,
+ "deletions": 17,
+ "diffChars": 70530,
+ "event": "REQUEST_CHANGES",
+ "summary": "Recording ticks at start in a local file is a sound approach, and the normal single-daemon restart path works. However, the journal has one `inFlight` slot with no ownership check, which causes two blocking defects. A live foreign daemon's tick is spared by reconcile and then overwritten by the boot tick, contradicting the new docs. Within one daemon, a hard-released tick can vanish from the outcome totals or conclude its successor's record, which corrupts `phase2ReachRate`. Keying the start, Phase 2 and end calls to a tick identity, and keeping in-flight ticks separate, would fix both. Coverage gaps: no task spec was supplied, so SC1-SC4 were not verified, and I read only the relevant excerpts of `src/cockpit/sweepers.ts`.",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/transcript-sweep-journal.ts",
+   "line": 153,
+   "lineEnd": 164,
+   "side": "RIGHT",
+   "summary": "`foldTickStarted` unconditionally overwrites an existing `inFlight`, so the live foreign tick that boot reconcile spares is destroyed moments later by the boot tick.",
+   "details": "The docblock claims \"Any prior `inFlight` is preserved by the caller's reconcile pass\". The code does not do that.\n\n`foldReconcile` returns the journal untouched when `isAlive(inFlight.pid)` is true. `startTranscriptSweepBackstop` then calls `createIntervalSweeper`, whose boot tick calls `journal.tickStarted()` as its first statement. That replaces `inFlight` with this process's record.\n\n**Two daemons (the mt#4243 case the PR says it handles). No race is needed:**\n1. Daemon A (alive) is mid-tick: `inFlight = {A}`, `started = 1`.\n2. Daemon B boots. Reconcile leaves A alone, then B's boot tick sets `inFlight = {B}`, `started = 2`. A's record is gone.\n3. A enters Phase 2. `foldPhase2Started` has no ownership check, so it marks **B's** record as `embed`.\n4. A finishes. `foldTickEnded` concludes **B's** record, using B's pid and `startedAt` with A's outcome, and sets `inFlight` to null.\n5. B's own `phase2Started` and `tickEnded` are silently dropped because `inFlight === null`. If B is killed instead, no `interrupted` is recorded.\n\n**PID reuse or an unrelated live process:** `isProcessAlive` is a bare `kill(pid, 0)` and also returns true on `EPERM`. If a dead daemon's pid has been recycled, reconcile skips the orphan and `tickStarted` erases it. `started` was counted but no outcome ever is, so the interruption this module exists to record leaves no terminal trace.\n\nThis falsifies the new text in `docs/architecture/cockpit.md` (\"A live foreign pid is left alone\") and the liveness paragraph on `foldReconcile`. It is also distinct from the lost-update race the docblock defers to §SC4: this sequence is strictly ordered and fails every time. The existing test only checks `foldReconcile` in isolation and never runs the `tickStarted()` that always follows.\n\n**Suggested fix:** store in-flight ticks keyed by identity (for example a list or map on `(pid, startedAt)`), so starting one tick cannot erase another. Reconcile should fold every dead entry. Add a test that runs `reconcileAtBoot(ALWAYS_ALIVE)`, then `tickStarted()`, then the foreign recorder's `tickEnded()`."
+  },
+  {
+   "severity": "BLOCKING",
+   "file": "src/cockpit/transcript-sweep-journal.ts",
+   "line": 391,
+   "lineEnd": 401,
+   "side": "RIGHT",
+   "summary": "`phase2Started()` and `tickEnded()` carry no tick identity, so a hard-released tick that settles late concludes its successor's record, and one that never settles vanishes.",
+   "details": "This needs only one daemon. `createIntervalSweeper` in `src/cockpit/sweepers.ts` abandons a tick at `tickTimeoutMs`. Once the guard has been held longer than `tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER`, the watchdog sets `running = false` and lets a successor start. The abandoned promise is still live: its `.finally` handler explicitly covers the case where \"the watchdog's hard-release may have already handed the guard to a successor\".\n\nThe journal has no equivalent protection:\n\n- **Tick 1 never settles.** Tick 2's `tickStarted()` overwrites tick 1's `inFlight`. Tick 1 stays in `totals.started` with no outcome. A wedged tick is therefore invisible in the outcome totals, which is the \"no trace\" failure this PR sets out to remove.\n- **Tick 1 settles late.** Its `tickEnded(...)` concludes tick 2's record with tick 1's outcome and clears `inFlight`. Tick 2's real outcome is then dropped by the `inFlight === null` guard. If the daemon is killed during tick 2, reconcile finds nothing and no `interrupted` is recorded.\n- **Tick 1 enters Phase 2 late.** `foldPhase2Started` marks tick 2 as having reached Phase 2. When tick 2 gets there itself, `reachedPhase2` is incremented again for the same record, because the fold does not check whether `phase` is already `\"embed\"`. That inflates `phase2ReachRate`, the headline number.\n\nThe sweep tick also ignores the `AbortSignal` it is offered, so nothing stops an abandoned tick from continuing to call the journal.\n\n**Suggested fix:** have `tickStarted()` return a handle or token holding `(startedAt, pid)`, and require it for `phase2Started` and `tickEnded`. The folds should act only on the matching record. Also decide how a superseded same-process tick is recorded, so that `started` reconciles with the outcome totals plus in-flight ticks. Add a test where tick 2 starts before tick 1 ends."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/transcript-sweep-journal.ts",
+   "line": 304,
+   "lineEnd": 330,
+   "side": "RIGHT",
+   "summary": "Any non-`ENOENT` read failure returns an empty journal, which the next mutation can write over the lifetime totals.",
+   "details": "`read()` maps every failure (`EACCES`, `EMFILE`, `EIO`, a parse error, a shape mismatch) to `emptyJournal()`. `mutate()` then runs `store.write(fn(store.read()))`. If the read fails transiently and the following write succeeds, the cumulative history is replaced by a journal with `started: 1`, leaving only a warn line.\n\nThe same happens on a schema change. `isJournalShaped` requires every current totals key, so adding a counter later would discard all existing history on upgrade.\n\nConsider treating only `ENOENT` as empty. For other I/O errors, throw so that `mutate`'s existing catch skips the write. For an unreadable shape, rename the old file aside before starting fresh."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/transcript-sweep-journal.ts",
+   "line": 286,
+   "lineEnd": 296,
+   "side": "RIGHT",
+   "summary": "`isJournalShaped` says it checks \"every field present and of the right type\" but does not validate the contents of `inFlight` or `recent`.",
+   "details": "`{ inFlight: {}, recent: [42], totals: <valid> }` passes the guard. With `inFlight: {}`, `isProcessAlive(undefined)` returns false, so reconcile counts an `interrupted` tick with undefined `startedAt` and `pid`. That is the kind of fabricated record `foldTickEnded`'s docblock says must not be produced.\n\nEither check `startedAt`, `pid` and `phase` on `inFlight` (and the entry shape in `recent`), or narrow the docblock's claim. The `test.each` rejection table has no malformed-`inFlight` case."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/smoke-transcript-sweep.ts",
+   "line": 182,
+   "lineEnd": 188,
+   "side": "RIGHT",
+   "summary": "The smoke's `inFlight === null` check covers only the `completed` exit, not the untested `skipped` and outer-catch paths the PR description says it stands in for.",
+   "details": "The PR description says the two `skipped` paths and the outermost-catch `failed` path are untested, and that the smoke \"asserts the general invariant on the real path instead ... whichever exit it took\".\n\nThe smoke cannot do that. It passes injected `deps`, so `buildRealSweepDeps()` and the `!sweepDeps` branch never run. It also waits for `sweepsRun >= 1` and exits with FAIL otherwise, so a skipped, failed or aborted tick never reaches the journal assertions. Its `runIngest` is a `SELECT count(*)`, so `sessionsIngested: 3006` is a row count rather than an ingest.\n\nThose three exits therefore have no coverage. Please correct the claim, or make the exits testable, for example by injecting the deps builder and the schema-readiness check."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/transcript-sweep-journal.ts",
+   "line": 64,
+   "lineEnd": 84,
+   "side": "RIGHT",
+   "summary": "The outcome count is wrong in the prose: \"Five outcomes\" introduces a list and union of six, and the module header says \"three\".",
+   "details": "`SweepTickOutcome` has six members: `completed`, `embed-failed`, `aborted`, `failed`, `skipped` and `interrupted`. Its docblock says \"Five outcomes\", the module header says \"Two of the three outcomes\", and `$transcriptSweepFieldNote` in `contract/cockpit-health-shape.json` says \"Five outcomes are tracked\" and omits `completed` from its list. The table in `docs/architecture/cockpit.md` has no row for `totals.failed`.\n\nThe header also says `skipped` occurs because the database is unreachable. The code records `skipped` for a non-SQL provider, a null connection or a schema that is behind. A `PersistenceService.initialize()` timeout is recorded as `failed`."
+  }
+ ],
+ "fileToolCalls": 19,
+ "usage": {
+  "promptTokens": 351568,
+  "completionTokens": 7879,
+  "cachedTokens": 254013,
+  "totalTokens": 359447
+ }
+}

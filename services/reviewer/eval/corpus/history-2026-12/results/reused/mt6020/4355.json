@@ -1,0 +1,42 @@
+{
+ "pr": "4355",
+ "merge": "bcd0cdec3",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "src/hooks/pre-commit-subprocess-failure.ts",
+   "line": 146,
+   "side": "RIGHT",
+   "summary": "The live default for `readPriority` makes an existing time-out test fail whenever the suite runs at low priority on macOS.",
+   "details": "`describeSubprocessFailure()` now defaults `readPriority` to `readProcessPrioritySync`, which starts a real `/bin/sh` and `ps`. The existing mt#3406 tests in `src/hooks/pre-commit.test.ts` call it without `readPriority`, so their result now depends on the priority of the test process.\n\nThe test `\"the timeout message names the remedy and where the budget lives\"` asserts:\n\n```ts\nexpect(message).toContain(\"Re-run\");\nexpect(message).toContain(\"src/hooks/pre-commit-subprocess-failure.ts\");\n```\n\nThe new low-priority branch contains neither string. It says `Report this: repeating the commit or raising the limit does not fix it.` and does not name the file.\n\n**Failure scenario:** the suite runs on a Mac from a process at priority 20, for example started by a Minsky server in the state this PR describes. The test then fails although nothing in the code changed. That is a misleading red result in exactly the incident this PR is meant to explain. The PR's 133-pass run does not show it if it was made at normal priority.\n\n**Fix:** pass an explicit `readPriority: () => undefined` in the mt#3406 time-out tests that assert the normal message. The step-level tests in `src/hooks/pre-commit-subprocess-failure.test.ts` also reach the live default through `PreCommitHook`. Their current assertions hold in both branches, but they start a real `ps` on macOS."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/adapters/shared/commands/debug.test.ts",
+   "line": 791,
+   "lineEnd": 799,
+   "side": "RIGHT",
+   "summary": "The new `debug.systemInfo` test depends on a live `ps` on macOS and never checks the low-priority output.",
+   "details": "On macOS this test starts a real `/bin/sh` and `ps`. `readProcessPriority()` deliberately returns `undefined` when `ps` fails or takes more than 10 s, and the command then returns `priority: null`. That is documented, valid behavior, but the test fails on it because it requires `normalPriority: 31`.\n\nOn other systems it only checks for `null`. No test therefore checks deterministically that a low reading reaches `debug.systemInfo` with its `hint`. An injected reader for the command would allow both cases to be tested on every system."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/hooks/pre-commit-subprocess-failure.ts",
+   "line": 54,
+   "lineEnd": 57,
+   "side": "RIGHT",
+   "summary": "The module comment now gives two contradictory remedies for a time-out.",
+   "details": "The unchanged paragraph on the missing override says of a time-out that `the remedy is to re-run or raise the budget, not to skip the check`. The new paragraph says `Re-running cannot help there`, and the new message says that raising the limit does not fix it either. The function comment on `describeSubprocessFailure()` also still says that a time-out names the budget `so the reader knows to re-run`.\n\nLimit the older statements to time-outs at normal or unknown priority."
+  }
+ ],
+ "summary": "The measurement, the `/health` field and the once-per-change warning are coherent, and the docs and the contract file are updated with them. One problem blocks the merge: `describeSubprocessFailure()` now reads the live priority by default, so an existing test in `src/hooks/pre-commit.test.ts` fails when the suite runs at low priority on macOS, the very state this PR reports. Passing an explicit `readPriority` in those tests fixes it. Two non-blocking findings concern a `debug.systemInfo` test that depends on a live `ps`, and contradictory remedies in a module comment. No task spec was provided, so I reviewed against the PR description, and I did not check for consumers of the `/health` contract outside the files in the diff.",
+ "fileToolCalls": 10,
+ "usage": {
+  "promptTokens": 167996,
+  "completionTokens": 4182,
+  "cachedTokens": 115635,
+  "totalTokens": 172178
+ },
+ "promptChars": 82622
+}

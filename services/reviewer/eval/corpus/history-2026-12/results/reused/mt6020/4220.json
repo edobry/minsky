@@ -1,0 +1,50 @@
+{
+ "pr": "4220",
+ "merge": "70e9a7f4f",
+ "event": "REQUEST_CHANGES",
+ "findings": [
+  {
+   "severity": "BLOCKING",
+   "file": "scripts/measure-cockpit-narrow-titles.ts",
+   "line": 501,
+   "lineEnd": 507,
+   "side": "RIGHT",
+   "summary": "The header check cannot detect the failed-start message text spilling over the buttons, so the `break-words` half of the fix has no regression guard.",
+   "details": "`pastEdge` uses only each item's `getBoundingClientRect()`. This PR adds `min-w-0` to the alert span, so its box can now shrink below its text. If `break-words` is later removed while `min-w-0` stays, the box remains narrow and the unbroken path paints outside it, over the adjacent `Cost & usage` button.\n\nNone of the script's checks would catch that:\n\n- `pastEdge` stays 0, because the span's box is still on screen.\n- `overflowX` is asserted only when `width <= PHONE_MAX` (line 721). At 768px the spill lands on buttons inside `main`, so it would not add page scroll anyway.\n- `offenders` also uses border boxes, and non-list entries only print a note.\n\nThe phone widths do not appear to cover it either. The PR body reports a 147px column at 768 and a 47px overflow before the fix, which puts the longest unbroken part of the fixture path at roughly 194px. That fits on its own wrapped line even at 320px, so the script would likely print `PASS` at every width. I inferred this from the reported numbers; I did not run it.\n\nThe negative control in the PR body uses the fully unfixed pages, so it does not exercise this case. The PR also states that geometry coverage lives only in this script and presents the long-path case at 768 as the reason for the unscoped classes.\n\n**Suggested fix:** return a clipping or overlap measurement in `Header` and fail on it at every width. For example, report `alert.scrollWidth - alert.clientWidth` measured on a block-level flex item (the span is blockified by its flex parent), or compare a `Range` rect over the alert's text with the alert's own box. Then confirm that a bundle with only `break-words` removed fails."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-cockpit-narrow-titles.ts",
+   "line": 768,
+   "lineEnd": 772,
+   "side": "RIGHT",
+   "summary": "A timeout or `failStart` error in the measurement phase aborts the whole run and discards the failures already collected.",
+   "details": "The two interaction loops catch errors and push them to `failures`. The measurement loop does not: a rejection from `within(...)` or from the new `failStart` throw leaves `Promise.all`, passes through the outer `finally`, and ends the script before the `FAIL ...` lines print. One stuck width on `agents-failed` therefore hides every failure already recorded for `asks` and `agents`, and `--report-only` no longer exits 0.\n\n`measure` could already throw when rows never appeared, so the pattern predates this PR. The PR adds two new ways to reach it. Using `Promise.allSettled` and pushing rejections into `failures` would match the other loops."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "scripts/measure-cockpit-narrow-titles.ts",
+   "line": 735,
+   "side": "RIGHT",
+   "summary": "The comment on `within` says nothing else ends a stuck check, but the existing helpers already have time limits.",
+   "details": "The comment reads \"the pages poll forever, so nothing else ends a stuck one\". In `scripts/lib/cdp-tab.ts`, `cdp()` rejects after `DEFAULT_COMMAND_TIMEOUT_MS` (30s), `pollUntil` has a deadline, and socket opening is limited to 15s. This script also passes `newTabTimeoutMs: 10_000`.\n\nWhat `within` really adds is a cap on the total time of a check made of many individually limited steps, such as up to 200 Tab presses. Please reword the comment to say that."
+  },
+  {
+   "severity": "NON-BLOCKING",
+   "file": "src/cockpit/web/pages/AgentsPage.tsx",
+   "line": 58,
+   "side": "RIGHT",
+   "summary": "The comment says the buttons drop under the heading below `md`, but they only do so when the row does not fit.",
+   "details": "`flex-wrap` wraps only on overflow. The PR's own table shows the plain Agents header had 0px overflow at 375, 390 and 430 before the change, so the buttons stay beside the heading at those widths. They drop only at about 320px or when the failed-start message is shown. The same wording in `WorkstreamsPage.tsx` is also inaccurate for widths between 430px and 767px where the row fits.\n\nSuggested wording: \"Below md the buttons may wrap under the heading when they do not fit\"."
+  }
+ ],
+ "summary": "The layout changes in `AgentsPage.tsx` and `WorkstreamsPage.tsx` are small and look correct from the code, and I found no defect in the shipped header behavior. The blocking issue is in the measurement script, which is the only geometry check: it compares element boxes, so it would miss the failed-start text spilling over the buttons if `break-words` were lost while `min-w-0` stayed. Three non-blocking notes cover lost failure output when a measurement times out and two inaccurate comments. No task spec was supplied, so I could not verify the success criteria, including the amendment to criterion 3 described in the PR body. I did not run the script or view the screenshots, and I read only part of the Cockpit docs.",
+ "fileToolCalls": 12,
+ "usage": {
+  "promptTokens": 211899,
+  "completionTokens": 5999,
+  "cachedTokens": 159171,
+  "totalTokens": 217898
+ },
+ "promptChars": 64572
+}
