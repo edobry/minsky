@@ -625,15 +625,12 @@ async function classifyAndRecord(params: {
   // same way for `task_id` (mt#3019).
   //
   // mt#2831 R1 BLOCKING #1: strong-binding read. When the current-invocation
-  // marker file names an exact row, pass it through as `id` — the tracker's
-  // strong-binding path then updates THAT row directly, immune to the
-  // late-Stop-event misattribution a subagentSessionId-only lookup can hit once
-  // a dispatch has been auto-resumed (see
-  // packages/domain/src/session/current-invocation-marker.ts and
-  // SubagentDispatchTracker.recordSubagentInvocation's docstring). Absent/
-  // unreadable marker (pre-mt#2831 session, or a write that never landed) falls
-  // through to `undefined`, and the tracker uses its heuristic fallback —
-  // unchanged behavior from before this mechanism existed.
+  // marker file names a row, pass it through as `id`. The marker can be out of
+  // date, because nothing clears it and only `tasks.dispatch` and
+  // `tasks.dispatch-recover` write it, so the launch key below goes first
+  // (mt#6144; see SubagentDispatchTracker.recordSubagentInvocation). An absent
+  // or unreadable marker falls through to `undefined`, and the tracker uses its
+  // other keys.
   let markerInvocationId: string | undefined;
   if (subagentSessionId) {
     const { readCurrentInvocationMarker } = await import(
@@ -655,12 +652,13 @@ async function classifyAndRecord(params: {
     id: markerInvocationId,
     taskId: effectiveTaskId,
     subagentSessionId,
-    // mt#2292: the dispatch key recovered from the child's transcript. The
-    // tracker resolves it AFTER the strong `id` binding and BEFORE the
-    // subagentSessionId heuristic, so a stamped dispatch closes the exact row
-    // `record-agent-dispatch.ts` opened. Passing them also BACKFILLS the pair on
-    // a row the marker resolved by id, which is what keeps `subagent_invocations`
-    // joinable to `agent_spawns` on the same key.
+    // mt#2292: the dispatch key of the launch. The tracker resolves it BEFORE
+    // the strong `id` binding (mt#6144, with one exception that its docblock
+    // names) and BEFORE the subagentSessionId heuristic, so a dispatch with a
+    // known key closes the exact row `record-agent-dispatch.ts` opened. When the
+    // key names no row, passing it also BACKFILLS the pair on the row the marker
+    // resolved by id, which is what keeps `subagent_invocations` joinable to
+    // `agent_spawns` on the same key.
     parentAgentSessionId: dispatchStamp?.parentAgentSessionId ?? null,
     parentToolUseId: dispatchStamp?.parentToolUseId ?? null,
     agentSessionId: agentId, // harness-native conversation UUID

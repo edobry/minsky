@@ -37,6 +37,16 @@ import {
   clearPrincipalChannelCache,
   type PrincipalChannelDeps,
 } from "@minsky/domain/notify/principal-channel";
+import type {
+  ComposeDeps,
+  ComposeLogFields,
+  ComposeRunRequest,
+  ComposeRunResult,
+} from "@minsky/domain/principal/compose-message";
+import {
+  COMPOSE_LAST_MESSAGES_LIMIT,
+  COMPOSE_SHEET_PARTS,
+} from "@minsky/domain/principal/compose-instructions";
 
 const NOTIFY_ID = "principal.notify";
 const TOKEN_ENV_KEY = "TELEGRAM_BOT_TOKEN";
@@ -95,12 +105,31 @@ const FORCE_NOT_CONFIGURED: PrincipalChannelDeps = {
   },
 };
 
+/**
+ * Writer dependencies for the `principal.notify` tests, which must never compose. Like `fetchFn`
+ * above it is a tripwire: a test that reaches the writer through these fails instead of starting
+ * the `claude` CLI on the machine's subscription.
+ */
+function composeTripwire(what: string): never {
+  throw new Error(
+    `principal.test.ts: ${what} reached from a principal.notify test. These tests do not compose.`
+  );
+}
+const NEVER_COMPOSE: ComposeDeps = {
+  run: async () => composeTripwire("the writer's run"),
+  env: {},
+  makeWorkDir: async () => composeTripwire("the writer's working directory"),
+  removeWorkDir: async () => composeTripwire("the writer's cleanup"),
+  now: () => composeTripwire("the writer's clock"),
+  logEvent: () => composeTripwire("the writer's log"),
+};
+
 describe("principal.notify (mt#3228 base + mt#3507 taskId)", () => {
   let registry: SharedCommandRegistry;
 
   beforeEach(() => {
     registry = createSharedCommandRegistry();
-    registerPrincipalCommands(FORCE_NOT_CONFIGURED, registry);
+    registerPrincipalCommands(FORCE_NOT_CONFIGURED, NEVER_COMPOSE, registry);
     clearPrincipalChannelCache();
   });
 
@@ -182,6 +211,7 @@ describe("principal.notify (mt#3228 base + mt#3507 taskId)", () => {
           now: Date.now,
           fetchFn: (url, init) => globalThis.fetch(url, init),
         },
+        NEVER_COMPOSE,
         registry
       );
       clearPrincipalChannelCache();
@@ -245,5 +275,163 @@ describe("principal.notify (mt#3228 base + mt#3507 taskId)", () => {
         })
       );
     });
+  });
+});
+
+/**
+ * `principal.compose` (mt#6125). The run is a fake: no test starts the CLI or reaches a model.
+ * The sheet is made up.
+ */
+describe("principal.compose (mt#6125)", () => {
+  const COMPOSE_ID = "principal.compose";
+  const MESSAGE = "The report is done: four pages, sent on Tuesday.";
+  const SHEET_PARAMS = {
+    asked: "Is the report done?",
+    trueNow: "Yes. Four pages, sent on Tuesday.",
+    decisions: "None",
+    needed: "None",
+    problems: "None",
+    words: "None",
+    lastMessages: "Person: Is the report done?",
+    json: true,
+  };
+
+  function composeRegistry(run: (request: ComposeRunRequest) => Promise<ComposeRunResult>) {
+    const requests: ComposeRunRequest[] = [];
+    const logged: ComposeLogFields[] = [];
+    const deps: ComposeDeps = {
+      run: async (request) => {
+        requests.push(request);
+        return run(request);
+      },
+      env: { PATH: "/bin", ANTHROPIC_API_KEY: "metered" },
+      makeWorkDir: async () => "/work/compose-test",
+      removeWorkDir: async () => undefined,
+      now: () => 0,
+      logEvent: (fields) => {
+        logged.push(fields);
+      },
+    };
+    const registry = createSharedCommandRegistry();
+    registerPrincipalCommands(FORCE_NOT_CONFIGURED, deps, registry);
+    const cmd = registry.getCommand(COMPOSE_ID);
+    if (!cmd) throw new Error(`${COMPOSE_ID} not registered`);
+    return { cmd, requests, logged };
+  }
+
+  const answered = async (): Promise<ComposeRunResult> => ({
+    exitCode: 0,
+    stdout: JSON.stringify({
+      is_error: false,
+      result: MESSAGE,
+      usage: { input_tokens: 40, output_tokens: 12 },
+    }),
+    stderr: "",
+    stopped: null,
+  });
+
+  test("takes the six parts of the sheet and the last messages", () => {
+    const { cmd } = composeRegistry(answered);
+    expect(Object.keys(cmd.parameters)).toEqual([
+      "asked",
+      "trueNow",
+      "decisions",
+      "needed",
+      "problems",
+      "words",
+      "lastMessages",
+      "conversationId",
+      "json",
+    ]);
+    for (const part of ["asked", "trueNow", "decisions", "needed", "problems", "words"]) {
+      expect(cmd.parameters[part]?.required).toBe(true);
+      expect(cmd.parameters[part]?.schema.safeParse("  ").success).toBe(false);
+    }
+  });
+
+  test("each part is described by its own heading, and the limits by their constants", () => {
+    const { cmd } = composeRegistry(answered);
+    COMPOSE_SHEET_PARTS.forEach(({ key, heading }, index) => {
+      expect(cmd.parameters[key]?.description).toContain(`Sheet part ${index + 1}: ${heading}`);
+    });
+    expect(cmd.parameters["lastMessages"]?.description).toContain(
+      `last ${COMPOSE_LAST_MESSAGES_LIMIT} characters`
+    );
+    expect(cmd.description).toContain("up to 45 seconds");
+  });
+
+  test("each part reaches the writer under its own heading", async () => {
+    const { cmd, requests } = composeRegistry(answered);
+    const params = {
+      ...SHEET_PARAMS,
+      asked: "text-of-asked",
+      trueNow: "text-of-trueNow",
+      decisions: "text-of-decisions",
+      needed: "text-of-needed",
+      problems: "text-of-problems",
+      words: "text-of-words",
+    };
+    await cmd.execute(params, NO_CONTAINER);
+    COMPOSE_SHEET_PARTS.forEach(({ key, heading }, index) => {
+      expect(requests[0]?.stdin).toContain(`${index + 1}. ${heading}\ntext-of-${key}`);
+    });
+  });
+
+  test("the notify tests' writer dependencies fail when used", async () => {
+    const registry = createSharedCommandRegistry();
+    registerPrincipalCommands(FORCE_NOT_CONFIGURED, NEVER_COMPOSE, registry);
+    const cmd = registry.getCommand(COMPOSE_ID);
+    if (!cmd) throw new Error(`${COMPOSE_ID} not registered`);
+    await expect(cmd.execute(SHEET_PARAMS, NO_CONTAINER)).rejects.toThrow(/do not compose/);
+  });
+
+  test("returns the finished message with seconds and tokens", async () => {
+    const { cmd, requests, logged } = composeRegistry(answered);
+    const result = (await cmd.execute(
+      { ...SHEET_PARAMS, conversationId: "chat-7" },
+      NO_CONTAINER
+    )) as Record<string, unknown>;
+    expect(result).toMatchObject({
+      success: true,
+      composed: true,
+      message: MESSAGE,
+      seconds: 0,
+      inputTokens: 40,
+      outputTokens: 12,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.env).toEqual({ PATH: "/bin" });
+    expect(requests[0]?.stdin).toContain(SHEET_PARAMS.trueNow);
+    expect(logged[0]).toMatchObject({ chat: "chat-7", result: "composed" });
+  });
+
+  test("a failed run tells the agent to post its own message, with the reason", async () => {
+    const { cmd, logged } = composeRegistry(async () => ({
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      stopped: "timeout",
+    }));
+    const result = (await cmd.execute(SHEET_PARAMS, NO_CONTAINER)) as Record<string, unknown>;
+    expect(result).toMatchObject({
+      success: false,
+      composed: false,
+      reason: "timeout",
+      inputTokens: null,
+      outputTokens: null,
+      model: null,
+    });
+    expect(result["message"]).toBeUndefined();
+    expect(String(result["error"])).toMatch(
+      /^Not composed \(timeout: .+\)\. Post your own message\.$/
+    );
+    expect(logged[0]).toMatchObject({ chat: null, result: "timeout" });
+  });
+
+  test("the caller giving up reaches the run", async () => {
+    const { cmd, requests } = composeRegistry(answered);
+    const controller = new AbortController();
+    await cmd.execute(SHEET_PARAMS, { callSignal: controller.signal } as CommandExecutionContext);
+    expect(requests[0]?.signal).toBe(controller.signal);
   });
 });

@@ -205,16 +205,18 @@ Semantics:
   `formatZodError`. The error deliberately does NOT name the escape hatch below: that is an
   operator action on the server process, not something an MCP caller can perform.
 - **A boolean sent as text is converted first.** A client can hold a tool definition that
-  predates a parameter; it does not know the type and sends a boolean as a string. Before MCP
-  `argDefaults` are applied and before the parse above, a value that is exactly `"true"` or
-  `"false"` is replaced by the boolean when the declared schema rejects the string, unwraps to a
-  boolean, and accepts the boolean. So `argDefaults` functions and the parse both see a boolean.
-  Any other string (`"yes"`, `"1"`, `""`, `"True"`) is left alone and rejected with the usual
-  error, and a schema that accepts strings keeps the string. Each conversion is recorded as an
+  predates a parameter; it does not know the type and sends a boolean as a string.
+  `CommandMapper.addCommand` does this for every tool, before the handler runs: a value that is
+  exactly `"true"` or `"false"` is replaced by the boolean when the parameter is declared as a
+  plain boolean (also optional, nullable or defaulted), its schema rejects the string and accepts
+  the boolean. So `argDefaults` functions and the parse above both see a boolean, and a schema
+  that accepts strings, or a union with one, keeps the string. Each conversion is recorded as an
   `mcp.boolean_text_converted` info log carrying the parameter name, never the value. Numbers
-  sent as text are not converted: no failure of that kind has been reproduced. Only commands from
-  the shared registry are converted: a tool registered directly with `CommandMapper.addCommand`
-  (for example `tasks.spec.patch` or the session file tools) receives the string as sent.
+  sent as text are not converted: no failure of that kind has been reproduced. Any other string
+  (`"yes"`, `"1"`, `""`, `"True"`) for such a parameter is refused: a shared command rejects it
+  with the usual error above, and a tool registered directly (for example `tasks.spec.patch` or
+  the session file tools) rejects it with an error naming the tool and the parameter. Those
+  tools have no other value check.
 - **Omitted values are untouched.** The `.default()` / `required` branch runs only
   when the value is absent; provided-value validation never fires for it.
 - **Skip path (fail-open):** plain-object legacy schemas have no `.parse()` and are
@@ -226,6 +228,8 @@ Semantics:
   the unvalidated pass-through in-band. The one exception is `"true"` / `"false"` for a boolean
   parameter, which are converted before the hatch is consulted. The offending VALUE is never
   logged — only the parameter name and the Zod message, which describes types rather than content.
+  The hatch covers shared-registry commands only. The refusal of other text for a boolean of a
+  directly registered tool has no hatch: passed through, `"yes"` would count as true.
 - **CLI is unaffected** — `normalizeCliParameters` has always validated provided values.
 
 ## Testing Strategy
