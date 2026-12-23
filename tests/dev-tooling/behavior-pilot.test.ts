@@ -52,7 +52,7 @@ describe("behavior pilot resolution", () => {
       expect(result.controls.map((c) => c.status)).toEqual([
         "unverified",
         "unverified",
-        "advisory",
+        "unverified",
       ]);
       // Path-scoped: Claude gets the rule as a scoped file; AGENTS.md does not carry it.
       expect(result.gaps.includes("unrouted:efficient-database-queries")).toBe(target === CODEX);
@@ -142,7 +142,7 @@ describe("behavior pilot resolution", () => {
       [canonical.id]: { status: "disabled", target: CLAUDE, digest: controls[1]?.digest ?? "" },
       [preserve.id]: { status: "installed", target: CLAUDE, digest: controls[0]?.digest ?? "" },
     });
-    expect(result.controls.map((c) => c.status)).toEqual(["installed", "disabled", "advisory"]);
+    expect(result.controls.map((c) => c.status)).toEqual(["installed", "disabled", "unverified"]);
     expect(result.gaps).toContain("disabled:edit-canonical-source");
     const partial = new Map(sources);
     partial.delete(preserve.mechanisms[0]);

@@ -57,7 +57,13 @@ export const PILOTS = [
       ".claude/settings.json",
     ],
   },
-  { id: BATCH.id, version: VERSION, rules: BATCH.rules, mechanisms: checkFiles(BATCH) },
+  {
+    id: BATCH.id,
+    version: VERSION,
+    rules: BATCH.rules,
+    effective: "effective:eslint",
+    mechanisms: [...checkFiles(BATCH), "eslint.config.js"],
+  },
 ] as const satisfies readonly Sidecar[];
 
 const rulePath = (id: string) => `.minsky/rules/${id}.mdc`;
