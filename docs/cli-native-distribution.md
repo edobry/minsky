@@ -88,11 +88,20 @@ empty disposable loopback Postgres database with pgvector available. This separa
 runs `persistence migrate --execute`, verifies the `tasks` table exists, and checks that
 no migrations remain pending. Use a new scratch database for each run.
 
-The skill comparison runs only in this build. No pull-request check builds the native
-executable unless the pull request changes `.github/workflows/release.yml`; otherwise the
-first run after a change is the release build of a `v*` tag, which fails before it
-publishes. After a change to the skill corpus, the shipped skill list or the asset staging,
-run `bun run build:aot --verify` locally.
+The skill comparison runs only in this build. A pull request that touches a path in the list
+of `.github/workflows/docker-build-smoke.yml` does compile the native executable, for the
+server image. That list holds the scripts and folders the asset staging reads, so staging that
+cannot run fails there. It does not install the skills and compare them. The comparison runs
+on a pull request only when it changes `.github/workflows/release.yml`; otherwise its first
+run after a change is the release build of a `v*` tag, which fails before it publishes. After
+a change to the skill corpus, the shipped skill list or the asset staging, run
+`bun run build:aot --verify` locally.
+
+The server image is built from a narrowed copy of the repository:
+`docker/aot.Dockerfile.dockerignore` admits paths one by one. A new script the build imports,
+or a new folder the staging reads, must be added there and to the path list of
+`docker-build-smoke.yml`. `tests/architecture/native-image-context.test.ts` fails when one is
+missing.
 
 An executable built without its embedded files reports the missing path. Rebuild it from source.
 The native asset resolvers do not search for a checkout in the current working directory.

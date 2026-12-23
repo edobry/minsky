@@ -19,7 +19,9 @@
 !src/**
 !.minsky/config.yaml
 !.claude/hooks/**
+!.claude/skills/**
 !scripts/build-aot.ts
+!scripts/build-copy-skills.ts
 !scripts/lib/**
 **/node_modules
 **/dist

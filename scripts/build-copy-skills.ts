@@ -21,9 +21,16 @@ import { join } from "path";
 import { SKILL_MAIN_FILE, SKILL_REFERENCES_DIR } from "../packages/domain/src/skills/corpus";
 import { shippedSkillNames } from "../packages/domain/src/skills/shipped-skills";
 
+/**
+ * Where the compiled skills are read from, relative to the repository root. A build that runs
+ * from a narrowed copy of the repository has to admit this folder: the native image's ignore
+ * file does, and a test holds the two together.
+ */
+export const SKILL_SOURCE_DIR = ".claude/skills";
+
 /** Copy every shipped skill into `outDir`; returns the files written, relative to it. */
 export function copySkills(repoRoot: string, outDir: string): string[] {
-  const sourceDir = join(repoRoot, ".claude", "skills");
+  const sourceDir = join(repoRoot, SKILL_SOURCE_DIR);
   const written: string[] = [];
   for (const name of shippedSkillNames()) {
     const main = join(sourceDir, name, SKILL_MAIN_FILE);
