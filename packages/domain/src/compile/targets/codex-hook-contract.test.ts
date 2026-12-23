@@ -17,13 +17,15 @@ import {
   classifyClaudeMatcher,
   classifyCodexEvent,
   classifyToolName,
+  CODEX_SCHEMA_VERSION,
+  contractVersionNotice,
   parseClaudeMatcher,
   toCodexMatcher,
 } from "./codex-hook-contract";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..", "..");
 
-const EXPECTED_TOOLS: Record<string, "fires" | "no-codex-tool"> = {
+const EXPECTED_TOOLS: Record<string, "fires" | "not-known" | "no-codex-tool"> = {
   Bash: "fires",
   Edit: "fires",
   Write: "fires",
@@ -33,9 +35,17 @@ const EXPECTED_TOOLS: Record<string, "fires" | "no-codex-tool"> = {
   Glob: "no-codex-tool",
   Skill: "no-codex-tool",
   AskUserQuestion: "no-codex-tool",
-  Agent: "no-codex-tool",
+  // The vendor page says a subagent start matches `Agent`; the one captured start arrived under
+  // another name, and no run had an `Agent` matcher.
+  Agent: "not-known",
   Task: "no-codex-tool",
 };
+
+/** The `HookEventName` list in the schema Codex 0.179.0 generates, copied by hand. */
+const EVENTS_IN_0_179_0 =
+  "PreModelRequest PostModelRequest PreToolUse PermissionRequest PostToolUse PreCompact PostCompact SessionStart SessionEnd UserPromptSubmit SubagentStart SubagentStop Stop Interrupt".split(
+    " "
+  );
 
 const EXPECTED_EVENTS: Record<string, "measured" | "documented" | "rejected"> = {
   PreToolUse: "measured",
@@ -87,6 +97,14 @@ describe("the contract, against expectations written by hand", () => {
     }
   });
 
+  test("an event is rejected exactly when the schema of the checked version lacks it", () => {
+    expect(CODEX_SCHEMA_VERSION).toBe("0.179.0");
+    for (const event of Object.keys(EXPECTED_EVENTS)) {
+      const rejected = classifyCodexEvent(event)?.status === "rejected";
+      expect([event, rejected]).toEqual([event, !EVENTS_IN_0_179_0.includes(event)]);
+    }
+  });
+
   test("a Minsky tool keeps its name under the server name Codex is given", () => {
     expect(classifyToolName("mcp__.+__session_exec")).toEqual({
       kind: "fires",
@@ -128,12 +146,34 @@ describe("classifyClaudeMatcher", () => {
 
   test("one firing name is enough; an unknown one is not called impossible", () => {
     expect(classifyClaudeMatcher("Edit|NotebookEdit")).toBe("fires");
-    expect(classifyClaudeMatcher("Agent|Task")).toBe("cannot-fire");
+    expect(classifyClaudeMatcher("Skill|Task")).toBe("cannot-fire");
+    expect(classifyClaudeMatcher("Agent|Task")).toBe("not-known");
+    expect(classifyClaudeMatcher("Agent|Bash")).toBe("fires");
     expect(classifyClaudeMatcher("BrandNewTool")).toBe("unknown");
     expect(classifyClaudeMatcher("Skill|BrandNewTool")).toBe("unknown");
     expect(classifyClaudeMatcher("Ba.h")).toBe("unknown");
     expect(classifyClaudeMatcher(undefined)).toBe("fires");
     expect(classifyClaudeMatcher("*")).toBe("fires");
+  });
+});
+
+describe("contractVersionNotice", () => {
+  test("names the rows measured on another version than the installed one", () => {
+    // Installed is the version of the event list, and the firing rows are still older.
+    const notice = contractVersionNotice("0.179.0").join("\n");
+    expect(notice).toContain("0.177.4");
+    expect(notice).toContain("SubagentStop");
+    expect(notice).toContain("Bash");
+    expect(notice).not.toContain("event names");
+    // Measured on 0.179.0, and never measured: neither is an older measurement.
+    expect(notice).not.toContain("PreToolUse");
+    expect(notice).not.toContain("mcp__");
+    expect(notice).not.toContain("PreCompact");
+  });
+
+  test("says so when the event names come from another version, or the version is unknown", () => {
+    expect(contractVersionNotice("9.9.9").join("\n")).toContain("event names");
+    expect(contractVersionNotice(null).join("\n")).toContain("not known");
   });
 });
 
@@ -166,6 +206,7 @@ describe("toCodexMatcher", () => {
 
   test("refuses a matcher that cannot fire or that it cannot read", () => {
     expect(() => toCodexMatcher("Skill")).toThrow("Skill");
+    expect(() => toCodexMatcher("Bash|Agent")).toThrow("not known");
     expect(() => toCodexMatcher("Bash|BrandNewTool")).toThrow("BrandNewTool");
     expect(() => toCodexMatcher("Ba.h")).toThrow("Ba.h");
   });

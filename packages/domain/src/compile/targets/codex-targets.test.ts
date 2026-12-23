@@ -188,6 +188,26 @@ describe("codexHooksTarget — the hook list", () => {
     expect(result.skipReasons).toHaveLength(1);
   });
 
+  it("fails, also with --check, when a generated list is left without a source", async () => {
+    const written = makeFakeFs(sources(claudeSettings()));
+    await compile(written);
+    const other = [{ event: "PreToolUse", script: "their-own", claudeMatcher: "Bash" }];
+    for (const settings of [undefined, claudeSettings(other)]) {
+      for (const left of [LIST, WITHHELD]) {
+        const files = () => ({ ...sources(settings), [left]: written.written[left] ?? "" });
+        await expect(compile(makeFakeFs(files()), { check: true })).rejects.toThrow(left);
+        const fs = makeFakeFs(files());
+        await expect(compile(fs)).rejects.toThrow(left);
+        expect(fs.written).toEqual({});
+      }
+    }
+  });
+
+  it("a hand-made list in a project without a source is nobody's business", async () => {
+    const fs = makeFakeFs({ ...sources(), [LIST]: '{ "hooks": {} }\n' });
+    expect((await compile(fs, { check: true })).skipReasons).toHaveLength(1);
+  });
+
   it("when a turned-on entry is gone fails, names it, and writes nothing", async () => {
     const fs = makeFakeFs(sources(claudeSettings(CODEX_TURNED_ON.slice(1))));
     await expect(compile(fs)).rejects.toThrow(CODEX_TURNED_ON[0]?.script);

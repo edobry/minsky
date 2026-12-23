@@ -44,10 +44,7 @@ Codex rejects these events as unknown configuration fields.
 
 The matcher names only tools that Codex is not known to have.
 
-- PreToolUse: `dispatch-pretooluse` on `Agent`
 - PreToolUse: `dispatch-pretooluse` on `Read`
-- PostToolUse: `verify-subagent-model` on `Agent`, `Task`
-- PostToolUse: `record-agent-launch` on `Agent`, `Task`
 
 ## Not turned on
 
@@ -59,6 +56,7 @@ runs on Codex.
 
 - PreToolUse: `warn-main-workspace-mutation` on `Bash`
 - PreToolUse: `gate-walk-provenance` on `session_pr_merge`
+- PreToolUse: `dispatch-pretooluse` on `Agent` (whether its matcher fires on Codex is not known)
 - PreToolUse: `gate-walk-provenance` on `Bash`, `session_exec`
 - PreToolUse: `dispatch-pretooluse` on `Bash`, `session_exec`
 - PreToolUse: `ask-permission-bridge` on `Bash`, `session_exec`
@@ -82,6 +80,8 @@ runs on Codex.
 - SessionEnd: `record-conversation-run-state`
 - SessionEnd: `release-work-package-claims-on-session-end`
 - PostToolUse: `handoff-at-work-boundary` on `session_pr_merge`, `mcp__github__merge_pull_request`, `session_pr_create`, `tasks_status_set`
+- PostToolUse: `verify-subagent-model` on `Agent`, `Task` (whether its matcher fires on Codex is not known)
+- PostToolUse: `record-agent-launch` on `Agent`, `Task` (whether its matcher fires on Codex is not known)
 - PostToolUse: `warn-main-workspace-mutation` on `Bash`
 - PostToolUse: `warn-stale-forward-reference` on `session_pr_merge`, `mcp__github__merge_pull_request`
 - PostToolUse: `stamp-ask-conversation` on `asks_create`
@@ -118,20 +118,22 @@ None.
 
 ## What this rests on
 
-Checked against Codex 0.179.0. Measurements: `docs/architecture/codex-hook-runtime.md`.
+Each line names the Codex version it was measured on. The measurements are in
+`docs/architecture/codex-hook-runtime.md`.
 
-Events:
+Events. `measured`: seen firing; `documented`: exists, never seen firing; `rejected`: a
+configuration error. That each name exists, or does not, was read from the schema of 0.179.0.
 
-- `PreToolUse`: measured (live, 0.177.4)
-- `PostToolUse`: measured (live, 0.177.4)
+- `PreToolUse`: measured (live, 0.179.0)
+- `PostToolUse`: measured (live, 0.179.0)
 - `UserPromptSubmit`: measured (live, 0.177.4)
-- `Stop`: measured (live, 0.177.4)
+- `Stop`: measured (live, 0.179.0)
 - `SubagentStop`: measured (live, 0.177.4)
-- `SessionStart`: measured (live, 0.177.4)
-- `SessionEnd`: measured (live, 0.177.4)
-- `PermissionRequest`: documented (doc, vendor page read 2026-12-23)
-- `PreCompact`: documented (doc, vendor page read 2026-12-23)
-- `PostCompact`: documented (doc, vendor page read 2026-12-23)
+- `SessionStart`: measured (live, 0.179.0)
+- `SessionEnd`: measured (live, 0.179.0)
+- `PermissionRequest`: documented (doc, never measured)
+- `PreCompact`: documented (doc, never measured)
+- `PostCompact`: documented (doc, never measured)
 - `StopFailure`: rejected (live, 0.177.4)
 - `Notification`: rejected (live, 0.177.4)
 - `MessageDisplay`: rejected (live, 0.177.4)
@@ -147,6 +149,6 @@ Tools a Claude matcher can name:
 - `Glob`: no such Codex tool known (not-observed, 0.177.4)
 - `Skill`: no such Codex tool known (not-observed, 0.177.4)
 - `AskUserQuestion`: no such Codex tool known (not-observed, 0.177.4)
-- `Agent`: no such Codex tool known (not-observed, 0.177.4)
+- `Agent`: not known whether it fires (doc, never measured)
 - `Task`: no such Codex tool known (not-observed, 0.177.4)
-- `mcp__<server>__<tool>`: fires (live, 0.179.0, with other servers than Minsky's)
+- `mcp__<server>__<tool>`: fires (live, 0.179.0), with other servers than Minsky's: `evals/feasibility/asp_workspace/`, `evals/feasibility/generic/`

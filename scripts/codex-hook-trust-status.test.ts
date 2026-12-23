@@ -1,8 +1,8 @@
 /**
- * The trust check without Codex: a scripted app-server answers in the shape the two probes under
- * `evals/feasibility/` read from the real one (0.172.0 and 0.179.0): `key`, `sourcePath`,
- * `currentHash`, `trustStatus`, `eventName`, `command`. It has NOT been run against a real Codex
- * home.
+ * The trust check without Codex: a scripted app-server answers in the shape Codex 0.179.0 gives.
+ * The fields and the key were compared with a real answer from an empty Codex home, for hooks
+ * given on the command line. No run has listed a project's own `hooks.json` yet: Codex reads one
+ * only in a project that home trusts.
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -13,20 +13,17 @@ import {
   type ListedHook,
   type TrustCheckDeps,
 } from "./codex-hook-trust-status";
-import { CODEX_CONTRACT_VERSION } from "../packages/domain/src/compile/targets/codex-hook-contract";
 
 const CHECKOUT = "/checkout";
 const LIST = "/checkout/.codex/hooks.json";
 const HOOKS_LIST = "hooks/list";
 
 /** The key Codex builds: path, event in snake case, group, handler. */
-const listed = (event: string, group: number, script: string, trustStatus: string): ListedHook => ({
+const listed = (event: string, group: number, trustStatus: string): ListedHook => ({
   key: `${LIST}:${event}:${group}:0`,
   sourcePath: LIST,
-  currentHash: "sha256:ab",
+  enabled: true,
   trustStatus,
-  eventName: event,
-  command: `"/x/.codex/hooks/${script}.ts"`,
 });
 const file = (...scripts: string[]) =>
   JSON.stringify({
@@ -42,15 +39,20 @@ function deps(hooks: ListedHook[], over: Partial<TrustCheckDeps> = {}): TrustChe
   return {
     readList: () => file("a", "b"),
     configDigest: () => "same",
-    codexVersion: async () => CODEX_CONTRACT_VERSION,
-    listHooks: async () => hooks,
+    codexVersion: async () => "0.179.0",
+    listHooks: async () => ({ hooks, problems: [] }),
     ...over,
   };
 }
-const TRUSTED = [
-  listed("pre_tool_use", 0, "a", "trusted"),
-  listed("pre_tool_use", 1, "b", "trusted"),
-];
+const FIRST = listed("pre_tool_use", 0, "trusted");
+const TRUSTED = [FIRST, listed("pre_tool_use", 1, "trusted")];
+
+/** A digest that differs on every read, as when something writes to the file in between. */
+function changingDigest(): () => string {
+  let reads = 0;
+  return () => `digest-${reads++}`;
+}
+const CHANGED = "config.toml changed";
 
 describe("checkTrust", () => {
   test("exits 0 only when every entry of the list is trusted", async () => {
@@ -64,20 +66,40 @@ describe("checkTrust", () => {
 
   test("modified, untrusted and not listed all count as off", async () => {
     for (const state of ["modified", "untrusted", "some-new-state"]) {
-      const hooks = [...TRUSTED.slice(0, 1), listed("pre_tool_use", 1, "b", state)];
-      const report = await checkTrust(CHECKOUT, deps(hooks));
+      const report = await checkTrust(CHECKOUT, deps([FIRST, listed("pre_tool_use", 1, state)]));
       expect([state, report.exitCode, report.trusted]).toEqual([state, 1, 1]);
       expect(render(report)).toContain(state);
     }
-    const missing = await checkTrust(CHECKOUT, deps(TRUSTED.slice(0, 1)));
+    const missing = await checkTrust(CHECKOUT, deps([FIRST]));
     expect(missing.exitCode).toBe(1);
-    expect(missing.entries[1]?.trust).toBe("not listed by Codex");
+    expect(missing.entries[1]?.trust).toBe("not listed");
+  });
+
+  test("a trusted entry that is switched off counts as off", async () => {
+    const off = { ...listed("pre_tool_use", 1, "trusted"), enabled: false };
+    const report = await checkTrust(CHECKOUT, deps([FIRST, off]));
+    expect(report.exitCode).toBe(1);
+    expect(report.entries[1]?.trust).toBe("disabled");
   });
 
   test("a hook from another file does not stand in for one of the list", async () => {
-    const other = { ...TRUSTED[1], sourcePath: "/home/.codex/hooks.json" } as ListedHook;
-    const report = await checkTrust(CHECKOUT, deps([TRUSTED[0] as ListedHook, other]));
-    expect(report.exitCode).toBe(1);
+    const other = { ...listed("pre_tool_use", 1, "trusted"), sourcePath: "/home/hooks.json" };
+    expect((await checkTrust(CHECKOUT, deps([FIRST, other]))).exitCode).toBe(1);
+  });
+
+  test("when Codex lists nothing from the file, says what that can mean", async () => {
+    const text = render(await checkTrust(CHECKOUT, deps([])));
+    expect(text).toContain("does not trust this project");
+    expect(render(await checkTrust(CHECKOUT, deps([FIRST])))).not.toContain("this project");
+  });
+
+  test("passes on what Codex says is wrong with the file", async () => {
+    const problems = ["hooks.json: bad field"];
+    const report = await checkTrust(
+      CHECKOUT,
+      deps(TRUSTED, { listHooks: async () => ({ hooks: TRUSTED, problems }) })
+    );
+    expect(render(report)).toContain("bad field");
   });
 
   test("an empty list is not a pass", async () => {
@@ -85,21 +107,62 @@ describe("checkTrust", () => {
     expect(report.exitCode).toBe(1);
   });
 
-  test("exits 2 when the person's Codex configuration changed during the check", async () => {
-    let reads = 0;
-    const report = await checkTrust(
-      CHECKOUT,
-      deps(TRUSTED, { configDigest: () => `digest-${reads++}` })
-    );
+  test("names the contract's rows that were measured on another version", async () => {
+    const text = render(await checkTrust(CHECKOUT, deps(TRUSTED)));
+    expect(text).toContain("0.177.4");
+  });
+});
+
+describe("checkTrust — the person's Codex configuration", () => {
+  const WHY = "app-server ended";
+  const failing = async () => {
+    throw new Error(WHY);
+  };
+
+  test("a change is its own outcome when the check worked", async () => {
+    const report = await checkTrust(CHECKOUT, deps(TRUSTED, { configDigest: changingDigest() }));
     expect(report.exitCode).toBe(2);
-    expect(render(report)).toContain("config.toml changed");
+    expect(render(report)).toContain(CHANGED);
   });
 
-  test("says when the installed Codex is not the one the contract was checked against", async () => {
-    const report = await checkTrust(CHECKOUT, deps(TRUSTED, { codexVersion: async () => "9.9.9" }));
-    expect(report.exitCode).toBe(0);
-    expect(render(report)).toContain("9.9.9");
-    expect(render(await checkTrust(CHECKOUT, deps(TRUSTED)))).not.toContain("was checked against");
+  test("a change is reported as well when Codex failed, together with the failure", async () => {
+    const report = await checkTrust(
+      CHECKOUT,
+      deps([], { configDigest: changingDigest(), listHooks: failing })
+    );
+    expect(report.exitCode).toBe(2);
+    expect(render(report)).toContain(CHANGED);
+    expect(render(report)).toContain(WHY);
+  });
+
+  test("a failure without a change exits 1 and claims nothing about any entry", async () => {
+    const report = await checkTrust(CHECKOUT, deps([], { listHooks: failing }));
+    expect(report.exitCode).toBe(1);
+    expect(report.entries).toEqual([]);
+    expect(render(report)).toContain(WHY);
+    expect(render(report)).not.toContain(CHANGED);
+  });
+
+  test("the first reading comes before any Codex process starts", async () => {
+    const order: string[] = [];
+    await checkTrust(
+      CHECKOUT,
+      deps(TRUSTED, {
+        configDigest: () => (order.push("digest"), "same"),
+        codexVersion: async () => (order.push("version"), null),
+        listHooks: async () => (order.push("list"), { hooks: TRUSTED, problems: [] }),
+      })
+    );
+    expect(order).toEqual(["digest", "version", "list", "digest"]);
+  });
+
+  test("a configuration that can no longer be read counts as changed", async () => {
+    let reads = 0;
+    const configDigest = () => {
+      if (reads++ > 0) throw new Error("EACCES");
+      return "same";
+    };
+    expect((await checkTrust(CHECKOUT, deps(TRUSTED, { configDigest }))).exitCode).toBe(2);
   });
 });
 
@@ -128,11 +191,19 @@ describe("listCodexHooks", () => {
   }
 
   test("sends the handshake and hooks/list for the checkout, and nothing else", async () => {
+    const entry = {
+      hooks: TRUSTED,
+      warnings: ["careful"],
+      errors: [{ path: LIST, message: "bad field" }],
+    };
     const s = scripted({
       initialize: { result: {} },
-      [HOOKS_LIST]: { result: { data: [{ hooks: TRUSTED }] } },
+      [HOOKS_LIST]: { result: { data: [entry] } },
     });
-    expect(await listCodexHooks(s.server, CHECKOUT)).toEqual(TRUSTED);
+    expect(await listCodexHooks(s.server, CHECKOUT)).toEqual({
+      hooks: TRUSTED,
+      problems: ["careful", `${LIST}: bad field`],
+    });
     expect(s.sent.map((m) => m.method)).toEqual(["initialize", "initialized", HOOKS_LIST]);
     expect(s.sent[2]?.params).toEqual({ cwds: [CHECKOUT] });
     expect(s.isClosed()).toBe(true);

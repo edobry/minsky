@@ -37,6 +37,7 @@ import { join } from "path";
 import realFs from "fs/promises";
 import { makeHookCopyTarget } from "./hook-copy-target";
 import { buildCodexHookManifest, type ClaudeHooksBlock } from "./codex-hook-manifest";
+import { readMonolithicOwnership } from "../monolithic-ownership";
 import type { MinskyCompileFsDeps, MinskyCompileTarget } from "../types";
 
 interface HookListOutput {
@@ -46,7 +47,34 @@ interface HookListOutput {
   report: string[];
 }
 
-/** @throws when the list would silently lose a check: see `buildCodexHookManifest` */
+const listPaths = (workspacePath: string) => ({
+  list: join(workspacePath, ".codex", "hooks.json"),
+  withheld: join(workspacePath, ".codex", "hooks.withheld.md"),
+});
+
+/**
+ * No list can be made. That is fine in a project that never had one; it is an error where an
+ * earlier compile left one, because Codex would go on running a list that nothing keeps right.
+ *
+ * It fails rather than deletes: removing the list switches every Codex check off.
+ */
+async function noList(
+  workspacePath: string,
+  fs: MinskyCompileFsDeps,
+  reason: string
+): Promise<HookListOutput> {
+  for (const path of Object.values(listPaths(workspacePath))) {
+    if ((await readMonolithicOwnership(path, fs)) === "generated") {
+      throw new Error(
+        `${path} was generated earlier and can no longer be made: ${reason}. Restore ` +
+          `.claude/settings.json, or delete the file if Codex should run no Minsky hooks here.`
+      );
+    }
+  }
+  return { files: [], report: [`Codex hook list: not written, ${reason}`] };
+}
+
+/** @throws when the list would silently lose a check, or lost its source */
 async function hookListOutput(
   workspacePath: string,
   fs: MinskyCompileFsDeps
@@ -57,10 +85,7 @@ async function hookListOutput(
     text = await fs.readFile(settingsPath, "utf-8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
-    return {
-      files: [],
-      report: ["Codex hook list: not written, there is no .claude/settings.json to make it from"],
-    };
+    return noList(workspacePath, fs, "there is no .claude/settings.json to make it from");
   }
 
   let settings: { hooks?: ClaudeHooksBlock };
@@ -72,13 +97,12 @@ async function hookListOutput(
   }
 
   const result = buildCodexHookManifest(settings.hooks ?? {});
-  if (result.kind === "none") {
-    return { files: [], report: [`Codex hook list: not written, ${result.reason}`] };
-  }
+  if (result.kind === "none") return noList(workspacePath, fs, result.reason);
+  const paths = listPaths(workspacePath);
   return {
     files: [
-      { path: join(workspacePath, ".codex", "hooks.json"), content: result.json },
-      { path: join(workspacePath, ".codex", "hooks.withheld.md"), content: result.withheld },
+      { path: paths.list, content: result.json },
+      { path: paths.withheld, content: result.withheld },
     ],
     report: [
       result.summary,

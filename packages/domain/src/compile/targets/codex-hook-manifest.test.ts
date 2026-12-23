@@ -150,6 +150,22 @@ describe("classification", () => {
     expect(classOf("Bash|Skill")).toBe("not-turned-on");
   });
 
+  test("an open question is called one, not a tool Codex lacks", () => {
+    const result = build({ [PRE]: [GUARD_GROUP, group("spawning", "Agent")] });
+    const entry = result.entries.find((e) => e.script === "spawning");
+    expect(entry?.class).toBe("not-turned-on");
+    expect(entry?.reason).toContain("not known");
+    expect(result.withheld).toMatch(/`spawning` on `Agent`.*not known/);
+  });
+
+  test("the second file gives each fact the version it was measured on", () => {
+    const { withheld } = build({ [PRE]: [GUARD_GROUP] });
+    expect(withheld).toContain("- `SubagentStop`: measured (live, 0.177.4)");
+    expect(withheld).toContain("- `PreToolUse`: measured (live, 0.179.0)");
+    expect(withheld).toMatch(/- `mcp__<server>__<tool>`: fires \(live, 0\.179\.0\).*asp_workspace/);
+    expect(withheld).not.toContain("Checked against");
+  });
+
   test("a left-out entry carries its own reason", () => {
     const leftOut = [
       { event: PRE, script: "skilled", claudeMatcher: "Skill", reason: "WHY", needs: "WHAT" },

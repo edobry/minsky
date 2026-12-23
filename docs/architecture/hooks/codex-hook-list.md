@@ -35,7 +35,8 @@ An entry added to Claude's list does not reach Codex. The compile output and the
 When an entry that is turned on is no longer in Claude's list, or its matcher there has changed, the
 compile fails, names it, and writes nothing. Otherwise a check would disappear from Codex without a word.
 A changed timeout fails a test; a changed status text is only reported. In a project that has none of
-these entries, neither file is written.
+these entries, neither file is written. If an earlier compile left one there, the compile and
+`compile --check` fail and name it, because Codex would go on running a list that nothing keeps right.
 
 ## Trust
 
@@ -53,8 +54,9 @@ switches off. To ask Codex itself, without a model call:
 bun scripts/codex-hook-trust-status.ts --checkout <main checkout>
 ```
 
-It exits 0 when every entry is trusted, 1 when one is not, and 2 when the person's Codex configuration
-changed while it ran. Minsky never grants the trust itself: that review is the one step between a changed
+It exits 0 when every entry is trusted, 1 when one is not or Codex could not be asked, and 2 when the
+person's Codex `config.toml` changed while it ran, whether or not Codex answered. Starting the app-server
+writes its usual databases and built-in skills to the Codex home. Minsky never grants the trust itself: that review is the one step between a changed
 file in the repository and code that runs on the machine.
 
 ## The command form
