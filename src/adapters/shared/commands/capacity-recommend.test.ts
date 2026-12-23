@@ -33,6 +33,7 @@ import { buildOffer } from "@minsky/domain/capacity/delegation-offer";
 import { RESET_BACKED_SENTENCE } from "@minsky/domain/capacity/reset-strategy";
 import {
   CAPACITY_RECOMMEND_COMMAND_ID,
+  liveRecommendDeps,
   registerCapacityRecommendCommand,
   type RecommendCommandDeps,
 } from "./capacity-recommend";
@@ -111,7 +112,7 @@ function setup(overrides: Partial<RecommendCommandDeps> = {}) {
   registerCapacityRecommendCommand(registry, () => deps);
   const command = registry.getCommand(CAPACITY_RECOMMEND_COMMAND_ID);
   if (command === undefined) throw new Error("capacity.recommend not registered");
-  return { command, requests };
+  return { command, requests, deps };
 }
 
 const DEMAND = { "all/300": { low: 2, high: 5 }, "all/10080": 3 };
@@ -122,6 +123,17 @@ describe("capacity.recommend registration", () => {
     expect(command.category).toBe(CommandCategory.OBSERVABILITY);
     expect(command.mutating).toBeUndefined();
     expect(classifyTool(CAPACITY_RECOMMEND_COMMAND_ID)).toBe("reads");
+  });
+
+  // The delegation offer script uses these deps and prints no running work, so a
+  // transcript read there is time spent for nothing. Building the deps reads nothing.
+  test("the shared local deps do not read running work", () => {
+    expect(liveRecommendDeps().runningWork).toBeUndefined();
+  });
+
+  test("the help of --models says when an unknown name is accepted", () => {
+    const { description } = setup().command.parameters["models"] ?? {};
+    expect(description).toContain("Codex model list cannot be read");
   });
 
   test("accepts no identity, path, credential or clock parameter", () => {
@@ -773,6 +785,26 @@ describe("capacity.recommend running work (mt#5588)", () => {
   // 20% used now against 10% half an hour ago: 20 points an hour.
   const paced = { recent: async () => [history(10, 30)] };
 
+  test("the command's own deps add the running-work read", async () => {
+    const registry = createSharedCommandRegistry();
+    // The real registration, with only the shared deps replaced by ones that read nothing.
+    registerCapacityRecommendCommand(registry, undefined, () => setup().deps);
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    // No such folder, so the real reader reads no transcript and says it could not.
+    process.env.CLAUDE_CONFIG_DIR = "/nonexistent/claude-config";
+    try {
+      const answer = (await registry
+        .getCommand(CAPACITY_RECOMMEND_COMMAND_ID)
+        ?.execute({ demand: DEMAND }, { interface: "cli" })) as Answer;
+      expect(answer.runningWork?.claude.summary).toStartWith(
+        "Running work unknown: the local transcripts could not be read"
+      );
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
+    }
+  });
+
   test("the answer shows the count and the shared draw over the stated duration", async () => {
     const { runningWork } = await ask({ ...paced, runningWork: async () => FIVE });
     expect(Object.keys(runningWork?.claude ?? {})).toEqual(["summary"]);
@@ -1294,6 +1326,12 @@ describe("capacity.recommend --models names (mt#6010)", () => {
       expect(result.unassessed.map((u) => u.reason)).toContain(CATALOG_UNAVAILABLE);
     }
   );
+
+  test("with no Codex list, a slug-shaped typo is accepted and reported unassessed", async () => {
+    const { run } = await ask(["sonet"], { codexModels: async () => null });
+    const result = await run();
+    expect(result.unassessed.map((u) => u.reason)).toContain(CATALOG_UNAVAILABLE);
+  });
 
   test("with no Codex list, a name no Codex model could have is refused and says why", async () => {
     const { run } = await ask(["Sonet 5"], { codexModels: async () => null });
