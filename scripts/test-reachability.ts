@@ -101,13 +101,6 @@ export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
     reason: "Same ./tests root gap as tests/eslint-config-target-ignore.test.ts.",
     tracking: "mt#4882",
   },
-  {
-    prefix: "tests/integration/transcript-attachment-parent-row.integration.test.ts",
-    reason:
-      "Explicitly held out in .github/workflows/integration-tests.yml ('HELD OUT until mt#3509 " +
-      "lands', mt#3482 / PR #2503 R1). A recorded decision with an owner, not an oversight.",
-    tracking: "mt#3509",
-  },
   // ── Permanent: deliberately not PR-gated, by design rather than by omission ──
   {
     prefix: "tests/integration/*.testcontainer.integration.test.ts",

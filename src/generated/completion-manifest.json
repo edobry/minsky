@@ -3573,7 +3573,7 @@
             },
             {
               "flags": ["--commit-timeout-ms"],
-              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 10 minutes.",
+              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 12 minutes.",
               "takesValue": true
             },
             {

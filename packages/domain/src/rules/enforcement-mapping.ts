@@ -714,6 +714,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
       "mt#4535 stale-forward-reference advisory — on a DONE transition only, scans the ADR and rule corpus for paragraphs that describe this task's deliverable as future work and injects them as reconciliation candidates; never denies, fails open on a degraded DB path or an unreadable corpus. Log-only by design: the description-path match is a title-token heuristic whose false-positive rate against the corpus is unmeasured, so the calibration record ships before any enforcement",
   },
   {
+    configPath: ".claude/hooks/compose-step.ts",
+    reason:
+      "mt#6182 — counts a turn's tool calls, gives one note to compose the closing message, and logs at the end of the turn whether it was composed; advisory and recording, denies nothing (hook-observers.mdc)",
+  },
+  {
     configPath: ".claude/hooks/record-connector-call.ts",
     reason:
       "mt#5989 — records a worker-starting connector call for the server to use once; recording, denies nothing",

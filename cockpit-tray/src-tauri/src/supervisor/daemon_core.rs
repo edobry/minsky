@@ -246,6 +246,20 @@ pub(crate) fn should_takeover_adopted(
 // this arm reads/writes.
 // ---------------------------------------------------------------------------
 
+/// What a status line says, after the daemon's name, when a start was given up.
+pub(crate) const BUN_NOT_FOUND: &str = "bun not found";
+pub(crate) const REPO_NOT_FOUND: &str = "repo not found";
+pub(crate) const DB_CONFIG_REFUSED: &str = "database config refused (see tray log)";
+pub(crate) const START_FAILED_SEE_LOGS: &str = "start failed (see logs)";
+/// The beginnings of all of them. A child that exited adds its last log line
+/// to the last one.
+const START_FAILURES: [&str; 4] = [
+    BUN_NOT_FOUND,
+    REPO_NOT_FOUND,
+    DB_CONFIG_REFUSED,
+    "start failed",
+];
+
 /// Watchdog counters the health-down/no-child poll arm reads and mutates,
 /// pulled out of `Sup` into an owned value. `handle_health_down_no_child`
 /// takes this instead of `&mut Sup` directly: the live call site also needs
@@ -268,6 +282,8 @@ pub(crate) struct NoChildCounters {
     pub(crate) last_spawn: Option<Instant>,
     pub(crate) restart_timestamps: Vec<Instant>,
     pub(crate) last_process_started_at_ms: Option<u64>,
+    /// Whether the status line says that the last start failed.
+    pub(crate) start_failed: bool,
 }
 
 /// A live effect `handle_health_down_no_child` asks its caller to perform.
@@ -284,6 +300,10 @@ pub(crate) enum NoChildEffect {
     Spawn,
     /// Push this label to the status line.
     SetStatus(&'static str),
+    /// Something holds the port and does not answer as ours: the status line
+    /// has to name it. "stopped" here would replace the conflict line that
+    /// named the holder, one poll after it appeared.
+    PortHeld,
     /// Clear the uptime line (no daemon running).
     ClearUptime,
 }
@@ -395,7 +415,13 @@ pub(crate) fn handle_health_down_no_child(
             effect(NoChildEffect::Spawn);
         }
     } else {
-        effect(NoChildEffect::SetStatus(labels.stopped));
+        if port_held {
+            effect(NoChildEffect::PortHeld);
+        } else if !counters.start_failed {
+            // A start that failed stays on the status line until something
+            // else is true of the daemon.
+            effect(NoChildEffect::SetStatus(labels.stopped));
+        }
         effect(NoChildEffect::ClearUptime);
     }
 }
@@ -1360,6 +1386,16 @@ impl NoChildCounters {
             last_spawn: daemon.last_spawn,
             restart_timestamps: std::mem::take(&mut daemon.restart_timestamps),
             last_process_started_at_ms: daemon.last_process_started_at_ms,
+            start_failed: daemon.last_status.as_deref().is_some_and(|status| {
+                status
+                    .strip_prefix(daemon.labels.display_name)
+                    .and_then(|rest| rest.strip_prefix(": "))
+                    .is_some_and(|reason| {
+                        START_FAILURES
+                            .iter()
+                            .any(|failure| reason.starts_with(failure))
+                    })
+            }),
         }
     }
 
@@ -1669,6 +1705,7 @@ mod tests {
         notifies: Vec<String>,
         spawn_calls: u32,
         status_calls: Vec<&'static str>,
+        port_held_calls: u32,
         clear_uptime_calls: u32,
     }
 
@@ -1680,6 +1717,7 @@ mod tests {
             last_spawn: None,
             restart_timestamps: Vec::new(),
             last_process_started_at_ms: Some(42),
+            start_failed: false,
         }
     }
 
@@ -1707,6 +1745,7 @@ mod tests {
                 NoChildEffect::Notify(reason) => log.notifies.push(reason.to_string()),
                 NoChildEffect::Spawn => log.spawn_calls += 1,
                 NoChildEffect::SetStatus(label) => log.status_calls.push(label),
+                NoChildEffect::PortHeld => log.port_held_calls += 1,
                 NoChildEffect::ClearUptime => log.clear_uptime_calls += 1,
             },
         );
@@ -1835,7 +1874,11 @@ mod tests {
         );
 
         assert_eq!(log.spawn_calls, 0, "a held port must never be fought");
-        assert_eq!(log.status_calls, vec![TEST_LABELS.stopped]);
+        assert_eq!(log.port_held_calls, 1, "the holder is to be named");
+        assert!(
+            log.status_calls.is_empty(),
+            "\"stopped\" would replace the line that names the holder"
+        );
         assert_eq!(log.clear_uptime_calls, 1);
         assert_eq!(
             log.notifies.len(),
