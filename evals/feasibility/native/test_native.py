@@ -342,13 +342,12 @@ class RpcClose(unittest.TestCase):
         for pipe in (p.stdin, p.stdout):pipe.close()
 
     def close(self, rpc, **options):
-        done, result = threading.Event(), []
-
-        def run():
-            result.append(rpc.close(**options))
-            done.set()
-        threading.Thread(target=run, daemon=True).start()
-        self.assertTrue(done.wait(30), 'close() did not return')
+        result = []
+        closer = threading.Thread(target=lambda: result.append(rpc.close(**options)), daemon=True)
+        closer.start()
+        closer.join(30)  # joined, not signalled: a finished thread no longer holds the client
+        self.assertFalse(closer.is_alive(), 'close() did not return')
+        self.assertEqual(self.thread_errors, [])
         return result[0]
 
     def assert_released(self, rpc):
