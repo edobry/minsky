@@ -92,7 +92,7 @@ import { recordReviewFailure } from "./failure-alert";
 import type { AskEmitter } from "./ask-emitter";
 import type { ReviewDrain } from "./review-drain";
 import { runReview, type RunReviewDeps, type ReviewResult } from "./review-worker";
-import { createOctokit, getAppIdentity } from "./github-client";
+import { createOctokit, getAppIdentity, reviewedCommit } from "./github-client";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -292,9 +292,9 @@ export async function readPullRequestState(
 
 export interface PullRequestSnapshot extends PullRequestState {
   /**
-   * When the reviewer last submitted a review that GitHub reports on `headSha`, or null.
-   * GitHub can change the commit a review is reported on after it was submitted, so the
-   * commit alone does not show the head was reviewed; the time is compared as well.
+   * When the reviewer last submitted a review of `headSha` (see `reviewedCommit`), or null.
+   * A review from before the marker goes by `commit_id`, which GitHub can change later, so
+   * the time is compared as well.
    */
   lastOwnReviewAtHead: Date | null;
 }
@@ -404,7 +404,7 @@ export async function readPullRequestSnapshot(
   let last: Date | null = null;
   for (const review of reviews) {
     if ((review.user?.login?.toLowerCase() ?? "") !== login.toLowerCase()) continue;
-    if (review.state === "DISMISSED" || review.commit_id !== pr.headSha) continue;
+    if (review.state === "DISMISSED" || reviewedCommit(review) !== pr.headSha) continue;
     if (!review.submitted_at) continue;
     const submitted = new Date(review.submitted_at);
     if (last === null || submitted > last) last = submitted;
