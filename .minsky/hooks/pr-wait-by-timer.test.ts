@@ -3,6 +3,7 @@ import type { ToolHookInput } from "./types";
 import type { TranscriptLine } from "./transcript";
 import { longestSleepSeconds, run } from "./pr-wait-by-timer";
 
+const BACKGROUND_FLAG = "run_in_background";
 const PARENT = "/made-up/conversation.jsonl";
 const WORKER = "/made-up/conversation/subagents/agent-a1.jsonl";
 
@@ -45,7 +46,9 @@ function call(
   ];
 }
 
-const push = () => call("mcp__minsky__session_commit", { message: "made-up" });
+const commit = (result: Record<string, unknown>) =>
+  call("mcp__minsky__session_commit", { message: "made-up" }, result);
+const push = () => commit({ success: true, pushed: true });
 const merge = (ok: boolean) => call("mcp__minsky__session_pr_merge", {}, { success: ok });
 
 function bash(command: string, extra: Partial<ToolHookInput> = {}): ToolHookInput {
@@ -114,7 +117,7 @@ describe("a long sleep around a pull request step", () => {
     const second = h.go(bash("sleep 420"));
 
     expect(first).toContain("session_pr_drive");
-    expect(first).toContain("run_in_background");
+    expect(first).toContain(BACKGROUND_FLAG);
     expect(second).toBeNull();
     expect(h.records).toHaveLength(1);
     expect(h.records[0]).toMatchObject({ kind: "long-sleep", seconds: 420 });
@@ -128,6 +131,30 @@ describe("a long sleep around a pull request step", () => {
   test("a refused merge counts", () => {
     const h = harness([prompt(), ...merge(false)]);
     expect(h.go(bash("sleep 120"))).not.toBeNull();
+  });
+});
+
+describe("a commit counts only when it pushed", () => {
+  test.each([
+    ["refused", { error: "hook blocked the commit" }],
+    ["committed but not pushed", { success: false, pushed: false, pushError: "rejected" }],
+  ])("%s", (_name, result) => {
+    const h = harness([prompt(), ...commit(result)]);
+    expect(h.go(bash("sleep 420"))).toBeNull();
+  });
+
+  test("a push that could not be confirmed counts", () => {
+    const h = harness([prompt(), ...commit({ pushed: false, pushUnconfirmed: true })]);
+    expect(h.go(bash("sleep 420"))).not.toBeNull();
+  });
+});
+
+describe("a worker is not offered the background form", () => {
+  test("its advisory says to wait with the tool or stop", () => {
+    const h = harness([prompt()], [prompt(), ...push()]);
+    const told = h.go(bash("sleep 420", { agent_id: "a1" }));
+    expect(told).toContain("report the pull request and stop");
+    expect(told).not.toContain(BACKGROUND_FLAG);
   });
 });
 
@@ -163,7 +190,7 @@ describe("a review wait too short to be a wait", () => {
   test("AT2: a drive with a 5 second review timeout that times out", () => {
     const h = harness([prompt()]);
     const told = h.go(wait("mcp__minsky__session_pr_drive", { reviewTimeoutSeconds: 5 }, timeout));
-    expect(told).toContain("run_in_background");
+    expect(told).toContain(BACKGROUND_FLAG);
     expect(h.records).toHaveLength(1);
     expect(h.records[0]).toMatchObject({ kind: "short-review-timeout", seconds: 5 });
   });

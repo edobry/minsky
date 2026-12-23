@@ -94,6 +94,22 @@ interface PrStep {
   merged: boolean;
 }
 
+/** Whether the call happened: a refused or failed commit or push gives nothing to wait for. */
+function tookPlace(name: string, result: Record<string, unknown>): boolean {
+  if (isTool(name, "session_commit") || isTool(name, "git_push")) {
+    return (
+      result["pushed"] === true ||
+      result["pushUnconfirmed"] === true ||
+      result["pushState"] === "in-flight" ||
+      result["pushState"] === "unknown"
+    );
+  }
+  if (isTool(name, "session_pr_create") || isTool(name, "session_update")) {
+    return result["success"] === true;
+  }
+  return true;
+}
+
 function prStepsIn(lines: TranscriptLine[], since: number): PrStep[] {
   const steps: PrStep[] = [];
   for (const call of findToolCallsWithResults(lines)) {
@@ -102,7 +118,10 @@ function prStepsIn(lines: TranscriptLine[], since: number): PrStep[] {
     const input = (call.input ?? {}) as Record<string, unknown>;
     if (isTool(call.toolName, MERGE_TOOL)) {
       steps.push({ at, merged: parsedResult(call.resultText ?? "")["success"] === true });
-    } else if (PR_STEP_TOOLS.some((tool) => isTool(call.toolName, tool))) {
+    } else if (
+      PR_STEP_TOOLS.some((tool) => isTool(call.toolName, tool)) &&
+      tookPlace(call.toolName, parsedResult(call.resultText ?? ""))
+    ) {
       steps.push({ at, merged: input["postMerge"] === true });
     } else if (isTool(call.toolName, "session_pr_checks") && input["wait"] === true) {
       steps.push({ at, merged: false });
@@ -160,17 +179,21 @@ function turnOf(lines: TranscriptLine[]): Turn {
   };
 }
 
-function advisory(finding: Finding): string {
+function advisory(finding: Finding, inWorker: boolean): string {
   const what =
     finding.kind === "long-sleep"
       ? "waited on a pull request with a fixed sleep"
       : "polled for a review with a timeout too short to wait";
+  // A worker that ends its turn ends its run, so it is never offered the background form.
+  const otherwise = inWorker
+    ? "If waiting is not your job, report the pull request and stop."
+    : "To keep your turn free, start `minsky session pr drive --task '<id>' " +
+      "--review-timeout-seconds 1800 --checks-timeout-seconds 1800` once with Bash and " +
+      "run_in_background:true, then end your turn.";
   return (
     `[${GUARD_NAME}] This turn ${what}: \`${finding.evidence}\`. Wait with the tool instead: ` +
-    "`session_pr_drive` or `session_pr_wait-for-review` with its default timeout. To keep your " +
-    "turn free, start `minsky session pr drive --task '<id>' --review-timeout-seconds 1800 " +
-    "--checks-timeout-seconds 1800` once with Bash and run_in_background:true, then end your " +
-    "turn. A sleep for something that has no wait tool stands."
+    "`session_pr_drive` or `session_pr_wait-for-review` with its default timeout. " +
+    `${otherwise} A sleep for something that has no wait tool stands.`
   );
 }
 
@@ -238,10 +261,11 @@ export function run(input: ToolHookInput, deps: RunDeps = {}): string | null {
   if (deps.writeRecordFn) deps.writeRecordFn(row);
   else logCalibrationRecord(GUARD_NAME, row, { fallbackCwd: input.cwd });
 
-  return advisory(finding);
+  return advisory(finding, inWorker);
 }
 
 async function main(): Promise<void> {
+  // Malformed stdin rejects here; there is then no call to record a fire against.
   const input = (await readInput()) as ToolHookInput;
   const startedAt = Date.now();
   let told: string | null = null;

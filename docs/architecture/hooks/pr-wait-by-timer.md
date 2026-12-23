@@ -13,7 +13,10 @@ A wait for a pull request done with a timer:
 - `session_pr_drive` or `session_pr_wait-for-review` called with a review timeout under 60 seconds
   that ends in a timeout.
 
-It records each case in `pr-wait-by-timer-calibration.jsonl` and tells the agent once per turn.
+It records the first case of each turn in `pr-wait-by-timer-calibration.jsonl` and tells the agent
+then. Later cases in the same turn are neither recorded nor told, so the log counts turns, not
+waits. A commit or push counts only when its result says it pushed, or could not tell. A subagent is
+told to wait with the tool or stop, never to use the background form.
 
 ## What it does not flag
 

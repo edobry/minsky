@@ -469,9 +469,11 @@ export async function executeSessionPrCreate(
     const { prBranch: _prBranch, ...rest } = result as Record<string, unknown>;
     // The reviewer skips drafts, so a draft has nothing to be driven to.
     if (params.draft) return { success: true, ...rest };
+    // The session the command resolved, so a call that named neither id still gets the wait.
+    const resolved = rest["session"] as { taskId?: string; sessionId?: string } | undefined;
     const reviewWait = prBackgroundWait({
-      task: params.task,
-      sessionId: params.sessionId,
+      task: resolved?.taskId ?? params.task,
+      sessionId: resolved?.sessionId ?? params.sessionId,
       callerActorId: params.callerActorId,
     });
     return { success: true, ...rest, next: DRIVE_TO_APPROVAL, ...reviewWait };
