@@ -265,7 +265,8 @@ jobs:
         # database that has the table; see the mt#3482 PR body for their output.
 
       # Starts its own two servers, from the image the step above pulled.
-      - name: Integration (unmerged-migration guard, and the migrate rule)
+      # Also the test of the migrate rule (guarded-migrate), which needs the same servers.
+      - name: Integration (unmerged-migration guard)
         if: ${{ !cancelled() }}
         env:
           RUN_INTEGRATION_TESTS: "1"
