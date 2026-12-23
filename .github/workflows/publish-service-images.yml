@@ -39,6 +39,9 @@ on:
       - "scripts/ci/smoke-published-image.sh"
       - "scripts/ci/tag-image-pair.sh"
       - ".github/workflows/publish-service-images.yml"
+      # Not in the images. The charts for the cluster are printed from the commit of the images,
+      # so a merge that changes only the charts needs images with its commit in their tag too.
+      - "deploy/minikube/**"
   # A change to the workflow itself is tried before it is merged, without publishing.
   pull_request:
     branches: [main]
