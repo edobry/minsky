@@ -46,22 +46,7 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
 
 The command ends with 0 only when the new version runs, and names its commit. If it was cut off,
 repeat it: it wrote down what it replaced, in `deploy-<service>.json` in the cluster's folder.
-Afterwards the cluster has this image and the one before it.
-
-The kubelet removes an image from the cluster's node once no pod has used it for a week, so old
-versions do not fill its disk. That holds for the image before this one too. The images of running
-pods stay. The week begins anew at every start of the kubelet, so at every restart of Docker or the
-Mac: on a Mac that restarts more often than once a week, nothing is removed.
-
-A cluster that was installed before this setting existed gets it when `install.ts install
---execute` runs again, with the same options as the first time, the image options too
-([INSTALL.md](INSTALL.md)). That starts the kubelet again and leaves the pods running. Without the
-image options the command looks for other images than those of the first installation.
-
-Not handled yet: an image that `install.ts` brought into the node from this Mac cannot be fetched
-again by the cluster. If its service or the database stays switched off for more than a week, the
-image is gone and the pod does not start. Run `install.ts install --execute` with the same options
-again before you start it.
+Afterwards the cluster keeps this image and the one before it.
 
 It is for a cluster from `migration.ts --mode prepare`.
 

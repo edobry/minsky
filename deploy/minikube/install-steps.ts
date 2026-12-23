@@ -24,31 +24,16 @@ const CILIUM = {
 };
 /** Inside the cluster: the database, the cluster's API and the Reviewer. */
 const NODE_PORTS = [31497, 8443, 31498];
-const KUBELET_SETTINGS = "/var/lib/kubelet/config.yaml";
-/**
- * A week. The kubelet removes an image from the node once no pod has used it for this long.
- * The images of running pods stay. The kubelet does not remember the time across its own
- * restarts: every start of the kubelet, so every restart of Docker or the Mac, begins the week
- * anew.
- */
-const UNUSED_IMAGE_AGE = "168h";
-const IMAGE_AGE_LINE = `imageMaximumGCAge: ${UNUSED_IMAGE_AGE}`;
 /**
  * What `minikube start` does at every start and Docker does not. Docker writes the node's
  * /etc/hosts anew each time, without the name under which the pods find the cluster's API, and
  * Minikube leaves the kubelet switched off. Without both, the container comes back after a
  * restart of Docker or the Mac, but no pod does.
- *
- * The last line is about the node's disk. Minikube writes `imageMaximumGCAge: 0s` into the
- * kubelet's settings, which means never, and sets the disk limit to 100 percent, so every version
- * that ever ran would stay. The kubelet reads the file only at its start, so the line is put
- * right before each start, in place of the one that is there.
  */
 export const AFTER_DOCKER = {
   path: "/etc/systemd/system/kubelet.service.d/20-after-docker.conf",
   text: `[Service]
-ExecStartPre=/bin/sh -c 'grep -q " control-plane.minikube.internal$" /etc/hosts || echo "$(hostname -i) control-plane.minikube.internal" >> /etc/hosts'
-ExecStartPre=/bin/sed -i "s/^imageMaximumGCAge: .*/${IMAGE_AGE_LINE}/" ${KUBELET_SETTINGS}`,
+ExecStartPre=/bin/sh -c 'grep -q " control-plane.minikube.internal$" /etc/hosts || echo "$(hostname -i) control-plane.minikube.internal" >> /etc/hosts'`,
 };
 /** Nobody watches these certificates, so they must not run out one day and stop everything. */
 const CERTIFICATE_DAYS = 3650;
@@ -403,23 +388,15 @@ function cluster(mac: Mac, settings: Settings): Step[] {
         mac.read(inspect(profile, "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}")) ===
           "true unless-stopped" &&
         mac.read(["docker", "exec", profile, "systemctl", "is-enabled", "kubelet"]) === "enabled" &&
-        mac.read(["docker", "exec", profile, "cat", AFTER_DOCKER.path]) === AFTER_DOCKER.text &&
-        // The file alone is not the effect. This line gets into the kubelet's settings only at a
-        // start of the kubelet with the file above, so a run that was cut off before that start
-        // stays open, and so does a node whose settings have no such line to replace.
-        mac.read(["docker", "exec", profile, "grep", "-x", IMAGE_AGE_LINE, KUBELET_SETTINGS]) ===
-          IMAGE_AGE_LINE &&
-        mac.read(["docker", "exec", profile, "systemctl", "is-active", "kubelet"]) === "active",
+        mac.read(["docker", "exec", profile, "cat", AFTER_DOCKER.path]) === AFTER_DOCKER.text,
       run: () => {
         mac.act(["docker", "update", "--restart=unless-stopped", profile]);
         mac.act(["docker", "start", profile]);
-        // systemd reads the file only when told, and the kubelet its settings only at its start.
-        // Starting the kubelet again leaves the pods running.
         mac.act(
           [
             ...["docker", "exec", "-i", profile, "sh", "-ec"],
             ...[
-              'mkdir -p "$(dirname "$0")"; cat > "$0"; systemctl daemon-reload; systemctl restart kubelet',
+              'mkdir -p "$(dirname "$0")"; cat > "$0"; systemctl daemon-reload',
               AFTER_DOCKER.path,
             ],
           ],

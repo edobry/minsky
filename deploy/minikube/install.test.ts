@@ -23,9 +23,6 @@ const POLICY = "RestartPolicy.Name";
 const KUBELET = "is-enabled kubelet";
 const UNIT = "kubelet.service.d";
 const POD_READY = "status.conditions";
-const IMAGE_AGE = "imageMaximumGCAge";
-const SETTINGS = "kubelet/config.yaml";
-const RUNNING = "is-active kubelet";
 
 type Answer = string | undefined | ((argv: string[]) => string | undefined);
 
@@ -168,61 +165,25 @@ describe("install refuses", () => {
   });
 });
 
-/** The step that writes the kubelet's drop-in into the node. */
-const nodeStep = (mac: Mac) =>
-  installSteps(mac, parse(["install", ...options]).settings).find(({ name }) =>
-    name.includes("starts again by itself")
-  );
-
 test("the cluster comes back with Docker only if the node can start its pods by itself", () => {
-  const good: Record<string, string | undefined> = {
+  const { settings } = parse(["install", ...options]);
+  const good = {
     [POLICY]: "true unless-stopped",
     [KUBELET]: "enabled",
     [UNIT]: AFTER_DOCKER.text,
-    [SETTINGS]: `${IMAGE_AGE}: 168h`,
-    [RUNNING]: "active",
   };
-  const done = (change: typeof good) =>
-    nodeStep(fakeMac(Object.entries({ ...good, ...change })).mac)?.done();
+  const done = (change: Partial<typeof good>) =>
+    installSteps(fakeMac(Object.entries({ ...good, ...change })).mac, settings)
+      .find(({ name }) => name.includes("starts again by itself"))
+      ?.done();
   expect(done({})).toBe(true);
   expect(done({ [POLICY]: "true no" })).toBe(false);
   expect(done({ [POLICY]: "false unless-stopped" })).toBe(false);
   expect(done({ [KUBELET]: "disabled" })).toBe(false);
   expect(done({ [UNIT]: "" })).toBe(false);
-  // The file alone is not the effect. A run that was cut off between the file and the kubelet's
-  // start, or a kubelet that did not come up, must leave the step open for the next run.
-  expect(done({ [SETTINGS]: undefined })).toBe(false);
-  expect(done({ [RUNNING]: "activating" })).toBe(false);
-  // A cluster from before the image setting has the file without that line. The step must count
-  // it as open, or a second `install --execute` would never bring the setting in.
-  const before = AFTER_DOCKER.text
-    .split("\n")
-    .filter((line) => !line.includes(IMAGE_AGE))
-    .join("\n");
-  expect(before).toContain("control-plane.minikube.internal");
-  expect(done({ [UNIT]: before })).toBe(false);
   // The line must name what the pods look up, and must not grow with every start.
   expect(AFTER_DOCKER.text).toContain("control-plane.minikube.internal");
   expect(AFTER_DOCKER.text).toContain("grep -q");
-});
-
-describe("images that no pod uses", () => {
-  test("are removed after a week, by a line of its own in the kubelet's drop-in", () => {
-    // Replaced in place: Minikube writes this line with 0s, which means never.
-    expect(AFTER_DOCKER.text.split("\n")).toContain(
-      `ExecStartPre=/bin/sed -i "s/^${IMAGE_AGE}: .*/${IMAGE_AGE}: 168h/" /var/lib/kubelet/config.yaml`
-    );
-  });
-
-  test("the kubelet is started again after the file is written, or it would not read it", () => {
-    const { mac, acts } = fakeMac();
-    nodeStep(mac)?.run();
-    const written = acts.find(({ input }) => input === AFTER_DOCKER.text);
-    expect(written?.command).toContain(AFTER_DOCKER.path);
-    expect(written?.command).toContain(
-      'cat > "$0"; systemctl daemon-reload; systemctl restart kubelet'
-    );
-  });
 });
 
 test("install never touches a cluster that replaced its own", () => {
