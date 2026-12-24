@@ -28,7 +28,9 @@ describe("mt#6403 — a sed or awk script is not a file path", () => {
     `sed -n '/removeCredential/,/^}/p' ${LIFECYCLE}`,
     `sed -e '/removeCredential/p' -n ${LIFECYCLE}`,
     `sed -ne '/removeCredential/p' ${LIFECYCLE}`,
-    `sed -n -e/removeCredential/p ${LIFECYCLE}`,
+    `sed -n -e'/removeCredential/p' ${LIFECYCLE}`,
+    `cd "$(git rev-parse --show-toplevel)" && sed -n '/removeCredential/p' ${LIFECYCLE}`,
+    `sed -n '/removeCredential/p' ${LIFECYCLE} # the lifecycle`,
     `sed --expression='/removeCredential/p' ${LIFECYCLE}`,
     `sed -n '/removeCredential/{p;q}' ${LIFECYCLE}`,
     `sed -n '\\|credentials/x|p' ${LIFECYCLE}`,
@@ -58,21 +60,84 @@ describe("mt#6403 — a sed or awk script is not a file path", () => {
     expect(denied(command)).toBe(false);
   });
 
+  // Each of these prints a secret file and was allowed by an earlier form of
+  // this change while the guard on main refused it.
+  test.each([
+    // A word other than the script was taken for it.
+    "sed '' /srv/app/.env",
+    'sed "" certs/server.pem',
+    "sed -l p certs/server.pem",
+    "sed p -e certs/server.pem",
+    "awk --field-separator 1 .env",
+    "awk --assign 1 certs/server.pem",
+    "sed --expression= '/srv/app/.env'",
+    // Quoting that the tokeniser pairs differently from the shell.
+    "awk '/it'\\''s/' certs/server.pem; echo 'done'",
+    'awk "/\\"/" certs/server.pem; echo "done"',
+    "awk -F\\' '{print $2}' certs/server.pem; echo 'ok'",
+    "cat notes.md \\; sed '/srv/app/.env'",
+    "cat >| sed '/srv/app/.env'",
+    // A redirect glued to the script.
+    "sed b</srv/app/.env",
+    'sed "s/a/b/;b"</srv/app/.env',
+    'sed "# note"</srv/app/.env',
+    // Brace lists the shell expands into file names.
+    "sed {b,~/.config/minsky/config.yaml}",
+    "awk {'{print $0}',~/.config/minsky/config.yaml}",
+    "awk {'1;',$HOME/.netrc}",
+    "awk {1,certs/server.pem}''",
+    "awk {1,certs/server.pem}>&2",
+    "awk 1${IFS}certs/server.pem",
+    "awk 1&{cat,certs/server.pem}",
+    // Words of the program hidden from a text test.
+    "awk 'BEGIN{sys''tem(\"cat /srv/app/.netrc\")}'",
+    "awk $'BEGIN{sys\\x74em(\"cat /srv/app/.env\")}'",
+    'gawk \'BEGIN{SYMTAB["AR" "GV"][1]="/srv/app/.env"; SYMTAB["AR" "GC"]=2} 1\' x',
+    // A value joined to its option from two quoted pieces.
+    "sed -e\"r \"'/srv/app/.env' README.md",
+    "sed --expression=\"r \"'/srv/app/.env' README.md",
+    'awk --source="BEGIN{system(\\"cat "\'/srv/app/.env\' x',
+    // A newline, or a variable, inside `s`.
+    "sed ':a;s#x#y\nr /srv/app/.netrc\n#' README.md",
+    'sed "s,.*,cat /srv/app/.netrc$E," README.md',
+  ])("still refuses, as main does: %s", (command) => {
+    expect(denied(command)).toBe(true);
+  });
+
+  // Harmless, and refused all the same: a script is passed over only when it is
+  // one single-quoted string and the command's quoting leaves no doubt.
+  test.each([
+    `sed -n /removeCredential/p ${SOURCE}`,
+    `sed -n -e/removeCredential/p ${SOURCE}`,
+    `sed -n "/removeCredential/p" ${SOURCE}`,
+    `sed -l 5 -n '/removeCredential/p' ${SOURCE}`,
+    `awk --assign x=1 '/removeCredential/' ${SOURCE}`,
+    `echo \\; sed -n '/removeCredential/p' ${SOURCE}`,
+    `sed -n $FLAGS '/removeCredential/p' ${SOURCE}`,
+    `sed -n '/removeCredential/p' {a,b}.ts`,
+  ])("refuses a form it cannot vouch for: %s", (command) => {
+    expect(denied(command)).toBe(true);
+  });
+
   // Every example the guard's page gives.
   test.each([
     "sed -n '/removeCredential/r x' notes.md",
     `awk '/removeCredential/{print | "sort"}' notes.md`,
     "sed 'r /srv/app/.env' README.md",
+    `sed -n "/removeCredential/p" ${SOURCE}`,
+    "sed -i '' 's/a/b/' /srv/app/.env",
   ])("the page's refused example: %s", (command) => {
     expect(denied(command)).toBe(true);
   });
 
-  test.each([`sed -n '/removeCredential/,/^}/p' ${LIFECYCLE}`, "sed 'r .env' README.md"])(
-    "the page's allowed example: %s",
-    (command) => {
-      expect(denied(command)).toBe(false);
-    }
-  );
+  test.each([
+    `sed -n '/removeCredential/,/^}/p' ${LIFECYCLE}`,
+    "sed 'r .env' README.md",
+    "sed -i '' '/srv/app/.env'",
+    "awk 'certs/server.pem'",
+  ])("the page's allowed example: %s", (command) => {
+    expect(denied(command)).toBe(false);
+  });
 
   // Still refused on a source file: a single `|` may be a pipe to a command, and
   // telling it from a regex alternation needs an awk parser.

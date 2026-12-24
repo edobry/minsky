@@ -37,32 +37,42 @@ why `.mcp.json` was not considered until it was added.
 Narrowings:
 
 - A grep PATTERN is not read as a path.
-- A `sed`, `awk` or `gawk` SCRIPT is not read as a path when it can read no file and run no
-  command: `sed -n '/removeCredential/,/^}/p' <source>` passes. Every argument outside the script
-  is still matched, script files (`-f`, `--file`) included.
-- A script is **still matched** when the guard cannot tell that:
-  - `sed`: `r`, `R`, `w`, `W`, `e`, the `w` or `e` flag of `s`, a regex with its delimiter inside
-    brackets, or a command the guard does not know. It knows addresses, braces, comments, labels
-    and `s y a i c b t T p P d D g G h H n N x l q Q z =`. A shell variable, `'`, `"$` or `""`
-    inside the text of `a`, `i`, `c`, a label or a comment also counts.
-  - `awk`: `getline`, `system`, `ARGV`, `ARGC`, `@`, a single `|`, a `<` other than `<=` or `<`
-    before a bare number, a leading redirect, or a word the shell may expand, such as `{a,b}`.
-  - Either: a backtick or `$(` (`awk`'s `$(NF)` and `$(NF-1)` excepted), and any script after an
-    option the guard does not know.
+- A `sed`, `awk` or `gawk` SCRIPT is not read as a path when the guard finds no command in it
+  that reads a file or runs a program: `sed -n '/removeCredential/,/^}/p' <source>` passes. Every
+  argument outside the script is still matched, script files (`-f`, `--file`) included.
+- A script is passed over only when **all** of these hold, and is matched like any argument
+  otherwise:
+  - It is written as one single-quoted string, as its own word or joined to `-e`,
+    `--expression=` or `--source=`. Not double-quoted, not unquoted, not two pieces joined.
+  - It is certainly the script: the first word that is not an option, or the value of `-e`.
+    Every option is one the guard knows (`-l`, `-W`, and `awk`'s `--assign` or
+    `--field-separator` followed by a space are not), no `-e` or `-f` comes after another
+    argument, and `-i inplace` is taken from `gawk` only. With several `-e`, each one passes.
+  - Every word before it reaches the program as one word: no unquoted variable, brace, glob or
+    redirect. No argument starts with `{`.
+  - The command's quoting leaves no doubt: no backslash or `$'…'` outside quotes, no `\"` inside
+    double quotes, no backtick, `<<` or `>|`, no `$(…)` or `${…}` but a simple one, and no quote,
+    backtick or backslash in a comment. Text inside single quotes does not count.
+  - `sed`: it uses only addresses, braces, comments, labels and
+    `s y a i c b t T p P d D g G h H n N x l q Q z =`, with no `w` or `e` flag on `s`, no newline
+    inside `s` or `y`, and no delimiter inside brackets.
+  - `awk`: no `getline`, `system`, `ARGV`, `ARGC`, `SYMTAB`, `FUNCTAB`, `ENVIRON`, `@`, single
+    `|`, `<` (other than `<=`, or `<` before a bare number) or backslash at the end of a line.
 - **Still matched is not the same as refused.** The whole script is judged as ONE path text, so it
   is refused only when that text looks like a secret path. Refused:
   `sed -n '/removeCredential/r x' notes.md`,
-  `awk '/removeCredential/{print | "sort"}' notes.md`, `sed 'r /srv/app/.env' README.md`.
-  Allowed: `sed 'r .env' README.md`. So "every file under `~/.config/minsky/` is refused" (below)
+  `awk '/removeCredential/{print | "sort"}' notes.md`, `sed 'r /srv/app/.env' README.md`,
+  `sed -n "/removeCredential/p" <source>` (double-quoted). Allowed: `sed 'r .env' README.md`. So "every file under `~/.config/minsky/` is refused" (below)
   does not hold for a file named INSIDE a script:
   `sed 'r ~/.config/minsky/local-mcp-token' README.md` is allowed. These holes are recorded in the
   open task on this guard's holes.
-- **Refused on a source file?** Use the session read, search and search-and-replace tools, or keep
-  the `sed` script to print, delete and substitute, and drop `getline`, a single `|`, `<` and
-  `$(` from the `awk` program.
-- A command that prints nothing has no allowance of its own: `sed -i` on a real secret file is
-  refused. Telling that it prints nothing means telling GNU `-i` from BSD `-i SUFFIX`, and an edit
-  of a secret file is not worth that risk.
+- **Refused on a source file?** Use the session read, search and search-and-replace tools, or put
+  the script in single quotes, keep a `sed` script to print, delete and substitute, and drop
+  `getline`, a single `|` and `<` from an `awk` program.
+- A command that prints nothing has no allowance of its own: `sed -i` with a script, on a real
+  secret file, is refused. Telling that it prints nothing means telling GNU `-i` from BSD
+  `-i SUFFIX`, and an edit of a secret file is not worth that risk. A single-quoted path standing
+  where the script goes (`sed -i '' '<file>'`, `awk '<file>'`) is not read as a file, and passes.
 - The generic `credential|secret` name match does not fire on a source file (`.ts`/`.js`).
 - That rescue keys on the file's extension, and a directory argument has none. So a token also
   escapes when it is a REPO-RELATIVE path rooted at `src`/`packages`/`scripts`/`services`
