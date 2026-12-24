@@ -21,6 +21,8 @@
  * @see mt#3337
  */
 import "reflect-metadata";
+import { resolveProviderKey } from "@minsky/domain/ai/provider-connection";
+import type { ProviderKeySettings } from "@minsky/domain/ai/provider-connection";
 import { AnthropicModelFetcher } from "@minsky/domain/ai/model-cache/fetchers/anthropic-fetcher";
 
 function fail(msg: string): never {
@@ -40,9 +42,9 @@ async function resolveApiKey(): Promise<string | null> {
     const { getConfiguration } = await import("@minsky/domain/configuration");
     await setupConfiguration();
     const cfg = getConfiguration() as {
-      ai?: { providers?: Record<string, { apiKey?: string }> };
+      ai?: { providers?: Record<string, ProviderKeySettings> };
     };
-    return cfg?.ai?.providers?.anthropic?.apiKey ?? null;
+    return resolveProviderKey(cfg?.ai?.providers?.anthropic) ?? null;
   } catch (err) {
     console.log(`(config load failed: ${String(err)})`);
     return null;

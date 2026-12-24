@@ -280,7 +280,12 @@ describe("a key supplied through a key file", () => {
 
       const result = await removeCredential(id);
 
-      expect(result).toEqual({ removed: true, alsoUnset: [`ai.providers.${id}.apiKeyFile`] });
+      // mt#6390: was `{ removed, alsoUnset }`; a removal now also names the backups.
+      expect(result).toEqual({
+        removed: true,
+        alsoUnset: [`ai.providers.${id}.apiKeyFile`],
+        backupFiles: [join(tempHome, ".config", "minsky", "config.yaml.backup")],
+      });
       expect(await configured(id)).toBe(false);
       expect((await recheckCredential(id)).configured).toBe(false);
       expect(readFileSync(keyFile, "utf8")).toBe(`${KEY}\n`);

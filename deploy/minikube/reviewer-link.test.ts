@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { untilTrue } from "../../packages/shared/src/test-support/fake-clock";
 import {
   CLEAR_DISPLAY,
   LAUNCH_WAIT_MS,
@@ -971,15 +972,13 @@ describe("real forward and port check (synthetic processes and loopback only)", 
     } finally {
       forward.stop();
     }
-    await Bun.sleep(100);
-    expect(forward.alive()).toBe(false);
+    await untilTrue(() => !forward.alive());
   });
 
   test("a forward that exits without announcing is never ready", async () => {
     const forward = spawnForward(["/bin/sh", "-c", "echo 'Unable to listen on port 1455'; exit 1"]);
     expect(await forward.ready(5000)).toBe(false);
-    await Bun.sleep(100);
-    expect(forward.alive()).toBe(false);
+    await untilTrue(() => !forward.alive());
   });
 
   test("a forward that stays silent times out as not ready", async () => {

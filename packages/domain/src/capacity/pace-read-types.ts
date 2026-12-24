@@ -17,6 +17,22 @@ export interface Unknown {
 }
 export type Known<T> = { readonly known: true; readonly value: T } | Unknown;
 
+/**
+ * The reasons that say a thing does not apply, as opposed to a gap in what is known: the plan does
+ * not state it, no level fills before it renews, no reset is left, no use was seen, the reset's
+ * record was withdrawn. The read emits them from these constants, and the page's own list is typed
+ * by `DoesNotApplyReason`, so the page writes no "unknown" for one of them and the two lists
+ * cannot drift apart.
+ */
+export const DOES_NOT_APPLY = {
+  notInPlan: "not-in-plan",
+  everyLevelRenewsFirst: "every-level-renews-first",
+  noResetLeft: "no-reset-left",
+  noUseSeen: "no-use-seen",
+  recordWithdrawn: "record-withdrawn",
+} as const;
+export type DoesNotApplyReason = (typeof DOES_NOT_APPLY)[keyof typeof DOES_NOT_APPLY];
+
 /** A forecast time, always a range. */
 export type When =
   /** `open`: the slow pace does not get there before the level renews; `latest` is the renewal. */
@@ -146,11 +162,21 @@ export type TodayBlock =
   | {
       readonly state: "known";
       readonly date: string;
+      /**
+       * Where the day is counted from, for `usedPoints`, `sharePoints` and the pace of today
+       * alike: the end of the course day before (for the first day, 24 hours before its own
+       * end), or the plan's start when the plan began inside the day.
+       */
       readonly startsAt: number;
       readonly endsAt: number;
       readonly limitPercent: number;
+      /**
+       * The plan's daily share; without one, the rise to `limitPercent` from the limit of the
+       * day before, or from the plan's start level on its first day and when it began inside the
+       * day.
+       */
       readonly sharePoints: Known<number>;
-      /** The rises of the shared week since the day began; a fall is left out. */
+      /** The rises of the shared week since `startsAt`; a fall is left out. */
       readonly usedPoints: Known<number>;
       /**
        * Room up to today's limit: `limitPercent` less the shared week's level, never under 0. It
@@ -270,7 +296,10 @@ export type ResetBlock =
        * `capacity recommend` uses, over the stored readings of the last six hours, not with the
        * paces of `levels`. `used`: the readings show a fall that looks like its use; that holds
        * for a reset that has run out since as well (`validUntil` is then past and `recorded` is
-       * empty). `missed`: it ran out this week and no such fall was seen.
+       * empty), and for one whose record was withdrawn after a use seen this week (`recorded` is
+       * empty, and `validUntil`, `givesBackNow` and `sharedPercentAfter` are unknown with
+       * `record-withdrawn`: the withdrawn record's expiry is not repeated).
+       * `missed`: it ran out this week and no such fall was seen.
        */
       readonly state: "not-yet" | "now" | "missed" | "used";
       readonly clears: Known<ResetClears>;
@@ -314,10 +343,23 @@ export type NeedsPrincipal =
     };
 
 export type PaceEvent =
+  /**
+   * A fall of the week before its renewal. It stays an event whatever became of the reset's
+   * record since: confirmed again, run out or withdrawn.
+   */
   | {
       readonly type: "reset-use";
       readonly at: number;
-      readonly clears: ResetClears;
+      /**
+       * True when a recorded reset of its kind existed by then, had not run out and had not been
+       * withdrawn before the fall, whatever its record's status is now. False: no record matches.
+       */
+      readonly attributed: boolean;
+      /**
+       * Which reset it was, by where the shared week ended, else by the record it is attributed
+       * to. Unknown (`kind-unknown`) when the fall fits both kinds and no record says which.
+       */
+      readonly clears: Known<ResetClears>;
       readonly sharedBefore: number;
       readonly sharedAfter: number;
       readonly fableBefore: number;
@@ -358,7 +400,8 @@ export interface PaceRead {
   readonly series: readonly PaceSeries[];
   /**
    * Oldest first, and inside the series: a `renewal` at the first reading after it, for each
-   * level; a `reset-use` since the shared week began.
+   * level; a `reset-use` for every fall since the shared week began that was not a renewal,
+   * whether or not a recorded reset still counts.
    */
   readonly events: readonly PaceEvent[];
 }

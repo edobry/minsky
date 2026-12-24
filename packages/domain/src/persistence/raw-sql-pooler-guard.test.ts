@@ -6,7 +6,8 @@
  * transaction pooler and postgres-js never settles some of the destroyed
  * connection's promises.
  */
-import { describe, test, expect, mock } from "bun:test";
+import { afterEach, describe, test, expect, mock } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import {
   guardRawSqlAgainstPoolerWedge,
   getPoolerSaturation,
@@ -282,18 +283,20 @@ function readSaturation(guarded: unknown): PoolerSaturation {
   return ((guarded as Record<symbol, unknown>)[POOLER_SATURATION] as () => PoolerSaturation)();
 }
 
-/** Resolves to "pending" if `p` has not settled within `ms`. */
+/** Whether `p` has settled once `ms` have passed on the test's clock. */
 async function settlesWithin(p: Promise<unknown>, ms: number): Promise<"settled" | "pending"> {
-  return Promise.race([
-    p.then(
-      () => "settled" as const,
-      () => "settled" as const
-    ),
-    new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), ms)),
-  ]);
+  let state: "settled" | "pending" = "pending";
+  const settle = () => {
+    state = "settled";
+  };
+  void p.then(settle, settle);
+  await pass(ms);
+  return state;
 }
 
 describe("bounded admission on the drizzle path (mt#4473)", () => {
+  afterEach(() => clock.useRealTimers());
+
   // AT1 — the negative control, recorded FIRST. This is the pre-mt#4473 shape:
   // the guard's queue with no deadline on the wait. It must NOT settle.
   //
@@ -303,6 +306,7 @@ describe("bounded admission on the drizzle path (mt#4473)", () => {
   // addresses. 2_000_000_000ms is used rather than Infinity because setTimeout
   // clamps above 2^31-1 and would fire IMMEDIATELY, inverting the control.
   test("negative control: with no admission deadline, an over-cap caller never settles", async () => {
+    clock.useFakeTimers();
     const { sql, releaseAll } = fakePendingQuerySql({ max: 1, hold: true });
     const guarded = guardRawSqlAgainstPoolerWedge(sql as never, 1, 2_000_000_000);
 
@@ -318,7 +322,7 @@ describe("bounded admission on the drizzle path (mt#4473)", () => {
     // reach the fake's own hold. Two rounds, in that order.
     releaseAll();
     await holder;
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await pass(1);
     releaseAll();
     await overCap;
   });
@@ -326,6 +330,7 @@ describe("bounded admission on the drizzle path (mt#4473)", () => {
   // AT2 — after the fix, the same load produces bounded outcomes: every call
   // either completes or fails with the typed error; none hangs past the bound.
   test("an over-cap caller is refused with the typed error inside the deadline", async () => {
+    clock.useFakeTimers();
     const { sql, releaseAll } = fakePendingQuerySql({ max: 1, hold: true });
     const guarded = guardRawSqlAgainstPoolerWedge(sql as never, 1, 50);
 
@@ -333,7 +338,8 @@ describe("bounded admission on the drizzle path (mt#4473)", () => {
     const overCap = guarded.unsafe("SELECT 2");
 
     // Settles — the whole point — and settles as a REFUSAL, not a hang.
-    expect(await settlesWithin(overCap, 500)).toBe("settled");
+    expect(await settlesWithin(overCap, 49)).toBe("pending");
+    expect(await settlesWithin(overCap, 1)).toBe("settled");
     await expect(overCap).rejects.toBeInstanceOf(PoolAdmissionTimeoutError);
 
     releaseAll();

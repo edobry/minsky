@@ -48,6 +48,14 @@ export function resolveProviderKey(
   }
 }
 
+/**
+ * Whether any setting that supplies a key is written. Reads no file, and works on
+ * a configuration whose values are masked, so it is for display only.
+ */
+export function namesProviderKey(settings: ProviderKeySettings | null | undefined): boolean {
+  return PROVIDER_KEY_SETTING_NAMES.some((name) => text(settings?.[name]) !== undefined);
+}
+
 /** The address Morph requests go to: the configured one, else Morph's own. */
 export function resolveMorphBaseURL(configured: string | undefined): string {
   return (configured || MORPH_DEFAULT_BASE_URL).replace(/\/+$/, "");

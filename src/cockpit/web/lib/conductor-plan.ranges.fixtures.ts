@@ -43,7 +43,7 @@ function twoWeeks(fableEnds: When, weekEnds: When): Fixture {
         },
       },
       reset: { state: "none", reason: "no-reset-recorded" },
-      course: { state: "none", reason: "plan-has-none" },
+      course: { state: "none", reason: "plan-states-no-course" },
       series: p.series([...p.early, [now, 71]]),
     },
   };
@@ -61,7 +61,8 @@ function usedButNone(): Fixture {
         {
           type: "reset-use",
           at: at(0, 9),
-          clears: "fable",
+          attributed: false,
+          clears: K("fable"),
           sharedBefore: 72,
           sharedAfter: 9,
           fableBefore: 88,

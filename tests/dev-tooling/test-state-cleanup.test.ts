@@ -225,20 +225,22 @@ describe("tests/setup.ts makes a process.exit inside a test process fail the run
   test("and names the earlier test file whose timer calls it", async () => {
     const where = makeRoot();
     // Each callback ends in a tail call, as in src/mcp/server.ts, so the stack at the call is empty
-    // and only the timers lead back to this file.
+    // and only the timers lead back to this file. It leaves once the later file's test runs.
     writeFileSync(
       join(where.root, "earlier.test.ts"),
       `import { expect, test } from "bun:test";
        const leave = (): never => process.exit(0);
-       const poll = (): unknown => setTimeout(() => leave(), 50);
+       const poll = (): unknown => setTimeout(() => (globalThis.caseRuns ? leave() : poll()), 5);
        test("starts a timer", () => {
-         setTimeout(() => poll(), 50);
+         setTimeout(() => poll(), 5);
          expect(leave).toBeFunction();
        });`
     );
-    const run = await runTestFile(where, testFile("await Bun.sleep(5_000);"), {
-      args: ["./earlier.test.ts"],
-    });
+    const run = await runTestFile(
+      where,
+      testFile("globalThis.caseRuns = true; await Bun.sleep(5_000);"),
+      { args: ["./earlier.test.ts"] }
+    );
 
     expect(run.exitCode).toBe(1);
     expect(run.output).toMatch(/while \S*case\.test\.ts ran\.\n/);

@@ -1,5 +1,13 @@
 import { injectable } from "tsyringe";
 import { getConfiguration } from "../configuration";
+import {
+  describeCodes,
+  readEmbeddingBody,
+  refusalCodes,
+  sendEmbeddingRequest,
+  statusLine,
+} from "./embedding-request";
+import { resolveProviderKey } from "./provider-connection";
 import type { EmbeddingService } from "./embeddings/types";
 import { truncateEmbeddingInput, truncateEmbeddingInputs } from "./embeddings/truncate-input";
 import { ProviderInputError, RateLimitError } from "./enhanced-error-types";
@@ -76,10 +84,11 @@ export class OpenAIEmbeddingService implements EmbeddingService {
     const config = await getConfiguration();
     const providerCfg = config.ai?.providers?.openai;
 
-    const apiKey = providerCfg?.apiKey;
+    const apiKey = resolveProviderKey(providerCfg);
     if (!apiKey) {
       throw new Error(
-        "OpenAI provider not configured. Set ai.providers.openai.apiKey in configuration."
+        "OpenAI provider not configured. Set ai.providers.openai.apiKey or apiKeyFile " +
+          "in configuration."
       );
     }
 
@@ -133,7 +142,8 @@ export class OpenAIEmbeddingService implements EmbeddingService {
 
   private async request(inputs: string[]): Promise<OpenAIEmbeddingResponse> {
     const url = `${this.baseURL.replace(/\/$/, "")}/embeddings`;
-    const res = await fetch(url, {
+    const label = "Embedding request failed";
+    const res = await sendEmbeddingRequest(label, this.apiKey, url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -148,27 +158,11 @@ export class OpenAIEmbeddingService implements EmbeddingService {
     });
 
     if (!res.ok) {
-      // Try to parse a helpful JSON error first
-      let extra: string = "";
-      let errorCode: string | undefined;
-      try {
-        const asJson: unknown = await res.json();
-        const obj = asJson as { error?: { code?: unknown; type?: unknown; message?: unknown } };
-        const err = obj?.error || obj;
-        const errObj = err as { code?: unknown; type?: unknown; message?: unknown };
-        errorCode = errObj?.code ? String(errObj.code) : undefined;
-        const parts: string[] = [];
-        if (errObj?.code) parts.push(`code=${String(errObj.code)}`);
-        if (errObj?.type) parts.push(`type=${String(errObj.type)}`);
-        if (errObj?.message) parts.push(`message=${String(errObj.message)}`);
-        extra = parts.length > 0 ? ` - ${parts.join(", ")}` : ` ${JSON.stringify(asJson)}`;
-      } catch {
-        const text = await res.text().catch(() => "");
-        extra = text ? ` ${text}` : "";
-      }
+      const codes = await refusalCodes(res, this.apiKey);
+      const extra = describeCodes(codes);
 
       // Handle 429 rate limit responses with structured error
-      if (res.status === 429 && errorCode !== "insufficient_quota") {
+      if (res.status === 429 && codes.code !== "insufficient_quota") {
         const retryAfterHeader = res.headers.get("retry-after");
         const resetHeader = res.headers.get("x-ratelimit-reset-requests");
         const remainingHeader = res.headers.get("x-ratelimit-remaining-requests");
@@ -187,7 +181,7 @@ export class OpenAIEmbeddingService implements EmbeddingService {
         );
       }
 
-      const message = `Embedding request failed: ${res.status} ${res.statusText}${extra}`.trim();
+      const message = `${label}: ${statusLine(res.status)}${extra}`;
 
       // A 4xx that is not a rate limit or an auth failure means the provider
       // rejected what we SENT — an over-length input, a malformed body (mt#4212).
@@ -201,6 +195,6 @@ export class OpenAIEmbeddingService implements EmbeddingService {
 
       throw new Error(message);
     }
-    return (await res.json()) as OpenAIEmbeddingResponse;
+    return readEmbeddingBody<OpenAIEmbeddingResponse>(label, this.apiKey, res);
   }
 }

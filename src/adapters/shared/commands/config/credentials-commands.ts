@@ -47,7 +47,7 @@ export const configCredentialsAddRegistration = defineCommand({
   // dotted name adds one more level (`credentials add credentials.add`).
   name: "add",
   description:
-    "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) by pasting it at a masked " +
+    "Add a provider's credential (an access token or API key) by pasting it at a masked " +
     "prompt in a terminal. Takes no key parameter; agents use `credentials.request`.",
   requiresSetup: false,
   parameters: composeParams(sharedParams, {
@@ -147,11 +147,17 @@ export const configCredentialsListRegistration = defineCommand({
 });
 
 /** What `remove` did beyond the stored key, and what it left. */
-function removalNote({ alsoUnset, leftSet }: RemoveCredentialResult): string {
+function removalNote({ alsoUnset, leftSet, backupFiles }: RemoveCredentialResult): string {
   const sentences: string[] = [];
   if (alsoUnset) sentences.push(`Also unset ${alsoUnset.join(", ")}. No key file was deleted.`);
   if (leftSet) {
     sentences.push(`${leftSet.join(", ")} is still set and was left: nothing reads it.`);
+  }
+  if (backupFiles) {
+    sentences.push(
+      `Earlier versions of the configuration are still in ${backupFiles.join(", ")} and can ` +
+        "hold what was removed. Delete them if no copy should remain."
+    );
   }
   return sentences.join(" ");
 }
@@ -179,7 +185,7 @@ export const configCredentialsRemoveRegistration = defineCommand({
       json: params.json || false,
       provider: params.provider,
       removed: result.removed,
-      ...((result.alsoUnset || result.leftSet) && {
+      ...((result.alsoUnset || result.leftSet || result.backupFiles) && {
         note: removalNote(result),
       }),
     };
