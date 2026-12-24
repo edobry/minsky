@@ -2,13 +2,12 @@
  * Conflict Detection Service
  *
  * Thin orchestrator that delegates to focused sub-modules for conflict detection,
- * analysis, resolution strategies, merge simulation, and rebase prediction.
+ * analysis, resolution strategies and merge simulation.
  */
 import { injectable } from "tsyringe";
 import { execAsync as defaultExecAsync, safeShellQuote } from "@minsky/shared/exec";
 import { log as defaultLog } from "@minsky/shared/logger";
 import { gitFetchWithTimeout as defaultGitFetchWithTimeout } from "../utils/git-exec";
-import { predictRebaseConflictsImpl } from "./rebase-conflict-prediction";
 import { generateAdvancedResolutionStrategiesImpl } from "./advanced-resolution-strategies";
 import { simulateMergeImpl } from "./merge-simulation";
 import {
@@ -28,7 +27,6 @@ import {
   ConflictPrediction,
   ConflictFile,
   BranchSwitchWarning,
-  RebaseConflictPrediction,
   AdvancedResolutionStrategy,
   BranchDivergenceAnalysis,
   EnhancedMergeResult,
@@ -65,8 +63,6 @@ export type {
   SmartUpdateResult,
   AdvancedResolutionStrategy,
   ConflictFile,
-  RebaseConflictPrediction,
-  ConflictingCommit,
 } from "./conflict-detection-types";
 
 @injectable()
@@ -146,18 +142,6 @@ export class ConflictDetectionService {
   ): Promise<BranchSwitchWarning> {
     const service = new ConflictDetectionService();
     return service.checkBranchSwitchConflicts(repoPath, targetBranch);
-  }
-
-  /**
-   * Predict conflicts for a rebase operation
-   */
-  static async predictRebaseConflicts(
-    repoPath: string,
-    baseBranch: string,
-    featureBranch: string
-  ): Promise<RebaseConflictPrediction> {
-    const service = new ConflictDetectionService();
-    return service.predictRebaseConflicts(repoPath, baseBranch, featureBranch);
   }
 
   /**
@@ -514,14 +498,6 @@ export class ConflictDetectionService {
     targetBranch: string
   ): Promise<BranchSwitchWarning> {
     return checkBranchSwitchConflictsImpl(repoPath, targetBranch, this.deps);
-  }
-
-  async predictRebaseConflicts(
-    repoPath: string,
-    baseBranch: string,
-    featureBranch: string
-  ): Promise<RebaseConflictPrediction> {
-    return predictRebaseConflictsImpl(repoPath, baseBranch, featureBranch);
   }
 
   async generateAdvancedResolutionStrategies(

@@ -33,6 +33,7 @@ const FAKE_PEM_KEY = [
 const FAKE_JWT = [`eyJ${"a".repeat(10)}`, `eyJ${"b".repeat(10)}`, `${"c".repeat(10)}`].join(".");
 const FAKE_PG_URL = "postgresql://fakeuser:fakepassword@db.example.invalid:5432/mydb";
 const PG_SHAPE = "postgres-url-credentials";
+const OPENAI_SHAPE = "openai-style-secret-key";
 // mt#4159. The hex fixture mirrors the shape `.mcp.json` actually carried (64
 // hex chars, no vendor sigil); the b64 fixture exercises the rest of RFC 6750
 // §2.1's charset — `-`, `_`, `~`, `+`, `/`, `.` — so a body using the full
@@ -82,7 +83,7 @@ describe("credential-scrubber", () => {
       const { text, redactions } = scrubText(`OPENAI_API_KEY=${FAKE_OPENAI_KEY}`);
       expect(text).not.toContain(FAKE_OPENAI_KEY);
       expect(text).toContain("[REDACTED:openai-style-secret-key:");
-      expect(redactions[0]?.shape).toBe("openai-style-secret-key");
+      expect(redactions[0]?.shape).toBe(OPENAI_SHAPE);
     });
 
     test("does NOT redact a short sk-prefixed identifier (precision floor)", () => {
@@ -551,7 +552,7 @@ describe("mt#5981 — neighbouring postgres addresses", () => {
 describe("mt#5981 — neighbouring values of every other shape", () => {
   const PAIRS: ReadonlyArray<[string, string, string]> = [
     ["pulumi-token", FAKE_PULUMI_TOKEN, `pul-${"e5f6a7b8".repeat(5)}`],
-    ["openai-style-secret-key", FAKE_OPENAI_KEY, `sk-${"y".repeat(48)}`],
+    [OPENAI_SHAPE, FAKE_OPENAI_KEY, `sk-${"y".repeat(48)}`],
     ["github-token", FAKE_GITHUB_PAT, FAKE_GITHUB_OAUTH],
     ["slack-token", FAKE_SLACK_TOKEN, `${FAKE_SLACK_TOKEN}-SECOND`],
     ["aws-access-key-id", FAKE_AWS_KEY, "AKIAQRSTUVWXYZABCDEF"],
@@ -572,6 +573,119 @@ describe("mt#5981 — neighbouring values of every other shape", () => {
       expect(redactions.map((r) => r.shape)).toEqual([shape, shape]);
     });
   }
+});
+
+// ── mt#6224 — "sk-" inside a longer word ────────────────────────────────────
+//
+// The shape had nothing in front of `sk-`, and its body admits hyphens. So a hyphenated word
+// with "sk-" in the middle and 20 more characters matched from its second or third letter on:
+// `ask-routing-…`, `task-status-…`, `risk-…`. Measured on this repository's own text before the
+// change: 261 of the shape's 285 matches had a letter or digit directly in front.
+describe("mt#6224 — the sk- prefix inside a longer word", () => {
+  // Made up, built by repetition: the three documented layouts that share the prefix.
+  const KEYS: ReadonlyArray<[string, string]> = [
+    ["sk- and 48 letters", FAKE_OPENAI_KEY],
+    ["sk-proj-", `sk-proj-${"Ab1_".repeat(12)}`],
+    ["sk-ant-api03-", `sk-ant-api03-${"Cd2-".repeat(20)}AA`],
+  ];
+
+  test.each([
+    "see docs/architecture/hooks/ask-routing-deferral-detector.md",
+    "the rule task-status-workflow-protocol applies",
+    "risk-assessment-of-the-deploy-path",
+    "desk-booking-system-for-the-office",
+    "[ask-routing-deferral-detector](docs/architecture/hooks/ask-routing-deferral-detector.md)",
+    // Written as two characters, `\n` and `\t` end in a letter. The word behind them still
+    // has its own letter in front of "sk-".
+    JSON.stringify("first line\ntask-status-workflow-protocol\task-routing-deferral-detector"),
+    encodeURIComponent("docs/ask-routing-deferral-detector and task-status-workflow-protocol"),
+    // A path written with backslashes: `\a` and `\t` look like escapes and are not.
+    "docs\\hooks\\ask-routing-deferral-detector.md and C:\\repo\\task-status-workflow-protocol",
+    // An equals sign followed by a word is no quoted-printable escape.
+    "rule=task-status-workflow-protocol dir=desk-booking-system-for-the-office",
+  ])("leaves %j as it is", (input) => {
+    const { text, redactions } = scrubText(input);
+    expect(text).toBe(input);
+    expect(redactions).toEqual([]);
+    expect(checkForUnmaskedCredentials(input).hasUnmaskedCredential).toBe(false);
+  });
+
+  // The rule itself: a letter or digit in front means "sk-" does not start the word.
+  test.each(["a", "Z", "7"])("a key shape with %j directly in front is no match", (front) => {
+    const input = `${front}${FAKE_OPENAI_KEY}`;
+    expect(scrubText(input).redactions).toEqual([]);
+  });
+
+  // Where a key stands in real text. From "after an escaped line break" on, every front ENDS
+  // in a letter or digit and still stands for a separator, so a rule that only looked at one
+  // character would lose the key.
+  const FRONTS: ReadonlyArray<[string, (key: string) => string]> = [
+    ["at the start of the text", (k) => k],
+    ["after an equals sign", (k) => `OPENAI_KEY=${k}`],
+    ["in a JSON value", (k) => JSON.stringify({ apiKey: k })],
+    ["after Bearer", (k) => `Authorization: Bearer ${k}`],
+    ["after a hyphen", (k) => `my-${k}`],
+    ["after an underscore", (k) => `KEY_${k}`],
+    ["as a shell default", (k) => `\${OPENAI_API_KEY:-${k}}`],
+    ["after an escaped line break", (k) => JSON.stringify(`keys:\n${k}`)],
+    ["after an escaped tab", (k) => JSON.stringify(`key\t${k}`)],
+    ["after a \\u escape", (k) => `{\\u0022apiKey\\u0022:\\u0022${k}\\u0022}`],
+    ["in percent-encoded JSON", (k) => `payload=${encodeURIComponent(JSON.stringify({ key: k }))}`],
+    ["after a terminal colour code", (k) => `\u001b[32m${k}\u001b[0m`],
+    ["after a colour code written as text", (k) => JSON.stringify(`\u001b[1;32m${k}`)],
+    ["after a form feed and a backspace written out", (k) => JSON.stringify(`a\f\b${k}`)],
+    ["after \\v", (k) => `first\\v${k}`],
+    ["after \\0", (k) => `first\\0${k}`],
+    ["after \\x22", (k) => `{\\x22apiKey\\x22:\\x22${k}\\x22}`],
+    ["after \\x3d", (k) => `OPENAI_KEY\\x3d${k}`],
+    ["after an octal escape", (k) => `printf '\\042${k}\\042'`],
+    ["after a \\U escape", (k) => `OPENAI_KEY\\U0000003d${k}`],
+    [
+      "in JSON percent-encoded twice",
+      (k) => `next=${encodeURIComponent(encodeURIComponent(JSON.stringify({ key: k })))}`,
+    ],
+    ["after %u0022", (k) => `key%u003D%u0022${k}%u0022`],
+    ["after a quoted-printable equals sign", (k) => `api_key=3D${k}`],
+    ["after \\x1b[0m written out", (k) => `\\x1b[0m${k}`],
+    ["after \\033[0m written out", (k) => `\\033[1;31m${k}`],
+    ["after \\e[0m written out", (k) => `\\e[0m${k}`],
+    ["after ^[[0m", (k) => `^[[32m${k}^[[0m`],
+    ["after a character-set code", (k) => `\u001b(B${k}`],
+  ];
+
+  for (const [layout, key] of KEYS) {
+    test.each(FRONTS)(`redacts ${layout} %s`, (_label, place) => {
+      const input = place(key);
+      const { text, redactions } = scrubText(input);
+      expect(redactions.map((r) => r.shape)).toEqual([OPENAI_SHAPE]);
+      expect(text).not.toContain(key);
+      // `toContain`: the check holds every shape against the original text, so behind
+      // `Bearer` the bearer shape reports the same key as well.
+      expect(checkForUnmaskedCredentials(input).matchedShapes).toContain(OPENAI_SHAPE);
+    });
+  }
+
+  // mem#972: check that a masked form cannot match, do not assume it.
+  test.each(["sk-***", "sk-...", "sk-<redacted>", "sk-$OPENAI_API_KEY", "sk-proj-abcd...wxyz"])(
+    "the masked form %j is no match",
+    (masked) => {
+      expect(scrubText(`OPENAI_API_KEY=${masked}`).redactions).toEqual([]);
+    }
+  );
+
+  test("scrubbing the scrubbed text again changes nothing", () => {
+    const once = scrubText(`OPENAI_API_KEY=${FAKE_OPENAI_KEY}`).text;
+    expect(scrubText(once)).toEqual({ text: once, redactions: [] });
+  });
+
+  test("a key behind a hyphenated word on the same line is still redacted", () => {
+    const input = `ask-routing-deferral-detector found ${FAKE_OPENAI_KEY}`;
+    const { text, redactions } = scrubText(input);
+    expect(text).toBe(
+      `ask-routing-deferral-detector found [REDACTED:${OPENAI_SHAPE}:${FAKE_OPENAI_KEY.slice(0, 8)}…]`
+    );
+    expect(redactions).toHaveLength(1);
+  });
 });
 
 /**

@@ -202,7 +202,6 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "git.merge": "mutates",
   "git.pull": "mutates",
   "git.push": "mutates",
-  "git.rebase": "mutates",
   "git.repair_lock": "mutates",
   "git.repair_refs": "mutates",
   "git.reset": "mutates",
