@@ -265,6 +265,28 @@ describe("what follows the verdict states nothing the page could not read", () =
     expect(picture.state === "drawn" && picture.band).toBeNull();
   });
 
+  test("the level that ends first is unknown: what follows is about the level named", () => {
+    const { now, read } = fixtures.tonight;
+    if (!("targets" in read.plan)) throw new Error("the fixture has no plan");
+    const fable = read.endsFirst.known ? read.endsFirst.value : null;
+    const body = {
+      ...read,
+      // The plan sets a run-out for Fable only, so the two levels differ in what is planned.
+      plan: { ...read.plan, targets: read.plan.targets.filter((item) => item.level === fable) },
+      levels: read.levels.map((level) =>
+        level.level === fable ? { ...level, state: "a-state-not-known-yet" } : level
+      ),
+    };
+    const reading = checkPaceRead(overTheWire(body));
+    if (reading.state !== "read") throw new Error("not taken as a reading");
+    const view = planView(reading, { now, timeZone: UTC });
+    // Fable's time can't be read, so the verdict names the week; so does the next sentence.
+    expect(view.verdict).toBe("On plan. The week is used up Thursday about 12:15 PM.");
+    expect(view.sub).toBe(
+      "The plan does not set that. After that nothing can work until the week renews Tuesday at 2:00 AM."
+    );
+  });
+
   test("a reset the read says there is none of still takes the forecast without it", () => {
     const { read } = fixtures.noplan;
     expect(read.reset.state).toBe("none");
