@@ -74,8 +74,10 @@ import {
   evaluateConductorAccess,
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
+  CONDUCTOR_PACE_PATH,
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
+import { mountConductorPaceRoute } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { CredentialModuleOverride } from "./routes/credentials";
 import { mountHealthRoutes } from "./routes/health";
@@ -658,9 +660,12 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
             });
             return true;
           }
-          return [CONDUCTOR_CLAUDE_READING_PATH, CONDUCTOR_CODEX_READING_PATH].some(
-            (path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed
-          );
+          // The pace read (mt#6285) is read-only like the two readings and re-verifies likewise.
+          return [
+            CONDUCTOR_CLAUDE_READING_PATH,
+            CONDUCTOR_CODEX_READING_PATH,
+            CONDUCTOR_PACE_PATH,
+          ].some((path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed);
         }
       : undefined;
     app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
@@ -684,6 +689,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
         identityPolicy,
         ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
       });
+      // The pace plan in force and the forecast, as one read for the same page (mt#6285).
+      mountConductorPaceRoute(app, { identityPolicy });
     }
   }
 

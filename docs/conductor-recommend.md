@@ -474,6 +474,13 @@ binding token. No balance or fit is changed by it. The one effect on the order i
 [conductor-promotions.md](conductor-promotions.md) for recording, readback and the contract surplus
 guidance must follow.
 
+## The pace plan in force
+
+When a [pace plan](conductor-pace.md) is recorded, the local command's response names it in a
+`pacePlan` block: its state (`active`, `ended`, `none` or `unavailable`), name, strategy, the ask it
+came from, who set it and when. It is the same record the Conductor page reads. The ranking and its
+wording do not change with the plan.
+
 ## Waiting for capacity
 
 When the answer is `wait`, the first option is a Claude account, and what it waits for is the shared

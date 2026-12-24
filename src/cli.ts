@@ -90,6 +90,7 @@ import {
 import {
   isMcpStartStdio,
   isCompletionInvocation,
+  isCapacityPaceInvocation,
   isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
@@ -203,6 +204,10 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     }
     if (isCapacityPlansInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_capacity_plans");
+      return;
+    }
+    if (isCapacityPaceInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_pace");
       return;
     }
     // Many chats run this at once, for hours, and it must not open a database connection.

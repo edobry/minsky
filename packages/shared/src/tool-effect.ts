@@ -140,6 +140,10 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "capacity.plans": "reads",
   // Reads two local files until capacity is back; writes nothing and refuses over MCP.
   "capacity.wait": "reads",
+  // Writes only the private local pace plan history, and only with execute (mt#6285).
+  "capacity.pace-plan": "mutates",
+  // Reads the recorded plans, the promotion history and stored readings (mt#6285).
+  "capacity.pace": "reads",
 
   // --- changesets ---------------------------------------------------------
   "changeset.get": "reads",

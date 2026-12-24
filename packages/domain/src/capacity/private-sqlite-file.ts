@@ -21,6 +21,22 @@ export interface PrivateSqliteFile {
   prepare(): Promise<void>;
   /** Opens the existing file and makes sure the caller's tables exist. */
   open(): Database;
+  /**
+   * Opens the existing file for reading only and creates nothing, so a read leaves the file as it
+   * was. The caller's tables may be missing: ask `hasTable` before reading one.
+   */
+  openReadOnly(): Database;
+}
+
+/** Whether an open store holds a table of this name. */
+export function hasTable(db: Database, name: string): boolean {
+  const row = db
+    .query<
+      { found: number },
+      [string]
+    >("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(name);
+  return row !== null;
 }
 
 export function privateSqliteFile(
@@ -68,6 +84,17 @@ export function privateSqliteFile(
       try {
         db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
         db.exec(schema);
+        return db;
+      } catch (error) {
+        db.close(false);
+        throw error;
+      }
+    },
+
+    openReadOnly() {
+      const db = new Database(path, { readonly: true });
+      try {
+        db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
         return db;
       } catch (error) {
         db.close(false);

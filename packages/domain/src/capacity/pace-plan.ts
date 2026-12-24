@@ -91,7 +91,7 @@ export const pacePlanSchema = z
   .strict()
   .superRefine((plan, ctx) => {
     const issue = (path: string, message: string) =>
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
+      ctx.addIssue({ code: "custom", path: [path], message });
     if (plan.validUntil !== null && plan.validUntil <= plan.chosenAt) {
       issue("validUntil", "must be after chosenAt");
     }

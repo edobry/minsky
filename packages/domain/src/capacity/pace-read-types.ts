@@ -1,7 +1,7 @@
 /**
  * The payload of the one pace read (mt#6285): the plan in force, the levels, the measured pace and
- * the forecast, as the Conductor page takes them. Types only, with no runtime import, so the page
- * can use them without the stores behind them.
+ * the forecast, as the Conductor page takes them. Types, the lists of their codes and three small
+ * constructors, with no import, so the page can use them without the stores behind them.
  *
  * Times are epoch milliseconds. Levels and limits are percent of an allowance; "points" are percent
  * points. The payload carries numbers and state codes and no wording, and nothing that names an

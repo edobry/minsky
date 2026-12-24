@@ -89,6 +89,8 @@ import {
   resetStrategy,
   type ResetStrategy,
 } from "@minsky/domain/capacity/reset-strategy";
+import { planInForce, type StoredPacePlan } from "@minsky/domain/capacity/pace-plan";
+import { createFilePacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
 import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
@@ -148,6 +150,12 @@ export interface RecommendCommandDeps {
    * Optional: without it the response carries no promotions block. Null = unreadable.
    */
   readonly promotions?: (accountBinding: string) => Promise<readonly PromotionEvent[] | null>;
+  /**
+   * The pace plans recorded for one account, named by its derived binding token (mt#6285): the
+   * same record `capacity pace` and the Conductor page read. Optional: without it the response
+   * names no plan.
+   */
+  readonly pacePlans?: (accountBinding: string) => Promise<readonly StoredPacePlan[]>;
   /**
    * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
    * response carries no running-work block. A failure is reported as unknown running work.
@@ -487,6 +495,39 @@ const promotionBlock = ({ accountBinding, view }: AccountPromotions): object =>
     ? { accountBinding, status: "unavailable" }
     : { accountBinding, status: "read", ...view };
 
+/**
+ * The pace plan in force for the Claude account (mt#6285), read from the same record the pace
+ * read and the Conductor page use, so this advice and the page cannot name different strategies.
+ * It only names the plan: the ranking and its wording do not change with it. Undefined when the
+ * plans are not read or Claude was not assessed.
+ */
+async function paceBasis(
+  deps: RecommendCommandDeps,
+  gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
+  assessedAt: number
+): Promise<object | undefined> {
+  const claude = gathered.find((g) => g.handle === CLAUDE);
+  if (deps.pacePlans === undefined || claude === undefined) return undefined;
+  try {
+    const binding = accountBindingFor(claude.provider, claude.value.snapshot.accountRef);
+    const inForce = planInForce(await deps.pacePlans(binding), assessedAt);
+    if (inForce === null) return { state: "none" };
+    const { plan, recordedAt } = inForce.stored;
+    return {
+      state: inForce.state,
+      name: plan.name,
+      strategy: plan.strategy,
+      ask: plan.ask,
+      setBy: plan.setBy,
+      chosenAt: plan.chosenAt,
+      recordedAt,
+    };
+  } catch {
+    // intentional-swallow: store errors can carry paths; the plan is reported as unavailable
+    return { state: "unavailable" };
+  }
+}
+
 /** The stored readings that can show a used reset (mt#6106); null when none counts or it fails. */
 async function readingsSinceConfirmed(
   deps: RecommendCommandDeps,
@@ -821,8 +862,12 @@ async function adviseFromLocal(
   const blocks =
     promotions &&
     Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
-  const withPromotions = <T extends object>(r: T) =>
-    blocks === undefined ? r : { ...r, promotions: blocks };
+  const pacePlan = await paceBasis(deps, gathered, assessedAt);
+  const withPromotions = <T extends object>(r: T) => ({
+    ...r,
+    ...(blocks === undefined ? {} : { promotions: blocks }),
+    ...(pacePlan === undefined ? {} : { pacePlan }),
+  });
   if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
   const result = withWaitCommand(withResetHint(explainResetBacked(built, usual), strategy));
   const detail = input.detail === true;
@@ -856,6 +901,8 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     capture: liveCaptureDeps(),
     promotions: (accountBinding) =>
       createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
+    pacePlans: (accountBinding) =>
+      createFilePacePlanStore(defaultCapacityStateDir()).history(accountBinding),
   };
 };
 

@@ -11,7 +11,7 @@
  */
 import type { Database } from "bun:sqlite";
 import { pacePlanSchema, type PacePlan, type StoredPacePlan } from "./pace-plan";
-import { privateSqliteFile } from "./private-sqlite-file";
+import { hasTable, privateSqliteFile } from "./private-sqlite-file";
 import { PROMOTION_STORE_FILE_NAME } from "./promotion-store";
 
 const MAX_PLANS_PER_BINDING = 1_000;
@@ -24,6 +24,7 @@ export interface PacePlanStore {
   record(binding: string, now: number, plan: PacePlan): Promise<StoredPacePlan>;
 }
 
+const PLANS_TABLE = "pace_plans_v1";
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS pace_plans_v1 (
   binding TEXT NOT NULL,
@@ -66,9 +67,11 @@ export function createFilePacePlanStore(stateDir: string): PacePlanStore {
     async history(binding) {
       checkBinding(binding);
       if (!(await file.exists())) return [];
-      const db = file.open();
+      // Read only: a read, a preview and the page must leave the file exactly as it was, also
+      // when the promotion history made the file and no plan was ever recorded in it.
+      const db = file.openReadOnly();
       try {
-        return readPlans(db, binding);
+        return hasTable(db, PLANS_TABLE) ? readPlans(db, binding) : [];
       } finally {
         db.close(false);
       }

@@ -57,6 +57,26 @@ describe("file pace plan store", () => {
     ]);
   });
 
+  test("reading a file the promotion history made changes nothing in it", async () => {
+    const dir = tempDir();
+    // The promotion store creates the file with its own tables and no plan table.
+    await createFilePromotionStore(dir).apply(A, NOW, () => ({ value: null, change: null }));
+    const path = join(dir, PROMOTION_STORE_FILE_NAME);
+    const tables = () => {
+      const db = new Database(path, { readonly: true });
+      const names = db
+        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all()
+        .map((row) => row.name);
+      db.close(false);
+      return names.sort();
+    };
+    const before = { tables: tables(), size: statSync(path).size };
+    expect(before.tables).not.toContain("pace_plans_v1");
+    expect(await createFilePacePlanStore(dir).history(A)).toEqual([]);
+    expect({ tables: tables(), size: statSync(path).size }).toEqual(before);
+  });
+
   test("one account never reads another's plans", async () => {
     const store = createFilePacePlanStore(tempDir());
     await store.record(A, NOW, plan(FAST));
