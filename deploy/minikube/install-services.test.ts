@@ -10,6 +10,7 @@ const OUT = "/mac/from-cluster.json";
 const JOB = "package-lifecycle";
 const NOBODY = "nobody listens";
 const PAGE = "reviewer-link.ts";
+const SILENT_PAGE = "the private terminal did not report";
 const CLOSED = "delete pod/subscription-link";
 const OWNERS = "/mac/state/local-service-ownership.json";
 const owners = (reviewer: string, packageLifecycle: string) =>
@@ -422,7 +423,7 @@ describe("sign-in", () => {
     let deleted = 0;
     both.special = (text, input) => {
       if (text.includes(CLOSED) && ++deleted === 2) throw Error("gone");
-      if (text.includes(PAGE)) throw Error("the private terminal did not report");
+      if (text.includes(PAGE)) throw Error(SILENT_PAGE);
       return special(text, input);
     };
     // The reason, what to do, and what the pod said before it went.
@@ -439,7 +440,7 @@ describe("sign-in", () => {
     const { special } = both;
     let deleted = 0;
     both.special = (text, input) => {
-      if (text.includes(PAGE)) throw Error("the private terminal did not report");
+      if (text.includes(PAGE)) throw Error(SILENT_PAGE);
       if (text.includes(CLOSED) && ++deleted === 2) {
         both.state.reviewer = "signed in";
         both.volume = names;
@@ -458,6 +459,26 @@ describe("sign-in", () => {
   test("does not call a sign-in good that was cut off while it was saved", () => {
     const { both } = savedWhileClosing([LOCK, SAVED, MARKER]);
     expect(() => both.run("sign-in")).toThrow("was cut off while it was saved");
+  });
+
+  test("says that it does not know when the state cannot be read after a broken-off page", () => {
+    const { both } = savedWhileClosing([LOCK, SAVED, REGISTRATION]);
+    const { special } = both;
+    both.special = (text, input) => {
+      const answer = special(text, input);
+      // Docker stops answering from the moment the page breaks off and the pod is removed.
+      if (text.includes(CLOSED) && both.state.reviewer !== undefined) both.silent = true;
+      return answer;
+    };
+    let message = "";
+    try {
+      both.run("sign-in");
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain(SILENT_PAGE);
+    expect(message).toContain("could not be checked");
+    expect(message).not.toContain("is not signed in");
   });
 
   test("says before it clears an old try that ChatGPT may still list it", () => {

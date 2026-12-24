@@ -34,6 +34,7 @@ import {
 } from "./reviewer-link";
 
 const SECRET = "aabbccddeeff";
+const TRY_OVER = "This try is over";
 const NOW = Date.parse("2026-01-01T00:10:00Z");
 const target: LinkTarget = {
   kubeconfig: "/Users/operator/.private/minsky-trial.kubeconfig",
@@ -443,6 +444,54 @@ describe("private helper", () => {
       f.killForward();
     };
     expect(await runHelper(target, f.adapters)).toBe("shown");
+  });
+
+  test("the forward dying while the code is shown ends the try without Enter", async () => {
+    const f = helperFixture();
+    f.adapters.waitForDismiss = () => {
+      f.killForward();
+      return new Promise<void>(() => undefined);
+    };
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(f.out.join("")).toContain(TRY_OVER);
+    expect(f.stops()).toBeGreaterThan(0);
+  });
+
+  /** Answers like `helperFixture`, but after the code was read, each check gets the next answer. */
+  function watched(...answers: (PodState | undefined)[]) {
+    let checks = 0;
+    let pressEnter: () => void = () => undefined;
+    let shown = false;
+    const f = helperFixture({
+      waitForDismiss: () =>
+        new Promise<void>((resolve) => {
+          shown = true;
+          pressEnter = resolve;
+        }),
+    });
+    f.adapters.inspectPod = async () => {
+      if (!shown) return freshPod;
+      const answer = checks < answers.length ? answers[checks] : freshPod;
+      checks += 1;
+      // The person presses Enter after several checks, if nothing ended the try before.
+      if (checks === answers.length + 2) pressEnter();
+      if (checks > answers.length + 4) return { ...freshPod, phase: "Succeeded" };
+      return answer;
+    };
+    return f;
+  }
+
+  test("one check that gets no answer does not end a try while the code is typed", async () => {
+    const f = watched(undefined, freshPod, undefined, undefined);
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(f.out.join("")).not.toContain(TRY_OVER);
+    expect(f.out.join("")).toContain("Code cleared.");
+  });
+
+  test("a pod that gives no answer several times in a row ends the try", async () => {
+    const f = watched(undefined, undefined, undefined);
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(f.out.join("")).toContain(TRY_OVER);
   });
 
   test("allows the remaining link window for typing the code", async () => {
