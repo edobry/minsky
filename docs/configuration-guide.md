@@ -523,7 +523,7 @@ tool-call input — which is the transcript. The masking is a CLI-only property.
 ### An agent that needs a credential it cannot read
 
 ```bash
-minsky credentials request --provider <id> --reason "<why this is needed now>" \
+minsky config credentials request --provider <id> --reason "<why this is needed now>" \
   [--parent-task-id mt#NNNN]
 ```
 
@@ -538,7 +538,7 @@ satisfy is the failure mode this avoids.
 ### Checking a filed request
 
 ```bash
-minsky credentials request-status --request-id <id>
+minsky config credentials request-status --request-id <id>
 ```
 
 Returns one of:

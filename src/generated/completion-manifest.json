@@ -5278,150 +5278,114 @@
           "subcommands": [
             {
               "name": "add",
-              "description": "add commands",
-              "subcommands": [
+              "description": "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) via interactive masked-paste flow",
+              "options": [
                 {
-                  "name": "credentials.add",
-                  "description": "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) via interactive masked-paste flow",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    },
-                    {
-                      "flags": ["--token"],
-                      "description": "Token value (MCP / scripted path). Omit on CLI to get a masked interactive prompt.",
-                      "takesValue": true
-                    }
-                  ],
-                  "arguments": [
-                    {
-                      "name": "provider",
-                      "required": true,
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram)"
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                },
+                {
+                  "flags": ["--token"],
+                  "description": "Token value (MCP / scripted path). Omit on CLI to get a masked interactive prompt.",
+                  "takesValue": true
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "provider",
+                  "required": true,
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph)"
                 }
               ],
               "commandId": "config.credentials.add"
             },
             {
               "name": "list",
-              "description": "list commands",
-              "subcommands": [
+              "description": "List credential entries: managed providers plus schema-defined AI provider keys (presence only, values never displayed). Use `ai providers list` for AI provider status.",
+              "options": [
                 {
-                  "name": "credentials.list",
-                  "description": "List credential entries: managed providers plus schema-defined AI provider keys (presence only, values never displayed). Use `ai providers list` for AI provider status.",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
                 }
               ],
               "commandId": "config.credentials.list"
             },
             {
               "name": "remove",
-              "description": "remove commands",
-              "subcommands": [
+              "description": "Remove a configured credential",
+              "options": [
                 {
-                  "name": "credentials.remove",
-                  "description": "Remove a configured credential",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    }
-                  ],
-                  "arguments": [
-                    {
-                      "name": "provider",
-                      "required": true,
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram)"
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "provider",
+                  "required": true,
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph)"
                 }
               ],
               "commandId": "config.credentials.remove"
             },
             {
               "name": "recheck",
-              "description": "recheck commands",
-              "subcommands": [
+              "description": "Re-test a stored credential and surface 401 invalidations",
+              "options": [
                 {
-                  "name": "credentials.recheck",
-                  "description": "Re-test a stored credential and surface 401 invalidations",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    },
-                    {
-                      "flags": ["--provider"],
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram). Omit to recheck all configured providers.",
-                      "takesValue": true
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                },
+                {
+                  "flags": ["--provider"],
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph). Omit to recheck all configured providers.",
+                  "takesValue": true
                 }
               ],
               "commandId": "config.credentials.recheck"
             },
             {
               "name": "request",
-              "description": "request commands",
-              "subcommands": [
+              "description": "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; resolves when the credential is present. Never accepts or returns the value. Then poll credentials.request-status for the answer.",
+              "options": [
                 {
-                  "name": "credentials.request",
-                  "description": "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; resolves when the credential is present. Never accepts or returns the value. Then poll credentials.request-status for the answer.",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    },
-                    {
-                      "flags": ["--reason"],
-                      "description": "Why this credential is needed now, in the principal's terms. Shown on the request.",
-                      "takesValue": true
-                    },
-                    {
-                      "flags": ["--parent-task-id"],
-                      "description": "Task blocked by this request. Set it — the task is what holds the pending state when the requesting conversation ends.",
-                      "takesValue": true
-                    }
-                  ],
-                  "arguments": [
-                    {
-                      "name": "provider",
-                      "required": true,
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram)"
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                },
+                {
+                  "flags": ["--reason"],
+                  "description": "Why this credential is needed now, in the principal's terms. Shown on the request.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--parent-task-id"],
+                  "description": "Task blocked by this request. Set it — the task is what holds the pending state when the requesting conversation ends.",
+                  "takesValue": true
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "provider",
+                  "required": true,
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph)"
                 }
               ],
               "commandId": "credentials.request"
             },
             {
               "name": "request-status",
-              "description": "request-status commands",
-              "subcommands": [
+              "description": "Check a credential request filed with credentials.request. Returns pending / satisfied / declined / unanswered plus a status line. Never returns the credential. On `declined`, do not ask again.",
+              "options": [
                 {
-                  "name": "credentials.request-status",
-                  "description": "Check a credential request filed with credentials.request. Returns pending / satisfied / declined / unanswered plus a status line. Never returns the credential. On `declined`, do not ask again.",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    }
-                  ],
-                  "arguments": [
-                    {
-                      "name": "requestId",
-                      "required": true,
-                      "description": "The requestId returned by credentials.request."
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "requestId",
+                  "required": true,
+                  "description": "The requestId returned by credentials.request."
                 }
               ],
               "commandId": "credentials.request-status"

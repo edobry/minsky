@@ -43,7 +43,9 @@ const providerSchema = z.string().refine((value) => KNOWN_PROVIDER_IDS.includes(
 export const configCredentialsAddRegistration = defineCommand({
   id: "config.credentials.add",
   category: CommandCategory.CONFIG,
-  name: "credentials.add",
+  // The leaf word only: the CLI takes the groups above it from `id`, and a
+  // dotted name adds one more level (`credentials add credentials.add`).
+  name: "add",
   description:
     "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) via interactive masked-paste flow",
   requiresSetup: false,
@@ -135,7 +137,7 @@ export const configCredentialsAddRegistration = defineCommand({
 export const configCredentialsListRegistration = defineCommand({
   id: "config.credentials.list",
   category: CommandCategory.CONFIG,
-  name: "credentials.list",
+  name: "list",
   // mt#3569: the description states what this command ENUMERATES, not "what
   // exists". The previous wording ("List configured credentials") read as an
   // exhaustive presence check; twice, an agent took a provider's absence from the
@@ -162,7 +164,7 @@ export const configCredentialsListRegistration = defineCommand({
 export const configCredentialsRemoveRegistration = defineCommand({
   id: "config.credentials.remove",
   category: CommandCategory.CONFIG,
-  name: "credentials.remove",
+  name: "remove",
   description: "Remove a configured credential",
   requiresSetup: false,
   parameters: composeParams(sharedParams, {
@@ -194,7 +196,7 @@ export const configCredentialsRemoveRegistration = defineCommand({
 export const configCredentialsRecheckRegistration = defineCommand({
   id: "config.credentials.recheck",
   category: CommandCategory.CONFIG,
-  name: "credentials.recheck",
+  name: "recheck",
   description: "Re-test a stored credential and surface 401 invalidations",
   requiresSetup: false,
   parameters: composeParams(sharedParams, {

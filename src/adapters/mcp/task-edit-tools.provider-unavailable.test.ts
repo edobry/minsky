@@ -12,13 +12,26 @@ import type { CommandMapper } from "../../mcp/command-mapper";
 import { applyEditPattern } from "@minsky/domain/ai/edit-pattern-service";
 import type { AICompletionServiceDeps } from "@minsky/domain/ai/completion-service";
 import type { Configuration } from "@minsky/domain/configuration/schemas/index";
-import { registerTaskEditTools } from "./task-edit-tools";
+import { AIProviderError } from "@minsky/domain/ai/types";
+import { toEditProviderUnavailableError } from "@minsky/domain/ai/edit-provider-unavailable";
+import { generateSubagentPrompt } from "@minsky/domain/session/prompt-generation";
+import { registerSessionEditTools } from "./session-edit-tools";
+import { registerTaskEditTools, TASK_SPEC_PATCH_DESCRIPTION } from "./task-edit-tools";
 
 const SPEC = "## Summary\n\nThe bakery page takes orders.\n\n## Scope\n\nOrders only.\n";
 /** Changes an existing line, so it is none of the shapes that skip the model. */
 const EDIT =
   "// ... existing code ...\nThe bakery page takes morning orders.\n// ... existing code ...";
-const SET_KEY = "minsky config set ai.providers.morph.apiKey <key>";
+const MASKED_COMMAND = "minsky config credentials add morph";
+const MASKED_FORM = "cockpit credentials form";
+/** mt#6379: the old text put the key on the command line. */
+const KEY_AS_ARGUMENT = /config set|<key>|--token/;
+
+function expectMaskedWayOnly(text: string | undefined): void {
+  expect(text).toContain(MASKED_COMMAND);
+  expect(text).toContain(MASKED_FORM);
+  expect(text).not.toMatch(KEY_AS_ARGUMENT);
+}
 
 function configWithMorph(apiKey?: string): Configuration {
   return {
@@ -94,12 +107,12 @@ async function specPatch(
 describe.each([401, 403])("the provider answers %i", (status) => {
   const refused = `The morph provider refused Minsky's API key (HTTP ${status})`;
 
-  test("a file edit names the provider, the command and the two file tools", async () => {
+  test("a file edit names the provider, the masked way and the two file tools", async () => {
     const { completion } = providerAnswering(status);
     const { message, cause } = await fileEdit(configWithMorph("made-up"), completion);
 
     expect(message).toContain(refused);
-    expect(message).toContain(SET_KEY);
+    expectMaskedWayOnly(message);
     expect(message).toContain("session_search_replace");
     expect(message).toContain("session_write_file");
     expect(message).not.toContain("made-up");
@@ -114,7 +127,7 @@ describe.each([401, 403])("the provider answers %i", (status) => {
 
     expect(reply.success).toBe(false);
     expect(reply.error).toContain(refused);
-    expect(reply.error).toContain(SET_KEY);
+    expectMaskedWayOnly(reply.error);
     expect(reply.error).toContain("append");
     expect(reply.error).toContain("prepend");
     expect(reply.error).toContain("anchored");
@@ -131,7 +144,7 @@ describe("no key is configured", () => {
     const { message } = await fileEdit(configWithMorph(), completion);
 
     expect(message).toContain(missing);
-    expect(message).toContain(SET_KEY);
+    expectMaskedWayOnly(message);
     expect(message).toContain("session_search_replace");
     expect(calls).toHaveLength(0);
   });
@@ -143,6 +156,44 @@ describe("no key is configured", () => {
     expect(reply.error).toContain(missing);
     expect(reply.error).toContain("tasks_spec_search_replace");
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("the texts a worker reads before calling (mt#6379)", () => {
+  test("both tool descriptions name the masked way and no key argument", () => {
+    const descriptions = new Map<string, string>();
+    const mapper = {
+      addCommand: (command: { name: string; description: string }) =>
+        descriptions.set(command.name, command.description),
+    } as unknown as CommandMapper;
+    registerSessionEditTools(mapper);
+
+    expectMaskedWayOnly(descriptions.get("session.edit_file"));
+    expectMaskedWayOnly(TASK_SPEC_PATCH_DESCRIPTION);
+  });
+
+  test("the worker prompt names the masked way and no key argument", () => {
+    const { prompt } = generateSubagentPrompt({
+      sessionDir: "/fake/workspace",
+      sessionId: "made-up-session",
+      taskId: "1",
+      instructions: "Count the loaves.",
+      harness: "claude-code",
+      type: "implementation",
+    });
+
+    expectMaskedWayOnly(prompt);
+  });
+});
+
+describe("the edit provider has no masked way in", () => {
+  test("the error says so instead of naming a command that would refuse it", () => {
+    const refusal = new AIProviderError("made-up", "openai", "PROVIDER_NOT_CONFIGURED");
+    const message = toEditProviderUnavailableError(refusal, "openai", "file-edit")?.message;
+
+    expect(message).toContain("Minsky has no API key for the openai provider");
+    expect(message).not.toContain("credentials add");
+    expect(message).not.toMatch(KEY_AS_ARGUMENT);
   });
 });
 

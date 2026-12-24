@@ -412,7 +412,7 @@ function renderCommonHeader(params: GeneratePromptParams): string {
   const displayId = normalizeTaskIdForDisplay(params.taskId);
   return `${SESSION_LINE_PREFIX} \`${params.sessionId}\`, checked out at ${params.sessionDir}.
 
-Use the session-scoped file tools for every file operation in this session — they take this session id plus a path RELATIVE to the session root, so a path can never silently address the main workspace: \`session_read_file\` to read, \`session_search_replace\` for a targeted edit, \`session_write_file\` to create or fully rewrite. \`session_edit_file\` is fast-apply-model-based and is NOT the default (it fails when the model provider refuses or lacks its key); reach for it only when a single edit spans many regions. Reserve the harness-native \`Read\`/\`Edit\`/\`Write\` for MAIN-workspace files, which you should not be touching from here.
+Use the session-scoped file tools for every file operation in this session — they take this session id plus a path RELATIVE to the session root, so a path can never silently address the main workspace: \`session_read_file\` to read, \`session_search_replace\` for a targeted edit, \`session_write_file\` to create or fully rewrite. \`session_edit_file\` is fast-apply-model-based and is NOT the default (it fails when the model provider refuses or lacks its key, which the principal enters hidden in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal); reach for it only when a single edit spans many regions. Reserve the harness-native \`Read\`/\`Edit\`/\`Write\` for MAIN-workspace files, which you should not be touching from here.
 
 Task ${displayId}: ${params.type.charAt(0).toUpperCase() + params.type.slice(1)} work
 
