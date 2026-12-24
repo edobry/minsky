@@ -172,7 +172,7 @@ export async function checkSessionChangesInBase(
   try {
     // Get session commits not in base
     const { stdout: sessionCommits } = await exec(
-      `git -C ${qRepoPath} rev-list ${baseBranch}..${sessionBranch}`
+      `git -C ${qRepoPath} rev-list ${safeShellQuote(`${baseBranch}..${sessionBranch}`)}`
     );
 
     if (!sessionCommits.toString().trim()) {
@@ -181,10 +181,12 @@ export async function checkSessionChangesInBase(
 
     // Check if the content changes are already in base by comparing trees
     const { stdout: sessionTree } = await exec(
-      `git -C ${qRepoPath} rev-parse ${sessionBranch}^{tree}`
+      `git -C ${qRepoPath} rev-parse ${safeShellQuote(`${sessionBranch}^{tree}`)}`
     );
 
-    const { stdout: baseTree } = await exec(`git -C ${qRepoPath} rev-parse ${baseBranch}^{tree}`);
+    const { stdout: baseTree } = await exec(
+      `git -C ${qRepoPath} rev-parse ${safeShellQuote(`${baseBranch}^{tree}`)}`
+    );
 
     return sessionTree.toString().trim() === baseTree.toString().trim();
   } catch (error) {
