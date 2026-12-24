@@ -26,7 +26,9 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 import {
+  LEFT_OUT_CONSEQUENCE,
   compileOutputs,
+  describeSkippedSource,
   isMinskySourceCheckout,
   MANUAL_COMPILE_COMMAND,
   SESSION_COMPILE_LIMIT_MS,
@@ -94,8 +96,10 @@ export interface RootReport {
   status: "present" | "generated" | "incomplete" | "failed";
   /** Why it failed. */
   reason?: string;
-  /** The sources left out, for `incomplete`: `name: reason`. */
+  /** The sources left out, for `incomplete`: `kind name: reason`. */
   skipped?: string[];
+  /** What leaving them out did to their generated files, once per kind of source. */
+  consequences?: string[];
   /** `.codex/hooks.json` is not the same text as before the compile. */
   codexHookListChanged?: boolean;
 }
@@ -142,7 +146,7 @@ export function repairRoot(root: string, deps: RepairDeps): RootReport {
   if (!result.ok) {
     return { root, missing, status: "failed", reason: result.detail, codexHookListChanged };
   }
-  const skipped = (result.skipped ?? []).map((source) => `${source.name}: ${source.reason}`);
+  const skipped = (result.skipped ?? []).map(describeSkippedSource);
   // A compile can end without an error and without having written anything.
   const still = missingOutputs(root, deps.files);
   if (still.length > 0) {
@@ -152,7 +156,9 @@ export function repairRoot(root: string, deps: RepairDeps): RootReport {
     return { root, missing, status: "failed", reason, codexHookListChanged };
   }
   if (skipped.length > 0) {
-    return { root, missing, status: "incomplete", skipped, codexHookListChanged };
+    const kinds = [...new Set((result.skipped ?? []).map((source) => source.kind))];
+    const consequences = kinds.map((kind) => LEFT_OUT_CONSEQUENCE[kind]);
+    return { root, missing, status: "incomplete", skipped, consequences, codexHookListChanged };
   }
   return { root, missing, status: "generated", codexHookListChanged };
 }
@@ -211,12 +217,13 @@ export function describeReports(reports: RootReport[]): string | null {
   if (incomplete.length > 0) {
     lines.push(
       "Minsky generated the files compiled from .minsky/ when this chat started, but NOT all of " +
-        "them: the compile left out sources it could not read. Their outputs are missing here; " +
-        "the other rules and guards are in place."
+        "them: the compile left out sources it could not read. The rules and guards from the " +
+        "other sources are in place."
     );
     for (const report of incomplete) {
       lines.push(`- ${report.root}`, `  was missing: ${report.missing.join(", ")}`, "  left out:");
       lines.push(...(report.skipped ?? []).map((source) => `    ${source}`));
+      lines.push(...(report.consequences ?? []).map((consequence) => `  ${consequence}`));
     }
     lines.push(
       "Repair the sources named above, run this in that folder, then start a new chat:",

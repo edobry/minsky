@@ -25,10 +25,37 @@ import { dirname, join } from "path";
  * `./types`, which re-exports it: this file imports built-ins only.
  */
 export interface SkippedSource {
-  /** The source's name: a rule id, or the folder name of a skill or an agent. */
+  /** What the source is. A skill and a rule may have the same name: the two are two entries. */
+  kind: SourceKind;
+  /** The source's name: a rule id, the folder name of a skill or an agent, a hook's file name. */
   name: string;
   reason: string;
 }
+
+export type SourceKind = "rule" | "skill" | "agent" | "hook";
+
+/** Whether two entries are the same source: the same kind and the same name. */
+export function isSameSource(a: SkippedSource, b: Pick<SkippedSource, "kind" | "name">): boolean {
+  return a.kind === b.kind && a.name === b.name;
+}
+
+/**
+ * What leaving a source out does to the files generated from it, by kind. Measured by
+ * `skipped-sources.test.ts`, which compiles, breaks the source and compiles again.
+ */
+export const LEFT_OUT_CONSEQUENCE: Readonly<Record<SourceKind, string>> = {
+  rule:
+    "A rule that is left out is in no generated file any more: its own file under " +
+    ".claude/rules/ and .cursor/rules/ is removed, and CLAUDE.md and AGENTS.md are written " +
+    "without it. Chats do not get that rule until its source is repaired.",
+  skill:
+    "The generated file of a skill that is left out is kept as an earlier compile wrote it, so " +
+    "it may be out of date; where there was none, the skill is missing.",
+  agent:
+    "The generated file of an agent that is left out is kept as an earlier compile wrote it, so " +
+    "it may be out of date; where there was none, the agent is missing.",
+  hook: "The generated file of a hook that is left out was not written by this compile.",
+};
 
 export const MANUAL_COMPILE_COMMAND = "bun run src/cli.ts compile";
 
@@ -104,7 +131,10 @@ export function parseCompileReport(text: string): CompileReport | null {
     if (!Array.isArray(sources)) return null;
     const skippedSources = sources.filter(
       (source): source is SkippedSource =>
-        typeof source?.name === "string" && typeof source?.reason === "string"
+        typeof source?.name === "string" &&
+        typeof source?.reason === "string" &&
+        typeof source?.kind === "string" &&
+        source.kind in LEFT_OUT_CONSEQUENCE
     );
     return { skippedSources };
   } catch {
@@ -438,12 +468,19 @@ export function compileWarning(detail: string): string {
 
 /** The warning a caller's result carries after a compile that left sources out. */
 export function skippedSourcesWarning(skipped: readonly SkippedSource[]): string {
-  return (
+  const kinds = [...new Set(skipped.map((source) => source.kind))];
+  return [
     `Generating the files compiled from .minsky/ left out ${skipped.length} source(s) that ` +
-    "could not be read. Their outputs are missing or out of date in this workspace; the other " +
-    "generated files are current. Repair each source, then run in the workspace: " +
-    `${MANUAL_COMPILE_COMMAND}${skipped.map((source) => `\n- ${source.name}: ${source.reason}`).join("")}`
-  );
+      "could not be read. The files generated from the other sources are current. Repair each " +
+      `source, then run in the workspace: ${MANUAL_COMPILE_COMMAND}`,
+    ...skipped.map((source) => `- ${describeSkippedSource(source)}`),
+    ...kinds.map((kind) => LEFT_OUT_CONSEQUENCE[kind]),
+  ].join("\n");
+}
+
+/** One left-out source as a line: its kind, its name and the reason. */
+export function describeSkippedSource(source: SkippedSource): string {
+  return `${source.kind} ${source.name}: ${source.reason}`;
 }
 
 /** What an outcome says about left-out sources, for an outcome that is built from it. */

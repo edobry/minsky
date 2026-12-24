@@ -251,7 +251,7 @@ export function makeAgentTarget(
       // mt#3119: a skip must never be silent. There is no `onSkip` parameter here, so the
       // recorder's default sink (log.warn) supplies the warn half and `skipReasons` the
       // visible half.
-      const recorder = createSkipRecorder();
+      const recorder = createSkipRecorder(undefined, "agent");
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const label = `[compile:${config.id}]`;
       const contentsByPath = new Map<string, string>();

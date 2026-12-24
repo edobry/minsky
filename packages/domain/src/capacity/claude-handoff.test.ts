@@ -664,7 +664,9 @@ describe("prepareClaudeHandoff — the compile of a freshly started workspace", 
   });
 
   test("a compile that left out a source is carried and named in the notes", async () => {
-    const skippedSources = [{ name: "made-up-rule", reason: "made-up reason" }];
+    const skippedSources = [
+      { kind: "rule" as const, name: "made-up-rule", reason: "made-up reason" },
+    ];
     const compile: CheckoutCompileOutcome = {
       status: "compiled",
       changedFiles: ["CLAUDE.md"],
@@ -676,7 +678,7 @@ describe("prepareClaudeHandoff — the compile of a freshly started workspace", 
 
     if (result.status !== "prepared") throw new Error("unreachable");
     expect(result.compile).toEqual(compile);
-    expect(result.notes.join("\n")).toContain("- made-up-rule: made-up reason");
+    expect(result.notes.join("\n")).toContain("- rule made-up-rule: made-up reason");
     // Only the warning is a note: the files a compile changed are not.
     expect(result.notes.join("\n")).not.toContain("left uncommitted");
   });

@@ -67,7 +67,8 @@ export interface MinskyCompileResult {
    * The sources that could not be read and were left out, each with why. Only a source that is
    * broken: one that cannot be read, imported or validated, or that is ambiguous. Not a rule
    * that a target did not select (`definitionsSkipped`), and not an agent a harness cannot
-   * express. Its output is not written, and an older output stays as it was.
+   * express. Its output is not written. What becomes of an older output differs by kind: see
+   * `LEFT_OUT_CONSEQUENCE`. A rule is removed from every generated file.
    *
    * `skipReasons` holds the same events as printed lines. This list is for a caller that has to
    * act on them: the compile ends without an error, so the exit code does not say it.

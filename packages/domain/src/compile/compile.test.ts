@@ -691,6 +691,24 @@ describe("runMinskyCompile — bare-invocation default-target resolution (mt#280
     expect(result.skippedForeignOutputs).toBeUndefined();
   });
 
+  // Unlike `skippedForeignOutputs`: the list of left-out sources is read by callers that must
+  // tell "nothing was left out" from "an older compile that does not report it".
+  it("a run that left no source out carries an empty skippedSources list, one target or several", async () => {
+    const single = await runMinskyCompile({ workspacePath: WS, fsDeps: makeFakeFs().fs });
+    const several = await runMinskyCompile({
+      workspacePath: WS,
+      fsDeps: makeFakeFs({
+        [`${WS}/.minsky/skills/.keep`]: "",
+        [`${WS}/.minsky/hooks/.keep`]: "",
+      }).fs,
+    });
+
+    expect(single.targets).toBeUndefined();
+    expect(single.skippedSources).toEqual([]);
+    expect(several.targets?.length).toBe(2);
+    expect(several.skippedSources).toEqual([]);
+  });
+
   it("mt#5115: a multi-target --check carries no compiled text at the top level or in any targets[] entry", async () => {
     // Each `targets[]` entry comes from the same `compileService.compile`
     // call the single-target path uses, so the check-mode projection is

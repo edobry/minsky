@@ -182,6 +182,7 @@ export function makeHookCopyTarget(config: HookCopyTargetConfig): MinskyCompileT
           // source was skipped. Mirrors the claude-skills pattern (mt#2182).
           definitionsSkipped.push(fileName);
           skippedSources.push({
+            kind: "hook",
             name: fileName,
             reason: `failed to read ${sourcePath}: ${reason}`,
           });

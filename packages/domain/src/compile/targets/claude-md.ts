@@ -158,7 +158,7 @@ function makeClaudeMdTarget(
     ): Promise<MinskyMonolithicCompileResult> {
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
       // mt#3119: capture the loader's FAILURE skips so they reach the result.
-      const recorder = createSkipRecorder(onSkip);
+      const recorder = createSkipRecorder(onSkip, "rule");
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
 

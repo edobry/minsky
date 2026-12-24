@@ -17,6 +17,7 @@ import {
   NOT_A_MINSKY_CHECKOUT,
   SESSION_COMPILE_LIMIT_MS,
   COMPILE_REPORT_FILE_ENV,
+  LEFT_OUT_CONSEQUENCE,
   addCompileOutcomeToError,
   compileCheckout,
   compileOutputs,
@@ -33,8 +34,10 @@ import {
   type ProcessResult,
   type ReportFiles,
   type RunProcess,
+  type SkippedSource,
   type StartProcess,
 } from "./run-checkout-compile";
+import { mergeSkippedSources } from "./targets/skip-recorder";
 
 const REPO = join(import.meta.dir, "..", "..", "..", "..");
 const ROOT = "/made-up/checkout";
@@ -138,8 +141,37 @@ describe("the two forms of the compile call", () => {
 });
 
 describe("the compile's report of the sources it left out", () => {
-  const SKIPPED = [{ name: "made-up-rule", reason: "made-up reason" }];
+  const SKIPPED: SkippedSource[] = [
+    { kind: "rule", name: "made-up-rule", reason: "made-up reason" },
+  ];
   const REPORT = JSON.stringify({ skippedSources: SKIPPED });
+
+  test("a skill and a rule of one name are two entries, and the warning says each kind", () => {
+    const both: SkippedSource[] = [
+      { kind: "rule", name: "made-up", reason: "made-up rule reason" },
+      { kind: "skill", name: "made-up", reason: "made-up skill reason" },
+    ];
+    const [rule, skill] = both;
+    if (!rule || !skill) throw new Error("unreachable");
+    expect(mergeSkippedSources([rule], [skill, { ...rule, reason: "a second target" }])).toEqual(
+      both
+    );
+
+    const warning = skippedSourcesWarning(both);
+    expect(warning).toContain("left out 2 source(s)");
+    expect(warning).toContain("- rule made-up: made-up rule reason");
+    expect(warning).toContain("- skill made-up: made-up skill reason");
+    expect(warning).toContain(LEFT_OUT_CONSEQUENCE.rule);
+    expect(warning).toContain(LEFT_OUT_CONSEQUENCE.skill);
+    expect(warning).not.toContain(LEFT_OUT_CONSEQUENCE.agent);
+  });
+
+  test("an entry of the report without a known kind is not a source", () => {
+    const text = JSON.stringify({
+      skippedSources: [...SKIPPED, { name: "made-up", reason: "no kind" }, { kind: "made-up" }],
+    });
+    expect(parseCompileReport(text)).toEqual({ skippedSources: SKIPPED });
+  });
 
   test("both forms return the list of a compile that ended without an error", async () => {
     const waited = compileOutputs(ROOT, 7_000, () => ENDED, reportsWith(REPORT));
@@ -226,7 +258,8 @@ describe("the compile's report of the sources it left out", () => {
       skippedSources: SKIPPED,
       warning: skippedSourcesWarning(SKIPPED),
     });
-    expect(outcome.warning).toContain("- made-up-rule: made-up reason");
+    expect(outcome.warning).toContain("- rule made-up-rule: made-up reason");
+    expect(outcome.warning).toContain("CLAUDE.md and AGENTS.md are written without it");
     expect(outcome.warning).toContain(MANUAL_COMPILE_COMMAND);
     expect(describeCompileOutcome(outcome)).toEqual([`Warning: ${outcome.warning}`]);
     expect(describeCompileWarning(outcome)).toEqual([`Warning: ${outcome.warning}`]);

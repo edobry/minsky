@@ -432,7 +432,7 @@ export function makeSkillsTarget(
       const definitionsSkipped: string[] = [];
       // mt#3119: tee every skip message into the result. `onSkip` still fires exactly as
       // before; this only stops the reason from being the sink's problem alone.
-      const recorder = createSkipRecorder(onSkip);
+      const recorder = createSkipRecorder(onSkip, "skill");
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];

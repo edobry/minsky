@@ -25,7 +25,8 @@ const WORKTREE = "/made-up/main/.claude/worktrees/quiet-fox";
 const CODEX_LIST = ".codex/hooks.json";
 const NOT_ACTIVE = "NOT active here";
 const WAS_GENERATED = "Minsky generated the files";
-const SKIPPED_RULE = "made-up-rule: Failed to parse markdown frontmatter";
+// Was "made-up-rule: …": a line now says the kind of source too (a skill and a rule may share a name).
+const SKIPPED_RULE = "rule made-up-rule: Failed to parse markdown frontmatter";
 
 /** A made-up disk: file paths with their text. A folder exists when a file is below it. */
 class Disk implements ChatStartFiles {
@@ -236,7 +237,9 @@ describe("the Codex hook list", () => {
 describe("a compile that leaves out a broken source", () => {
   // The list comes in the compile call's result (mt#6315). Before, the script read the compile's
   // printed output for `skipping "<name>":` lines and counted such a compile as failed.
-  const SKIPPED = [{ name: "made-up-rule", reason: "Failed to parse markdown frontmatter" }];
+  const SKIPPED = [
+    { kind: "rule" as const, name: "made-up-rule", reason: "Failed to parse markdown frontmatter" },
+  ];
 
   it("is reported as generated but not complete, without the wording of a failed compile", () => {
     const { disk, deps } = setup((root, files) => {
@@ -250,7 +253,10 @@ describe("a compile that leaves out a broken source", () => {
     expect(reports[0]).toMatchObject({ status: "incomplete", skipped: [SKIPPED_RULE] });
     expect(message).toContain("NOT all of them");
     expect(message).toContain(SKIPPED_RULE);
-    expect(message).toContain("the other rules and guards are in place");
+    // Was "the other rules and guards are in place", after "Their outputs are missing here":
+    // what happens to the generated files differs by kind and is now said per kind.
+    expect(message).toContain("The rules and guards from the other sources are in place");
+    expect(message).toContain("Chats do not get that rule until its source is repaired");
     expect(message).not.toContain(NOT_ACTIVE);
   });
 

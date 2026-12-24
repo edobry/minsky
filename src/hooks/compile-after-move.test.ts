@@ -208,10 +208,10 @@ describe("reportCompile", () => {
   });
 
   test("a compile that left out a source names it, and exits 0 as the compile itself does", () => {
-    const skipped = [{ name: "made-up-rule", reason: "made-up reason" }];
+    const skipped = [{ kind: "rule" as const, name: "made-up-rule", reason: "made-up reason" }];
     const { code, text } = exitCode({ ...OK, skipped }, { CI: "true" });
     expect(code).toBe(0);
-    expect(text).toContain("- made-up-rule: made-up reason");
+    expect(text).toContain("- rule made-up-rule: made-up reason");
     expect(text).toContain(MANUAL_COMPILE_COMMAND);
     expect(text).not.toContain("up to date");
   });

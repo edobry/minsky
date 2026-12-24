@@ -140,13 +140,25 @@ A rule, skill or agent source that cannot be read, imported or validated (broken
 `skill.ts` or `agent.ts` that does not load, a name that does not match its folder, two formats
 for one name) does not stop the compile. The compile leaves that one source out and goes on:
 
-- Its output is not written. An output from an earlier compile stays as it was, so it may be out
-  of date; where there was none, it is missing. Every other output is generated as usual.
+- Its output is not written, and every other output is generated as usual. What happens to an
+  output an earlier compile wrote depends on the kind of source:
+
+  | Kind  | The earlier output                                                                                                                            |
+  | ----- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+  | rule  | Removed. Its file under `.claude/rules/` and `.cursor/rules/` is deleted, and `CLAUDE.md` and `AGENTS.md` are written again without the rule. |
+  | skill | Kept as it was (`.claude/skills/<name>/SKILL.md`), so it may be out of date. Where there was none, the skill is missing.                      |
+  | agent | Kept as it was (`.claude/agents/<name>.md`), so it may be out of date. Where there was none, the agent is missing.                            |
+
+  So a rule that breaks drops out of the text every chat loads, and chats do not get it until its
+  source is repaired and the compile has run again.
+
 - The compile prints one line per target that met the source, `skipping "<name>": <reason>`.
 - The exit code is 0. A caller that reads only the exit code is not told.
-- The result lists the source in `skippedSources`, each with `name` and `reason`, once also when
-  several targets left it out. The `compile` tool returns that list. The command line writes it,
-  as JSON (`{"skippedSources": [...]}`), to the file named in the environment variable
+- The result lists the source in `skippedSources`, each with `kind` (`rule`, `skill`, `agent` or
+  `hook`), `name` and `reason`. A source that several targets left out is listed once; a skill and
+  a rule of the same name are two entries. The list is empty when nothing was left out. The
+  `compile` tool returns that list. The command line writes it, as JSON
+  (`{"skippedSources": [...]}`), to the file named in the environment variable
   `COMPILE_REPORT_FILE` when that variable is set, and nowhere otherwise.
 
 A hook source is different: it is copied as it is, so a hook file with a syntax error is copied
@@ -162,9 +174,13 @@ Each place where Minsky runs the compile by itself reads that list and says so, 
 | the local Minsky server, after its checkout moved                        | the warning in its log and in the next tool response                      |
 | the start of a Claude chat                                               | that the files were generated but not all of them, with each source       |
 
-The warning says how many sources were left out, that their outputs are missing or out of date
-while the other generated files are current, names each source with its reason, and gives the
-command to run after repairing them, `bun run src/cli.ts compile`.
+The warning says how many sources were left out, names each with its kind and reason, gives the
+command to run after repairing them, `bun run src/cli.ts compile`, and says for each kind in the
+list what was done to its generated files, as in the table above.
+
+The local Minsky server compiles once more, 17 seconds later, before it warns: a source can
+fail to load only because a pull is still writing files or installing packages in the same
+checkout.
 
 In a checkout of the Minsky repository itself, the compile also runs without being asked, at four
 moments: after `bun install` (the `prepare` script), after a pull or merge (`.husky/post-merge`),

@@ -267,7 +267,7 @@ function makeCursorRulesTsTarget(
       const definitionsIncluded: string[] = [];
       const definitionsSkipped: string[] = [];
       // mt#3119: tee every skip message into the result; `onSkip` still fires unchanged.
-      const recorder = createSkipRecorder(onSkip);
+      const recorder = createSkipRecorder(onSkip, "rule");
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];

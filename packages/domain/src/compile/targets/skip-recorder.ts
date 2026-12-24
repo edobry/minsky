@@ -30,6 +30,7 @@
  */
 import { log } from "../../utils/logger";
 import type { SkippedSource } from "../types";
+import { isSameSource, type SourceKind } from "../run-checkout-compile";
 
 export type SkipRecorder = {
   /**
@@ -61,7 +62,7 @@ export function mergeSkippedSources(
 ): SkippedSource[] {
   const merged = [...sources];
   for (const source of more) {
-    if (!merged.some((known) => known.name === source.name)) merged.push(source);
+    if (!merged.some((known) => isSameSource(known, source))) merged.push(source);
   }
   return merged;
 }
@@ -73,15 +74,19 @@ export function mergeSkippedSources(
  * wrapper reproduces it here rather than forwarding `undefined`. Behaviour is unchanged when
  * a sink IS supplied.
  */
-export function createSkipRecorder(onSkip?: (message: string) => void): SkipRecorder {
+export function createSkipRecorder(
+  onSkip: ((message: string) => void) | undefined,
+  kind: SourceKind
+): SkipRecorder {
   const sink = onSkip ?? ((message: string) => log.warn(message));
   const reasons: string[] = [];
   const sources: SkippedSource[] = [];
   return {
     record: (message: string, brokenSource?: string) => {
       reasons.push(message);
-      if (brokenSource !== undefined && !sources.some((known) => known.name === brokenSource)) {
-        sources.push({ name: brokenSource, reason: reasonOf(message, brokenSource) });
+      if (brokenSource !== undefined) {
+        const source = { kind, name: brokenSource, reason: reasonOf(message, brokenSource) };
+        if (!sources.some((known) => isSameSource(known, source))) sources.push(source);
       }
       sink(message);
     },
