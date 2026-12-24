@@ -25,7 +25,9 @@ const OVERLAP_MAIN_REF = "origin/main";
 const OVERLAP_TIMEOUT_MS = 1500;
 
 const MAIN_DIFF_PROBE_FAILED = "main-diff probe failed";
-const SESSION_UPDATE_WONT_HELP = "session_update will NOT help here";
+// mt#6396: session_update now pushes a branch that is ahead of its remote, so the message no longer
+// says it will not help (old: "session_update will NOT help here"; new: it pushes too).
+const PUSH_REMEDY = "Run git_push.";
 const GENERIC_UPDATE_REMEDY = "RUN session_update to merge current main into this branch";
 
 const FIXTURE_COMMITS = [
@@ -203,7 +205,7 @@ describe("formatBlockMessage — overlap + two-state remedy (mt#3484)", () => {
     expect(msg).toContain("fail-closed path");
   });
 
-  test("localHasMain=true tells the agent to PUSH, and warns session_update will not help", () => {
+  test("localHasMain=true tells the agent to PUSH, and that session_update pushes too", () => {
     const msg = formatBlockMessage(
       "task/mt-3484",
       OVERLAP_MAIN_REF,
@@ -214,7 +216,7 @@ describe("formatBlockMessage — overlap + two-state remedy (mt#3484)", () => {
     );
 
     expect(msg).toContain("PUSH");
-    expect(msg).toContain(SESSION_UPDATE_WONT_HELP);
+    expect(msg).toContain(PUSH_REMEDY);
     expect(msg).toContain("git_push");
     expect(msg).not.toContain(GENERIC_UPDATE_REMEDY);
   });
@@ -230,7 +232,7 @@ describe("formatBlockMessage — overlap + two-state remedy (mt#3484)", () => {
     );
 
     expect(msg).toContain(GENERIC_UPDATE_REMEDY);
-    expect(msg).not.toContain(SESSION_UPDATE_WONT_HELP);
+    expect(msg).not.toContain(PUSH_REMEDY);
   });
 
   test("localHasMain=null (probe failed) does not assert either remedy's precondition", () => {
@@ -246,7 +248,7 @@ describe("formatBlockMessage — overlap + two-state remedy (mt#3484)", () => {
     // Falls back to the generic guidance rather than claiming the local branch
     // does or does not already contain main.
     expect(msg).toContain(GENERIC_UPDATE_REMEDY);
-    expect(msg).not.toContain(SESSION_UPDATE_WONT_HELP);
+    expect(msg).not.toContain(PUSH_REMEDY);
   });
 });
 

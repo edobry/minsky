@@ -522,6 +522,8 @@ Settings → Credentials page is the same operation with a form.
 as `apiKeyFile`, and names them. It does not delete a key file. It also does not delete the backups
 of the configuration file (`config.yaml.backup*`, beside it): they hold earlier versions and can
 still hold the removed value, so the command names them for you to delete if no copy should remain.
+The cockpit's removal says the same. Adding a key over an existing one, in the terminal or in the
+cockpit, likewise names the backup that still holds the previous key.
 
 ### An agent that needs a credential it cannot read
 
