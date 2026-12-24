@@ -149,12 +149,31 @@ const ESC = String.raw`(?:\x1b|\\u001[bB]|\\x1[bB]|\\033|\\e|\^\[)`;
 /** A terminal control sequence: a colour or cursor code (`ESC[0m`), or a character-set choice (`ESC(B`). */
 const AFTER_TERMINAL_SEQUENCE = String.raw`(?<=${ESC}(?:\[[0-9;?]*[A-Za-z]|[()*+][0-9A-Za-z]))`;
 /**
- * The start of a word in front of `sk-`: no ASCII letter or digit directly in front, or one of
- * the escapes above. The lookahead comes first so that the rest is only tried where `sk-` stands.
+ * The start of a word in front of `sigil`: no ASCII letter or digit directly in front, or one of
+ * the escapes above. The lookahead comes first so that the rest is only tried where the sigil
+ * stands. Every shape that starts with letters uses it (mt#6406).
  */
-const SK_WORD_START =
-  String.raw`(?=sk-)(?:(?<![A-Za-z0-9])|${AFTER_ESCAPED_BREAK}|${AFTER_BACKSLASH_ESCAPE}` +
+const wordStart = (sigil: string): string =>
+  String.raw`(?=${sigil})(?:(?<![A-Za-z0-9])|${AFTER_ESCAPED_BREAK}|${AFTER_BACKSLASH_ESCAPE}` +
   String.raw`|${AFTER_PERCENT_ESCAPE}|${AFTER_QUOTED_PRINTABLE}|${AFTER_TERMINAL_SEQUENCE})`;
+
+const SK_WORD_START = wordStart("sk-");
+
+/** A shape made of `sigil` at the start of a word, then `rest`. Both are regex source. */
+const sigilRegex = (sigil: string, rest: string): RegExp =>
+  new RegExp(`${wordStart(sigil)}${sigil}${rest}`, "g");
+
+// ── Railway tokens (mt#6406) ───────────────────────────────────────────────
+//
+// A Railway token is a bare UUID, the same shape as every task, ask and conversation id. It is
+// matched only as the value of one of the two variables Railway's tools read.
+
+/** A quote, also written with a backslash as in JSON inside JSON. */
+const OPTIONAL_QUOTE = String.raw`(?:\\?["'])?`;
+const AFTER_RAILWAY_TOKEN_NAME =
+  String.raw`(?<=RAILWAY_(?:API_)?TOKEN${OPTIONAL_QUOTE}[ \t]{0,3}[=:][ \t]{0,3}` +
+  String.raw`${OPTIONAL_QUOTE})`;
+const UUID = String.raw`[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}`;
 
 /**
  * Credential shapes, ordered so more-specific patterns are tried before any
@@ -213,6 +232,92 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
       "GitHub App install, and `terminal-command-best-practices.mdc`'s own leak-verification " +
       "recipe already grepped for gh[opsu]_, so the rule and the scrubber disagreed about " +
       "which GitHub tokens counted as credentials.",
+  },
+  {
+    name: "github-fine-grained-token",
+    // Source: gitleaks rule `github-fine-grained-pat` (`github_pat_\w{82}`). A longer body is
+    // taken whole, so no tail is left behind.
+    regex: sigilRegex("github_pat_", String.raw`\w{82,}`),
+    precisionBasis:
+      "A fixed prefix and at least 82 word characters, the length gitleaks' rule names. GitHub " +
+      "documents the `github_pat_` prefix for fine-grained personal access tokens.",
+  },
+  {
+    name: "google-api-key",
+    // Source: gitleaks rule `gcp-api-key` (`AIza[\w-]{35}`). Its end-of-token condition is left
+    // out: a key with text glued to it would otherwise stay.
+    regex: sigilRegex("AIza", String.raw`[A-Za-z0-9_-]{35}`),
+    precisionBasis:
+      "`AIza` at the start of a word and 35 more characters, gitleaks' shape for a Google API key.",
+  },
+  {
+    name: "google-auth-key",
+    // Source for the prefix: reports on Google's developer forum and a third-party article, not
+    // Google's documentation, which names the key type without its format. The 30-character floor
+    // is this file's own choice: from memory, not verified.
+    regex: sigilRegex(String.raw`AQ\.Ab`, String.raw`[A-Za-z0-9_-]{30,}`),
+    precisionBasis:
+      "The newer Google AI Studio keys start `AQ.Ab`. The dot inside the prefix and 30 further " +
+      "unbroken characters do not occur in prose or in identifiers.",
+  },
+  {
+    name: "supabase-access-token",
+    // Sources: the Supabase CLI's `AccessTokenPattern` (v2.20.3, `^sbp_(oauth_)?[a-f0-9]{40}$`)
+    // and TruffleHog's `supabasetoken` (`sbp_[a-z0-9]{40}`). Supabase's access-token page says a
+    // scoped token starts `sbp_fc` and gives no format, so the body is wider than both.
+    regex: sigilRegex("sbp_", String.raw`(?:oauth_)?[A-Za-z0-9]{32,}`),
+    precisionBasis:
+      "`sbp_` at the start of a word and at least 32 letters and digits with no `_` between " +
+      "them, so a snake_case name does not match.",
+  },
+  {
+    name: "supabase-secret-key",
+    // Source for the prefix: Supabase's API-keys documentation (`sb_secret_...`), which gives no
+    // length. The 20-character floor is this file's own choice. `sb_publishable_` keys are meant
+    // to be public and are not listed.
+    regex: sigilRegex("sb_secret_", String.raw`[A-Za-z0-9_-]{20,}`),
+    precisionBasis: "A documented prefix for secret keys and at least 20 key characters.",
+  },
+  {
+    name: "notion-token",
+    // Sources: gitleaks rule `notion-api-token` (`ntn_`, 11 digits, 35 letters and digits) and,
+    // for the older form, TruffleHog's `notion` detector (`\bsecret_[A-Za-z0-9]{43}\b`).
+    // `_` in front excludes the older form, so that `client_secret_…` is not read as one.
+    regex: new RegExp(
+      `${wordStart("ntn_")}ntn_[0-9]{11}[A-Za-z0-9]{35}|` +
+        `(?<!_)${wordStart("secret_")}secret_[A-Za-z0-9]{43}(?![A-Za-z0-9_])`,
+      "g"
+    ),
+    precisionBasis:
+      "Both Notion token forms have a fixed prefix and a fixed length, taken from scanner rules.",
+  },
+  {
+    name: "braintrust-service-token",
+    // Source for the prefix: Braintrust's documentation on organizations ("Service tokens use the
+    // `bt-st-` prefix"). The 20-character floor is this file's own choice. Personal Braintrust keys
+    // are not covered here; that they start `sk-` is from memory, not verified.
+    regex: sigilRegex("bt-st-", String.raw`[A-Za-z0-9_-]{20,}`),
+    precisionBasis: "A documented prefix and at least 20 key characters.",
+  },
+  {
+    name: "telegram-bot-token",
+    // Source: gitleaks rule generator `telegram.go` (`[0-9]{5,16}:(?-i:A)[a-z0-9_\-]{34}`,
+    // case-insensitive). gitleaks also asks for "telegr" nearby; a stored transcript need not
+    // hold that word. No word start: in the API address the number follows `bot`.
+    regex: /(?<![0-9])[0-9]{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g,
+    precisionBasis:
+      "A number, a colon, then exactly 35 characters of which the first is `A`. A time stamp or " +
+      "a port before a hash or a path does not have that form.",
+  },
+  {
+    name: "railway-token",
+    // No scanner or provider rule: the value has no shape of its own. `RAILWAY_TOKEN` and
+    // `RAILWAY_API_TOKEN` as the variable names are from memory, not verified.
+    // The lookahead comes first so that the lookbehind is only tried where a UUID stands.
+    regex: new RegExp(`(?=${UUID})${AFTER_RAILWAY_TOKEN_NAME}${UUID}`, "g"),
+    precisionBasis:
+      "A UUID only as the value of `RAILWAY_TOKEN` or `RAILWAY_API_TOKEN`. A UUID anywhere else " +
+      "is an ordinary id and is left alone. A Railway token shown without the name is NOT found.",
   },
   {
     name: "slack-token",
