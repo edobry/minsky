@@ -15,15 +15,8 @@ const denied = (command: string): boolean => findSecretReads(command).length > 0
 
 describe("mt#6403 — a sed or awk script is not a file path", () => {
   test.each([
-    // AT1: the literal spec command, and the in-place shapes that were refused.
+    // AT1: the literal spec command. Its script names nothing secret.
     `sed -i 's/a/b/' ${RESOLVER}`,
-    `sed -i 's/foo/resolveCredential/' ${RESOLVER}`,
-    `sed -i 's/resolveCredential/foo/' ${SOURCE}`,
-    `sed -i '' 's/resolveCredential/foo/g' ${SOURCE}`,
-    `sed -i.bak 's/resolveCredential/foo/' ${SOURCE}`,
-    `sed -i .bak 's/resolveCredential/foo/' ${SOURCE}`,
-    `sed -i '/credential/d' ${SOURCE}`,
-    `true && sed -i 's/clientSecret/x/' ${SOURCE}; echo ok`,
     // AT2
     `sed -n '/removeCredential/,/^}/p' ${LIFECYCLE}`,
     `sed -e '/removeCredential/p' -n ${LIFECYCLE}`,
@@ -33,23 +26,70 @@ describe("mt#6403 — a sed or awk script is not a file path", () => {
     `sed -n '/removeCredential/p' ${LIFECYCLE} # the lifecycle`,
     `sed --expression='/removeCredential/p' ${LIFECYCLE}`,
     `sed -n '/removeCredential/{p;q}' ${LIFECYCLE}`,
-    `sed -n '\\|credentials/x|p' ${LIFECYCLE}`,
     `sed -n '/removeCredential/p' ${LIFECYCLE} 2>/dev/null`,
     `sed -n '/removeCredential/p' ${LIFECYCLE} > /tmp/out.txt 2>&1`,
     `sed "-n" '/removeCredential/p' "${LIFECYCLE}"`,
     `awk '/removeCredential/,/^}/' ${LIFECYCLE}`,
     `awk -F: '/removeCredential/{print $1}' ${LIFECYCLE}`,
-    `gawk -i inplace '{gsub(/oldCredential/, "x")}1' ${SOURCE}`,
   ])("allows %s", (command) => {
+    expect(denied(command)).toBe(false);
+  });
+
+  // Only a script that READS is excused: an edit goes through the edit tools.
+  // Refused as on main, though none of these prints.
+  test.each([
+    `sed -i 's/foo/resolveCredential/' ${RESOLVER}`,
+    `sed -i 's/resolveCredential/foo/' ${SOURCE}`,
+    `sed -i '' 's/resolveCredential/foo/g' ${SOURCE}`,
+    `sed -i.bak 's/resolveCredential/foo/' ${SOURCE}`,
+    `sed -i '/credential/d' ${SOURCE}`,
+    `sed -ni '/credential/p' ${SOURCE}`,
+    `sed --in-place '/credential/d' ${SOURCE}`,
+    `gawk -i inplace '{gsub(/oldCredential/, "x")}1' ${SOURCE}`,
+    `gawk --include=inplace '{gsub(/oldCredential/, "x")}1' ${SOURCE}`,
+    "sed -i '' '/srv/app/credentials/p'",
+    "sed -n -i '' '/srv/app/credentials/p'",
+    "sed -iI '' '/srv/app/credentials/p'",
+    "sed -i.bakI '' '/srv/app/credentials/p'",
+    "sed -I '' '/srv/app/credentials/p'",
+    "sed --in-place=.bak '/srv/app/credentials/p'",
+    "sed '/srv/app/credentials/p' -i",
+    "sed -i '' 'config/secrets backup.yaml'",
+    "sed -i '' 'config/secrets#1.yaml'",
+    "sed -i '' 'config/credentials!.json'",
+    "sed -i '' 'config/secrets[1].yaml'",
+    // `gawk` goes on reading options after a `-e` program.
+    "gawk -e '/srv/app/credentials/p' ''-i inplace notes.md",
+    "gawk -e '/srv/app/credentials/p' $X notes.md",
+  ])("does not excuse an in-place command: %s", (command) => {
+    expect(denied(command)).toBe(true);
+  });
+
+  // A bracket or a backslash can end a section for sed and not for a reader of
+  // the text, so a sed script holding one is not excused.
+  test.each([
+    "sed '/[\\][:x]/p\nr config/credentials.json\n#:]]/p' README.md",
+    "sed '/[\\][.x]/p\nr config/credentials.json\n#.]]/p' README.md",
+    "sed '/[\\][=x]/p\nr config/credentials.json\n#=]]/p' README.md",
+    "sed '\\,[\\][:x],p\nr config/credentials.json\n#:]],p' README.md",
+    "sed 's/[\\][:x]//;e cat config/credentials.json #:]]/x/' README.md",
+    `sed -n '/removeCredential\\b/p' ${SOURCE}`,
+  ])("does not excuse a bracket or a backslash: %j", (command) => {
+    expect(denied(command)).toBe(true);
+  });
+
+  // Not excused is not refused: the text is matched like any argument.
+  test.each([
+    `sed -n '/[[:space:]]removeCredential/p' ${SOURCE}`,
+    `sed -n '\\|credentials/x|p' ${LIFECYCLE}`,
+  ])("matches such a script as an argument, and this one names no secret: %s", (command) => {
     expect(denied(command)).toBe(false);
   });
 
   // Scripts the review of this change named: none opens a file or runs a command.
   test.each([
-    `sed -i '/resolveCredential/a import x' ${SOURCE}`,
-    `sed -i '/resolveCredential/i\\ const y = "z";' ${SOURCE}`,
-    `sed -i '/resolveCredential/c\\\nreplaced' ${SOURCE}`,
-    `sed -i '/x/a credentialStore' ${SOURCE}`,
+    `sed '/resolveCredential/a import x' ${SOURCE}`,
+    `sed '/x/a credentialStore' ${SOURCE}`,
     `sed -n '/removeCredential/b' notes.md`,
     `sed -n '/removeCredential/{s/a/b/;t done;p;:done}' ${SOURCE}`,
     `sed ':a;/removeCredential/{N;ba};T;p' ${SOURCE}`,

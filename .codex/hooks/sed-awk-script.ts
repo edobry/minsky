@@ -26,36 +26,16 @@
  * Pure string tests: nothing is read or run.
  */
 
-/** Index past the closing `delimiter`, or -1. A regex may not hold it inside `[…]`. */
-function endOfSection(script: string, from: number, delimiter: string, isRegex: boolean): number {
-  let inBracket = false;
-  for (let i = from; i < script.length; i++) {
-    const ch = script.charAt(i);
-    if (ch === "\\") i++;
-    else if (ch === "\n" && isRegex) return -1;
-    else if (ch === delimiter) return inBracket ? -1 : i + 1;
-    else if (isRegex && inBracket && ch === "[" && /[:.=]/.test(script.charAt(i + 1))) {
-      // A class such as `[:alpha:]` holds a `]` that does not end the bracket.
-      const end = script.indexOf(`${script.charAt(i + 1)}]`, i + 2);
-      if (end === -1) return -1;
-      i = end + 1;
-    } else if (isRegex && inBracket) inBracket = ch !== "]";
-    else if (isRegex && ch === "[") {
-      inBracket = true;
-      // A `]` first in a bracket is a member of it, not its end.
-      if (script.charAt(i + 1) === "^") i++;
-      if (script.charAt(i + 1) === "]") i++;
-    }
-  }
-  return -1;
+/** Index past the closing `delimiter` on the same line, or -1. */
+function endOfSection(script: string, from: number, delimiter: string): number {
+  const end = script.indexOf(delimiter, from);
+  return end === -1 || script.slice(from, end).includes("\n") ? -1 : end + 1;
 }
 
 /** Index past a sed address at `from`; `from` when there is none, -1 when unreadable. */
 function endOfSedAddress(script: string, from: number): number {
-  const ch = script.charAt(from);
-  if (ch === "/" || ch === "\\") {
-    const start = ch === "/" ? from + 1 : from + 2;
-    const end = endOfSection(script, start, ch === "/" ? "/" : script.charAt(from + 1), true);
+  if (script.charAt(from) === "/") {
+    const end = endOfSection(script, from + 1, "/");
     if (end === -1) return -1;
     return end + (/^[IM]*/.exec(script.slice(end))?.[0].length ?? 0);
   }
@@ -67,14 +47,16 @@ function endOfSedAddress(script: string, from: number): number {
  * `w`, `W`, `e` and the `w`/`e` flags of `s` are not in the list, and neither is
  * anything else this does not know. The text of `a`, `i`, `c`, a label and a
  * comment is passed over.
+ *
+ * A script holding `[` or a backslash is never judged file-free: with either,
+ * sed can end a section, or join a line to the next, where a reader of the text
+ * does not.
  */
 function isFileFreeSedScript(script: string): boolean {
+  if (/[[\\]/.test(script)) return false;
   const skip = (from: number, pattern: RegExp): number =>
     from + (pattern.exec(script.slice(from))?.[0].length ?? 0);
   let i = 0;
-  // BSD sed reads a `b`, `t` or `:` label to the end of the line, so from the
-  // first one on, a line joined to the next is not the script read here.
-  let labelAt = -1;
   while ((i = skip(i, /^[\s;}]*/)) < script.length) {
     if (script.charAt(i) === "#") {
       i = skip(i, /^[^\n]*/);
@@ -87,27 +69,24 @@ function isFileFreeSedScript(script: string): boolean {
     const command = script.charAt(i++);
     if (command === "{") continue;
     if (/^[aic]$/.test(command)) {
-      // The text runs to the first newline that no backslash precedes.
-      i = skip(i, /^(\\[\s\S]|[^\\\n])*/);
+      // The text runs to the end of the line.
+      i = skip(i, /^[^\n]*/);
       continue;
     }
-    if (/^[btT:]$/.test(command)) {
-      if (labelAt === -1) labelAt = i;
-      i = skip(i, /^[ \t]*[^ \t;\n}]*/);
-    } else if (command === "s" || command === "y") {
+    if (/^[btT:]$/.test(command)) i = skip(i, /^[ \t]*[^ \t;\n}]*/);
+    else if (command === "s" || command === "y") {
       const delimiter = script.charAt(i);
-      if (/^[\s\\]?$/.test(delimiter)) return false;
-      const from = i;
-      i = endOfSection(script, i + 1, delimiter, command === "s");
-      if (i !== -1) i = endOfSection(script, i, delimiter, false);
-      if (i === -1 || script.slice(from, i).includes("\n")) return false;
+      if (/^\s?$/.test(delimiter)) return false;
+      i = endOfSection(script, i + 1, delimiter);
+      if (i !== -1) i = endOfSection(script, i, delimiter);
+      if (i === -1) return false;
       if (command === "s") i = skip(i, /^[gpiImM0-9]*/);
     } else if (/^[lqQ]$/.test(command)) i = skip(i, /^[ \t]*\d*/);
     else if (!/^[pPdDgGhHnNxz=]$/.test(command)) return false;
     i = skip(i, /^[ \t]*/);
     if (!/^[;\n}#]?$/.test(script.charAt(i))) return false;
   }
-  return labelAt === -1 || !script.slice(labelAt).includes("\\\n");
+  return true;
 }
 
 /**
@@ -219,9 +198,10 @@ const SED_OPTIONS: ScriptOptions = {
   scriptFile: /^(?:-[nrEsuz]*f|--file(?:=|$))([\s\S]*)$/,
   // None: `-l` takes a value in GNU sed and none in BSD sed, so it is unknown.
   value: /(?!)/,
+  // No in-place option (`-i`, `-I`, `--in-place`), so that no edit is excused,
+  // and not `--debug`, which prints every line read.
   plain:
-    // Not `--debug`: it prints every line read, also with `-i`.
-    /^(-[nrEsuz]+|-[nrEsuz]*[iI][\w.~-]*|--(quiet|silent|in-place(=.*)?|regexp-extended|separate|posix|unbuffered|null-data|sandbox|line-length=\d+))$/,
+    /^(-[nrEsuz]+|--(quiet|silent|regexp-extended|separate|posix|unbuffered|null-data|sandbox|line-length=\d+))$/,
   isFileFree: isFileFreeSedScript,
 };
 
@@ -299,12 +279,10 @@ export function readScriptText(program: string, args: string[], raw: string[]): 
         else take(++i, "");
       } else if (attached) scriptFiles.push(unquoted(attached));
       else i++;
-    } else if (program === "gawk" && t === "-i" && args[i + 1] === "inplace") i++;
-    else if (options.value.test(t)) i++;
-    else if (options.plain.test(t)) {
-      // BSD `-i SUFFIX`: `''` and `.bak` are no script.
-      if (program === "sed" && /[iI]$/.test(t) && /^(\.[\w~-]+)?$/.test(args[i + 1] ?? "-")) i++;
-    } else if (t.startsWith("-") && t !== "-") doubt = true;
+    } else if (options.value.test(t)) i++;
+    else if (options.plain.test(t)) continue;
+    // An unknown option, `gawk -i inplace` among them.
+    else if (t.startsWith("-") && t !== "-") doubt = true;
     else positional ??= i;
   }
 
@@ -315,7 +293,10 @@ export function readScriptText(program: string, args: string[], raw: string[]): 
   const last = Math.max(-1, ...scripts);
   if (!raw.slice(0, last).every((word) => ONE_WORD.test(word))) doubt = true;
   if (raw.some((word) => word.startsWith("{"))) doubt = true;
-  if (program === "sed" && mayHideAnOption(raw, args)) doubt = true;
+  // `awk` and `gawk` stop reading options at a program written as a word, so a
+  // later `''-fx` or `$X` is a file name or an assignment to them: no check
+  // there. After `gawk -e` they go on reading options, as `sed` does.
+  if ((program === "sed" || fromOption) && mayHideAnOption(raw, args)) doubt = true;
 
   return { args: [...args, ...scriptFiles], scripts: new Set(doubt ? [] : scripts) };
 }
