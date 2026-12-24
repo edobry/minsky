@@ -113,6 +113,17 @@ class Dry(unittest.TestCase):
         self.assertIn('situation 19 (a check behind a flag until a task ships): counts; pattern agrees with 19 of 20 '
                       'hand-marked examples, 1 may differ', out)
 
+    def test_without_the_planned_figures_it_says_so_and_still_prints_the_plan(self):
+        out = []
+        batch.dry('made-up-seed', say=out.append)
+        self.assertEqual(sum(line.startswith('  slot ') for line in out), 72)
+        self.assertIn('planned cost: not given (--planned-today, --planned-short); 36 sessions of the today arm, '
+                      '36 sessions of the short arm', out)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(batch.main(['--seed', '5', '--dry']), 0)
+        self.assertIn('planned cost: not given', said.getvalue())
+
     def test_a_situation_whose_pattern_is_not_fair_is_said_not_to_count(self):
         unfair = dict(examples=20, agree=17, differ=[], allowed=1, fair=False)
         with unittest.mock.patch.object(batch.scorers, 'pattern_check', lambda name: unfair if name == 'limit_comment' else None), \

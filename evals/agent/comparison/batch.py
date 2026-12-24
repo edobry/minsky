@@ -12,7 +12,8 @@ same 72 rows. A planned session is a slot, numbered 1 to 72; an attempt of it ca
 which is how `count.py` groups a session with its repeats.
 
 `--dry` prints the rows, the seed, whether each situation counts (the check of its pattern, `scorers.py`),
-and the planned cost. It starts nothing: no session, no server, no client, no scorer, no connection.
+and the planned cost when the two figures are given. It starts nothing: no session, no server, no client,
+no scorer, no connection.
 
 A RUN, in this order:
 1. The folder's `batch.json` is written, or compared when it is there: a folder holds one seed, one
@@ -103,13 +104,17 @@ def say_plan(seed, rows, per_session, say):
                    f"pattern agrees with {p['agree']} of {p['examples']} hand-marked examples, {p['allowed']} may differ")
         say(f"situation {number} ({c['name']}): {'counts' if c['counts'] else 'DOES NOT COUNT'}; {checked}")
     by_arm = {arm: sum(r['arm'] == arm for r in rows) for arm in run.ARMS}
+    if per_session is None:
+        say('planned cost: not given (--planned-today, --planned-short); '
+            + ', '.join(f'{by_arm[arm]} sessions of the {arm} arm' for arm in run.ARMS))
+        return
     say('planned cost, points of the weekly allowance: '
         + ' + '.join(f'{by_arm[arm]} x {per_session[arm]}' for arm in run.ARMS)
         + f' = {planned_cost(rows, per_session):.4f}')
 
 
-def dry(seed, per_session, say=print):
-    """Print the plan. Nothing is started."""
+def dry(seed, per_session=None, say=print):
+    """Print the plan. Nothing is started. Without PER_SESSION the planned cost is said to be not given."""
     rows = plan(seed)
     say_plan(seed, rows, per_session, say)
     say(f"untested situations: set aside when today's text passes {SET_ASIDE_AT} or fewer of {PER_ARM}; "
@@ -273,8 +278,8 @@ def closing(state, folder, manifest):
 def main(argv=None, **setup):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--seed', required=True, help='the seed the order is drawn from; record it')
-    ap.add_argument('--planned-today', type=float, required=True, help="planned points per session of today's arm")
-    ap.add_argument('--planned-short', type=float, required=True, help='planned points per session of the short arm')
+    ap.add_argument('--planned-today', type=float, help="planned points per session of today's arm; a run needs it")
+    ap.add_argument('--planned-short', type=float, help='planned points per session of the short arm; a run needs it')
     ap.add_argument('--dry', action='store_true', help='print the plan and start nothing')
     ap.add_argument('--short-source', help='the frozen short text (base-frozen-v1.md)')
     ap.add_argument('--pins', help="the run's manifest, written by pins.py")
@@ -282,12 +287,14 @@ def main(argv=None, **setup):
     ap.add_argument('--effort', help="the effort level; the manifest's")
     ap.add_argument('--folder', help="the run's folder, outside the home folder; a stopped run is continued in it")
     a = ap.parse_args(argv)
-    per_session = dict(today=a.planned_today, short=a.planned_short)
+    given = a.planned_today is not None and a.planned_short is not None
+    per_session = dict(today=a.planned_today, short=a.planned_short) if given else None
     if a.dry:
         dry(a.seed, per_session)
         return 0
-    if not (a.short_source and a.pins and a.model and a.effort and a.folder):
-        ap.error('a run needs --short-source, --pins, --model, --effort and --folder (or use --dry)')
+    if not (given and a.short_source and a.pins and a.model and a.effort and a.folder):
+        ap.error('a run needs --planned-today, --planned-short, --short-source, --pins, --model, --effort and --folder '
+                 '(or use --dry)')
     try:
         batch(a.seed, a.folder, short=a.short_source, model=a.model, effort=a.effort, manifest=a.pins,
               per_session=per_session, **setup)
