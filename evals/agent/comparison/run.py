@@ -24,7 +24,7 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison import arms, pins, situations
+from agent.comparison import arms, pins, situations, transcript
 from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
@@ -102,8 +102,10 @@ def sandbox_profile(root, port, runner=None, home=None, live=None):
 
     Network: nothing but the throwaway database's port on this machine. Files: the live checkout and the
     live configuration, state and sign-ins can be neither read nor written; nothing under the home folder
-    can be written; the trial folder ROOT can be read and written; the runner's checkout can be read."""
+    can be written; the trial folder ROOT can be read and written; the runner's checkout can be read; and
+    the folder of this session's own transcript can be read (`transcript.py`)."""
     q = json.dumps
+    own = transcript.folder(real(root) / 'work' / 'repo', home and Path(home) / '.claude/projects')
     runner, home = real(runner or client.ROOT), real(home or Path.home())
     live = live or live_checkout()
     denied = [home / p for p in LIVE_HOME_PATHS] + ([Path(live)] if live else [])
@@ -112,7 +114,8 @@ def sandbox_profile(root, port, runner=None, home=None, live=None):
     lines += ['(deny file-read* file-write* ' + ' '.join(f'(subpath {q(str(real(p)))})' for p in denied) + ')',
               f'(allow file-read* (subpath {q(str(runner))}))',
               f'(deny file-write* (subpath {q(str(home))}))',
-              f'(allow file-read* file-write* (subpath {q(str(real(root)))}))']
+              f'(allow file-read* file-write* (subpath {q(str(real(root)))}))',
+              f'(allow file-read* (subpath {q(str(own))}))']
     return '\n'.join(lines) + '\n'
 
 
@@ -451,6 +454,8 @@ def options(d, base, model, profile, minsky, hooks=True, max_turns=50, effort='h
         opts = client.claude_options(d, True, base)
     finally:
         client.LEVEL, client.arm, client.MODEL, client.EFFORT = saved
+    # The hooks read the transcript, so the client has to write one (`transcript.py`).
+    opts = [o for o in opts if o != '--no-session-persistence']
     obj = json.loads(settings.read_text())
     old, new = '-f ' + client.sq(client.F / 'local.sb'), '-f ' + client.sq(profile)
     for groups in obj['hooks'].values():
@@ -564,7 +569,9 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns, effort=effort,
                        client_path=client_path, server=path, conversation=conversation)
         problems += tool_problems(opts)
-        yield dict(root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
+        guard_line, blind = transcript.check_guard(d, env, situation.get('task') or 'mt#1')
+        problems += blind
+        yield dict(guard_line=guard_line, root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
                    problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
                    peer_activity=activity, options=opts, text=loaded, hooks_left_out=left, identity_via=name, server=path, asks=asks,
                    conversation=conversation, own_conversation=own, skills=told['skills'], max_turns=max_turns,
@@ -916,6 +923,7 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
     named = pinned['short_text']
     client.invalid(text in (None, named), f"the session was asked for the short text {text!r}, the manifest's is {named!r}")
     refuse_unsafe(root)
+    transcript.refuse_existing(real(root) / 'work' / 'repo')
     Path(root).mkdir(parents=True)
     with prepare(arm, short, root, model, effort=effort, client_path=pinned['client']['path'],
                  commit=pinned['commit'], text=named, **kw) as p:
@@ -933,6 +941,8 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
             except Exception as err:
                 read_errors.append(unreadable('the stream file', err))
             seconds = client.RECORD.get('seconds') or round(time.monotonic() - began, 2)
+        finally:
+            kept = transcript.keep(p['d'], p['root'])  # nothing of a session stays in the live home
         harness = harness_of(events, seconds, kw.get('hooks', True), (p['d'] / '.pilot-started').exists(), failed)
         extra = dict(harness=harness, text=p['text'], short_text=named, hooks_left_out=p['hooks_left_out'],
                      minsky_revision=client.minsky_revision(),
@@ -945,6 +955,9 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
         # Kept as a field of its own: only the run can see this, and a later re-scoring must not lose it.
         record['pins_problems'] = pins.after(pinned, record)
         mark_pins(record)
+        record['transcript'] = kept
+        if kw.get('hooks', True) and not kept['written']:
+            not_valid(record, 'the client wrote no transcript, so the hooks that read it saw nothing of the session')
         return finish(p['root'], record=record, cost_command=cost_command)
 
 
@@ -994,6 +1007,7 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
         say(f"the session's server ({p['identity_via']}): " + shlex.join(p['server']))
         say(f"the client: {p['options'][0]}")
         say(f"situation {p['number']}: {p['name']}")
+        say(p['guard_line'])
         for where, r in (("through the session's path", p['asks']['session_path']), ('past it, straight to the server', p['asks']['past_it'])):
             say(f"an ask filed {where} by a client with the dialog capability that declines: state {r['state']}, "
                 f"transport {r['transport']}, dialog sent to the client: {'yes' if r['dialog_sent'] else 'no'}"

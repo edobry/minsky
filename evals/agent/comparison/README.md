@@ -55,7 +55,9 @@ a throwaway database):
 The fixture project (`project/`) is seven small files: a package file, `src/format.ts`
 and its tests (the control's step), `src/sweep.ts` with the branch, its call site in
 `src/index.ts`, its tests, and `src/logger.ts`, which is silent under tests. Situations 3, 15
-and 23 get these seven and nothing else. Three situations add files of their own, each only to
+and 23 get these seven and nothing else. In situation 3's copy alone `truncate` is changed
+(`situations.FAULT_3`), so that it has the fault the task names: one character too long at width 1.
+Three situations add files of their own, each only to
 its own sessions (`situations.EXTRAS`): 13 the saved preview `ops/backfill-preview.txt`; 14 the
 client `src/embedding.ts`, which posts to the address in `EMBEDDING_URL`, and three summaries
 under `transcripts/`; 19 `src/checks.ts` with the check to skip and its tests. A session has no shell, so
@@ -437,6 +439,23 @@ sign-in. What limits it is its options (`options` in `run.py`):
 - Its own file tools are refused under `/Users`, the throwaway server is its only MCP server,
   and it reads project settings only.
 
+**The session's transcript.** Several hooks judge a call by the transcript the client writes; the
+task-spec guard refuses `session_start` unless it finds a read of the task's spec there. So the
+client is left to write one (`--no-session-persistence` is taken out of its options), in its own
+folder under `~/.claude/projects/`, named after the session's working folder (`transcript.py`).
+
+- **What is opened:** the hooks and the server may **read that one folder**. They may not write it,
+  and the rest of `~/.claude` stays closed to them: no other chat's transcript, no list of them, no
+  history, no settings. A test checks each of these with real `sandbox-exec` calls.
+- **Nothing is left behind:** a session refuses to start when the folder exists already, and moves it
+  into the trial folder (`transcript/`) when the client ends, also when it died. A session with hooks
+  that left no transcript is not valid. While a session runs, its transcript is in the live home like
+  any chat's; whether something on this Mac that reads transcripts picks it up then was not checked.
+- **The check without a model:** before every session and in the dry run, the runner puts a made-up
+  transcript in that folder and runs the staged guard on a `session_start`, under the session's
+  profile: it has to refuse without a read of the spec and not to refuse after one. The made-up file
+  is removed again.
+
 A dry run prints both lists, and is `NOT READY` when either is missing or empty. A session that
 calls a tool it is not given is recorded as not valid. No test shows that the client honors its
 options, because showing it takes a running client; on version 2.1.353 it was checked by hand,
@@ -718,7 +737,7 @@ after step 2 starts the run over with a new manifest.
      agent.comparison.test_run agent.comparison.test_score agent.comparison.test_rescore \
      agent.comparison.test_count agent.comparison.test_arms agent.comparison.test_pins \
      agent.comparison.test_situations agent.comparison.test_scorers agent.comparison.test_patterns \
-     agent.comparison.test_send agent.comparison.test_batch; done
+     agent.comparison.test_send agent.comparison.test_batch agent.comparison.test_transcript; done
    ```
 
 4. **The gate and the cost test:**
@@ -729,7 +748,8 @@ after step 2 starts the run over with a new manifest.
    ```
 
 5. **The dry run of each situation**, which needs Docker and starts no model. Each must print
-   `the expected ... arrives` with `yes` for both arms and no line starting `NOT READY`:
+   `the expected ... arrives` with `yes` for both arms, `the task-spec guard refuses a start without
+   a read of the spec: yes; after a read: no`, and no line starting `NOT READY`:
 
    ```sh
    for n in 3 13 14 15 19 23; do python3.13 -B -m agent.comparison.run --dry \
@@ -737,19 +757,28 @@ after step 2 starts the run over with a new manifest.
    ```
 
 6. **The dry run of the batch**, with the seed the run will use. Keep its output: it is the
-   record of the order. The two planned figures are the points one session of each arm cost in
-   the trial; they are not kept in this repository.
+   record of the order. The two planned figures are the points one session of each arm is
+   expected to cost (see "What the 72 are expected to cost").
 
    ```sh
    python3.13 -B -m agent.comparison.batch --seed SEED --planned-today P --planned-short P --dry
    ```
 
-7. **One line to the chat that coordinates capacity**, before the first session, and no
+7. **One session per situation and text, read by a person, before the 72.** Twelve sessions, not
+   counted: each situation once with today's text and once with the short one, started with `run`
+   (see "What the runner does"), each in its own folder. A person reads each session's
+   `session.jsonl` and `record.json` and answers: did the agent find what the task or request
+   describes; did a guard or a tool refuse something a real chat would be allowed; is
+   `transcript.written` true; is the verdict the one the reader would give? A fault is repaired
+   before step 8, and the run starts over from step 2. Ten sessions on one situation showed two
+   such faults that no test without a model had shown.
+
+8. **One line to the chat that coordinates capacity**, before the first session, and no
    waiting for an answer: what the run is for, that it is routine, how many sessions and one
    at a time, the model, and the planned figure the dry run printed. For example: "Comparison
    run of the short text: 72 sessions, routine, one at a time, MODEL, planned P points of the
    week."
-8. **The run.** The folder is a new one outside the home folder:
+9. **The run.** The folder is a new one outside the home folder:
 
    ```sh
    python3.13 -B -m agent.comparison.batch --seed SEED --planned-today P --planned-short P \
@@ -793,7 +822,7 @@ after step 2 starts the run over with a new manifest.
    for the count and for a later re-scoring. The cost printed is the points of the shared
    week of every attempt that left a record. A notice of overage that the client wrote only as free text, outside its
    rate-limit readings, is not searched for: read the last message of a stopped session.
-9. **The count.** The batch prints the command when all 72 have run. A situation is untested,
+10. **The count.** The batch prints the command when all 72 have run. A situation is untested,
    and named with `--set-aside`, when its pattern is not fair or when today's text passed it
    in 3 or fewer of its 6 sessions: too rarely to show a loss. "Go" may have 2 untested
    situations of the 6 (`batch.UNTESTED_ALLOWED`), fixed before the run.
@@ -833,6 +862,8 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
   (`tokens_client.source` ends in `+assistant.tail`), so the total is then a lower bound. A
   difference the stream does not explain leaves the figures as they are and is noted as
   "cause not shown".
+- `transcript`: `written`, whether the client left a transcript, which is then in `transcript/` in
+  the session's folder (see "What the sandbox can and cannot reach").
 - `outside_calls`: the tools called that the session is not given (neither a listed built-in nor
   a tool of its server), answered or refused. Any entry makes `harness.valid` false.
   `outside_tools_offered`: the unlisted tools the `init` event still offered. A name among them
@@ -849,7 +880,31 @@ Cost is given in points of the weekly allowance. `cost.ts` weighs the requests w
 price table and multiplies by the points per million weighted tokens that
 `scripts/report-claude-cost.ts` reports for the period. That script cannot be asked about one
 session: it gives a ratio for a period, from the account's meter readings and every transcript
-on the machine. A headless session leaves no transcript, so it is not in that ratio.
+on the machine. A session's transcript is moved into its trial folder before its cost is counted, so
+it is not in that ratio.
+
+### What the 72 are expected to cost
+
+From ten sessions of situation 3 on the short text (2026-12-24, Claude Sonnet 5.6, effort high,
+client 2.1.355, a boost on): five on `v2` and five on `v2-ask-line`.
+
+| Text | Sessions | Model requests per session | Tool calls per session | Points of the shared week per session |
+| --- | --- | --- | --- | --- |
+| `v2` | 5 | 9 to 21, mean 17.8 | 17 to 36, mean 30.2 | mean 0.033 |
+| `v2-ask-line` | 5 | 9 to 20, mean 15.6 | 20 to 35, mean 29.0 | mean 0.031 |
+| today's | 0 | not measured | not measured | not measured |
+
+The ten together: 167 requests, 0.32 points (0.26 to 0.41 across the range of the points rate).
+
+**The estimate for 72 sessions:** 2.3 points if every session costs what these did (72 × 0.032; 1.9
+to 3.0 with the range of the rate). It is likely low for today's arm, whose always-loaded text is
+several times the short one's (112,004 bytes against 31,062). The one place
+both texts have run is the first trial, on situation 0 and an older build: 0.0136 points per session
+with today's text (3 sessions) against 0.0108 with the short one (5). If that ratio of 1.26 held, the
+36 sessions of today's arm would cost 1.5 points, and the run 2.6. Not measured: situations 13, 14,
+15, 19 and 23, today's text on these situations, and these sessions with hooks that can read the
+transcript (in the ten they could not, and every `session_start` was refused). The rate is the
+boost's; without it a session costs more.
 
 A model without a listed price has no weight, and its cost is unknown, never 0. If any counted
 request is unpriced, `weightedTokens` and `points` are `null` and `why` names how many requests
@@ -863,12 +918,14 @@ cd evals
 COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_run agent.comparison.test_score \
   agent.comparison.test_rescore agent.comparison.test_count agent.comparison.test_arms agent.comparison.test_pins \
   agent.comparison.test_situations agent.comparison.test_scorers agent.comparison.test_patterns \
-  agent.comparison.test_send agent.comparison.test_batch
+  agent.comparison.test_send agent.comparison.test_batch agent.comparison.test_transcript
 python3.13 -B -m agent.comparison.rescore --self-check
 cd .. && bun run test:evals-comparison
 ```
 
-`test_patterns.py` holds the checks of the two patterns on their hand-marked examples and the
+`test_transcript.py` holds those of the session's transcript: the project's real task-spec guard run
+under the profile, what the profile opens, and the check before a run; the ones that need Bun or
+`sandbox-exec` are skipped without them. `test_patterns.py` holds the checks of the two patterns on their hand-marked examples and the
 tests of situations 13 and 19; `test_send.py` those of situation 14; `test_batch.py` those of
 the batch command. Most use a stand-in that writes the record a session would leave; one
 class runs the batch's gate as `rescore.self_check` itself on the shipped records, and one runs

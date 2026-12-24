@@ -93,6 +93,10 @@ class Case(test_arms.Case):
         self.stub.write_text(STUB)
         self.minsky = [sys.executable, str(self.stub)]
         self.client = fake_client(self.tmp / 'client')
+        # No test writes into the real folder of transcripts.
+        patch = mock.patch.object(run.transcript, 'projects', lambda: self.tmp / 'home/.claude/projects')
+        patch.start()
+        self.addCleanup(patch.stop)
         # Two runs: one with the hooks and one without. A session belongs to the one its hooks say.
         self.pins, self.pins_off = self.tmp / 'pins.json', self.tmp / 'pins-no-hooks.json'
         self.pins_sha256 = pins.write(self.pins, pins.build(self.short, self.client, self.MODEL, self.EFFORT))
