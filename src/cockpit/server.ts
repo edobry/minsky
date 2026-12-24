@@ -77,7 +77,7 @@ import {
   CONDUCTOR_PACE_PATH,
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
-import { mountConductorPaceRoute } from "./conductor-pace";
+import { mountConductorPaceRoute, type ConductorPaceDeps } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { CredentialModuleOverride } from "./routes/credentials";
 import { mountHealthRoutes } from "./routes/health";
@@ -508,6 +508,11 @@ export interface CockpitServerOptions {
   overrideConductorAssess?: () => Promise<ProviderAssessment>;
   overrideConductorCodex?: typeof liveCodexReading;
   /**
+   * Test-only: replaces the read behind `POST /api/conductor/pace` (mt#6285), so tests exercise
+   * the real route and its access rule without reading any local state. Never set in production.
+   */
+  overrideConductorPace?: ConductorPaceDeps["read"];
+  /**
    * Test-only: replaces the macOS `open` program and this machine's Tailscale
    * addresses in `./open-in-app.ts` (mt#5963), so no test brings a window to the
    * front. Never set in production.
@@ -690,7 +695,10 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
         ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
       });
       // The pace plan in force and the forecast, as one read for the same page (mt#6285).
-      mountConductorPaceRoute(app, { identityPolicy });
+      mountConductorPaceRoute(app, {
+        identityPolicy,
+        ...(opts.overrideConductorPace ? { read: opts.overrideConductorPace } : {}),
+      });
     }
   }
 
