@@ -312,16 +312,23 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
           said(ready),
         ].join(" "),
       });
-    } else if (fetched !== undefined && applied !== fetched) {
+    } else if (ready?.status !== "True" || (fetched !== undefined && applied !== fetched)) {
+      // Also at the commit that runs: a step that is not ready is at work or stuck, and only
+      // its own limit tells which. Until then it is no problem, and never "all fine".
       troubled.add(name);
+      const behind = fetched !== undefined && applied !== fetched;
       findings.push({
         key: `behind:${name}`,
         mark: `${applied}>${fetched}`,
         title: NOT_FOLLOWING,
         afterMs: timeout,
-        text: `The step ${name} has not taken over commit ${short(fetched)} of Minsky-Infra. The cluster runs ${short(applied)}. ${said(ready)}`,
+        text: behind
+          ? `The step ${name} has not taken over commit ${short(fetched)} of Minsky-Infra. The cluster runs ${short(applied)}. ${said(ready)}`
+          : `The step ${name} is not ready at commit ${short(applied)} of Minsky-Infra. ${said(ready)}`,
       });
     }
+    if (applied && !workloads.some((one) => one.metadata?.labels?.[STEP_LABEL] === name))
+      findings.push(check(`Nothing that the step ${name} applied can be found.`));
   }
 
   const next = { ...given };
@@ -330,6 +337,15 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
     if (deployment.kind !== "Deployment" || !limit) continue;
     const name = deployment.metadata?.name;
     const id = `${deployment.metadata?.namespace}/${name}`;
+    // Flux owns fields of whatever it applied. Without its entry the owners were not read.
+    if (!list(deployment.metadata?.managedFields).some((owner) => owner?.manager === FLUX)) {
+      findings.push(
+        check(
+          `Who holds the fields of the Deployment ${name} cannot be read, so a change by hand would not be seen.`
+        )
+      );
+      continue;
+    }
     const owners = foreignOwners(deployment);
     const known = given[id];
     // What was there when the job first saw it is taken as given, such as what installed it.
@@ -428,29 +444,43 @@ export function note(before: FollowState, look: Look, nowMs: number): FollowStat
 export const gitopsAlarmJob = (s: { home: string; profile: string }) =>
   lookJob("dev.minsky.gitops-alarm", import.meta.path, s, [s.profile], ["kubectl"]);
 
+/** The two questions of one look, as `kubectl` commands. Both only read. */
+export function questions(home: string, profile: string) {
+  const get = (...what: string[]) => [
+    "kubectl",
+    `--kubeconfig=${join(home, "kubeconfig")}`,
+    `--context=${profile}`,
+    "--request-timeout=15s",
+    "get",
+    ...what,
+    "--output=json",
+  ];
+  const kinds =
+    "gitrepositories.source.toolkit.fluxcd.io,kustomizations.kustomize.toolkit.fluxcd.io";
+  return {
+    flux: get(`--namespace=${FOLLOWED.namespace}`, `${kinds},deployments.apps`),
+    // Without --show-managed-fields kubectl leaves out who holds which field.
+    workloads: get(
+      "--all-namespaces",
+      `--selector=${STEP_LABEL}`,
+      "--show-managed-fields",
+      "deployments.apps,jobs.batch"
+    ),
+  };
+}
+
 // Everything below only runs as a program.
 
-/** One read-only question to the cluster, ended after a time limit. */
-async function ask(home: string, profile: string, what: string[]) {
+/** One question to the cluster, ended after a time limit. */
+async function ask(command: string[]) {
   try {
-    const child = Bun.spawn(
-      [
-        "kubectl",
-        `--kubeconfig=${join(home, "kubeconfig")}`,
-        `--context=${profile}`,
-        "--request-timeout=15s",
-        "get",
-        ...what,
-        "--output=json",
-      ],
-      {
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: KUBECTL_TIMEOUT,
-        killSignal: "SIGKILL",
-      }
-    );
+    const child = Bun.spawn(command, {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: KUBECTL_TIMEOUT,
+      killSignal: "SIGKILL",
+    });
     const [answer, complaint, code] = await Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
@@ -470,16 +500,8 @@ async function look(home: string, profile: string, standIn: string | undefined) 
   const stateFile = join(directory, "gitops.json");
   const stored = (await readJson(stateFile)) as Partial<FollowState> | undefined;
   const before: FollowState = { ...FRESH, ...stored };
-  const kinds =
-    "gitrepositories.source.toolkit.fluxcd.io,kustomizations.kustomize.toolkit.fluxcd.io";
-  const [flux, workloads] = await Promise.all([
-    ask(home, profile, [`--namespace=${FOLLOWED.namespace}`, `${kinds},deployments.apps`]),
-    ask(home, profile, [
-      "--all-namespaces",
-      `--selector=${STEP_LABEL}`,
-      "deployments.apps,jobs.batch",
-    ]),
-  ]);
+  const commands = questions(home, profile);
+  const [flux, workloads] = await Promise.all([ask(commands.flux), ask(commands.workloads)]);
   const reading = {
     flux: flux.answer,
     workloads: workloads.answer,

@@ -8,6 +8,7 @@ import {
   judge,
   note,
   ownedPaths,
+  questions,
   type FollowState,
   type Reading,
 } from "./gitops-alarm";
@@ -22,6 +23,9 @@ const LABEL = "kustomize.toolkit.fluxcd.io/name";
 const KUSTOMIZE = "kustomize-controller";
 /** Flux's reason when what it applied does not become healthy. */
 const UNHEALTHY = "HealthCheckFailed";
+/** What Flux says while it waits for what it applied. */
+const CHECKING = "Running health checks";
+const HOME_FOLDER = "/private/cluster";
 const A = "main@sha1:aaaaaaaaa1111111111111111111111111111111";
 const B = "main@sha1:bbbbbbbbb2222222222222222222222222222222";
 const C = "main@sha1:ccccccccc3333333333333333333333333333333";
@@ -147,7 +151,7 @@ const text = (state: FollowState) => state.outbox.map((message) => message.messa
 const SERVICES_BEHIND = cluster({
   source: source({ artifact: { revision: B } }),
   trial: step("trial", { lastAppliedRevision: B, lastAttemptedRevision: B }),
-  services: step("services", { ...ready("Unknown", "Progressing", "Running health checks") }),
+  services: step("services", { ...ready("Unknown", "Progressing", CHECKING) }),
 });
 const KEY_EXPIRED = cluster({
   source: source(
@@ -439,6 +443,34 @@ describe("no repetition, and one word when it is over", () => {
     expect(titles(state)).toEqual([REFUSED]);
   });
 
+  test("a way back that is still under way is not fine again", () => {
+    // B came up behind its trial and failed. The repository goes back to A, which was running,
+    // so the applied commit equals the fetched one while the service is still coming up.
+    const reviewerDown = [
+      deployment("reviewer", [], {}, { availableReplicas: 0 }),
+      deployment("ops"),
+      trialOf("reviewer"),
+      trialOf("ops"),
+    ];
+    const down = cluster({
+      source: source({ artifact: { revision: B } }),
+      trial: step("trial", { lastAppliedRevision: B, lastAttemptedRevision: B }),
+      services: step("services", {
+        ...ready("False", UNHEALTHY, "the Deployment reviewer did not become ready"),
+        lastAttemptedRevision: B,
+      }),
+      workloads: reviewerDown,
+    });
+    const goingBack = cluster({
+      services: step("services", ready("Unknown", "Progressing", CHECKING)),
+      workloads: reviewerDown,
+    });
+    const state = looks(looks(FOLLOWING, 0, 10, down), 10, 30, goingBack);
+    expect(titles(state)).toEqual([REFUSED]);
+    expect(titles(looks(state, 40, 4))).toEqual([REFUSED]);
+    expect(titles(looks(state, 40, 5))).toEqual([REFUSED, AGAIN]);
+  });
+
   test("the messages wait in the backup alarm's outbox and leave once", async () => {
     const got: Message[] = [];
     const send = async (message: Message) => got.push(message) > 0;
@@ -502,20 +534,78 @@ describe("a check that cannot be made", () => {
     expect(state.outbox).toEqual([]);
   });
 
+  test("a step that is not ready at the commit that runs is not all fine", () => {
+    const working = cluster({
+      services: step("services", ready("Unknown", "Progressing", CHECKING)),
+    });
+    const waiting = cluster({
+      trial: step("trial", ready("False", "ArtifactFailed", "Source artifact not found")),
+    });
+    const silent = cluster({ trial: step("trial", { conditions: [] }) });
+    expect(judge(working).findings.map((finding) => finding.key)).toEqual(["behind:services"]);
+    expect(judge(waiting).findings.map((finding) => finding.key)).toEqual(["behind:trial"]);
+    expect(judge(silent).findings.map((finding) => finding.key)).toEqual(["behind:trial"]);
+    // Flux's own run every hour is over long before the step's limit.
+    expect(looks(FOLLOWING, 0, 65, working).outbox).toEqual([]);
+    const stuck = looks(FOLLOWING, 0, 66, working);
+    expect(titles(stuck)).toEqual([NOT_FOLLOWING]);
+    expect(text(stuck)).toContain("The step services is not ready at commit aaaaaaaaa");
+  });
+
+  test("owners that were not read are a problem, and are not taken as given", () => {
+    const unread = deployment("reviewer");
+    const bare = { ...unread, metadata: { ...unread.metadata, managedFields: undefined } };
+    const reading = cluster({
+      workloads: [bare, deployment("ops"), trialOf("reviewer"), trialOf("ops")],
+    });
+    const look = judge(reading, {});
+    expect(look.findings.map((finding) => finding.key)).toEqual(["check"]);
+    expect(look.findings[0]?.text).toContain(
+      "Who holds the fields of the Deployment reviewer cannot be read"
+    );
+    expect(Object.keys(look.given)).toEqual(["local-minsky/ops"]);
+    expect(titles(looks(FOLLOWING, 0, 300, reading))).toEqual([NOT_FOLLOWING]);
+  });
+
+  test("a step whose objects cannot be found is a problem", () => {
+    const reading = cluster({ workloads: [trialOf("reviewer"), trialOf("ops")] });
+    const [finding, ...more] = judge(reading).findings;
+    expect(finding?.key).toBe("check");
+    expect(finding?.text).toContain("Nothing that the step services applied can be found");
+    expect(more).toEqual([]);
+  });
+
+  test("the cluster is asked who holds which field, and is only read", () => {
+    const { flux, workloads } = questions(HOME_FOLDER, "local-minsky");
+    for (const command of [flux, workloads]) {
+      expect(command.slice(0, 5)).toEqual([
+        "kubectl",
+        "--kubeconfig=/private/cluster/kubeconfig",
+        "--context=local-minsky",
+        "--request-timeout=15s",
+        "get",
+      ]);
+      expect(command.at(-1)).toBe("--output=json");
+    }
+    expect(flux).toContain("--namespace=flux-system");
+    expect(workloads).toContain("--show-managed-fields");
+    expect(workloads).toContain("--selector=kustomize.toolkit.fluxcd.io/name");
+  });
+
   test("a cluster that never followed anything is left alone", () => {
     expect(looks(FRESH, 0, 500, { failure: "no resource type gitrepositories" })).toBe(FRESH);
   });
 });
 
 describe("the Mac job", () => {
-  const job = (profile: string) => gitopsAlarmJob({ home: "/private/cluster", profile });
+  const job = (profile: string) => gitopsAlarmJob({ home: HOME_FOLDER, profile });
 
   test("looks every minute at its own cluster, with absolute paths only", () => {
     const { everySeconds, program, label } = job("local-minsky");
     expect(label).toBe("dev.minsky.gitops-alarm");
     expect(everySeconds).toBe(60);
     expect(program.filter((part) => part.startsWith("/"))).toHaveLength(3);
-    expect(program.slice(-3)).toEqual(["look", "/private/cluster", "local-minsky"]);
+    expect(program.slice(-3)).toEqual(["look", HOME_FOLDER, "local-minsky"]);
   });
 
   test("a rehearsal never reaches the phone", () => {
