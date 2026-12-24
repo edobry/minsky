@@ -128,6 +128,22 @@ const REFUSED: readonly string[] = [
   'echo "done: `minikube delete --all`"',
   'gh pr create --body "$(docker rm -f local-minsky)"',
   'docker rm -f "$(docker ps -aq)"',
+  // third review: the forms of Minsky's command line that run a command
+  'minsky session exec --task mt#1 "minikube delete --all"',
+  'bun run src/cli.ts session exec --task mt#1 "docker rm -f local-minsky"',
+  'minsky sess exec --session-id abc "minikube delete"',
+  'minsky tools session exec --task mt#1 "docker system prune -f"',
+  "minsky session exec --task mt#1 minikube delete --all",
+  'minsky mcp call session_exec --arg task=mt#1 --arg command="minikube delete --all"',
+  'minsky mcp call session.exec --arg "command=docker stop local-minsky"',
+  'minsky mcp inspect --tool-name session_exec --tool-arg command="minikube delete"',
+  'minsky mcp proxy --child-command minikube --child-args "delete --all"',
+  // third review: the program right after a quote, a parenthesis or a separator
+  "python3 -c \"print('docker rm local-minsky')\"",
+  "python3 -c \"import os; os.system('docker rm -f local-minsky')\"",
+  "python3 -c \"import os; os.system('minikube delete --all')\"",
+  'ssh localhost "cd /tmp;docker stop local-minsky"',
+  'su -c "(docker rm -f local-minsky)"',
 ];
 
 const ALLOWED: readonly string[] = [
@@ -200,6 +216,9 @@ const ALLOWED: readonly string[] = [
   'x="$(minikube profile list)"',
   "kubectl --context minikube delete pods --all",
   "kubectl --context=minikube delete pods --all",
+  // third review
+  'minsky session exec --task mt#1 "minikube profile list"',
+  'minsky mcp call tasks_create --arg title="refuse minikube delete --all"',
 ];
 
 describe("findLiveClusterDeletion", () => {

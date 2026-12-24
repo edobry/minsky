@@ -313,10 +313,49 @@ function dockerRefused(call: Invocation, everyContainerListed: boolean): boolean
   return viaXargs || targets.length === 0 || targets.some((t) => t.startsWith("$"));
 }
 
-/** The command text a shell or `eval` is given to run, or `null`. */
+/** The words given to Minsky's command line, installed or run from source, or `null`. */
+function minskyArguments(program: string, words: readonly string[]): string[] | null {
+  const args = words.slice(programAt(words).start + 1);
+  if (program === "minsky") return args;
+  const script = args.findIndex((w) => w !== "run" && !w.startsWith("-"));
+  const fromSource = program === "bun" && (args[script] ?? "").endsWith("src/cli.ts");
+  return fromSource ? args.slice(script + 1) : null;
+}
+
+/** The exec tool's name as `mcp call` takes it. */
+const EXEC_TOOL = /session[._]exec$/;
+/** Options whose value is part of the command that runs. */
+const CARRIES_COMMAND = /^--(?:arg|tool-arg|child-command|child-args)(?:=|$)/;
+/** Options whose value is not. */
+const NOT_COMMAND = /^--(?:task|session-id|repo|timeout|tool-name)$/;
+
+/**
+ * The command a form of Minsky's command line runs (`session exec`, `mcp call`
+ * of the exec tool, `mcp proxy`), or `null`. It takes the whole rest of the
+ * line, so that nothing has to be singled out.
+ */
+function minskyCommand(args: readonly string[]): string | null {
+  const exec = args.findIndex((w, i) => w === "exec" && /^sess(?:ion)?$/.test(args[i - 1] ?? ""));
+  let tail: readonly string[];
+  if (exec !== -1) tail = args.slice(exec + 1);
+  else if (args[0] !== "mcp") return null;
+  else if (args[1] === "proxy") tail = args.slice(2);
+  else if (args.some((w) => EXEC_TOOL.test(w))) {
+    tail = args.slice(2).filter((w) => !EXEC_TOOL.test(w));
+  } else return null;
+  return tail
+    .filter((w, i) => !NOT_COMMAND.test(w) && !NOT_COMMAND.test(tail[i - 1] ?? ""))
+    .map((w) => w.replace(CARRIES_COMMAND, "").replace(/^command=/, ""))
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** The command text a shell, `eval` or Minsky's command line is given to run, or `null`. */
 function payloadOf(program: string, words: readonly string[]): string | null {
   const rest = words.slice(programAt(words).start);
-  return program === "eval" ? rest.slice(1).join(" ") : shellPayloadOf(program, rest);
+  if (program === "eval") return rest.slice(1).join(" ");
+  const minsky = minskyArguments(program, words);
+  return minsky === null ? shellPayloadOf(program, rest) : minskyCommand(minsky);
 }
 
 /** Programs whose arguments are text: they print it, search for it or commit it. */
@@ -327,21 +366,17 @@ const TEXT_ONLY_PROGRAMS: ReadonlySet<string> = new Set([
   "rg",
   "git",
   "gh",
-  "minsky",
 ]);
 
 const PROTECTED_NAME = new RegExp(
   `(?<![\\w.-])(?:${CLUSTER}(?:-backup[\\w.-]*)?|minsky-backup[_-][\\w.-]+|` +
     `${OLD_DATABASES.join("|")})(?![\\w./-])`
 );
-const EVERYTHING = /(?<!\S)--all(?:=true)?(?!\S)/;
+const EVERYTHING = /(?<![\w-])--all(?:=true)?(?![\w=-])/;
 
 /** Whether the arguments of this command are only text. */
 function takesText(program: string, words: readonly string[]): boolean {
-  if (TEXT_ONLY_PROGRAMS.has(program)) return true;
-  // Minsky's command line run from source.
-  const script = words.slice(programAt(words).start + 1).find((w) => w !== "run" && !/^-/.test(w));
-  return program === "bun" && (script ?? "").endsWith("src/cli.ts");
+  return TEXT_ONLY_PROGRAMS.has(program) || minskyArguments(program, words) !== null;
 }
 
 /** Options whose value may be a cluster or a host called `minikube` or `docker`. */
@@ -354,7 +389,8 @@ const NAMING_OPTIONS: ReadonlySet<string> = new Set(
 
 /** Whether a word of the text could be `program` being called, not an option's value. */
 function couldCall(text: string, program: string): boolean {
-  const words = text.split(/\s+/);
+  // Also right after a quote, a parenthesis or an operator: `system('docker`.
+  const words = text.split(/[\s;&|()'"`=,]+/);
   return words.some(
     (word, i) =>
       !word.startsWith("-") &&
