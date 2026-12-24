@@ -18,6 +18,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: "PROOF ONLY: remove generated outputs"
+        shell: bash
+        run: |
+          paths="CLAUDE.md AGENTS.md .claude/rules .claude/skills .claude/agents .claude/hooks .cursor/rules .codex/hooks .codex/hooks.json .codex/hooks.withheld.md .codex/agents"
+          git rm -r -q --cached --ignore-unmatch $paths
+          rm -rf $paths
+          echo "left on disk:"
+          ls -d $paths 2>/dev/null || echo "(none)"
+          echo "left in the index: $(git ls-files -- $paths | wc -l)"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"
@@ -51,6 +60,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: "PROOF ONLY: remove generated outputs"
+        shell: bash
+        run: |
+          paths="CLAUDE.md AGENTS.md .claude/rules .claude/skills .claude/agents .claude/hooks .cursor/rules .codex/hooks .codex/hooks.json .codex/hooks.withheld.md .codex/agents"
+          git rm -r -q --cached --ignore-unmatch $paths
+          rm -rf $paths
+          echo "left on disk:"
+          ls -d $paths 2>/dev/null || echo "(none)"
+          echo "left in the index: $(git ls-files -- $paths | wc -l)"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"
@@ -119,6 +137,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: "PROOF ONLY: remove generated outputs"
+        shell: bash
+        run: |
+          paths="CLAUDE.md AGENTS.md .claude/rules .claude/skills .claude/agents .claude/hooks .cursor/rules .codex/hooks .codex/hooks.json .codex/hooks.withheld.md .codex/agents"
+          git rm -r -q --cached --ignore-unmatch $paths
+          rm -rf $paths
+          echo "left on disk:"
+          ls -d $paths 2>/dev/null || echo "(none)"
+          echo "left in the index: $(git ls-files -- $paths | wc -l)"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.5.0"

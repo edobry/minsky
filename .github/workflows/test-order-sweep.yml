@@ -41,6 +41,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      - name: "PROOF ONLY: remove generated outputs"
+        shell: bash
+        run: |
+          paths="CLAUDE.md AGENTS.md .claude/rules .claude/skills .claude/agents .claude/hooks .cursor/rules .codex/hooks .codex/hooks.json .codex/hooks.withheld.md .codex/agents"
+          git rm -r -q --cached --ignore-unmatch $paths
+          rm -rf $paths
+          echo "left on disk:"
+          ls -d $paths 2>/dev/null || echo "(none)"
+          echo "left in the index: $(git ls-files -- $paths | wc -l)"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
