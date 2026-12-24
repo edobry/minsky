@@ -45,9 +45,9 @@ const PIN = "io.cri-containerd.pinned=pinned";
 /**
  * Minikube tells the kubelet never to remove an image, so every version of a service would stay.
  * With this, an image that no pod uses goes after a day. The kubelet forgets the ages when it
- * restarts, so a longer time would hardly ever pass on a Mac. Minikube has no option for it and
- * writes the file anew at its own starts, so the line is set before each start of the kubelet.
- * The `-` lets the kubelet start also when that fails.
+ * restarts, so a longer time would hardly ever pass on a Mac. Minikube has no option for it, and
+ * the file is Minikube's own, so the line is set again before each start of the kubelet. The `-`
+ * lets the kubelet start also when that fails.
  */
 export const OLD_IMAGES = {
   path: "/etc/systemd/system/kubelet.service.d/30-old-images.conf",
