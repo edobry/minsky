@@ -300,7 +300,7 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
     expect(gitService.pushedCalls).toHaveLength(1);
   });
 
-  it("proceeds when remote ref does not exist (new branch, no push yet) — benign path", async () => {
+  it("proceeds when remote ref does not exist, and creates no remote branch", async () => {
     const sessionRecord = makeSessionRecord();
     const sessionDB = new FakeSessionProvider({
       initialSessions: [sessionRecord],
@@ -310,18 +310,20 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
     // show-ref fails (ref does not exist); rev-list errors with "bad revision" to
     // confirm that the code never reaches it when show-ref reports non-existence.
     const gitService = makeGitServiceNoRemoteRef();
+    gitService.setCommandResponse("ls-remote", "");
 
     // Must complete without throwing any safety-check error
-    await expect(
-      updateSessionImpl(makeBaseParams(), {
-        gitService,
-        sessionDB,
-        getCurrentSession: async () => undefined,
-      })
-    ).resolves.toBeDefined();
+    const result = await updateSessionImpl(makeBaseParams(), {
+      gitService,
+      sessionDB,
+      getCurrentSession: async () => undefined,
+    });
 
-    // Push should still be called for the new branch (no remote guard triggered)
-    expect(gitService.pushedCalls).toHaveLength(1);
+    // mt#6396 changes this expectation (old: one push, which created the remote branch; new: none).
+    // An update cannot tell a branch that was never pushed from one deleted after its pull request
+    // merged, so it creates neither and says so.
+    expect(gitService.pushedCalls).toHaveLength(0);
+    expect(result.remoteState?.message).toContain("does not exist");
 
     // rev-list must NOT have been called since show-ref indicated the ref was absent
     const revListCmds = gitService.recordedCommands.filter((c) => c.command.includes(REV_LIST_CMD));
