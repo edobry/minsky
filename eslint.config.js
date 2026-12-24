@@ -941,13 +941,22 @@ export default [
     // one in `bun.lock`, and an undeclared `js-yaml` rewrote 30 generated files that way
     // (mt#6358).
     // The rule passes over `import type`, which is erased before anything runs.
-    files: ["packages/domain/src/**/*.ts"],
-    ignores: ["**/*.test.ts"],
+    files: ["packages/domain/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+    ignores: ["**/*.test.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+    // Registered above for `.ts` and `.js` only.
+    plugins: { import: importPlugin },
     rules: {
       "import/no-extraneous-dependencies": [
         "error",
-        // Resolved from this file, so that the folder linted from does not matter.
-        { packageDir: [fileURLToPath(new URL("./packages/domain", import.meta.url))] },
+        {
+          // Resolved from this file, so that the folder linted from does not matter.
+          packageDir: [fileURLToPath(new URL("./packages/domain", import.meta.url))],
+          // A production install leaves devDependencies out, so only `import type` may name one,
+          // except in a test harness. Absolute, so that a dot folder above the checkout matches.
+          devDependencies: [
+            fileURLToPath(new URL("./packages/domain/src/**/*.harness.ts", import.meta.url)),
+          ],
+        },
       ],
       // The rule above passes over a name that resolves to nothing: this one reports it.
       "import/no-unresolved": ["error", { commonjs: true }],
