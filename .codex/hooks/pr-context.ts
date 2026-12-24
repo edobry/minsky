@@ -794,13 +794,15 @@ export function fetchPullRequestMergeStateRaw(
  * Resolve the merge-base commit SHA between a PR's base branch and its head
  * SHA, via GitHub's compare API (`GET /compare/{base}...{head}`). ONE `gh`
  * call. Used by the mt#2874 growth-justification gate to isolate what THIS
- * PR's diff contributed to a committed target file (e.g. `CLAUDE.md`) —
- * comparing head against the PR's OWN base branch head (rather than the
- * merge-base) would also count unrelated growth from sibling PRs that landed
- * on `main` after this PR branched.
+ * PR's diff contributed to the compiled `CLAUDE.md`: the gate compiles the rule
+ * sources of the head and of this commit (./always-loaded-size). Comparing head
+ * against the PR's OWN base branch head (rather than the merge-base) would also
+ * count unrelated growth from sibling PRs that landed on `main` after this PR
+ * branched.
  *
  * Returns `null` on any failure (network, missing branch/ref, empty/
- * malformed output) — callers should fail-open with a warning.
+ * malformed output). The growth gate refuses the merge on `null`, saying that
+ * it could not measure.
  */
 export function fetchMergeBaseSha(
   repo: string,
@@ -829,27 +831,19 @@ export function fetchMergeBaseSha(
  * absent file (e.g. a PR that newly adds `CLAUDE.md`, or a merge-base that
  * predates the file) contributes zero growth from that side of the diff,
  * not a fetch failure. Returns `null` on any OTHER failure (network, auth,
- * rate-limit, parse) — callers should fail-open with a warning on `null`
- * specifically, not on `0`.
+ * rate-limit, parse).
  *
- * 404 detection (R1 fix — tightened from a loose `/not found/i` substring
- * match): `gh api` reports every non-2xx response as `gh: <message> (HTTP
- * <code>)` on stderr. Matching on the literal `(HTTP 404)` suffix — verified
- * empirically against three real cases (missing file: `gh: Not Found (HTTP
- * 404)`; missing repo: same message, GitHub's contents endpoint doesn't
- * distinguish; invalid ref: `gh: No commit found for the ref ... (HTTP
- * 404)`) — is precise about the STATUS CODE, unlike the prior pattern, which
- * could also match unrelated errors that happen to contain the substring
- * "not found" anywhere in their text (a different tool's stderr noise, a
- * DNS message, etc.). Residual ambiguity: this endpoint's 404 does not let
- * us distinguish "file absent" from "repo/ref invalid" — both messages
- * shown above satisfy the same regex. This is safe for THIS hook's actual
- * call sites: `require-growth-justification-before-merge.ts` only ever
- * passes a `headSha` from a resolved `PrMeta` or a `mergeBaseSha` already
- * validated by `fetchMergeBaseSha`'s own compare-API call — both are
- * real, existing commits in the SAME repo, so "ref invalid" / "repo
- * invalid" are not realistic failure modes here; the only realistic 404 is
- * genuine file-absence-at-a-valid-commit.
+ * No hook calls this at present: the growth gate measures by compiling rule
+ * sources, because the size of a committed file says nothing once generated
+ * files are not committed.
+ *
+ * 404 detection: `gh api` reports every non-2xx response as `gh: <message>
+ * (HTTP <code>)` on stderr, and the literal `(HTTP 404)` suffix is matched,
+ * not a loose "not found" substring. This endpoint's 404 does not distinguish
+ * "file absent" from "repo or ref invalid" (missing file: `gh: Not Found (HTTP
+ * 404)`; missing repo: the same; invalid ref: `gh: No commit found for the ref
+ * ... (HTTP 404)`), so a caller must pass a repo and a ref it already knows to
+ * exist, or `0` may mean either.
  */
 export function fetchFileSizeAtRef(
   repo: string,
