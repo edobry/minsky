@@ -29,6 +29,8 @@ const typed = (minute: number, text: string) =>
 function fake(files: Record<string, string> = {}) {
   const disk = new Map(Object.entries({ [TRANSCRIPT]: typed(0, PAINT), ...files }));
   const printed: string[] = [];
+  /** The files written, in the order of the writes. */
+  const written: string[] = [];
   const io: CompactNoteIo = {
     read(path) {
       const text = disk.get(path);
@@ -40,7 +42,14 @@ function fake(files: Record<string, string> = {}) {
       const inside = [...disk.keys()].filter((path) => path.startsWith(`${dir}/`));
       return [...new Set(inside.map((path) => path.slice(dir.length + 1).split("/")[0] ?? ""))];
     },
-    writePrivate: (path, text) => void disk.set(path, text),
+    writePrivate(path, text) {
+      written.push(path);
+      disk.set(path, text);
+    },
+    appendPrivate(path, text) {
+      written.push(path);
+      disk.set(path, (disk.get(path) ?? "") + text);
+    },
     print: (text) => void printed.push(text),
     env: { CLAUDE_CODE_SESSION_ID: CHAT },
     home: HOME,
@@ -53,8 +62,21 @@ function fake(files: Record<string, string> = {}) {
     printed.length = 0;
     return { code: runCompactNote(args, io), output: printed.join("\n") };
   };
-  return { disk, run };
+  return { disk, run, written };
 }
+
+const LOG = `/state/compact-notes/${CHAT}.log.md`;
+const journal = (count: number, from = 0) =>
+  Array.from(
+    { length: count },
+    (_, n) => `- ${String(from + n).padStart(3, "0")} ${"x".repeat(300)}\n`
+  ).join("");
+/** Put a text into one section of the note on the made-up disk. */
+const fillSection = (disk: Map<string, string>, title: string, body: string) =>
+  disk.set(
+    NOTE,
+    (disk.get(NOTE) ?? "").replace(`## ${title}\n`, () => `## ${title}\n\n${body}`)
+  );
 
 describe("saving", () => {
   test("creates the note of the chat it runs in and prints where it is, not the messages", () => {
@@ -148,7 +170,7 @@ describe("saving", () => {
     const { disk, run } = fake();
     run();
     const filled = (disk.get(NOTE) ?? "").replace(/^(## (?!Typed).*)$/gm, (heading) =>
-      heading.startsWith("## Goal") ? `${heading}\n\n"${PAINT}"` : `${heading}\n\nNone.`
+      heading.startsWith("## Goal") ? `${heading}\n\nMain goal: "${PAINT}"` : `${heading}\n\nNone.`
     );
     disk.set(NOTE, filled);
     disk.set(TRANSCRIPT, typed(5, DOOR));
@@ -195,7 +217,12 @@ describe("a chat in which the person typed nothing", () => {
       (disk.get(NOTE) ?? "").replace(/^(## (?!Typed).*)$/gm, (heading) =>
         heading.startsWith("## Goal") ? `${heading}\n\n${goal}` : `${heading}\n\nNone.`
       );
-    const [bare, sourced] = [fill("Look after the shed."), fill(`via Garden: "${PAINT}"`)];
+    // Updating test expectation: the goal stands on the marked line `Main goal: ...` now,
+    // where `via Garden: "..."` alone passed before.
+    const [bare, sourced] = [
+      fill("Look after the shed."),
+      fill(`Main goal: via Garden: "${PAINT}"`),
+    ];
 
     disk.set(NOTE, bare);
     expect(run("check")).toMatchObject({
@@ -252,7 +279,7 @@ describe("check", () => {
     const { disk, run } = fake();
     run();
     const filled = (disk.get(NOTE) ?? "").replace(/^(## (?!Typed).*)$/gm, (heading) =>
-      heading.startsWith("## Goal") ? `${heading}\n\n"${PAINT}"` : `${heading}\n\nNone.`
+      heading.startsWith("## Goal") ? `${heading}\n\nMain goal: "${PAINT}"` : `${heading}\n\nNone.`
     );
     disk.set(NOTE, filled.replace("## Timers\n\nNone.", "## Timers\n\n- 18:00: close the shed"));
 
@@ -267,6 +294,88 @@ describe("check", () => {
 
   test("needs a note", () => {
     expect(fake().run("check").code).toBe(2);
+  });
+});
+
+describe("a list of what runs that became a journal", () => {
+  test("is shortened at the next run, the log written first, and the run says so", () => {
+    const { disk, run, written } = fake();
+    run();
+    fillSection(disk, "Running", journal(60));
+    written.length = 0;
+
+    const { output } = run();
+    const [, moved = "0"] = /Moved (\d+) entries of "Running" to/.exec(output) ?? [];
+
+    expect(Number(moved)).toBeGreaterThan(40);
+    expect(output).toContain(`entries of "Running" to ${LOG}`);
+    expect(written).toEqual([LOG, NOTE]);
+    expect(disk.get(LOG)).toContain("- 030 ");
+    expect(disk.get(NOTE)).not.toContain("- 030 ");
+    expect(disk.get(NOTE)).toContain("- 000 ");
+    expect(disk.get(NOTE)).toContain("- 059 ");
+  });
+
+  test("a later run adds to the log, and a run with nothing to move writes nothing", () => {
+    const { disk, run, written } = fake();
+    run();
+    fillSection(disk, "Running", journal(60));
+    run();
+    const first = disk.get(LOG) ?? "";
+    written.length = 0;
+
+    run();
+    const afterIdleRun = [...written];
+    fillSection(disk, "Running", journal(30, 100));
+    run();
+
+    expect(afterIdleRun).toEqual([]);
+    expect(first).toContain("- 030 ");
+    expect(disk.get(LOG)).toStartWith(first);
+    expect(disk.get(LOG)).toContain("- 110 ");
+  });
+});
+
+describe("state", () => {
+  test("saves like a plain run, and prints the new messages and the note's sections", () => {
+    const { disk, run } = fake();
+    run();
+    fillSection(disk, "Limits", "- No red.\n");
+    disk.set(TRANSCRIPT, typed(0, PAINT) + typed(5, DOOR));
+
+    const { code, output } = run("state");
+
+    expect(code).toBe(0);
+    expect(output).toContain(`Note: ${NOTE}`);
+    expect(output).toContain("2 messages typed by the person, 1 of them new in the note:");
+    expect(output).toContain(`| typed | ${DOOR}`);
+    expect(output).not.toContain(`| typed | ${PAINT}`);
+    expect(disk.get(NOTE)).toContain(DOOR);
+    expect(output).toContain("## Limits\n\n- No red.\n");
+    expect(output.match(/^## /gm)).toHaveLength(12);
+    expect(output).toContain('Not printed: "Typed by the person" (');
+  });
+
+  test("prints far less than a note with a journal holds, all of its limits, and the log", () => {
+    const limits = Array.from({ length: 300 }, (_, n) => `- limit ${n}.`).join("\n");
+    const { disk, run } = fake();
+    run();
+    fillSection(disk, "Limits", `${limits}\n`);
+    fillSection(disk, "Running", journal(1200));
+
+    const { output } = run("state");
+
+    expect((disk.get(LOG) ?? "").length).toBeGreaterThan(360_000);
+    expect(output.length).toBeLessThan(20_000);
+    expect(output).toContain(limits);
+    expect(output).toContain(`Log of entries moved out of "Running": ${LOG}`);
+  });
+
+  test("takes no other option", () => {
+    expect(fake().run("state", "--since", "2026-12-01")).toMatchObject({
+      code: 2,
+      output: expect.stringContaining("Usage:"),
+    });
   });
 });
 

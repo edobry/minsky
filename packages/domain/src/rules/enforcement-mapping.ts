@@ -894,7 +894,7 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
   {
     configPath: ".claude/hooks/session-start.ts",
     reason:
-      "Bootstraps remote session environments (bun install, gitleaks) — operational, not enforcement",
+      "Records the conversation's identity, hands a chat its note's goal and limits after a compaction, and bootstraps remote session environments (bun install, gitleaks) — operational and advisory, it denies nothing",
   },
   {
     configPath: ".claude/hooks/post-session-start.ts",
