@@ -66,6 +66,13 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
     differs:
       "The built-in value is 3. With it a review in 4 parts took 167 seconds, because the fourth part waited for one of the first three. The pod's memory peaked at 594 of 2560 MiB then, measured with 3 at a time, not with 5.",
   },
+  // A change that can delete files or data, or migrates a database, gets a second, fresh review
+  // before its approval counts. services/reviewer/src/diff-risk.ts says which changes those are.
+  // On: set value to "true".
+  // It is off until its cost is decided: one more full review for each such change, and the rule
+  // named 55 of 289 pull requests merged on one day. While it is off, every change gets one review.
+  // Only the exact word "true" switches it on: any other value leaves it off and logs a warning.
+  REVIEWER_SECOND_REVIEW: { value: "false" },
   ...each(
     { unset: "The claude program gets the pod's usual surroundings, in /tmp." },
     "CLAUDE_CONFIG_DIR",

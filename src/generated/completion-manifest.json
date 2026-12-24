@@ -6007,16 +6007,16 @@
             },
             {
               "name": "create",
-              "description": "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule \"Blocking operator Asks\".",
               "options": [
                 {
                   "flags": ["--waiter-id"],
-                  "description": "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
+                  "description": "When the answer gates all remaining work, or a Claude chat will act on it, generate a fresh UUID first, keep it and pass it here. It is used to look up the filing after a create timeout. Required when blocking.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--blocking"],
-                  "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand."
+                  "description": "Set true in Codex, or a chat without a waitCommand, when this operator decision gates all remaining work or a Claude chat will act on it. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand."
                 },
                 {
                   "flags": ["--title"],
@@ -6689,7 +6689,7 @@
                 },
                 {
                   "flags": ["--reset-evidence"],
-                  "description": "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope (\"model:fable\"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live; no supported automatic inventory source is verified.",
+                  "description": "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope (\"model:fable\"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live. The reading of the usage page that capacity reset-offers stored is reported beside it as resetOffers, with its age.",
                   "takesValue": true
                 },
                 {
@@ -6865,6 +6865,33 @@
                 }
               ],
               "commandId": "capacity.plans"
+            },
+            {
+              "name": "reset-offers",
+              "description": "The unused limit resets of the signed-in Claude account: how many, for the whole week or one model, and until when. Pass the text of the usage page, read by a browser tool without pressing anything, to store a new reading; pass nothing to report the stored one with its age. Records a use when the count drops. Uses no reset. Local only.",
+              "options": [
+                {
+                  "flags": ["--page-text"],
+                  "description": "The visible text of https://claude.ai/new#settings/usage, exactly as a browser tool returned it from a signed-in browser: not typed, shortened or summarized. Read the page only; press nothing on it. Only the part under the heading that lists limit resets is used, and none of the text is kept.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--failure"],
+                  "description": "Instead of pageText, when the page could not be read: stores that the offers are unknown and why. The earlier reading stays reported with its age.",
+                  "takesValue": true,
+                  "values": ["unreachable", "signed-out"]
+                },
+                {
+                  "flags": ["--read-at"],
+                  "description": "When the text was read (epoch ms). Default: now. A later time is refused.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--dry-run"],
+                  "description": "Read the text and show what would be stored, without storing it."
+                }
+              ],
+              "commandId": "capacity.reset-offers"
             },
             {
               "name": "wait",

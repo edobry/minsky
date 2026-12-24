@@ -13,6 +13,7 @@ import {
   dockerHas,
   inspect,
   installed,
+  listed,
   toolbox,
   type Plan,
   type Settings,
@@ -565,10 +566,12 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
       )
       // The rest of a cut-off write goes before the file itself, so that the record is last.
       .sort((a, b) => rank(a) - rank(b) || b.length - a.length);
-  const names = () =>
-    (mac.file(place.images)?.split("\n") ?? []).filter(
-      (name) => mac.read(["docker", "image", "ls", "--quiet", name]) !== ""
-    );
+  const there = (name: string) => mac.read(["docker", "image", "ls", "--quiet", name]) !== "";
+  const names = () => listed(mac, place.images).filter(there);
+  const kept = listed(mac, place.foundImages).filter(
+    (name) => !listed(mac, place.images).includes(name) && there(name)
+  );
+  const keeping = kept.length ? ` Keeps, as they were there before it: ${kept.join(", ")}` : "";
   const old = oldDatabase(mac, home);
   return {
     obstacles: found,
@@ -584,7 +587,7 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
       },
       ...(old && !old.handedTo ? [reopen(mac, old)] : []),
       {
-        name: "Remove the names it gave to images",
+        name: `Remove the names it gave to images. Deletes: ${names().join(", ") || "none"}.${keeping}`,
         done: () => names().length === 0,
         run: () => {
           mac.act(["docker", "image", "rm", ...names()]);

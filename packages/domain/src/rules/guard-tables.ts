@@ -84,21 +84,55 @@ function importedFrom(text: string, name: string, dir: string): string | null {
  * those of every list the table spreads in. A list that is written down but not
  * spread into the table is not part of it.
  *
- * Null when the folder has no table file. Not compared: which tools a guard's
- * matcher names, and whether the settings send those tools to the dispatcher.
+ * Null when the table cannot be read whole: the folder has no table file, or a
+ * list the table spreads in is imported from a file that is not there or does
+ * not hold that list (`unreadTableFiles` names which). A table read in part
+ * would answer "does not name this guard" for every guard of the missing list.
+ * Not compared: which tools a guard's matcher names, and whether the settings
+ * send those tools to the dispatcher.
  */
 export function dispatcherTable(read: ReadProjectFile, hooksDir: string): TableEntry[] | null {
-  const text = read(posix.join(hooksDir, DISPATCHER_TABLE_FILE));
-  if (text === null) return null;
+  const table = readDispatcherTable(read, hooksDir);
+  return table.unread.length > 0 ? null : table.entries;
+}
+
+/**
+ * The files of a dispatcher's table that could not be read, by project-relative
+ * path: the table file when it is not there, else each file a spread list is
+ * imported from that is not there or does not hold the list. Empty when the
+ * table was read whole.
+ */
+export function unreadTableFiles(read: ReadProjectFile, hooksDir: string): string[] {
+  return readDispatcherTable(read, hooksDir).unread;
+}
+
+/**
+ * What of a dispatcher's table could be read, and which of its files could not
+ * (`unreadTableFiles`). A guard among `entries` is registered whatever is
+ * unread; a guard that is not among them is known to be left out only when
+ * `unread` is empty.
+ */
+export function readDispatcherTable(
+  read: ReadProjectFile,
+  hooksDir: string
+): { entries: TableEntry[]; unread: string[] } {
+  const tableFile = posix.join(hooksDir, DISPATCHER_TABLE_FILE);
+  const text = read(tableFile);
+  if (text === null) return { entries: [], unread: [tableFile] };
   const body = listBody(text, DISPATCHER_TABLE_NAME);
-  if (body === null) return [];
+  if (body === null) return { entries: [], unread: [] };
   const spread = [...body.matchAll(/^[ \t]*\.\.\.(\w+),?[ \t]*$/gm)].map((match) => match[1] ?? "");
+  const unread: string[] = [];
   const families = spread.flatMap((name) => {
     const file = importedFrom(text, name, hooksDir);
-    const family = file === null ? null : read(file);
-    return entriesIn((family === null ? null : listBody(family, name)) ?? "");
+    // A list that is not imported from a relative path has no file to miss.
+    if (file === null) return [];
+    const family = read(file);
+    const list = family === null ? null : listBody(family, name);
+    if (list === null) unread.push(file);
+    return entriesIn(list ?? "");
   });
-  return [...families, ...entriesIn(body)];
+  return { entries: [...families, ...entriesIn(body)], unread: [...new Set(unread)] };
 }
 
 /**

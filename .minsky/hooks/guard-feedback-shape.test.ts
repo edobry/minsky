@@ -291,6 +291,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
       [
         "ask-routing-deferral-detector",
         "block-bulk-process-kill",
+        "block-live-cluster-deletion",
         "block-secret-file-read",
         // mt#4002: the five calibration-first guards now produce measurable text
         // through `renderProbe`. Before that they were absent from this receipt
@@ -342,6 +343,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "turn-end-retro-scan",
         "turn-end-unescalated-incident-scan",
         "turn-end-untaken-action-scan",
+        "turn-end-unwaited-ask-check",
         "turn-end-unwalked-task-scan",
         "wall-of-text-detector",
         // mt#2264. Present here while `INJECTION_ENABLED` is false, because
@@ -424,6 +426,8 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // Fixed body plus at most six PIDs (`pids.slice(0, 6)` then `…`) — the cap is
   // in `buildDenialReason`, so the message cannot grow with the kill's size.
   "block-bulk-process-kill": "capped",
+  // Fixed body around one command segment cut at 160 characters.
+  "block-live-cluster-deletion": "capped",
   "block-secret-file-read": "fixed",
   // The five calibration-first guards, newly visible to this receipt (mt#4002).
   // Until `renderProbe` existed they rendered nothing measurable, so none of
@@ -439,6 +443,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "cross-turn-hedge-detector": RENDER_PROBE_SAMPLE,
   "knowledge-acquisition-detector": RENDER_PROBE_SAMPLE, // researchTools joined, uncapped
   "turn-end-own-work-check": "capped", // at most 3 tasks, titles and question clipped
+  "turn-end-unwaited-ask-check": "capped", // at most 5 asks (MAX_NAMED_ASKS), fixed-length commands
   "operator-deferral-detector": "capped", // <=3 matches x 240-char contexts
   "operator-deferral-ask-surface": "capped", // same module, same renderer
   "operator-deferral-artifact-surface-pr": "capped", // same module, same renderer

@@ -131,6 +131,25 @@ automatic start back. It stays stopped, and it holds the state from before the m
 Backups and `backup.key` stay in the folder, and so does the image `minsky-backup:local`, because
 a restore needs all three.
 
+### Names of images
+
+`install` gives each image a name made from its content, such as `minsky-db:54d3b41c1953`, so two
+installations on one Mac that use the same image share the name. `remove` deletes only the names
+that its own installation made. A name that was there already when `install` wanted to give it
+stays. The plan lists both groups.
+
+**The limitation:** an installation does not know who started to use its names later. If you remove
+the older of two installations, the newer one loses the names they share. A record written before
+`install` noted whose a name is counts all its names as its own. After a removal, check the names
+that the other installation uses:
+
+```bash
+docker image inspect --format='{{.Id}}' minsky-db:TAG minsky-reviewer:TAG minsky-ops:TAG
+```
+
+A missing one can be given again with `docker tag IMAGE NAME`, as long as Docker still has the
+image.
+
 ## If the cluster's container is gone
 
 Docker keeps the database in the volume `local-minsky`, also when somebody deletes the container

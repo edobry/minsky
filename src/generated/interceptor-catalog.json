@@ -363,6 +363,40 @@
       "sourceFile": "block-github-mcp-pr-writes"
     },
     {
+      "guardName": "block-live-cluster-deletion",
+      "description": "Denies a command that would delete the live local cluster or its data: `minikube delete` without another profile named, removing or stopping its containers and volumes, the backup's containers and compose project, the old database containers, and the docker prunes.",
+      "failureClasses": ["corrupt-record"],
+      "provenance": [
+        ".minsky/hooks/block-live-cluster-deletion.ts",
+        ".minsky/rules/hook-files.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "block-live-cluster-deletion"
+    },
+    {
       "guardName": "block-nested-fork-dispatch",
       "description": "Denies an UNDECLARED nested `fork` dispatch — a subagent calling the Agent tool with `subagent_type: \"fork\"` while no live dispatch-intent declaration covers its session. A top-level fork from the main agent is unaffected.",
       "failureClasses": ["wrong-workspace"],
@@ -3017,6 +3051,41 @@
       "sourceFile": "negative-existence-claim-detector"
     },
     {
+      "guardName": "new-repository-branch-protection",
+      "description": "Tells the agent, in the turn that created a GitHub repository, the command that previews and applies the default-branch standard, with the new repository's name in it. It exists because a repository was created and pushed to for a day with no branch rule: the practice lived only in another repository's settings. Sees a GitHub MCP create call and a gh repo create command; never refuses, and does not see a repository made on the website or by a fork.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/new-repository-branch-protection.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "new-repository-branch-protection"
+    },
+    {
       "guardName": "new-surface-design-pass",
       "description": "Records when a PR ADDS a user-facing render-path surface and no design skill ran in the conversation that wrote it. The judgment half of mt#2421, whose check asks whether an artifact EXISTS and returns the same answer either way on whether anyone LOOKED: PR #2942 shipped two browser screenshots, a served branch with asserted health identity, and a reproduce recipe, and the pane had no padding. The screenshots were checked against the spec's criteria, and its only aesthetic criterion was conformance-shaped, which is satisfiable by reading class names. Keys on a `Skill` tool_use rather than on self-reported diligence, because the agent authoring the spec is the agent verifying it.",
       "failureClasses": ["unfounded-claim"],
@@ -5020,6 +5089,45 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "turn-end-untaken-action-scan"
+    },
+    {
+      "guardName": "turn-end-unwaited-ask-check",
+      "description": "Holds the turn once when a chat stops while an ask it filed is open with the operator and no background wait for it runs, and names the command to start. For an ask without a usable receipt it names a wait whose answer cannot be claimed. Keyed on the ask table and the Stop input.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/turn-end-unwaited-ask-check.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "turn-end-unwaited-ask-check"
     },
     {
       "guardName": "turn-end-unwalked-task-scan",

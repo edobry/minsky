@@ -63,6 +63,7 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "capacity.promotion",
   "capacity.promotions",
   "capacity.plans",
+  "capacity.reset-offers",
   "capacity.wait",
   "capacity.pace-plan",
   "capacity.pace",

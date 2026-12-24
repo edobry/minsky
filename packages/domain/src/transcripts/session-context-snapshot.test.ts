@@ -196,6 +196,19 @@ describe("turnLineToBlock — compaction + model extraction (mt#3260)", () => {
   });
 });
 
+describe("turnLineToBlock — a message typed while the chat worked (mt#5947)", () => {
+  test("gives no block for it: the view shows it from its attachment row, not twice", () => {
+    const queued = {
+      type: "attachment",
+      uuid: "line-7",
+      timestamp: "2026-01-01T10:00:00.000Z",
+      attachment: { type: "queued_command", prompt: "use blue", origin: { kind: "human" } },
+    };
+
+    expect(turnLineToBlock("chat-1", 7, queued)).toBeNull();
+  });
+});
+
 describe("dispatchBriefHeadBlock — the pinned turn 0 (mt#4909)", () => {
   /**
    * A subagent transcript's opening line, in the shape the real one has.

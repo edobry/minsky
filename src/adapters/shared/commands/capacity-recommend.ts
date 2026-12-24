@@ -92,6 +92,15 @@ import {
 import { planInForce, type StoredPacePlan } from "@minsky/domain/capacity/pace-plan";
 import { createFilePacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
 import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
+import {
+  fileResetOfferLookup,
+  summarizeResetOffers,
+} from "@minsky/domain/capacity/reset-offer-assessment";
+import {
+  storedResetOffers,
+  type ResetOfferLookup,
+  type ResetOfferReport,
+} from "@minsky/domain/capacity/reset-offer-reading";
 import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
 import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
@@ -156,6 +165,12 @@ export interface RecommendCommandDeps {
    * names no plan.
    */
   readonly pacePlans?: (accountBinding: string) => Promise<readonly StoredPacePlan[]>;
+  /**
+   * The stored reading of one account's unused limit resets, named by its derived binding token.
+   * Optional: without it the response carries no resetOffers block. The block is context for the
+   * chat that asks; the ranking and the reset strategy do not read it.
+   */
+  readonly resetOffers?: ResetOfferLookup;
   /**
    * The Claude chats and workers active on this machine (mt#5588). Optional: without it the
    * response carries no running-work block. A failure is reported as unknown running work.
@@ -530,6 +545,22 @@ async function paceBasis(
   }
 }
 
+/**
+ * The stored reading of the Claude account's unused limit resets, with its age. Read by the
+ * account's own derived binding; a store that fails is reported as `unavailable` and the
+ * recommendation is still served. Undefined without a store or an assessed Claude account.
+ */
+async function claudeResetOffers(
+  deps: RecommendCommandDeps,
+  gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
+  assessedAt: number
+): Promise<ResetOfferReport | undefined> {
+  const claude = gathered.find((g) => g.handle === CLAUDE);
+  if (deps.resetOffers === undefined || claude === undefined) return undefined;
+  const accountBinding = accountBindingFor(claude.provider, claude.value.snapshot.accountRef);
+  return storedResetOffers(deps.resetOffers, accountBinding, assessedAt);
+}
+
 /** The stored readings that can show a used reset (mt#6106); null when none counts or it fails. */
 async function readingsSinceConfirmed(
   deps: RecommendCommandDeps,
@@ -867,14 +898,16 @@ async function adviseFromLocal(
   const blocks =
     promotions &&
     Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
+  const detail = input.detail === true;
+  const stored = await claudeResetOffers(deps, gathered, assessedAt);
+  const resetOffers = stored === undefined || detail ? stored : summarizeResetOffers(stored);
   const withPromotions = <T extends object>(r: T) => ({
-    ...r,
-    ...(blocks === undefined ? {} : { promotions: blocks }),
+    ...(blocks === undefined ? r : { ...r, promotions: blocks }),
+    ...(resetOffers === undefined ? {} : { resetOffers }),
     ...(pacePlan === undefined ? {} : { pacePlan }),
   });
   if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
   const result = withWaitCommand(withResetHint(explainResetBacked(built, usual), strategy));
-  const detail = input.detail === true;
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
     response: {
@@ -912,10 +945,12 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
 
 /**
  * The command's own deps. Reading the running work is added here, not above: the delegation offer
- * script shares the deps above and prints none of it, so it would only wait for the read.
+ * script shares the deps above and prints none of it, so it would only wait for the read. The
+ * stored reading of unused limit resets is added here for the same reason.
  */
 const liveCommandDeps = (base: RecommendCommandDeps): RecommendCommandDeps => ({
   ...base,
+  resetOffers: (accountBinding) => fileResetOfferLookup(defaultCapacityStateDir())(accountBinding),
   runningWork: async () =>
     summarizeRunningWork(
       await readRecentTranscripts(

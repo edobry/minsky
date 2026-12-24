@@ -98,6 +98,29 @@ export const STANDALONE_GUARD_CANARIES: StandaloneGuardCanary[] = [
     },
   },
   {
+    // Injection observer: `warn` is the additionalContext-shaped expectation.
+    guardName: "new-repository-branch-protection",
+    effects: [advisoryEffect()],
+    expects: "warn",
+    check: async () => {
+      const { run, PROTECT_COMMAND } = await import(
+        "../../.minsky/hooks/new-repository-branch-protection"
+      );
+      // A GitHub MCP create call whose result names the new repository. Empty env so an
+      // override in the ambient environment cannot silence the canary. No fs, no network.
+      const told = run(
+        {
+          tool_name: "mcp__github__create_repository",
+          tool_input: { name: "canary" },
+          tool_response: { html_url: "https://github.com/canary-owner/canary" },
+          session_id: "canary",
+        } as never,
+        { env: {} }
+      );
+      return told !== null && told.includes(`${PROTECT_COMMAND} canary-owner/canary`);
+    },
+  },
+  {
     guardName: "block-git-gh-cli",
     effects: [enforcementEffect()],
     expects: "deny",

@@ -546,7 +546,7 @@ asks_wait-for-response
 attention_report
 authorship_get authorship_recompute
 capacity_assess capacity_pace capacity_pace-plan capacity_plans capacity_promotion
-capacity_promotions capacity_recommend capacity_wait
+capacity_promotions capacity_recommend capacity_reset-offers capacity_wait
 changeset_get changeset_info changeset_list changeset_search
 compile
 config_credentials_add config_credentials_list config_credentials_recheck config_credentials_remove
@@ -1577,7 +1577,7 @@ export function resolveGitDir(repoDir: string, fs: MergeDetectFs = DEFAULT_FS): 
  * consumer runs against a pseudo-root). Invalid candidates are skipped and
  * the walk continues upward.
  */
-function isRepoRootCandidate(dir: string, fs: MergeDetectFs): boolean {
+export function isRepoRootCandidate(dir: string, fs: MergeDetectFs = DEFAULT_FS): boolean {
   const dotGit = join(dir, ".git");
   if (!fs.existsSync(dotGit)) {
     return false;
