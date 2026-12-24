@@ -6423,7 +6423,7 @@
               "options": [
                 {
                   "flags": ["--workspace"],
-                  "description": "Workspace directory to run validation in. When omitted (and no task/sessionId), defaults to the current working directory.",
+                  "description": "Workspace directory to run validation in. When omitted, the session folder of `task`/`sessionId`, or without them the current working directory. Beside `task` or `sessionId` it names a folder inside that session: a relative path is taken from the session folder (`packages/domain` is `<session folder>/packages/domain`), and a path that leads outside the session is refused. Without them a relative path is taken from the server's own folder, the main checkout over MCP.",
                   "takesValue": true
                 },
                 {
@@ -6441,11 +6441,11 @@
             },
             {
               "name": "typecheck",
-              "description": "Run TypeScript type checker and return structured results. By default covers the root tsconfig, every self-typechecking sub-workspace (e.g. services/reviewer), src/cockpit/web (the cockpit frontend's own project, mt#2424), AND every standalone tsconfig project the root package.json typechecks via a `typecheck:*` script (tsconfig.hooks.json, tsconfig.scripts.json — mt#3183), so a clean result means the same set CI checks. Pass `workspace` to typecheck a single directory only (error `file` paths are then relative to THAT workspace, not the overall root — multi-workspace mode's `file` paths are root-relative). Pass `task` or `sessionId` to run against a session workspace.",
+              "description": "Run TypeScript type checker and return structured results. By default covers the root tsconfig, every self-typechecking sub-workspace (e.g. services/reviewer), src/cockpit/web (the cockpit frontend's own project, mt#2424), AND every standalone tsconfig project the root package.json typechecks via a `typecheck:*` script (tsconfig.hooks.json, tsconfig.scripts.json — mt#3183), so a clean result means the same set CI checks. Pass `workspace` to typecheck a single directory only (error `file` paths are then relative to THAT workspace, not the overall root — multi-workspace mode's `file` paths are root-relative). Pass `task` or `sessionId` to run against a session workspace; `workspace` beside them is a directory inside that session, and one outside it is refused.",
               "options": [
                 {
                   "flags": ["--workspace"],
-                  "description": "Specific workspace directory to typecheck (uses that directory's tsconfig.json). When omitted, typechecks the root tsconfig AND every workspace (packages/*, services/*) that declares its own `typecheck` script, reporting per-workspace errors.",
+                  "description": "Specific workspace directory to typecheck (uses that directory's tsconfig.json). When omitted, typechecks the root tsconfig AND every workspace (packages/*, services/*) that declares its own `typecheck` script, reporting per-workspace errors. Beside `task` or `sessionId` it names a folder inside that session: a relative path is taken from the session folder (`packages/domain` is `<session folder>/packages/domain`), and a path that leads outside the session is refused. Without them a relative path is taken from the server's own folder, the main checkout over MCP.",
                   "takesValue": true
                 },
                 {
