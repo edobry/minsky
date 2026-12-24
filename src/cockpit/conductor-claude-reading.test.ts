@@ -377,6 +377,49 @@ describe("handler", () => {
     expect(out.headers["cache-control"]).toBe("no-store");
   });
 
+  test("adds the stored reading of unused limit resets, with its age", async () => {
+    const binding = "0123456789abcdef";
+    const assessed = {
+      ...assessment(),
+      resets: { accountBinding: binding },
+    } as unknown as ProviderAssessment;
+    const zero = {
+      kind: "known" as const,
+      readAt: assessed.assessedAt - 60_000,
+      source: "claude-usage-page",
+      offers: [],
+    };
+    const asked: string[] = [];
+    const handler = createConductorClaudeReadingHandler({
+      mainPort: MAIN_PORT,
+      identityPolicy: policy,
+      assess: async () => assessed,
+      resetOffers: async (accountBinding) => {
+        asked.push(accountBinding);
+        return { latest: zero, lastKnown: zero, uses: [] };
+      },
+    });
+    const { res, out } = fakeRes();
+    await handler(localReq() as never, res);
+    expect(out.status).toBe(200);
+    expect(asked).toEqual([binding]);
+    expect((out.body as { resetOffers?: unknown }).resetOffers).toMatchObject({
+      status: "current",
+      reading: { count: 0, ageMs: 60_000, stale: false },
+    });
+  });
+
+  test("without a store of readings the result carries none", async () => {
+    const handler = createConductorClaudeReadingHandler({
+      mainPort: MAIN_PORT,
+      identityPolicy: policy,
+      assess: async () => assessment(),
+    });
+    const { res, out } = fakeRes();
+    await handler(localReq() as never, res);
+    expect(out.body).not.toHaveProperty("resetOffers");
+  });
+
   test("an unavailable reading is a fixed 503", async () => {
     const handler = createConductorClaudeReadingHandler({
       mainPort: MAIN_PORT,
