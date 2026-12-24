@@ -1,0 +1,118 @@
+/**
+ * The verdict's second line about the run-out: whether it is the plan's intent and what holds
+ * after it, or why the page cannot say which level runs out first. An order between the two
+ * weeks is said only when their ranges allow it.
+ */
+import { RESET_WORDS, UNREAD, resetUnread, type PaceRead, type WhenAt } from "./conductor-plan";
+import { levelOf, readLevel, scenarioOf, type VerdictPoint } from "./conductor-plan-facts";
+import {
+  isGap,
+  momentLong,
+  rangeWords,
+  unknownWith,
+  why,
+  type Clock,
+} from "./conductor-plan-format";
+import { FULL, LEVEL_NAMES } from "./conductor-plan-levels";
+import { overlapOf, runsOutFirst } from "./conductor-plan-order";
+
+/**
+ * Why the page cannot say which level runs out first, or when. Null when it can say, and when
+ * the read's answer is that none runs out before it renews.
+ */
+export function runOutGap(read: PaceRead): string | null {
+  const { endsFirst } = read;
+  if (!endsFirst.known) {
+    return isGap(endsFirst.reason)
+      ? `Which level runs out first is ${unknownWith(endsFirst.reason)}.`
+      : null;
+  }
+  const own = levelOf(read, endsFirst.value);
+  const name = LEVEL_NAMES[endsFirst.value];
+  if (own?.state === "unknown") return `${name} ends first; when is ${unknownWith(own.reason)}.`;
+  return own?.state === "read" && own.emptyAt.state === "unknown"
+    ? `${name} ends first; when is ${unknownWith(own.emptyAt.reason)}.`
+    : null;
+}
+
+/** Both weeks may run out at once: their times, and what holds once the shared week is gone. */
+function overlapWords(
+  overlap: { other: "shared-week" | "fable-week" | "five-hour"; range: WhenAt },
+  renews: string | null,
+  clock: Clock
+): string[] {
+  const { other, range } = overlap;
+  const parts = [
+    `${FULL[other].then} ${rangeWords(range, clock, true)}: both run out in these times, and which comes first can't be told.`,
+  ];
+  if (renews) {
+    parts.push(`After the week is used up, nothing can work until it renews ${renews}.`);
+  }
+  return parts;
+}
+
+/** Whether the run-out is the plan's intent, and what happens after it. */
+export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): string[] {
+  const first = read.endsFirst.known ? read.endsFirst.value : null;
+  const runsOut = point?.kind === "runs-out" ? point : null;
+  const gap = runsOut ? null : runOutGap(read);
+  if (gap) return [gap];
+  // The level the verdict names. It is another one than the level that ends first when that
+  // level's own time is not known; only a level already at its end is still spoken of then.
+  const named = runsOut?.level ?? null;
+  const atItsEnd = first !== null && readLevel(read, first)?.emptyAt.state === "reached";
+  const level = (named === null || atItsEnd ? first : named) ?? named;
+  if (level === null) return [];
+  const { plan } = read;
+  const planned =
+    "targets" in plan &&
+    plan.targets.some((target) => target.level === level && target.percent >= 100);
+  let intent = planned ? "That is planned." : "The plan does not set that.";
+  if (plan.state === "unread") intent = `Whether the plan sets that is ${unknownWith(UNREAD)}.`;
+  const parts = [intent];
+  const shared = readLevel(read, "shared-week");
+  const renews = shared ? momentLong(shared.renewsAt, clock) : null;
+  const overlap = level === first ? overlapOf(read) : null;
+  if (overlap) {
+    parts.push(...overlapWords(overlap, renews, clock));
+    if (resetUnread(read)) parts.push(`Whether a reset is left is ${unknownWith(UNREAD)}.`);
+    return parts;
+  }
+  if (level === "shared-week") {
+    if (!renews) return parts;
+    parts.push(
+      runsOut?.open
+        ? `At the slow pace the week renews first; if it is used up, nothing can work until it renews ${renews}.`
+        : `After that nothing can work until the week renews ${renews}.`
+    );
+    if (resetUnread(read)) parts.push(`Whether a reset is left is ${unknownWith(UNREAD)}.`);
+    return parts;
+  }
+  if (level === "five-hour") {
+    const window = readLevel(read, level);
+    if (window) parts.push(`Work pauses until it renews ${momentLong(window.renewsAt, clock)}.`);
+    return parts;
+  }
+  const next = read.reset.state === "none" ? null : RESET_WORDS[read.reset.state].next;
+  if (next) parts.push(next);
+  else if (runsOutFirst(read)) parts.push("After that only other models can work.");
+  if (resetUnread(read)) {
+    // With the reset unknown, so is which forecast of the week's end holds.
+    parts.push(
+      `Whether a reset comes next and when the week is used up are unknown: ${why(UNREAD)}.`
+    );
+    return parts;
+  }
+  const weekEnds = scenarioOf(read).empty;
+  if (weekEnds.state === "at" && renews) {
+    const when = rangeWords(weekEnds, clock, true);
+    parts.push(
+      weekEnds.open
+        ? `The week is used up ${when}; at the slow pace it renews first, ${renews}.`
+        : `The week is used up ${when}; after that nothing can work until it renews ${renews}.`
+    );
+  } else if (weekEnds.state === "unknown") {
+    parts.push(`When the week is used up is ${unknownWith(weekEnds.reason)}.`);
+  }
+  return parts;
+}

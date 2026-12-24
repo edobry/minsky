@@ -7,25 +7,17 @@
  */
 import type { PaceRead } from "./conductor-plan";
 import {
+  drawnWeek,
   isOld,
-  lastResetUse,
   planEndPercent,
   readLevel,
   resetPending,
+  resetUseThisWeek,
   scenarioOf,
   todayLimit,
   verdictPoint,
 } from "./conductor-plan-facts";
-import {
-  about,
-  isMidnight,
-  midOf,
-  moment,
-  pct,
-  rangeWords,
-  spanShort,
-  type Clock,
-} from "./conductor-plan-format";
+import { isMidnight, midOf, moment, pct, pictureTime, type Clock } from "./conductor-plan-format";
 
 export type Pt = readonly [at: number, percent: number];
 export type PictureLabel = { at: number; percent: number; lines: [string, string] };
@@ -50,7 +42,6 @@ type Drawn = Extract<Picture, { state: "drawn" }>;
 
 const HOUR = 3_600_000;
 const HALF_HOUR = HOUR / 2;
-const WEEK = 7 * 24 * HOUR;
 const MAX_LABELS = 3;
 
 /** The height of a line at a time. Where the line falls or steps, the value after it. */
@@ -68,13 +59,6 @@ function lastAtOrBefore(line: readonly Pt[], at: number): number {
   let index = -1;
   for (const [position, [time]] of line.entries()) if (time <= at) index = position;
   return index;
-}
-
-type Week = readonly [from: number, to: number];
-/** The newest reset used within the week drawn. One used in an earlier week is not on it. */
-function resetUseWithin(read: PaceRead, [from, to]: Week) {
-  const used = lastResetUse(read);
-  return used && used.at >= from && used.at <= to ? used : null;
 }
 
 /** The readings, with each used reset drawn as a fall at its own time. */
@@ -105,7 +89,7 @@ function planLine(read: PaceRead, from: number, to: number): Pt[] | null {
   const afterReset =
     reset.state !== "none" && reset.sharedPercentAfter.known
       ? reset.sharedPercentAfter.value
-      : (resetUseWithin(read, [from, to])?.sharedAfter ?? null);
+      : (resetUseThisWeek(read)?.sharedAfter ?? null);
   let start = course.startsAt;
   let previous = course.startPercent.known ? course.startPercent.value : firstDay.limitPercent;
   for (const day of course.days) {
@@ -194,7 +178,7 @@ function bandOf(read: PaceRead, to: number): Drawn["band"] {
   return { fast: [start, [to, planEnd - leastPoints]], slow: [start, [to, planEnd - mostPoints]] };
 }
 
-function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"], week: Week): PictureLabel[] {
+function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"]): PictureLabel[] {
   const labels: PictureLabel[] = [];
   const point = verdictPoint(read);
   const shared = readLevel(read, "shared-week");
@@ -206,7 +190,7 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"], week: Week)
       ? {
           at: midOf(weekEnds),
           percent: 100,
-          lines: ["week used up", about(midOf(weekEnds), clock)],
+          lines: ["week used up", pictureTime(weekEnds, clock)],
         }
       : null;
   if (point?.kind === "last-reading") {
@@ -226,7 +210,7 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"], week: Week)
     labels.push({ at: point.at, percent: point.percent, lines });
   } else if (point?.kind === "runs-out") {
     // An open range is labelled at its earliest time, as "not before": it has no middle.
-    const when = point.wide ? spanShort(point.range, clock) : rangeWords(point.range, clock);
+    const when = pictureTime(point.range, clock);
     const names = { "fable-week": "Fable runs out", "five-hour": "5-hour window full" } as const;
     labels.push(
       point.level === "shared-week"
@@ -234,7 +218,7 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"], week: Week)
         : { at: point.at, percent: used, lines: [names[point.level], when] }
     );
   }
-  const usedReset = resetUseWithin(read, week);
+  const usedReset = resetUseThisWeek(read);
   const { reset } = read;
   // The fall of a reset still to come is in the band; it is labelled unless the verdict's own
   // point already stands at it (Fable running out is the moment for the reset).
@@ -254,8 +238,7 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"], week: Week)
     } else if (when.state === "at" && point.level === "shared-week") {
       // An open range is labelled at its earliest time, as the Reset row words it.
       const at = when.open ? when.earliest : midOf(when);
-      const words = when.open ? rangeWords(when, clock) : about(at, clock);
-      labels.push({ at, percent: after, lines: ["reset", words] });
+      labels.push({ at, percent: after, lines: ["reset", pictureTime(when, clock)] });
     }
   }
   if (point?.kind === "paused-until") {
@@ -264,8 +247,7 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"], week: Week)
     if (reached.state === "at" && limit !== null) {
       // An open range is labelled at its earliest time, as "not before": it has no middle.
       const at = reached.open ? reached.earliest : midOf(reached);
-      const words = reached.open ? rangeWords(reached, clock) : about(at, clock);
-      labels.push({ at, percent: limit, lines: ["today's limit", words] });
+      labels.push({ at, percent: limit, lines: ["today's limit", pictureTime(reached, clock)] });
     }
   } else if (point?.kind === "runs-out" && point.level !== "shared-week") {
     const week = weekLabel();
@@ -284,11 +266,10 @@ function midnightsBetween(from: number, to: number, clock: Clock): number[] {
 }
 
 export function pictureOf(read: PaceRead, clock: Clock): Picture {
-  const shared = readLevel(read, "shared-week");
   const renewal = read.forecast.inputs.renewsAt;
-  const to = shared?.renewsAt ?? (renewal.known ? renewal.value : null);
-  if (to === null) return { state: "none", reason: renewal.known ? "no-readings" : renewal.reason };
-  const from = to - WEEK;
+  const week = drawnWeek(read);
+  if (!week) return { state: "none", reason: renewal.known ? "no-readings" : renewal.reason };
+  const [from, to] = week;
   const band = bandOf(read, to);
   const { plan } = read;
   const kept =
@@ -305,7 +286,7 @@ export function pictureOf(read: PaceRead, clock: Clock): Picture {
     plan: planLine(read, from, to),
     band,
     keptAbove: kept,
-    labels: labelsOf(read, clock, band, [from, to]),
+    labels: labelsOf(read, clock, band),
     midnights: midnightsBetween(from, to, clock),
   };
 }
