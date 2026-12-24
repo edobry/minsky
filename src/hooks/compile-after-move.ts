@@ -25,6 +25,9 @@
  * A failed compile is never silent. With `CI` set it fails the step. Elsewhere it prints the
  * command to run by hand and exits 0: git has moved the checkout by then, and a failing hook would
  * not move it back.
+ *
+ * Where the packages are not installed, nothing is compiled and the message says to install
+ * (`packagesNotInstalled`). That is never a failure, with `CI` set either.
  */
 
 import { spawnSync } from "child_process";
@@ -172,6 +175,12 @@ export function reportCompile(
   print: (line: string) => void
 ): number {
   if (!result) return 0;
+  // A new worktree has no packages yet: the checkout succeeds, in CI too. Its generated files are
+  // the committed ones, and the install compiles.
+  if (result.notInstalled) {
+    print(`Minsky: ${result.detail}`);
+    return 0;
+  }
   if (result.ok && result.skipped) {
     // The exit code stays 0, as the compile's own does: only the message says it.
     print("");

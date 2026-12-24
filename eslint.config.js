@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import js from "@eslint/js";
 import tsEslint from "@typescript-eslint/eslint-plugin";
 import tsParser from "@typescript-eslint/parser";
@@ -918,6 +919,50 @@ export default [
     rules: {
       "no-undef": "off", // TypeScript handles this better
     },
+  },
+  {
+    // The shared package's modules are loaded by the compile too (mt#6358).
+    files: ["packages/shared/src/**/*.ts"],
+    ignores: ["**/*.test.ts"],
+    rules: {
+      "import/no-extraneous-dependencies": [
+        "error",
+        { packageDir: [fileURLToPath(new URL("./packages/shared", import.meta.url))] },
+      ],
+      "import/no-unresolved": ["error", { commonjs: true }],
+    },
+    settings: { "import/resolver": { typescript: true, node: true } },
+  },
+  {
+    // The domain modules the compile loads may import only what `packages/domain/package.json`
+    // declares. `compile-declared-imports.test.js` fails when the compile loads a module that
+    // these two lists leave out.
+    // Without an install, Bun fetches the newest version of an undeclared package instead of the
+    // one in `bun.lock`, and an undeclared `js-yaml` rewrote 30 generated files that way
+    // (mt#6358).
+    files: [
+      "packages/domain/src/compile/**/*.ts",
+      "packages/domain/src/rules/**/*.ts",
+      "packages/domain/src/definitions/**/*.ts",
+      "packages/domain/src/errors/**/*.ts",
+      "packages/domain/src/schemas/error.ts",
+      "packages/domain/src/configuration/parse-config-text.ts",
+      "packages/domain/src/configuration/sources/local-files.ts",
+      "packages/domain/src/utils/git-exec.ts",
+      "packages/domain/src/utils/logger.ts",
+      "packages/domain/src/workspace.ts",
+    ],
+    ignores: ["**/*.test.ts"],
+    rules: {
+      "import/no-extraneous-dependencies": [
+        "error",
+        // Resolved from this file, so that the folder linted from does not matter.
+        { packageDir: [fileURLToPath(new URL("./packages/domain", import.meta.url))] },
+      ],
+      // The rule above passes over a name that resolves to nothing: this one reports it.
+      "import/no-unresolved": ["error", { commonjs: true }],
+    },
+    settings: { "import/resolver": { typescript: true, node: true } },
   },
   {
     files: ["src/utils/logger.ts"],
