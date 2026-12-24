@@ -67,6 +67,7 @@ import {
   findRepoRoot,
   isRepoRootCandidate,
   deriveHookRepoRoot,
+  MIN_DERIVED_BUDGET_MS,
 } from "./types";
 import type { ToolHookInput, HostCapInfo, MergeDetectFs } from "./types";
 import { recordFireLogEntry, classifyOverride } from "./fire-log";
@@ -225,6 +226,9 @@ const DEFAULT_BUDGETS = deriveBudgets(DEFAULT_HOST_CAP_SEC);
 let GIT_TIMEOUT_MS = DEFAULT_BUDGETS.gitTimeoutMs;
 let FETCH_TIMEOUT_MS = DEFAULT_BUDGETS.fetchTimeoutMs;
 let OVERALL_BUDGET_MS = DEFAULT_BUDGETS.overallBudgetMs;
+
+/** `detectDefaultRemoteBranch` runs up to this many probes, each bounded by `GIT_TIMEOUT_MS`. */
+const DEFAULT_BRANCH_PROBES = 4;
 
 /**
  * Reassign the module-level budget constants from a host cap (in seconds).
@@ -457,7 +461,7 @@ export function listCommitsAhead(
 /**
  * Run the branch-freshness check.
  *
- * `repoDir`: the working directory to run git in (from `input.cwd`)
+ * `repoDir`: the folder to run git in, as `resolveCallWorkspace` chose it
  * `branch`: optional override for the current branch name (defaults to HEAD)
  * `hookStart`: optional timestamp marking when the hook began. When provided,
  * the check enforces the overall wall-clock budget and short-circuits with a
@@ -546,8 +550,7 @@ export function checkBranchFreshness(
     };
   }
 
-  // detectDefaultRemoteBranch may run up to 4 sub-probes — guard with budget
-  if (overBudget(GIT_TIMEOUT_MS * 4)) {
+  if (overBudget(GIT_TIMEOUT_MS * DEFAULT_BRANCH_PROBES)) {
     return {
       blocked: false,
       aheadCount: 0,
@@ -850,10 +853,12 @@ export function localBranchContainsMain(
 // guarded tool call has nothing pending that a merge could clobber) and
 // merging `mainRef` into the current branch applies with NO conflicts,
 // perform the merge inline and let the original tool call proceed. The
-// merge commit is LOCAL ONLY — this hook never pushes; the guarded tool's
-// own push step (session_commit always pushes; session_pr_create /
-// session_pr_edit push as part of their own rebase-on-main step) carries
-// the merge commit to origin/<branch>.
+// merge commit is LOCAL ONLY — this hook never pushes. `session_commit`
+// pushes it (also on a clean tree, as a pending push), and
+// `session_pr_create` pushes the branch before it opens the pull request
+// (`ensureBranchPushedForPr`). `session_pr_edit` changes only the title and
+// body through the forge API and pushes nothing, so a merge made for that
+// call stays local until a later push.
 //
 // IMPORTANT — clean tree does NOT itself guarantee a conflict-free merge.
 // The conflicts this guard exists to catch are between two commit
@@ -1144,26 +1149,72 @@ export type CallWorkspace =
 /** Ids and `ws#12` / `mt#12` forms. Keeps paths and option-like text out of a command line. */
 const WORKSPACE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._#-]*$/;
 
-/** Ask Minsky for a workspace folder. The only way to map a task, a `ws#N` or a partial id. */
-function lookUpWorkspace(args: string[]): { repoDir: string } | { why: string } {
+/**
+ * The longest the lookup may take: the latest point at which the freshness comparison can still
+ * start. `checkBranchFreshness` skips it unless `GIT_TIMEOUT_MS * DEFAULT_BRANCH_PROBES` of
+ * `OVERALL_BUDGET_MS` is left. Both budgets come from `deriveBudgets` (`./types`), applied to this
+ * hook's `timeout` in `.claude/settings.json`: 15 s gives 9000 - 4 * 1530 = 2880 ms. The fetch and
+ * two small probes run in the same window, so a lookup near this limit can still leave too little
+ * time, and the result then says that the check was skipped.
+ */
+function lookupTimeoutMs(): number {
+  return Math.max(
+    MIN_DERIVED_BUDGET_MS,
+    OVERALL_BUDGET_MS - GIT_TIMEOUT_MS * DEFAULT_BRANCH_PROBES
+  );
+}
+
+const NO_REPOSITORY = "the lookup named no repository on this machine";
+
+/** Run a `minsky session` command and read its JSON answer. */
+function askMinsky(args: string[]): { answer: Record<string, unknown> } | { why: string } {
   // The CLI finds its project by its folder, and the shell can stand anywhere.
   const cwd = deriveHookRepoRoot();
-  // Boot of the CLI plus its 2s limit for a database connection.
-  const timeout = GIT_TIMEOUT_MS * 2;
-  const result = execWithPath(["minsky", "session", "dir", "--json", ...args], { cwd, timeout });
+  const timeout = lookupTimeoutMs();
+  const command = ["minsky", "session", ...args];
+  const result = execWithPath(command, { cwd, timeout });
   if (result.timedOut) return { why: `the lookup took longer than ${timeout} ms` };
   if (result.exitCode !== 0) {
-    return { why: `\`minsky session dir\` ended with exit code ${result.exitCode}` };
+    return { why: `\`minsky session ${args[0]}\` ended with exit code ${result.exitCode}` };
   }
-  let directory: unknown;
   try {
-    directory = JSON.parse(result.stdout).directory;
+    const answer: unknown = JSON.parse(result.stdout);
+    if (answer && typeof answer === "object") return { answer: { ...answer } };
   } catch {
     // intentional-swallow: unreadable output is reported below as a lookup without an answer.
   }
-  return typeof directory === "string" && isRepoRootCandidate(directory)
-    ? { repoDir: directory }
-    : { why: "the lookup named no repository on this machine" };
+  return { why: NO_REPOSITORY };
+}
+
+function asRepoDir(folder: unknown): { repoDir: string } | { why: string } {
+  return typeof folder === "string" && isRepoRootCandidate(folder)
+    ? { repoDir: folder }
+    : { why: NO_REPOSITORY };
+}
+
+/** The folder of a `ws#N` or a partial id. */
+function lookUpById(sessionId: string): { repoDir: string } | { why: string } {
+  const found = askMinsky(["dir", "--json", sessionId]);
+  return "why" in found ? found : asRepoDir(found.answer["directory"]);
+}
+
+/**
+ * The folder of a task's workspace, only if the task has exactly one. `session dir --task` picks
+ * one of several without saying so, while `session_commit` refuses such a call, so the list is read.
+ */
+function lookUpByTask(task: string): { repoDir: string } | { why: string } {
+  const found = askMinsky(["list", "--json", "--task", task]);
+  if ("why" in found) return found;
+  const sessions = found.answer["sessions"];
+  if (!Array.isArray(sessions)) return { why: NO_REPOSITORY };
+  if (sessions.length === 0) return { why: "no workspace was found for this task" };
+  if (sessions.length > 1) {
+    return {
+      why: `${sessions.length} workspaces exist for this task, so it does not say which one. Pass \`sessionId\``,
+    };
+  }
+  const id: unknown = sessions[0]?.sessionId;
+  return asRepoDir(typeof id === "string" ? sessionWorkspaceDir(id) : null);
 }
 
 /**
@@ -1181,7 +1232,7 @@ export function resolveCallWorkspace(input: ToolHookInput): CallWorkspace {
     }
     const folder = field === "sessionId" ? sessionWorkspaceDir(value) : null;
     if (folder && isRepoRootCandidate(folder)) return { kind: "named", repoDir: folder };
-    const found = lookUpWorkspace(field === "task" ? ["--task", value] : [value]);
+    const found = field === "task" ? lookUpByTask(value) : lookUpById(value);
     return "why" in found ? { kind: "not-found", named, ...found } : { kind: "named", ...found };
   }
   return { kind: "unnamed", repoDir: findRepoRoot(input.cwd) };
@@ -1228,12 +1279,13 @@ if (import.meta.main) {
     },
     /**
      * mt#3920 — clean-run evidence for guard-health's recovery join, and only where this
-     * guard actually compared the branch. Left UNSET at the two exits above the
-     * comparison (an unguarded tool, and the MINSKY_SKIP_FRESHNESS override): neither
-     * says anything about whether the probe works. The two exits below pass
-     * `result.comparisonRan === true ? "decided" : "crashed"` — the budget-exhausted
-     * fallback returns a `mainRef` without ever running `listCommitsAhead`, so it looks
-     * exactly like a completed evaluation from the outside.
+     * guard actually compared the branch. Left UNSET at the exits for an unguarded tool and
+     * for the MINSKY_SKIP_FRESHNESS override: neither says anything about whether the probe
+     * works. The exit for a workspace that was not found passes `"crashed"`: the call should
+     * have been judged and was not, so it must not count as a clean run. The two exits after
+     * the comparison pass `result.comparisonRan === true ? "decided" : "crashed"` — the
+     * budget-exhausted fallback returns a `mainRef` without ever running `listCommitsAhead`,
+     * so it looks exactly like a completed evaluation from the outside.
      */
     outcome?: "decided" | "crashed"
   ): never {

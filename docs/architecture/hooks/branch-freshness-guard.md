@@ -35,21 +35,26 @@ as often as not.
 | ---------------------------------------- | ---------------------------------------------- | --------------- |
 | `sessionId` is a full id                 | the folder of that name in the sessions folder | yes             |
 | `sessionId` is `ws#12` or a partial id   | asked of `minsky session dir`                  | yes             |
-| `task`, without `sessionId`              | asked of `minsky session dir --task`           | yes             |
+| `task` with exactly one workspace        | asked of `minsky session list --task`          | yes             |
+| `task` with two or more workspaces       | none: the call is allowed with a note          | never           |
 | any of these, but no repository is found | none: the call is allowed with a note          | never           |
 | neither field                            | the shell's folder                             | never           |
 
 All three tools take the same two fields, and `sessionId` goes before `task`, as in the tools
 themselves. `repo` does not choose the workspace on these tools, so the hook does not read it.
 
-The question to Minsky needs the database, so it has a time limit (3060 ms at the current host cap)
-that counts toward the overall budget. A lookup that fails or runs out of time never reads as
-"fresh": the note says that freshness was NOT checked, why, and that nothing was merged. The call is
-allowed rather than held back, because a wrong id makes the tool itself fail, and a database that is
-down must not stop every commit. The fire log records such a run as `crashed`, not `decided`.
+The question to Minsky needs the database, so it has a time limit that counts toward the overall
+budget. The limit is the overall budget minus the four git probes that the check reserves before it
+starts the comparison (2880 ms at the current host cap). The fetch runs in the same window, so a slow
+lookup that still succeeds can leave too little time: the call is then allowed, and the message says
+that the check was skipped. A lookup that fails or runs out of time never reads as "fresh": the note
+says that freshness was NOT checked, why, and that nothing was merged. The call is allowed rather
+than held back, because a wrong id makes the tool itself fail, and a database that is down must not
+stop every commit. The fire log records such a run as `crashed`, not `decided`.
 
-If two workspaces exist for one task, `minsky session dir --task` answers with one of them.
-`session_commit` refuses such a call, so name the workspace by `sessionId`.
+A task with two or more workspaces counts as not found. `session_commit` refuses such a call;
+`session_pr_create` and `session_pr_edit` pick one of the workspaces themselves, unchecked. Name the
+workspace by `sessionId`.
 
 **On block:** review the named overlapping files for a sibling fix that subsumes this work,
 then `session_update` (or `git_push` — see "Two states, opposite remedies" below) and retry.
@@ -68,10 +73,17 @@ Use only when you have already reviewed main's new commits and confirmed no over
 
 **When main moves during the commit:** on an allowed `session_commit` the hook writes the commit of
 `origin/main` it compared with to `.git/.minsky-freshness-sha` of the checked workspace.
-`session_commit` reads it there after the commit and before the push. If main has moved since, the
-commit stays, the push is refused with `Branch-freshness CAS check failed`, and calling
-`session_commit` again checks once more and pushes. This check compares commits only: it also refuses
-if the new commits touch none of the branch's files.
+`session_commit` reads it there after the commit and before the push, fetches, and compares that one
+commit id with the current `origin/main`. It does not look at files, so it refuses with
+`Branch-freshness CAS check failed` also when the new commits touch none of the branch's files. The
+hook cannot change this: it writes the marker before main moves, and the check reads nothing from it
+that could say which files matter.
+
+**What to do:** call `session_commit` again. The commit is already made; on the now clean workspace
+the tool pushes the pending commit, and this path does not run the check. The hook runs again first
+and can hold the call back or merge main, as for any call. The cost is one extra call each time main
+moves between the hook and the push, a window that includes the pre-commit steps. How often that
+happens has not been measured.
 
 **Clean-tree auto-merge:**
 
@@ -85,9 +97,11 @@ resulting block is resolved by a plain `session_update` with zero actual conflic
   ALLOWED to proceed, and an audit line reports
   `[check-branch-fresh] auto-merged N commit(s) from origin/main into <branch> (clean tree, no
 conflicts) — proceeding without a manual session_update round-trip.` The merge is
-  **local only** — the hook never pushes; the guarded tool's own push step (`session_commit`
-  always pushes; `session_pr_create`/`session_pr_edit` push as part of their own
-  rebase-on-main step) carries the merge commit to `origin/<branch>`.
+  **local only** — the hook never pushes. `session_commit` carries the merge commit to
+  `origin/<branch>` (on a clean tree too, as a pending push), and `session_pr_create` pushes the
+  branch before it opens the pull request. `session_pr_edit` changes only the title and body through
+  the forge API and **pushes nothing**: a merge made for that call stays local until a later
+  `session_commit` or `git_push`. Until then a held-back call names the "PUSH" remedy below.
 - **On a conflicting merge** (non-zero exit): the merge is immediately aborted
   (`git merge --abort`) and the hook falls back to the standard denial, with an added note
   that an auto-merge was attempted and hit conflicts (listing the conflicted files when

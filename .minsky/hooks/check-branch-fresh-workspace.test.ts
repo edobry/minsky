@@ -126,6 +126,14 @@ function stubMinsky(body: string): void {
   });
 }
 
+/** What `minsky session list --task` prints for these workspaces. */
+function listAnswer(...sessionIds: string[]): string {
+  return JSON.stringify({
+    success: true,
+    sessions: sessionIds.map((sessionId) => ({ sessionId })),
+  });
+}
+
 function lookups(): string {
   const log = join(root, "lookups");
   return existsSync(log) ? readFileSync(log, "utf8") : "";
@@ -278,7 +286,8 @@ describe("AT3: the workspace cannot be found", () => {
       name: "a lookup that takes too long",
       input: { task: TASK },
       stub: "exec sleep 20",
-      detail: "took longer than",
+      // The hook's 15 s cap: 9000 ms overall minus four git probes of 1530 ms.
+      detail: "took longer than 2880 ms",
     },
     {
       name: "a lookup that answers with no folder",
@@ -289,8 +298,14 @@ describe("AT3: the workspace cannot be found", () => {
     {
       name: "a lookup that answers with a folder that is gone",
       input: { task: TASK },
-      stub: `echo '{"directory":"/no/such/folder"}'`,
+      stub: `echo '${listAnswer("gone")}'`,
       detail: "named no repository",
+    },
+    {
+      name: "a task without a workspace",
+      input: { task: TASK },
+      stub: `echo '${listAnswer()}'`,
+      detail: "no workspace was found",
     },
   ];
   for (const { name, input, stub, detail } of cases) {
@@ -315,6 +330,37 @@ describe("AT3: the workspace cannot be found", () => {
     );
   }
 
+  for (const tool of [COMMIT, PR_CREATE, PR_EDIT]) {
+    test(
+      `a task with two workspaces changes neither: ${tool}`,
+      () => {
+        const shell = workspace(SHELL_WS, "fresh");
+        // Both are clean and behind with an overlap, so either would be merged into if picked.
+        const first = workspace("first-of-two", "behind");
+        const second = workspace("second-of-two", "behind");
+        // `session dir` answers too, with one of them, as the real command does.
+        stubMinsky(
+          [
+            `case "$2" in`,
+            `  dir) echo '{"directory":"${first}"}' ;;`,
+            `  list) echo '${listAnswer("first-of-two", "second-of-two")}' ;;`,
+            `esac`,
+          ].join("\n")
+        );
+        const before = [everyFile(first), everyFile(second), everyFile(shell)];
+
+        const run = runHook(shell, { task: TASK }, tool);
+
+        expect(run.exitCode).toBe(0);
+        expect(run.decision).toBeUndefined();
+        expect(run.text).toContain(NOT_CHECKED);
+        expect(run.text).toContain("2 workspaces exist for this task");
+        expect([everyFile(first), everyFile(second), everyFile(shell)]).toEqual(before);
+      },
+      TIMEOUT
+    );
+  }
+
   test(
     "a folder inside the sessions folder that is no repository does not lead to a parent one",
     () => {
@@ -331,9 +377,11 @@ describe("AT3: the workspace cannot be found", () => {
 });
 
 describe("how a call names its workspace", () => {
-  for (const [name, input, expected] of [
-    ["a task", { task: TASK }, `session dir --json --task ${TASK}`],
-    ["a short id", { sessionId: "ws#12" }, "session dir --json ws#12"],
+  // A second of sleep: a slow lookup that succeeds still gets a real comparison.
+  for (const [name, input, expected, pause] of [
+    ["a task", { task: TASK }, `session list --json --task ${TASK}`, ""],
+    ["a slow task", { task: TASK }, `session list --json --task ${TASK}`, "sleep 1\n"],
+    ["a short id", { sessionId: "ws#12" }, "session dir --json ws#12", ""],
   ] as const) {
     test(
       `${name} is looked up`,
@@ -341,7 +389,9 @@ describe("how a call names its workspace", () => {
         const shell = workspace(SHELL_WS, "fresh");
         const named = workspace(NAMED_WS, "behind");
         leaveUncommittedEdit(named);
-        stubMinsky(`echo '{"success":true,"directory":"${named}"}'`);
+        const answer =
+          "task" in input ? listAnswer(NAMED_WS) : JSON.stringify({ directory: named });
+        stubMinsky(`${pause}echo '${answer}'`);
 
         expect(runHook(shell, input).decision).toBe("deny");
         expect(lookups()).toContain(expected);
