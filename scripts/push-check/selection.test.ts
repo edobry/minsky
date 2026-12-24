@@ -186,8 +186,38 @@ describe("the tests that a change reaches", () => {
         "src/says.ts": 'export const where = "rendered/skills";\nfail("see rendered/skills/");',
         "src/says.test.ts": 'import "./says";',
         // And a path whose every part stands in the text names one file, not a folder.
-        "src/whole.ts": 'export const one = join(root, "rendered/skills", "other", "SKILL.md");',
+        "src/whole.ts":
+          'export const one = join(root, "rendered/skills", "other", "SKILL.md");\n' +
+          'export const two = join(root, "rendered/skills", "read me.md");',
         "src/whole.test.ts": 'import "./whole";',
+      };
+      expect(select([document], { files: more }).tests).toEqual([reads, lists, FOLDERS]);
+    });
+
+    test("a folder written as one name after the other is the same folder", () => {
+      const [inParts, itsTest] = ["src/in-parts.ts", "src/in-parts.test.ts"];
+      const [byKind, kindTest] = ["src/by-kind.ts", "src/by-kind.test.ts"];
+      const more = {
+        ...files,
+        [inParts]:
+          'export const skill = (name: string) =>\n  read(join(root, "rendered", "skills", name, "SKILL.md"));',
+        [itsTest]: 'import "./in-parts";',
+        // The computed part may be the name of the file itself.
+        [byKind]:
+          'export const one = (kind: string) =>\n  read(join(root, "rendered", "skills", "plan", `${kind}.md`));',
+        [kindTest]: 'import "./by-kind";',
+      };
+      const selection = select([document], { files: more });
+      expect(selection.everything).toEqual([]);
+      expect(selection.tests).toEqual([reads, lists, itsTest, kindTest, FOLDERS]);
+      expect(selection.edgeTo(itsTest)).toBe("name");
+    });
+
+    test("not a folder at the top of the repository: too much lies below one", () => {
+      const more = {
+        ...files,
+        "src/wide.ts": 'export const any = (name: string) => read(join(root, "rendered", name));',
+        "src/wide.test.ts": 'import "./wide";',
       };
       expect(select([document], { files: more }).tests).toEqual([reads, lists, FOLDERS]);
     });

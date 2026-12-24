@@ -93,7 +93,10 @@ export const COMPUTED_IMPORTS: Readonly<Record<string, ComputedImports>> = {
  */
 const READ_BY_NOTHING: readonly RegExp[] = [
   // Documents, rules and skills. Tests read them by going through their folders, and those tests
-  // run always. A test that puts the path of one together from parts is not seen: a limit.
+  // run always. Code that puts the path of one together in `join()` or `resolve()` from a folder
+  // in quotes and a computed part is followed by the map (`foldersInQuotes`). A path that is put
+  // together in another way is not seen: a limit, listed in `docs/push-check.md` under "What it
+  // cannot see".
   /\.(md|mdc)$/,
   // Pictures and fonts of the apps and the sites.
   /\.(png|jpg|jpeg|gif|ico|icns|svg|webp|woff2?|ttf)$/,

@@ -266,10 +266,14 @@ of the commits before and after it on the same branch.
   nothing but files of the local cluster: one test ran into its limit of 15 seconds, the 13 tests
   after it in the same file failed within milliseconds, and three tests of two other files failed
   in the same job. The next commit of that branch changed one document and passed. The other 4 are
-  single failures on branches that had not touched the test or what it uses: a connection that was
-  cut, a port that two listeners drew, a port of a stopped server that was taken again, and a
-  health answer that differed between the two zones of one run. No selection finds these, and
-  none should: the change did not cause them.
+  single failures. Three are on branches that had not touched the test or what it uses: a
+  connection that was cut, a port that two listeners drew, and a port of a stopped server that was
+  taken again. The fourth is a health answer that differed between the two zones of one run, on a
+  branch that had changed the weights which split the test files over the processes. That change
+  could have put the test beside another one. The verdict rests on the next commit, which kept the
+  same weights and passed, so it is the least certain of the 21: chance or the order inside the
+  process, as far as the kept runs show. No selection finds the other 20, and none should: the
+  change did not cause them.
 - **9 in folders that are left out.** 7 are tests of `evals/feasibility/vercel`: six failed after
   a change to `bunfig.toml` that switched the random test order on, because they depended on their
   order, and one after a change to the test preload. For both changes every test ran, and these
@@ -312,11 +316,14 @@ Covered by the map, so the selection holds:
   in the test's folder.
 - **A file that the tested code reads:** the code names its path, and its tests follow.
 - **A document or data file in a folder that code reads from:** where code puts a path together
-  with `join()` or `resolve()` from a folder in quotes and a part that it computes, as in
-  `join(root, "docs/guides", name)`, every file of that folder that is no code belongs to the tests
-  of that code. Step 2 runs them. Code in the folder does not: it is reached by its imports and by
-  its own path. For a changed file of the folder that is no document and that no code names by
-  its own path, every test still runs, as the table above says.
+  with `join()` or `resolve()`, the parts in quotes that stand one after the other are one folder
+  when the part behind them is computed. `join(root, "docs/guides", name)` and
+  `join(root, "docs", "guides", name)` both name `docs/guides`. Every file of that folder that is
+  no code belongs to the tests of that code. Step 2 runs them. Code in the folder does not: it is
+  reached by its imports and by its own path. A folder directly under the root, such as `docs`
+  alone, is not followed (see "What it cannot see"). For a changed file of the folder that is no
+  document and that no code names by its own path, every test still runs, as the table above
+  says.
 - **A script that a test starts:** the test names the path of the script.
 - **A snapshot:** it belongs to the test beside its folder.
 - **A known computed import:** the tests of the importing code run when what it can load changes.
@@ -327,12 +334,24 @@ On the 50 newest commits of `main` on 2026-12-22, every test ran for 4.
 
 - A change far inside what `tests/setup.ts` imports (more than two imports away) that changes what
   the setup does without stopping it from loading.
-- A document (`.md`, `.mdc`) whose path is put together from parts in another way than the one
-  under "Covered by the map": the folder stands in a constant or in a template string, or the parts
-  are joined by hand. Taking every path in quotes for a folder that is read was tried and dropped:
-  over the 89 commits of the look-back for which not every test runs, it took the selection from
-  340 test files to 737 at the median. The rule that is in takes it from 340 to 340, and adds
-  tests for 15 of the 89, 46 at most.
+- A document (`.md`, `.mdc`) whose path is put together in another way than the one under "Covered
+  by the map". The numbers are selected test files over the 89 commits of the look-back for which
+  not every test runs; before the rule the median was 340 and the mean 362.8.
+
+  - The folder is one name directly under the root, as in `join(root, "docs", name)`. Too much lies
+    below such a folder. With these followed too, the mean was 387.0 and 38 of the 89 commits
+    selected more tests, and no failing test of the look-back more was selected.
+  - The folder stands in a constant or in a template string, or the parts are joined by hand.
+  - The folder is put together with no computed part behind it and is listed or read elsewhere,
+    as in `const DIR = join(import.meta.dir, "..", "..", ".github", "workflows")` with
+    `readdirSync(DIR)` further down. A test that does this looks at whole folders and runs
+    always; other code that does it is not followed.
+  - A path in quotes outside `join()` and `resolve()`. With every path in quotes taken for a folder
+    that is read, the median was 737.
+
+  The rule that is in has a median of 357 and a mean of 378.8. 17 of the 89 commits select more
+  tests with it, 400 files at most, and every test runs for the same 88 commits as before.
+
 - A test that starts a script of `package.json` by its name, when only the script's file changed.
 - Anything outside the repository: the clock, the network, other programs. And chance: load on the
   runner, a port drawn twice, the order of the tests. 21 of the 31 tests that failed on one branch

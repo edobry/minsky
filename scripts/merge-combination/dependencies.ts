@@ -24,10 +24,10 @@ const BARE_NAME = /["'`]([^"'`\s/]+)["'`]/g;
 
 /** Where a path is put together from parts. */
 const JOINS = /\b(?:join|resolve)\(/g;
-/** `"docs/rules"` or `"../../.claude/skills/"` as one part: a path of more than one name. */
-const PATH_PART = /^["'`]((?:[\w@.-]+\/)+(?:\.?[\w@-]+)?)["'`]$/;
+/** `"docs"`, `".."` or `"../../.claude/skills/"`: one part that is text and reads as a path. */
+const PATH_PART = /^["'`]([\w@.-]+(?:\/[\w@.-]+)*\/?)["'`]$/;
 const TEXT_PART = /^(["'`])[^"'`$]*\1$/;
-const STEPS_ONLY = /^(\.{1,2}\/)*\.{0,2}$/;
+const STEPS_ONLY = /^(\.{0,2}\/)*\.{0,2}$/;
 /** A call that is longer than this is not read: it is no path. */
 const LONGEST_CALL = 400;
 
@@ -54,9 +54,10 @@ function partsOfCall(text: string, from: number): string[] | undefined {
 }
 
 /**
- * The folders that the file reads from under a name which its text does not have: a path in quotes
- * as one part of `join()` or `resolve()`, with a part behind it that is computed. The fixture of
- * the behaviour tests reads a skill so: the folder of the skills in quotes, then the name of the
+ * The folders that the file reads from under a name which its text does not have: in `join()` or
+ * `resolve()`, the parts in quotes that stand one after the other, taken as one path, when the
+ * part behind them is computed. The path may be one part or one name per part. The fixture of the
+ * behaviour tests reads a skill so: the folder of the skills in quotes, then the name of the
  * skill, which only the caller knows.
  *
  * (No example call here: this reads comments too, and would take the example for a read.)
@@ -68,12 +69,20 @@ function partsOfCall(text: string, from: number): string[] | undefined {
  */
 export function readFolderNames(text: string): string[] {
   const found = [...text.matchAll(JOINS)].flatMap(({ index = 0, 0: call }) => {
-    const parts = partsOfCall(text, index + call.length) ?? [];
-    return parts.flatMap((part, at) => {
-      const [, path] = PATH_PART.exec(part) ?? [];
-      const computedBehind = parts.slice(at + 1).some((later) => !TEXT_PART.test(later));
-      return path !== undefined && computedBehind && !STEPS_ONLY.test(path) ? [path] : [];
-    });
+    const folders: string[] = [];
+    let names: string[] = [];
+    for (const part of partsOfCall(text, index + call.length) ?? []) {
+      const [, name] = PATH_PART.exec(part) ?? [];
+      if (name !== undefined) {
+        names.push(name.replace(/\/+$/, ""));
+        continue;
+      }
+      // The text parts up to here are one path, and what follows it is computed.
+      const path = names.join("/");
+      if (!TEXT_PART.test(part) && !STEPS_ONLY.test(path)) folders.push(path);
+      names = [];
+    }
+    return folders;
   });
   return [...new Set(found)];
 }
@@ -276,8 +285,11 @@ export class Dependencies {
       if (inFolder === undefined) continue;
       for (const literal of facts.folders) {
         for (const path of [literal, `${folder}${literal}`]) {
-          const named = toRepoRelative(path)?.replace(/\/$/, "");
-          for (const used of inFolder.get(named ?? "") ?? []) {
+          const named = toRepoRelative(path)?.replace(/\/$/, "") ?? "";
+          // Not a folder at the top of the repository, such as `docs` or `services`: too much
+          // lies below one, and the tests of whoever names it would run for all of it.
+          if (!named.includes("/")) continue;
+          for (const used of inFolder.get(named) ?? []) {
             // Not the code in it, for a test neither: one test that names `"scripts/"` would
             // reach every script, and with one of them a computed import that nobody described.
             if (!CODE.test(used)) all.add(file, used, "folder");
