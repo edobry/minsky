@@ -35,6 +35,7 @@ import {
 } from "./reviewer-link";
 
 const SECRET = "aabbccddeeff";
+const TRY_OVER = "This try is over";
 const NOW = Date.parse("2026-01-01T00:10:00Z");
 const target: LinkTarget = {
   kubeconfig: "/Users/operator/.private/minsky-trial.kubeconfig",
@@ -446,6 +447,54 @@ describe("private helper", () => {
     expect(await runHelper(target, f.adapters)).toBe("shown");
   });
 
+  test("the forward dying while the code is shown ends the try without Enter", async () => {
+    const f = helperFixture();
+    f.adapters.waitForDismiss = () => {
+      f.killForward();
+      return new Promise<void>(() => undefined);
+    };
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(f.out.join("")).toContain(TRY_OVER);
+    expect(f.stops()).toBeGreaterThan(0);
+  });
+
+  /** Answers like `helperFixture`, but after the code was read, each check gets the next answer. */
+  function watched(...answers: (PodState | undefined)[]) {
+    let checks = 0;
+    let pressEnter: () => void = () => undefined;
+    let shown = false;
+    const f = helperFixture({
+      waitForDismiss: () =>
+        new Promise<void>((resolve) => {
+          shown = true;
+          pressEnter = resolve;
+        }),
+    });
+    f.adapters.inspectPod = async () => {
+      if (!shown) return freshPod;
+      const answer = checks < answers.length ? answers[checks] : freshPod;
+      checks += 1;
+      // The person presses Enter after several checks, if nothing ended the try before.
+      if (checks === answers.length + 2) pressEnter();
+      if (checks > answers.length + 4) return { ...freshPod, phase: "Succeeded" };
+      return answer;
+    };
+    return f;
+  }
+
+  test("one check that gets no answer does not end a try while the code is typed", async () => {
+    const f = watched(undefined, freshPod, undefined, undefined);
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(f.out.join("")).not.toContain(TRY_OVER);
+    expect(f.out.join("")).toContain("Code cleared.");
+  });
+
+  test("a pod that gives no answer several times in a row ends the try", async () => {
+    const f = watched(undefined, undefined, undefined);
+    expect(await runHelper(target, f.adapters)).toBe("shown");
+    expect(f.out.join("")).toContain(TRY_OVER);
+  });
+
   test("allows the remaining link window for typing the code", async () => {
     let dismissMs = -1;
     const f = helperFixture();
@@ -705,8 +754,10 @@ describe("private helper", () => {
       const f = helperFixture();
       const sleep = f.adapters.sleep;
       let fired = 0;
+      // The pod is watched while the code is still shown too, so wait for the message.
+      const cleared = () => f.out.some((t) => t.startsWith("Code cleared."));
       f.adapters.sleep = async (ms) => {
-        if (f.events.includes("dismiss")) {
+        if (cleared()) {
           fired += 1;
           f.fire();
         }
@@ -716,7 +767,7 @@ describe("private helper", () => {
       const inspect = f.adapters.inspectPod;
       f.adapters.inspectPod = async (t, ms) => {
         if (f.events.includes("dismiss")) {
-          polls += 1;
+          if (cleared()) polls += 1;
           return polls > 2 ? { ...freshPod, phase: "Succeeded" } : freshPod;
         }
         return inspect(t, ms);
@@ -936,6 +987,44 @@ describe("real forward and port check (synthetic processes and loopback only)", 
       expect(await forward.ready(200)).toBe(false);
     } finally {
       forward.stop();
+    }
+  });
+
+  // What `kubectl port-forward` does: it goes on holding the port after its pod is gone.
+  test("a pod that ends while the code is shown frees the port without Enter", async () => {
+    const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const port = probe.port;
+    probe.stop(true);
+    const child = [
+      `Bun.listen({ hostname: "127.0.0.1", port: ${port}, socket: { data() {} } });`,
+      `console.log("Forwarding from 127.0.0.1:1455 -> 1455");`,
+    ].join(" ");
+    let forward: Forward | undefined;
+    let shown = false;
+    let pressEnter: () => void = () => undefined;
+    const f = helperFixture({
+      portFree: createPortCheck(port),
+      startForward: () => (forward = spawnForward([process.execPath, "-e", child])),
+      inspectPod: async () => (shown ? { ...freshPod, phase: "Failed" } : freshPod),
+      waitForDismiss: () =>
+        new Promise<void>((resolve) => {
+          shown = true;
+          pressEnter = resolve;
+        }),
+      sleep: (ms) => Bun.sleep(Math.min(ms, 5)),
+    });
+    const run = runHelper(target, f.adapters);
+    try {
+      expect(await Promise.race([run, Bun.sleep(3000).then(() => "still waiting")])).toBe("shown");
+      await Bun.sleep(100);
+      expect(await createPortCheck(port)()).toBe(true);
+      expect(f.out.findLastIndex((t) => t === CLEAR_DISPLAY)).toBeGreaterThan(
+        f.out.findIndex((t) => t.includes(SECRET))
+      );
+    } finally {
+      pressEnter();
+      forward?.stop();
+      await run;
     }
   });
 

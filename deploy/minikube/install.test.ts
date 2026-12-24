@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   AFTER_DOCKER,
   BACKUPS,
+  BEFORE_RECORD,
   LOGINS,
   OLD_IMAGES,
   OWN_NAMES,
@@ -24,6 +25,7 @@ const POLICY = "RestartPolicy.Name";
 const KUBELET = "is-enabled kubelet";
 const UNIT = "kubelet.service.d";
 const POD_READY = "status.conditions";
+const CILIUM_SHA = "f7039072dc5b78e038aa6327deb37f6e74f9a0a659b9a2113e9616aab750d46a";
 
 type Answer = string | undefined | ((argv: string[]) => string | undefined);
 
@@ -216,7 +218,7 @@ describe("images in the node", () => {
 
   test("a new cluster gets the age before it counts as created", () => {
     const { mac, acts, store } = fakeMac([
-      ["shasum", "f7039072dc5b78e038aa6327deb37f6e74f9a0a659b9a2113e9616aab750d46a"],
+      ["shasum", CILIUM_SHA],
       [UNIT, OLD_IMAGES.text],
       [CONFIGZ, configz(OLD_IMAGES.age)],
       ...CLUSTER,
@@ -403,6 +405,35 @@ describe("files for the programs on this Mac", () => {
 });
 
 describe("the private folder", () => {
+  test("may hold, before the record, exactly what install writes by then", () => {
+    const written = new Set<string>();
+    const note = (text: string) => {
+      for (const [, name] of text.matchAll(new RegExp(`${HOME}/([\\w.-]+)`, "g")))
+        written.add(name);
+    };
+    const { mac } = fakeMac([["shasum", CILIUM_SHA]]);
+    const recorded = new Error("the record is written");
+    const watched: Mac = {
+      ...mac,
+      act: (argv) => {
+        // Helm gets these two with its environment, and writes to neither.
+        note(argv.filter((part) => !/^(MINIKUBE_HOME|KUBECONFIG)=/.test(part)).join(" "));
+        return "";
+      },
+      write: (path, text) => {
+        if (path === `${HOME}/install.json`) throw recorded;
+        note(path);
+        mac.write(path, text);
+      },
+    };
+    const steps = installSteps(watched, parse(["install", ...options]).settings);
+    expect(() => steps.forEach((step) => step.run())).toThrow(recorded);
+    // Backups of an earlier installation stay, and the Finder adds its own file.
+    expect([...BEFORE_RECORD].sort()).toEqual(
+      [...new Set([...written, ...BACKUPS, ".DS_Store"])].sort()
+    );
+  });
+
   test("is never the user's home folder or one that contains it", () => {
     const home = "/Users/somebody";
     for (const command of [["remove"], ["install"], ["database", "--from", "old-db"]])

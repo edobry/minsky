@@ -333,10 +333,14 @@ function halfSaved(mac: Mac, profile: string): string[] {
   ];
 }
 
+const NOT_SIGNED_IN = "The Reviewer is not signed in. Run the same command again for a new page.";
+const NOT_CHECKED =
+  "Whether the Reviewer is signed in could not be checked. Run the same command again: it looks first.";
+
 /** What the person at the page has to know when it did not work. */
-function broken(log: string, reason = ""): string {
+function broken(log: string, verdict: string, reason: string): string {
   const why = reason && `${reason.trim()}\n`;
-  const again = `${why}The Reviewer is not signed in. Run the same command again for a new page.`;
+  const again = `${why}${verdict}`;
   return log.includes('"cleanup":"unconfirmed"') ? `${again} ${LISTED}.` : again;
 }
 
@@ -428,7 +432,19 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
           } catch {
             // intentional-swallow: the person needs the first reason. The next try clears first.
           }
-          throw Error(broken(log, reason));
+          // The pod may have saved the sign-in while the page broke off or while it was removed.
+          let saved: boolean | undefined;
+          let half: string | undefined;
+          try {
+            saved = state() !== undefined;
+            if (saved) [half] = halfSaved(mac, profile);
+          } catch {
+            // intentional-swallow: the person needs the first reason, and that nobody knows.
+            saved = undefined;
+          }
+          if (!saved)
+            throw Error(broken(log, saved === false ? NOT_SIGNED_IN : NOT_CHECKED, reason));
+          if (half) throw Error(half);
         },
       },
       {
