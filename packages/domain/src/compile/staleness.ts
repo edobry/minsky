@@ -75,6 +75,12 @@ export async function checkStaleness(
     }
   }
 
+  const [leftover] =
+    (await target.listLeftoverFiles?.(listed, options, workspacePath, fsDeps)) ?? [];
+  if (leftover !== undefined) {
+    return { stale: true, staleFile: leftover };
+  }
+
   // Detect orphan files: check output directory for files that shouldn't be there.
   // Skipped for targets whose output directory is shared with hand-authored content.
   if (!checkOptions.skipOrphanDetection) {

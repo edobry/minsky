@@ -47,6 +47,12 @@ import {
 import { createSkipRecorder } from "./skip-recorder";
 import { claudeMdIsOurs } from "../monolithic-ownership";
 import { readDeclaredCompileTargets } from "../declared-targets";
+import { readShortTextSetting } from "../short-text";
+import {
+  applyShortTextScopes,
+  findLeftoverScopedFiles,
+  loadShortTextScopes,
+} from "../short-text-scopes";
 
 /**
  * Banner emitted in the BODY of every generated `.claude/rules/*.md` file,
@@ -206,6 +212,21 @@ async function carriesAlwaysApply(
   return !(await claudeMdIsOurs(workspacePath, fs));
 }
 
+/**
+ * The rules with the short text's file scopes applied, when that text is on. Not when the
+ * always-apply rules are carried here: then no `CLAUDE.md` of ours holds the short text, so no rule
+ * has left what is loaded at start.
+ */
+async function scopedForShortText(
+  rules: Rule[],
+  includeAlwaysApply: boolean,
+  workspacePath: string,
+  fs: MinskyCompileFsDeps
+): Promise<Rule[]> {
+  if (includeAlwaysApply || !(await readShortTextSetting(workspacePath, fs))) return rules;
+  return applyShortTextScopes(rules, await loadShortTextScopes(workspacePath, fs));
+}
+
 /** Build the claude-rules target, injecting fs/dynamicImport/skip-log for tests. */
 function makeClaudeRulesTarget(
   dynamicImport?: DynamicImportFn,
@@ -231,8 +252,20 @@ function makeClaudeRulesTarget(
       // Must match `compile()`'s decision exactly, or `--check` reports a file
       // as an orphan on one run and expected on the next.
       const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
-      const { files } = buildClaudeRulesContent(rules, outputDir, { includeAlwaysApply });
+      const scoped = await scopedForShortText(rules, includeAlwaysApply, workspacePath, fs);
+      const { files } = buildClaudeRulesContent(scoped, outputDir, { includeAlwaysApply });
       return files.map((f) => f.path);
+    },
+
+    async listLeftoverFiles(
+      expected: readonly string[],
+      options: MinskyTargetOptions,
+      workspacePath: string,
+      fsDeps: MinskyCompileFsDeps
+    ): Promise<string[]> {
+      const dir = options.outputPath || claudeRulesOutputDir(workspacePath);
+      const output = { dir, banner: CLAUDE_RULES_BANNER };
+      return findLeftoverScopedFiles(expected, output, workspacePath, fsDeps);
     },
 
     async compile(
@@ -256,7 +289,8 @@ function makeClaudeRulesTarget(
       // being duplicated into `.claude/rules/`.
       const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
 
-      const { files, rulesIncluded, rulesSkipped } = buildClaudeRulesContent(rules, outputDir, {
+      const scoped = await scopedForShortText(rules, includeAlwaysApply, workspacePath, fs);
+      const { files, rulesIncluded, rulesSkipped } = buildClaudeRulesContent(scoped, outputDir, {
         includeAlwaysApply,
       });
 

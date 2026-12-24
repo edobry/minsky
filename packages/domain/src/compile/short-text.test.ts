@@ -116,12 +116,12 @@ describe("compile.shortText", () => {
     expect(await readShortTextSetting(WORKSPACE, fs)).toBe(false);
   });
 
-  test("true is refused, naming the missing part", async () => {
+  // Old expectation: `true` was refused while the file scopes were missing. They are built
+  // (`short-text-scopes.ts`), so the setting is now accepted.
+  test("true is on", async () => {
     const { fs } = makeFs({ [CONFIG]: setting("true") });
 
-    await expect(readShortTextSetting(WORKSPACE, fs)).rejects.toThrow(
-      /compile\.shortText.*file scopes is missing/
-    );
+    expect(await readShortTextSetting(WORKSPACE, fs)).toBe(true);
   });
 
   test.each(['"true"', '"off"', "1", "", "[]"])("%p is refused as not a boolean", async (value) => {
@@ -202,11 +202,13 @@ describe.each(PLATFORMS)("the $platform target", ({ platform, make, output, own,
     expect(written.size).toBe(0);
   });
 
-  test("refuses a config that turns it on", async () => {
+  // Old expectation: this config was refused and nothing was written. `true` is accepted now.
+  test("writes the short text for a config that turns it on", async () => {
     const { fs, written } = makeFs({ ...files, [CONFIG]: setting("true") });
 
-    await expect(make().compile({}, WORKSPACE, fs)).rejects.toThrow(/file scopes is missing/);
-    expect(written.size).toBe(0);
+    await make().compile({}, WORKSPACE, fs);
+
+    expect(written.get(output)).toBe(assembleShortText(SHORT, platform));
   });
 
   test("writes the same rules text with the key absent and false", async () => {
