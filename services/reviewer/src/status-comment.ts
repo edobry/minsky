@@ -17,7 +17,9 @@ export async function findBotStatusComment(
   repo: string,
   prNumber: number,
   botLogin: string,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  /** Which of the reviewer's comments to find. The status comment unless another is named. */
+  marker: string = STATUS_MARKER
 ): Promise<StatusCommentRef | null> {
   const PER_PAGE = 100;
   const MAX_PAGES = 10;
@@ -38,7 +40,7 @@ export async function findBotStatusComment(
     );
 
     for (const c of comments) {
-      if (c.user?.login === botLogin && c.body?.includes(STATUS_MARKER)) {
+      if (c.user?.login === botLogin && c.body?.includes(marker)) {
         return { commentId: c.id };
       }
     }
@@ -56,9 +58,19 @@ export async function upsertStatusComment(
   prNumber: number,
   body: string,
   botLogin: string,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  /** The marker `body` carries. The status comment's unless another comment is meant. */
+  marker: string = STATUS_MARKER
 ): Promise<StatusCommentRef> {
-  const existing = await findBotStatusComment(octokit, owner, repo, prNumber, botLogin, timeoutMs);
+  const existing = await findBotStatusComment(
+    octokit,
+    owner,
+    repo,
+    prNumber,
+    botLogin,
+    timeoutMs,
+    marker
+  );
 
   if (existing) {
     await withTimeout("github.issues.updateComment", timeoutMs, (signal) =>

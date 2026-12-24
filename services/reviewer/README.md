@@ -1135,6 +1135,68 @@ then fails with the first error, or goes on to the next provider. The log line
 `reviewer.chunked_review_start` carries the number of parts (`chunkCount`) and the limit in use
 (`chunkConcurrency`).
 
+### A second review for changes that can delete or migrate
+
+Some changes are approved only after two reviews of the same commit. When a review is about to
+approve and the diff is one the rule below names, the reviewer reviews the commit once more as if
+for the first time: no earlier reviews in the prompt, the whole diff, the first-round instructions.
+A later round mostly checks whether earlier findings are settled, so it rarely finds a new fault.
+The second review looks for faults again.
+
+Only the second review's verdict is posted, as one review. Its body begins with a line that says
+it is the second review's verdict and which files made the rule name the change. A blocking
+finding of the second review makes the verdict "changes requested", with the findings posted
+like any others. A first review that already asks for changes is posted as it is, with no second
+review.
+
+**The rule** (`src/diff-risk.ts`, one function, `assessDiffRisk`) reads the diff only: file paths
+and added lines. It never reads the title, the description or the labels. It names a change that
+has any of these:
+
+| Kind                                 | What it matches                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A file in a migration folder         | Any file under a folder named `migrations`, for example `packages/domain/src/storage/migrations/` and `services/reviewer/migrations/`, also when it is deleted or moved away                                                                                                                                                                                                                                         |
+| SQL that drops, deletes or truncates | `DROP ...`, `ALTER TABLE ... DROP`, `TRUNCATE`, `DELETE FROM` (in capitals outside `.sql` files), and a Drizzle `db.delete(` or `tx.delete(`                                                                                                                                                                                                                                                                         |
+| A recursive deletion of files        | `rm -r` in any spelling, `find -delete`, `find -exec rm`, `xargs rm`, `git clean`, `rimraf`, `rmtree`, and `rm` / `rmSync` / `rmdir` with `recursive`                                                                                                                                                                                                                                                                |
+| A script that changes live data      | In a script (`scripts/`, `deploy/`, a shell file, a workflow, a `Makefile`, `justfile`, `Dockerfile` or `package.json`): `psql`, `pg_restore`, `dropdb`, a migration run (`drizzle-kit`, the Drizzle migrator, `persistence migrate`, `supabase db push`), `UPDATE ... SET`, `INSERT INTO`, `kubectl delete`, `minikube delete`, `helm uninstall`, removing container volumes, and the `--execute` or `--apply` flag |
+
+It does not read removed lines, lines that are only a comment, or test files (a test in a
+migration folder is still named by its path). In a document (`.md`, `.mdx`, `.mdc`, `.txt`,
+`.rst`) it reads only lines that are a command: inside a code fence that the diff shows, indented
+by four spaces, or starting with `$ `. A sentence that mentions a dangerous command is not named.
+
+A dangerous change that the rule does not recognize gets one review, like any other change.
+
+**Once per commit.** The posted review records the commit and the outcome in a marker at the start
+of its body. A later review of the same commit, such as one requested by hand, reads it: if the
+commit's second review approved, it is not run again, and the review says so. If it asked for
+changes, a later approval of the same commit gets a new second review first. While a review runs,
+the in-flight marker keeps the sweeper and a second delivery from starting another. After a restart
+nothing has been posted yet, so the review starts again from the beginning.
+
+**When the second review cannot run** (the plan has no usage left, the sign-in is refused, it runs
+out of time after the usual one retry, the model returns nothing usable, or any other error):
+
+- No review is posted, so the pull request is not approved.
+- The reviewer posts one comment, "Second review did not run", that says why in plain words. A later
+  failure on the same pull request updates that comment. A failed `minsky-reviewer/findings` check
+  carries the same reason.
+- The sweeper starts the review again. It looks for a posted review of the head commit, finds none,
+  and runs the review from the start: `startSweeper` → `runSweep` → `detectMissingReview` →
+  `startMissingReviews` → `retriggerViaRunReview` → `runReview`. A new commit starts it as well.
+- A second review that is stopped by a used-up plan does not move to the other plan within the same
+  run. On the next sweep the whole review starts again: if the plan is still used up, the first
+  review meets the limit, and with `REVIEWER_ROUTE_BY_AUTHOR=true` the review goes to the other plan.
+
+**The setting.** `REVIEWER_SECOND_REVIEW` is read once at startup. Unset or `true`: on. `false`: off,
+and every change gets one review. Any other value leaves it on and logs
+`reviewer.second_review_setting_invalid`, so that a misspelt value cannot remove the check unnoticed.
+
+**Cost.** Each second review is one more full review, about one to three minutes. Every one logs a
+line `reviewer.second_review` with the pull request, the head commit, the rule's reasons, the outcome
+(`approved`, `changes-requested`, `comment` or `failed`) and the duration. Both reviews write a
+`review_timing` row for the same commit and round.
+
 ### Network-call timeouts
 
 Outbound model and GitHub API calls are wrapped with `AbortController` timeouts. Without timeouts, a hung outbound call holds the worker open until the platform kills it (~30-60s on Railway, longer elsewhere); with them, you see the failure in service logs immediately and the sweeper re-triggers the review on its next pass.

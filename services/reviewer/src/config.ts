@@ -77,6 +77,11 @@ export interface ReviewerConfig {
    * `DEFAULT_CHUNK_CONCURRENCY`; 1 reviews them one after another.
    */
   chunkConcurrency?: number;
+  /**
+   * Whether a change that can delete files or data, or migrates a database, gets a second,
+   * fresh review before its approval counts (`second-review.ts`). Absent means on.
+   */
+  secondReviewEnabled?: boolean;
   /** Set by per-PR routing (`reviewer-routing.ts`). Absent when routing is off. */
   route?: ReviewRoute;
 
@@ -239,6 +244,32 @@ export function parseChunkConcurrency(
   return DEFAULT_CHUNK_CONCURRENCY;
 }
 
+const SECOND_REVIEW_ENV_VAR = "REVIEWER_SECOND_REVIEW";
+
+/** On: a pull request that nobody configured gets the second review. */
+export const DEFAULT_SECOND_REVIEW = true;
+
+/**
+ * `"false"` switches the second review off, `"true"` on. Anything else is not read as off:
+ * a misspelt value must not quietly remove a check, so the default applies and a warning
+ * says so. `loadConfig` runs once, so the warning is logged once.
+ */
+export function parseSecondReview(
+  raw: string | undefined,
+  logger: Pick<typeof log, "warn"> = log
+): boolean {
+  if (raw === undefined || raw === "") return DEFAULT_SECOND_REVIEW;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  logger.warn("reviewer.second_review_setting_invalid", {
+    event: "reviewer.second_review_setting_invalid",
+    name: SECOND_REVIEW_ENV_VAR,
+    value: raw,
+    used: DEFAULT_SECOND_REVIEW,
+  });
+  return DEFAULT_SECOND_REVIEW;
+}
+
 function requireEnv(name: string): string {
   const value = process.env[name];
   if (!value) {
@@ -319,6 +350,7 @@ export function loadConfig(): ReviewerConfig {
     anthropicAuth,
     claudeEffort,
     chunkConcurrency: parseChunkConcurrency(process.env[CHUNK_CONCURRENCY_ENV_VAR]),
+    secondReviewEnabled: parseSecondReview(process.env[SECOND_REVIEW_ENV_VAR]),
 
     tier2Enabled: optionalEnv("MINSKY_REVIEWER_TIER2_ENABLED", "false") === "true",
 

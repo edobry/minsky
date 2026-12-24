@@ -1,0 +1,123 @@
+/**
+ * Runs the second review and accounts for it (see `second-review.ts` for when and why).
+ *
+ * Called by `runReviewBody` in `review-worker.ts` in place of posting an approval. Nothing
+ * has been posted for the commit at that point, and nothing is posted here unless the second
+ * review itself posts its verdict. That is what lets the sweeper start again after a failure:
+ * `detectMissingReview` in `sweeper.ts` looks for a posted review of the head commit, finds
+ * none, and `retriggerViaRunReview` runs the review from the start.
+ */
+
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import type { DiffRisk } from "./diff-risk";
+import type { ReviewThread } from "./github-client";
+import { log } from "./logger";
+import { finalizeReviewError, writeMainPathTiming, type ReviewRunContext } from "./review-finalize";
+import type { PriorReviewIngestionResult, ReviewResult } from "./review-worker";
+import {
+  SECOND_REVIEW_NO_USABLE_OUTPUT,
+  buildSecondReviewFailureNote,
+  secondReviewFailureReason,
+  secondReviewFailureWords,
+  type SecondReviewOutcome,
+} from "./second-review";
+
+/** One line per second review, whatever its end, so that their number and cost can be counted. */
+export const SECOND_REVIEW_EVENT = "reviewer.second_review";
+
+/** What the second review is handed by the first, and where it leaves its verdict. */
+export interface SecondReviewPass {
+  risk: DiffRisk;
+  /**
+   * The prior reviews as the first review counted them. The second review's prompt has none,
+   * but its timing and metric rows belong to the same round of the pull request.
+   */
+  priorReviewIngestion: PriorReviewIngestionResult;
+  /** Threads the first review found settled. Closed when the second review approves as well. */
+  threadResolves: ReadonlyArray<{ threadId: string; reason: string }>;
+  /** The threads the first review read, which `threadResolves` refers to. */
+  reviewThreads: ReadonlyArray<ReviewThread>;
+  /** Set by the second review once its verdict is posted. */
+  posted: SecondReviewOutcome | null;
+}
+
+export interface SecondReviewRunInput {
+  /** The approving first review. Its cost is recorded here, since it posts nothing itself. */
+  firstReview: ReviewRunContext;
+  pass: SecondReviewPass;
+  /** Reviews the same commit as a first round and posts the verdict. */
+  review: () => Promise<ReviewResult>;
+  /** Posts, or updates, the comment that says the second review could not run. */
+  postNote: (body: string) => Promise<void>;
+  /** The clock, for the duration in the log line. */
+  now?: () => number;
+}
+
+/**
+ * The second review's posted verdict, or an error result when it could not run.
+ *
+ * A second review that fails is not "nothing to do": the result is an error, the log line is
+ * an error, the pull request gets a comment and a failed check that say why, and no review is
+ * posted, so the commit stays unreviewed for the sweeper.
+ */
+export async function runSecondReview(input: SecondReviewRunInput): Promise<ReviewResult> {
+  const { firstReview, pass, now = Date.now } = input;
+  const { owner, repo, pr } = firstReview;
+  const started = now();
+  const logged = {
+    event: SECOND_REVIEW_EVENT,
+    pr_owner: owner,
+    pr_repo: repo,
+    pr_number: pr.number,
+    head_sha: pr.headSha,
+    reasons: pass.risk.reasons,
+    first_review_ms: firstReview.totalWallClockMs,
+  };
+
+  let failureWords: string;
+  let detail: string;
+  try {
+    const result = await input.review();
+    if (result.status === "reviewed") {
+      await writeMainPathTiming(firstReview);
+      log.info(SECOND_REVIEW_EVENT, {
+        ...logged,
+        outcome: pass.posted ?? "comment",
+        blocking_count: result.blockingCount ?? null,
+        duration_ms: now() - started,
+        provider: result.providerUsed,
+        model: result.providerModel,
+        usage: result.usage,
+      });
+      return result;
+    }
+    failureWords = SECOND_REVIEW_NO_USABLE_OUTPUT;
+    detail = result.reason;
+  } catch (err: unknown) {
+    failureWords = secondReviewFailureWords(err);
+    detail = getLoggableErrorSummary(err);
+  }
+
+  log.error(SECOND_REVIEW_EVENT, {
+    ...logged,
+    outcome: "failed",
+    failure: failureWords,
+    detail,
+    duration_ms: now() - started,
+  });
+  try {
+    await input.postNote(buildSecondReviewFailureNote(pr.headSha, pass.risk, failureWords));
+  } catch (noteErr: unknown) {
+    // The error result and the failed check below still say it. Only the comment is missing.
+    log.warn("reviewer.second_review_note_failed", {
+      event: "reviewer.second_review_note_failed",
+      pr_owner: owner,
+      pr_repo: repo,
+      pr_number: pr.number,
+      head_sha: pr.headSha,
+      error: getLoggableErrorSummary(noteErr),
+    });
+  }
+  // Records the first review's timing and publishes a failed check with the reason.
+  return finalizeReviewError(firstReview, secondReviewFailureReason(pr.headSha, failureWords));
+}
