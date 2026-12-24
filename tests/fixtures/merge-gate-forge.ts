@@ -18,7 +18,19 @@ interface FixturePullRequest {
   claudeMdBytes: number;
   /** How many asks for the file list GitHub leaves unanswered before it gives the list. */
   filesFailures?: number;
+  /** How many lookups by head branch GitHub leaves unanswered before it answers. */
+  lookupFailures?: number;
+  /** How long the gate's clock says each lookup by head branch took. No real time passes. */
+  lookupTakesMs?: number;
 }
+
+/** How far the gate's clock is ahead of the real one. */
+let clockAheadMs = 0;
+const realNow = Date.now.bind(Date);
+Date.now = () => realNow() + clockAheadMs;
+
+/** Longer than the evidence gate allows before it starts its warn-only checks. */
+const SLOW_LOOKUP_MS = 25_000;
 
 const NEW_TEST_FILE = "src/fixture.test.ts";
 const UNAVAILABLE = "gh: Service Unavailable (HTTP 503)";
@@ -91,6 +103,14 @@ const OPEN_PULL_REQUESTS: Record<string, FixturePullRequest> = {
     "Execution evidence: 1 pass, 0 fail\n\n" +
       "Deploy verification: run deployment_wait-for-latest after merge."
   ),
+  "task/mt-13": { ...unreadListPullRequest(13, "aaaa0013", 0), lookupFailures: 1 },
+  "task/mt-14": {
+    ...unreadListPullRequest(14, "aaaa0014", 0),
+    lookupFailures: 1,
+    lookupTakesMs: SLOW_LOOKUP_MS,
+  },
+  "task/mt-15": { ...unreadListPullRequest(15, "aaaa0015", 0), lookupTakesMs: SLOW_LOOKUP_MS },
+  "task/mt-16": { ...unreadListPullRequest(16, "aaaa0016", 1), lookupTakesMs: SLOW_LOOKUP_MS },
   "task/mt-5": redPullRequest(5, GH_OUTAGE_SHA),
   "task/mt-2": {
     number: 2,
@@ -188,6 +208,10 @@ function answerPrCommand(cmd: string[]) {
     process.stderr.write(`[fixture-forge] head=${branch}\n`);
     if (branch === UNREACHABLE_BRANCH) return failure(UNAVAILABLE);
     const known = cmd.includes(REPO) ? OPEN_PULL_REQUESTS[branch] : undefined;
+    const asked = (branchAsked.get(branch) ?? 0) + 1;
+    branchAsked.set(branch, asked);
+    clockAheadMs += known?.lookupTakesMs ?? 0;
+    if (asked <= (known?.lookupFailures ?? 0)) return failure(UNAVAILABLE);
     if (!known) {
       // As gh answers: jq builds its object from a list without a first entry.
       const plain = cmd[cmd.indexOf("--jq") + 1] === ".[0]";
@@ -195,11 +219,25 @@ function answerPrCommand(cmd: string[]) {
         plain ? null : { baseBranch: null, body: "", headSha: null, number: null, title: null }
       );
     }
-    const { files: _files, reviews: _reviews, claudeMdBytes: _bytes, ...meta } = known;
+    const {
+      files: _files,
+      reviews: _reviews,
+      claudeMdBytes: _bytes,
+      filesFailures: _filesFailures,
+      lookupFailures: _lookupFailures,
+      lookupTakesMs: _lookupTakesMs,
+      ...meta
+    } = known;
     return success(meta);
   }
   return UNEXPECTED_REQUEST;
 }
+
+/** Lookups of each head branch in this process. */
+const branchAsked = new Map<string, number>();
+
+/** The time limit of the call being answered. */
+let limitMs: number | undefined;
 
 /** Asks for each file list in this process, which runs one gate once. */
 const filesAsked = new Map<number, number>();
@@ -213,7 +251,7 @@ function answerApiCall(cmd: string[]) {
       if (cmd.some((part) => part.includes("patch"))) return success(pr.files);
       const asked = (filesAsked.get(pr.number) ?? 0) + 1;
       filesAsked.set(pr.number, asked);
-      process.stderr.write(`[fixture-forge] files=${pr.number}\n`);
+      process.stderr.write(`[fixture-forge] files=${pr.number} limit=${limitMs}\n`);
       if (asked <= (pr.filesFailures ?? 0)) return failure(UNAVAILABLE);
       return success(pr.files);
     }
@@ -240,6 +278,7 @@ const execWithPath: typeof hooks.execWithPath = (cmd, options) => {
   // gh could not start in a folder that is gone. Let a real command fail there in its place.
   const started = hooks.execWithPath(["true"], options);
   if (started.exitCode !== 0) return started;
+  limitMs = options?.timeout;
   if (cmd[0] === "gh" && cmd[1] === "pr") return answerPrCommand(cmd);
   if (cmd[0] === "gh" && cmd[1] === "api") return answerApiCall(cmd);
   if (cmd[0] === "minsky" && cmd[2] === "check_runs_list" && cmd[3] === GH_OUTAGE_SHA) {

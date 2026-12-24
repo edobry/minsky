@@ -54,6 +54,7 @@ import {
   fetchPrContext,
   fetchMergeBaseSha,
   formatContextFailureWarnings,
+  retryUnansweredLookup,
   retryUnreadFiles,
 } from "./pr-context";
 import type { ExecFn, PrFile } from "./pr-context";
@@ -444,6 +445,20 @@ export function judgeMeasuredGrowth(
 // ---------------------------------------------------------------------------
 
 const MERGE_BASE_AFTER_SECOND_ASK_MS = 5000;
+/** After a second ask for the pull request, the second ask for the list gets this much. */
+const LIST_AFTER_SECOND_LOOKUP_MS = 10_000;
+
+/** Deny text for a pull request the gate could not look up. */
+function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
+  return (
+    `Merge blocked: the growth gate could not look up the pull request of ${task}, so it does ` +
+    `not know whether the PR touches .minsky/rules/**.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask). Operator ` +
+    `override: set \`${OVERRIDE_ENV_VAR}=1\` in the environment the chat is started from ` +
+    `(audit-logged).`
+  );
+}
 
 /** Deny text for a pull request whose file list the gate could not read. */
 export function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string {
@@ -512,17 +527,18 @@ export function evaluateGrowthGate(
   const { repo, task, headBranch, repoDir } = target;
   const { exec, measure = measureGrowth } = deps;
 
-  const context = fetchPrContext(repo, {
-    task,
-    headBranch,
-    cwd: repoDir,
-    exec,
-    include: { files: true },
-  });
+  const options = { task, headBranch, cwd: repoDir, exec, include: { files: true } };
+  const first = fetchPrContext(repo, options);
+  const context = retryUnansweredLookup(repo, options, first);
+  const lookupAskedTwice = context !== first;
 
   if (!context.ok) {
-    // mt#3920: `crashed` — the PR-context fetch failed, so the check never ran. Fail-open
-    // on a broken probe, not a verdict.
+    // No answer is not "no pull request": the gate has seen neither its body nor its files.
+    if (context.lookupFailure !== undefined) {
+      return refusing(buildCouldNotLookUpDenyMessage(task, context.lookupFailure), "crashed");
+    }
+    // mt#3920: `crashed` — there was no pull request to check. GitHub said so, and the review
+    // gate on the same call refuses that merge.
     return passing(formatContextFailureWarnings(context), "crashed");
   }
 
@@ -533,7 +549,7 @@ export function evaluateGrowthGate(
   const listed = retryUnreadFiles(repo, context, {
     cwd: repoDir,
     exec,
-    timeout: PR_FILES_TIMEOUT_MS,
+    timeout: lookupAskedTwice ? LIST_AFTER_SECOND_LOOKUP_MS : PR_FILES_TIMEOUT_MS,
   });
   const { files: prFiles, warnings } = listed;
   if (listed.filesFailure) {
@@ -565,11 +581,11 @@ export function evaluateGrowthGate(
   // folder (./always-loaded-size), with the compiler of the checkout this gate judges. `repoDir`
   // may be a subfolder of it: the measurement looks up the top-level folder.
   // Anything that keeps the gate from a number is a refusal that says so.
-  // The second ask for the list took time out of the hook's limit; this lookup gives it back.
+  // A second ask took time out of the hook's limit; this lookup gives some of it back.
   const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, {
     cwd: repoDir,
     exec,
-    timeout: askedTwice ? MERGE_BASE_AFTER_SECOND_ASK_MS : undefined,
+    timeout: askedTwice || lookupAskedTwice ? MERGE_BASE_AFTER_SECOND_ASK_MS : undefined,
   });
   const measurement: GrowthMeasurement = mergeBaseSha
     ? measure({ repoDir, headSha, baseSha: mergeBaseSha })

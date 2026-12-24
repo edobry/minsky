@@ -53,6 +53,7 @@ import {
   deriveRepoFromGit,
   fetchPrContext,
   formatContextFailureWarnings,
+  retryUnansweredLookup,
   retryUnreadFiles,
   secondAskLimitMs,
 } from "./pr-context";
@@ -728,6 +729,17 @@ function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string 
   );
 }
 
+function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
+  return (
+    `Merge blocked: the deploy-verification gate could not look up the pull request of ${task}, ` +
+    `so it does not know whether the PR touches deploy or build surface.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask). Operator ` +
+    `override: set \`${OVERRIDE_ENV_VAR}=1\` in the environment the chat is started from ` +
+    `(audit-logged).`
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Top-level hook entry point
 // ---------------------------------------------------------------------------
@@ -798,14 +810,22 @@ if (import.meta.main) {
   // mt#2617: ONE consolidated fetch (PR-number resolution + title/body/files)
   // instead of the previous resolvePrNumber (1-2 calls) + fetchPrMeta (1
   // call) + fetchPrFiles (1 call) = up to 4 calls.
-  const context = fetchPrContext(repo, {
-    task,
-    headBranch,
-    cwd: repoDir,
-    include: { files: true },
-  });
+  const options = { task, headBranch, cwd: repoDir, include: { files: true } };
+  const context = retryUnansweredLookup(repo, options, fetchPrContext(repo, options));
 
-  // Fail-open: can't fetch PR data → allow with a warning. mt#2617 R1
+  // No answer is not "no pull request": the gate has seen neither its body nor its files.
+  if (!context.ok && context.lookupFailure !== undefined) {
+    writeOutput({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: buildCouldNotLookUpDenyMessage(task, context.lookupFailure),
+      },
+    });
+    recordAndExit("deny", undefined, "crashed");
+  }
+
+  // GitHub answered that there is no pull request → allow with a warning. mt#2617 R1
   // BLOCKING #2: surface BOTH the primary resolution warning AND any
   // accumulated per-call warnings (e.g. a fetchPrFiles warning that fired
   // before meta resolution failed) — dropping the latter silently lost
@@ -821,9 +841,7 @@ if (import.meta.main) {
           .join("\n"),
       },
     });
-    // mt#3920: `crashed` — the PR-context fetch failed, so the check never ran. The
-    // comment above says it: fail-open. Counting it clean would let a guard whose forge
-    // transport is broken report itself recovered on every merge.
+    // mt#3920: `crashed` — there was nothing to check, so this is not clean-run evidence.
     recordAndExit("warn", undefined, "crashed");
   }
 

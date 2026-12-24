@@ -7,8 +7,17 @@
 PreToolUse on `session_pr_merge`: blocks a merge adding new **test files** or **operational
 scripts** (`scripts/*.ts`) without an `Execution evidence:` block; dual-mode scripts need EACH
 branch exercised. Hook: `require-execution-evidence-before-merge.ts`. Override:
-`[unverified-tests]` title tag + follow-up task. Fail: open on unresolvable repo/PR or `gh`
-failure. Siblings: `/prepare-pr` §1b, `/implement-task` §7a.
+`[unverified-tests]` title tag + follow-up task. Fail: open on an unresolvable repo, or when GitHub
+answers that there is no pull request; a lookup or a file list that GitHub does not give refuses
+(below). Siblings: `/prepare-pr` §1b, `/implement-task` §7a.
+
+## A pull request GitHub did not answer about
+
+The gate asks for the pull request once more (at most 5s). If that is not answered either, the merge
+is refused, and the fire log records `crashed`. The `Execution evidence:` block and the
+`[unverified-tests]` tag cannot be read then, and the gate has no override, so the only way through is
+that GitHub answers. This holds also when the review gate has been overridden. It is an accepted
+limit: a merge needs GitHub to answer anyway. "No open pull request" is an answer, and it only warns.
 
 ## A file list GitHub did not give
 

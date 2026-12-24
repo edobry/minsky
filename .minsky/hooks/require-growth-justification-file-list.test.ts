@@ -201,3 +201,73 @@ describe("fetchPrFiles says when the list is not whole", () => {
     expect(context).toMatchObject({ ok: true, filesFailure: `gh api exited 1: ${STDERR_503}` });
   });
 });
+
+/** `stubForge`, with the lookups of the pull request giving `lookups` in turn. */
+function unansweredFirst(lookups: Array<ExecResult | "found">, body?: string) {
+  const forge = stubForge([listOf(RULE_FILE)], body);
+  const limits: Array<[string, number | undefined]> = [];
+  let asked = 0;
+  const exec: ExecFn = (cmd, opts) => {
+    limits.push([cmd[1] === "pr" ? "lookup" : (cmd[2] ?? ""), opts?.timeout]);
+    if (cmd[1] !== "pr") return forge.exec(cmd, opts);
+    const next = lookups[Math.min(asked, lookups.length - 1)] ?? "found";
+    asked++;
+    return next === "found" ? forge.exec(cmd, opts) : next;
+  };
+  return { exec, limits, lookupCalls: () => asked };
+}
+
+const NO_PULL_REQUEST = answer("null");
+
+describe("the pull request lookup (mt#6355)", () => {
+  test("not answered twice: refuses, naming the override", () => {
+    const forge = unansweredFirst([UNAVAILABLE]);
+    const verdict = evaluateGrowthGate(TARGET, { exec: forge.exec, measure: grown });
+
+    expect(verdict).toMatchObject({ decision: "deny", outcome: "crashed" });
+    expect(reasonOf(verdict)).toContain("could not look up the pull request of mt#1");
+    expect(reasonOf(verdict)).toContain(STDERR_503);
+    expect(reasonOf(verdict)).toContain(`${OVERRIDE_ENV_VAR}=1`);
+    expect(forge.lookupCalls()).toBe(2);
+  });
+
+  test("answered `no pull request`: warns without asking again", () => {
+    const forge = unansweredFirst([NO_PULL_REQUEST]);
+    const verdict = evaluateGrowthGate(TARGET, { exec: forge.exec, measure: grown });
+
+    expect(verdict).toMatchObject({ decision: "warn", outcome: "crashed" });
+    expect(forge.lookupCalls()).toBe(1);
+  });
+
+  test("answered at the second ask: decides as at the first, within shorter limits", () => {
+    const first = unansweredFirst(["found"]);
+    const second = unansweredFirst([UNAVAILABLE, "found"]);
+    const expected = evaluateGrowthGate(TARGET, { exec: first.exec, measure: grown });
+    const actual = evaluateGrowthGate(TARGET, { exec: second.exec, measure: grown });
+
+    expect(actual).toEqual(expected);
+    expect(actual).toMatchObject({ decision: "deny", outcome: "decided" });
+    const limitsOf = (forge: typeof first, of: string) =>
+      forge.limits.filter(([call]) => call.includes(of)).map(([, limit]) => limit);
+    expect(limitsOf(first, "lookup")).toEqual([10000]);
+    expect(limitsOf(second, "lookup")).toEqual([10000, 5000]);
+    expect(limitsOf(first, "/files")).toEqual([15000]);
+    expect(limitsOf(second, "/files")).toEqual([15000]);
+    expect(limitsOf(second, "/compare/")).toEqual([5000]);
+  });
+
+  test("answered at the second ask, list not given: the list's second ask is shorter", () => {
+    const forge = unansweredFirst([UNAVAILABLE, "found"]);
+    const limits: Array<number | undefined> = [];
+    const exec: ExecFn = (cmd, opts) => {
+      if ((cmd[2] ?? "").endsWith("/files")) {
+        limits.push(opts?.timeout);
+        return UNAVAILABLE;
+      }
+      return forge.exec(cmd, opts);
+    };
+
+    expect(evaluateGrowthGate(TARGET, { exec, measure: grown }).decision).toBe("deny");
+    expect(limits).toEqual([15000, 10000]);
+  });
+});
