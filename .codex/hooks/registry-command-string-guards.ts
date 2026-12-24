@@ -395,4 +395,31 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
       expects: "deny",
     },
   },
+  // -------------------------------------------------------------------------
+  // mt#6354 — the live database, the Reviewer and Ops run in one local cluster
+  // that a single command can delete, and `minikube profile list` suggests it.
+  // -------------------------------------------------------------------------
+  {
+    name: "block-live-cluster-deletion",
+    effects: [enforcementEffect()],
+    // Nothing to tune: the live data is deleted or it is not.
+    tuningOwnership: "invariant",
+    event: "PreToolUse",
+    // Every tool that runs a shell command, the terminal and Monitor included.
+    // A Minsky tool under another server name arrives here as `mcp__minsky__…`.
+    matcher: "Bash|mcp__minsky__session_exec|mcp__terminal__run_in_terminal|Monitor",
+    module: () => import("./block-live-cluster-deletion").then((m) => ({ run: m.run })),
+    // Pure string decision — no subprocess.
+    timeoutMs: 2000,
+    denyCapable: true,
+    // Measured against buildDenialReason() with a 160-char segment.
+    attentionCost: { denialMessageSizeChars: 650, optionCount: 1 },
+    canary: {
+      input: {
+        tool_name: "Bash",
+        tool_input: { command: "minikube delete --all" },
+      },
+      expects: "deny",
+    },
+  },
 ];

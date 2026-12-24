@@ -539,7 +539,7 @@ function wrapperName(token: string): string {
  * keywords and braces. `stopAt` names wrapper words the caller judges as the
  * program itself (the environment check stops at `env`).
  */
-function programIndex(tokens: string[], stopAt?: ReadonlySet<string>): number {
+export function programIndex(tokens: string[], stopAt?: ReadonlySet<string>): number {
   let wrapper = "";
   let wrapperAt = -1;
   let owesDuration = false;
@@ -1780,7 +1780,7 @@ function dumpReachesTranscript(stages: string[], index: number): boolean {
 }
 
 /** The command string a `bash -c '…'` stage hands to its shell, or `null`. */
-function shellPayloadOf(program: string, tokens: string[]): string | null {
+export function shellPayloadOf(program: string, tokens: string[]): string | null {
   if (!SHELL_DASH_C_PROGRAMS.has(program)) return null;
   const flag = tokens.findIndex((t) => isDashCFlag(t));
   return (flag === -1 ? undefined : tokens[flag + 1]) ?? null;
@@ -1790,7 +1790,7 @@ function shellPayloadOf(program: string, tokens: string[]): string | null {
  * A command without its `#` comments: an unquoted `#` at the start of a word,
  * to the end of the line. `env # show all` is `env`.
  */
-function withoutComments(command: string): string {
+export function withoutComments(command: string): string {
   let out = "";
   let quote: string | null = null;
   for (let i = 0; i < command.length; i++) {
@@ -1814,7 +1814,7 @@ function withoutComments(command: string): string {
  * A command without its here-document bodies. A body is text for a file or for
  * a program's stdin, not a command, unless the program it is fed to is a shell.
  */
-function withoutHeredocBodies(command: string): string {
+export function withoutHeredocBodies(command: string): string {
   const kept: string[] = [];
   let until: string | null = null;
   for (const line of command.split("\n")) {

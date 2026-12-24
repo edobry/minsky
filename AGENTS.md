@@ -1295,6 +1295,7 @@ path.
   naming an interactive process class. Look for a non-destructive move first: a capability ruled
   out on ONE probed channel is not one that does not exist. The operator-deferral detector covers the
   prose half. `MINSKY_ALLOW_BULK_PROCESS_KILL`.
+- **Live cluster** (`block-live-cluster-deletion`) — a command that deletes `local-minsky`, its backup or old database containers, or prunes docker. `MINSKY_HOOK_OVERRIDE=block-live-cluster-deletion`.
 - **Duplicate-check record** (`require-duplicate-check-record`) — `tasks_create` whose spec carries
   no `Duplicate check:` line (named candidates + reconciliation, or the literal
   `Duplicate check: no candidates found.`). `MINSKY_SKIP_DUPLICATE_RECORD`.
