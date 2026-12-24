@@ -37,16 +37,29 @@ why `.mcp.json` was not considered until it was added.
 Narrowings:
 
 - A grep PATTERN is not read as a path.
-- A `sed`, `awk` or `gawk` SCRIPT is not read as a path (positional, `-e`, `--expression`,
-  `--source`), when it can open no file: `sed -n '/removeCredential/,/^}/p' <source>` passes. A
-  script file (`-f`, `--file`) is still a file, and so is every other argument. A script is still
-  matched, as a path was before, when it may open a file or run a command, or is not understood:
-  a `sed` command other than addresses with `s`, `y`, `p`, `d`, `q`, `=`, `n`, `N`, `g`, `G`,
-  `h`, `H`, `x`, `l`, `z`, `P`, `D` and braces (so `r`, `R`, `w`, `W`, `e`, the `w` and `e` flags
-  of `s`, and also `a`, `i`, `c`, `b`, `t`, labels); an `awk` program holding `getline`, `system`,
-  `ARGV`, `ARGC`, `<`, `|`, `@` or a backtick; and, after an option the guard does not know, every
-  positional argument. So `sed -i '/x/a credentialStore' <source>` and
-  `awk '/a|credential/' <source>` are still refused.
+- A `sed`, `awk` or `gawk` SCRIPT is not read as a path when it can read no file and run no
+  command: `sed -n '/removeCredential/,/^}/p' <source>` passes. Every argument outside the script
+  is still matched, script files (`-f`, `--file`) included.
+- A script is **still matched** when the guard cannot tell that:
+  - `sed`: `r`, `R`, `w`, `W`, `e`, the `w` or `e` flag of `s`, a regex with its delimiter inside
+    brackets, or a command the guard does not know. It knows addresses, braces, comments, labels
+    and `s y a i c b t T p P d D g G h H n N x l q Q z =`. A `'`, `"$` or `""` inside the text of
+    `a`, `i`, `c`, a label or a comment also counts.
+  - `awk`: `getline`, `system`, `ARGV`, `ARGC`, `@`, a single `|`, a `<` other than `<=` or `<`
+    before a bare number, a leading redirect, or a word the shell may expand, such as `{a,b}`.
+  - Either: a backtick or `$(` (`awk`'s `$(NF)` and `$(NF-1)` excepted), and any script after an
+    option the guard does not know.
+- **Still matched is not the same as refused.** The whole script is judged as ONE path text, so it
+  is refused only when that text looks like a secret path. Refused:
+  `sed -n '/removeCredential/r x' notes.md`,
+  `awk '/removeCredential/{print | "sort"}' notes.md`, `sed 'r /srv/app/.env' README.md`.
+  Allowed: `sed 'r .env' README.md`. So "every file under `~/.config/minsky/` is refused" (below)
+  does not hold for a file named INSIDE a script:
+  `sed 'r ~/.config/minsky/local-mcp-token' README.md` is allowed. These holes are recorded in the
+  open task on this guard's holes.
+- **Refused on a source file?** Use the session read, search and search-and-replace tools, or keep
+  the `sed` script to print, delete and substitute, and drop `getline`, a single `|`, `<` and
+  `$(` from the `awk` program.
 - A command that prints nothing has no allowance of its own: `sed -i` on a real secret file is
   refused. Telling that it prints nothing means telling GNU `-i` from BSD `-i SUFFIX`, and an edit
   of a secret file is not worth that risk.

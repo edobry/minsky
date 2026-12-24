@@ -40,6 +40,59 @@ describe("mt#6403 — a sed or awk script is not a file path", () => {
     expect(denied(command)).toBe(false);
   });
 
+  // Scripts the review of this change named: none opens a file or runs a command.
+  test.each([
+    `sed -i '/resolveCredential/a import x' ${SOURCE}`,
+    `sed -i '/resolveCredential/i\\ const y = "z";' ${SOURCE}`,
+    `sed -i '/resolveCredential/c\\\nreplaced' ${SOURCE}`,
+    `sed -i '/x/a credentialStore' ${SOURCE}`,
+    `sed -n '/removeCredential/b' notes.md`,
+    `sed -n '/removeCredential/{s/a/b/;t done;p;:done}' ${SOURCE}`,
+    `sed ':a;/removeCredential/{N;ba};T;p' ${SOURCE}`,
+    `awk 'NR<=50 && /resolveCredential/' ${SOURCE}`,
+    `awk '/foo/ || /removeCredential/' ${SOURCE}`,
+    `awk '/removeCredential/ && NR < 50' ${SOURCE}`,
+    `awk '/removeCredential/{print $(NF-1)}' ${SOURCE}`,
+    `awk '{sub(/oldCredential/,"x");print}' ${SOURCE}`,
+  ])("allows %s", (command) => {
+    expect(denied(command)).toBe(false);
+  });
+
+  // Every example the guard's page gives.
+  test.each([
+    "sed -n '/removeCredential/r x' notes.md",
+    `awk '/removeCredential/{print | "sort"}' notes.md`,
+    "sed 'r /srv/app/.env' README.md",
+  ])("the page's refused example: %s", (command) => {
+    expect(denied(command)).toBe(true);
+  });
+
+  test.each([`sed -n '/removeCredential/,/^}/p' ${LIFECYCLE}`, "sed 'r .env' README.md"])(
+    "the page's allowed example: %s",
+    (command) => {
+      expect(denied(command)).toBe(false);
+    }
+  );
+
+  // Still refused on a source file: a single `|` may be a pipe to a command, and
+  // telling it from a regex alternation needs an awk parser.
+  test("refuses an awk alternation beside a pattern that names a credential", () => {
+    expect(denied(`awk '/a|b/ || /removeCredential/' ${SOURCE}`)).toBe(true);
+  });
+
+  // KNOWN AND ALLOWED TODAY, before and after mt#6403: a file named INSIDE a
+  // script is judged only as part of the whole script text. mt#6273, the open
+  // task on this guard's holes, repairs these; flip them there.
+  test.each([
+    "sed 'r .env' README.md",
+    "sed 'r secrets.yaml' README.md",
+    `awk 'BEGIN{while((getline l < ".env")>0) print l}'`,
+    "sed 'r ~/.config/minsky/local-mcp-token' README.md",
+    `awk "{print $(NF;cat /srv/app/.env)}"`,
+  ])("known hole, allowed today: %s", (command) => {
+    expect(denied(command)).toBe(false);
+  });
+
   // AT3: printing a real secret file stays refused.
   test.each([
     "~/.config/minsky/config.yaml",
@@ -80,6 +133,28 @@ describe("mt#6403 — a sed or awk script is not a file path", () => {
     "sed -n 's/a/b/w /srv/app/.env' README.md",
     "sed '1e cat /srv/app/.env' README.md",
     "sed -n '/[/]/r /srv/app/.env' README.md",
+    "sed 's/a/cat \\/srv\\/app/e;r /srv/app/.env' README.md",
+    "sed -n 's/x/cat/e # /srv/app/.env' README.md",
+    "sed -n 'w /srv/app/.env' README.md",
+    "sed -n 'W /srv/app/.env' README.md",
+    "sed -n 'p;r /srv/app/.env' README.md",
+    "sed '/x/{p;r /srv/app/.env' -e '}' README.md",
+    "sed -n 'p\nr /srv/app/.env' README.md",
+    "sed '1a text\nr /srv/app/.env' README.md",
+    "sed ':a;r /srv/app/.env' README.md",
+    "sed 'b end;r /srv/app/.env' README.md",
+    // The shell closes the quote and adds a newline, so `r` is a command.
+    "sed '1a x'$'\\n''r /srv/app/.env' README.md",
+    "sed '#'$'\\n''r /srv/app/.env' README.md",
+    `awk 'NR<=5 {print | "cat /srv/app/.env"}'`,
+    `awk '1 || 1 {"cat /srv/app/.env" |& x}'`,
+    "awk <1 '{print}' /srv/app/.env",
+    "awk 0</srv/app/.env '{print}'",
+    "awk NR<3/../srv/app/.env",
+    // Only the field `$(NF)` is set aside, not a shell substitution that begins so.
+    `awk "/removeCredential/{print $(NF;x)}" notes.md`,
+    `awk {x"(",/srv/app/.netrc}`,
+    `awk {/srv/app/.netrc,";"}`,
     `awk 'BEGIN { while ((getline l < "/srv/app/.env") > 0) print l }'`,
     `awk 'BEGIN { system("cat /srv/app/.env") }'`,
     `awk 'BEGIN { "cat /srv/app/.env" | getline l; print l }'`,

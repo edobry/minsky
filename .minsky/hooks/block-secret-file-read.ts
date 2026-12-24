@@ -526,18 +526,31 @@ function endOfSedAddress(script: string, from: number): number {
 }
 
 /**
- * Is every command of this sed script one that opens no file and runs nothing?
- * `r`, `R`, `w`, `W`, `e` and the `w`/`e` flags of `s` are not in the list, and
- * neither is anything else this does not know.
+ * The shell can close the quote and go on (`'1a x'$'\n''r f'`), which would put
+ * a command inside text that is passed over unread. Such a quoting is not passed
+ * over.
+ */
+const isOneQuotedWord = (text: string): boolean => !/'|"[$"]/.test(text);
+
+/**
+ * Does every command of this sed script read no file and run nothing? `r`, `R`,
+ * `w`, `W`, `e` and the `w`/`e` flags of `s` are not in the list, and neither is
+ * anything else this does not know. The text of `a`, `i`, `c`, a label and a
+ * comment is passed over.
  */
 function isFileFreeSedScript(script: string): boolean {
   if (/\$\(|`/.test(script)) return false;
   const skip = (from: number, pattern: RegExp): number =>
     from + (pattern.exec(script.slice(from))?.[0].length ?? 0);
   let i = 0;
+  const passOver = (pattern: RegExp): boolean => {
+    const from = i;
+    i = skip(i, pattern);
+    return isOneQuotedWord(script.slice(from, i));
+  };
   while ((i = skip(i, /^[\s;}]*/)) < script.length) {
     if (script.charAt(i) === "#") {
-      i = skip(i, /^[^\n]*/);
+      if (!passOver(/^[^\n]*/)) return false;
       continue;
     }
     i = endOfSedAddress(script, i);
@@ -546,7 +559,14 @@ function isFileFreeSedScript(script: string): boolean {
     i = skip(i, /^[ \t!]*/);
     const command = script.charAt(i++);
     if (command === "{") continue;
-    if (command === "s" || command === "y") {
+    if (/^[aic]$/.test(command)) {
+      // The text runs to the first newline that no backslash precedes.
+      if (!passOver(/^(\\[\s\S]|[^\\\n])*/)) return false;
+      continue;
+    }
+    if (/^[btT:]$/.test(command)) {
+      if (!passOver(/^[ \t]*[^ \t;\n}]*/)) return false;
+    } else if (command === "s" || command === "y") {
       const delimiter = script.charAt(i);
       if (/^[\s\\]?$/.test(delimiter)) return false;
       i = endOfSection(script, i + 1, delimiter, command === "s");
@@ -562,11 +582,28 @@ function isFileFreeSedScript(script: string): boolean {
 }
 
 /**
- * Can this awk program neither read a file it names nor run a command? A brace
- * list without a space is taken for the shell's, which makes file names of it.
+ * Can this awk program neither read a file it names nor run a command?
+ *
+ * `||`, `<=`, `<` before a bare number and the field `$(NF)` / `$(NF-1)` are
+ * ordinary awk and are set aside first. A program that begins as a redirect
+ * (`<f`, `0<f`) is no program.
  */
 function isFileFreeAwkProgram(program: string): boolean {
-  return !/getline|system|ARGV|ARGC|[<|@`]|\$\(|^\{\S*,\S*\}$/.test(program);
+  if (/^\d*</.test(program) || isShellBraceList(program)) return false;
+  const rest = program.replace(/\|\||<=|<(?=\s*\d+(?![\w./-]))|\$\((?=NF(-\d+)?\))/g, " ");
+  return !/getline|system|ARGV|ARGC|[<|@`]|\$\(/.test(rest);
+}
+
+/**
+ * Might the shell make file names of this word? A brace list without a space is
+ * taken for one unless it reads as awk: it holds `(` or `;`, and no item of it
+ * is a bare path.
+ */
+function isShellBraceList(word: string): boolean {
+  if (!/^\{\S*,\S*\}$/.test(word)) return false;
+  return (
+    !/[(;]/.test(word) || word.split(/[{},]/).some((item) => /^[\w~-]*[./][\w.~/-]*$/.test(item))
+  );
 }
 
 /**
