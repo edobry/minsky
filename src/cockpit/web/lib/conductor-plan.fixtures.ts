@@ -58,6 +58,7 @@ const level = (
   ageMs: now - readAt,
   pace: { lastHour: paces[0], today: paces[1] },
   emptyAt,
+  emptyAtForecast: "without-reset",
 });
 const scenario = (empty: When, todayLimit: When = notKnown("no-daily-share")): Scenario => ({
   todayLimit,
@@ -135,6 +136,8 @@ const fableFirst: StatedPlan = {
   recordedAt: at(1, 23, 24),
   validUntil: K(RENEWS),
   dailySharePoints: U(NONE),
+  // The plan's line on the evening before the reset: from 20 to 64 of the week over the day.
+  pacePerHourNow: K(44 / 24),
   stopLinePercent: U(NONE),
   reservePoints: U(NONE),
   tolerancePoints: 3,
@@ -339,6 +342,9 @@ function resetNow(): Fixture {
   const read: PaceRead = {
     ...tonight().read,
     assembledAt: now,
+    // The stretch of the line to noon holds the planned reset: to 100 from 64, with the 50 the
+    // reset gives back, over twelve hours.
+    plan: { ...fableFirst, pacePerHourNow: K(86 / 12) },
     verdict: onPlan(64, 64),
     levels: [
       level("shared-week", 64, RENEWS, now, now, same(4), WEEK_ENDS),
@@ -362,7 +368,8 @@ function resetNow(): Fixture {
     needsPrincipal: {
       state: "item",
       item: "press-reset",
-      ask: K("ask#103"),
+      // By its uuid: the read gives an address for no other name of an ask.
+      ask: K("00000000-0000-4000-8000-000000000103"),
       askLink: K("https://cockpit.example.test/ask/00000000-0000-4000-8000-000000000103"),
     },
     series: series([...early, [at(1, 23, 40), 61], [now, 64]]),

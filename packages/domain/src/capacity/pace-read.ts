@@ -213,12 +213,8 @@ function verdictOf(
     return { value: "no-plan", planState: inForce === null ? "none" : "ended" };
   }
   if ("reason" in shared) return { value: "unknown", code: "no-reading", reason: shared.reason };
-  // A level read longer ago than a pace is measured from says nothing of now: a verdict from it
-  // would set an old level against what the plan expects at this moment.
-  if (now - shared.value.readAt > PACE_MAX_READING_AGE_MS) {
-    return { value: "unknown", code: "reading-old", reason: "readings-too-old" };
-  }
-  const usedPercent = shared.value.usedPercent;
+  // Asked before the age of the weekly reading is: a window that is read has not renewed since,
+  // and a full one stays full until it does, so the pause holds whatever that age.
   const window = valueOf(fiveHour);
   if (window !== null && window.usedPercent >= FULL_PERCENT) {
     return {
@@ -227,6 +223,12 @@ function verdictOf(
       until: window.renewsAt,
     };
   }
+  // A level read longer ago than a pace is measured from says nothing of now: a verdict from it
+  // would set an old level against what the plan expects at this moment.
+  if (now - shared.value.readAt > PACE_MAX_READING_AGE_MS) {
+    return { value: "unknown", code: "reading-old", reason: "readings-too-old" };
+  }
+  const usedPercent = shared.value.usedPercent;
   const stopped = (
     [
       ["stop-line", lines.stopLine],
@@ -432,7 +434,7 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
   return {
     kind: "pace",
     assembledAt: now,
-    plan: planBlock(inForce, planPaceNow(inForce, line, now), input.linkFor),
+    plan: planBlock(inForce, planPaceNow(inForce, line, now, input.fableShare), input.linkFor),
     recentPlans: recentPlans(input.plans, inForce),
     verdict: verdictOf(inForce, line, lines, shared.level, reads["five-hour"].level, now),
     levels: LEVEL_IDS.map((id) => levelBlock(id, reads[id], now)),

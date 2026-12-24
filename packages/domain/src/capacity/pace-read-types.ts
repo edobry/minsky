@@ -126,8 +126,11 @@ export type PlanBlock =
       /**
        * The plan's pace now, in points of the shared week per hour: the rise of the plan's line
        * over the stretch that holds now, and 0 from its last point on. A plan with a daily share
-       * and no line: that share over 24 hours. Unknown reasons: `plan-not-begun`, `plan-ended`,
-       * `not-in-plan`.
+       * and no line: that share over 24 hours. Over the stretch that holds the planned reset, and
+       * over one that falls, the line's rise is not the plan's use (`planPaceNow`). Never
+       * negative. Unknown reasons: `plan-not-begun`, `plan-ended`, `not-in-plan`,
+       * `plan-states-no-start-level`, `plan-line-falls`, `plan-names-no-fable-level-for-the-reset`,
+       * `fable-share-unknown`.
        */
       readonly pacePerHourNow: Known<number>;
       readonly stopLinePercent: Known<number>;

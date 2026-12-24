@@ -117,13 +117,14 @@ const unusedReset = (scope: string): PromotionEvent[] => {
   }));
 };
 
-describe("the plan's pace per hour", () => {
-  const paceOf = (terms?: Record<string, unknown>) => {
-    const block = read({ plans: [plan(terms)] }).plan;
-    if (block.state === "none") throw new Error("no plan in the read");
-    return block.pacePerHourNow;
-  };
+const paceOf = (terms?: Record<string, unknown>, over: Partial<PaceReadInput> = {}) => {
+  const block = read({ ...over, plans: [plan(terms)] }).plan;
+  if (block.state === "none") throw new Error("no plan in the read");
+  return block.pacePerHourNow;
+};
+const NOT_BEGUN = unknown("plan-not-begun");
 
+describe("the plan's pace per hour", () => {
   test("is the rise of the plan's line over the hours of the stretch that holds now", () => {
     // Now lies between yesterday's end and today's end, which are a day apart.
     const rise = TODAY.limitPercent - YESTERDAY.limitPercent;
@@ -145,9 +146,52 @@ describe("the plan's pace per hour", () => {
   });
 
   test("unknown with its reason before the plan begins, after it ended, and with nothing stated", () => {
-    expect(paceOf({ ...LINE, startsAt: hours(2) })).toEqual(unknown("plan-not-begun"));
+    expect(paceOf({ ...LINE, startsAt: hours(2) })).toEqual(NOT_BEGUN);
     expect(paceOf({ ...LINE, validUntil: hours(-1) })).toEqual(unknown("plan-ended"));
     expect(paceOf({})).toEqual(unknown("not-in-plan"));
+  });
+
+  test("a plan with a daily share and no line has no pace either before it begins", () => {
+    expect(paceOf({ dailySharePoints: 12, startsAt: hours(2) })).toEqual(NOT_BEGUN);
+  });
+
+  test("a plan that has begun and states no start level says that, not that it has not begun", () => {
+    // Its line starts at today's end: until then the plan names no level to rise from.
+    expect(paceOf({ course: [TODAY] })).toEqual(unknown("plan-states-no-start-level"));
+  });
+});
+
+describe("the plan's pace over a stretch that holds the planned reset", () => {
+  const RESET_AT = hours(-2);
+  const FABLE_THEN = 90;
+  /** Today's limit is stated with the reset used, so it lies under yesterday's. */
+  const AFTER_RESET = { ...TODAY, limitPercent: 25 };
+  const falling = { startPercent: 20, course: [YESTERDAY, AFTER_RESET] };
+  const withReset = { ...falling, resetPlannedAt: RESET_AT };
+  const fableTarget = [{ level: "fable-week", percent: FABLE_THEN, at: RESET_AT }];
+
+  test("adds back what the reset gives by the Fable level the plan names for that moment", () => {
+    // The reset gives back Fable's 90 at the share. The plan's use over the day: 25 + 45 - 35.
+    const back = FABLE_THEN * SHARE;
+    const use = AFTER_RESET.limitPercent + back - YESTERDAY.limitPercent;
+    expect(paceOf({ ...withReset, targets: fableTarget })).toEqual(known(use / HOURS_A_DAY));
+  });
+
+  test("a plan that states a daily share: that share over a day", () => {
+    expect(paceOf({ ...withReset, dailySharePoints: 12 })).toEqual(known(12 / HOURS_A_DAY));
+  });
+
+  test("unknown with its reason when what the reset gives back is not known", () => {
+    expect(paceOf(withReset)).toEqual(unknown("plan-names-no-fable-level-for-the-reset"));
+    expect(paceOf({ ...withReset, targets: fableTarget }, { fableShare: null })).toEqual(
+      unknown("fable-share-unknown")
+    );
+  });
+
+  test("a line that falls where no reset is planned gives no pace, never a negative one", () => {
+    expect(paceOf(falling)).toEqual(unknown("plan-line-falls"));
+    // The plan's own daily share is still its pace.
+    expect(paceOf({ ...falling, dailySharePoints: 12 })).toEqual(known(12 / HOURS_A_DAY));
   });
 });
 
@@ -166,6 +210,32 @@ describe("a verdict that cannot be given carries a code", () => {
       usedPercent: SHARED_NOW,
       expectedPercent: expected,
     });
+  });
+
+  /** One reading of the five-hour window, taken now. */
+  const windowNow = (usedPercent: number): RecentReading => ({
+    limitId: "claude",
+    scope: SHARED,
+    durationMinutes: 300,
+    observedAt: NOW,
+    receivedAt: NOW,
+    usedPercent,
+    resetAt: hours(2),
+  });
+  const oldWeekly = aged(PACE_MAX_READING_AGE_MS + 1);
+
+  test("an old weekly reading does not hide a pause that a five-hour reading proves", () => {
+    const { verdict } = read({ weekly: oldWeekly, recent: [...oldWeekly, windowNow(100)] });
+    expect(verdict).toEqual({
+      value: "paused-by-five-hour-window",
+      usedPercent: 100,
+      until: hours(2),
+    });
+  });
+
+  test("with the five-hour window not full an old weekly reading still gives no verdict", () => {
+    const { verdict } = read({ weekly: oldWeekly, recent: [...oldWeekly, windowNow(50)] });
+    expect(verdict).toMatchObject({ value: "unknown", code: "reading-old" });
   });
 
   test("no reading of the shared week", () => {

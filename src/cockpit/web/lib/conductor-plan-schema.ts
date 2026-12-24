@@ -10,10 +10,14 @@
  * Each part is checked on its own (`checkPaceRead`), so a part whose shape this page does not
  * know is shown as unknown and the other parts still show.
  *
- * A field the read gained after this page was first written is optional here (`pacePerHourNow`,
- * the verdict's `code`, `emptyAtForecast`, `lostIfUsedNow`, `askLink`). An answer without it
- * still checks, and the page then leaves out what that field would say. A field that comes in a
- * shape this page does not know makes its part unknown, like any other.
+ * Five fields the read gained after this page was first written are optional here
+ * (`pacePerHourNow`, the verdict's `code`, `emptyAtForecast`, `lostIfUsedNow`, `askLink`). The
+ * read of this commit always sends them. A local Cockpit can still answer without them: the tray
+ * rebuilds this page's bundle without restarting the process that answers the read (which is why
+ * `/api/health` names the two separately), so for a while a newer page meets an older read. An
+ * answer without one of them still checks, and the page then leaves out what that field would
+ * say. A field that comes in a shape this page does not know makes its part unknown, like any
+ * other. The page's test readings carry all five (`conductor-plan-values.test.ts`).
  */
 import { z } from "zod";
 

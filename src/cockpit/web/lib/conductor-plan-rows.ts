@@ -239,15 +239,24 @@ function resetChanges(read: PaceRead, reset: StatedReset): string | null {
     changes = `It sets Fable back to 0 and the shared week ${from}to ${pct(reset.sharedPercentAfter.value)} used.`;
   }
   // What is given up is the read's own number (`lostIfUsedNow`): the page works none out, and
-  // says nothing where the read gives none.
+  // says nothing where the read gives none or does not say which week the reset clears.
   const lost = reset.lostIfUsedNow;
-  if (reset.state !== "not-yet" || !lost?.fablePoints.known || lost.fablePoints.value <= 0) {
-    return changes;
+  if (reset.state !== "not-yet" || !lost || !reset.clears.known) return changes;
+  const lostWords = (points: number, week: string, also = "") =>
+    `${changes} Used now, the ${pct(points)} of ${week} not yet used is lost${also}.`;
+  // A whole-week reset clears the shared week itself, so that week's own points are named.
+  // Fable's unused part is another quantity and is not set beside them as if it were the same.
+  if (reset.clears.value === "whole-week") {
+    const { sharedPoints } = lost;
+    return sharedPoints.known && sharedPoints.value > 0
+      ? lostWords(sharedPoints.value, "the shared week")
+      : changes;
   }
+  if (!lost.fablePoints.known || lost.fablePoints.value <= 0) return changes;
   const inShared = lost.sharedPoints.known
     ? ` (${pct(lost.sharedPoints.value)} of the shared week)`
     : "";
-  return `${changes} Used now, the ${pct(lost.fablePoints.value)} of Fable's week not yet used is lost${inShared}.`;
+  return lostWords(lost.fablePoints.value, "Fable's week", inShared);
 }
 
 /**

@@ -7,6 +7,8 @@ import type { PaceRead } from "./conductor-plan";
 import { fableFixtures, fixtureParts as p, type Fixture } from "./conductor-plan.fixtures";
 
 const { at, K, U, RENEWS, HOUR } = p;
+const NO_RESET_LEFT = "no-reset-left";
+const NO_ASK = U("no-ask");
 
 function after(): Fixture {
   const base = fableFixtures.resetnow.read;
@@ -55,19 +57,20 @@ function after(): Fixture {
       stop: U("not-in-plan"),
       paces,
       without: p.scenario(weekEnds),
-      moment: p.noMoment("no-reset-left"),
+      moment: p.noMoment(NO_RESET_LEFT),
     }),
     reset: {
       state: "used",
       clears: K("fable"),
       left: K(0),
       leftIsMinimum: false,
-      validUntil: U("no-reset-left"),
+      validUntil: U(NO_RESET_LEFT),
       confirmedAt: K(usedAt),
       lastUsedAt: K(usedAt),
       givesBackNow: U("levels-or-share-unknown"),
       sharedPercentAfter: U("levels-or-share-unknown"),
-      moment: p.noMoment("no-reset-left"),
+      lostIfUsedNow: { fablePoints: U(NO_RESET_LEFT), sharedPoints: U(NO_RESET_LEFT) },
+      moment: p.noMoment(NO_RESET_LEFT),
     },
     needsPrincipal: { state: "nothing" },
     series: p.series([
@@ -262,7 +265,7 @@ function noPlan(): Fixture {
   const read: PaceRead = {
     kind: "pace",
     assembledAt: now,
-    plan: { ...p.evenDays, state: "ended" },
+    plan: { ...p.evenDays, state: "ended", pacePerHourNow: U("plan-ended") },
     recentPlans: [
       p.summary("Even days", at(1, 11, 40), "ended"),
       p.summary("Fable first", at(1, 23, 23), "replaced"),
@@ -307,7 +310,7 @@ function noPlan(): Fixture {
     behindPlan: U("no-plan"),
     reset: { state: "none", reason: "none-recorded" },
     roster: { state: "none", reason: "no-plan" },
-    needsPrincipal: { state: "item", item: "choose-plan", ask: U("no-ask") },
+    needsPrincipal: { state: "item", item: "choose-plan", ask: NO_ASK, askLink: NO_ASK },
     series: p.series([
       [at(7, 2), 0],
       [at(7, 5), 2],
