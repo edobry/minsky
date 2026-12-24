@@ -14,7 +14,7 @@ import { classifyRuleType, RuleType } from "../rules/rule-classifier";
 import { createMemoryShownStore, createScopedRuleDelivery } from "../session/scoped-rule-delivery";
 import { createScopedRuleLoader } from "../session/scoped-rules";
 import { createMinskyCompileService } from "./compile-service";
-import { parseShortTextScopes, SHORT_TEXT_SCOPES } from "./short-text-scopes";
+import { applyShortTextScopes, parseShortTextScopes, SHORT_TEXT_SCOPES } from "./short-text-scopes";
 import { CLAUDE_RULES_BANNER, claudeRulesTarget } from "./targets/claude-rules";
 import { loadAdaptedRules } from "./targets/rule-loader";
 import type { MinskyCompileFsDeps } from "./types";
@@ -28,11 +28,12 @@ const ON = "compile:\n  shortText: true\n";
 const OFF = "compile:\n  shortText: false\n";
 
 const DRY_RUN = "operational-safety-dry-run-first";
+const ARCHITECTURE = "key-architecture";
 
 /** The four rules, by id, with the scope each gets from the list. */
 const FOUR: Record<string, string[]> = {
   "code-style": ["**/*.ts", "**/*.tsx", "**/*.js"],
-  "key-architecture": ["src/**", "packages/**"],
+  [ARCHITECTURE]: ["src/**", "packages/**"],
   "terminology-workspace-conversation": ["src/cockpit/**", "docs/**"],
   [DRY_RUN]: ["scripts/**"],
 };
@@ -53,7 +54,7 @@ function workspace(extra: Record<string, string> = {}): Record<string, string> {
     [`${WORKSPACE}/CLAUDE.md`]: `${MONOLITHIC_GENERATED_BANNER}\n\ntext\n`,
     [SCOPES]: SCOPE_LIST,
     [`${WORKSPACE}/.minsky/rules/code-style.mdc`]: alwaysLoadedRule("code-style"),
-    [`${WORKSPACE}/.minsky/rules/key-architecture.mdc`]: alwaysLoadedRule("key-architecture"),
+    [`${WORKSPACE}/.minsky/rules/${ARCHITECTURE}.mdc`]: alwaysLoadedRule(ARCHITECTURE),
     [`${WORKSPACE}/.minsky/rules/terminology-workspace-conversation.mdc`]: alwaysLoadedRule(
       "terminology-workspace-conversation"
     ),
@@ -163,6 +164,50 @@ describe("the four file scopes", () => {
     expect(files[outputOf("code-style")]).toContain("paths: ['**/*.ts', '**/*.tsx', '**/*.js']");
   });
 
+  test.each([
+    ["one pattern", "globs: src/**\n", "paths: ['src/**', 'scripts/**']"],
+    ["patterns with commas", "globs: a/**, b/**\n", "paths: ['a/**', 'b/**', 'scripts/**']"],
+  ])("a rule whose globs are a string of %s keeps it whole", async (_name, globs, paths) => {
+    const source = `${WORKSPACE}/.minsky/rules/${DRY_RUN}.mdc`;
+    const files = workspace({ [CONFIG]: ON, [source]: alwaysLoadedRule(DRY_RUN, globs) });
+
+    await compile(files);
+
+    expect(files[outputOf(DRY_RUN)]).toContain(paths);
+  });
+
+  const UNKNOWN_RULE = `${SCOPE_LIST}  renamed-away: ["docs/**"]\n`;
+
+  test("on with a listed name that no rule has writes nothing and names it", async () => {
+    const files = workspace({ [CONFIG]: ON, [SCOPES]: UNKNOWN_RULE });
+
+    await expect(compile(files)).rejects.toThrow("renamed-away");
+    expect(ruleFiles(files)).toEqual({});
+    await expect(check(files)).rejects.toThrow("renamed-away");
+  });
+
+  test("off with a listed name that no rule has compiles and checks as before", async () => {
+    const files = workspace({ [SCOPES]: UNKNOWN_RULE });
+
+    await compile(files);
+
+    expect(Object.keys(ruleFiles(files))).toEqual([outputOf("made-up")]);
+    expect((await check(files)).stale).toBe(false);
+  });
+
+  test("a listed rule that cannot be read is reported as unreadable, not as unknown", async () => {
+    const source = `${WORKSPACE}/.minsky/rules/code-style.mdc`;
+    const files = workspace({ [CONFIG]: ON, [source]: "---\ndescription: [\n---\n\nBody.\n" });
+
+    const result = await compile(files);
+
+    expect(result.skippedSources?.map((skipped) => skipped.name)).toEqual(["code-style"]);
+    expect(ruleFiles(files)).toEqual({});
+    await expect(
+      claudeRulesTarget.listOutputFiles({}, WORKSPACE, makeFs(files))
+    ).resolves.toContain(outputOf(ARCHITECTURE));
+  });
+
   test("the check passes on what the compile wrote, on and off", async () => {
     const files = workspace({ [CONFIG]: ON });
 
@@ -268,6 +313,14 @@ describe("the stale check for a leftover scoped file", () => {
 
 describe("the committed list", () => {
   const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..");
+
+  // The setting is off here, so no compile of this project reports a renamed rule: this does.
+  test("names only rules this project has", async () => {
+    const list = String(readFileSync(join(REPO_ROOT, SHORT_TEXT_SCOPES), "utf8"));
+    const rules = await loadAdaptedRules(REPO_ROOT, realFs as MinskyCompileFsDeps);
+
+    expect(() => applyShortTextScopes(rules, parseShortTextScopes(list))).not.toThrow();
+  });
 
   test("names four always-loaded rules of this project with their scopes", async () => {
     const list = String(

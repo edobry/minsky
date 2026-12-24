@@ -25,7 +25,8 @@
  * misclassifies a hand-authored file as stale. The actual (banner-gated)
  * removal behavior is implemented directly in `compile()` below and fires
  * only on a real (non-dry-run) write, exactly matching the legacy target's
- * write-time-only removal.
+ * write-time-only removal. One leftover `--check` does report: a banner-carrying file of a
+ * rule on the short text's scope list that is no longer expected (`listLeftoverFiles`).
  */
 
 import { join, basename } from "path";
@@ -219,12 +220,18 @@ async function carriesAlwaysApply(
  */
 async function scopedForShortText(
   rules: Rule[],
+  unreadable: ReadonlyArray<{ name: string }>,
   includeAlwaysApply: boolean,
   workspacePath: string,
   fs: MinskyCompileFsDeps
 ): Promise<Rule[]> {
   if (includeAlwaysApply || !(await readShortTextSetting(workspacePath, fs))) return rules;
-  return applyShortTextScopes(rules, await loadShortTextScopes(workspacePath, fs));
+  const scopes = await loadShortTextScopes(workspacePath, fs);
+  return applyShortTextScopes(
+    rules,
+    scopes,
+    unreadable.map((source) => source.name)
+  );
 }
 
 /** Build the claude-rules target, injecting fs/dynamicImport/skip-log for tests. */
@@ -247,12 +254,19 @@ function makeClaudeRulesTarget(
       fsDeps?: MinskyCompileFsDeps
     ): Promise<string[]> {
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
-      const rules = await loadAdaptedRules(workspacePath, fs, onSkip, dynamicImport);
+      const { record, sources } = createSkipRecorder(onSkip, "rule");
+      const rules = await loadAdaptedRules(workspacePath, fs, record, dynamicImport);
       const outputDir = options.outputPath || claudeRulesOutputDir(workspacePath);
       // Must match `compile()`'s decision exactly, or `--check` reports a file
       // as an orphan on one run and expected on the next.
       const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
-      const scoped = await scopedForShortText(rules, includeAlwaysApply, workspacePath, fs);
+      const scoped = await scopedForShortText(
+        rules,
+        sources,
+        includeAlwaysApply,
+        workspacePath,
+        fs
+      );
       const { files } = buildClaudeRulesContent(scoped, outputDir, { includeAlwaysApply });
       return files.map((f) => f.path);
     },
@@ -289,7 +303,13 @@ function makeClaudeRulesTarget(
       // being duplicated into `.claude/rules/`.
       const includeAlwaysApply = await carriesAlwaysApply(workspacePath, fs);
 
-      const scoped = await scopedForShortText(rules, includeAlwaysApply, workspacePath, fs);
+      const scoped = await scopedForShortText(
+        rules,
+        skippedSources,
+        includeAlwaysApply,
+        workspacePath,
+        fs
+      );
       const { files, rulesIncluded, rulesSkipped } = buildClaudeRulesContent(scoped, outputDir, {
         includeAlwaysApply,
       });
