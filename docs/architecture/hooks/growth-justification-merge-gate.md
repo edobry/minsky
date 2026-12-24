@@ -52,6 +52,16 @@ perverse incentive against exactly the corrective work this gate exists to encou
 reasons (e.g. a docs-target change) — the trigger is a conjunction, not either condition
 alone.
 
+## Reading the file list
+
+"The list holds no rule file" and "the list could not be read" are different answers. The list counts
+as unread when the `gh api` call fails or times out, prints nothing, or prints a page that cannot be
+parsed. The gate then asks once more. If the second call answers, the gate decides as if the first
+had. If it does not, the merge is refused: the message says that the gate could not look, gives the
+reason and names the operator override. A body that carries the size-budget justification is allowed
+with a warning, because it covers both size checks and so no file list could refuse the merge. In
+both cases the fire log records `crashed`, not `decided`.
+
 ## Delta computation
 
 The gate compares `CLAUDE.md`'s size **at the PR's head** against its size **at the
@@ -102,10 +112,11 @@ a PR that touches a rule and has no justification:
 | Git lookups that resolve the target and the repository   | 2 × 3s    |
 | `deriveRepoFromGit`, up to three times                   | 3 × 5s    |
 | `fetchPrContext`: one meta lookup and the file list      | 10s + 15s |
+| The file list again, only after a failure                | 10s       |
 | `fetchMergeBaseSha`                                      | 10s       |
 | `measureGrowth`, both sides and the root lookup together | 20s       |
 
-Together that is 76s, under the 90s. `measureGrowth` holds its own limit (`MEASURE_LIMIT_MS`): each
+Together that is 86s, under the 90s. `measureGrowth` holds its own limit (`MEASURE_LIMIT_MS`): each
 step inside it gets what is left of the 20s (a git step at most 5s, a fetch 8s, a compile 10s), so
 running out of time ends in a refusal that says so, not in a gate ended before it answered.
 
@@ -141,14 +152,17 @@ timestamp; the env var's VALUE is never echoed). Registered in `HOOK_ONLY_ENV_VA
 
 ## When the gate cannot check
 
-Three cases:
+Four cases:
 
 - **The call contradicts itself: refused.** It names two things that are not known to match: a `task`
   and a workspace on another task or one that cannot be read, or a `repo` that is not the judged
   repository. The gate then does not know which pull request is meant, and says how to call again. See
   [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
 - **The pull request could not be looked up: allowed, with a warning.** No task or workspace can be
-  resolved and nothing contradicts it, or the repository or the PR is not found.
+  resolved and nothing contradicts it, or the repository or the PR is not found. That includes a
+  lookup of the PR that GitHub did not answer.
+- **The file list of a found PR could not be read, twice: refused.** See
+  [Reading the file list](#reading-the-file-list).
 - **The sizes could not be measured: refused.** The merge-base cannot be resolved, a commit is not
   in the repository and cannot be fetched, a rule source cannot be read, the compile fails, or the
   time limit runs out. The refusal says that the gate could not measure, gives the reason (for a
@@ -156,7 +170,8 @@ Three cases:
   names the ways on: repair the cause, add the justification, or the operator override. A failed
   measurement is never read as "no growth".
 
-The sibling `session_pr_merge` gates make the same distinction, with two exceptions when the
+The sibling `session_pr_merge` gates do not all refuse on an unread file list: the evidence and
+deploy gates warn and allow. They otherwise make the same distinctions, with two exceptions when the
 repository or the PR is not found: the review gate refuses, and the out-of-band gate allows without
 a warning in the answer.
 

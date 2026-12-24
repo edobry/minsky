@@ -224,12 +224,24 @@ export function deriveRepoFromGit(repoDir: string, exec: ExecFn = execWithPath):
 export interface FetchPrFilesResult {
   files: PrFile[];
   warning?: string;
+  /**
+   * Why `files` is not the whole list, when it is not. A gate that must not read "could not
+   * look" as "changes nothing" checks this; an empty `files` alone cannot tell the two apart.
+   */
+  failure?: string;
+}
+
+/** The first line of stderr is where `gh` puts the error; the rest is usage help. */
+function describeFailedCall(result: ExecResult): string {
+  const how = result.timedOut ? "timed out" : `exited ${result.exitCode}`;
+  const [firstLine] = result.stderr.trim().split("\n");
+  return `gh api ${how}: ${firstLine || "(no stderr)"}`;
 }
 
 /**
  * Fetch PR files from GitHub's paginated files REST endpoint.
- * Returns `{ files: [], warning }` on error (fail-open: if we can't check,
- * allow merge) so that callers can surface the warning in the audit trail.
+ * Returns `{ files: [], warning, failure }` on error. What a failed fetch means for the merge is
+ * the caller's decision.
  */
 export function fetchPrFiles(
   repo: string,
@@ -252,8 +264,10 @@ export function fetchPrFiles(
     return {
       files: [],
       warning: `fetchPrFiles: gh api failed (exit ${result.exitCode}) for PR #${prNumber} — test-file detection skipped.`,
+      failure: describeFailedCall(result),
     };
   }
+  const unreadable = "gh api answered with output that is not a whole file list";
   try {
     const raw = result.stdout.trim();
     if (raw.startsWith("[")) {
@@ -267,6 +281,7 @@ export function fetchPrFiles(
         // Fall through to line-by-line parse
       }
     }
+    let unreadPages = 0;
     const pages = raw
       .split("\n")
       .filter((l) => l.trim().startsWith("["))
@@ -274,14 +289,19 @@ export function fetchPrFiles(
         try {
           return JSON.parse(l) as PrFile[];
         } catch {
+          // intentional-swallow: counted here and reported as `failure` below
+          unreadPages++;
           return [] as PrFile[];
         }
       });
-    return { files: pages.flat() };
+    // An empty list is printed as `[]`, so no page at all is no answer.
+    const whole = pages.length > 0 && unreadPages === 0;
+    return { files: pages.flat(), ...(whole ? {} : { failure: unreadable }) };
   } catch {
     return {
       files: [],
       warning: `fetchPrFiles: JSON parse failed for PR #${prNumber} — test-file detection skipped.`,
+      failure: unreadable,
     };
   }
 }
@@ -961,6 +981,8 @@ export interface PrContextSuccess {
   title: string;
   body: string;
   files: PrFile[];
+  /** Set when `include.files` was asked for and `files` is not the whole list. */
+  filesFailure?: string;
   warnings: string[];
   /** Number of `gh` subprocess invocations made to build this result. */
   ghCallCount: number;
@@ -1030,9 +1052,11 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions): Pr
 
   const warnings: string[] = [];
   let files: PrFile[] = [];
+  let filesFailure: string | undefined;
   if (include.files) {
     const filesResult = fetchPrFiles(repo, meta.number, fetchOpts);
     files = filesResult.files;
+    filesFailure = filesResult.failure;
     if (filesResult.warning) warnings.push(filesResult.warning);
   }
 
@@ -1044,6 +1068,7 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions): Pr
     title: meta.title,
     body: meta.body,
     files,
+    ...(filesFailure ? { filesFailure } : {}),
     warnings,
     ghCallCount: counting.count(),
   };
