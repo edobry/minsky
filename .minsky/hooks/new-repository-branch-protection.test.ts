@@ -166,6 +166,22 @@ describe("a creation that did not happen", () => {
     expect(silent(bash(`git remote -v; ${CREATE_SITE}`, listing))).toBe(true);
   });
 
+  test("a later gh error does not silence a creation whose address is shown", () => {
+    const later = bash(`${CREATE_ACME_X}; gh api repos/${ACME_X}/pages`, {
+      stdout: `https://github.com/${ACME_X}\n`,
+      stderr: "gh: Not Found (HTTP 404)",
+    });
+    expect(createdRepositories(later)).toMatchObject([{ name: ACME_X, confirmed: true }]);
+  });
+
+  test("a taken name is silence even when a later command shows that repository", () => {
+    const pushed = bash(`${CREATE_ACME_X}; git push`, {
+      stdout: "",
+      stderr: `${NAME_TAKEN}\nTo https://github.com/${ACME_X}.git`,
+    });
+    expect(silent(pushed)).toBe(true);
+  });
+
   test("a failed call that is the creation alone is silence", () => {
     const failed = { stdout: "", stderr: "something went wrong", exitCode: 1 };
     expect(silent(bash(CREATE_SITE, failed))).toBe(true);

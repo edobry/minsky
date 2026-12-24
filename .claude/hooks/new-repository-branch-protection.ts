@@ -20,8 +20,10 @@
 // result: "You created". No address and no sign of a failure (output sent to a file, filtered,
 // or not passed to the hook): the command is named and the message says the result does not show
 // the address. A refusal by `gh` in the result, or a failed call that is this command alone:
-// silence. An address in the result that does not match the name the command gave is never used
-// as the name: the message leads to a command that changes a repository's settings.
+// silence, unless the result shows the new address and the refusal does not name the creation
+// (it is then a later command's). An address in the result that does not match the name the
+// command gave is never used as the name: the message leads to a command that changes a
+// repository's settings.
 //
 // It never refuses and never runs the command itself: applying changes a repository's settings,
 // and what the repository is (pull requests, its own checks, cluster-followed) is the agent's to
@@ -82,6 +84,13 @@ const LITERAL_NAME = /^[\w.-]+(?:\/[\w.-]+)?$/;
  */
 const GH_REFUSAL =
   /GraphQL: |HTTP [45]\d\d|Name already exists on this account|gh auth login|gh: command not found|command not found: gh|unknown (?:shorthand )?flag|required when not running interactively/;
+
+/**
+ * A refusal that names the creation itself. It stands even when the result shows a matching
+ * address, which is then a repository that was already there.
+ */
+const CREATION_REFUSED =
+  /Name already exists on this account|Repository creation failed|\((?:createRepository|cloneTemplateRepository)\)/;
 
 /** More repositories than this in one command are counted, not listed. */
 const MAX_LISTED = 5;
@@ -222,9 +231,10 @@ function fromGhCommand(input: ToolHookInput): CreatedRepository[] {
   const result = resultOf(input);
   const addresses = repositoriesIn(result.text);
   const refused = GH_REFUSAL.test(result.text);
-  // With one creation in the command a refusal is that creation's. With several it cannot be
+  // With one creation, a refusal that names the creation is that creation's. Any other may be a
+  // later command's, so the matching address decides. With several creations a refusal cannot be
   // tied to one of them, so only those whose address the result shows are reported.
-  if (refused && creates.length === 1) return [];
+  if (creates.length === 1 && CREATION_REFUSED.test(result.text)) return [];
   // An exit status is the creation's own only when the creation is the whole command: in a
   // chain it is the last command's, in a pipeline the last stage's (`| grep -v` exits 1).
   const failedAlone = result.failed && stages.length === 1;
@@ -239,7 +249,8 @@ function fromGhCommand(input: ToolHookInput): CreatedRepository[] {
       ? addresses.find(
           (repo) => repo.toLowerCase() === wanted || repo.toLowerCase().endsWith(`/${wanted}`)
         )
-      : creates.length === 1
+      : // With an error in the result, an unmatched address is no sign that anything was made.
+        creates.length === 1 && !refused
         ? addresses[0]
         : undefined;
     if (!seen && (refused || failedAlone)) continue;
