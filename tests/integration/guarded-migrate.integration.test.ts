@@ -280,6 +280,89 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     }
   });
 
+  test("two runs at the same moment with a pending change that alters asks: one applies, the other finds nothing to do, no deadlock (mt#6311)", async () => {
+    const db = await newDatabase();
+    try {
+      // The pause lets the second run reach its wait for the run lock before the first
+      // one asks for `asks` exclusively.
+      const folder = folderOf(BASE, {
+        tag: "0001_alters_asks",
+        sql: 'SELECT pg_sleep(1);--> statement-breakpoint\nALTER TABLE "asks" ADD COLUMN note text;',
+      });
+      const options = { approvalFreeKinds: ["adds", "unknown"] as StatementKind[] };
+      const results = await Promise.allSettled([db.run(folder, options), db.run(folder, options)]);
+      expect(
+        results.map((result) => (result.status === "rejected" ? String(result.reason) : "ok"))
+      ).toEqual(["ok", "ok"]);
+      expect(
+        results.map((r) => (r.status === "fulfilled" ? r.value.applied.length : -1)).sort()
+      ).toEqual([0, 1]);
+      expect(await db.ledger()).toBe(2);
+      const noteColumns = await db.sql.unsafe(
+        "SELECT 1 FROM information_schema.columns WHERE table_name = 'asks' AND column_name = 'note'"
+      );
+      expect(noteColumns).toHaveLength(1);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a run that waits for the run lock holds no table lock, and a role's statement_timeout of 1s does not end a wait of 3s (mt#6311)", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    await holder.unsafe(
+      `ALTER ROLE ${USER} IN DATABASE ${db.url.split("/").at(-1)} SET statement_timeout = '1s'`
+    );
+    // The role's default applies to connections opened from now on.
+    const waiting = postgres(db.url, { max: 2, onnotice: () => {} });
+    try {
+      expect((await waiting.unsafe("SHOW statement_timeout"))[0]?.statement_timeout).toBe("1s");
+      const folder = folderOf(BASE, NULLABLE);
+      await holder.unsafe("SET statement_timeout = 0");
+      await holder.unsafe(`SELECT pg_advisory_lock(${MIGRATION_RUN_LOCK_KEY})`);
+      const run = applyMigrationsGuarded(waiting, {
+        migrationsFolder: folder,
+        tree: MINSKY_MIGRATIONS,
+        target: "waiting",
+        say: () => {},
+        approvalFreeKinds: RECOMMENDED,
+      });
+      // Reject late, so that a failure shows in the assertion below and not as an unhandled one.
+      const outcome = run.then(
+        (result) => result.applied,
+        (error: unknown) => String(error)
+      );
+      // Before the role's limit of 1s could end the wait: what the waiting run holds.
+      await Bun.sleep(500);
+      const tableLocks = await holder.unsafe(
+        "SELECT l.relation::regclass::text AS relation, l.mode FROM pg_locks l " +
+          "JOIN pg_locks w ON w.pid = l.pid AND w.locktype = 'advisory' AND NOT w.granted " +
+          "WHERE l.locktype = 'relation'"
+      );
+      // After it: the run still waits.
+      await Bun.sleep(1500);
+      const waiters = await holder.unsafe(
+        "SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+      );
+      await Bun.sleep(1000);
+      await holder.unsafe(`SELECT pg_advisory_unlock(${MIGRATION_RUN_LOCK_KEY})`);
+      expect({
+        tableLocksWhileWaiting: tableLocks.map((lock) => `${lock.relation} ${lock.mode}`),
+        waitingAfterTwoSeconds: waiters.length,
+        outcome: await outcome,
+      }).toEqual({
+        tableLocksWhileWaiting: [],
+        waitingAfterTwoSeconds: 1,
+        outcome: [NULLABLE.tag],
+      });
+      expect(await db.columns()).toEqual(["a", "b", "c"]);
+    } finally {
+      await waiting.end({ timeout: 5 });
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
   test("AT6: while another session holds the table the run gives up after its tries and changes nothing", async () => {
     const db = await newDatabase();
     const holder = postgres(db.url, { max: 1, onnotice: () => {} });
