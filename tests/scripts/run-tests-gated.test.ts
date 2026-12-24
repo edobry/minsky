@@ -161,6 +161,7 @@ describe("runGate (mt#6345)", () => {
   /** Runs the gate over canned results and says which files the second step was given. */
   async function gate(plan: RunPlan, main: StepRun, folder: (files: string[]) => StepRun = ran) {
     const given: string[][] = [];
+    const said: string[] = [];
     const failure = await runGate({
       plan,
       allTests: [A, FOLDER],
@@ -170,13 +171,16 @@ describe("runGate (mt#6345)", () => {
         given.push(files);
         return folder(files);
       },
-      say: () => {},
+      say: (line) => said.push(line),
     });
-    return { failure, given };
+    return { failure, given, said };
   }
 
   test("runs the folder tests when bun selected nothing, and fails when one of them fails", async () => {
-    expect(await gate(SCOPED, NOTHING_SELECTED)).toEqual({ failure: undefined, given: [[FOLDER]] });
+    expect(await gate(SCOPED, NOTHING_SELECTED)).toMatchObject({
+      failure: undefined,
+      given: [[FOLDER]],
+    });
     const { failure } = await gate(SCOPED, NOTHING_SELECTED, (files) => ran(files, 1));
     expect(failure).toContain("1 failing test(s)");
   });
@@ -202,8 +206,18 @@ describe("runGate (mt#6345)", () => {
     expect((await gate(SCOPED, cutShort)).failure).toContain(NO_SUMMARY_REASON);
   });
 
+  test("says that the folder tests were not run when the main step fails", async () => {
+    const notRun = "were not run, because the main step failed";
+    const failed = await gate(SCOPED, ran([A], 1));
+    expect(failed.given).toEqual([]);
+    expect(failed.said.join("\n")).toContain(notRun);
+    // Nothing was left out: the main step ran the folder test itself, or the run is a full one.
+    expect((await gate(SCOPED, ran([A, FOLDER], 1))).said).toEqual([]);
+    expect((await gate(FULL, ran([A, FOLDER], 1))).said).toEqual([]);
+  });
+
   test("a full run has no second step and must have run every file", async () => {
-    expect(await gate(FULL, ran([A, FOLDER]))).toEqual({ failure: undefined, given: [] });
+    expect(await gate(FULL, ran([A, FOLDER]))).toMatchObject({ failure: undefined, given: [] });
     expect((await gate(FULL, ran([A]))).failure).toContain(`it was given: ${FOLDER}`);
     expect((await gate(FULL, NOTHING_SELECTED)).failure).toContain(NO_SUMMARY_REASON);
   });

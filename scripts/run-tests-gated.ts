@@ -447,6 +447,8 @@ export async function runGate({
 }: GateRun): Promise<string | undefined> {
   const main = await runMain();
   const scoped = plan.base !== null;
+  const ran = new Set(main.report?.files);
+  const files = scoped ? folderTests.filter((file) => !ran.has(file)) : [];
   if (scoped && !main.report && main.exitCode === 0 && selectedNothing(main.output)) {
     say(
       "   No affected tests in the main suite for this diff — going on explicitly, not silently."
@@ -454,12 +456,17 @@ export async function runGate({
   } else {
     // A scoped run has no list to compare with, because bun picks its files.
     const verdict = evaluateReportedRun({ ...main, files: scoped ? [] : allTests });
-    if (!verdict.ok) return `main suite FAILED (fail-closed): ${verdict.reason}`;
+    if (!verdict.ok) {
+      // Said, so that a second fault found only on the next push is no surprise.
+      if (files.length > 0) {
+        say(
+          "→ The tests that look at whole folders were not run, because the main step failed. " +
+            "They can still fail after you repair it."
+        );
+      }
+      return `main suite FAILED (fail-closed): ${verdict.reason}`;
+    }
   }
-  if (!scoped) return undefined;
-
-  const ran = new Set(main.report?.files);
-  const files = folderTests.filter((file) => !ran.has(file));
   if (files.length === 0) return undefined;
   say(`→ ${files.length} more test file(s) that look at whole folders, for any change...`);
   const verdict = evaluateReportedRun({ ...(await runFiles(files)), files });

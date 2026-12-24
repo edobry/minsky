@@ -113,20 +113,24 @@ is placed by cost, following common practice for large suites:
   a run that ends early can never pass. Escape hatch: `MINSKY_SKIP_PREPUSH_TESTS=1` (CI stays the
   authoritative gate and cannot be skipped this way).
 
-  **Change-scoped.** The main suite is selected with bun's
-  `--changed=<merge-base with origin/main>` rather than run whole, so a push costs time
-  proportional to its diff. Selection is graph-derived — bun walks the import graph and
+  **Change-scoped, in two steps.** First, the main suite is selected with bun's
+  `--changed=<merge-base with origin/main>` rather than run whole. The time of this step grows
+  with the diff. Selection is graph-derived — bun walks the import graph and
   picks every test file transitively depending on a changed file, not just
   filename-matched siblings.
 
-  **Plus the tests that look at whole folders.** No import leads from a new file to a test that
+  **Then the tests that look at whole folders.** No import leads from a new file to a test that
   lists its folder: a new workflow file selected nothing, and the test that requires
   `main-watch.yml` to name every workflow failed only in CI. So a second step runs every such
   test that bun did not pick, for any change, by the rule of the quick check for pushes
-  (`runsAlways` in `scripts/merge-combination/selection.ts`). That was 75 of 1689 test files, 48
-  seconds together on a busy Mac; over 50 commits of main the median push went from 14.5 test files
-  to 86.5. Running only the tests of the changed folder would have made it 54, but 29 of
-  the 75 do not say in their text which folder they read.
+  (`runsAlways` in `scripts/merge-combination/selection.ts`). This step costs about the same for
+  every push, however small the diff. When the first step fails, the second is not run, and the
+  gate says so.
+
+  Its measured cost: the rule picked 75 of 1689 test files, which took 48 seconds together on a
+  busy Mac, so a typical push takes about that much longer. Over 50 commits of main the median
+  push went from 14.5 test files to 86.5. Running only the tests of the changed folder would have
+  made it 54, but 29 of the 75 do not say in their text which folder they read.
 
   Two properties worth knowing:
 
@@ -142,8 +146,9 @@ is placed by cost, following common practice for large suites:
   **Hooks tests are CI-only, and always have been.** `.minsky/hooks/**` is not in
   `run-tests-main.ts`'s `ROOTS`, so the pre-push gate has never run them — CI's
   `test:hooks` step is their gate. Change-scoping does not alter this, but it is worth
-  stating explicitly because bun's own discovery _also_ skips dot-directories, so a
-  hooks-only diff selects zero test files for a second, independent reason.
+  stating explicitly because bun's own discovery _also_ skips dot-directories, so bun's
+  selection picks no hooks test for a second, independent reason. A hooks-only push still runs
+  the second step: the main list's tests that look at whole folders.
 
 - **CI** (`.github/workflows/ci.yml`) — the authoritative full suite (main + hooks), with
   the same fail-closed gate.
@@ -356,7 +361,7 @@ bun run prettier --check "**/*.{ts,tsx,js,json,md}"
 
 #### Test Failures
 
-**Symptom**: Pre-push (or CI) fails at the test step (pre-push runs the tests the branch's diff selects)
+**Symptom**: Pre-push (or CI) fails at the test step (pre-push runs the tests the branch's diff selects, and the tests that look at whole folders)
 
 **Common Causes**:
 
@@ -426,7 +431,7 @@ gitleaks protect --staged --source .
 The pre-commit hooks are optimized for fast execution:
 
 - **Full unit suite deferred**: pre-commit runs no full unit suite; pre-push runs what the
-  branch's diff selects, and CI runs the main list whole
+  branch's diff selects and the tests that look at whole folders, and CI runs the main list whole
 - **Incremental linting**: Only staged files are linted
 - **Fast static checks**: type-check + lint + repo-integrity guards, not the ~4.3-min suite
 - **Smart caching**: Leverages Bun's caching capabilities

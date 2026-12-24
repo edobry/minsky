@@ -8,7 +8,7 @@
 - **Type checking**: Automated by hooks (`tsgo`). Use `mcp__minsky__validate_typecheck` for explicit checks. **Never run `bun run tsc` manually.**
 - **Lint**: Automated by hooks. Use `mcp__minsky__validate_lint` for explicit checks.
 - **Tests**: use `bun scripts/run-tests-gated.ts` for a broad run (`.husky/pre-push` does). A plain
-  run does NOT run everything: it picks tests from the branch's diff.
+  run does NOT run everything: it picks tests from the branch's diff, and adds those that look at whole folders.
   `MINSKY_PREPUSH_FULL_SUITE=1` (or an unreadable diff) runs the whole main list, as CI does;
   still not `test:components`, `test:hooks`, `test:integration`, `test:reviewer` or other suites.
   Do NOT hand-type `bun test <directories>` for a broad run: one
