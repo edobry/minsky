@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { extractMergeFromGhApiCommand } from "./block-out-of-band-merge";
 import { makeStandInCli } from "./test-support/stand-in-cli";
+import { privateHomeEnvironment, TRANSPILER_CACHE_OFF } from "../../tests/private-home";
 
 const FORGE = join(import.meta.dir, "../../tests/fixtures/merge-gate-forge.ts");
 const REVIEW_GATE = "require-review-before-merge";
@@ -81,16 +82,12 @@ function run(
       stdin: new TextEncoder().encode(JSON.stringify(input)) as unknown as "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      env: {
+      env: privateHomeEnvironment(stateDir, {
         PATH: standInCli.path(),
-        HOME: stateDir,
-        // Off: nothing reads the cache of a folder made for one case again, and a process that
-        // outlives the case would write it after the removal and so make the folder again.
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
         GH_CONFIG_DIR: stateDir,
         MINSKY_STATE_DIR: stateDir,
         ...env,
-      },
+      }),
     });
     return { stdout: result.stdout.toString(), stderr: result.stderr.toString(), stateDir };
   } finally {
@@ -173,8 +170,8 @@ describe("what a refusing check leaves behind", () => {
     const call = await standInCli.callFrom(r.stateDir);
     expect(call?.args).toStartWith("events emit hook.fired");
     // A CLI that the stand-in does not shadow would write Bun's cache under HOME after the
-    // removal. "0" gives that write nowhere to go.
-    expect(call?.cacheSetting).toBe("0");
+    // removal. With the cache off that write has nowhere to go.
+    expect(call?.cacheSetting).toBe(TRANSPILER_CACHE_OFF);
     // eslint-disable-next-line custom/no-real-fs-in-tests -- the real folder the real subprocess had
     expect(existsSync(r.stateDir)).toBe(false);
   });
