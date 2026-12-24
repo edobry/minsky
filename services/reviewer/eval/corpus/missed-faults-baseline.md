@@ -73,9 +73,9 @@ of the week are not the run's own share. That share was not measured.
 
 - **The corpus was made by this same model.** Its rows are findings that fresh reviews by
   `claude-opus-5-6` reported on merged changes, each with the verdict of a second check.
-  This run repeats that procedure nearly, not exactly: `README.md` lists what differs (which
-  files are left out, no authorship tier, no task spec, the pull request text as it is
-  today). It is not a test of a different reviewer.
+  This run repeats that procedure nearly, not exactly: as `README.md` says, the replay
+  leaves out more lock files and test snapshots, and it is told no authorship tier. It is
+  not a test of a different reviewer.
 - **One run differs from the next.** The same model reported a finding within 5 lines of 19
   of the 30 serious faults, and somewhere in the same file for 25 of 30. How much of the gap
   comes from the differences named above and how much from chance is not known. A
