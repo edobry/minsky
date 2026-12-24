@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   frameFor,
+  KEPT_WORDS,
+  keptTextBox,
   placeLabels,
   xOf,
   yOf,
@@ -85,6 +87,8 @@ export function ConductorPlanPicture({
   const path = (line: readonly Pt[]) =>
     line.map(([at, percent]) => `${x(at).toFixed(1)},${y(percent).toFixed(1)}`).join(" ");
   const { from, to, now, band, keptAbove, measured } = picture;
+  // The same box the labels are kept clear of, so the words stand where the layout reserved room.
+  const kept = keptTextBox(picture, frame);
   const lastMeasured = measured.at(-1);
   const edges = [from, ...picture.midnights.filter((at) => at > from && at < to), to];
   const columns = edges.slice(0, -1).map((start, index) => [start, edges[index + 1] ?? to]);
@@ -116,15 +120,16 @@ export function ConductorPlanPicture({
                 width={x(to) - x(from)}
                 height={y(keptAbove) - y(100)}
               />
-              {/* Written in the half of the week the "now" line is not in, so the line misses it. */}
-              <text
-                className="fill-muted-foreground text-[11px]"
-                x={now < (from + to) / 2 ? x(to) - 6 : x(from) + 6}
-                y={y(100) + 13}
-                textAnchor={now < (from + to) / 2 ? "end" : "start"}
-              >
-                kept for your own use
-              </text>
+              {kept && (
+                <text
+                  className="fill-muted-foreground text-[11px]"
+                  x={kept.anchor === "end" ? kept.left + kept.width : kept.left}
+                  y={kept.top + 12}
+                  textAnchor={kept.anchor}
+                >
+                  {KEPT_WORDS}
+                </text>
+              )}
               <line
                 className="stroke-muted-foreground"
                 strokeDasharray="4 4"

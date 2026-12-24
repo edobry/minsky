@@ -22,6 +22,7 @@ import {
   midOf,
   moment,
   pct,
+  rangeWords,
   spanShort,
   type Clock,
 } from "./conductor-plan-format";
@@ -208,7 +209,8 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"]): PictureLab
     const lines: [string, string] = [`about ${point.percent}% used`, "when it renews"];
     labels.push({ at: point.at, percent: point.percent, lines });
   } else if (point?.kind === "runs-out") {
-    const when = point.wide ? spanShort(point.range, clock) : about(point.at, clock);
+    // An open range is labelled at its earliest time, as "not before": it has no middle.
+    const when = point.wide ? spanShort(point.range, clock) : rangeWords(point.range, clock);
     const names = { "fable-week": "Fable runs out", "five-hour": "5-hour window full" } as const;
     labels.push(
       point.level === "shared-week"
@@ -287,77 +289,13 @@ export function pictureOf(read: PaceRead, clock: Clock): Picture {
   };
 }
 
-export type Frame = {
-  width: number;
-  height: number;
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-};
-const NARROW = 520;
-export const frameFor = (width: number): Frame => ({
-  width,
-  height: width < NARROW ? 240 : 320,
-  left: 38,
-  right: 12,
-  top: 22,
-  bottom: 28,
-});
-export const xOf = (frame: Frame, picture: Drawn, at: number) =>
-  frame.left +
-  ((at - picture.from) / (picture.to - picture.from)) * (frame.width - frame.left - frame.right);
-export const yOf = (frame: Frame, percent: number) =>
-  frame.top + ((100 - percent) / 100) * (frame.height - frame.top - frame.bottom);
-
-export type LabelBox = {
-  label: PictureLabel;
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  /** Which end of the text sits at the point's side. */
-  anchor: "start" | "end";
-};
-/** Wider than a letter of the label's type is on average, so the box holds the text. */
-const LETTER = 7;
-const BOX_HEIGHT = 32;
-const GAP = 8;
-const STEP = 36;
-
-/** Puts each label beside its point: below or above, right or left, wherever it is whole and free. */
-export function placeLabels(picture: Drawn, frame: Frame): LabelBox[] {
-  const placed: LabelBox[] = [];
-  const floor = frame.height - frame.bottom;
-  for (const label of picture.labels) {
-    const x = xOf(frame, picture, label.at);
-    const y = yOf(frame, label.percent);
-    const width = Math.max(...label.lines.map((text) => text.length)) * LETTER + 4;
-    const candidates: LabelBox[] = [];
-    for (let ring = 0; ring * STEP < frame.height; ring++) {
-      for (const top of [y + GAP + ring * STEP, y - GAP - BOX_HEIGHT - ring * STEP]) {
-        candidates.push(
-          { label, left: x + GAP, top, width, height: BOX_HEIGHT, anchor: "start" },
-          { label, left: x - GAP - width, top, width, height: BOX_HEIGHT, anchor: "end" }
-        );
-      }
-    }
-    const whole = (box: LabelBox) =>
-      box.left >= 0 &&
-      box.left + width <= frame.width &&
-      box.top >= 0 &&
-      box.top + BOX_HEIGHT <= floor;
-    const free = (box: LabelBox) =>
-      placed.every(
-        (other) =>
-          box.left + width <= other.left ||
-          other.left + other.width <= box.left ||
-          box.top + BOX_HEIGHT <= other.top ||
-          other.top + other.height <= box.top
-      );
-    const [fallback] = candidates;
-    const chosen = candidates.find((box) => whole(box) && free(box)) ?? fallback;
-    if (chosen) placed.push(chosen);
-  }
-  return placed;
-}
+export {
+  frameFor,
+  keptTextBox,
+  KEPT_WORDS,
+  placeLabels,
+  xOf,
+  yOf,
+  type Frame,
+  type LabelBox,
+} from "./conductor-plan-layout";

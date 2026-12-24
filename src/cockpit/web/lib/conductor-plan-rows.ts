@@ -3,7 +3,7 @@
  * its unit ("of the week", "of its week", "of today's share"); a value the read could not give is
  * written "unknown" with its reason.
  */
-import type { PaceMeasure, PaceRead, When } from "./conductor-plan";
+import { RESET_WORDS, type PaceMeasure, type PaceRead, type When } from "./conductor-plan";
 import {
   isOld,
   lastReadAt,
@@ -17,13 +17,15 @@ import {
   about,
   dateOnly,
   duration,
-  isWide,
+  isGap,
   midOf,
   moment,
   momentLong,
   num,
   pct,
+  rangeWords,
   span,
+  unknownWith,
   why,
   type Clock,
 } from "./conductor-plan-format";
@@ -44,7 +46,9 @@ export const line = (text: string, detail: string | null = null): Line => ({
 
 const HOUR = 3_600_000;
 const HOURS_A_DAY = 24;
-const unknownWith = (reason: string) => `unknown: ${why(reason)}`;
+/** A closed range as the read gave it; an open one by its earliest time only. */
+const spanOf = (range: Extract<When, { state: "at" }>, clock: Clock) =>
+  range.open ? rangeWords(range, clock) : span(range, clock);
 const windowWords = (ms: number) => (ms === HOUR ? "hour" : duration(ms));
 
 function paceWords(lastHour: PaceMeasure, today: PaceMeasure, ofWhat: string): string | null {
@@ -69,7 +73,7 @@ function shareEndsWords(read: PaceRead, clock: Clock): string {
   }
   return ends.earliest > read.today.endsAt
     ? UNUSED
-    : ` At this pace today's limit is reached ${span(ends, clock)}.`;
+    : ` At this pace today's limit is reached ${spanOf(ends, clock)}.`;
 }
 
 /** Used of today's share, the limit for today and the level now; null when no daily share. */
@@ -79,7 +83,10 @@ function todayWords(read: PaceRead, clock: Clock): string | null {
   const limit = todayLimit(read);
   if (today.state !== "known" || !today.sharePoints.known || limit === null) return null;
   const share = pct(today.sharePoints.value);
-  const level = shared ? pct(shared.usedPercent) : "unknown";
+  const block = levelOf(read, "shared-week");
+  const level = shared
+    ? pct(shared.usedPercent)
+    : unknownWith(block?.state === "unknown" ? block.reason : "not-in-the-read");
   if (!today.usedPoints.known) {
     return `Used of today's ${share}: ${unknownWith(today.usedPoints.reason)}. Limit for today ${pct(limit)}, now ${level}.`;
   }
@@ -91,12 +98,12 @@ function todayWords(read: PaceRead, clock: Clock): string | null {
   return `${used} of today's ${share} used: limit for today ${pct(limit)}, now ${level}.${shareEndsWords(read, clock)}`;
 }
 
-const emptyWords = (empty: When | undefined, word: string, clock: Clock) =>
-  empty?.state === "at"
-    ? `: ${word} ${span(empty, clock)}`
-    : empty?.state === "reached"
-      ? `: ${word} now`
-      : "";
+function emptyWords(empty: When | undefined, word: string, clock: Clock): string {
+  if (empty?.state === "at") return `: ${word} ${spanOf(empty, clock)}`;
+  if (empty?.state === "reached") return `: ${word} now`;
+  if (empty?.state === "unknown") return `; when it is ${word} is ${unknownWith(empty.reason)}`;
+  return "";
+}
 
 export function paceLine(read: PaceRead, clock: Clock): Line {
   const old = isOld(read);
@@ -111,19 +118,25 @@ export function paceLine(read: PaceRead, clock: Clock): Line {
   const { lastHour, today } = primary.pace;
   const words = paceWords(lastHour, today, fableFirst ? "of its week" : "of the week");
   const last = lastReadAt(read);
+  // The plan's pace stands beside the measured one whenever the plan has a daily share. It is a
+  // pace of the shared week, so when the row leads with Fable the shared week's pace is added.
+  const planPace =
+    read.plan.state === "active" && read.plan.dailySharePoints.known
+      ? ` The plan's pace is ${pct(read.plan.dailySharePoints.value / HOURS_A_DAY)} of the week an hour.`
+      : "";
+  let beside = planPace;
+  if (fableFirst && planPace && shared) {
+    const sharedWords = paceWords(shared.pace.lastHour, shared.pace.today, "of the week");
+    const reason = shared.pace.lastHour.known ? "no-readings" : shared.pace.lastHour.reason;
+    beside = ` The shared week: ${sharedWords ?? unknownWith(reason)}.${planPace}`;
+  }
   let text: string;
   if (words === null) {
     const reason = why(lastHour.known ? "no-readings" : lastHour.reason);
-    text =
-      old && last !== null
-        ? `Unknown since ${moment(last, clock)}: ${reason}.`
-        : `Unknown: ${reason}.`;
+    const since = old && last !== null ? ` since ${moment(last, clock)}` : "";
+    text = `Unknown${since}: ${reason}.${old ? "" : beside}`;
   } else {
-    const share =
-      !fableFirst && read.plan.state === "active" && read.plan.dailySharePoints.known
-        ? ` The plan's pace is ${num(read.plan.dailySharePoints.value / HOURS_A_DAY)}.`
-        : "";
-    text = `${fableFirst ? "Fable: " : ""}${words}.${share}`;
+    text = `${fableFirst ? "Fable: " : ""}${words}.${beside}`;
   }
   const todayText = todayWords(read, clock);
   let detail = todayText;
@@ -155,23 +168,27 @@ const RULES: Record<string, (percent: number) => string> = {
 
 function resetState(reset: StatedReset, clock: Clock): string {
   const { when, rule, ruleLevelPercent } = reset.moment;
-  if (reset.state === "now") return "Now.";
+  const lead = RESET_WORDS[reset.state].row;
+  if (reset.state === "now") return `${lead}.`;
   if (reset.state === "used") {
-    return reset.lastUsedAt.known ? `Used ${momentLong(reset.lastUsedAt.value, clock)}.` : "Used.";
+    return reset.lastUsedAt.known
+      ? `${lead} ${momentLong(reset.lastUsedAt.value, clock)}.`
+      : `${lead}.`;
   }
   if (reset.state === "missed") {
-    return `Missed: the moment was ${when.state === "at" ? about(midOf(when), clock) : "earlier"}.`;
+    return `${lead}: the moment was ${when.state === "at" ? about(midOf(when), clock) : "earlier"}.`;
   }
-  const condition = rule.known
-    ? (RULES[rule.value]?.(ruleLevelPercent) ?? why(rule.value))
-    : "the moment the read recommends";
+  if (!rule.known) return `${lead}. When to use it is ${unknownWith(rule.reason)}.`;
+  const condition = RULES[rule.value]?.(ruleLevelPercent) ?? why(rule.value);
   let moreWhen = "";
   if (when.state === "at") {
-    moreWhen = `, ${isWide(when) ? span(when, clock) : about(midOf(when), clock)}`;
+    moreWhen = `, ${rangeWords(when, clock)}`;
   } else if (when.state === "renews-first") {
     moreWhen = "; at this pace that does not come before the week renews";
+  } else if (when.state === "unknown") {
+    moreWhen = `; when that comes is ${unknownWith(when.reason)}`;
   }
-  return `Not yet: wait until ${condition}${moreWhen}.`;
+  return `${lead}: wait until ${condition}${moreWhen}.`;
 }
 
 /** What the reset changes in both levels and, before its moment, what using it now loses. */
@@ -203,9 +220,12 @@ function resetChanges(read: PaceRead, reset: StatedReset): string | null {
 export function resetLine(read: PaceRead, clock: Clock): Line {
   const { reset } = read;
   if (reset.state === "none") return line(`No reset: ${why(reset.reason)}.`);
-  const valid = reset.validUntil.known
-    ? `valid until ${dateOnly(reset.validUntil.value, clock)}`
-    : null;
+  let valid: string | null = null;
+  if (reset.validUntil.known) {
+    valid = `valid until ${dateOnly(reset.validUntil.value, clock)}`;
+  } else if (isGap(reset.validUntil.reason)) {
+    valid = `valid until ${unknownWith(reset.validUntil.reason)}`;
+  }
   let head: string;
   if (!reset.left.known) {
     const validSentence = valid ? ` V${valid.slice(1)}.` : "";

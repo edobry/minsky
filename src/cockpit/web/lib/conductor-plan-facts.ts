@@ -3,8 +3,16 @@
  * They live in one place so that text and picture cannot disagree: the time a verdict names is
  * the point the picture labels, and the limit for today is the plan's course value for today.
  */
-import type { LevelBlock, LevelId, PaceRead, Scenario, WhenAt } from "./conductor-plan";
+import {
+  scenarioOf,
+  type LevelBlock,
+  type LevelId,
+  type PaceRead,
+  type WhenAt,
+} from "./conductor-plan";
 import { isWide, midOf } from "./conductor-plan-format";
+
+export { resetPending, scenarioOf } from "./conductor-plan";
 
 type ReadLevel = Extract<LevelBlock, { state: "read" }>;
 
@@ -22,15 +30,17 @@ export function lastReadAt(read: PaceRead): number | null {
   return times.length ? Math.max(...times) : null;
 }
 
-/** The read decides when a reading is too old to judge by: its verdict is then "unknown". */
-export const isOld = (read: PaceRead) => read.verdict.value === "unknown";
+const TOO_OLD = "readings-too-old";
+/**
+ * The read decides when a reading is too old to judge by: its verdict is then "unknown" for that
+ * reason. A verdict that is unknown for another reason leaves fresh readings fresh.
+ */
+export const isOld = (read: PaceRead) =>
+  read.verdict.value === "unknown" && read.verdict.reason === TOO_OLD;
 
-export const resetPending = (read: PaceRead) =>
-  read.reset.state === "not-yet" || read.reset.state === "now";
-
-/** The forecast at the measured pace: with the reset while one is still to be used. */
-export const scenarioOf = (read: PaceRead): Scenario =>
-  resetPending(read) ? read.forecast.measured.withReset : read.forecast.measured.withoutReset;
+/** False only when the read says no plan is set. */
+export const planIsSet = (read: PaceRead) =>
+  read.verdict.value !== "no-plan" && read.plan.state !== "none";
 
 type ResetUse = Extract<PaceRead["events"][number], { type: "reset-use" }>;
 
@@ -58,7 +68,15 @@ export function todayLimit(read: PaceRead): number | null {
 
 /** The one point a verdict names. The picture labels the same point. */
 export type VerdictPoint =
-  | { kind: "runs-out"; level: LevelId; at: number; range: WhenAt; wide: boolean }
+  | {
+      kind: "runs-out";
+      level: LevelId;
+      at: number;
+      range: WhenAt;
+      wide: boolean;
+      /** The range has no real latest time; `at` is then its earliest. */
+      open: boolean;
+    }
   | { kind: "renews-with"; at: number; percent: number; planPercent: number; wide: false }
   | { kind: "paused-until"; at: number; wide: false }
   | { kind: "last-reading"; at: number; percent: number; wide: false };
@@ -66,9 +84,10 @@ export type VerdictPoint =
 const runsOut = (level: LevelId, range: WhenAt): VerdictPoint => ({
   kind: "runs-out",
   level,
-  at: midOf(range),
+  at: range.open ? range.earliest : midOf(range),
   range,
-  wide: isWide(range),
+  wide: !range.open && isWide(range),
+  open: range.open,
 });
 
 function firstRunOut(read: PaceRead): VerdictPoint | null {

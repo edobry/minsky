@@ -163,7 +163,9 @@ describe("behind plan", () => {
   test("the pace row has the plan's pace, today's share, the limit and the level now", () => {
     const pace = row(view, "Pace");
     expect(pace.text).toBe(
-      "0.3% of the week an hour over the last hour, 0.3% an hour today. The plan's pace is 0.6."
+      // Updating test expectation: the plan's pace now says of what and per what, as every
+      // other percent on the page does. It read "The plan's pace is 0.6."
+      "0.3% of the week an hour over the last hour, 0.3% an hour today. The plan's pace is 0.6% of the week an hour."
     );
     expect(pace.detail).toBe(
       "4 of today's 15% used: limit for today 45%, now 34%. At this pace part of today's share stays unused."

@@ -2,6 +2,7 @@ import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
 import { ConductorPlan } from "./ConductorPlan";
 import { fetchPaceRead } from "../lib/conductor-plan";
+import { planIsSet } from "../lib/conductor-plan-facts";
 import { useConductorPlan, type PlanLoader } from "../lib/use-conductor-plan";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useConductorReading } from "../lib/use-conductor-reading";
@@ -555,9 +556,7 @@ export function ConductorPage({
   const claude = useConductorReading(claudeSource, loadClaude, now, refreshMs);
   const codex = useConductorReading(codexSource, loadCodex, now, refreshMs);
   const plan = useConductorPlan(loadPlan, now, refreshMs);
-  const noPlan =
-    plan.reading?.state === "read" &&
-    (plan.reading.read.verdict.value === "no-plan" || plan.reading.read.plan.state === "none");
+  const noPlan = plan.reading?.state === "read" && !planIsSet(plan.reading.read);
   const loading = claude.loading || codex.loading;
   // A manual reading overrides only its own source until the user clears it.
   const snapshots = useMemo(() => {

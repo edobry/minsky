@@ -376,7 +376,8 @@ also exercise account changes, contradictory windows and malformed units.
 
 ## Keeping Claude and Codex limits current
 
-The Conductor page asks the cockpit for both readings when it opens, again
+The Conductor page asks the cockpit for both readings, and for the plan read
+its plan view shows (see "The plan view" below), when it opens, again
 every 30 seconds while the tab is visible, and when the tab becomes visible
 again. A hidden or closed page makes
 no requests. These are local reads of the signed-in account's recorded usage;
@@ -444,6 +445,30 @@ schedule.
   every read. It runs `claude --version` once and reuses the result while the
   executable's resolved path and file stamp are unchanged. If either cannot be
   read, the version is treated as unknown instead of reusing a remembered one.
+
+### The plan view
+
+The page opens with the plan view: what was decided, the pace, and when the
+allowance runs out. It comes from a third read, `POST /api/conductor/pace`,
+asked as often as the two readings above. The calculators follow it under the
+heading "Work out another plan" ("Work out a plan" when no plan is set).
+
+- **Failures.** Unlike the Claude reading, a plan read that fails is not kept.
+  The view then says "Can't tell" with the reason (the cockpit did not answer,
+  this device may not read it, the account is signed out, or the answer has a
+  shape the page does not know) and asks again by itself. It never goes on
+  showing numbers from a read that has since failed. The calculators keep
+  working.
+- **A cockpit without the route** answers 404, and the view says that this
+  cockpit does not offer the plan read yet.
+- **Unknown values** are shown as "unknown" with the read's reason, never as
+  0 or as a calm line. Just after a reset, for example, the pace and every
+  forecast time are unknown until enough new readings exist.
+- **An old reading.** The view says when usage was last read and gives every
+  value with that time. The read decides when a reading is too old; the page
+  compares no ages itself.
+- **Forecast times** are ranges. A range whose slow end does not come before
+  the level renews is written "not before" its earliest time.
 
 ## Promotions and reset grants
 

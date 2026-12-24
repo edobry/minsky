@@ -111,6 +111,16 @@ export function span(range: WhenAt, clock: Clock): string {
   return `${kind === "date" ? dateOnly(earliest, clock) : weekday(earliest, clock, "short")} ${times}`;
 }
 
+/**
+ * A forecast range in words. A range with an open end has no real latest time (the slow pace
+ * does not get there before the level renews), so only its earliest time is said: "not before".
+ */
+export function rangeWords(range: WhenAt, clock: Clock, long = false): string {
+  if (range.open) return `not before ${(long ? momentLong : moment)(range.earliest, clock)}`;
+  if (isWide(range)) return span(range, clock);
+  return (long ? aboutLong : about)(midOf(range), clock);
+}
+
 /** A wide range on the picture, where room is short: "Sat 5 AM to Mon 9 PM". */
 export function spanShort(range: WhenAt, clock: Clock): string {
   const end = (ms: number) => {
@@ -141,6 +151,7 @@ const REASONS: Record<string, string> = {
   "history-unavailable": "the usage history can't be read",
   "renewed-since-last-reading": "it renewed since the last reading",
   "span-too-short": "the readings span too short a time",
+  "too-few-readings": "too few readings yet",
   "no-plan": "no plan is set",
   "not-signed-in": "Claude Code isn't signed in on the computer running Minsky",
   "untrusted-caller": "this device isn't verified as the owner of this cockpit",
@@ -155,3 +166,9 @@ const REASONS: Record<string, string> = {
 
 /** A reason code in words. A code this page has never seen is shown as it came. */
 export const why = (reason: string) => REASONS[reason] ?? reason.replaceAll("-", " ");
+export const unknownWith = (reason: string) => `unknown: ${why(reason)}`;
+
+// Codes that say a thing does not apply. That is an answer, not a gap in what is known, so the
+// page does not write "unknown" for them.
+const DOES_NOT_APPLY = new Set(["plan-has-none", "none-before-renewal", "none-left", "never-used"]);
+export const isGap = (reason: string) => !DOES_NOT_APPLY.has(reason);

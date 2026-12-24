@@ -5,32 +5,39 @@
  * The sentences say where the pace leads and never whether that is good. They count "used"
  * only, and every percent says of what. Nothing here claims to have observed a chat.
  */
-import type { LevelId, PaceRead, PlanReading } from "./conductor-plan";
+import {
+  NEEDS_WORDS,
+  RESET_WORDS,
+  type LevelId,
+  type PaceRead,
+  type PlanReading,
+} from "./conductor-plan";
 import {
   isOld,
   lastReadAt,
   levelOf,
+  planIsSet,
   readLevel,
   scenarioOf,
   verdictPoint,
   type VerdictPoint,
 } from "./conductor-plan-facts";
 import {
-  about,
-  aboutLong,
   duration,
-  isWide,
-  midOf,
+  isGap,
   moment,
   momentLong,
   num,
   pct,
-  span,
+  rangeWords,
+  unknownWith,
   why,
   type Clock,
 } from "./conductor-plan-format";
+import { FULL, LEVEL_NAMES, LEVEL_ORDER, levelText } from "./conductor-plan-levels";
 import { line, paceLine, resetLine, type Line } from "./conductor-plan-rows";
 
+export { LEVEL_NAMES };
 export type { Line };
 export type PlanView = {
   stamp: { text: string; old: boolean };
@@ -47,32 +54,37 @@ export type PlanView = {
   point: VerdictPoint | null;
 };
 
-export const LEVEL_NAMES: Record<LevelId, string> = {
-  "shared-week": "Shared week",
-  "fable-week": "Fable's week",
-  "five-hour": "5-hour window",
-};
-const LEVEL_ORDER: LevelId[] = ["shared-week", "fable-week", "five-hour"];
 const NO_CHECK = "The page does not check who is running.";
-const FULL: Record<LevelId, { now: string; then: string; word: string }> = {
-  "shared-week": { now: "The week is used up", then: "The week is used up", word: "used up" },
-  "fable-week": { now: "Fable is empty", then: "Fable runs out", word: "empty" },
-  "five-hour": {
-    now: "The 5-hour window is full",
-    then: "The 5-hour window is full",
-    word: "full",
-  },
-};
 
 const pointWhen = (point: Extract<VerdictPoint, { kind: "runs-out" }>, clock: Clock) =>
-  point.wide ? span(point.range, clock) : aboutLong(point.at, clock);
+  rangeWords(point.range, clock, true);
+
+/**
+ * Why the page cannot say which level runs out first, or when. Null when it can say, and when
+ * the read's answer is that none runs out before it renews.
+ */
+function runOutGap(read: PaceRead): string | null {
+  const { endsFirst } = read;
+  if (!endsFirst.known) {
+    return isGap(endsFirst.reason)
+      ? `Which level runs out first is ${unknownWith(endsFirst.reason)}.`
+      : null;
+  }
+  const own = levelOf(read, endsFirst.value);
+  const name = LEVEL_NAMES[endsFirst.value];
+  if (own?.state === "unknown") return `${name} ends first; when is ${unknownWith(own.reason)}.`;
+  return own?.state === "read" && own.emptyAt.state === "unknown"
+    ? `${name} ends first; when is ${unknownWith(own.emptyAt.reason)}.`
+    : null;
+}
 
 /** The level that ends first and when; when it is already empty, that it is. */
 function firstEndClause(read: PaceRead, point: VerdictPoint | null, clock: Clock): string | null {
   const first = read.endsFirst.known ? read.endsFirst.value : null;
   if (first && readLevel(read, first)?.emptyAt.state === "reached") return `${FULL[first].now}.`;
-  if (point?.kind !== "runs-out") return null;
-  return `${FULL[point.level].then} ${pointWhen(point, clock)}.`;
+  if (point?.kind === "runs-out") return `${FULL[point.level].then} ${pointWhen(point, clock)}.`;
+  // The verdict line itself says that the run-out is not known; the next sentence says why.
+  return runOutGap(read) ? "Run-out unknown." : null;
 }
 
 function verdictText(read: PaceRead, point: VerdictPoint | null, clock: Clock): string {
@@ -98,7 +110,9 @@ function verdictText(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
       return "No plan set.";
     case "unknown": {
       const last = lastReadAt(read);
-      return last === null ? "Can't tell." : `Can't tell since ${moment(last, clock)}.`;
+      return last === null || !isOld(read)
+        ? "Can't tell."
+        : `Can't tell since ${moment(last, clock)}.`;
     }
   }
 }
@@ -106,7 +120,10 @@ function verdictText(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
 /** Whether the run-out is the plan's intent, and what happens after it. */
 function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): string[] {
   const first = read.endsFirst.known ? read.endsFirst.value : null;
-  const level = first ?? (point?.kind === "runs-out" ? point.level : null);
+  const runsOut = point?.kind === "runs-out" ? point : null;
+  const gap = runsOut ? null : runOutGap(read);
+  if (gap) return [gap];
+  const level = first ?? runsOut?.level ?? null;
   if (level === null) return [];
   const { plan } = read;
   const planned =
@@ -116,7 +133,12 @@ function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
   const shared = readLevel(read, "shared-week");
   const renews = shared ? momentLong(shared.renewsAt, clock) : null;
   if (level === "shared-week") {
-    if (renews) parts.push(`After that nothing can work until the week renews ${renews}.`);
+    if (!renews) return parts;
+    parts.push(
+      runsOut?.open
+        ? `At the slow pace the week renews first; if it is used up, nothing can work until it renews ${renews}.`
+        : `After that nothing can work until the week renews ${renews}.`
+    );
     return parts;
   }
   if (level === "five-hour") {
@@ -124,15 +146,18 @@ function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
     if (window) parts.push(`Work pauses until it renews ${moment(window.renewsAt, clock)}.`);
     return parts;
   }
-  if (read.reset.state === "now") parts.push("The reset is due now.");
-  else if (read.reset.state === "not-yet") parts.push("The reset comes next.");
-  else parts.push("After that only other models can work.");
+  const next = read.reset.state === "none" ? null : RESET_WORDS[read.reset.state].next;
+  parts.push(next ?? "After that only other models can work.");
   const weekEnds = scenarioOf(read).empty;
   if (weekEnds.state === "at" && renews) {
-    const when = isWide(weekEnds) ? span(weekEnds, clock) : aboutLong(midOf(weekEnds), clock);
+    const when = rangeWords(weekEnds, clock, true);
     parts.push(
-      `The week is used up ${when}; after that nothing can work until it renews ${renews}.`
+      weekEnds.open
+        ? `The week is used up ${when}; at the slow pace it renews first, ${renews}.`
+        : `The week is used up ${when}; after that nothing can work until it renews ${renews}.`
     );
+  } else if (weekEnds.state === "unknown") {
+    parts.push(`When the week is used up is ${unknownWith(weekEnds.reason)}.`);
   }
   return parts;
 }
@@ -144,9 +169,11 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
   switch (verdict.value) {
     case "unknown": {
       const last = lastReadAt(read);
-      return last === null
-        ? `Usage could not be read: ${why(verdict.reason)}.`
-        : `No reading for ${duration(clock.now - last)}: ${why(verdict.reason)}. Everything below is from ${moment(last, clock)}.`;
+      const reason = why(verdict.reason);
+      if (last === null) return `Usage could not be read: ${reason}.`;
+      return isOld(read)
+        ? `No reading for ${duration(clock.now - last)}: ${reason}. Everything below is from ${moment(last, clock)}.`
+        : `Usage can't be judged: ${reason}. It was last read ${moment(last, clock)}.`;
     }
     case "paused-by-five-hour-window": {
       const used =
@@ -193,15 +220,11 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
 
 /** An address of a page, in this cockpit or on the web; nothing else is made into a link. */
 const isAddress = (text: string) => /^(https?:\/\/|\/)/.test(text);
-/** An ask as an address in this cockpit, unless the read already gave an address. */
+/**
+ * An ask as an address in this cockpit, unless the read already gave an address. The cockpit's
+ * ask page finds an ask by its uuid and by its short id alike.
+ */
 const askHref = (ask: string) => (isAddress(ask) ? ask : `/ask/${encodeURIComponent(ask)}`);
-
-const YOU: Record<string, string> = {
-  "press-reset": "Use the reset now.",
-  "reset-looks-used": "The reset looks used: say whether you used it.",
-  "plan-ended": "The plan has ended: choose the next one.",
-  "choose-plan": "Choose a plan: tell Conductor what you want this week.",
-};
 
 function youLine(read: PaceRead): PlanView["you"] {
   const needs = read.needsPrincipal;
@@ -212,10 +235,10 @@ function youLine(read: PaceRead): PlanView["you"] {
         : null;
     return { ...line("Nothing needs you.", more), need: false };
   }
-  const label = needs.item === "press-reset" ? "Where to do it" : "Open the question";
+  const words = NEEDS_WORDS[needs.item];
   return {
-    ...line(YOU[needs.item] ?? "Something needs you."),
-    link: needs.ask.known ? { href: askHref(needs.ask.value), label } : null,
+    ...line(words.text),
+    link: needs.ask.known ? { href: askHref(needs.ask.value), label: words.link } : null,
     need: true,
   };
 }
@@ -256,40 +279,20 @@ function workingLine(read: PaceRead, clock: Clock): Line {
   const { roster } = read;
   if (roster.state === "none") return line("No plan says who works.", NO_CHECK);
   const resting = roster.resting.length ? ` Resting: ${roster.resting.join(", ")}.` : "";
-  const at = roster.decidedAt.known ? ` ${momentLong(roster.decidedAt.value, clock)}` : "";
-  const by = roster.decidedBy.known ? `, set by ${roster.decidedBy.value}${at}` : "";
+  const { decidedBy, decidedAt } = roster;
+  let by = "";
+  if (!decidedBy.known) {
+    by = isGap(decidedBy.reason) ? `; who set that is ${unknownWith(decidedBy.reason)}` : "";
+  } else {
+    let at = "";
+    if (decidedAt.known) at = ` ${momentLong(decidedAt.value, clock)}`;
+    else if (isGap(decidedAt.reason)) at = `, when is ${unknownWith(decidedAt.reason)}`;
+    by = `, set by ${decidedBy.value}${at}`;
+  }
   return line(
     `${roster.working.join(", ") || "Nobody"}.${resting}`,
     `Who the plan lets work${by}. ${NO_CHECK}`
   );
-}
-
-function levelText(read: PaceRead, id: LevelId, clock: Clock): string {
-  const level = levelOf(read, id);
-  if (!level) return "unknown: not in the read";
-  if (level.state === "unknown") return `unknown: ${why(level.reason)}`;
-  const renews = `renews ${moment(level.renewsAt, clock)}`;
-  const used = `${pct(level.usedPercent)} used`;
-  if (isOld(read)) return `${used} at ${moment(level.readAt, clock)} · now unknown · ${renews}`;
-  const { word } = FULL[id];
-  const empty = level.emptyAt;
-  let end: string | null = null;
-  if (empty.state === "reached") end = `${word} now`;
-  if (empty.state === "at" && empty.open)
-    end = `${word} not before ${moment(empty.earliest, clock)}`;
-  if (empty.state === "at" && !empty.open) {
-    const at = midOf(empty);
-    const when = isWide(empty) ? span(empty, clock) : about(at, clock);
-    const before = duration(level.renewsAt - at);
-    // Only Fable's week leaves other work possible; the other two pause everything.
-    end =
-      id === "fable-week"
-        ? `${word} ${when}, about ${before} before it renews`
-        : `${word} ${when}: work pauses about ${before} until it renews`;
-  }
-  const first = read.endsFirst.known && read.endsFirst.value === id;
-  const last = end ? `${first ? "runs out first: " : ""}${end}` : first ? "runs out first" : null;
-  return [used, renews, last].filter(Boolean).join(" · ");
 }
 
 const PLAN_STATES = { active: "", replaced: ", replaced", ended: ", ended" } as const;
@@ -304,7 +307,7 @@ function viewOfRead(read: PaceRead, clock: Clock): PlanView {
       last === null
         ? { text: "Usage not read", old: true }
         : { text: `${stampWords} ${moment(last, clock)}`, old },
-    tone: old ? "cant-tell" : "calm",
+    tone: read.verdict.value === "unknown" ? "cant-tell" : "calm",
     verdict: verdictText(read, point, clock),
     sub: subText(read, point, clock),
     you: youLine(read),
@@ -314,12 +317,15 @@ function viewOfRead(read: PaceRead, clock: Clock): PlanView {
       { label: "Reset", line: resetLine(read, clock) },
       { label: "Working", line: workingLine(read, clock) },
     ],
-    levels: LEVEL_ORDER.map((id) => ({ name: LEVEL_NAMES[id], text: levelText(read, id, clock) })),
+    levels: LEVEL_ORDER.map((id: LevelId) => ({
+      name: LEVEL_NAMES[id],
+      text: levelText(read, id, clock),
+    })),
     plans: read.recentPlans.map((plan) => ({
       name: plan.name,
       text: `${plan.setBy}, ${momentLong(plan.chosenAt, clock)}${PLAN_STATES[plan.state]}`,
     })),
-    planIsSet: read.verdict.value !== "no-plan" && read.plan.state !== "none",
+    planIsSet: planIsSet(read),
     point,
   };
 }

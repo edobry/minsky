@@ -242,6 +242,46 @@ export type LevelBlock = z.infer<typeof levelBlock>;
 export type Scenario = z.infer<typeof scenario>;
 export type ResetMoment = z.infer<typeof resetMoment>;
 
+/*
+ * What three fields of the read mean. The read's side may still change what `reset.state`,
+ * `needsPrincipal` and the forecast's `withReset` stand for, so every sentence and line that
+ * depends on them takes its words and its choice from here, and nowhere else.
+ */
+type ResetState = Exclude<PaceRead["reset"]["state"], "none">;
+type NeedsItem = Extract<PaceRead["needsPrincipal"], { state: "item" }>["item"];
+
+/** `row` opens the Reset row's state; `next` follows a run-out of Fable in the verdict's text. */
+export const RESET_WORDS: Record<
+  ResetState,
+  { row: string; next: string | null; stillToUse: boolean }
+> = {
+  "not-yet": { row: "Not yet", next: "The reset comes next.", stillToUse: true },
+  now: { row: "Now", next: "The reset is due now.", stillToUse: true },
+  missed: { row: "Missed", next: null, stillToUse: false },
+  used: { row: "Used", next: null, stillToUse: false },
+};
+
+/** The one thing to do, and what its link is called. */
+export const NEEDS_WORDS: Record<NeedsItem, { text: string; link: string }> = {
+  "press-reset": { text: "Use the reset now.", link: "Where to do it" },
+  "reset-looks-used": {
+    text: "The reset looks used: say whether you used it.",
+    link: "Open the question",
+  },
+  "plan-ended": { text: "The plan has ended: choose the next one.", link: "Open the question" },
+  "choose-plan": {
+    text: "Choose a plan: tell Conductor what you want this week.",
+    link: "Open the question",
+  },
+};
+
+export const resetPending = (read: PaceRead) =>
+  read.reset.state !== "none" && RESET_WORDS[read.reset.state].stillToUse;
+
+/** The forecast at the measured pace: with the reset while one is still to be used. */
+export const scenarioOf = (read: PaceRead): Scenario =>
+  resetPending(read) ? read.forecast.measured.withReset : read.forecast.measured.withoutReset;
+
 /** Why the page has no reading. The read's own three reasons, and the ways a request can fail. */
 export type CantTellReason =
   | "untrusted-caller"
