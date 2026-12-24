@@ -70,6 +70,13 @@ function lastAtOrBefore(line: readonly Pt[], at: number): number {
   return index;
 }
 
+type Week = readonly [from: number, to: number];
+/** The newest reset used within the week drawn. One used in an earlier week is not on it. */
+function resetUseWithin(read: PaceRead, [from, to]: Week) {
+  const used = lastResetUse(read);
+  return used && used.at >= from && used.at <= to ? used : null;
+}
+
 /** The readings, with each used reset drawn as a fall at its own time. */
 function measuredLine(read: PaceRead, from: number, to: number): Pt[] {
   const points: Pt[] = (
@@ -98,7 +105,7 @@ function planLine(read: PaceRead, from: number, to: number): Pt[] | null {
   const afterReset =
     reset.state !== "none" && reset.sharedPercentAfter.known
       ? reset.sharedPercentAfter.value
-      : (lastResetUse(read)?.sharedAfter ?? null);
+      : (resetUseWithin(read, [from, to])?.sharedAfter ?? null);
   let start = course.startsAt;
   let previous = course.startPercent.known ? course.startPercent.value : firstDay.limitPercent;
   for (const day of course.days) {
@@ -138,7 +145,10 @@ function bandOf(read: PaceRead, to: number): Drawn["band"] {
       reset.state !== "none" && resetPending(read) && reset.sharedPercentAfter.known
         ? reset.sharedPercentAfter.value
         : null;
-    const due = reset.state === "now" ? { earliest: shared.readAt, latest: shared.readAt } : null;
+    const due =
+      reset.state === "now"
+        ? { earliest: shared.readAt, latest: shared.readAt, open: false }
+        : null;
     const fallAt =
       reset.state !== "none" && reset.moment.when.state === "at" ? reset.moment.when : due;
     if (after !== null && fallAt) {
@@ -158,12 +168,17 @@ function bandOf(read: PaceRead, to: number): Drawn["band"] {
           [fallAt.earliest, after],
           [empty.earliest, 100],
         ],
-        slow: [
-          start,
-          before(fallAt.latest, Math.min(...paces)),
-          [fallAt.latest, after],
-          [empty.latest, 100],
-        ],
+        // An open range has no real latest time: at the slow pace the reset's moment, or the
+        // week's end after it, does not come before the renewal. No slow edge is drawn then.
+        slow:
+          empty.open || fallAt.open
+            ? [start]
+            : [
+                start,
+                before(fallAt.latest, Math.min(...paces)),
+                [fallAt.latest, after],
+                [empty.latest, 100],
+              ],
       };
     }
     // An open range has no slow end before the renewal, so only the fast edge is drawn.
@@ -178,7 +193,7 @@ function bandOf(read: PaceRead, to: number): Drawn["band"] {
   return { fast: [start, [to, planEnd - leastPoints]], slow: [start, [to, planEnd - mostPoints]] };
 }
 
-function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"]): PictureLabel[] {
+function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"], week: Week): PictureLabel[] {
   const labels: PictureLabel[] = [];
   const point = verdictPoint(read);
   const shared = readLevel(read, "shared-week");
@@ -218,7 +233,7 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"]): PictureLab
         : { at: point.at, percent: used, lines: [names[point.level], when] }
     );
   }
-  const usedReset = lastResetUse(read);
+  const usedReset = resetUseWithin(read, week);
   const { reset } = read;
   // The fall of a reset still to come is in the band; it is labelled unless the verdict's own
   // point already stands at it (Fable running out is the moment for the reset).
@@ -236,7 +251,10 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"]): PictureLab
         lines: ["after the reset", `${pct(after)} used`],
       });
     } else if (when.state === "at" && point.level === "shared-week") {
-      labels.push({ at: midOf(when), percent: after, lines: ["reset", about(midOf(when), clock)] });
+      // An open range is labelled at its earliest time, as the Reset row words it.
+      const at = when.open ? when.earliest : midOf(when);
+      const words = when.open ? rangeWords(when, clock) : about(at, clock);
+      labels.push({ at, percent: after, lines: ["reset", words] });
     }
   }
   if (point?.kind === "paused-until") {
@@ -284,7 +302,7 @@ export function pictureOf(read: PaceRead, clock: Clock): Picture {
     plan: planLine(read, from, to),
     band,
     keptAbove: kept,
-    labels: labelsOf(read, clock, band),
+    labels: labelsOf(read, clock, band, [from, to]),
     midnights: midnightsBetween(from, to, clock),
   };
 }

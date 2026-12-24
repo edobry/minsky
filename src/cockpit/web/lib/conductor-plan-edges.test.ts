@@ -18,6 +18,7 @@ const { at } = fixtureParts;
 const TOO_FEW = "too few readings yet";
 const RUN_OUT_UNKNOWN = `run-out unknown: ${TOO_FEW}`;
 const NAMES = Object.keys(edgeFixtures) as EdgeName[];
+const OPEN_RESET: EdgeName = "open-range-reset";
 const viewOf = (name: EdgeName): PlanView => {
   const { now, read } = edgeFixtures[name];
   return planView({ state: "read", read }, { now, timeZone: UTC });
@@ -122,6 +123,46 @@ describe("a forecast with an open end", () => {
   test("nothing on the page states a middle or a latest time for it", () => {
     const all = [view.verdict, view.sub, ...view.rows.map((item) => item.line.detail ?? "")];
     expect(all.join(" ")).not.toMatch(/between .* and|about (Sun|Mon)/);
+  });
+});
+
+describe("an open end while a reset is still to use", () => {
+  const view = viewOf(OPEN_RESET);
+  const picture = drawn(OPEN_RESET);
+  const { now } = edgeFixtures[OPEN_RESET];
+  test("the band has no slow edge, as the text says the slow pace does not get there", () => {
+    expect(view.sub).toContain("At the slow pace the week renews first");
+    expect(picture.band?.slow).toEqual([[now, 34]]);
+    const fast = picture.band?.fast ?? [];
+    expect(fast.map(([time]) => time)).toEqual([now, at(4, 15), at(4, 15), at(5, 20)]);
+    expect(fast.at(-1)).toEqual([at(5, 20), 100]);
+  });
+  test("the reset is labelled at its earliest time, as the Reset row words it", () => {
+    const RESET_NOT_BEFORE = "not before Sat 3:00 PM";
+    expect(row(view, "Reset").text).toContain(RESET_NOT_BEFORE);
+    expect(picture.labels).toEqual([
+      { at: at(5, 20), percent: 100, lines: ["week used up", "not before Sun 8:00 PM"] },
+      { at: at(4, 15), percent: 10.5, lines: ["reset", RESET_NOT_BEFORE] },
+    ]);
+  });
+});
+
+describe("a reset used before the week that is drawn", () => {
+  test("it is neither drawn nor labelled, and does not hide the reset still to come", () => {
+    const { now, read } = edgeFixtures[OPEN_RESET];
+    const earlier = {
+      type: "reset-use" as const,
+      at: at(-3, 5),
+      clears: "fable" as const,
+      sharedBefore: 70,
+      sharedAfter: 30,
+      fableBefore: 100,
+      fableAfter: 0,
+      expectedPointsBack: { known: true as const, value: 40 },
+      observedPointsBack: 40,
+    };
+    const withEarlier = pictureOf({ ...read, events: [earlier] }, { now, timeZone: UTC });
+    expect(withEarlier).toEqual(drawn(OPEN_RESET));
   });
 });
 

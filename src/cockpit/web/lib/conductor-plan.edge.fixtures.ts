@@ -103,6 +103,29 @@ function openRange(): Fixture {
   };
 }
 
+/** A reset still to use, and neither its moment nor the week's end comes at the slow pace. */
+function openRangeResetPending(): Fixture {
+  const { now, read } = fixtures.behind;
+  if (read.reset.state === "none") throw new Error("fixture");
+  const moment: When = { state: "at", earliest: at(4, 15), latest: RENEWS, open: true };
+  const ends: When = { state: "at", earliest: at(5, 20), latest: RENEWS, open: true };
+  return {
+    now,
+    read: {
+      ...read,
+      verdict: p.onPlan(34, 35),
+      endsFirst: K(SHARED),
+      behindPlan: U("not-behind"),
+      levels: withSharedEnd(read, ends),
+      forecast: {
+        ...read.forecast,
+        measured: { ...read.forecast.measured, withReset: p.scenario(ends) },
+      },
+      reset: { ...read.reset, moment: { ...read.reset.moment, when: moment } },
+    },
+  };
+}
+
 /** A plan that keeps a share, with more used than it expects: the week is used up on Sunday. */
 function aheadWithKeptShare(): Fixture {
   const { now, read } = fixtures.behind;
@@ -159,6 +182,7 @@ export const edgeFixtures = {
   "after-reset": afterReset(),
   "unknown-forecast": unknownForecast(),
   "open-range": openRange(),
+  "open-range-reset": openRangeResetPending(),
   "ahead-kept-share": aheadWithKeptShare(),
   "fable-first-share": fableFirstWithShare(),
   "unknown-not-old": unknownNotOld(),
