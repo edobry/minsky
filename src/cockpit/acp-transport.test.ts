@@ -595,11 +595,15 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
   /**
    * Ends the agent's output and returns when the grace window has started. From here on only the
    * test moves the clock, so a slow machine can neither end the window early nor stretch it.
+   *
+   * It waits for the timer of this transport. The number of all timers says less: work that another
+   * test file left running in this process arms timers on the fake clock too (mt#6397).
    */
-  async function closeOutput(proc: FakeAcpAgentProcess): Promise<void> {
+  async function closeOutput(transport: AcpTransport, proc: FakeAcpAgentProcess): Promise<void> {
     clock.useFakeTimers();
     proc.stdout.end();
-    await untilTrue(() => clock.getTimerCount() === 1);
+    const graceTimer = () => transport["procState"].get(proc)?.closedGraceTimer ?? null;
+    await untilTrue(() => graceTimer() !== null);
   }
 
   /** Lets the window pass, and then a turn of the event loop, in which a rejection would surface. */
@@ -649,7 +653,7 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
       // Ending stdout resolves the SDK's `connection.closed` (the receive
       // loop sees EOF) — a dying child's own `exit` event typically arrives
       // shortly after, well inside the grace window.
-      await closeOutput(proc);
+      await closeOutput(transport, proc);
       await pass(GRACE_MS - 1);
       proc.emit("exit", 1, null);
 
@@ -699,7 +703,7 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
       transport.attach(spawnResult.proc, TEST_CWD, (event) => events.push(event));
       await waitFor(() => events.some((e) => e.kind === HARNESS_SESSION_DISCOVERED));
 
-      await closeOutput(proc);
+      await closeOutput(transport, proc);
 
       // Still inside the grace window — nothing should have fired yet.
       await pass(GRACE_MS - 1);
@@ -743,7 +747,7 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
     transport.attach(spawnResult.proc, TEST_CWD, (event) => events.push(event));
     await waitFor(() => events.some((e) => e.kind === HARNESS_SESSION_DISCOVERED));
 
-    await closeOutput(proc);
+    await closeOutput(transport, proc);
     await pass(GRACE_MS - 1);
     transport.stop(proc);
 

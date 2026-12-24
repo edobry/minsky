@@ -19,11 +19,12 @@
  * is covered by the e2e smoke test in scripts/smoke-proxy.ts.
  */
 
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { Transform } from "stream";
 import type { ChildProcess } from "child_process";
 import { MinskyStdioProxy } from "../../../src/mcp/stdio-proxy/proxy.ts";
 import type { ProxyOptions } from "../../../src/mcp/stdio-proxy/proxy.ts";
+import { endStdioProxy } from "../../../src/mcp/test-support/end-stdio-proxy";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -159,12 +160,19 @@ describe("MinskyStdioProxy killChild", () => {
 // ---------------------------------------------------------------------------
 
 describe("MinskyStdioProxy handleProxyRestart double-spawn prevention", () => {
-  it("stores _proxyCloseHandler on child after spawnChild so handleProxyRestart can remove it", async () => {
+  // The only tests in this file that start a child. Left alone, the first proxy would start a new
+  // one every 200 ms through every test file that follows in this process (mt#6397).
+  let proxy: MinskyStdioProxy;
+  beforeEach(() => {
+    proxy = makeTestProxy();
+  });
+  afterEach(() => endStdioProxy(proxy));
+
+  it("stores _proxyCloseHandler on child after spawnChild so handleProxyRestart can remove it", () => {
     // Verify that _proxyCloseHandler is stored on the child after spawnChild.
     // This is the mechanism that prevents double-spawn: handleProxyRestart
     // removes the listener before killing the child, so onChildClose does not
     // fire and schedule an additional respawn.
-    const proxy = makeTestProxy();
     proxy.spawnChild();
 
     const child = proxy.currentChild;
@@ -172,20 +180,12 @@ describe("MinskyStdioProxy handleProxyRestart double-spawn prevention", () => {
 
     const stored = (child as unknown as ChildWithHandler)._proxyCloseHandler;
     expect(typeof stored).toBe("function");
-
-    // Wait for the "true" child to exit naturally (it exits with code 0).
-    if (child && child.pid) {
-      await new Promise<void>((resolve) => {
-        child.once("close", () => resolve());
-      });
-    }
   });
 
-  it("removeListener removes _proxyCloseHandler from the child's close listeners", async () => {
+  it("removeListener removes _proxyCloseHandler from the child's close listeners", () => {
     // Simulate the handler-removal step of handleProxyRestart and verify that
     // the listener is no longer in the child's listener list. This is the
     // mechanical proof that onChildClose will not fire after the removal.
-    const proxy = makeTestProxy();
     proxy.spawnChild();
 
     const child = proxy.currentChild;
@@ -199,13 +199,6 @@ describe("MinskyStdioProxy handleProxyRestart double-spawn prevention", () => {
       // After removal, the "close" listeners must not include our handler.
       const closeListeners = child.listeners("close");
       expect(closeListeners).not.toContain(handler);
-    }
-
-    // Wait for the "true" child to exit (it exits immediately with code 0).
-    if (child && child.pid) {
-      await new Promise<void>((resolve) => {
-        child.once("close", () => resolve());
-      });
     }
   });
 });
