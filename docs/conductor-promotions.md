@@ -96,7 +96,8 @@ the stored one is older than six hours, unused resets are reported as not known.
 [Reset offers read from the usage page](conductor-capacity.md#reset-offers-read-from-the-usage-page).
 
 This reading does not record a grant for you. The grants in this file's history are still the ones
-an operator recorded and confirmed, and `capacity recommend` still plans with those.
+an operator recorded and confirmed, and `capacity recommend` still plans with those. It reports the
+reading beside them, with its age.
 
 By the [help page on limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset),
 a used reset cannot be undone, the weekly limit still renews on its usual day, and unused resets are

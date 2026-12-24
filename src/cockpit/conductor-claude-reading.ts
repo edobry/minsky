@@ -56,6 +56,17 @@
  * advertised factor leave, or, when no exact times were found, one line of its
  * wording: plain text, at most 200 characters, and the only free text here.
  * Looking for it makes no request, saves nothing and never changes the reading.
+ *
+ * It may also carry `resetOffers`: the stored reading of the account's unused limit
+ * resets, as `capacity reset-offers` last took it from the text of the usage page. What
+ * leaves: a status; each offer with its scope (the whole week or a model family), its
+ * expiry day and whether that day has passed; the source name, time and age of the last
+ * reading, and of a later failed attempt with one of a fixed list of reasons; the uses
+ * recorded between readings (scope, count, cause and the two reading times); the stale
+ * limit; and `explanation`, a sentence built from those values and fixed wording, so it is
+ * not free text. No account binding, page text, balance or path leaves. A reading older
+ * than the limit is `stale`, none yet is `never-read`, and a store that cannot be opened
+ * is `unavailable`, never a count. Looking it up makes no request and saves nothing.
  */
 import type { IncomingHttpHeaders } from "http";
 import type { Application } from "express";

@@ -7,10 +7,35 @@
  */
 import {
   storedResetOffers,
+  type ResetOffer,
   type ResetOfferLookup,
   type ResetOfferReport,
 } from "./reset-offer-reading";
 import { createFileResetOfferStore } from "./reset-offer-reading-store";
+
+/** What a chat needs before it plans work: what is unused, for what, and how old that is. */
+export interface ResetOfferSummary {
+  /** Only `current` describes the account now; every other status says the count is not. */
+  readonly status: ResetOfferReport["status"];
+  /** Offers of the last known reading not yet past their expiry day. Null: never read. */
+  readonly count: number | null;
+  /** The age of that reading. Null: never read. */
+  readonly ageMs: number | null;
+  readonly offers: readonly ResetOffer[];
+  readonly explanation: string;
+}
+
+/** The short form of a report: without the reading times, the failed attempt and the uses. */
+export function summarizeResetOffers(report: ResetOfferReport): ResetOfferSummary {
+  const live = (report.reading?.offers ?? []).filter((offer) => !offer.expired);
+  return {
+    status: report.status,
+    count: report.reading?.count ?? null,
+    ageMs: report.reading?.ageMs ?? null,
+    offers: live.map(({ scope, expiresOn }) => ({ scope, expiresOn })),
+    explanation: report.explanation,
+  };
+}
 
 /** The parts of an assessment that say whose stored reading belongs with it. */
 export interface AssessedAccount {

@@ -14,6 +14,7 @@
  * @see docs/conductor-capacity.md
  */
 import { z } from "zod";
+import { isButtonLabel, parseOfferTitle, rowTitle, type OfferTitle } from "./reset-offer-rows";
 import { RESET_EVIDENCE_DEFAULT_MAX_AGE_MS } from "./reset-offers";
 
 export const USAGE_PAGE_SOURCE = "claude-usage-page";
@@ -25,7 +26,6 @@ export const MAX_PAGE_CHARS = 200_000;
 export const READ_AT_SKEW_MS = 60_000;
 const MAX_SECTION_LINES = 60;
 const MAX_OFFERS = 50;
-const MAX_COUNT_PER_ROW = 20;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const UNRECOGNIZED = "unrecognized-layout";
@@ -165,51 +165,36 @@ export function parsePageDate(text: string, readAt: number): string | null {
 const SECTION_HEADING = /^limit resets$/i;
 /** Lines the page puts after the part; one of them must follow a list of offers. */
 const SECTION_END = /^(?:usage credits|give friends a free week|last updated\b.*)$/i;
-const EMPTY_STATE = /^no resets right now\b/i;
+/** The whole line: the same words with more after them are not the page's empty state. */
+const EMPTY_STATE = /^no resets right now[.!]?$/i;
 const EMPTY_HINT = /^when you get one, it shows up here\b/i;
 const SIGNED_OUT = /\b(?:log in|sign in|sign up|continue with (?:google|email|sso|apple))\b/i;
 const EXPIRY =
   /\b(?:expires?|expiring|valid (?:until|through|thru)|use (?:it |them )?by)\b[\s:]*(?:on\s+)?/i;
-/** The label of a button beside an offer. Read past, never activated. */
-const CONTROL_LABEL = /^(?:use|redeem|apply|activate|claim)\b.{0,24}$|^reset(?: now)?$/i;
+/** All that may follow an expiry date on its line: a time of day. */
+const AFTER_DATE =
+  /^(?:,? ?(?:at )?\d{1,2}(?::\d{2}(?: ?[ap]\.?m\.?)?| ?[ap]\.?m\.?)(?: (?:utc|gmt|[ecmp][sd]t))?)?\.?$/i;
 /** A control that hides part of the list: reading on would mean pressing it. */
 const COLLAPSED = /^(?:show|view|see|load|expand)\b.{0,40}$|\bmore$/i;
-const MODEL_FAMILIES = ["fable", "opus", "sonnet", "haiku"].map(
-  (name) => [name, new RegExp(`\\b${name}\\b`, "i")] as const
-);
-/** A window this module has no scope for; an offer that names one is not guessed at. */
-const OTHER_WINDOW =
-  /\b(?:5|five)[- ]hour\b|\bsession\b|\bdaily\b|\b24[- ]hour\b|\bmonth(?:ly)?\b/i;
-const WEEK_WORDS = /\bweek(?:ly)?\b|\ball models\b/i;
-const COUNT =
-  /(?<![\w.])(\d{1,2})\s?[x×](?!\w)|(?<!\w)[x×]\s?(\d{1,2})(?![\d.])|(?<![\d.])(?<!\b(?:fable|opus|sonnet|haiku)\s)(\d{1,2})\s+(?:resets|available|left|remaining|unused)\b/i;
 
-function scopeOf(label: string): ResetOfferScope | null {
-  if (OTHER_WINDOW.test(label)) return null;
-  const [model, ...others] = MODEL_FAMILIES.filter(([, pattern]) => pattern.test(label));
-  if (others.length > 0) return null;
-  if (model !== undefined) return { kind: "model", model: model[0] };
-  return WEEK_WORDS.test(label) ? { kind: "week" } : null;
-}
+const dateLength = (text: string): number =>
+  (ISO_DATE.exec(text) ?? MONTH_FIRST.exec(text) ?? DAY_FIRST.exec(text))?.[0].length ?? 0;
 
-function countOf(label: string): number | null {
-  const match = COUNT.exec(label);
-  if (!match) return 1;
-  const count = Number(match[1] ?? match[2] ?? match[3]);
-  return count >= 1 && count <= MAX_COUNT_PER_ROW ? count : null;
-}
-
+/**
+ * The expiry a line states, with the words in front of it. A date counts only after a word that
+ * calls it the expiry: a bare date could be the day the offer was granted.
+ */
 function expiryOf(
   line: string,
   readAt: number
 ): { label: string; day: string } | "unreadable" | null {
   const phrase = EXPIRY.exec(line);
-  if (phrase) {
-    const day = parsePageDate(line.slice(phrase.index + phrase[0].length), readAt);
-    return day === null ? "unreadable" : { label: line.slice(0, phrase.index), day };
-  }
-  const day = parsePageDate(line, readAt);
-  return day === null ? null : { label: "", day };
+  if (!phrase) return null;
+  const dated = line.slice(phrase.index + phrase[0].length);
+  const day = parsePageDate(dated, readAt);
+  // Words after the date can change what the row means ("· Used"), so they are not read past.
+  if (day === null || !AFTER_DATE.test(dated.slice(dateLength(dated)))) return "unreadable";
+  return { label: line.slice(0, phrase.index), day };
 }
 
 const compareOffers = (a: ResetOffer, b: ResetOffer): number =>
@@ -248,29 +233,29 @@ export function parseUsagePage(
   if (end === -1 || section.length === 0 || section.length > MAX_SECTION_LINES) {
     return unknown(UNRECOGNIZED);
   }
+  if (section.some((line) => COLLAPSED.test(line))) return unknown("interaction-required");
   const offers: ResetOffer[] = [];
-  let label: string[] = [];
-  let hidden = false;
+  let above: OfferTitle | null = null;
   for (const line of section) {
     const expiry = expiryOf(line, readAt);
     if (expiry === "unreadable") return unknown(UNRECOGNIZED);
-    if (expiry !== null) {
-      const described = [...label, expiry.label].join(" ");
-      const scope = scopeOf(described);
-      const count = countOf(described);
-      if (scope === null || count === null || offers.length + count > MAX_OFFERS) {
-        return unknown(UNRECOGNIZED);
-      }
-      for (let i = 0; i < count; i++) offers.push({ scope, expiresOn: expiry.day });
-      label = [];
-    } else if (COLLAPSED.test(line)) {
-      hidden = true;
-    } else if (!CONTROL_LABEL.test(line)) {
-      label.push(line);
+    if (expiry === null) {
+      if (isButtonLabel(line)) continue;
+      // Any other line has to be the one title of the next offer. A line that is read past
+      // could be a row of its own, or say that the offer above it is gone.
+      const title = above === null ? parseOfferTitle(line) : null;
+      if (title === null) return unknown(UNRECOGNIZED);
+      above = title;
+      continue;
     }
+    const title = rowTitle(above, expiry.label);
+    if (title === null || offers.length + title.count > MAX_OFFERS) return unknown(UNRECOGNIZED);
+    const scope: ResetOfferScope =
+      title.model === null ? { kind: "week" } : { kind: "model", model: title.model };
+    for (let i = 0; i < title.count; i++) offers.push({ scope, expiresOn: expiry.day });
+    above = null;
   }
-  if (hidden) return unknown("interaction-required");
-  if (label.length > 0 || offers.length === 0) return unknown(UNRECOGNIZED);
+  if (above !== null || offers.length === 0) return unknown(UNRECOGNIZED);
   return { kind: "known", readAt, source, offers: offers.sort(compareOffers) };
 }
 

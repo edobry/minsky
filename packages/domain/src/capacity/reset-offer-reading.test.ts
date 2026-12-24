@@ -26,7 +26,9 @@ const FABLE_DAY = "2027-03-08";
 const HEADING = "Limit resets";
 const EMPTY_LINE = "No resets right now";
 const WEEKLY_ROW = "Weekly limit reset";
+const FABLE_ROW = "Fable weekly limit reset";
 const EXPIRES_DEC_30 = "Expires Dec 30, 2026";
+const EXPIRES_MAR_8 = "Expires Mar 8, 2027";
 const UNRECOGNIZED = "unrecognized-layout";
 const LAST_LINE = "Available for any task.";
 
@@ -52,8 +54,8 @@ const TWO_OFFERS = page([
   WEEKLY_ROW,
   EXPIRES_DEC_30,
   "Use reset",
-  "Fable weekly limit reset",
-  "Expires Mar 8, 2027",
+  FABLE_ROW,
+  EXPIRES_MAR_8,
   "Use reset",
 ]);
 const NONE = page([EMPTY_LINE, "When you get one, it shows up here with its expiry date."]);
@@ -96,6 +98,24 @@ describe("parseUsagePage", () => {
   });
 
   test.each([
+    ["in front of the title", ["2 weekly limit resets", EXPIRES_MAR_8], WEEK],
+    ["in front of a model's title", ["2 Fable weekly limit resets", EXPIRES_MAR_8], FABLE],
+    ["after the title", ["Weekly limit reset × 2", EXPIRES_MAR_8], WEEK],
+  ])("a count %s is that many offers, not one", (_name, section, scope) => {
+    expect(parseUsagePage(page(section), NOW)).toEqual(
+      known(NOW, [
+        { scope, expiresOn: FABLE_DAY },
+        { scope, expiresOn: FABLE_DAY },
+      ])
+    );
+  });
+
+  test("a time of day after the expiry date is read past", () => {
+    const timed = parseUsagePage(page([WEEKLY_ROW, "Expires Dec 30, 2026 at 11:59 PM"]), NOW);
+    expect(timed).toEqual(known(NOW, [{ scope: WEEK, expiresOn: "2026-12-30" }]));
+  });
+
+  test.each([
     ["a scope it has no name for", ["Session limit reset", EXPIRES_DEC_30]],
     ["two models in one row", ["Fable and Opus reset", EXPIRES_DEC_30]],
     ["an offer without a scope", ["Limit reset", EXPIRES_DEC_30]],
@@ -104,6 +124,22 @@ describe("parseUsagePage", () => {
     ["text after the last offer", [WEEKLY_ROW, EXPIRES_DEC_30, "Terms apply"]],
     ["the empty line beside an offer", [EMPTY_LINE, WEEKLY_ROW]],
     ["nothing under the heading", []],
+    // A count the title states in a form with no rule here is not a count of one.
+    ["a count in brackets", ["Weekly limit resets (2)", EXPIRES_MAR_8]],
+    ["a count in words", ["Two weekly limit resets", EXPIRES_MAR_8]],
+    ["more than one, with no count", ["Weekly limit resets", EXPIRES_MAR_8]],
+    // A model with no name here has "weekly" in its title too, and is not the whole week.
+    ["a model it has no name for", ["Mythos weekly limit reset", EXPIRES_MAR_8]],
+    // Every line between two offers has to be understood, or a row is lost or miscounted.
+    ["an offer with no expiry", [WEEKLY_ROW, "No expiry", FABLE_ROW, EXPIRES_MAR_8]],
+    ["an expired offer above another", [WEEKLY_ROW, "Expired Dec 20", FABLE_ROW, EXPIRES_MAR_8]],
+    ["an offer marked as used", [WEEKLY_ROW, "Used Dec 22", EXPIRES_DEC_30]],
+    ["two titles for one expiry", [WEEKLY_ROW, FABLE_ROW, EXPIRES_MAR_8]],
+    ["a title above the expiry and one beside it", [WEEKLY_ROW, `${FABLE_ROW} · ${EXPIRES_MAR_8}`]],
+    ["text after the expiry date", [WEEKLY_ROW, `${EXPIRES_DEC_30} · Used`]],
+    ["a date no word calls the expiry", [WEEKLY_ROW, "Dec 30, 2026"]],
+    ["a button label that says more", [WEEKLY_ROW, "Apply to Fable only", EXPIRES_DEC_30]],
+    ["the empty line with more on it", [`${EMPTY_LINE}, 2 on the way`]],
   ])("%s is unknown, never a guess", (_name, section) => {
     expect(parseUsagePage(page(section), NOW)).toEqual({
       kind: "unknown",
