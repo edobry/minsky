@@ -69,7 +69,8 @@ export function longestSleep(command: string): Sleep | undefined {
       if (words[0] !== "sleep" && words[0] !== "/bin/sleep") continue;
 
       let seconds: number | undefined;
-      const written = [words[0]];
+      // Declared: the test above narrows `words[0]`, and the array would take that type.
+      const written: string[] = [words[0]];
       for (const word of words.slice(1)) {
         const match = /^(\d+(?:\.\d+)?)([smhd]?)\)?$/.exec(word);
         if (!match) break;

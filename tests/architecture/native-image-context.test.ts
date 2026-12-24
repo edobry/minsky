@@ -114,9 +114,9 @@ describe("the native image's build context", () => {
     expect(leftOut).toEqual([]);
   });
 
-  // Test files under src/ import from .minsky/hooks, and the native compile type-checks every
-  // file those imports reach, with the root options. A hook source in the build context is
-  // therefore one more file whose type error stops the image build.
+  // The server's source reaches .minsky/hooks (src/domain/calibration/swept-entries.ts, through
+  // scripts/lib/), and the native compile type-checks every file it finds there. A hook source
+  // in the build context is therefore one more file whose type error stops the image build.
   test("admits no hook source beside the ones the staging embeds", () => {
     const hookGlobs = patterns(IGNORE_TEXT)
       .filter((pattern) => pattern.admits && pattern.glob.startsWith(`${HOOK_AUTHORED_DIR}/`))
