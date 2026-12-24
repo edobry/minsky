@@ -84,7 +84,7 @@ import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { stripSurroundingQuotes } from "./command-shape";
-import { attachedScriptFile, hasPlainQuoting, withoutScriptText } from "./sed-awk-script";
+import { attachedScriptFile, hasPlainQuoting, readScriptText } from "./sed-awk-script";
 
 /** Override env var: set to "1"/"true"/"yes" to allow reading a secret-bearing file. */
 export const OVERRIDE_ENV_VAR = "MINSKY_ALLOW_SECRET_FILE_READ";
@@ -962,11 +962,16 @@ export function findSecretReads(command: string, startDirectory = ""): SecretRea
     if (SAFE_INSPECTORS.includes(program) || isSafeProtectedRead(program, tokens)) continue;
 
     const candidates = filePathCandidates(program, tokens);
-    const secretToken = (
-      plain
-        ? withoutScriptText(program, candidates, rawWords(segment).slice(start + 1))
-        : candidates
-    ).find((t) => isSecretPath(t));
+    // A script is excused only where the program is the segment's first word: a
+    // wrapper such as `xargs` adds words that are not in the command text.
+    const read =
+      plain && start === 0
+        ? readScriptText(program, candidates, rawWords(segment).slice(1))
+        : { args: candidates, scripts: new Set<number>() };
+    const secretToken = read.args.find((t, i) =>
+      // Script text is excused from the name resemblance, not from a named path.
+      read.scripts.has(i) ? EXPLICIT_SECRET_PATH_PATTERNS.some((re) => re.test(t)) : isSecretPath(t)
+    );
     if (!secretToken) continue;
 
     // `< secretfile` feeds content to stdin; treat as emitting regardless of

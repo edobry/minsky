@@ -7,21 +7,21 @@
  * for `block-secret-file-read` (mt#6403).
  *
  * The script is program text, not a file, so an address or a substitution that
- * says "credential" is not a read of one. It CAN open a file (`r /x/.env`,
- * `getline < ".env"`), and the caller guards secrets, so a word is left out of
- * path matching only when ALL of these hold, and is matched as before otherwise:
+ * says "credential" is not a read of one. Such a script is excused from ONE
+ * rule only, the match on a name that resembles a secret's: the caller still
+ * matches it against every path it names outright (`.env`, a key file), so a
+ * file mistaken for a script is refused if it is one of those.
+ *
+ * A script CAN open a file (`r /x/.env`, `getline < ".env"`), so it is excused
+ * only when ALL of these hold, and is matched as before otherwise:
  *   - the command's quoting is one the guard's segment splitter and tokeniser
  *     pair the way the shell does (`hasPlainQuoting`);
  *   - the word is written as one single-quoted string, which the shell passes
  *     on unchanged;
- *   - it is certainly the script, not a file or an option's value;
+ *   - it is certainly the script, not a file or an option's value, and for
+ *     `sed` no other word can turn out to be an option;
+ *   - it is not a bare path;
  *   - nothing in the program text reads a file or runs a command.
- *
- * A command that cannot print (`sed -i` without `p`) gets NO allowance of its
- * own: on a real secret file it stays refused. Telling that a command prints
- * nothing means telling GNU `-i` from BSD `-i SUFFIX` and trusting that no
- * error message echoes a line, and an edit of a secret file is not what the
- * guard would gain by allowing.
  *
  * Pure string tests: nothing is read or run.
  */
@@ -72,6 +72,9 @@ function isFileFreeSedScript(script: string): boolean {
   const skip = (from: number, pattern: RegExp): number =>
     from + (pattern.exec(script.slice(from))?.[0].length ?? 0);
   let i = 0;
+  // BSD sed reads a `b`, `t` or `:` label to the end of the line, so from the
+  // first one on, a line joined to the next is not the script read here.
+  let labelAt = -1;
   while ((i = skip(i, /^[\s;}]*/)) < script.length) {
     if (script.charAt(i) === "#") {
       i = skip(i, /^[^\n]*/);
@@ -88,8 +91,10 @@ function isFileFreeSedScript(script: string): boolean {
       i = skip(i, /^(\\[\s\S]|[^\\\n])*/);
       continue;
     }
-    if (/^[btT:]$/.test(command)) i = skip(i, /^[ \t]*[^ \t;\n}]*/);
-    else if (command === "s" || command === "y") {
+    if (/^[btT:]$/.test(command)) {
+      if (labelAt === -1) labelAt = i;
+      i = skip(i, /^[ \t]*[^ \t;\n}]*/);
+    } else if (command === "s" || command === "y") {
       const delimiter = script.charAt(i);
       if (/^[\s\\]?$/.test(delimiter)) return false;
       const from = i;
@@ -102,7 +107,7 @@ function isFileFreeSedScript(script: string): boolean {
     i = skip(i, /^[ \t]*/);
     if (!/^[;\n}#]?$/.test(script.charAt(i))) return false;
   }
-  return true;
+  return labelAt === -1 || !script.slice(labelAt).includes("\\\n");
 }
 
 /**
@@ -124,6 +129,9 @@ const PLAIN_SUBSTITUTION = /^\$\([^'"`()\\#]*\)/;
  * those a "script" may really be a file name. Anything doubted is `false`.
  */
 export function hasPlainQuoting(command: string): boolean {
+  // The shell splits words on space, tab and newline; the tokeniser also splits
+  // on every other blank (form feed, carriage return, a no-break space).
+  if (/[^\S \t\n]/.test(command)) return false;
   let quote = "";
   for (let i = 0; i < command.length; i++) {
     const ch = command.charAt(i);
@@ -158,6 +166,37 @@ const SINGLE_QUOTED = /^'[^']*'$/;
 /** A word that stays ONE word and no redirect, whatever the shell does to it. */
 const ONE_WORD = /^(?:'[^']*'|"(?:[^"$`\\]|\$\w+|\$\{\w+\})*"|[\w.,:=/^+%@~-])*$/;
 
+/** A word whose value is all here: no variable, brace, glob or redirect. */
+const FIXED_WORD = /^(?:'[^']*'|"[^"$`\\]*"|[\w.,:=/+%@~-])*$/;
+
+/** `2>/dev/null`, `2>&1`, `>out`: the shell takes it away from the program. */
+const OUTPUT_REDIRECT = /^(?:\d|&)?>{1,2}(?:&\d|[\w./~-]*)$/;
+
+/**
+ * Could a word of this `sed` command reach sed as an option the reading below
+ * does not see? GNU sed reads options anywhere, also after the script, and one
+ * such as `-e` makes the script a file.
+ */
+function mayHideAnOption(raw: string[], args: string[]): boolean {
+  for (const [i, word] of raw.entries()) {
+    if (word.startsWith("#")) return false;
+    if (OUTPUT_REDIRECT.test(word)) continue;
+    if (!FIXED_WORD.test(word)) return true;
+    const value = word.replace(/'([^']*)'|"([^"]*)"/g, "$1$2");
+    if (value.startsWith("-") && !args[i]?.startsWith("-")) return true;
+  }
+  return false;
+}
+
+/**
+ * Only characters a file name is made of, and not ending as a `sed` script
+ * does (`/`, or a `/` and then one command letter, one digit, or `gp`, `gi`,
+ * `gI`): `secrets.yaml` and `/srv/app/credentials` are bare paths, `/x/p` and
+ * `s/a/b/g` are not.
+ */
+const isBarePath = (script: string): boolean =>
+  /^[\w.,:=^+%@~/-]*$/.test(script) && !/\/(?:[a-zA-Z0-9=]|g[piI])?$/.test(script);
+
 /**
  * The options of `sed` and `awk` that decide which argument is the script. An
  * option in none of these lists may take a value, so after one no positional
@@ -181,7 +220,8 @@ const SED_OPTIONS: ScriptOptions = {
   // None: `-l` takes a value in GNU sed and none in BSD sed, so it is unknown.
   value: /(?!)/,
   plain:
-    /^(-[nrEsuz]+|-[nrEsuz]*[iI][\w.~-]*|--(quiet|silent|in-place(=.*)?|regexp-extended|separate|posix|unbuffered|null-data|debug|sandbox|line-length=\d+))$/,
+    // Not `--debug`: it prints every line read, also with `-i`.
+    /^(-[nrEsuz]+|-[nrEsuz]*[iI][\w.~-]*|--(quiet|silent|in-place(=.*)?|regexp-extended|separate|posix|unbuffered|null-data|sandbox|line-length=\d+))$/,
   isFileFree: isFileFreeSedScript,
 };
 
@@ -209,15 +249,21 @@ export function attachedScriptFile(program: string, word: string): string | unde
   return attached ? unquoted(attached) : undefined;
 }
 
+/** The arguments to match, and which of them are script text that opens no file. */
+export interface ReadArguments {
+  readonly args: string[];
+  /** Indices into `args`; empty unless `raw` shows that this is certain. */
+  readonly scripts: ReadonlySet<number>;
+}
+
 /**
- * The arguments without the sed or awk script text that can open no file, when
- * `raw` (the same arguments as written) shows that this is certain. A script
- * FILE attached to its option is added as an argument of its own, so that it is
- * matched like any path.
+ * Find the sed or awk script text that can open no file, from the arguments and
+ * the same arguments as written (`raw`). A script FILE attached to its option
+ * is added as an argument of its own, so that it is matched like any path.
  */
-export function withoutScriptText(program: string, args: string[], raw: string[]): string[] {
+export function readScriptText(program: string, args: string[], raw: string[]): ReadArguments {
   const options = SCRIPT_OPTIONS[program];
-  if (!options) return args;
+  if (!options) return { args, scripts: new Set() };
 
   const scripts: number[] = [];
   const scriptFiles: string[] = [];
@@ -229,7 +275,8 @@ export function withoutScriptText(program: string, args: string[], raw: string[]
     const word = raw[index] ?? "";
     const script = word.slice(option.length);
     const quoted = word.startsWith(option) && SINGLE_QUOTED.test(script);
-    if (quoted && options.isFileFree(script.slice(1, -1))) scripts.push(index);
+    const text = script.slice(1, -1);
+    if (quoted && !isBarePath(text) && options.isFileFree(text)) scripts.push(index);
     else doubt = true;
   };
 
@@ -268,7 +315,7 @@ export function withoutScriptText(program: string, args: string[], raw: string[]
   const last = Math.max(-1, ...scripts);
   if (!raw.slice(0, last).every((word) => ONE_WORD.test(word))) doubt = true;
   if (raw.some((word) => word.startsWith("{"))) doubt = true;
+  if (program === "sed" && mayHideAnOption(raw, args)) doubt = true;
 
-  const kept = doubt ? args : args.filter((_, i) => !scripts.includes(i));
-  return [...kept, ...scriptFiles];
+  return { args: [...args, ...scriptFiles], scripts: new Set(doubt ? [] : scripts) };
 }
