@@ -97,7 +97,8 @@ bun service.ts --service reviewer --image IMAGE             # then: the Deployme
   the latest. When it failed because a change lacked the operator's yes, get the yes and delete the
   Job, and the tool makes it again. A failed one must not let the Deployment through: with `Recreate`
   the old pod would end, and the new one refuses to start on an older schema. A way back to an older
-  image runs that image's Job, which finds nothing to do.
+  image runs that image's Job, which finds nothing to do. This step needs `force: true` as well: a
+  second image of the same commit, or a change of the chart, gives the same name.
 - The Deployment names no number of pods. A new one starts with one, and a service that was
   scaled to 0 by hand stays off.
 
@@ -118,6 +119,9 @@ bun service.ts --service reviewer --image IMAGE             # then: the Deployme
   migration must leave everything in place that the version before it uses.
 - All pending changes of an image go in together or not at all. Two Jobs, or a Job and a migrate
   command by hand, may start at the same moment: the second waits for the first.
+- The Job ends after 22 minutes at the latest, waiting included. Kubernetes then removes its pod, so
+  there may be no last lines. A run that was cut short leaves nothing changed. A change whose yes allows a longer run
+  (`maxSeconds`) goes in by hand first, with the migrate command.
 - When `deploy.ts` is cut off, its Job goes on by itself, or is left behind finished. The next
   `deploy.ts` for that service removes it and starts its own.
 - An image that `deploy.ts` brought in before the Job existed still has its own container for

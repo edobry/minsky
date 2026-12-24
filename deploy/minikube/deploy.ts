@@ -222,6 +222,7 @@ export class Deploy {
         if (CANNOT_START.test(reason))
           return `the Job for its database changes cannot start (${reason}: ${message})`;
       }
+      await this.sayLastLines(own);
       return "the Job for its database changes did not end";
     } finally {
       await this.world.shell(removeJobs);

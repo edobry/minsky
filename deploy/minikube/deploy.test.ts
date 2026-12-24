@@ -223,9 +223,12 @@ test.each([
   expect(lab.said.at(-1)).toContain(`${OLD} stays in use`);
 });
 
-test("a refused change is explained with the Job's last lines", async () => {
+test.each([
+  ["was refused", { jobEnds: "Failed" }],
+  ["did not end", { jobTakes: Infinity }],
+])("a change that %s is explained with the Job's last lines", async (_, fault) => {
   const lab = cluster();
-  lab.jobEnds = "Failed";
+  Object.assign(lab, fault);
   await lab.deploy();
   expect(lab.said.join("\n")).toContain("needs the operator's yes");
 });

@@ -97,8 +97,18 @@ here. A second copy in the cluster is refused by a lock.
 - `start ops` and `stop ops` also write down who runs the job, in `local-service-ownership.json`.
   The menu bar app reads that file when it starts.
 - `start reviewer` needs a `sign-in` and the secrets. The Reviewer does not start on a database that
-  lacks one of its changes, and its log then says "pending". Apply them with the output of
-  `bun service.ts --service reviewer --image IMAGE --migrate`, given to `kubectl create -f -`.
+  lacks one of its changes, and its log then says "pending". Apply them as shown below, and start it
+  when the last command says that the condition is met. After a refusal, get
+  [the yes](../../docs/local-migration-workflow.md) and repeat all three:
+
+  ```bash
+  K=(kubectl --kubeconfig "$HOME/.local/share/minsky/cluster/kubeconfig" --context local-minsky \
+    --namespace local-minsky)
+  "${K[@]}" delete jobs --selector=minsky.dev/migration=reviewer
+  bun service.ts --service reviewer --image IMAGE --migrate | "${K[@]}" apply -f -
+  "${K[@]}" wait --for=condition=Complete job --selector=minsky.dev/migration=reviewer --timeout=300s
+  ```
+
 - `stop reviewer` lets running reviews finish, for up to 35 minutes.
 - `stop ops --record NEW-FILE` writes the latest schedule for the Mac.
 
