@@ -36,7 +36,7 @@
 import { describe, test, expect } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { expectedOn, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
+import { expectedOn, isShortText, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
 
 const REPO_ROOT = join(import.meta.dir, "../..");
 
@@ -85,9 +85,14 @@ const CHANNEL_KINDS_MARKER = "use ≥2 channels of DIFFERENT KINDS";
 // The reciprocal pointer into mt#4248's half — asking well is asking in terms he need not decode.
 const KNOWLEDGE_HALF_MARKER = "When you do ask, ask in terms he does not have to decode";
 
-// The short text says this in its own words. It does not state the narrowing conjunct or the floor
-// of two kinds of channel: those are held by the rule source and Cursor's copy, and of the floor it
-// keeps only that a negative holds for the channel searched.
+// The short text says part of this in its own words. NOT in the short text, so not protected on the
+// files that hold it (the rule sources and Cursor's copies still are):
+//   - the narrowing conjunct (your channels reach the subject only indirectly);
+//   - that asking is not a deferral, and needs no block;
+//   - the floor of two different kinds of channel (only: a negative holds for the channel searched);
+//   - why a modality mismatch carries no information (only: ask whether the channel could show it);
+//   - the worked example and the falsifier for a rendered behaviour (only: a skill to load).
+// Each test below is titled by what it checks on the text the surface holds.
 const SHORT_SOURCE_FOR_WHAT_HE_SEES =
   "Eugene is a source for what only he can see: his screen, his accounts, tools he uses daily, what he meant.";
 const SHORT_EARLY = "Ask him that early,";
@@ -100,31 +105,60 @@ describe("the vantage-point guidance is present on every surface (mt#4259)", () 
   for (const surface of VANTAGE_SURFACES) {
     const missing = (long: string[], short: string[]): string[] =>
       missingFrom(read(surface), expectedOn(surface, long, short));
+    const title = (long: string, short: string): string =>
+      `${surface} ${isShortText(surface) ? short : long}`;
 
-    test(`${surface} states the inverted trigger and its narrowing conjunct`, () => {
-      expect(
-        missing([FIRST_TIER_MARKER, INDIRECT_MARKER], [SHORT_SOURCE_FOR_WHAT_HE_SEES, SHORT_EARLY])
-      ).toEqual([]);
-    });
+    test(
+      title(
+        "states the inverted trigger and its narrowing conjunct",
+        "says he is the source for what only he can see, and to ask him early"
+      ),
+      () => {
+        expect(
+          missing(
+            [FIRST_TIER_MARKER, INDIRECT_MARKER],
+            [SHORT_SOURCE_FOR_WHAT_HE_SEES, SHORT_EARLY]
+          )
+        ).toEqual([]);
+      }
+    );
 
     test(`${surface} states the counter-case that keeps the trigger narrow`, () => {
       expect(missing([COUNTER_CASE_MARKER], [SHORT_COUNTER_CASE])).toEqual([]);
     });
 
-    test(`${surface} argues from cost, and does not require the agent to be blocked`, () => {
-      expect(missing([ASYMMETRY_MARKER, NOT_DEFERRAL_MARKER], [SHORT_COST])).toEqual([]);
-    });
+    test(
+      title(
+        "argues from cost, and does not require the agent to be blocked",
+        "says the question goes in a message already being written"
+      ),
+      () => {
+        expect(missing([ASYMMETRY_MARKER, NOT_DEFERRAL_MARKER], [SHORT_COST])).toEqual([]);
+      }
+    );
 
-    test(`${surface} states the multi-channel floor for a decision-licensing negative`, () => {
-      expect(missing([CHANNEL_KINDS_MARKER], [SHORT_BOUNDED_NEGATIVE])).toEqual([]);
-    });
+    test(
+      title(
+        "states the multi-channel floor for a decision-licensing negative",
+        "says a negative holds only for the channel searched"
+      ),
+      () => {
+        expect(missing([CHANNEL_KINDS_MARKER], [SHORT_BOUNDED_NEGATIVE])).toEqual([]);
+      }
+    );
 
-    test(`${surface} routes back to the knowledge half when the probe is a question`, () => {
-      // mt#4248 ships the state half of this model and forward-references this one. The
-      // reciprocal pointer has to exist too: an agent that reaches him without the knowledge
-      // model asks in terms he must decode, which reproduces the root from the other side.
-      expect(missing([KNOWLEDGE_HALF_MARKER], [SHORT_WORDS])).toEqual([]);
-    });
+    test(
+      title(
+        "routes back to the knowledge half when the probe is a question",
+        "says to ask in words he need not decode"
+      ),
+      () => {
+        // mt#4248 ships the state half of this model and forward-references this one. The
+        // reciprocal pointer has to exist too: an agent that reaches him without the knowledge
+        // model asks in terms he must decode, which reproduces the root from the other side.
+        expect(missing([KNOWLEDGE_HALF_MARKER], [SHORT_WORDS])).toEqual([]);
+      }
+    );
   }
 
   for (const [name, text] of SHORT_TEXTS) {
@@ -151,8 +185,7 @@ const CANNOT_FAIL_MARKER =
   'A modality mismatch returns "not found" whether or not the thing exists';
 const FALSIFIER_MARKER = "The falsifier for a rendered behaviour is a rendering";
 
-// The short text carries the check in one sentence and no worked example: the example is held by
-// the rule source and Cursor's copy. What the short text names for this work is a skill.
+// The short text carries the check in one sentence; what it names for this work is a skill.
 const SHORT_MODALITY = "First ask whether that channel could show this kind of thing at all.";
 const SHORT_MODALITY_POINTER =
   "rule something out, conclude from a silent log or an empty field, say what your own script sends out, or say who decided something | /check-premise |";
@@ -161,27 +194,41 @@ describe("the modality-match rule is present on every surface (mt#4259)", () => 
   for (const surface of MODALITY_SURFACES) {
     const missing = (long: string[], short: string[]): string[] =>
       missingFrom(read(surface), expectedOn(surface, long, short));
+    const title = (long: string, short: string): string =>
+      `${surface} ${isShortText(surface) ? short : long}`;
 
-    test(`${surface} states the check and why a mismatch carries no information`, () => {
-      expect(
-        missing([MODALITY_MARKER, CANNOT_FAIL_MARKER], [SHORT_MODALITY, SHORT_BOUNDED_NEGATIVE])
-      ).toEqual([]);
-    });
+    test(
+      title(
+        "states the check and why a mismatch carries no information",
+        "states the check, and that a negative holds only for the channel searched"
+      ),
+      () => {
+        expect(
+          missing([MODALITY_MARKER, CANNOT_FAIL_MARKER], [SHORT_MODALITY, SHORT_BOUNDED_NEGATIVE])
+        ).toEqual([]);
+      }
+    );
 
-    test(`${surface} carries the worked example, not just the principle`, () => {
-      // A VISUAL subject probed by a TEXT search — both halves, or the example proves nothing.
-      expect(
-        missing(
-          [
-            "a VISUAL behaviour",
-            "TEXT search for a rendered artifact",
-            "`strings`",
-            FALSIFIER_MARKER,
-          ],
-          [SHORT_MODALITY_POINTER]
-        )
-      ).toEqual([]);
-    });
+    test(
+      title(
+        "carries the worked example, not just the principle",
+        "names the skill to load before ruling something out"
+      ),
+      () => {
+        // A VISUAL subject probed by a TEXT search — both halves, or the example proves nothing.
+        expect(
+          missing(
+            [
+              "a VISUAL behaviour",
+              "TEXT search for a rendered artifact",
+              "`strings`",
+              FALSIFIER_MARKER,
+            ],
+            [SHORT_MODALITY_POINTER]
+          )
+        ).toEqual([]);
+      }
+    );
   }
 
   for (const [name, text] of SHORT_TEXTS) {

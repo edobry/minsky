@@ -230,7 +230,11 @@ describe("wait examples never poll with a full-PR read (mt#5771)", () => {
 
 describe("the owner-first wait directive is always loaded (mt#5771)", () => {
   for (const [surface, content, requirements] of STATING) {
-    test(`${surface} states every requirement`, () => {
+    const which =
+      requirements === SHORT_REQUIREMENTS
+        ? "every requirement the short text holds"
+        : "every requirement";
+    test(`${surface} states ${which}`, () => {
       expect(missingRequirements(content, requirements)).toEqual([]);
     });
 

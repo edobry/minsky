@@ -48,9 +48,9 @@ When it fails:
 3. Commit the config with the regenerated `CLAUDE.md`, `AGENTS.md` and the new files under
    `.claude/rules/`.
 
-The older commands `minsky rules compile --target claude.md` and
-`minsky rules compile --target agents.md` do not know the short text. While the setting is on they
-refuse, in every mode, and name the command to use instead.
+The older `minsky rules compile` command does not know the short text or the file scopes. While the
+setting is on it refuses `--target claude.md`, `--target agents.md` and `--target claude-rules`, in
+every mode, and names the command to use instead.
 
 ## Going back
 
@@ -64,9 +64,9 @@ gate asks for a `Size-budget justification:` line in the pull request body.
 
 ## Limits
 
-- `minsky compile --check` reports a scoped file left behind after switching off. CI compiles before
-  it checks, and that compile removes the file, so CI does not report one that was committed. The
-  commit step is what catches it.
-- Not handled yet: `minsky rules compile --target claude-rules` does not apply the file scopes.
-  With the setting on, its check reports the scoped files as stale, and running it would remove
-  them. Use `minsky compile`.
+- A scoped file left committed after switching off is not reported by CI's `minsky compile --check`
+  step, because CI compiles first and that removes the file from the checkout. The test suite does
+  report it: `declared-targets.test.ts` compares a fresh compile with the files git tracks, and
+  names the extra one.
+- Not handled yet: `scripts/verify-compile-parity.ts`, run by hand, calls the older command, so it
+  stops with that command's refusal while the setting is on and prints no report.

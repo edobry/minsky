@@ -195,12 +195,37 @@ describe("compileRules with compile.shortText (mt#6423)", () => {
     }
   }
 
-  it("still compiles claude-rules while the setting is on", async () => {
-    const workspacePath = await project("compile:\n  shortText: true\n");
+  // This pipeline removes a generated file its own rules do not call for, so with the setting on it
+  // would delete the files the short text's scopes add. It used to be expected to run.
+  async function withScopedFile(config: string): Promise<{ workspacePath: string; file: string }> {
+    const workspacePath = await project(config);
+    await mkdir(join(workspacePath, ".claude", "rules"), { recursive: true });
+    const file = join(workspacePath, ".claude", "rules", "scoped-by-the-switch.md");
+    await writeFile(file, `---\npaths: ['**/*.ts']\n---\n${GENERATED_BANNER}\n\ntext\n`, "utf-8");
+    return { workspacePath, file };
+  }
 
-    const result = await compileRules({ workspacePath, target: "claude-rules", check: true });
+  for (const [mode, extra] of [
+    ["a write", {}],
+    ["--dry-run", { dryRun: true }],
+    ["--check", { check: true }],
+  ] as const) {
+    it(`refuses ${mode} of claude-rules while the setting is on, and removes nothing`, async () => {
+      const { workspacePath, file } = await withScopedFile("compile:\n  shortText: true\n");
 
-    expect(result.check).toBe(true);
+      await expect(
+        compileRules({ workspacePath, target: "claude-rules", ...extra })
+      ).rejects.toThrow("minsky compile --target claude-rules");
+      expect(await fileExists(file)).toBe(true);
+    });
+  }
+
+  it("removes a leftover claude-rules file as before with the setting off", async () => {
+    const { workspacePath, file } = await withScopedFile("compile:\n  shortText: false\n");
+
+    await compileRules({ workspacePath, target: "claude-rules" });
+
+    expect(await fileExists(file)).toBe(false);
   });
 });
 

@@ -25,7 +25,7 @@
 // of them should require touching this file, which puts the change in front of a human.
 
 import { describe, test, expect } from "bun:test";
-import { expectedOn, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
+import { expectedOn, isShortText, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
 
 /**
  * Whitespace-normalized read. The markers below are full clauses rather than short noun
@@ -54,8 +54,9 @@ const OVER_EXPLAIN_MARKER = "Over-explaining is a real cost, not a safe default"
 const PLAIN_LANGUAGE_MARKER = "user-preferences.mdc §Plain-language first";
 
 // The short text states less of this than the rule: the gloss default, the seeded gaps, the terms
-// never to gloss, and where the rest is. It does not state the calibration target, the asymmetry or
-// the dates; those are held by the rule source and Cursor's copy, which the row below names.
+// never to gloss, and where the rest is. NOT in the short text, so held only by the rule source and
+// Cursor's copy: the calibration target, the asymmetry, the gaps' dates, and that §Plain-language
+// first does not cover this class. Each test is titled by what it checks on the surface's text.
 const SHORT_GLOSS = "Gloss a term from outside his daily work in a few words on first use";
 const SHORT_GAPS = "(known gaps: Mach-O, `strings(1)`, CSCW)";
 const SHORT_OVER_EXPLAIN =
@@ -68,31 +69,45 @@ describe("the knowledge-surface guidance is present on every surface (mt#4248)",
   for (const surface of SURFACES) {
     const missing = (long: string[], short: string[]): string[] =>
       missingFrom(read(surface), expectedOn(surface, long, short));
+    const title = (long: string, short: string): string =>
+      `${surface} ${isShortText(surface) ? short : long}`;
 
-    test(`${surface} states the calibration target and the asymmetry`, () => {
-      expect(
-        missing(
-          [EDGE_MARKER, ASYMMETRY_MARKER, OVER_EXPLAIN_MARKER],
-          [SHORT_OVER_EXPLAIN, SHORT_POINTER]
-        )
-      ).toEqual([]);
-    });
+    test(
+      title(
+        "states the calibration target and the asymmetry",
+        "says which terms never to gloss, and where the rest is"
+      ),
+      () => {
+        expect(
+          missing(
+            [EDGE_MARKER, ASYMMETRY_MARKER, OVER_EXPLAIN_MARKER],
+            [SHORT_OVER_EXPLAIN, SHORT_POINTER]
+          )
+        ).toEqual([]);
+      }
+    );
 
     test(`${surface} states the default-gloss rule for UNKNOWN terms`, () => {
       expect(missing([GLOSS_MARKER], [SHORT_GLOSS])).toEqual([]);
     });
 
-    test(`${surface} distinguishes this class from §Plain-language first`, () => {
-      // Naming the rule is not enough — it must say the older rule does NOT cover this.
-      expect(
-        missing(
-          [PLAIN_LANGUAGE_MARKER, "It would not have caught `Mach-O`"],
-          [SHORT_PROCESS_LABELS, SHORT_GLOSS]
-        )
-      ).toEqual([]);
-    });
+    test(
+      title(
+        "distinguishes this class from §Plain-language first",
+        "says no internal labels, and to gloss outside terms"
+      ),
+      () => {
+        // Naming the rule is not enough — it must say the older rule does NOT cover this.
+        expect(
+          missing(
+            [PLAIN_LANGUAGE_MARKER, "It would not have caught `Mach-O`"],
+            [SHORT_PROCESS_LABELS, SHORT_GLOSS]
+          )
+        ).toEqual([]);
+      }
+    );
 
-    test(`${surface} carries the seeded confirmed gaps`, () => {
+    test(title("carries the seeded confirmed gaps", "names the seeded gaps, undated"), () => {
       expect(missing(["Mach-O", "strings(1)", "2026-08-18"], [SHORT_GAPS])).toEqual([]);
     });
   }

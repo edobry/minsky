@@ -270,22 +270,28 @@ async function compileSingleTarget(
 
 /** The targets whose file the short text is, when the project's setting selects it. */
 const ALWAYS_LOADED_TARGETS = ["claude.md", "agents.md"];
+// Does not apply the short text's file scopes, so it would delete the files they add.
+const SCOPED_RULES_TARGET = "claude-rules";
 
 /**
  * This pipeline assembles the two always-loaded files from the rules and does not know the short
  * text, so with the setting on it would write the long ones over it, and its check would call the
- * short ones stale.
+ * short ones stale. It does not know the file scopes either.
  */
 async function refuseIfShortTextReplaces(
   target: string,
   workspacePath: string,
   fs: RuleServiceFs
 ): Promise<void> {
-  if (!ALWAYS_LOADED_TARGETS.includes(target)) return;
+  const scoped = target === SCOPED_RULES_TARGET;
+  if (!scoped && !ALWAYS_LOADED_TARGETS.includes(target)) return;
   if (!(await readShortTextSetting(workspacePath, fs))) return;
+  const gap = scoped
+    ? "does not apply the short text's file scopes"
+    : "does not write the short text";
   throw new Error(
-    `"rules compile --target ${target}" does not write the short text, and compile.shortText is ` +
-      `on in .minsky/config.yaml. Run "minsky compile --target ${target}" instead.`
+    `"rules compile --target ${target}" ${gap}, and compile.shortText is on in ` +
+      `.minsky/config.yaml. Run "minsky compile --target ${target}" instead.`
   );
 }
 
