@@ -326,8 +326,8 @@ function safeSpawnSync(
     onDegraded(
       `[hook-exec] DEGRADED: failed to spawn \`${cmd.join(" ")}\` — ${message}. ` +
         `Returning a synthetic failed result instead of crashing; any gate check ` +
-        `depending on this call will fail-open with that result (see the gate's own ` +
-        `fail-open warning, if any, for which check was skipped).`
+        `depending on this call gets that result, and the gate decides what follows ` +
+        `(see its own warning or refusal for which check did not run).`
     );
     return {
       exitCode: 127, // conventional shell "command not found" exit code

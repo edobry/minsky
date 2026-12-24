@@ -423,7 +423,8 @@ export interface PostMergeDeps {
  * Decide whether to inject the reminder. Returns the reminder string, or null
  * when the hook should be silent (non-matching tool, failed merge, unresolvable
  * PR ref, no deploy surface touched, or no service that takes the merge on). A
- * file list that could not be read is not silent: it gets its own reminder. Injectable deps make the decision unit-testable without `gh`.
+ * file list that could not be read is not silent: it gets its own reminder.
+ * Injectable deps make the decision unit-testable without `gh`.
  */
 export function decideDeployReminder(
   input: ToolHookInput,

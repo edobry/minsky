@@ -735,7 +735,8 @@ function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
     `so it does not know whether the PR touches deploy or build surface.\n\n` +
     `Reason (asked twice): ${reason}\n\n` +
     `Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask). Operator ` +
-    `override: set \`${OVERRIDE_ENV_VAR}=1\` (audit-logged).`
+    `override: set \`${OVERRIDE_ENV_VAR}=1\` in the environment the chat is started from ` +
+    `(audit-logged).`
   );
 }
 

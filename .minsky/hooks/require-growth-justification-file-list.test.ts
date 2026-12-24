@@ -220,8 +220,8 @@ function unansweredFirst(lookups: Array<ExecResult | "found">, body?: string) {
 const NO_PULL_REQUEST = answer("null");
 
 describe("the pull request lookup (mt#6355)", () => {
-  test("not answered twice: refuses, naming the override, justification or not", () => {
-    const forge = unansweredFirst([UNAVAILABLE], "Size-budget justification: needed every turn.");
+  test("not answered twice: refuses, naming the override", () => {
+    const forge = unansweredFirst([UNAVAILABLE]);
     const verdict = evaluateGrowthGate(TARGET, { exec: forge.exec, measure: grown });
 
     expect(verdict).toMatchObject({ decision: "deny", outcome: "crashed" });

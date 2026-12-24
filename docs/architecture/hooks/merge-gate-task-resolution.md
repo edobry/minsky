@@ -117,7 +117,14 @@ it always names the branch and the repository it looked in.
 The Rules supervisor decided this on December 22, 2026, on these grounds. Eugene was told and can
 object.
 
-The other four gates do not refuse for this reason. One refusal is enough.
+What the other four gates do depends on the reason:
+
+- **GitHub answered that there is none:** they do not refuse. One refusal is enough.
+- **GitHub could not be asked:** the growth, execution-evidence and deploy-verification gates ask once
+  more, then refuse, with `deny`, `crashed`. A gate that cannot read the pull request cannot make its
+  check, and it does not count on the review gate, which has its own override. The out-of-band guard
+  does not refuse.
+- **The repository could not be read:** they do not refuse.
 
 ## Known limits
 

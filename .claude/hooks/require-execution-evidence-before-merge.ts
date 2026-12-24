@@ -1203,9 +1203,9 @@ function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
     `Merge blocked: the execution-evidence gate could not look up the pull request of ${task}, ` +
     `so it does not know whether the PR adds tests or scripts.\n\n` +
     `Reason (asked twice): ${reason}\n\n` +
-    `Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask). This gate ` +
-    `has no override, and it cannot read an \`Execution evidence:\` block or an ` +
-    `\`[unverified-tests]\` title tag without the pull request.`
+    `The only way through is that GitHub answers: this gate has no override, and it cannot ` +
+    `read an \`Execution evidence:\` block or an \`[unverified-tests]\` title tag without the ` +
+    `pull request. Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask).`
   );
 }
 

@@ -156,6 +156,31 @@ describe.each(GATES)("$gate, a lookup answered at the second ask", ({ gate, read
   });
 });
 
+// The forge moves the gate's clock 25s on at each lookup of `mt#14` to `mt#16`.
+describe(`${EVIDENCE_GATE}, the warn-only checks`, () => {
+  const SKIPPED = "The warn-only checks were skipped";
+
+  test.each([
+    { after: "a second lookup", task: "mt#14" },
+    { after: "a second ask for the file list", task: "mt#16" },
+  ])("are skipped when the time is used up after $after, and the refusal stays", ({ task }) => {
+    const { stdout, entry } = merge(EVIDENCE_GATE, task);
+
+    expect(stdout).toContain(SKIPPED);
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "decided" });
+  });
+
+  test.each([
+    { when: "after a second ask with time left", task: "mt#13" },
+    { when: "when the time is used up with everything answered at once", task: "mt#15" },
+  ])("run $when", ({ task }) => {
+    const { stdout, entry } = merge(EVIDENCE_GATE, task);
+
+    expect(stdout).not.toContain(SKIPPED);
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "decided" });
+  });
+});
+
 describe(AFTER_MERGE, () => {
   test("says it could not read the list", () => {
     const { stdout, entry } = runHook(AFTER_MERGE, {

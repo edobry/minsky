@@ -20,7 +20,17 @@ interface FixturePullRequest {
   filesFailures?: number;
   /** How many lookups by head branch GitHub leaves unanswered before it answers. */
   lookupFailures?: number;
+  /** How long the gate's clock says each lookup by head branch took. No real time passes. */
+  lookupTakesMs?: number;
 }
+
+/** How far the gate's clock is ahead of the real one. */
+let clockAheadMs = 0;
+const realNow = Date.now.bind(Date);
+Date.now = () => realNow() + clockAheadMs;
+
+/** Longer than the evidence gate allows before it starts its warn-only checks. */
+const SLOW_LOOKUP_MS = 25_000;
 
 const NEW_TEST_FILE = "src/fixture.test.ts";
 const UNAVAILABLE = "gh: Service Unavailable (HTTP 503)";
@@ -94,6 +104,13 @@ const OPEN_PULL_REQUESTS: Record<string, FixturePullRequest> = {
       "Deploy verification: run deployment_wait-for-latest after merge."
   ),
   "task/mt-13": { ...unreadListPullRequest(13, "aaaa0013", 0), lookupFailures: 1 },
+  "task/mt-14": {
+    ...unreadListPullRequest(14, "aaaa0014", 0),
+    lookupFailures: 1,
+    lookupTakesMs: SLOW_LOOKUP_MS,
+  },
+  "task/mt-15": { ...unreadListPullRequest(15, "aaaa0015", 0), lookupTakesMs: SLOW_LOOKUP_MS },
+  "task/mt-16": { ...unreadListPullRequest(16, "aaaa0016", 1), lookupTakesMs: SLOW_LOOKUP_MS },
   "task/mt-5": redPullRequest(5, GH_OUTAGE_SHA),
   "task/mt-2": {
     number: 2,
@@ -193,6 +210,7 @@ function answerPrCommand(cmd: string[]) {
     const known = cmd.includes(REPO) ? OPEN_PULL_REQUESTS[branch] : undefined;
     const asked = (branchAsked.get(branch) ?? 0) + 1;
     branchAsked.set(branch, asked);
+    clockAheadMs += known?.lookupTakesMs ?? 0;
     if (asked <= (known?.lookupFailures ?? 0)) return failure(UNAVAILABLE);
     if (!known) {
       // As gh answers: jq builds its object from a list without a first entry.
@@ -207,6 +225,7 @@ function answerPrCommand(cmd: string[]) {
       claudeMdBytes: _bytes,
       filesFailures: _filesFailures,
       lookupFailures: _lookupFailures,
+      lookupTakesMs: _lookupTakesMs,
       ...meta
     } = known;
     return success(meta);

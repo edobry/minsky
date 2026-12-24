@@ -15,8 +15,9 @@ answers that there is no pull request; a lookup or a file list that GitHub does 
 
 The gate asks for the pull request once more (at most 5s). If that is not answered either, the merge
 is refused, and the fire log records `crashed`. The `Execution evidence:` block and the
-`[unverified-tests]` tag cannot be read then, and the gate has no override: merge again once GitHub
-answers. "No open pull request" is an answer, and it only warns.
+`[unverified-tests]` tag cannot be read then, and the gate has no override, so the only way through is
+that GitHub answers. This holds also when the review gate has been overridden. It is an accepted
+limit: a merge needs GitHub to answer anyway. "No open pull request" is an answer, and it only warns.
 
 ## A file list GitHub did not give
 

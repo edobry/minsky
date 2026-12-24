@@ -88,8 +88,8 @@ otherwise allows with a warning. It records no deploy surface for that merge, an
 it says that it could not read the list, also with `MINSKY_SKIP_DEPLOY_VERIFY` set.
 
 **A pull request GitHub did not answer about.** The gate asks once more (at most 5s). If that is not
-answered either, it refuses the merge and names `MINSKY_SKIP_DEPLOY_VERIFY`; the fire log says
-`crashed`.
+answered either, it refuses the merge and names `MINSKY_SKIP_DEPLOY_VERIFY`, which is read from the
+environment the chat was started with; the fire log says `crashed`.
 
 **Fail-open posture:** an unresolvable repo, GitHub's answer that there is no open pull request, or a
 non-deploy-surface PR → allow, with a warning where there was nothing to check. The PostToolUse hook is

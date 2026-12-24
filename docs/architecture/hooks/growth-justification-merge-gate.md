@@ -56,8 +56,9 @@ alone.
 
 "The list holds no rule file" and "the list could not be read" are different answers. The list counts
 as unread when the `gh api` call fails or times out, prints nothing, or prints a line that is not a
-page of the list. The gate then asks once more, with the same 15s limit. If the second call answers, the gate decides as if the first
-had. If it does not, the merge is refused: the message says that the gate could not look, gives the
+page of the list. The gate then asks once more, with the same 15s limit, or 10s if the pull request
+lookup was also asked twice. If the second call answers, the gate decides as if the first had. If it
+does not, the merge is refused: the message says that the gate could not look, gives the
 reason and names the operator override. A body that carries the size-budget justification is allowed
 with a warning, because it covers both size checks and so no file list could refuse the merge. In
 both cases the fire log records `crashed`, not `decided`.
@@ -114,7 +115,8 @@ a PR that touches a rule and has no justification:
 | `fetchPrContext`: one meta lookup and the file list      | 10s + 15s |
 | The meta lookup again, only after no answer              | 5s        |
 | The file list again, only after a failure                | 15s       |
-| `fetchMergeBaseSha` (5s after a second ask for the list) | 10s       |
+| (10s if the meta lookup was also asked twice)            |           |
+| `fetchMergeBaseSha` (5s after either second ask)         | 10s       |
 | `measureGrowth`, both sides and the root lookup together | 20s       |
 
 Together that is 76s with everything answered at once, and 86s with a second ask of the list, under
@@ -155,7 +157,7 @@ timestamp; the env var's VALUE is never echoed). Registered in `HOOK_ONLY_ENV_VA
 
 ## When the gate cannot check
 
-Four cases:
+Five cases:
 
 - **The call contradicts itself: refused.** It names two things that are not known to match: a `task`
   and a workspace on another task or one that cannot be read, or a `repo` that is not the judged
@@ -166,7 +168,8 @@ Four cases:
   branch has no open pull request.
 - **GitHub did not answer the lookup of the pull request, twice: refused.** The second ask gets at
   most 5s. The refusal says that the gate could not look, gives the reason and names the operator
-  override. A size-budget justification does not help here, because the gate cannot read the body.
+  override, which is read from the environment the chat was started with. A size-budget
+  justification does not help here, because the gate cannot read the body.
 - **The file list of a found PR could not be read, twice: refused.** See
   [Reading the file list](#reading-the-file-list).
 - **The sizes could not be measured: refused.** The merge-base cannot be resolved, a commit is not
