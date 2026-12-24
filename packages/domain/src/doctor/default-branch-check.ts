@@ -14,6 +14,7 @@
  *   … with a recorded `notProtectedReason`     → warning, showing the reason
  *   refused by GitHub on the current plan      → error (warning with a reason)
  *   could not be read                          → warning; never a pass
+ *   `origin` is not on github.com              → warning; nothing is read
  *   a declaration with an unknown key          → warning; the branch is not judged
  *
  * Pure over its injected deps; nothing here writes.

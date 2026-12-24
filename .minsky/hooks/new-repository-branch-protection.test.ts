@@ -182,6 +182,20 @@ describe("a creation that did not happen", () => {
     expect(silent(pushed)).toBe(true);
   });
 
+  test("a gh that could not run or sign in is silence, whatever a later command shows", () => {
+    for (const refusal of [
+      "To get started with GitHub CLI, please run:  gh auth login",
+      "bash: gh: command not found",
+      "zsh: command not found: gh",
+    ]) {
+      const pushed = bash(`${CREATE_ACME_X}; git push`, {
+        stdout: "",
+        stderr: `${refusal}\nTo https://github.com/${ACME_X}.git`,
+      });
+      expect(silent(pushed)).toBe(true);
+    }
+  });
+
   test("a failed call that is the creation alone is silence", () => {
     const failed = { stdout: "", stderr: "something went wrong", exitCode: 1 };
     expect(silent(bash(CREATE_SITE, failed))).toBe(true);
