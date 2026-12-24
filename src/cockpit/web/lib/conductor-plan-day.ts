@@ -32,9 +32,13 @@ export function dayNames(day: Day, clock: Clock) {
 
 /**
  * The day's share against what was used; null when the plan has no daily share. `known` is false
- * when a number it needs could not be read, and the words then say why.
+ * when a number it needs could not be read, and the words then say why. `above` is true when more
+ * was used than the share, and the words then do not speak of the share.
  */
-export function shareWords(day: Day, clock: Clock): { text: string; known: boolean } | null {
+export function shareWords(
+  day: Day,
+  clock: Clock
+): { text: string; known: boolean; above: boolean } | null {
   const { sharePoints, usedPoints, leftPoints } = day;
   if (!sharePoints.known) return null;
   const names = dayNames(day, clock);
@@ -45,11 +49,14 @@ export function shareWords(day: Day, clock: Clock): { text: string; known: boole
   const unknown = (what: string, reason: string) => ({
     text: `${what}: unknown: ${why(reason)}`,
     known: false,
+    above: false,
   });
   if (!usedPoints.known) return unknown(`Used of ${ofShare}`, usedPoints.reason);
   if (Number(num(usedPoints.value)) <= Number(num(sharePoints.value))) {
-    return { text: `${pct(usedPoints.value)} of the week used, of ${ofShare}`, known: true };
+    const text = `${pct(usedPoints.value)} of the week used, of ${ofShare}`;
+    return { text, known: true, above: false };
   }
   if (!leftPoints.known) return unknown(`Left ${names.forPeriod}`, leftPoints.reason);
-  return { text: `${pct(leftPoints.value)} of the week left ${names.forPeriod}`, known: true };
+  const text = `${pct(leftPoints.value)} of the week left ${names.forPeriod}`;
+  return { text, known: true, above: true };
 }

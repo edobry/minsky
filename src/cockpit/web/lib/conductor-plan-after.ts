@@ -3,10 +3,11 @@
  * after it, or why the page cannot say which level runs out first. An order between the two
  * weeks is said only when their ranges allow it.
  */
-import { RESET_WORDS, UNREAD, resetUnread, type PaceRead, type WhenAt } from "./conductor-plan";
+import { RESET_WORDS, UNREAD, resetUnread, type PaceRead } from "./conductor-plan";
 import { levelOf, readLevel, scenarioOf, type VerdictPoint } from "./conductor-plan-facts";
 import {
   isGap,
+  moment,
   momentLong,
   rangeWords,
   unknownWith,
@@ -14,7 +15,7 @@ import {
   type Clock,
 } from "./conductor-plan-format";
 import { FULL, LEVEL_NAMES } from "./conductor-plan-levels";
-import { overlapOf, runsOutFirst } from "./conductor-plan-order";
+import { overlapOf, runsOutFirst, type Overlap } from "./conductor-plan-order";
 
 /**
  * Why the page cannot say which level runs out first, or when. Null when it can say, and when
@@ -36,17 +37,21 @@ export function runOutGap(read: PaceRead): string | null {
 }
 
 /** Both weeks may run out at once: their times, and what holds once the shared week is gone. */
-function overlapWords(
-  overlap: { other: "shared-week" | "fable-week" | "five-hour"; range: WhenAt },
-  renews: string | null,
-  clock: Clock
-): string[] {
-  const { other, range } = overlap;
+function overlapWords(overlap: Overlap, renews: string | null, clock: Clock): string[] {
+  const { other, range, open, weekOpen } = overlap;
+  const when = `${FULL[other].then} ${rangeWords(range, clock, true)}`;
+  // With an open range a level may renew before it runs out, so no run-out is promised.
   const parts = [
-    `${FULL[other].then} ${rangeWords(range, clock, true)}: both run out in these times, and which comes first can't be told.`,
+    open
+      ? `${when}; which of the two comes first can't be told.`
+      : `${when}: both run out in these times, and which comes first can't be told.`,
   ];
   if (renews) {
-    parts.push(`After the week is used up, nothing can work until it renews ${renews}.`);
+    parts.push(
+      weekOpen
+        ? `At the slow pace the week renews first; if it is used up, nothing can work until it renews ${renews}.`
+        : `After the week is used up, nothing can work until it renews ${renews}.`
+    );
   }
   return parts;
 }
@@ -74,6 +79,9 @@ export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: C
   const renews = shared ? momentLong(shared.renewsAt, clock) : null;
   const overlap = level === first ? overlapOf(read) : null;
   if (overlap) {
+    // "The reset is due now" claims no order; "comes next" would.
+    const due = read.reset.state === "now" ? RESET_WORDS.now.next : null;
+    if (due) parts.push(due);
     parts.push(...overlapWords(overlap, renews, clock));
     if (resetUnread(read)) parts.push(`Whether a reset is left is ${unknownWith(UNREAD)}.`);
     return parts;
@@ -90,7 +98,7 @@ export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: C
   }
   if (level === "five-hour") {
     const window = readLevel(read, level);
-    if (window) parts.push(`Work pauses until it renews ${momentLong(window.renewsAt, clock)}.`);
+    if (window) parts.push(`Work pauses until it renews ${moment(window.renewsAt, clock)}.`);
     return parts;
   }
   const next = read.reset.state === "none" ? null : RESET_WORDS[read.reset.state].next;

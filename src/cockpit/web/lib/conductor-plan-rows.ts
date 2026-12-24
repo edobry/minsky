@@ -77,12 +77,13 @@ function paceWords(
     : `${pct(today.perHour)} ${ofWhat} an hour ${since}, ${first}`;
 }
 
-function shareEndsWords(read: PaceRead, clock: Clock): string {
+function shareEndsWords(read: PaceRead, clock: Clock, above: boolean): string {
   if (read.today.state !== "known") return "";
   const { shareEnds: ends, leftPoints } = read.today;
   const names = dayNames(read.today, clock);
   const nothingLeft = leftPoints.known && leftPoints.value <= 0;
-  const UNUSED = nothingLeft ? "" : ` At this pace part of ${names.theShare} stays unused.`;
+  const UNUSED =
+    above || nothingLeft ? "" : ` At this pace part of ${names.theShare} stays unused.`;
   const limit = names.theLimit;
   const Limit = `${limit.charAt(0).toUpperCase()}${limit.slice(1)}`;
   if (ends.state === "reached") return ` ${Limit} is reached.`;
@@ -114,7 +115,7 @@ function todayWords(read: PaceRead, clock: Clock): string | null {
   if (isOld(read) && last !== null) {
     return `At ${moment(last, clock)}: ${share.text}; ${names.limit} ${pct(limit)}, ${level} of the week used.`;
   }
-  return `${share.text}: ${names.limit} ${pct(limit)}, now ${level}.${shareEndsWords(read, clock)}`;
+  return `${share.text}: ${names.limit} ${pct(limit)}, now ${level}.${shareEndsWords(read, clock, share.above)}`;
 }
 
 function emptyWords(empty: When | undefined, word: string, clock: Clock): string {

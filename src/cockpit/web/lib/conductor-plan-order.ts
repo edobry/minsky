@@ -36,11 +36,20 @@ export function runsOutFirst(read: PaceRead): boolean {
   );
 }
 
+export type Overlap = {
+  other: LevelId;
+  range: WhenAt;
+  /** A range has no latest end: at the slow pace that level renews before it runs out. */
+  open: boolean;
+  /** The shared week's own range is the open one. */
+  weekOpen: boolean;
+};
+
 /**
  * The other week level and its range, when the week level that ends first and that other one
  * may run out at the same time, so that which comes first cannot be told. Null otherwise.
  */
-export function overlapOf(read: PaceRead): { other: LevelId; range: WhenAt } | null {
+export function overlapOf(read: PaceRead): Overlap | null {
   const first = read.endsFirst.known ? read.endsFirst.value : null;
   if (!first || !WEEKS.includes(first)) return null;
   const other: LevelId = first === "shared-week" ? "fable-week" : "shared-week";
@@ -49,5 +58,7 @@ export function overlapOf(read: PaceRead): { other: LevelId; range: WhenAt } | n
   if (own?.state !== "at" || range?.state !== "at") return null;
   const overlap =
     minute(own.earliest) <= minute(range.latest) && minute(range.earliest) <= minute(own.latest);
-  return overlap ? { other, range } : null;
+  if (!overlap) return null;
+  const weekOpen = other === "shared-week" ? range.open : own.open;
+  return { other, range, open: own.open || range.open, weekOpen };
 }
