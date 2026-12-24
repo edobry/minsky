@@ -43,7 +43,7 @@ DIED = 'the client did not end normally'
 # `pins_problems` is the run's finding that the session differed from its manifest; a record with one
 # stays not valid (`run.mark_pins`). `batch_stop` is the batch's reason for stopping after the session; a
 # record with one stays not valid too (`run.mark_stop`).
-RUN_ONLY = ('pins_problems', 'batch_stop', 'effort', 'max_turns', 'identity_via', 'conversation_set_by', 'conversation_ids',
+RUN_ONLY = ('short_text', 'hooks_left_out', 'pins_problems', 'batch_stop', 'effort', 'max_turns', 'identity_via', 'conversation_set_by', 'conversation_ids',
             'instruction_files')
 
 

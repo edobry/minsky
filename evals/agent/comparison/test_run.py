@@ -121,6 +121,27 @@ class Case(test_arms.Case):
         return root, d
 
 
+class ProjectSettings(Case):
+    """The project's real settings file, not a made-up one: a hook entry of a form the setup cannot
+    handle is found here, before a run."""
+
+    def test_the_setup_handles_every_hook_entry_of_the_projects_settings_file(self):
+        real = Path(__file__).resolve().parents[3] / '.claude/settings.json'
+        root, d = self.trial()
+        (d / '.claude').mkdir()
+        (d / '.claude/settings.json').write_bytes(real.read_bytes())
+        run.options(d, root / 'session', 'claude-made-up-9', run.write_profile(root, 5433), self.minsky)
+
+        def commands(path):
+            return [h['command'] for groups in json.loads(path.read_text())['hooks'].values()
+                    for g in groups for h in g['hooks']]
+
+        before, after = commands(real), commands(d / '.claude/settings.json')
+        left = arms.split_hooks(json.loads(real.read_text()))[1]
+        self.assertEqual(len(after), len(before) - len(left))
+        self.assertEqual([c for c in after if '/usr/bin/sandbox-exec' not in c], [])
+
+
 class Options(Case):
     def build(self, **kw):
         root, d = self.trial()

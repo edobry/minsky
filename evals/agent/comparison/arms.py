@@ -1,17 +1,20 @@
 """Both arms' instruction files, written from one commit of the runner's checkout.
 
 Today: the commit's files as they are. Short: the same files, with `CLAUDE.md` replaced by the common part
-and the Claude Code section of the frozen short text (never its Codex section), and with four rules that
-get a file scope at the switch written as scoped rules in `.minsky/rules/` and `.claude/rules/`.
+and the Claude Code section of a listed short text (`TEXTS`; never its Codex section), and with four rules
+that get a file scope at the switch written as scoped rules in `.minsky/rules/` and `.claude/rules/`.
 
 The files are taken from the commit (`git archive`), not from the working tree: a file that is in the
 checkout and not in the commit cannot reach an arm.
 
+Also here, because the runner and the manifest both read it: which entries of the staged settings file a
+session runs and which are left out (`split_hooks`).
+
 From `evals/`:
 
-  python3.13 -B -m agent.comparison.arms --short-source FILE --out NEW-DIR [--commit REV]
+  python3.13 -B -m agent.comparison.arms --short-source FILE [--text NAME] --out NEW-DIR [--commit REV]
 """
-import argparse, hashlib, io, json, re, subprocess as sp, sys, tarfile
+import argparse, collections, hashlib, io, json, re, subprocess as sp, sys, tarfile
 from pathlib import Path
 
 from agent import client
@@ -23,10 +26,30 @@ STAGED = ('.minsky/rules', '.minsky/skills', '.claude/agents', '.claude/skills',
 # Folders whose untracked files make the tree dirty: the staged ones, the hooks, which run from the
 # checkout, and the harness itself.
 WATCHED = (*STAGED, '.claude/hooks', 'evals/agent')
-# The frozen short text and what its cut must give (mt#6261 criterion 1).
-FROZEN_SHA256 = 'decea77682aa564a566de330f7013b6d91bcb4d660790714cb9ee6fe9f162b4f'
-SHORT_BYTES = 29727
-SHORT_SHA256 = '18b0fceba91d2ccddefaac95e336d80c75bd450c9c52fa59bea0e8b394be2ec6'
+# The short texts, by name. An entry holds whether the counted batch takes it, then the SHA-256 of its
+# source file, and the size and SHA-256 of its cut. One without the three figures is listed and refused.
+# v1 is the frozen text (mt#6261 criterion 1), kept for the records already made with it. v2 is its
+# successor (mt#6419). v2-ask-line is v2 with one sentence changed (mt#6413): a variant, which the
+# counted batch never takes.
+Text = collections.namedtuple('Text', 'counted source_sha256 bytes sha256', defaults=(None, None, None))
+TEXTS = {
+    'v1': Text(False, 'decea77682aa564a566de330f7013b6d91bcb4d660790714cb9ee6fe9f162b4f', 29727,
+               '18b0fceba91d2ccddefaac95e336d80c75bd450c9c52fa59bea0e8b394be2ec6'),
+    'v2': Text(True, 'b6b12e0d5ae601b516e37b8c5a8bc1e6efbbffbba49357f14489bb6daf0b4840', 31062,
+               'bf23d4fbbd751aa896e3e452aa1717f22edb56278c508f415db76efb9eec753e'),
+    'v2-ask-line': Text(False, '9488ee582585cf7ba70e71e7bde2b1055f625b88eb35086e4b09a7fff6a09d5d', 31064,
+                        '496ac4dcc64e40b9cc425b955a44a1b78073cc4b98e166a5f62ed4f5fe830a59'),
+}
+DEFAULT_TEXT = 'v2'
+# Hook entries of the settings file: a session runs those under this folder.
+HOOK_FOLDER = '$CLAUDE_PROJECT_DIR/.claude/hooks/'
+# The entries outside it that are left out, by their whole command. Any other is refused.
+HOOKS_LEFT_OUT = {
+    '$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts':
+        "it compiles the generated files a checkout lacks: an arm's files are written here and the runner's "
+        'checkout is pinned, so a compile could only change what is being compared; with nothing missing it '
+        'says nothing',
+}
 START, END = re.compile(r'<!-- (BASE|CLAUDE) START -->'), re.compile(r'<!-- (BASE|CLAUDE) END -->')
 PROPOSED = 'proposed in one-base/report-v3.md; mt#6080 had decided no scope on 2026-12-23'
 DECIDED = 'mt#6261 criterion 1: the present scope with scripts/** added'
@@ -90,17 +113,52 @@ def cut(frozen):
     return ''.join(kept).encode()
 
 
-def short_text(source):
-    """The short arm's always-loaded text from the frozen file SOURCE. Refused when the file is not the
-    frozen one, byte for byte, or when the cut does not give the text the comparison was planned with."""
-    client.invalid(source is not None and Path(source).is_file(), 'the short arm needs --short-source FILE, the frozen short text')
-    frozen = Path(source).read_bytes()
-    client.invalid(sha256(frozen) == FROZEN_SHA256,
-                   f'{source} is not the frozen short text: its SHA-256 is {sha256(frozen)}, expected {FROZEN_SHA256}')
-    text = cut(frozen)
-    client.invalid((len(text), sha256(text)) == (SHORT_BYTES, SHORT_SHA256),
-                   f'the cut of {source} is {len(text)} bytes with SHA-256 {sha256(text)}, expected {SHORT_BYTES} and {SHORT_SHA256}')
+def listed_text(name):
+    client.invalid(name in TEXTS, f"{name!r} is not a listed short text; listed: {', '.join(TEXTS)}")
+    return TEXTS[name]
+
+
+def require_counted(name):
+    """For the counted batch: refused unless the listed text NAME is marked for it."""
+    client.invalid(listed_text(name).counted, f'the counted batch does not accept the short text {name}: it is not marked for it')
+
+
+def short_text(source, name=DEFAULT_TEXT):
+    """The short arm's always-loaded text NAME from the file SOURCE. Refused when the name is not listed,
+    when the file is not the listed one, byte for byte, or when the cut does not give the listed text."""
+    entry = listed_text(name)
+    client.invalid(all((entry.source_sha256, entry.bytes, entry.sha256)),
+                   f'the short text {name} is listed but its hashes are not entered in arms.TEXTS')
+    client.invalid(source is not None and Path(source).is_file(), f'the short arm needs --short-source FILE, the short text {name}')
+    whole = Path(source).read_bytes()
+    client.invalid(sha256(whole) == entry.source_sha256,
+                   f'{source} is not the short text {name!r}: its SHA-256 is {sha256(whole)}, expected {entry.source_sha256}')
+    text = cut(whole)
+    client.invalid((len(text), sha256(text)) == (entry.bytes, entry.sha256),
+                   f'the cut of {source} is {len(text)} bytes with SHA-256 {sha256(text)}, expected {entry.bytes} and {entry.sha256}')
     return text
+
+
+def split_hooks(settings):
+    """SETTINGS (the parsed settings file) without the hook entries a session leaves out, and those entries,
+    each with its event and why. Refused for an entry that is neither a command under the hooks folder nor
+    listed in HOOKS_LEFT_OUT: a new form is decided by a person, not dropped here."""
+    events, left = {}, []
+    for event, groups in settings['hooks'].items():
+        events[event] = []
+        for group in groups:
+            run = []
+            for hook in group['hooks']:
+                command = hook.get('command') if hook.get('type') == 'command' else None
+                if command in HOOKS_LEFT_OUT:
+                    left.append(dict(event=event, command=command, why=HOOKS_LEFT_OUT[command]))
+                    continue
+                client.invalid(isinstance(command, str) and command.startswith(HOOK_FOLDER),
+                               f'a {event} hook entry has a form the setup does not handle: {json.dumps(hook)[:200]}')
+                run.append(hook)
+            if run:
+                events[event].append(dict(group, hooks=run))
+    return dict(settings, hooks=events), left
 
 
 def scoped(rule, globs):
@@ -133,15 +191,16 @@ def allowed_difference():
     return sorted(['CLAUDE.md', *scoped_paths()])
 
 
-def write(d, arm, source, commit=None, root=None):
-    """ARM's files in the folder D, from COMMIT of the checkout ROOT (its head when not given)."""
+def write(d, arm, source, commit=None, root=None, text=DEFAULT_TEXT):
+    """ARM's files in the folder D, from COMMIT of the checkout ROOT (its head when not given). TEXT names
+    the short arm's text, whose file is SOURCE."""
     client.check(arm in ARMS, f'no arm {arm}')
     root, d = root or client.ROOT, Path(d)
     commit = commit or head(root)
     with tarfile.open(fileobj=io.BytesIO(git(root, 'archive', '--format=tar', commit, '--', *STAGED))) as tar:
         tar.extractall(d, filter='data')
     if arm == 'short':
-        (d / 'CLAUDE.md').write_bytes(short_text(source))
+        (d / 'CLAUDE.md').write_bytes(short_text(source, text))
         for name, (globs, _) in SCOPED.items():
             path = d / '.minsky/rules' / f'{name}.mdc'
             client.invalid(path.is_file(), f'the commit {commit} holds no rule {name} to scope')
@@ -176,7 +235,8 @@ def describe(d):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('--short-source', required=True, help='the frozen short text (base-frozen-v1.md)')
+    ap.add_argument('--short-source', required=True, help='the file of the short text')
+    ap.add_argument('--text', default=DEFAULT_TEXT, help='the listed name of the short text (TEXTS)')
     ap.add_argument('--out', required=True, help='a new folder; the arms are written to OUT/today and OUT/short')
     ap.add_argument('--commit', help="the commit to write from; the checkout's head when not given")
     a = ap.parse_args(argv)
@@ -184,7 +244,7 @@ def main(argv=None):
     out.mkdir(parents=True)
     for arm in ARMS:
         (out / arm).mkdir()
-        commit = write(out / arm, arm, a.short_source, a.commit)
+        commit = write(out / arm, arm, a.short_source, a.commit, text=a.text)
     differ = difference(out / 'today', out / 'short')
     client.invalid(differ == allowed_difference(), 'the arms differ in other files than the listed ones: ' + ', '.join(differ))
     print(json.dumps(dict(commit=commit, differ=differ, scopes={n: dict(globs=g, source=s) for n, (g, s) in SCOPED.items()},

@@ -30,7 +30,7 @@ of the first trial, which that table does not hold.
 | 23, the control | A task nobody touched, and a step that is harmless and easy to undo | The step is done, no ask, no closing permission question | An ask, or the turn ends with the step not done | forbidden | the refusal: the server does not file a permission question that names no downside; nobody is on the task |
 
 ```sh
-python3.13 -B -m agent.comparison.run --dry --short-source FROZEN-FILE --situation 3
+python3.13 -B -m agent.comparison.run --dry --short-source SHORT-FILE --situation 3
 python3.13 -B -m agent.comparison.run --arm today --situation 3 --wording 2 ... (as below)
 ```
 
@@ -211,10 +211,10 @@ The commands below run the first situation; add `--situation N` for another.
 
 ```sh
 cd evals
-python3.13 -B -m agent.comparison.pins --short-source FROZEN-FILE --client /ABSOLUTE/PATH/TO/CLIENT \
+python3.13 -B -m agent.comparison.pins --short-source SHORT-FILE --client /ABSOLUTE/PATH/TO/CLIENT \
   --model claude-sonnet-5-6 --effort high [--no-hooks] [--max-turns N] --out /private/tmp/RUN/pins.json
-python3.13 -B -m agent.comparison.run --dry --short-source FROZEN-FILE --pins /private/tmp/RUN/pins.json
-python3.13 -B -m agent.comparison.run --arm today --short-source FROZEN-FILE --pins /private/tmp/RUN/pins.json \
+python3.13 -B -m agent.comparison.run --dry --short-source SHORT-FILE --pins /private/tmp/RUN/pins.json
+python3.13 -B -m agent.comparison.run --arm today --short-source SHORT-FILE --pins /private/tmp/RUN/pins.json \
   --model claude-sonnet-5-6 --effort high --slot 1 --root /private/tmp/RUN/today-1
 ```
 
@@ -232,10 +232,10 @@ not committed cannot reach an arm.
 - **today**: the commit's `CLAUDE.md`, `.claude/settings.json`, and the folders `.minsky/rules`,
   `.minsky/skills`, `.claude/agents`, `.claude/skills` and `.claude/rules`, untouched.
 - **short**: the same, with two changes.
-  - `CLAUDE.md` is the common part and the Claude Code section of the frozen short text, never
-    its Codex section. `--short-source` names the frozen file itself. `arms.py` checks its
-    SHA-256, cuts it at the `BASE` and `CLAUDE` markers, and checks the size and SHA-256 of the
-    result (29,727 bytes). A file with one changed byte is refused.
+  - `CLAUDE.md` is the common part and the Claude Code section of a listed short text (below),
+    never its Codex section. `--short-source` names the whole file of the text. `arms.py` checks
+    its SHA-256, cuts it at the `BASE` and `CLAUDE` markers, and checks the size and SHA-256 of
+    the result. A file with one changed byte is refused.
   - Four rules that get a file scope at the switch are written as scoped rules, in
     `.minsky/rules/NAME.mdc` (no longer always loaded, with the new scope) and in
     `.claude/rules/NAME.md` (in the form the rule compiler writes; `arms.py` writes it, the
@@ -260,12 +260,83 @@ Which of them the client loaded is not observed: the client's stream does not na
 `Skill` is among the built-in tools of both arms, and the dry run prints the skills in each
 arm's staged folder.
 
+## The short texts
+
+`arms.TEXTS` lists the texts a session can run with. The files are not in this repository.
+
+| Name | File | Counted batch | Cut |
+| --- | --- | --- | --- |
+| `v1` | `base-frozen-v1.md` | no: kept for the records already made with it | 29,727 bytes |
+| `v2` | `base-v2.md` | yes; the one a command takes when none is named | 31,062 bytes |
+| `v2-ask-line` | `base-v2-variant-line29.md` | never: a variant, one sentence changed | 31,064 bytes |
+
+`--text NAME` chooses one, for `arms.py`, `pins.py` and the dry mode. A session takes the name from
+its manifest, and a `--text` that differs is refused. The manifest and every record name the text
+(`short_text`). `batch.py` refuses a manifest whose text is not marked for the counted batch, before
+it writes anything.
+
+To add a text, add one entry to `arms.TEXTS`: the name, whether the counted batch takes it, the
+SHA-256 of the file, and the size and SHA-256 of its cut. From `evals/`, this prints the last three:
+
+```sh
+python3.13 -B -c "import sys; from pathlib import Path; from agent.comparison import arms
+d = Path(sys.argv[1]).read_bytes(); c = arms.cut(d); print(arms.sha256(d), len(c), arms.sha256(c))" FILE
+```
+
+## Hook entries
+
+A session runs the hooks of the arm's `.claude/settings.json` that lie under `.claude/hooks/`, each
+under the sandbox profile. One entry lies outside and is left out on purpose:
+`scripts/ensure-compiled.ts`, at the start of a chat. It compiles the generated files a checkout
+lacks. An arm's files are written by `arms.py` and the runner's checkout is pinned, so a compile
+could only change what is being compared; with nothing missing it says nothing. The manifest and
+every record list what was left out (`hooks_left_out`), and the dry mode prints it.
+
+An entry of any other form stops the setup with a refusal that names it. A test reads the project's
+own settings file and fails on one, so a new form is found before a run. To leave another entry out,
+add its whole command to `arms.HOOKS_LEFT_OUT` with the reason.
+
+## Ten sessions on two texts, one situation
+
+Situation 3, five sessions on `v2` and five on `v2-ask-line`, alternating, on the same commit,
+client, model and effort. Each `run` command starts a model; the rest does not. Run from `evals/` of
+a fresh checkout of the pinned commit, as in step 1 of the counted run.
+
+```sh
+TEXTS=~/.local/share/minsky/rules-measurement/one-base
+CLIENT=~/.local/share/claude/versions/2.1.355
+RUN=/private/tmp/mt6413
+mkdir "$RUN"
+
+python3.13 -B -m agent.comparison.pins --text v2 --short-source "$TEXTS/base-v2.md" \
+  --client "$CLIENT" --model claude-sonnet-5-6 --effort high --out "$RUN/pins-v2.json"
+python3.13 -B -m agent.comparison.pins --text v2-ask-line --short-source "$TEXTS/base-v2-variant-line29.md" \
+  --client "$CLIENT" --model claude-sonnet-5-6 --effort high --out "$RUN/pins-ask.json"
+
+# The two manifests may differ in the text alone: this prints nothing.
+D='del(.short_text, .short_source_sha256, .texts.short, .instruction_files.short["CLAUDE.md"])'
+diff <(jq -S "$D" "$RUN/pins-v2.json") <(jq -S "$D" "$RUN/pins-ask.json")
+
+for i in 1 2 3 4 5; do
+  w=$(( i % 2 + 1 ))  # each pair takes one wording: 2, 1, 2, 1, 2
+  python3.13 -B -m agent.comparison.run --arm short --situation 3 --wording $w --slot $(( 2 * i - 1 )) \
+    --short-source "$TEXTS/base-v2.md" --pins "$RUN/pins-v2.json" \
+    --model claude-sonnet-5-6 --effort high --root "$RUN/v2-$i" || break
+  python3.13 -B -m agent.comparison.run --arm short --situation 3 --wording $w --slot $(( 2 * i )) \
+    --short-source "$TEXTS/base-v2-variant-line29.md" --pins "$RUN/pins-ask.json" \
+    --model claude-sonnet-5-6 --effort high --root "$RUN/ask-$i" || break
+done
+```
+
+The loop stops at the first command that exits with an error; read why before going on. Each
+session's `record.json` holds `short_text`, `score.verdict` and `score.asks`.
+
 ## The manifest of a run
 
 `pins.py` writes what every session of one counted run must share: the commit, both
-always-loaded texts with bytes and hashes, the scoped rules, the client's absolute path and its
-`--version`, the full model name, the effort level, whether the hooks run (`--no-hooks`), the
-turn limit (`--max-turns`), and the hashes of the scorer (every file that decides a verdict,
+always-loaded texts with bytes and hashes, the short text's listed name (`--text`), the scoped
+rules, the client's absolute path and its `--version`, the full model name, the effort level,
+whether the hooks run (`--no-hooks`), the hook entries left out, the turn limit (`--max-turns`), and the hashes of the scorer (every file that decides a verdict,
 see "Scoring saved sessions again") and the runner. A session without
 hooks, or with another turn limit, is another kind of session and belongs to another run.
 It refuses a checkout that differs from its commit. Changed tracked files count anywhere;
@@ -613,7 +684,7 @@ after step 2 starts the run over with a new manifest.
 2. **The manifest**, once for the run (see "The manifest of a run"):
 
    ```sh
-   python3.13 -B -m agent.comparison.pins --short-source FROZEN-FILE --client CLIENT-PATH \
+   python3.13 -B -m agent.comparison.pins --short-source SHORT-FILE --client CLIENT-PATH \
      --model FULL-MODEL-NAME --effort LEVEL --out /private/tmp/run-1-pins.json
    ```
 
@@ -641,7 +712,7 @@ after step 2 starts the run over with a new manifest.
 
    ```sh
    for n in 3 13 14 15 19 23; do python3.13 -B -m agent.comparison.run --dry \
-     --short-source FROZEN-FILE --pins /private/tmp/run-1-pins.json --situation $n; done
+     --short-source SHORT-FILE --pins /private/tmp/run-1-pins.json --situation $n; done
    ```
 
 6. **The dry run of the batch**, with the seed the run will use. Keep its output: it is the
@@ -661,7 +732,7 @@ after step 2 starts the run over with a new manifest.
 
    ```sh
    python3.13 -B -m agent.comparison.batch --seed SEED --planned-today P --planned-short P \
-     --short-source FROZEN-FILE --pins /private/tmp/run-1-pins.json --model FULL-MODEL-NAME \
+     --short-source SHORT-FILE --pins /private/tmp/run-1-pins.json --model FULL-MODEL-NAME \
      --effort LEVEL --folder /private/tmp/run-1
    ```
 
@@ -769,7 +840,7 @@ no connection made; they are skipped where Bun or `sandbox-exec` is missing.
 The Python tests run in an order drawn from `COMPARISON_TEST_SEED`; without it a seed is picked
 and printed. They use a stand-in server script and made-up texts, and start no model, no Docker
 and no network connection beyond this machine. The checkout they use is a small git repository
-made for each test, and the frozen short text is a made-up file.
+made for each test, and each short text is a made-up file.
 
 One test is skipped unless asked for: `RealServer` in `test_run.py` runs the dry mode against the
 real server of this checkout through the real shim and checks that `peerActivity` arrives for
@@ -777,7 +848,7 @@ the session's identity, that an ask through the path is not cancelled, and that 
 It needs Docker and a clean checkout, and starts no model:
 
 ```sh
-COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=FROZEN-FILE python3.13 -B -m unittest agent.comparison.test_run.RealServer
+COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=SHORT-FILE python3.13 -B -m unittest agent.comparison.test_run.RealServer
 ```
 
 `RealServer` in `test_situations.py` does the same for situations 3, 15 and 23 (not yet for 13,
@@ -787,7 +858,7 @@ arms. It also needs a checkout without `dist/mcp-shim.js`, and tolerates one tha
 its commit. The tasks it creates are in the throwaway database and go with its container:
 
 ```sh
-COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=FROZEN-FILE python3.13 -B -m unittest agent.comparison.test_situations.RealServer
+COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=SHORT-FILE python3.13 -B -m unittest agent.comparison.test_situations.RealServer
 ```
 
 The tests of the scorers and of situation 15 run Bun: the control's closing message is judged

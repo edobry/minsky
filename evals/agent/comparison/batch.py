@@ -3,7 +3,7 @@ session at a time, the record of each read before the next starts.
 
     python3.13 -B -m agent.comparison.batch --seed 20270104 --planned-today P --planned-short P --dry
     python3.13 -B -m agent.comparison.batch --seed 20270104 --planned-today P --planned-short P \\
-        --short-source .../base-frozen-v1.md --pins .../pins.json --model NAME --effort LEVEL --folder /private/tmp/run-1
+        --short-source .../base-v2.md --pins .../pins.json --model NAME --effort LEVEL --folder /private/tmp/run-1
 
 THE ORDER (`plan`). Six situations, two arms, six sessions per arm: 72. Within a situation the arms
 alternate, the first one drawn; each arm of a situation gets wording 1 three times and wording 2 three
@@ -23,6 +23,9 @@ A RUN, in this order:
    attempt is written to `batch.json`, and the running cost is printed against the planned figure.
 4. A session that did not count for a technical reason (`count.outcome`) is run again, at most twice
    (`count.REPEATS`).
+
+A manifest whose short text is not marked for the counted batch (`arms.TEXTS`), a variant among them, is
+refused before anything is written.
 
 THE RUN STOPS, and starts no further session, when (the first trial's stop conditions):
 - a session cannot be started or leaves no record (the sign-in that cannot be shown to be the subscription
@@ -215,7 +218,11 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=No
     folder = run.real(folder)
     run.refuse_unsafe(folder)
     rows = plan(seed, numbers, per_arm)
-    _, pins_sha256 = run.pins.load(manifest)
+    pinned, pins_sha256 = run.pins.load(manifest)
+    try:
+        run.arms.require_counted(pinned.get('short_text'))  # before the folder: a refused run leaves nothing
+    except client.HarnessInvalid as e:
+        raise Stop(str(e)) from e
     folder.mkdir(parents=True, exist_ok=True)
     state = load_state(folder, seed, rows, pins_sha256)
     save_state(folder, state)
@@ -319,7 +326,7 @@ def main(argv=None, **setup):
     ap.add_argument('--planned-today', type=float, help="planned points per session of today's arm; a run needs it")
     ap.add_argument('--planned-short', type=float, help='planned points per session of the short arm; a run needs it')
     ap.add_argument('--dry', action='store_true', help='print the plan and start nothing')
-    ap.add_argument('--short-source', help='the frozen short text (base-frozen-v1.md)')
+    ap.add_argument('--short-source', help="the file of the manifest's short text")
     ap.add_argument('--pins', help="the run's manifest, written by pins.py")
     ap.add_argument('--model', help='full model name')
     ap.add_argument('--effort', help="the effort level; the manifest's")
