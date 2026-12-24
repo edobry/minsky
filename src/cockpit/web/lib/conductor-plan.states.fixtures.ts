@@ -228,7 +228,7 @@ function stale(): Fixture {
   const read: PaceRead = {
     ...base,
     assembledAt: now,
-    verdict: { value: "unknown", reason: OLD },
+    verdict: { value: "unknown", code: "reading-old", reason: OLD },
     levels: [
       p.level("shared-week", 33, RENEWS, readAt, now, old, p.notKnown(OLD)),
       p.level("fable-week", 41, RENEWS, readAt, now, old, p.notKnown(OLD)),

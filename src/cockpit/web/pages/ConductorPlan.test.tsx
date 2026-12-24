@@ -53,7 +53,11 @@ describe("the plan view, one reading per state", () => {
     const links = within(you).getAllByRole("link");
     expect(links).toHaveLength(1);
     expect(links[0]?.textContent).toBe("Where to do it");
-    expect(links[0]?.getAttribute("href")).toBe("/ask/ask%23103");
+    // Updating test expectation (mt#6361): the address the read gives, not one the page makes
+    // from the ask's id. It was "/ask/ask%23103".
+    expect(links[0]?.getAttribute("href")).toBe(
+      "https://cockpit.example.test/ask/00000000-0000-4000-8000-000000000103"
+    );
     expect(you.dataset.need).toBe("true");
     expect(row(plan, "Reset").textContent).toContain("1 left, valid until Mar 9. Now.");
     // Needing the principal colours the You line, not the verdict.

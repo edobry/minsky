@@ -9,6 +9,11 @@
  *
  * Each part is checked on its own (`checkPaceRead`), so a part whose shape this page does not
  * know is shown as unknown and the other parts still show.
+ *
+ * A field the read gained after this page was first written is optional here (`pacePerHourNow`,
+ * the verdict's `code`, `emptyAtForecast`, `lostIfUsedNow`, `askLink`). An answer without it
+ * still checks, and the page then leaves out what that field would say. A field that comes in a
+ * shape this page does not know makes its part unknown, like any other.
  */
 import { z } from "zod";
 
@@ -51,6 +56,8 @@ const levelBlock = z.union([
     ageMs: ms,
     pace: z.object({ lastHour: paceMeasure, today: paceMeasure }),
     emptyAt: when,
+    // Which of the two measured forecasts `emptyAt` belongs to. The read sends `without-reset`.
+    emptyAtForecast: z.enum(["without-reset", "with-reset"]).optional(),
   }),
   z.object({ level: levelId, state: z.literal("unknown"), reason }),
 ]);
@@ -70,6 +77,8 @@ const planBlock = z.union([
     recordedAt: ms,
     validUntil: known(ms),
     dailySharePoints: known(z.number()),
+    // The plan's pace now, in points of the shared week per hour.
+    pacePerHourNow: known(z.number()).optional(),
     stopLinePercent: known(percent),
     reservePoints: known(z.number()),
     tolerancePoints: z.number(),
@@ -104,7 +113,8 @@ const verdict = z.union([
   }),
   z.object({ value: z.literal("paused-by-five-hour-window"), usedPercent: percent, until: ms }),
   z.object({ value: z.literal("no-plan"), planState: z.enum(["none", "ended"]) }),
-  z.object({ value: z.literal("unknown"), reason }),
+  // `code` says why no verdict can be given; the page keys on `reading-old` and takes any other.
+  z.object({ value: z.literal("unknown"), reason, code: z.string().optional() }),
 ]);
 
 const todayBlock = z.union([
@@ -174,6 +184,10 @@ const resetBlock = z.union([
     lastUsedAt: known(ms),
     givesBackNow: known(z.number()),
     sharedPercentAfter: known(percent),
+    // What using the reset now gives up: the unused part of each allowance it clears.
+    lostIfUsedNow: z
+      .object({ fablePoints: known(z.number()), sharedPoints: known(z.number()) })
+      .optional(),
     moment: resetMoment,
   }),
 ]);
@@ -195,6 +209,8 @@ const needsPrincipal = z.union([
     state: z.literal("item"),
     item: z.enum(["press-reset", "reset-looks-used", "plan-ended", "choose-plan"]),
     ask: known(z.string()),
+    // The web address of that ask, when the read can give one. The page links nothing else.
+    askLink: known(z.string()).optional(),
   }),
 ]);
 

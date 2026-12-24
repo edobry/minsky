@@ -154,6 +154,8 @@ const evenDays: StatedPlan = {
   chosenAt: at(1, 11, 40),
   recordedAt: at(1, 11, 41),
   dailySharePoints: K(15),
+  // The plan's line climbs by the daily share: 15 points over 24 hours.
+  pacePerHourNow: K(15 / 24),
   stopLinePercent: K(85),
   reservePoints: K(15),
   targets: [{ level: "shared-week", percent: 85, at: at(5, 0) }],
@@ -247,6 +249,9 @@ const unusedReset = (
   lastUsedAt: U("no-use-seen"),
   givesBackNow: K(givesBack),
   sharedPercentAfter: K(after),
+  // A Fable reset at the fixtures' share of 0.5 shared points a Fable point: Fable stands at
+  // twice what the reset gives back, and what Fable has not used is given up.
+  lostIfUsedNow: { fablePoints: K(100 - givesBack * 2), sharedPoints: K(50 - givesBack) },
   moment,
 });
 const early: [number, number][] = [
@@ -354,7 +359,12 @@ function resetNow(): Fixture {
       moment,
     }),
     reset: unusedReset("now", 50, 14, moment),
-    needsPrincipal: { state: "item", item: "press-reset", ask: K("ask#103") },
+    needsPrincipal: {
+      state: "item",
+      item: "press-reset",
+      ask: K("ask#103"),
+      askLink: K("https://cockpit.example.test/ask/00000000-0000-4000-8000-000000000103"),
+    },
     series: series([...early, [at(1, 23, 40), 61], [now, 64]]),
   };
   return { now, read };

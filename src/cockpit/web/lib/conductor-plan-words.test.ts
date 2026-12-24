@@ -128,7 +128,12 @@ describe("the reset is due now", () => {
     expect(view.you).toMatchObject({
       text: "Use the reset now.",
       need: true,
-      link: { href: "/ask/ask%23103", label: "Where to do it" },
+      // Updating test expectation (mt#6361): the link is the address the read gives
+      // (`needsPrincipal.askLink`). It was "/ask/ask%23103", made by the page from the ask's id.
+      link: {
+        href: "https://cockpit.example.test/ask/00000000-0000-4000-8000-000000000103",
+        label: "Where to do it",
+      },
     });
   });
   test("the reset row says now and what it changes in both levels", () => {

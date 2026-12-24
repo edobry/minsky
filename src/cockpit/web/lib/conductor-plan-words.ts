@@ -169,11 +169,6 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
 
 /** An address of a page, in this cockpit or on the web; nothing else is made into a link. */
 const isAddress = (text: string) => /^(https?:\/\/|\/)/.test(text);
-/**
- * An ask as an address in this cockpit, unless the read already gave an address. The cockpit's
- * ask page finds an ask by its uuid and by its short id alike.
- */
-const askHref = (ask: string) => (isAddress(ask) ? ask : `/ask/${encodeURIComponent(ask)}`);
 
 function youLine(read: PaceRead): PlanView["you"] {
   const needs = read.needsPrincipal;
@@ -187,9 +182,11 @@ function youLine(read: PaceRead): PlanView["you"] {
     return { ...line("Nothing needs you.", more), need: false };
   }
   const words = NEEDS_WORDS[needs.item];
+  // Only the address the read gives is linked (`askLink`): the page makes none from the ask's id.
+  const address = needs.askLink?.known ? needs.askLink.value : null;
   return {
     ...line(words.text),
-    link: needs.ask.known ? { href: askHref(needs.ask.value), label: words.link } : null,
+    link: address !== null && isAddress(address) ? { href: address, label: words.link } : null,
     need: true,
   };
 }
