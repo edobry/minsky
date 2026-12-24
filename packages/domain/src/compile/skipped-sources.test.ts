@@ -107,8 +107,9 @@ describe("a compile with a source it cannot read", () => {
   }
 
   /** The check the commit step runs: `compile --check`, which writes nothing. */
-  function check(): ProcessResult {
-    return runProcess("bun", ["run", "src/cli.ts", "compile", "--check"], {
+  function check(target?: string): ProcessResult {
+    const one = target ? ["--target", target] : [];
+    return runProcess("bun", ["run", "src/cli.ts", "compile", "--check", ...one], {
       cwd: root,
       timeout: LIMIT_MS,
     });
@@ -298,6 +299,43 @@ describe("a compile with a source it cannot read", () => {
       expect(ended.stdout).toContain('Target "claude-rules" is STALE');
       expect(ended.stdout).toContain('rule source "scoped-rule" cannot be read');
       expect(read(SCOPED_RULE_OUTPUT)).toBeNull();
+    },
+    TEST_LIMIT_MS
+  );
+
+  test(
+    "compile --check says one thing to do: repair the source, then compile",
+    () => {
+      write(CONFIG_PATH, targetsConfig(["claude-rules"]));
+      write(SCOPED_RULE_PATH, BROKEN_RULE);
+
+      const ended = check("claude-rules");
+
+      expect(ended.status).toBe(1);
+      expect(ended.stdout).toContain(
+        'Stale file: rule source "scoped-rule" cannot be read. Repair that source, then compile.'
+      );
+      expect(ended.stdout).not.toContain("does not make this target current");
+    },
+    TEST_LIMIT_MS
+  );
+
+  test.each([
+    ["claude.md", CLAUDE_MD],
+    ["agents.md", AGENTS_MD],
+  ])(
+    "compile --check --target %s does not call a hand-written file stale for a broken rule",
+    (target, output) => {
+      // No generated-file banner: the file is the user's own and the compile never writes it.
+      const handWritten = "# Made-up notes\n\nWritten by hand.\n";
+      write(output, handWritten);
+      write(RULE_PATH, BROKEN_RULE);
+
+      const ended = check(target);
+
+      expect(ended.stdout).not.toContain("is STALE");
+      expect(ended.status).toBe(0);
+      expect(read(output)).toBe(handWritten);
     },
     TEST_LIMIT_MS
   );

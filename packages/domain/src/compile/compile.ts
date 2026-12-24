@@ -449,8 +449,14 @@ async function compileSingleMinskyTarget(
  * This is what keeps the commit step, which runs `compile --check` per target, from letting a
  * broken rule source through.
  *
- * `staleFile` names the source and its reason in place of a file: compiling again does not
- * make the target current, repairing the source does.
+ * `staleFile` names the source in place of a file and says what to do, in the order to do it:
+ * repair the source, then compile. The instruction is on the first line and the reason after
+ * it, because a reason can have several lines and the commit step shows the first.
+ *
+ * A target whose only output is a file Minsky did not generate is left alone: a `CLAUDE.md` or
+ * `AGENTS.md` without Minsky's banner is the user's own (`monolithic-ownership.ts`), the
+ * compile never writes it, and so it is not stale whatever the rule sources are. That is the
+ * result with no file of ours and a refused output.
  */
 export function staleForUnreadableRuleSources(
   result: MinskyCompileServiceResult
@@ -458,14 +464,20 @@ export function staleForUnreadableRuleSources(
   const unreadable = (result.skippedSources ?? []).filter((source) => source.kind === "rule");
   const [first] = unreadable;
   if (!first) return result;
+  const onlyOutputIsNotOurs =
+    result.filesWritten.length === 0 && (result.skippedForeignOutputs?.length ?? 0) > 0;
+  if (onlyOutputIsNotOurs) return result;
   return {
     ...result,
     stale: true,
     staleFile:
-      `${unreadableRuleSources(unreadable)} (${first.reason}). Repair the source first: ` +
-      `compiling again does not make this target current.`,
+      `${unreadableRuleSources(unreadable)}. ${REPAIR_THEN_COMPILE} ` +
+      `Reason: ${unreadable.map((source) => source.reason).join("; ")}`,
   };
 }
+
+/** What to do about a rule source that cannot be read, in the order to do it. */
+export const REPAIR_THEN_COMPILE = "Repair that source, then compile.";
 
 /**
  * Compile the new-pipeline TypeScript-definition targets.

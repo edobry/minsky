@@ -162,10 +162,16 @@ for one name) does not stop the compile. The compile leaves that one source out 
   files are missing and which source was left out.
 
 - `minsky compile --check` fails (exit code 1) for every rule target while a rule source cannot
-  be read, with `is STALE` and, as the stale file, `rule source "<name>" cannot be read` and the
-  reason. The commit check runs it, so a commit that breaks a rule source is refused. This holds
-  whether or not the rule had a generated file before. A broken skill or agent source does not
-  fail the check by itself.
+  be read, with `is STALE` and, in place of a stale file,
+  `rule source "<name>" cannot be read. Repair that source, then compile.` and the reason. The
+  commit check runs it and shows that line, so a commit that breaks a rule source is refused.
+  This holds whether or not the rule had a generated file before. A broken skill or agent source
+  does not fail the check by itself. A `CLAUDE.md` or `AGENTS.md` that Minsky did not generate
+  (it does not carry Minsky's generated-file banner, so it is yours and is never written) is not
+  reported stale for it either.
+- `minsky init` in a folder that already holds a rule source it cannot read writes no rule file
+  and warns once: which source, why, that no rule file was written, and to repair it and run
+  `minsky compile`.
 - The compile prints one line per target that met the source, `skipping "<name>": <reason>`.
 - The exit code of a compile that writes is 0. A caller that reads only the exit code is not told.
 - The result lists the source in `skippedSources`, each with `kind` (`rule`, `skill`, `agent` or

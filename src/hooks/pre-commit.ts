@@ -2850,6 +2850,20 @@ export function classifyCompileCheckError(
   const staleLineRe = new RegExp(`\\[${cmd} --check\\] Target "${escapedTarget}" is STALE`, "m");
   const isGenuinelyStale = staleLineRe.test(stdout);
 
+  // mt#6318. A rule source that cannot be read makes the target stale with the source named
+  // in place of a file. Regenerating does not help until the source is repaired, so that line
+  // is shown as it is and the usual hint is not.
+  const unreadableSource = stdout.match(/^\s*Stale file: (rule source .* cannot be read\..*)$/m);
+  if (isGenuinelyStale && unreadableSource?.[1]) {
+    return {
+      logLines: [
+        `❌ Compile output for target "${target}" cannot be generated: ${unreadableSource[1]}`,
+      ],
+      message: `Compile output for target "${target}" is stale`,
+      errorKind: "stale",
+    };
+  }
+
   if (isGenuinelyStale) {
     return {
       logLines: [

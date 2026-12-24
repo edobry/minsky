@@ -215,10 +215,20 @@ export function describeReports(reports: RootReport[]): string | null {
     );
   }
   if (incomplete.length > 0) {
+    // One unreadable rule source stops every rule file, so "the other sources are in place"
+    // is said only when no rule was left out.
+    const ruleLeftOut = incomplete.some((report) =>
+      report.consequences?.includes(LEFT_OUT_CONSEQUENCE.rule)
+    );
     lines.push(
-      "Minsky generated the files compiled from .minsky/ when this chat started, but NOT all of " +
-        "them: the compile left out sources it could not read. The rules and guards from the " +
-        "other sources are in place."
+      `Minsky generated the files compiled from .minsky/ when this chat started, but NOT all of ` +
+        `them: the compile left out sources it could not read. ${
+          ruleLeftOut
+            ? "No file generated from rules was updated: CLAUDE.md, AGENTS.md, .claude/rules/ and " +
+              ".cursor/rules/ are as an earlier compile wrote them. The skills, agents and guards " +
+              "from the sources that could be read are in place."
+            : "The rules and guards from the other sources are in place."
+        }`
     );
     for (const report of incomplete) {
       lines.push(`- ${report.root}`, `  was missing: ${report.missing.join(", ")}`, "  left out:");
