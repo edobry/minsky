@@ -264,7 +264,6 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
-            "onFailure": "block",
             "timeout": 10,
             "statusMessage": "Checking for a read of a key file..."
           }

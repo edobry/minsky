@@ -18,6 +18,7 @@ import {
   repairAtChatStart,
   repairRoot,
   type ChatStartFiles,
+  type CheckedCompile,
   type RepairDeps,
 } from "./ensure-compiled";
 
@@ -26,6 +27,7 @@ const WORKTREE = "/made-up/main/.claude/worktrees/quiet-fox";
 const CODEX_LIST = ".codex/hooks.json";
 const NOT_ACTIVE = "NOT active here";
 const WAS_GENERATED = "Minsky generated the files";
+const SKIPPED_RULE = "made-up-rule: Failed to parse markdown frontmatter";
 
 /** A made-up disk: file paths with their text. A folder exists when a file is below it. */
 class Disk implements ChatStartFiles {
@@ -62,7 +64,7 @@ interface Setup {
 }
 
 /** A disk with the two checkouts complete, and a compile that writes every output. */
-function setup(compile?: (root: string, disk: Disk) => { ok: boolean; detail: string }): Setup {
+function setup(compile?: (root: string, disk: Disk) => CheckedCompile): Setup {
   const disk = new Disk();
   disk.writeOutputs(MAIN);
   disk.writeOutputs(WORKTREE);
@@ -248,10 +250,7 @@ describe("a compile that leaves out a broken source", () => {
   });
 
   it("names each skipped source once, with the first reason", () => {
-    expect(skippedSources(SKIP_LINES)).toEqual([
-      "made-up-rule: Failed to parse markdown frontmatter",
-      "made-up-skill: failed to import",
-    ]);
+    expect(skippedSources(SKIP_LINES)).toEqual([SKIPPED_RULE, "made-up-skill: failed to import"]);
     expect(skippedSources('[compile] Target "claude-rules": 18 file(s) written')).toEqual([]);
   });
 
@@ -260,6 +259,29 @@ describe("a compile that leaves out a broken source", () => {
     expect(result.ok).toBe(false);
     expect(result.detail).toContain("left out 2 source(s)");
     expect(result.detail).toContain("made-up-rule");
+  });
+
+  it("is reported as generated but not complete, without the wording of a failed compile", () => {
+    const skipped = [SKIPPED_RULE];
+    const { disk, deps } = setup((root, files) => {
+      files.writeOutputs(root);
+      return { ok: false, detail: "left out", skipped };
+    });
+    disk.remove(join(MAIN, ".claude/rules"));
+
+    const reports = repairAtChatStart({ hooksRoot: MAIN }, deps);
+    const message = describeReports(reports) ?? "";
+    expect(reports[0]).toMatchObject({ status: "incomplete", skipped });
+    expect(message).toContain("NOT all of them");
+    expect(message).toContain(SKIPPED_RULE);
+    expect(message).toContain("the other rules and guards are in place");
+    expect(message).not.toContain(NOT_ACTIVE);
+  });
+
+  it("is a failed compile when it also left a whole output missing", () => {
+    const { disk, deps } = setup(() => ({ ok: false, detail: "left out", skipped: ["made-up"] }));
+    disk.remove(join(MAIN, ".claude/rules"));
+    expect(repairRoot(MAIN, deps).status).toBe("failed");
   });
 
   it("passes a compile that skipped nothing", () => {

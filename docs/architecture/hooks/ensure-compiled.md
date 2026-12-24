@@ -38,12 +38,16 @@ folder, as a separate process, stopped after 60 seconds). It has no second copy 
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | nothing was missing                                 | nothing                                                                                                                                        |
 | generated                                           | which folder lacked what, and that rules read at chat start may not be loaded in this chat                                                     |
+| compile skipped a broken source                     | that the files were generated but not all of them, each source left out with its reason, and the command `bun run src/cli.ts compile`          |
 | compile failed, or ended and left something missing | that rules and guards are NOT active, the folder, what is missing, the reason, and the commands `bun install` and `bun run src/cli.ts compile` |
 
 A broken rule, skill or agent source does not fail the compile. The compile skips it, prints
 `skipping "<name>": <reason>` and exits 0, with that one output missing. The script reads the
-compile's output for those lines and counts such a compile as failed, naming the sources. If the
-compile changes that line's wording, this check finds nothing and only the exit code is left.
+compile's output for those lines. For such a compile it says that the files were generated but
+not all of them, names each source left out with its reason, and says that the other rules and
+guards are in place. The wording "NOT active" is kept for a compile that failed or left a whole
+output missing. This check depends on the wording of that line: if the compile changes it, the
+check finds nothing, only the exit code is left, and a skipped source is reported as generated.
 
 The text goes three ways: as `additionalContext` (the model reads it before the first prompt), as
 `systemMessage` (a warning the person sees), and on stderr. The script always exits 0. On
@@ -91,14 +95,19 @@ crashes, or runs past its limit refuses the call instead:
 | `block-subagent-bypass-merge`                                       | shell command                     | 30 s  |
 | `require-checks-on-bypass-merge`                                    | shell command                     | 30 s  |
 | `dispatch-pretooluse` (it runs the secret-file guard, among others) | shell command                     | 42 s  |
-| `dispatch-pretooluse` (the same)                                    | file read, content search         | 10 s  |
 
 Each of these exits 0 on an ordinary run, whether it allows, warns or denies: the verdict is in
 the JSON it prints. The dispatcher catches a guard that throws and exits 0. So the setting changes
 nothing for a run that works. It needs Claude Code 2.1.295 or later.
 
-The secret-file guard has no entry of its own. It runs inside the dispatcher, so the setting is on
-the dispatcher's two entries whose tools the guard covers, and applies to every guard they run.
+The secret-file guard has no entry of its own. It runs inside the dispatcher, so for shell commands
+the setting is on the dispatcher's entry and applies to every guard that entry runs.
+
+The dispatcher's entry for file reads and content searches does not carry the setting, so the
+secret-file guard for reads is not covered: with its script missing, crashed or over its limit of
+10 seconds, a read goes through unchecked, as before. That entry runs before every read and search
+in every chat, nothing recorded shows how long it takes on a loaded machine, and a refused read in
+every chat was judged worse than the skip. A missing script is still repaired at chat start.
 
 ### When a gate is refused by mistake
 

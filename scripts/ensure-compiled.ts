@@ -49,6 +49,9 @@ export const GENERATED_FOLDERS = [
 const CODEX_HOOK_LIST = ".codex/hooks.json";
 const SESSION_START_HOOK = ".claude/hooks/session-start.ts";
 const INSTALL_COMMAND = "bun install";
+const NOT_LOADED_NOTE =
+  "Rules that are read when a chat starts (CLAUDE.md, .claude/rules/) may not be loaded in " +
+  "this chat. Start a new chat, or read CLAUDE.md now.";
 
 /** The limit of one compile. The same as a session operation's, which is where it is derived. */
 export const CHAT_START_COMPILE_LIMIT_MS = SESSION_COMPILE_LIMIT_MS;
@@ -72,6 +75,12 @@ export const CHAT_START_HOOK_TIMEOUT_SECONDS =
  */
 const SKIPPED_SOURCE = /^\[compile\] \[compile:[^\]]+\] skipping "([^"]+)": (.*)$/;
 
+/** A compile's result, with the sources it left out where it ended without an error. */
+export interface CheckedCompile extends CompileResult {
+  /** Set when the compile itself succeeded and skipped these: `name: reason`. */
+  skipped?: string[];
+}
+
 /** The sources a compile left out, each once, as `name: reason`. */
 export function skippedSources(output: string): string[] {
   const reasons = new Map<string, string>();
@@ -90,7 +99,7 @@ export function compileAndCheck(
   root: string,
   limitMs: number,
   run: RunProcess = runProcess
-): CompileResult {
+): CheckedCompile {
   let output = "";
   const result = compileOutputs(root, limitMs, (command, args, options) => {
     const ended = run(command, args, options);
@@ -103,6 +112,7 @@ export function compileAndCheck(
   return {
     ok: false,
     detail: `the compile left out ${skipped.length} source(s) it could not read:\n${skipped.join("\n")}`,
+    skipped,
   };
 }
 
@@ -117,7 +127,7 @@ export interface ChatStartFiles {
 export interface RepairDeps {
   files: ChatStartFiles;
   /** The one compile call, waited for. */
-  compile: (root: string) => CompileResult;
+  compile: (root: string) => CheckedCompile;
   isCheckout: (root: string) => boolean;
 }
 
@@ -125,9 +135,12 @@ export interface RootReport {
   root: string;
   /** What was missing before anything was done. Empty: nothing was done. */
   missing: string[];
-  status: "present" | "generated" | "failed";
+  /** `incomplete`: generated, except the outputs of sources the compile could not read. */
+  status: "present" | "generated" | "incomplete" | "failed";
   /** Why it failed. */
   reason?: string;
+  /** The sources left out, for `incomplete`: `name: reason`. */
+  skipped?: string[];
   /** `.codex/hooks.json` is not the same text as before the compile. */
   codexHookListChanged?: boolean;
 }
@@ -161,7 +174,7 @@ export function repairRoot(root: string, deps: RepairDeps): RootReport {
 
   const listPath = join(root, CODEX_HOOK_LIST);
   const listBefore = deps.files.read(listPath);
-  let result: CompileResult;
+  let result: CheckedCompile;
   try {
     result = deps.compile(root);
   } catch (error) {
@@ -171,7 +184,8 @@ export function repairRoot(root: string, deps: RepairDeps): RootReport {
   const listAfter = deps.files.read(listPath);
   const codexHookListChanged = listAfter !== null && listAfter !== listBefore;
 
-  if (!result.ok) {
+  const skipped = result.skipped ?? [];
+  if (!result.ok && skipped.length === 0) {
     return { root, missing, status: "failed", reason: result.detail, codexHookListChanged };
   }
   // A compile can end without an error and without having written anything.
@@ -179,6 +193,9 @@ export function repairRoot(root: string, deps: RepairDeps): RootReport {
   if (still.length > 0) {
     const reason = `the compile ended without an error, but these are still missing: ${still.join(", ")}`;
     return { root, missing, status: "failed", reason, codexHookListChanged };
+  }
+  if (skipped.length > 0) {
+    return { root, missing, status: "incomplete", skipped, codexHookListChanged };
   }
   return { root, missing, status: "generated", codexHookListChanged };
 }
@@ -212,8 +229,9 @@ function codexLines(reports: RootReport[]): string[] {
 /** What to say about the repairs, or `null` when nothing was missing anywhere. */
 export function describeReports(reports: RootReport[]): string | null {
   const failed = reports.filter((report) => report.status === "failed");
+  const incomplete = reports.filter((report) => report.status === "incomplete");
   const generated = reports.filter((report) => report.status === "generated");
-  if (failed.length === 0 && generated.length === 0) return null;
+  if (failed.length + incomplete.length + generated.length === 0) return null;
 
   const lines: string[] = [];
   if (failed.length > 0) {
@@ -229,8 +247,24 @@ export function describeReports(reports: RootReport[]): string | null {
       "Run in each folder named above, then start a new chat:",
       `  ${INSTALL_COMMAND}`,
       `  ${MANUAL_COMPILE_COMMAND}`,
-      "Until then, a call behind a gate whose script is missing (a merge, a shell command, a " +
-        "file read) is refused, and every other guard does not run."
+      "Until then, a call behind a gate whose script is missing (a merge, a shell command) is " +
+        "refused, and every other guard does not run."
+    );
+  }
+  if (incomplete.length > 0) {
+    lines.push(
+      "Minsky generated the files compiled from .minsky/ when this chat started, but NOT all of " +
+        "them: the compile left out sources it could not read. Their outputs are missing here; " +
+        "the other rules and guards are in place."
+    );
+    for (const report of incomplete) {
+      lines.push(`- ${report.root}`, `  was missing: ${report.missing.join(", ")}`, "  left out:");
+      lines.push(...(report.skipped ?? []).map((source) => `    ${source}`));
+    }
+    lines.push(
+      "Repair the sources named above, run this in that folder, then start a new chat:",
+      `  ${MANUAL_COMPILE_COMMAND}`,
+      NOT_LOADED_NOTE
     );
   }
   if (generated.length > 0) {
@@ -241,10 +275,7 @@ export function describeReports(reports: RootReport[]): string | null {
     for (const report of generated) {
       lines.push(`- ${report.root}`, `  was missing: ${report.missing.join(", ")}`);
     }
-    lines.push(
-      "Rules that are read when a chat starts (CLAUDE.md, .claude/rules/) may not be loaded in " +
-        "this chat. Start a new chat, or read CLAUDE.md now."
-    );
+    lines.push(NOT_LOADED_NOTE);
   }
   lines.push(...codexLines(reports));
   return lines.join("\n");
