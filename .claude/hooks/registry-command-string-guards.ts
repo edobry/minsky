@@ -61,10 +61,11 @@ import { tmpdir } from "node:os";
 import { posix } from "node:path";
 import type { GuardRegistration } from "./registry";
 import { enforcementEffect, recorderEffect } from "./registry-effects";
-import { SHELL_COMMAND_TOOL_NAMES } from "./types";
 
-/** The terminal tool and `Monitor` included; a guard that leaves one out says why here. */
-const SHELL_MATCHER = SHELL_COMMAND_TOOL_NAMES.join("|");
+// Every tool in `SHELL_COMMAND_TOOL_NAMES`, written out: the services load this module, and
+// importing a value from `types.ts` would make them load it too, with a computed read their
+// restart rule does not declare. `command-tool-coverage.test.ts` fails when the two differ.
+const SHELL_MATCHER = "Bash|mcp__minsky__session_exec|mcp__terminal__run_in_terminal|Monitor";
 
 /**
  * Machine-independent absolute path matching `check-guessed-session-path.ts`'s
