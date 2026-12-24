@@ -536,6 +536,7 @@ two-stage kill.
 | ----------------------------------------- | ------ | ----------------------- |
 | `run-tests-gated.ts` -> one runner script | 20 min | — (outermost)           |
 | `run-tests-main.ts` -> `bun test`         | 15 min | ~103s                   |
+| `run-tests-gated.ts` -> the folder tests  | 15 min | ~48s                    |
 
 Budgets are ordered **outer > inner** deliberately. The inner watchdog must fire first so the
 actual `bun test` leaf is killed by its own runner; if the outer fired first it would kill the

@@ -1,13 +1,20 @@
 import { describe, test, expect } from "bun:test";
+import { join } from "node:path";
+import { readTextFileSync } from "@minsky/shared/fs";
 import {
   evaluateReportedRun,
   parseBunRunReport,
   type BunRunReport,
   resolveChangedBase,
   changedFilesSince,
+  folderTestsFor,
   planRun,
+  runGate,
+  type RunPlan,
   selectedNothing,
+  type StepRun,
 } from "../../scripts/run-tests-gated";
+import { discoverTestFiles } from "../../scripts/run-tests-main";
 
 // Shared fail-closed reason substring, reused across the "no summary at all"
 // fixtures below (and to satisfy custom/no-magic-string-duplication).
@@ -99,6 +106,106 @@ describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)
   test("MINSKY_PREPUSH_FULL_SUITE wins over a resolvable base", () => {
     const plan = planRun({ forceFull: true, base: "abc123def", changedFiles: ["docs/x.md"] });
     expect(plan.base).toBeNull();
+  });
+});
+
+describe("folderTestsFor (mt#6345)", () => {
+  const LISTS = "tests/unit/names.test.ts";
+  const NAMES_ONE_FILE = "tests/unit/one.test.ts";
+  const TEXTS: Record<string, string> = {
+    [LISTS]: 'readdirSync(join(import.meta.dir, "..", "..", "made-up", "folder"));',
+    [NAMES_ONE_FILE]: 'readFileSync(join(import.meta.dir, "../../made-up/folder/a.yml"));',
+  };
+  const select = (changed: string[]) =>
+    folderTestsFor(changed, Object.keys(TEXTS), (file) => TEXTS[file] ?? "");
+
+  test("selects a test that lists a folder for a file it never heard of, and no other test", () => {
+    expect(select(["made-up/folder/new.yml"])).toEqual([LISTS]);
+  });
+
+  test("selects nothing when nothing changed", () => {
+    expect(select([])).toEqual([]);
+  });
+
+  test("selects this repository's watched-workflows test for a new workflow file", () => {
+    const root = join(import.meta.dir, "..", "..");
+    const selected = folderTestsFor(
+      [".github/workflows/made-up.yml"],
+      discoverTestFiles(),
+      (file) => readTextFileSync(join(root, file))
+    );
+    expect(selected).toContain("scripts/ci/main-watch-workflows.test.ts");
+    expect(selected).not.toContain("tests/scripts/find-related-tests.test.ts");
+  });
+});
+
+describe("runGate (mt#6345)", () => {
+  const SCOPED = { base: "abc123def", reason: "" };
+  const FULL = { base: null, reason: "" };
+  const A = "a.test.ts";
+  const FOLDER = "folder.test.ts";
+
+  const ran = (files: string[], failures = 0): StepRun => ({
+    output: ` ${files.length} pass\n ${failures} fail\nRan ${files.length} tests across ${files.length} files. [1.00ms]\n`,
+    exitCode: failures === 0 ? 0 : 1,
+    report: { tests: files.length, skipped: 0, failures, files },
+  });
+  const NOTHING_SELECTED: StepRun = {
+    output:
+      "bun test v1.5.0 (9749a871a)\n\n--changed: 1 changed file, but no test files are affected\n\n" +
+      " 0 pass\n 0 fail\nRan 0 tests across 0 files. [1.00ms]\n",
+    exitCode: 0,
+    report: undefined,
+  };
+
+  /** Runs the gate over canned results and says which files the second step was given. */
+  async function gate(plan: RunPlan, main: StepRun, folder: (files: string[]) => StepRun = ran) {
+    const given: string[][] = [];
+    const failure = await runGate({
+      plan,
+      allTests: [A, FOLDER],
+      folderTests: [FOLDER],
+      runMain: async () => main,
+      runFiles: async (files) => {
+        given.push(files);
+        return folder(files);
+      },
+      say: () => {},
+    });
+    return { failure, given };
+  }
+
+  test("runs the folder tests when bun selected nothing, and fails when one of them fails", async () => {
+    expect(await gate(SCOPED, NOTHING_SELECTED)).toEqual({ failure: undefined, given: [[FOLDER]] });
+    const { failure } = await gate(SCOPED, NOTHING_SELECTED, (files) => ran(files, 1));
+    expect(failure).toContain("1 failing test(s)");
+  });
+
+  test("runs only the folder tests that bun did not already run", async () => {
+    expect((await gate(SCOPED, ran([A]))).given).toEqual([[FOLDER]]);
+    expect((await gate(SCOPED, ran([A, FOLDER]))).given).toEqual([]);
+  });
+
+  test("fails when the folder step leaves no report or leaves out a file", async () => {
+    const noReport = await gate(SCOPED, ran([A]), (files) => ({
+      ...ran(files),
+      report: undefined,
+    }));
+    expect(noReport.failure).toContain(NO_SUMMARY_REASON);
+    const other = await gate(SCOPED, ran([A]), () => ran([A]));
+    expect(other.failure).toContain(`it was given: ${FOLDER}`);
+  });
+
+  test("a failing or cut-short main run fails the gate", async () => {
+    expect((await gate(SCOPED, ran([A, "b.test.ts"], 2))).failure).toContain(TWO_FAILING_REASON);
+    const cutShort = { output: "", exitCode: 0, report: undefined };
+    expect((await gate(SCOPED, cutShort)).failure).toContain(NO_SUMMARY_REASON);
+  });
+
+  test("a full run has no second step and must have run every file", async () => {
+    expect(await gate(FULL, ran([A, FOLDER]))).toEqual({ failure: undefined, given: [] });
+    expect((await gate(FULL, ran([A]))).failure).toContain(`it was given: ${FOLDER}`);
+    expect((await gate(FULL, NOTHING_SELECTED)).failure).toContain(NO_SUMMARY_REASON);
   });
 });
 

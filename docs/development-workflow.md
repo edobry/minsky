@@ -117,14 +117,22 @@ is placed by cost, following common practice for large suites:
   `--changed=<merge-base with origin/main>` rather than run whole, so a push costs time
   proportional to its diff. Selection is graph-derived — bun walks the import graph and
   picks every test file transitively depending on a changed file, not just
-  filename-matched siblings. A one-file change typically runs in a couple of seconds
-  instead of minutes.
+  filename-matched siblings.
+
+  **Plus the tests that look at whole folders.** No import leads from a new file to a test that
+  lists its folder: a new workflow file selected nothing, and the test that requires
+  `main-watch.yml` to name every workflow failed only in CI. So a second step runs every such
+  test that bun did not pick, for any change, by the rule of the quick check for pushes
+  (`runsAlways` in `scripts/merge-combination/selection.ts`). That was 75 of 1689 test files, 48
+  seconds together on a busy Mac; over 50 commits of main the median push went from 14.5 test files
+  to 86.5. Running only the tests of the changed folder would have made it 54, but 29 of
+  the 75 do not say in their text which folder they read.
 
   Two properties worth knowing:
 
   - **It still fails closed.** A truncated run emits no completion summary and is
     rejected exactly as before; a selection that legitimately matches nothing prints
-    "No affected tests" and passes _explicitly_. Those are different code paths on
+    "No affected tests" and goes on to the folder tests _explicitly_. Those are different code paths on
     purpose — a gate that cannot fail is not a gate.
   - **Everything fails toward the full suite.** Three branches run unscoped: the merge base
     cannot be resolved (no upstream ref, shallow clone), the changed-file list cannot be
