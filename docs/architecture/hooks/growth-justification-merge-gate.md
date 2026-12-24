@@ -34,11 +34,10 @@ Both conditions must hold:
 2. The compiled `CLAUDE.md`'s size grows by MORE than `GROWTH_THRESHOLD_BYTES` (2,000
    bytes) between the PR's merge-base and its head.
 
-**Unit note:** this gate measures BYTES —
-GitHub's contents API `.size` field, the same server-side byte count `wc -c` reports — NOT
-`content.length` (JS string length / UTF-16 code units), which is what the SIBLING aggregate
-size-budget module (`size-budget.ts`) measures and correctly calls "chars." The
-two units diverge for any multi-byte UTF-8 character (em dashes, arrows — common in this
+**Unit note:** this gate measures BYTES: the size on disk of the compiled file, the count
+`wc -c` reports. It is NOT `content.length` (JS string length / UTF-16 code units), which is what
+the SIBLING aggregate size-budget module (`size-budget.ts`) measures and correctly calls "chars."
+The two units diverge for any multi-byte UTF-8 character (em dashes, arrows — common in this
 repo's rule prose): one UTF-16 code unit but 3 bytes each. Every identifier in this hook
 (`GROWTH_THRESHOLD_BYTES`, `deltaBytes`, `headSizeBytes`/`baseSizeBytes`) and every deny
 message says "bytes" precisely because that's what's actually being compared.
@@ -61,29 +60,34 @@ tip. Using the merge-base (rather than, say, `origin/main`'s current HEAD) isola
 THIS PR's diff contributed: if unrelated sibling PRs landed on `main` after this PR
 branched, their growth must not be attributed to this PR.
 
-Both sizes come from GitHub's REST API, not a local recompile:
+Both sizes are measured from the rule SOURCES, not from a committed `CLAUDE.md`. The gate gives
+the same answer whether the generated file is committed on both sides, on one, or on neither.
 
-1. `GET /repos/{repo}/compare/{base}...{head}` → `.merge_base_commit.sha` (ONE call) —
-   resolves the merge-base SHA.
-2. `GET /repos/{repo}/contents/CLAUDE.md?ref={sha}` → `.size` (ONE call per ref, TWO calls
-   total: head + merge-base) — the contents API's `size` field is already byte-counted
-   server-side (matching `wc -c`), so no base64-decoding of the file content is needed just
-   to measure its length.
+1. `GET /repos/{repo}/compare/{base}...{head}` → `.merge_base_commit.sha` (ONE `gh api` call)
+   resolves the merge-base.
+2. For the head commit and for the merge-base, `measureGrowth` (`.minsky/hooks/always-loaded-size.ts`):
+   - checks that the commit is in the local repository, and fetches it from `origin` if not;
+   - exports `.minsky/rules/` of that commit into a temporary folder (`git archive`, then `tar`);
+   - runs `compile --target claude.md --output <temporary file>` there, with the compiler of the
+     folder the gate judges;
+   - reads the compile's report of left-out sources (the file named in `COMPILE_REPORT_FILE`),
+     because the compile exits 0 when it leaves a broken source out;
+   - takes the size of the written file, and the per-rule sizes from the compile's printed result.
+3. The temporary folder is removed. Nothing is written into a checkout; a fetched commit adds
+   objects to the repository and changes no file.
 
-Total: up to 3 `gh api` calls, but only for a PR that already touches `.minsky/rules/**` —
-the hook short-circuits before any of these calls for the common case (a PR that doesn't
-touch the rules directory at all).
+This runs only for a pull request that touches `.minsky/rules/**` and carries no justification. A
+justification covers both size checks, so with one the gate does not measure at all.
 
-A `CLAUDE.md` that doesn't exist at one of the two refs (e.g. a merge-base predating the
-file, which is not expected in this repo but is handled defensively) resolves to size `0`
-at that ref rather than a fetch failure — a `404` from the contents API (matched on gh's
-literal `(HTTP 404)` status suffix, not a loose "not found" substring — see
-`fetchFileSizeAtRef`'s doc comment for the gh error formats and the
-residual repo-vs-file ambiguity, which is safe for this hook's actual call sites since both
-refs it passes are always pre-validated real commits) is distinguished from a genuine
-transport error and treated as "absent, size 0."
+A commit without a `.minsky/rules/` folder has no rules: its size is that of the file the compile
+writes for none.
 
-## Timeout
+**One compiler measures both sides**, so the difference is what the rule sources changed. A pull
+request that changes how the compiler assembles `CLAUDE.md` is not priced by this gate. On six
+commits of three merged pull requests the measured sizes were equal, to the byte, to the sizes of
+the committed files.
+
+## Time
 
 Registered at `timeout: 90` in `.claude/settings.json` (seconds). The limits of the single steps, for
 a PR that touches a rule and has no justification:
@@ -91,16 +95,15 @@ a PR that touches a rule and has no justification:
 | Step                                                | Limit     |
 | --------------------------------------------------- | --------- |
 | `fetchPrContext`: one meta lookup and the file list | 10s + 15s |
-| Per-rule ceiling: the compiler as a subprocess      | 60s       |
 | `fetchMergeBaseSha`                                 | 10s       |
-| `fetchFileSizeAtRef`, twice                         | 2 × 10s   |
+| `measureGrowth`, both sides together                | 50s       |
 
-Together that is ~115s, plus a few short `git` calls. So the 90s do **not** cover the case in which
-every step runs into its limit. Claude Code then ends the gate before it has answered, and no refusal
-is written. In practice the compiler takes about two seconds, and the rest fits.
+Together that is 85s, under the 90s. `measureGrowth` holds its own limit (`MEASURE_LIMIT_MS`): each
+step inside it gets what is left of the 50s, so running out of time ends in a refusal that says so,
+not in a gate ended before it answered.
 
-The compiler step is skipped when no folder has the pull request's branch checked out, and when the PR
-carries the justification.
+Measured on this repository (54 rule sources): 1.0 to 2.7 seconds for both sides together, of
+which each compile is about one second.
 
 ## Marker acceptance
 
@@ -137,10 +140,13 @@ Two cases, with opposite outcomes:
   and a workspace on another task or one that cannot be read, or a `repo` that is not the judged
   repository. The gate then does not know which pull request is meant, and says how to call again. See
   [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
-- **Something could not be looked up: allowed, with a warning.** No task or workspace can be resolved
-  and nothing contradicts it, the repository or the PR is not found, the merge-base cannot be resolved,
-  or a `CLAUDE.md` size cannot be fetched (a transport error, not a 404). When only the per-rule
-  ceiling cannot be measured, the aggregate check still decides.
+- **The pull request could not be looked up: allowed, with a warning.** No task or workspace can be
+  resolved and nothing contradicts it, or the repository or the PR is not found.
+- **The sizes could not be measured: refused.** The merge-base cannot be resolved, a commit is not
+  in the repository and cannot be fetched, a rule source cannot be read, the compile fails, or the
+  time limit runs out. The refusal says that the gate could not measure, gives the reason, and
+  names the ways on: repair the cause, add the justification, or the operator override. A failed
+  measurement is never read as "no growth".
 
 The sibling `session_pr_merge` gates make the same distinction, with two exceptions when the
 repository or the PR is not found: the review gate refuses, and the out-of-band gate allows without
@@ -150,9 +156,8 @@ a warning in the answer.
 
 `.claude/hooks/require-growth-justification-before-merge.ts` (source:
 `.minsky/hooks/require-growth-justification-before-merge.ts`, compiled from `.minsky/hooks/`). Reuses
-`deriveRepoFromGit` / `fetchPrContext` / `formatContextFailureWarnings` from the shared
-`./pr-context` module, plus two functions added to that module for this gate:
-`fetchMergeBaseSha` and `fetchFileSizeAtRef`.
+`deriveRepoFromGit` / `fetchPrContext` / `formatContextFailureWarnings` / `fetchMergeBaseSha` from
+the shared `./pr-context` module, and measures with `./always-loaded-size`.
 
 ## Cross-references
 
@@ -176,14 +181,6 @@ warning and the refusal see [Merge-Gate Task Resolution](./merge-gate-task-resol
 The gate also denies a PR that pushes a rule past the 15K per-rule ceiling. The pre-commit side of
 that ceiling bills only a commit that STAGES the rule in question.
 
-Only the compiler knows a rule's compiled size, so the gate runs it in the folder that has the pull
-request's branch checked out: the named workspace, or the shell's folder when it is on that branch.
-It measures the files as they lie there, including changes that are not pushed.
-
-When a call names only `task` and the shell's folder is on another branch, no such folder is known.
-The gate then does not measure. It says so and asks for `sessionId`. Measuring the shell's folder
-would judge another task's rules. The aggregate check runs either way, because it reads both sizes
-from GitHub.
-
-A skipped check is reported in the same JSON answer as the verdict. Two answers on stdout would not
-parse as one, and a refusal would be lost with them.
+Only the compiler knows a rule's compiled size. The gate takes the per-rule sizes from the same
+compile that measures the head commit, so it judges what the pull request holds on GitHub, not what
+lies unpushed in a folder, and it needs no folder with the branch checked out.
