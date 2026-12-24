@@ -1,13 +1,31 @@
 #!/usr/bin/env bun
-// SessionStart hook: record this conversation's identity, then bootstrap the
-// remote session environment (the latter only in remote/web sessions).
+// SessionStart hook: record this conversation's identity, after a compaction
+// hand the chat its goal and limits again, then bootstrap the remote session
+// environment (the last only in remote/web sessions).
 
 import { existsSync } from "fs";
-import { execSync, readInput } from "./types";
+import { execSync, readInput, writeOutput } from "./types";
 import {
   resolveHarnessPid,
   writeConversationMapping,
 } from "../../packages/shared/src/conversation-pid-map";
+
+interface StartInput {
+  session_id?: string;
+  source?: string;
+  transcript_path?: string;
+}
+
+/** The hook's input. It can be read once only, so both users below are handed it. */
+async function readStartInput(): Promise<StartInput | null> {
+  try {
+    return await readInput<StartInput>();
+  } catch {
+    // intentional-swallow: without input there is no chat to record and none
+    // to hand anything; the remote bootstrap below needs no input.
+    return null;
+  }
+}
 
 /**
  * mt#3900: record `<harness pid> → conversation id` so the MCP stdio proxy can
@@ -29,9 +47,8 @@ import {
  *
  * Never throws and never blocks: a hook must not fail the event it observes.
  */
-async function recordConversationMapping(): Promise<void> {
+function recordConversationMapping(input: StartInput | null): void {
   try {
-    const input = await readInput<{ session_id?: string; source?: string }>();
     const conversationId = input?.session_id;
     if (typeof conversationId !== "string" || conversationId.length === 0) return;
 
@@ -46,7 +63,34 @@ async function recordConversationMapping(): Promise<void> {
   }
 }
 
-await recordConversationMapping();
+/**
+ * After a compaction, hand the chat its goal, limits and the person's own words
+ * (`compaction-note-context.ts`). Before the remote-only guard, like the
+ * mapping above: compactions happen in local chats.
+ *
+ * Never throws and never blocks: a start with nothing added is the fallback.
+ * Off: `MINSKY_HOOK_OVERRIDE=compaction-note-context` (or `all`), read here.
+ */
+async function addCompactionContext(input: StartInput | null): Promise<void> {
+  if (input?.source !== "compact") return;
+  const off = (process.env["MINSKY_HOOK_OVERRIDE"] ?? "")
+    .split(",")
+    .map((name) => name.trim().toLowerCase());
+  if (off.includes("compaction-note-context") || off.includes("all")) return;
+  try {
+    // Loaded only here: every other start has no use for the note's code.
+    const { compactionNoteContext } = await import("./compaction-note-context");
+    const output = await compactionNoteContext(input);
+    if (output) writeOutput(output);
+  } catch {
+    // intentional-swallow: the module logs its own failures. One that it could
+    // not log (it did not load) must still leave the chat a normal start.
+  }
+}
+
+const input = await readStartInput();
+recordConversationMapping(input);
+await addCompactionContext(input);
 
 // Only run in remote (web) sessions
 if (process.env.CLAUDE_CODE_REMOTE !== "true") {

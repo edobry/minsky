@@ -935,10 +935,10 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   [
     "session-start",
     {
-      interventions: [recordFramework, mutate],
+      interventions: [recordFramework, mutate, injectAgent],
       mechanism: "structural",
       role: "infrastructure",
-      note: "Writes the `<harness pid> -> conversation id` mapping the MCP stdio proxy reads to attribute calls to the CURRENT conversation — without it, `/clear`, resume and fork leave the proxy stamping the pre-switch conversation onto every call, so an agent's presence claims land under a stranger's id (ADR-006 Layer 3). Also bootstraps the remote environment, but only in remote/web conversations.",
+      note: "Writes the `<harness pid> -> conversation id` mapping the MCP stdio proxy reads to attribute calls to the CURRENT conversation — without it, `/clear`, resume and fork leave the proxy stamping the pre-switch conversation onto every call, so an agent's presence claims land under a stranger's id (ADR-006 Layer 3). After a compaction (`source: compact`) it injects the chat's goal, limits and the person's own words from the chat's note and file (`compaction-note-context.ts`). Also bootstraps the remote environment, but only in remote/web conversations.",
     },
   ],
   [
@@ -1369,7 +1369,6 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "record-subagent-invocation",
   "record-turn-anchor",
   "release-work-package-claims-on-session-end",
-  "session-start",
   "stamp-ask-conversation",
   "stamp-pr-author-link",
   "stamp-session-creator-link",

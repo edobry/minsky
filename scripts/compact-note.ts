@@ -5,24 +5,31 @@
  *
  *   bun scripts/compact-note.ts [--since <time>] [--note <path>] [--chat <id>]
  *   bun scripts/compact-note.ts check [--chat <id>]
+ *   bun scripts/compact-note.ts state [--chat <id>]
  *
  * Without a command it creates the note, or adds what the person typed since
  * the last run; everything else in the note stays as it is. It prints the new
  * messages, or with `--since` all from that time on. `--note` names a note the
  * chat already keeps, once. `check` looks for gaps and wrong quotes, and prints
- * the counts and the line to paste.
+ * the counts and the line to paste. `state` is for the chat that was just
+ * compacted: it saves like a plain run and prints the note's sections, the ones
+ * that grow only with their start and end, in place of a read of the whole file.
+ *
+ * Every run moves the middle of an overgrown "Running" to a log beside the note.
  *
  * Its own file and not part of `request-audit.ts`: that one judges every
  * request, with lookups in the database and on GitHub, and writes a new folder
  * each time. This one has seconds, in a chat that is nearly full. Both decide
  * with `readChats` what the person typed.
  *
- * Where the words go: into the note, which only this user can read, and to the
- * terminal of the chat they come from. Nothing goes to the network.
+ * Where the words go: into the note and the log beside it, which only this user
+ * can read, and to the terminal of the chat they come from. Nothing goes to the
+ * network.
  *
  * Exit codes: 0 done, 1 the note needs a correction, 2 it could not run.
  */
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -39,17 +46,22 @@ import {
   compactLine,
   compactNoteEntry,
   findCompactNote,
+  holdsChatLine,
   messageTime,
+  moveOldRunning,
+  noteState,
   openedBy,
+  runningLogPath,
+  typedEntry,
   typedMessages,
   withTypedMessages,
   type TypedInNote,
 } from "@minsky/domain/compact-note/compact-note";
-import { parseJsonlLine } from "@minsky/domain/transcripts/transcript-line-fields";
 
 const USAGE = `Usage:
   bun scripts/compact-note.ts [--since "2026-01-31 14:00"] [--note <path>] [--chat <id>]
-  bun scripts/compact-note.ts check [--chat <id>]`;
+  bun scripts/compact-note.ts check [--chat <id>]
+  bun scripts/compact-note.ts state [--chat <id>]`;
 
 /** Everything the script touches outside its own logic. */
 export interface CompactNoteIo {
@@ -60,6 +72,8 @@ export interface CompactNoteIo {
   list(dir: string): string[];
   /** Write a file only this user can read. */
   writePrivate(path: string, text: string): void;
+  /** Add to the end of a file only this user can read, creating it if needed. */
+  appendPrivate(path: string, text: string): void;
   print(text: string): void;
   env: Record<string, string | undefined>;
   home: string;
@@ -94,7 +108,7 @@ function readTranscript(path: string, io: CompactNoteIo): string {
   } catch (err) {
     throw new InputError(`${path} cannot be read: ${err instanceof Error ? err.message : err}`);
   }
-  if (text.split("\n").some((line) => parseJsonlLine(line) !== null)) return text;
+  if (holdsChatLine(text)) return text;
   throw new InputError(`${path} holds no line of a chat.`);
 }
 
@@ -159,6 +173,10 @@ interface Saved extends TypedInNote {
   /** The other chat that the first message came from, if one did. */
   openedBy: string | null;
   isNew: boolean;
+  /** The file beside the note that takes what is moved out of "Running". */
+  log: string;
+  /** How many entries of "Running" this run moved there. */
+  moved: number;
 }
 
 function save(chat: string, io: CompactNoteIo): Saved {
@@ -169,15 +187,59 @@ function save(chat: string, io: CompactNoteIo): Saved {
   }
   const before = note.kind === "note" ? note.text : null;
   const saved = withTypedMessages(before, chat, typed.messages, io.now());
-  if (saved.text !== before) io.writePrivate(note.path, saved.text);
-  return { ...typed, ...saved, path: note.path, isNew: before === null };
+  const log = runningLogPath(note.path);
+  const running = moveOldRunning(saved.text, log, io.now());
+  // The log first: if the note cannot be written after it, the entries are in both, not in neither.
+  if (running.count > 0) io.appendPrivate(log, running.log);
+  if (running.text !== before) io.writePrivate(note.path, running.text);
+  return {
+    ...typed,
+    ...saved,
+    text: running.text,
+    path: note.path,
+    isNew: before === null,
+    log,
+    moved: running.count,
+  };
 }
 
-/** What the person should know about where the messages come from. */
-const remarks = ({ skipped, onlyInNote }: Saved): string[] => [
+/** What the person should know about where the messages come from, and what the run moved. */
+const remarks = ({ skipped, onlyInNote, moved, log }: Saved): string[] => [
   ...(onlyInNote > 0 ? [`${onlyInNote} of them only in the note, not in the chat's file.`] : []),
   ...skipped.map((reason) => `Skipped: ${reason}`),
+  ...(moved > 0
+    ? [`Moved ${moved} entries of "Running" to ${log}: the list had become a journal.`]
+    : []),
 ];
+
+/**
+ * For the chat that was just compacted: save like a plain run, then print what it needs
+ * of its note. The whole file is not for reading: a large one is cut off by the read.
+ */
+function state(chat: string, io: CompactNoteIo): number {
+  if (findCompactNote(chat, io).kind === "none") {
+    throw new InputError("This chat has no note yet. Run this without `state` first.");
+  }
+  const saved = save(chat, io);
+  const { path, text, messages, added, log } = saved;
+  const { text: sections, unprinted } = noteState(text);
+  const sizes = unprinted.map(({ title, size }) => `"${title}" (${size} characters)`);
+  io.print(
+    [
+      `Note: ${path}`,
+      `${messages.length} messages typed by the person, ${added.length} of them new in the note${added.length > 0 ? ":" : "."}`,
+      ...added.map((message) => typedEntry(message).trimEnd()),
+      ...remarks(saved),
+      ...(io.exists(log) ? [`Log of entries moved out of "Running": ${log}`] : []),
+      ...(sizes.length > 0
+        ? [`Not printed: ${sizes.join(", ")}. Search the note for them; do not read it whole.`]
+        : []),
+      "",
+      sections,
+    ].join("\n")
+  );
+  return 0;
+}
 
 function update(chat: string, since: string | undefined, io: CompactNoteIo): number {
   const from = since === undefined ? undefined : sinceTime(since);
@@ -208,7 +270,7 @@ function check(chat: string, io: CompactNoteIo): number {
   }
   const saved = save(chat, io);
   const { path, text, messages, added } = saved;
-  const { problems, goal, counts } = checkNote(text, messages);
+  const { problems, goalLine, counts } = checkNote(text, messages);
   if (problems.length > 0) {
     io.print([`Correct in ${path}:`, ...problems.map((problem) => `- ${problem}`)].join("\n"));
     return 1;
@@ -217,7 +279,7 @@ function check(chat: string, io: CompactNoteIo): number {
   io.print(
     [
       ...late,
-      `Main goal: "${goal}"`,
+      goalLine,
       `Kept: ${messages.length} typed messages, ${counts.directions} directions (${counts.relayed} through other chats), ${counts.approvals} approvals, ${counts.requests} open requests, ${counts.promises} promises between chats, ${counts.waiting} open questions, ${counts.running} running, ${counts.timers} timers.`,
       ...remarks(saved),
       `Note: ${path}`,
@@ -239,7 +301,9 @@ export function runCompactNote(argv: readonly string[], io: CompactNoteIo): numb
       if (values.note !== undefined) pointTo(values.note, chat, io);
       return update(chat, values.since, io);
     }
-    if (positionals.join(" ") === "check" && !values.since && !values.note) return check(chat, io);
+    const command = values.since || values.note ? "" : positionals.join(" ");
+    if (command === "check") return check(chat, io);
+    if (command === "state") return state(chat, io);
     throw new InputError(USAGE);
   } catch (err) {
     if (!(err instanceof InputError)) throw err;
@@ -275,6 +339,11 @@ const realIo: CompactNoteIo = {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, text, { mode: 0o600 });
     chmodSync(path, 0o600); // the mode above counts only for a new file
+  },
+  appendPrivate(path, text) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    appendFileSync(path, text, { mode: 0o600 });
+    chmodSync(path, 0o600);
   },
   print: (text) => console.log(text),
   env: process.env,

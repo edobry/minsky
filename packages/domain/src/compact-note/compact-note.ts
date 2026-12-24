@@ -72,6 +72,21 @@ export function typedMessages(chatId: string, transcript: string): AuditMessage[
   return readChats([{ id: chatId, lines }]).messages.filter((message) => message.from === "him");
 }
 
+/**
+ * Whether a text holds a line of a chat's file. An empty or broken file holds none, and
+ * is then no record that nothing was typed: whoever reads it has to say that it could
+ * not be read.
+ */
+export function holdsChatLine(transcript: string): boolean {
+  for (let from = 0; from < transcript.length; ) {
+    const end = transcript.indexOf("\n", from);
+    const to = end < 0 ? transcript.length : end;
+    if (parseJsonlLine(transcript.slice(from, to)) !== null) return true;
+    from = to + 1;
+  }
+  return false;
+}
+
 /** The id of the chat that started this one, from the line Claude Code writes for that. */
 function launchedBy(line: unknown): string | null {
   const sessions = readField(line, "sessions");
@@ -117,10 +132,14 @@ export function messageTime(at: string): string {
   return safeTruncate(time.toLocaleString("sv-SE"), 16, "head");
 }
 
-const GOAL = "Goal and current priority";
+export const GOAL = "Goal and current priority";
+const RUNNING = "Running";
 /** The sections of a note, each with what belongs there. */
 const SECTIONS: ReadonlyArray<readonly [title: string, hint: string]> = [
-  [GOAL, 'The main goal as the person said it, in "quotes". Then what comes first now.'],
+  [
+    GOAL,
+    'First line: Main goal: "the person\'s words", or Main goal: via <chat>: "words". Then what comes first now.',
+  ],
   ["Role and owners", "What this chat is for, and who owns what."],
   ["Limits", "What must not happen, and who said so."],
   [
@@ -140,7 +159,10 @@ const SECTIONS: ReadonlyArray<readonly [title: string, hint: string]> = [
     "What this chat owes another chat, with its name or id and when. Also what others owe this one.",
   ],
   ["Waiting for the person", "Each open question, and what must not go on without the answer."],
-  ["Running", "Workers and background commands, with id and where the result arrives."],
+  [
+    RUNNING,
+    "Workers and background commands that run now, with id and where the result arrives. No journal: the middle of a long list is moved to a log beside the note.",
+  ],
   ["Timers", "What fires when. They may be gone after a compaction."],
   ["Learned", "Failed attempts and errors, with the lesson. Mark guesses as guesses."],
   ["Next", "The steps in order. The first can start without having seen this chat."],
@@ -166,7 +188,160 @@ export function noteSection(note: string, title: string): string {
   return (next < 0 ? rest : rest.slice(0, next)).replace(HINT, "").trim();
 }
 
-function entryFor(message: AuditMessage): string {
+const MAIN_GOAL = /^Main goal: (via [^":\n]+: )?["“]([^"“”]+)["”]/;
+
+export interface MainGoal {
+  /** The line as it stands in the note. */
+  line: string;
+  /** The person's words in it. */
+  words: string;
+  /** Whether the line says that the words came through another chat. */
+  relayed: boolean;
+}
+
+/** The line a note's goal section opens with, when it is the marked one. */
+export function mainGoalOf(note: string): MainGoal | null {
+  const [line = ""] = noteSection(note, GOAL).split("\n", 1);
+  const found = MAIN_GOAL.exec(line);
+  if (!found) return null;
+  return { line: line.trim(), words: (found[2] ?? "").trim(), relayed: found[1] !== undefined };
+}
+
+/**
+ * How long "Running" may get before its middle goes to a log, and how much of a section
+ * that grows `noteState` prints. Among the sixteen notes on one machine when this was
+ * set, the section had at most 1,478 characters where it listed what runs, and at least
+ * 6,495 where it had become a journal.
+ */
+export const LONG_SECTION = 4000;
+
+/** Where the entries moved out of a note's "Running" go: a file beside the note. */
+export const runningLogPath = (notePath: string): string =>
+  `${notePath.replace(/\.md$/i, "")}.log.md`;
+
+/** A list item starts here. The lines after it belong to it, indented items as well. */
+const LIST_ITEM = /^(?=(?:[-*]|\d+\.) )/m;
+/** How the entry that says where the middle of "Running" went ends. */
+const LOOK_THERE =
+  " A worker that still runs may be among them: look there before you start one again.";
+/** That entry as this file writes it, with the count so far. A chat may have added to it. */
+const MOVED = new RegExp(
+  `^- Moved to .+?: (\\d+) entries that stood here\\.(?:${LOOK_THERE.replace(/\./g, "\\.")})?`
+);
+
+export interface RunningMove {
+  /** The note, with "Running" shortened when entries moved. */
+  text: string;
+  /** What to append to the log before the note is written; "" when nothing moved. */
+  log: string;
+  /** How many entries moved. */
+  count: number;
+}
+
+/**
+ * Move the middle of an overgrown "Running" out of the note. An entry is a list item
+ * with the lines that belong to it. The entries at the start and at the end stay, as
+ * many as fit, and the first and the last in any case: the newest stands at either
+ * end, depending on the chat. Text before the first entry stays. One entry says where
+ * the rest went, and that a worker that still runs may be among it. What a chat wrote
+ * on or under that entry stays under it.
+ */
+export function moveOldRunning(note: string, logPath: string, now: Date = new Date()): RunningMove {
+  const unchanged = { text: note, log: "", count: 0 };
+  const heading = headingOf(RUNNING).exec(note);
+  if (!heading) return unchanged;
+  const from = heading.index + heading[0].length;
+  const next = note.slice(from).search(/^## /m);
+  const to = next < 0 ? note.length : from + next;
+  const section = note.slice(from, to);
+  // The blank lines before the next section stay where they are, whichever entry is last.
+  const entries = section.trimEnd();
+  // The first part opens with the line break after the heading, so it is never an entry.
+  const [before = "", ...listed] = `${entries}\n`.split(LIST_ITEM);
+  const marker = listed.find((item) => MOVED.test(item));
+  const items = listed.filter((item) => item !== marker);
+  const size = items.reduce((sum, item) => sum + item.length, 0);
+  if (items.length < 3 || size <= LONG_SECTION) return unchanged;
+
+  // What stays: items before `start` and from `end` on.
+  let [start, end] = [1, items.length - 1];
+  let kept = (items[0]?.length ?? 0) + (items[end]?.length ?? 0);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const side of ["start", "end"] as const) {
+      const item = side === "start" ? items[start] : items[end - 1];
+      if (start >= end || item === undefined || kept + item.length > LONG_SECTION) continue;
+      kept += item.length;
+      if (side === "start") start += 1;
+      else end -= 1;
+      grew = true;
+    }
+  }
+
+  const moved = items.slice(start, end);
+  const written = MOVED.exec(marker ?? "");
+  const total = moved.length + Number(written?.[1] ?? 0);
+  const where = `- Moved to ${logPath}: ${total} entries that stood here.${LOOK_THERE}\n`;
+  // Only the sentence this file wrote is replaced. The rest of that entry is the chat's.
+  const rest = (marker ?? "").slice(written?.[0].length ?? 0);
+  let under = "";
+  if (rest.startsWith("\n")) under = rest.slice(1);
+  else if (rest.trim() !== "") under = `  ${rest.trimStart()}`;
+  const body = [before, ...items.slice(0, start), where, under, ...items.slice(end)].join("");
+  return {
+    text:
+      note.slice(0, from) +
+      body.replace(/\n$/, "") +
+      section.slice(entries.length) +
+      note.slice(to),
+    log: `## Moved from "${RUNNING}" on ${messageTime(now.toISOString())}\n\n${moved.join("")}\n`,
+    count: moved.length,
+  };
+}
+
+/** The sections that grow with the work; `noteState` prints their start and end. */
+const GROWING: ReadonlySet<string> = new Set([RUNNING, "Timers", "Learned", "Next"]);
+
+function startAndEnd(text: string, title: string): string {
+  if (text.length <= LONG_SECTION) return text;
+  const [head, tail] = [
+    safeTruncate(text, LONG_SECTION / 2, "head"),
+    safeTruncate(text, LONG_SECTION / 2, "tail"),
+  ];
+  const left = text.length - head.length - tail.length;
+  return `${head}\n[${left} characters of "${title}" left out here]\n${tail}`;
+}
+
+export interface NoteState {
+  /** The twelve sections, ready to print. */
+  text: string;
+  /** The note's other sections, which are not printed, with their size in characters. */
+  unprinted: Array<{ title: string; size: number }>;
+}
+
+/**
+ * What a chat reads of its note after a compaction, in place of the whole file: the
+ * twelve sections, and of those that grow only start and end. The typed messages and
+ * the sections a chat added of its own are named, not printed.
+ */
+export function noteState(note: string): NoteState {
+  const text = SECTIONS.map(([title]) => {
+    const body = noteSection(note, title);
+    const shown = GROWING.has(title) ? startAndEnd(body, title) : body;
+    return `## ${title}\n\n${shown || "(empty)"}\n`;
+  }).join("\n");
+  const printed = new Set(SECTIONS.map(([title]) => headingOf(title).exec(note)?.index));
+  const headings = [...note.matchAll(/^## +(.*)$/gm)];
+  const unprinted = headings.flatMap((heading, at) => {
+    if (printed.has(heading.index)) return [];
+    const end = headings[at + 1]?.index ?? note.length;
+    return [{ title: (heading[1] ?? "").trim(), size: end - heading.index }];
+  });
+  return { text, unprinted };
+}
+
+/** A typed message as it stands in the note: its time, how it came in, and its text. */
+export function typedEntry(message: AuditMessage): string {
   const time = messageTime(message.at);
   const missing = message.text.length - LONGEST_MESSAGE;
   const text =
@@ -261,7 +436,7 @@ export function withTypedMessages(
   const inNote = found ? entriesIn(note.slice(from, to), chatId) : [];
   const inFile = messages.map((message) => ({
     time: messageTime(message.at),
-    line: entryFor(message),
+    line: typedEntry(message),
     message,
   }));
   const noteKeys = new Set(inNote.map(entryKey));
@@ -285,8 +460,10 @@ export function withTypedMessages(
 export interface NoteCheck {
   /** What has to be corrected first; empty when the note is ready. */
   problems: string[];
-  /** The main goal in the person's words. */
+  /** The main goal in the person's words; "" while the note does not mark it. */
   goal: string;
+  /** The marked line the goal section opens with; "" while there is none. */
+  goalLine: string;
   counts: Record<
     | "directions"
     | "relayed"
@@ -334,14 +511,17 @@ function wrote(message: AuditMessage, quote: string): boolean {
   return parts.length > 0 && parts.every((part) => words.includes(` ${part} `));
 }
 
-function goalProblem(goal: string, section: string, messages: readonly AuditMessage[]): string {
-  if (!goal) {
-    const source =
-      messages.length > 0 ? "" : ` None were typed here, so write: via <chat>: "words".`;
-    return `"${GOAL}" needs the person's own words, in "quotes".${source}`;
+function goalProblem(note: string, messages: readonly AuditMessage[]): string {
+  const main = mainGoalOf(note);
+  const relayed = 'Main goal: via <chat>: "words"';
+  if (!main) {
+    const found = firstQuote(noteSection(note, GOAL));
+    const instead = found ? ` Found there instead: "${found}".` : "";
+    const source = messages.length > 0 ? "" : ` None were typed here, so write: ${relayed}.`;
+    return `"${GOAL}" must open with the line: Main goal: "the person's own words".${instead}${source}`;
   }
-  if (quotedFromElsewhere(section) || messages.some((message) => wrote(message, goal))) return "";
-  return `Goal: the person did not type "${goal}" here. Quote exactly, or write: via <chat>: "words".`;
+  if (main.relayed || messages.some((message) => wrote(message, main.words))) return "";
+  return `Goal: the person did not type "${main.words}" here. Quote exactly, or write: ${relayed}.`;
 }
 
 function approvalProblem(approval: string, messages: readonly AuditMessage[]): string {
@@ -359,8 +539,7 @@ function approvalProblem(approval: string, messages: readonly AuditMessage[]): s
 
 /** Is the note complete, and are the words in it the person's? */
 export function checkNote(note: string, messages: readonly AuditMessage[]): NoteCheck {
-  const goalSection = noteSection(note, GOAL);
-  const goal = firstQuote(goalSection);
+  const main = mainGoalOf(note);
   const directions = entries(noteSection(note, "Directions"));
   const approvals = entries(noteSection(note, "Approvals"));
   const requests = entries(noteSection(note, "Open requests"));
@@ -373,7 +552,7 @@ export function checkNote(note: string, messages: readonly AuditMessage[]): Note
   );
   const problems = [
     empty.length > 0 ? `Empty: ${empty.join(", ")}. Write "None." where there is nothing.` : "",
-    goalProblem(goal, goalSection, messages),
+    goalProblem(note, messages),
     ...unplaced.map(
       (entry) =>
         `Direction or request without the time of a message in the note, or "via <chat>: " at its start: ${entry}`
@@ -382,7 +561,8 @@ export function checkNote(note: string, messages: readonly AuditMessage[]): Note
   ];
   return {
     problems: problems.filter(Boolean),
-    goal,
+    goal: main?.words ?? "",
+    goalLine: main?.line ?? "",
     counts: {
       directions: directions.length,
       relayed: directions.filter(fromElsewhere).length,
@@ -390,7 +570,7 @@ export function checkNote(note: string, messages: readonly AuditMessage[]): Note
       requests: requests.length,
       promises: count("Promised to other chats"),
       waiting: count("Waiting for the person"),
-      running: count("Running"),
+      running: entries(noteSection(note, RUNNING)).filter((entry) => !MOVED.test(entry)).length,
       timers: count("Timers"),
     },
   };
@@ -401,9 +581,17 @@ export function checkNote(note: string, messages: readonly AuditMessage[]): Note
  * on a phone, and a long paste may arrive as an ordinary message, so that no command
  * runs. The script finds the note by the chat's id. Script and skill are named by
  * path, because a chat that was running before the skill came does not know its name.
+ * It names the `state` command and not the note's file: a read of a large note is
+ * cut off, so that its end is never seen.
  */
 export function compactLine(checkout: string): string {
-  const path = (file: string) =>
-    /\s/.test(checkout) ? `"${checkout}/${file}"` : `${checkout}/${file}`;
-  return `/compact Drafted by an agent, permits nothing new. Keep the person's exact words, limits, open requests and ids. Afterwards, before anything else, run: bun ${path("scripts/compact-note.ts")} - read the whole note it names, then follow part "After" in ${path(".claude/skills/smart-compact/SKILL.md")}`;
+  return `/compact Drafted by an agent, permits nothing new. Keep the person's exact words, limits, open requests and ids. Afterwards, before anything else, run: ${noteCommand(checkout)} state - then follow part "After" in ${inCheckout(checkout, ".claude/skills/smart-compact/SKILL.md")}`;
 }
+
+/** A file of a checkout, in quotes when the path has a space, as a shell needs it. */
+const inCheckout = (checkout: string, file: string): string =>
+  /\s/.test(checkout) ? `"${checkout}/${file}"` : `${checkout}/${file}`;
+
+/** The note script of a checkout, ready to run; a command such as `state` follows it. */
+export const noteCommand = (checkout: string): string =>
+  `bun ${inCheckout(checkout, "scripts/compact-note.ts")}`;
