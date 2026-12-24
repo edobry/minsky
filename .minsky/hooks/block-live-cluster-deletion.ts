@@ -320,38 +320,50 @@ function minskyArguments(program: string, words: readonly string[]): string[] | 
 
 /** The exec tool's name as `mcp call` takes it. */
 const EXEC_TOOL = /session[._]exec$/;
-/** Options whose value is part of the command that runs. */
-const CARRIES_COMMAND = /^--(?:arg|tool-arg|child-command|child-args)(?:=|$)/;
-/** Options whose value is not. */
-const NOT_COMMAND = /^--(?:task|session-id|repo|timeout|tool-name)$/;
-
 /**
- * The command a form of Minsky's command line runs (`session exec`, `mcp call`
- * of the exec tool, `mcp proxy`), or `null`. It takes the whole rest of the
- * line, so that nothing has to be singled out.
+ * The words after `session exec`, or those of `mcp call` of the exec tool and of
+ * `mcp proxy`, or `null` for a form of Minsky's command line that runs nothing.
  */
-function minskyCommand(args: readonly string[]): string | null {
+function wordsOfRunForm(args: readonly string[]): string[] | null {
   const exec = args.findIndex((w, i) => w === "exec" && /^sess(?:ion)?$/.test(args[i - 1] ?? ""));
-  let tail: readonly string[];
-  if (exec !== -1) tail = args.slice(exec + 1);
-  else if (args[0] !== "mcp") return null;
-  else if (args[1] === "proxy") tail = args.slice(2);
-  else if (args.some((w) => EXEC_TOOL.test(w))) {
-    tail = args.slice(2).filter((w) => !EXEC_TOOL.test(w));
-  } else return null;
-  return tail
-    .filter((w, i) => !NOT_COMMAND.test(w) && !NOT_COMMAND.test(tail[i - 1] ?? ""))
-    .map((w) => w.replace(CARRIES_COMMAND, "").replace(/^command=/, ""))
-    .filter(Boolean)
-    .join(" ");
+  if (exec !== -1) return args.slice(exec + 1);
+  const forwards = args[1] === "proxy" || args.some((w) => EXEC_TOOL.test(w));
+  return args[0] === "mcp" && forwards ? args.slice(2).filter((w) => !EXEC_TOOL.test(w)) : null;
 }
 
-/** The command text a shell, `eval` or Minsky's command line is given to run, or `null`. */
-function payloadOf(program: string, words: readonly string[]): string | null {
+/** A word without the `--name=` or `command=` that introduces a value. */
+function valueOf(word: string): string {
+  return word.replace(/^(?:--[\w-]+=)?(?:command=)?/, "");
+}
+
+/**
+ * Every text that could be the command such a form runs. Which options it takes
+ * is not known here, so the line is read from each of its words on, and from
+ * each value given with `=`.
+ */
+function possibleCommands(tail: readonly string[]): string[] {
+  const values = tail.map(valueOf);
+  return tail.flatMap((_, i) => [
+    tail.slice(i).join(" "),
+    [values[i], ...tail.slice(i + 1)].join(" "),
+    values.slice(i).join(" "),
+  ]);
+}
+
+/**
+ * The command texts a shell, `eval` or Minsky's command line is given to run, or
+ * `null` when this command is given none.
+ */
+function payloadsOf(program: string, words: readonly string[]): string[] | null {
   const rest = words.slice(programAt(words).start);
-  if (program === "eval") return rest.slice(1).join(" ");
+  if (program === "eval") return [rest.slice(1).join(" ")];
   const minsky = minskyArguments(program, words);
-  return minsky === null ? shellPayloadOf(program, rest) : minskyCommand(minsky);
+  if (minsky !== null) {
+    const tail = wordsOfRunForm(minsky);
+    return tail === null ? null : [...new Set(possibleCommands(tail))];
+  }
+  const payload = shellPayloadOf(program, rest);
+  return payload === null ? null : [payload];
 }
 
 /** Programs whose arguments are text: they print it, search for it or commit it. */
@@ -451,7 +463,7 @@ function carriesDeletion(segment: string): boolean {
   const words = shellWords(segment);
   const { program } = programAt(words);
   // A shell's own payload is read by itself.
-  if (takesText(program, words) || payloadOf(program, words) !== null) return false;
+  if (takesText(program, words) || payloadsOf(program, words) !== null) return false;
   const text = outsideSingleQuotes(segment);
   const has = (word: string) => new RegExp(`(?<![\\w.-])(?:${word})(?![\\w./-])`).test(text);
   const deletes =
@@ -486,9 +498,10 @@ export function findLiveClusterDeletion(command: string, depth = 0): ClusterDele
           : removesBackupProject(args, words);
       if (refused) return { segment, needsProfile: false };
     } else if (depth < MAX_NESTING) {
-      const payload = payloadOf(program, words);
-      const nested = payload === null ? null : findLiveClusterDeletion(payload, depth + 1);
-      if (nested) return nested;
+      for (const payload of payloadsOf(program, words) ?? []) {
+        const nested = findLiveClusterDeletion(payload, depth + 1);
+        if (nested) return nested;
+      }
     }
   }
   const unread = segmentsOf(text, INNER_SEPARATORS).find(

@@ -144,6 +144,14 @@ const REFUSED: readonly string[] = [
   "python3 -c \"import os; os.system('minikube delete --all')\"",
   'ssh localhost "cd /tmp;docker stop local-minsky"',
   'su -c "(docker rm -f local-minsky)"',
+  // fourth review: whatever stands in front of the command
+  'minsky session exec --task=mt#1 "minikube delete"',
+  'minsky session exec --sessionId x "minikube delete"',
+  'minsky session exec --timeout=5 "docker rm -f local-minsky"',
+  'minsky session exec --foo bar "docker system prune -f"',
+  'minsky session exec "minikube delete" --task mt#1',
+  'minsky mcp call session_exec --arg=command="minikube delete"',
+  'minsky mcp proxy --child-command=docker --child-args="rm -f local-minsky"',
 ];
 
 const ALLOWED: readonly string[] = [
@@ -219,6 +227,13 @@ const ALLOWED: readonly string[] = [
   // third review
   'minsky session exec --task mt#1 "minikube profile list"',
   'minsky mcp call tasks_create --arg title="refuse minikube delete --all"',
+  // fourth review
+  'minsky session exec --task mt#1 "bun test"',
+  'minsky session exec --task=mt#1 "minikube delete -p gitops-migrate"',
+  'minsky session exec --task mt#1 "minikube delete -p gitops-migrate"',
+  'minsky session exec --task mt#1 "docker logs local-minsky"',
+  'minsky session exec "minikube delete -p gitops-migrate" --timeout=5',
+  'minsky tasks create --title "refuse minikube delete --all"',
 ];
 
 describe("findLiveClusterDeletion", () => {
