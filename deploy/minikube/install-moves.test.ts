@@ -52,6 +52,8 @@ class PretendDocker {
   unreadable = "";
   /** Names that images have on the Mac. All installations share them. */
   tags = new Set<string>();
+  /** Images in the nodes, as "node name", and whether the node must keep them. */
+  loaded = new Map<string, boolean>();
   /** Everything that was changed, and after how many changes the command is cut off. */
   changes: string[] = [];
   cut?: { at: number; before: boolean };
@@ -120,6 +122,7 @@ class PretendDocker {
     if (has("docker volume inspect")) return this.volumes.get(name)?.label ?? "";
     if (has("docker image inspect")) return name.includes("other") ? OTHER_IMAGE_ID : IMAGE_ID;
     if (has("docker image ls")) return this.tags.has(name) ? "an id" : "";
+    if (has("crictl inspecti")) return this.loaded.get(`${argv[2]} ${name}`)?.toString();
     if (has("docker system df")) return JSON.stringify([{ Name: "old-volume", Size: "16GB" }]);
     if (has("du -s --block-size=1")) return `${16e9}\n${this.freeGib * 1024 ** 3}`;
     if (has("df --output=avail")) return `Avail\n${this.freeGib * 1024 ** 3}`;
@@ -156,7 +159,9 @@ class PretendDocker {
     if (has("docker tag")) this.tags.add(name);
     else if (has("docker image rm")) for (const tag of argv.slice(3)) this.tags.delete(tag);
     // Loading an image into a cluster.
-    else if (argv[0] === "/bin/bash") return;
+    else if (argv[0] === "/bin/bash") this.loaded.set(`${name} ${argv.at(-2)}`, false);
+    else if (has("images label"))
+      for (const image of this.loaded.keys()) this.loaded.set(image, true);
     else if (has("launchctl bootout")) this.alarm = false;
     else if (has("docker rename")) {
       const container = this.containers.get(argv[2]);
