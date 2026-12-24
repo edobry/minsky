@@ -3,9 +3,17 @@
  * after it, or why the page cannot say which level runs out first. An order between the two
  * weeks is said only when their ranges allow it.
  */
-import { RESET_WORDS, UNREAD, resetUnread, type PaceRead } from "./conductor-plan";
+import {
+  RESET_WORDS,
+  UNREAD,
+  resetUnread,
+  type LevelId,
+  type PaceRead,
+  type WhenAt,
+} from "./conductor-plan";
 import { levelOf, readLevel, scenarioOf, type VerdictPoint } from "./conductor-plan-facts";
 import {
+  duration,
   isGap,
   moment,
   momentLong,
@@ -56,6 +64,36 @@ function overlapWords(overlap: Overlap, renews: string | null, clock: Clock): st
   return parts;
 }
 
+const MINUTE = 60_000;
+/** A time cut to the minute it is shown as, so that a gap agrees with the times on the page. */
+const shownMinute = (ms: number) => Math.floor(ms / MINUTE) * MINUTE;
+
+/**
+ * How far the whole forecast range lies before or after the time the plan in force aims to have
+ * the level used up. Null when the range is open or holds that time: no order can be said.
+ */
+function gapToTarget(
+  plan: PaceRead["plan"],
+  level: LevelId,
+  range: WhenAt,
+  clock: Clock
+): string | null {
+  if (plan.state !== "active" || range.open) return null;
+  const target = plan.targets.find((item) => item.level === level && item.percent >= 100);
+  if (!target) return null;
+  const aim = shownMinute(target.at);
+  const earliest = shownMinute(range.earliest);
+  const latest = shownMinute(range.latest);
+  let gaps: [shortest: number, longest: number];
+  let order: "earlier" | "later";
+  if (latest < aim) [gaps, order] = [[aim - latest, aim - earliest], "earlier"];
+  else if (earliest > aim) [gaps, order] = [[earliest - aim, latest - aim], "later"];
+  else return null;
+  const [shortest, longest] = gaps.map(duration);
+  const gap = shortest === longest ? shortest : `${shortest} to ${longest}`;
+  return `The plan sets that for ${moment(target.at, clock)}; at this pace it comes ${gap} ${order}.`;
+}
+
 /** Whether the run-out is the plan's intent, and what happens after it. */
 export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): string[] {
   const first = read.endsFirst.known ? read.endsFirst.value : null;
@@ -72,12 +110,15 @@ export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: C
   const planned =
     "targets" in plan &&
     plan.targets.some((target) => target.level === level && target.percent >= 100);
-  let intent = planned ? "That is planned." : "The plan does not set that.";
-  if (plan.state === "unread") intent = `Whether the plan sets that is ${unknownWith(UNREAD)}.`;
-  const parts = [intent];
   const shared = readLevel(read, "shared-week");
   const renews = shared ? momentLong(shared.renewsAt, clock) : null;
   const overlap = level === first ? overlapOf(read) : null;
+  // With both weeks' times overlapping, or a level already at its end, no gap is said.
+  const stated = overlap || runsOut?.level !== level ? null : runsOut.range;
+  let intent = planned ? "That is planned." : "The plan does not set that.";
+  if (planned && stated) intent = gapToTarget(plan, level, stated, clock) ?? intent;
+  if (plan.state === "unread") intent = `Whether the plan sets that is ${unknownWith(UNREAD)}.`;
+  const parts = [intent];
   if (overlap) {
     // "The reset is due now" claims no order; "comes next" would.
     const due = read.reset.state === "now" ? RESET_WORDS.now.next : null;
