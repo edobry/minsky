@@ -44,8 +44,15 @@ import {
   type TypedAnswerVerdict,
 } from "@minsky/domain/ask/typed-answer";
 import type { AnswerPath, Ask } from "@minsky/domain/ask/types";
+import {
+  asksTheWordsMayAnswer,
+  noticeOfAnotherAsk,
+  type AskTheWordsMayAnswer,
+} from "@minsky/domain/ask/word-of-another-ask";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { chatReader, machineChatFileIo } from "@minsky/domain/principal-words/chat-file";
 import { detectAgentHarness } from "@minsky/domain/runtime/harness-detection";
+import { log } from "@minsky/shared/logger";
 import { z } from "zod";
 
 export const OPERATOR = "operator";
@@ -179,6 +186,13 @@ export type RespondToAskResult = {
   recorded?: false;
   /** Why nothing was recorded. */
   refusal?: TypedAnswerRefusal | "asker-answers-itself";
+  /** The part of his whole message that kept it from being recorded, when one part did. */
+  blockedBy?: string;
+  /**
+   * The other open asks of the chat that part may belong to, when his message holds a word of
+   * their options. The notice then gives the one question to put to him for all of them.
+   */
+  mayAnswer?: { id: string; shortId?: string; title: string; word: string }[];
 };
 
 /**
@@ -416,6 +430,32 @@ async function lookUp(
   }
 }
 
+type Refused = Extract<TypedAnswerVerdict, { accepted: false }>;
+
+/**
+ * The other asks of the chat that the part in the way of a refused answer may belong to.
+ *
+ * Asked only after the refusal stands, with one query, and it changes nothing but the words of
+ * the notice. When the asks cannot be read, none are named and the plain refusal is returned.
+ */
+async function otherAsksMeant(
+  repo: AskRepository,
+  ask: Ask,
+  chat: string,
+  blocked: NonNullable<Refused["blocked"]>
+): Promise<AskTheWordsMayAnswer[]> {
+  try {
+    const waiting = await repo.listByState("suspended");
+    return asksTheWordsMayAnswer(ask, blocked.message, chat, waiting, blocked.at);
+  } catch (err) {
+    log.warn("asks.respond: the chat's other open asks could not be read", {
+      askId: ask.id,
+      error: getLoggableErrorSummary(err),
+    });
+    return [];
+  }
+}
+
 /**
  * Record an answer the operator typed in a chat, if Minsky finds his words there.
  *
@@ -437,16 +477,35 @@ export async function respondWithTypedWords(
     );
   }
   const request = { ...params, chat: params.chat.trim() };
-  const open = (verdict: Extract<TypedAnswerVerdict, { accepted: false }>): RespondToAskResult => ({
-    ask,
-    recorded: false,
-    refusal: verdict.refusal,
-    notice: `Nothing was recorded and the ask is still open. ${verdict.why}${
-      verdict.searched === undefined
-        ? ""
-        : ` Searched: ${verdict.searched} message(s) a person sent in chat ${request.chat}.`
-    }`,
-  });
+  const open = (verdict: Refused, others: AskTheWordsMayAnswer[] = []): RespondToAskResult => {
+    const { blocked } = verdict;
+    // The refusal stands either way. With another ask in question, only its reason is worded anew.
+    const why =
+      blocked && others.length > 0
+        ? `${noticeOfAnotherAsk(ask, blocked.by, others)}\n${blocked.read}`
+        : verdict.why;
+    return {
+      ask,
+      recorded: false,
+      refusal: verdict.refusal,
+      ...(blocked ? { blockedBy: blocked.by } : {}),
+      ...(others.length > 0
+        ? {
+            mayAnswer: others.map((other) => ({
+              id: other.ask.id,
+              ...(other.ask.shortId ? { shortId: other.ask.shortId } : {}),
+              title: other.ask.title,
+              word: other.word,
+            })),
+          }
+        : {}),
+      notice: `Nothing was recorded and the ask is still open. ${why}${
+        verdict.searched === undefined
+          ? ""
+          : ` Searched: ${verdict.searched} message(s) a person sent in chat ${request.chat}.`
+      }`,
+    };
+  };
 
   const early = checkTheRequest(ask, request);
   if ("accepted" in early) return open(early);
@@ -463,7 +522,10 @@ export async function respondWithTypedWords(
     waited += everyMs;
     verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
   }
-  if (!verdict.accepted) return open(verdict);
+  if (!verdict.accepted) {
+    const { blocked } = verdict;
+    return open(verdict, blocked ? await otherAsksMeant(repo, ask, request.chat, blocked) : []);
+  }
 
   // The look can take most of a minute. Read the ask again right before the
   // write: if it was changed or closed meanwhile, his words were judged against
