@@ -44,7 +44,8 @@ const COMPILE_REPORT_FILE_ENV = "COMPILE_REPORT_FILE";
  * registered with 90s. The limits of what runs before the measurement add up to 56s: the git
  * lookups that resolve the target and the repository (2 x 3s, 3 x 5s), the pull request (10s)
  * and its file list (15s), and the merge-base (10s). With this limit the sum is 76s, so a
- * measurement that runs out of time still answers with a denial instead of being ended.
+ * measurement that runs out of time still answers with a denial instead of being ended. A second
+ * ask of GitHub adds up to 10s: the gate then shortens the asks after it.
  */
 export const MEASURE_LIMIT_MS = 20_000;
 

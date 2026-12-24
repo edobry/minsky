@@ -1145,13 +1145,24 @@ describe(`${REVIEW_GATE}: refuses when it has no pull request to check`, () => {
       expect(permissionDecisionReason).toContain(part);
   });
 
-  test.each([EVIDENCE_GATE, "require-deploy-verification-before-merge", GROWTH_GATE, OOB_GATE])(
-    "%s: does not refuse as well",
+  const OTHER_GATES = [EVIDENCE_GATE, "require-deploy-verification-before-merge", GROWTH_GATE];
+
+  test.each([...OTHER_GATES, OOB_GATE])(
+    "%s: does not refuse as well when there is none",
     (gate) => {
-      for (const task of ["mt#9", "mt#503"]) {
-        const { entries } = runGate(gate, hookInput({ task }, shellRepo));
-        expect(entries[0]?.decision).not.toBe("deny");
-      }
+      const { entries } = runGate(gate, hookInput({ task: "mt#9" }, shellRepo));
+      expect(entries[0]?.decision).not.toBe("deny");
     }
   );
+
+  // mt#6355: three of them refuse what GitHub did not answer about. The out-of-band guard does not.
+  test.each(OTHER_GATES)("%s: refuses when GitHub could not be asked", (gate) => {
+    const { entries } = runGate(gate, hookInput({ task: "mt#503" }, shellRepo));
+    expect(entries[0]).toMatchObject({ decision: "deny", guardOutcome: "crashed" });
+  });
+
+  test(`${OOB_GATE}: does not refuse when GitHub could not be asked`, () => {
+    const { entries } = runGate(OOB_GATE, hookInput({ task: "mt#503" }, shellRepo));
+    expect(entries[0]?.decision).not.toBe("deny");
+  });
 });
