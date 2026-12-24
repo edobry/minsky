@@ -31,7 +31,7 @@ const at = (minute: number) => START + minute * MINUTE;
 const FOLDER = 10.5e6;
 const LEAK = "minsky-test-state";
 
-const LOW = "Minsky: this Mac's disk is nearly full";
+const LOW = "Minsky: less than 100 GiB are free on this Mac's disk";
 const FALLING = "Minsky: this Mac's disk is filling fast";
 const TEMP = "Minsky: this Mac's temp folder is growing fast";
 const UNREAD = "Minsky: this Mac's disk cannot be read";
@@ -111,7 +111,7 @@ describe("free space", () => {
     expect(sent[0]?.message).toContain("375 GiB are free on this Mac's disk, 25 GiB less than 42");
     expect(sent[0]?.message).toContain("most of it in minsky-test-state (0 MiB), tmp (0 MiB)");
     expect(sent[1]?.message).toContain("292 GiB are free");
-    expect(state.told).toEqual([]);
+    expect(state.told).toEqual({});
   });
 
   test("a slow fall and a slowly growing temp folder are not reported", () => {
@@ -161,6 +161,29 @@ describe("free space", () => {
   });
 });
 
+describe("each problem has its own end", () => {
+  test("a second leak is reported while little space stays free", () => {
+    // 95 GiB stay free, so that problem lasts. The temp folder grows, stops and grows again.
+    const burst = (minute: number) => (minute < 10 || minute >= 40 ? 9 * GIB : 0);
+    const { titles } = run(minutes(0, 60, () => 95, burst));
+    expect(titles).toEqual([LOW, TEMP, TEMP]);
+  });
+
+  test("good looks from before a sleep do not count after it", () => {
+    const told = run(minutes(0, 2, (minute) => 300 - minute * 30));
+    const quiet = (from: number, count: number) => minutes(from, count, () => 270);
+    const woken = run([...quiet(70, 4), ...quiet(610, 4)], told.state);
+    expect(woken.titles).toEqual([]);
+    expect(run(quiet(614, 1), woken.state).titles).toEqual([AGAIN]);
+  });
+
+  test("a rise of free space sends nothing", () => {
+    // As on 2026-12-23, when the temp folder was cleaned up on purpose.
+    const rise = [...minutes(0, 10, () => 183), ...minutes(10, 70, () => 274)];
+    expect(run(rise).titles).toEqual([]);
+  });
+});
+
 describe("a reading that failed", () => {
   const failedFree = (minute: number): Reading => ({ at: at(minute), failed: { free: "EIO" } });
   const failedTemp = (minute: number): Reading => ({
@@ -181,7 +204,7 @@ describe("a reading that failed", () => {
     expect(told.titles).toEqual([TEMP]);
     const unread = run([failedTemp(10), ...minutes(11, 4, () => 300)], told.state);
     expect(unread.titles).toEqual([]);
-    expect(unread.state).toMatchObject({ told: ["temp"], good: 0 });
+    expect(unread.state.told).toEqual({ temp: 0 });
     // And a free space that cannot be read is not a fall to nothing.
     expect(run([...minutes(0, 5, () => 300), failedFree(5)]).titles).toEqual([]);
   });
@@ -288,6 +311,17 @@ describe("a real folder that fills", () => {
     await expect(readTemp(folder, Date.now(), 0)).rejects.toThrow("took longer than 0 s");
   });
 
+  test("an entry that is gone is left out, and any other error fails the reading", async () => {
+    const failing = (code: string) => () => {
+      throw Object.assign(Error(`${code}: lstat`), { code });
+    };
+    const now = Date.now();
+    expect(await readTemp(folder, now, 30_000, failing("ENOENT"))).toMatchObject({ born: 0 });
+    await expect(readTemp(folder, now, 30_000, failing("EIO"))).rejects.toThrow(
+      /^The entry (leak-fixture|other) could not be dated: EIO/
+    );
+  });
+
   test("a folder that cannot be read is logged as failed and sends nothing", async () => {
     const other = join(home, "second");
     const silent = join(home, "silent.jsonl");
@@ -296,7 +330,7 @@ describe("a real folder that fills", () => {
     expect(reading.failed.temp).toContain("ENOENT");
     expect(reading.temp).toBeUndefined();
     expect(() => statSync(silent)).toThrow();
-    expect(lines(join(other, "alarm", "disk.json"))[0]).toMatchObject({ good: 0, told: [] });
+    expect(lines(join(other, "alarm", "disk.json"))[0]).toMatchObject({ told: {} });
   });
 });
 

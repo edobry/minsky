@@ -28,6 +28,7 @@ import {
   say,
   SECOND,
   sender,
+  SLEPT,
   WAITING,
   type Message,
   type Outbox,
@@ -56,7 +57,8 @@ export type Limits = typeof LIMITS;
 /** A reported problem is over only this far on the good side of its limit. */
 const CLEAR = 0.2;
 
-const LOW = "Minsky: this Mac's disk is nearly full";
+const low = (limits: Limits) =>
+  `Minsky: less than ${size(limits.floor)} are free on this Mac's disk`;
 const FALLING = "Minsky: this Mac's disk is filling fast";
 const TEMP = "Minsky: this Mac's temp folder is growing fast";
 const UNREAD = "Minsky: this Mac's disk cannot be read";
@@ -97,15 +99,22 @@ export function stem(name: string): string {
 /**
  * What a series of readings says, oldest first. The last one is now, and only readings of the
  * hour before it count, by their own times: a gap such as a sleep is never taken for an hour.
- * `unread` names what the newest reading could not tell. That is no finding, and never "fine".
+ * `unread` names what the newest reading could not tell. That is no finding, and never "fine":
+ * `unsure` lists the problems it cannot speak for, and none of those ends by it.
  */
 export function judge(readings: Reading[], told: string[] = [], limits: Limits = LIMITS) {
   const now = readings.at(-1);
-  if (!now) return { findings: [], unread: null, summary: "" };
+  if (!now) return { findings: [], unread: null, unsure: [], summary: "" };
   const recent = readings.filter((one) => one.at <= now.at && now.at - one.at <= HOUR);
   const tries = recent.filter((one) => one.temp || one.failed?.temp);
   const temp = tries.at(-1)?.temp;
-  const unread = now.failed?.free ?? tries.at(-1)?.failed?.temp ?? null;
+  const tempFailed = tries.at(-1)?.failed?.temp;
+  const unread = now.failed?.free ?? tempFailed ?? null;
+  const unsure = [
+    ...(now.failed?.free ? ["low", "falling"] : []),
+    ...(tempFailed ? ["temp"] : []),
+    ...(unread ? ["unread"] : []),
+  ];
 
   const top = recent.reduce((best, one) => ((one.free ?? -1) >= (best.free ?? -1) ? one : best));
   const fell = now.free === undefined || top.free === undefined ? 0 : top.free - now.free;
@@ -135,30 +144,26 @@ export function judge(readings: Reading[], told: string[] = [], limits: Limits =
   const lasts = (tried: Reading[], count: number, part: "free" | "temp") =>
     tried.length >= count && tried.slice(-count).every((one) => one.failed?.[part]);
 
-  if (now.free !== undefined && now.free < limit("low", limits.floor, 1))
-    find("low", LOW, `Less than ${size(limits.floor)} are free. `);
+  if (now.free !== undefined && now.free < limit("low", limits.floor, 1)) find("low", low(limits));
   if (fell >= limit("falling", limits.fall, -1)) find("falling", FALLING);
   if (temp && temp.bytes >= limit("temp", limits.tempGrowth, -1)) find("temp", TEMP);
   if (lasts(recent, LOOKS, "free") || lasts(tries, TEMP_TRIES, "temp"))
     find("unread", UNREAD, `Nobody can tell whether it fills: ${unread}. `);
-  return { findings, unread, summary };
+  return { findings, unread, unsure, summary };
 }
 
 export type DiskState = Outbox & {
   /** The readings of the last hour, oldest first. */
   readings: Reading[];
-  /** The keys that were reported and are not over. */
-  told: string[];
+  /** The problems that were reported and are not over, each with its good looks in a row. */
+  told: Record<string, number>;
   since: number | null;
-  /** Looks without any finding and without a failed reading, in a row. */
-  good: number;
 };
 
 export const FRESH: DiskState = {
   readings: [],
-  told: [],
+  told: {},
   since: null,
-  good: 0,
   outbox: [],
   tries: 0,
   triedAt: 0,
@@ -169,26 +174,33 @@ export function note(before: DiskState, reading: Reading, limits: Limits = LIMIT
   const readings = [...before.readings, reading].filter(
     (one) => one.at <= reading.at && reading.at - one.at <= HOUR
   );
-  const { findings, unread, summary } = judge(readings, before.told, limits);
-  const state = { ...before, readings, told: [...before.told], outbox: [...before.outbox] };
+  const { findings, unsure, summary } = judge(readings, Object.keys(before.told), limits);
+  // Good looks from before a sleep say nothing about now. A reported problem stays reported.
+  const last = before.readings.at(-1);
+  const slept = last !== undefined && reading.at - last.at > SLEPT;
+  const told: Record<string, number> = {};
+  const state = { ...before, readings, told, outbox: [...before.outbox] };
   const queue = (message: Message) => {
     state.outbox.push(message);
     if (state.outbox.length > WAITING) state.outbox.shift();
   };
+  const found = new Set(findings.map((finding) => finding.key));
   for (const finding of findings) {
-    if (state.told.includes(finding.key)) continue;
-    state.told.push(finding.key);
+    if (finding.key in before.told) continue;
     state.since ??= reading.at;
     queue({ title: finding.title, message: finding.text });
   }
-  // A reading that failed is no problem yet, and it is not a good look either.
-  if (findings.length || unread) return { ...state, good: 0 };
-
-  state.good = before.good + 1;
-  if (state.told.length && state.good >= LOOKS) {
+  // Each problem ends by itself, so that it is reported again when it comes back while
+  // another one lasts. A reading that cannot speak for a problem is no good look at it.
+  for (const key of new Set([...Object.keys(before.told), ...found])) {
+    const good =
+      found.has(key) || unsure.includes(key) ? 0 : (slept ? 0 : (before.told[key] ?? 0)) + 1;
+    if (good < LOOKS) told[key] = good;
+  }
+  if (Object.keys(before.told).length && !Object.keys(told).length) {
     const from = clock(state.since ?? reading.at);
     queue({ title: AGAIN, message: `It was not from ${from} to ${clock(reading.at)}. ${summary}` });
-    Object.assign(state, { told: [], since: null });
+    state.since = null;
   }
   return state;
 }
@@ -221,18 +233,25 @@ function tempFolder(): string {
  * What the entries of `folder` hold that were made within the last hour. Only those are sized:
  * `du` over the whole folder takes about a minute. It throws when it cannot tell in time.
  */
-export async function readTemp(folder: string, nowMs: number, longest = TEMP_LIMIT): Promise<Temp> {
+export async function readTemp(
+  folder: string,
+  nowMs: number,
+  longest = TEMP_LIMIT,
+  dated: (path: string) => { birthtimeMs: number; ctimeMs: number } = lstatSync
+): Promise<Temp> {
   const started = Date.now();
   const names = readdirSync(folder);
   const born = names.filter((name, index) => {
     if (index % 1000 === 0 && Date.now() - started > LIST_LIMIT)
       throw Error(`Dating ${names.length} entries took longer than ${LIST_LIMIT / SECOND} s`);
     try {
-      const entry = lstatSync(join(folder, name));
+      const entry = dated(join(folder, name));
       return (entry.birthtimeMs || entry.ctimeMs) > nowMs - HOUR;
-    } catch {
-      // intentional-swallow: the entry went away after the listing.
-      return false;
+    } catch (error) {
+      // Only an entry that went away after the listing is left out. A date needs nothing of the
+      // entry itself, so any other error is trouble with the folder, and the reading fails.
+      if ((error as { code?: unknown }).code === "ENOENT") return false;
+      throw Error(`The entry ${stem(name)} could not be dated: ${reason(error)}`, { cause: error });
     }
   });
   const late = () =>
@@ -309,8 +328,8 @@ export async function look(home: string, options: LookOptions = {}) {
   const changed = failure !== JSON.stringify(before.readings.at(-1)?.failed ?? null);
   if (changed) say(reading.failed ? `A reading failed: ${failure}` : "The readings work again");
   if (due || changed) await log(join(directory, "disk-readings.jsonl"), reading);
-  if (state.told.join() !== before.told.join())
-    say(`Found: ${state.told.join(" ") || "nothing wrong"}`);
+  const found = (one: DiskState) => Object.keys(one.told).sort().join(" ");
+  if (found(state) !== found(before)) say(`Found: ${found(state) || "nothing wrong"}`);
   const keep = keeper<DiskState>(stateFile);
   await keep(state);
   await deliver(state, now, sender(options.standIn), keep);

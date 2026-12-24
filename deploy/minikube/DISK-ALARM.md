@@ -36,13 +36,15 @@ is ended and counts as failed.
 
 | Problem                                             | Begins at                                   | Is over at           |
 | --------------------------------------------------- | ------------------------------------------- | -------------------- |
-| Little space is free                                | under 100 GiB                               | 120 GiB or more      |
+| Less than 100 GiB are free                          | under 100 GiB                               | 120 GiB or more      |
 | Free space fell fast within an hour                 | by 25 GiB or more                           | by less than 20 GiB  |
 | New entries of the temp folder, an hour old at most | hold 5 GiB or more                          | hold less than 4 GiB |
 | The disk cannot be read                             | 5 minutes, or 3 readings of the temp folder | it can be read again |
 
-A message goes out at the first look that finds its problem. All is fine again after five looks
-in a row without any problem and without a failed reading.
+A message goes out at the first look that finds its problem. Each problem ends by itself, after
+five looks in a row that could have found it and did not. So a second leak is reported again
+while, for example, little space stays free. "Fine again" comes once, when no problem is left.
+Looks from before a sleep of the Mac are not counted after it.
 
 **Where the numbers come from.** 100 GiB is about half of what was free on 2026-12-23 (198 GiB).
 The worst hour of that night wrote about 36 GB, and its second hour, with 879 folders, about 9 GB:
@@ -61,7 +63,11 @@ are compared, so a Mac that slept for nine hours is not taken to have lost its s
 message says over how many minutes the space fell.
 
 **A reading that fails** is written to the log as failed. It is not a fall, not growth, and not a
-good look: it ends no problem. Readings that keep failing are a problem of their own.
+good look: it ends no problem that it could not have seen. Readings that keep failing are a
+problem of their own. An entry that goes away while the temp folder is read is left out. Any other
+error on an entry's date fails the whole reading and names the entry: the date needs nothing of
+the entry itself, so such an error means trouble with the folder, and leaving the entry out would
+count it as no growth.
 
 ## The log
 
@@ -81,6 +87,11 @@ so it holds one to two weeks and never more than 1 MiB. The state is in `<home>/
 - **This job itself.** macOS starts it every minute. If it is unloaded, or the checkout it runs
   from or `bun` is moved, nothing says so. The newest line of the log shows when it last read.
 - **Deleting.** The message only tells.
+- **What `du` cannot read inside a new entry.** It is not counted.
+- **A Mac without the cluster.** This is one of the cluster's Mac jobs, although it watches the
+  Mac. `handback` and `remove` of `install.ts` take all of them away, this one too, and after a
+  handback the database still lies on this Mac. `bun install.ts jobs --execute` puts the jobs
+  back, all three together: there is no command for this one alone.
 - **A message can arrive twice, the phone channel can be unreachable, the disk can be completely
   full:** as for the [backup's warnings](BACKUP-ALARM.md).
 
