@@ -15,6 +15,7 @@ import { classifyRuleType, RuleType } from "../../rules/rule-classifier";
 import type { Rule } from "../../rules/types";
 import type { MinskyCompileTarget, MinskyTargetOptions, MinskyCompileFsDeps } from "../types";
 import { evaluateSizeBudget } from "../size-budget";
+import { loadShortText, readShortTextSetting, type ReadShortTextSetting } from "../short-text";
 import { DEFAULT_AGENTS_MD_SIZE_BUDGET } from "../agents-md-size-budget";
 import type { MinskyMonolithicCompileResult } from "../size-budget-report";
 import {
@@ -151,10 +152,11 @@ export function buildContent(
   return { content: lines.join("\n"), rulesIncluded, rulesSkipped };
 }
 
-/** Build the agents.md target, injecting fs/dynamicImport/skip-log for tests. */
+/** Build the agents.md target, injecting fs/dynamicImport/skip-log/setting for tests. */
 function makeAgentsMdTarget(
   dynamicImport?: DynamicImportFn,
-  onSkip?: SkipLogFn
+  onSkip?: SkipLogFn,
+  readShortText: ReadShortTextSetting = readShortTextSetting
 ): MinskyCompileTarget {
   return {
     id: "agents.md",
@@ -185,10 +187,18 @@ function makeAgentsMdTarget(
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
 
-      const { content, rulesIncluded, rulesSkipped } = buildContent(
-        rules,
-        DEFAULT_AGENTS_MD_SECTIONS
-      );
+      // With the short text on, no rule body is in the output.
+      const shortText = (await readShortText(workspacePath, fs))
+        ? await loadShortText(workspacePath, "codex", fs)
+        : undefined;
+      const { content, rulesIncluded, rulesSkipped } =
+        shortText === undefined
+          ? buildContent(rules, DEFAULT_AGENTS_MD_SECTIONS)
+          : {
+              content: shortText,
+              rulesIncluded: [],
+              rulesSkipped: rules.map((rule) => rule.id),
+            };
 
       const sizeEvaluation = evaluateSizeBudget({
         sizeChars: content.length,

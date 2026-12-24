@@ -13,6 +13,15 @@ export const compileConfigSchema = z
           "reads this key from the project's committed .minsky/config.yaml only; set in any " +
           "other configuration source, it is accepted and has no effect."
       ),
+    // Read by `packages/domain/src/compile/short-text.ts`, which also refuses `true`.
+    shortText: z
+      .boolean()
+      .optional()
+      .describe(
+        "Compile CLAUDE.md and AGENTS.md from one short source instead of the rules. Only false " +
+          "is accepted for now: the compile refuses true. Read from the project's committed " +
+          ".minsky/config.yaml only."
+      ),
   })
   .optional();
 

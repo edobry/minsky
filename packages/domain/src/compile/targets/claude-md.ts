@@ -42,7 +42,12 @@ import realFs from "fs/promises";
 import { classifyRuleType, RuleType } from "../../rules/rule-classifier";
 import type { Rule } from "../../rules/types";
 import type { MinskyCompileTarget, MinskyTargetOptions, MinskyCompileFsDeps } from "../types";
-import { evaluateSizeBudget, DEFAULT_PER_RULE_CEILING_CHARS } from "../size-budget";
+import {
+  evaluateSizeBudget,
+  findPerRuleCeilingViolations,
+  DEFAULT_PER_RULE_CEILING_CHARS,
+} from "../size-budget";
+import { loadShortText, readShortTextSetting, type ReadShortTextSetting } from "../short-text";
 import { DEFAULT_CLAUDE_MD_SIZE_BUDGET } from "../claude-md-size-budget";
 import type { MinskyMonolithicCompileResult } from "../size-budget-report";
 import {
@@ -129,10 +134,11 @@ export function buildClaudeMdContent(
   return { content: lines.join("\n"), rulesIncluded, rulesSkipped };
 }
 
-/** Build the claude.md target, injecting fs/dynamicImport/skip-log for tests. */
+/** Build the claude.md target, injecting fs/dynamicImport/skip-log/setting for tests. */
 function makeClaudeMdTarget(
   dynamicImport?: DynamicImportFn,
-  onSkip?: SkipLogFn
+  onSkip?: SkipLogFn,
+  readShortText: ReadShortTextSetting = readShortTextSetting
 ): MinskyCompileTarget {
   return {
     id: "claude.md",
@@ -168,22 +174,38 @@ function makeClaudeMdTarget(
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
 
-      const { content, rulesIncluded, rulesSkipped } = buildClaudeMdContent(
-        rules,
-        options.memoryLoadingMode
-      );
+      const fromRules = buildClaudeMdContent(rules, options.memoryLoadingMode);
+      // With the short text on, no rule body is in the output.
+      const shortText = (await readShortText(workspacePath, fs))
+        ? await loadShortText(workspacePath, "claude", fs)
+        : undefined;
+      const { content, rulesIncluded, rulesSkipped } =
+        shortText === undefined
+          ? fromRules
+          : {
+              content: shortText,
+              rulesIncluded: [],
+              rulesSkipped: rules.map((rule) => rule.id),
+            };
 
       // Evaluate BEFORE writing so the reported evaluation always describes
       // the exact content string being emitted (mirrors legacy R1 fix).
-      const sizeEvaluation = evaluateSizeBudget({
-        sizeChars: content.length,
-        rules,
-        includedIds: rulesIncluded,
-        defaultBudget: DEFAULT_CLAUDE_MD_SIZE_BUDGET,
-        override: options.sizeBudget,
-        // mt#2874: per-rule 15K ceiling — claude.md only, per the spec's scope.
-        perRuleCeiling: DEFAULT_PER_RULE_CEILING_CHARS,
-      });
+      const sizeEvaluation = {
+        ...evaluateSizeBudget({
+          sizeChars: content.length,
+          rules,
+          includedIds: rulesIncluded,
+          defaultBudget: DEFAULT_CLAUDE_MD_SIZE_BUDGET,
+          override: options.sizeBudget,
+        }),
+        // mt#2874: per-rule 15K ceiling — claude.md only, per the spec's scope. It is about the
+        // always-loaded rules, so it checks them also when the output is the short text.
+        perRuleViolations: findPerRuleCeilingViolations(
+          rules,
+          fromRules.rulesIncluded,
+          DEFAULT_PER_RULE_CEILING_CHARS
+        ),
+      };
 
       const outputPath = options.outputPath || claudeMdOutputPath(workspacePath);
       const contentsByPath = new Map<string, string>([[outputPath, content]]);

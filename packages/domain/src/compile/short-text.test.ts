@@ -1,0 +1,252 @@
+/**
+ * The short always-loaded text: the setting, the assembly per platform, and the two targets that
+ * will write it. Everything runs on an in-memory fs.
+ */
+import { describe, expect, test } from "bun:test";
+import { compileConfigSchema } from "../configuration/schemas/compile";
+import { MONOLITHIC_GENERATED_BANNER } from "../rules/compile/banner-constants";
+import { assembleShortText, readShortTextSetting, SHORT_TEXT_SOURCE } from "./short-text";
+import { makeAgentsMdTarget } from "./targets/agents-md";
+import { makeClaudeMdTarget } from "./targets/claude-md";
+import type { MinskyCompileFsDeps } from "./types";
+
+const WORKSPACE = "/workspace";
+const CONFIG = `${WORKSPACE}/.minsky/config.yaml`;
+const SOURCE = `${WORKSPACE}/${SHORT_TEXT_SOURCE}`;
+const RULE = `${WORKSPACE}/.minsky/rules/made-up.mdc`;
+
+const SHORT = [
+  "<!-- BASE START -->",
+  "Common line.",
+  "",
+  "<!-- BASE END -->",
+  "",
+  "<!-- CLAUDE START -->",
+  "Claude line.",
+  "<!-- CLAUDE END -->",
+  "",
+  "<!-- CODEX START -->",
+  "Codex line.",
+  "<!-- CODEX END -->",
+  "",
+].join("\n");
+
+const CLAUDE_START = "<!-- CLAUDE START -->";
+const CLAUDE_END = "<!-- CLAUDE END -->";
+
+const RULE_SOURCE = "---\ndescription: A made-up rule\nalwaysApply: true\n---\n\nRule body.\n";
+
+function setting(value: string): string {
+  return `compile:\n  shortText: ${value}\n`;
+}
+
+function makeFs(files: Record<string, string>): {
+  fs: MinskyCompileFsDeps;
+  written: Map<string, string>;
+} {
+  const written = new Map<string, string>();
+  const missing = (path: string) => Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" });
+  const fs: MinskyCompileFsDeps = {
+    async readFile(path) {
+      const content = files[path];
+      if (content === undefined) throw missing(path);
+      return content;
+    },
+    async writeFile(path, data) {
+      written.set(path, data);
+    },
+    async mkdir() {
+      return undefined;
+    },
+    async readdir(path) {
+      const prefix = `${path}/`;
+      const names = Object.keys(files)
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length).split("/")[0] as string);
+      return [...new Set(names)];
+    },
+    async access(path) {
+      if (files[path] === undefined) throw missing(path);
+    },
+    async chmod() {},
+  };
+  return { fs, written };
+}
+
+const PLATFORMS = [
+  {
+    platform: "claude" as const,
+    make: makeClaudeMdTarget,
+    output: `${WORKSPACE}/CLAUDE.md`,
+    own: "Claude line.",
+    other: "Codex line.",
+  },
+  {
+    platform: "codex" as const,
+    make: makeAgentsMdTarget,
+    output: `${WORKSPACE}/AGENTS.md`,
+    own: "Codex line.",
+    other: "Claude line.",
+  },
+];
+
+const on = async () => true;
+const quiet = () => {};
+
+describe("compile.shortText", () => {
+  test.each([
+    ["no config file", undefined],
+    ["a config without the key", "compile:\n  targets:\n    - claude.md\n"],
+    ["a config without the block", "workspace:\n  harness: claude-code\n"],
+    ["false", setting("false")],
+    ["a config that cannot be parsed", "compile: [\n"],
+  ])("is off with %s", async (_name, config) => {
+    const { fs } = makeFs(config === undefined ? {} : { [CONFIG]: config });
+
+    expect(await readShortTextSetting(WORKSPACE, fs)).toBe(false);
+  });
+
+  test("is off when the config cannot be read", async () => {
+    const fs = {
+      readFile: async () => {
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      },
+    };
+
+    expect(await readShortTextSetting(WORKSPACE, fs)).toBe(false);
+  });
+
+  test("true is refused, naming the missing part", async () => {
+    const { fs } = makeFs({ [CONFIG]: setting("true") });
+
+    await expect(readShortTextSetting(WORKSPACE, fs)).rejects.toThrow(
+      /compile\.shortText.*file scopes is missing/
+    );
+  });
+
+  test.each(['"true"', '"off"', "1", "", "[]"])("%p is refused as not a boolean", async (value) => {
+    const { fs } = makeFs({ [CONFIG]: setting(value) });
+
+    await expect(readShortTextSetting(WORKSPACE, fs)).rejects.toThrow(
+      /compile\.shortText.*must be true or false/
+    );
+  });
+
+  test("the configuration schema takes a boolean and nothing else", () => {
+    expect(compileConfigSchema.safeParse({ shortText: false }).success).toBe(true);
+    expect(compileConfigSchema.safeParse({ shortText: true }).success).toBe(true);
+    expect(compileConfigSchema.safeParse({ shortText: "false" }).success).toBe(false);
+  });
+});
+
+describe("assembleShortText", () => {
+  test("is the banner, a blank line, the common part and the platform's section", () => {
+    expect(assembleShortText(SHORT, "claude")).toBe(
+      `${MONOLITHIC_GENERATED_BANNER}\n\nCommon line.\n\nClaude line.\n`
+    );
+    expect(assembleShortText(SHORT, "codex")).toBe(
+      `${MONOLITHIC_GENERATED_BANNER}\n\nCommon line.\n\nCodex line.\n`
+    );
+  });
+
+  test.each([
+    ["missing", SHORT.replace("<!-- CODEX END -->\n", ""), /CODEX END.*is missing/],
+    ["repeated", `${SHORT}<!-- BASE START -->\n`, /BASE START.*appears 2 times/],
+    [
+      "misordered",
+      SHORT.replace(CLAUDE_START, "<!-- TEMP -->")
+        .replace(CLAUDE_END, CLAUDE_START)
+        .replace("<!-- TEMP -->", CLAUDE_END),
+      /out of order/,
+    ],
+    ["followed by loose text", `${SHORT}Loose line.\n`, /outside the marked parts/],
+  ])("a source with a marker %s is refused by name", (_name, source, expected) => {
+    // Both platforms, so a fault in one platform's section cannot reach only the other.
+    expect(() => assembleShortText(source, "claude")).toThrow(expected);
+    expect(() => assembleShortText(source, "codex")).toThrow(expected);
+  });
+});
+
+describe.each(PLATFORMS)("the $platform target", ({ platform, make, output, own, other }) => {
+  const files: Record<string, string> = { [RULE]: RULE_SOURCE, [SOURCE]: SHORT };
+
+  test("writes the short text when the setting is on", async () => {
+    const { fs, written } = makeFs(files);
+
+    await make(undefined, quiet, on).compile({}, WORKSPACE, fs);
+
+    expect(written.get(output)).toBe(assembleShortText(SHORT, platform));
+    expect(written.get(output)).toContain(own);
+    expect(written.get(output)).not.toContain(other);
+    expect(written.get(output)).not.toContain("Rule body.");
+  });
+
+  test("writes nothing and names the fault for a broken marker", async () => {
+    const { fs, written } = makeFs({
+      ...files,
+      [SOURCE]: SHORT.replace("<!-- BASE END -->", ""),
+    });
+
+    await expect(make(undefined, quiet, on).compile({}, WORKSPACE, fs)).rejects.toThrow(
+      /BASE END.*is missing/
+    );
+    expect(written.size).toBe(0);
+  });
+
+  test("writes nothing and names the file when the source is missing", async () => {
+    const { fs, written } = makeFs({ [RULE]: RULE_SOURCE });
+
+    await expect(make(undefined, quiet, on).compile({}, WORKSPACE, fs)).rejects.toThrow(
+      SHORT_TEXT_SOURCE
+    );
+    expect(written.size).toBe(0);
+  });
+
+  test("refuses a config that turns it on", async () => {
+    const { fs, written } = makeFs({ ...files, [CONFIG]: setting("true") });
+
+    await expect(make().compile({}, WORKSPACE, fs)).rejects.toThrow(/file scopes is missing/);
+    expect(written.size).toBe(0);
+  });
+
+  test("writes the same rules text with the key absent and false", async () => {
+    const outputs: (string | undefined)[] = [];
+    const absentThenFalse: Record<string, string>[] = [{}, { [CONFIG]: setting("false") }];
+    for (const extra of absentThenFalse) {
+      const { fs, written } = makeFs({ ...files, ...extra });
+      await make().compile({}, WORKSPACE, fs);
+      outputs.push(written.get(output));
+    }
+
+    expect(outputs[0]).toContain("Rule body.");
+    expect(outputs[1]).toBe(outputs[0] as string);
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["broken", "<!-- BASE START -->\n"],
+  ])("compiles the rules when off and the short source is %s", async (_name, source) => {
+    const { fs, written } = makeFs({
+      [RULE]: RULE_SOURCE,
+      ...(source === undefined ? {} : { [SOURCE]: source }),
+    });
+
+    await make().compile({}, WORKSPACE, fs);
+
+    expect(written.get(output)).toContain("Rule body.");
+  });
+});
+
+describe("the per-rule ceiling with the setting on", () => {
+  test("still checks the always-loaded rules", async () => {
+    const { fs } = makeFs({
+      [RULE]: `${RULE_SOURCE}${"x".repeat(16_000)}\n`,
+      [SOURCE]: SHORT,
+    });
+
+    const result = await makeClaudeMdTarget(undefined, quiet, on).compile({}, WORKSPACE, fs);
+
+    expect(result).toMatchObject({ perRuleViolations: [{ id: "made-up" }] });
+    expect(result.definitionsIncluded).toEqual([]);
+  });
+});
