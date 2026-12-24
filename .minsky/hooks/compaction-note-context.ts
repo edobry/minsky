@@ -42,6 +42,8 @@ export interface CompactionStart {
   session_id?: unknown;
   source?: unknown;
   transcript_path?: unknown;
+  /** Set when a worker compacted. Its `session_id` and `transcript_path` are the chat's. */
+  agent_id?: unknown;
 }
 
 export interface CompactionDeps {
@@ -105,12 +107,18 @@ function log(line: CompactionLogLine, deps: CompactionDeps): void {
   }
 }
 
-/** The start context for a chat that was just compacted, or null for every other start. */
+/**
+ * The start context for a chat that was just compacted, or null for every other start.
+ *
+ * A worker's compaction is one of the others: handed the chat's note, it would take up the
+ * chat's work a second time. Only an input without `agent_id` is the chat's; a value that
+ * cannot be read as an id is not taken for its absence.
+ */
 export async function compactionNoteContext(
   input: CompactionStart | null | undefined,
   deps: CompactionDeps = realCompactionDeps()
 ): Promise<HookOutput | null> {
-  if (input?.source !== "compact") return null;
+  if (input?.source !== "compact" || input.agent_id !== undefined) return null;
   const chatId = input.session_id;
   if (typeof chatId !== "string" || !/^[\w-]+$/.test(chatId)) return null;
 

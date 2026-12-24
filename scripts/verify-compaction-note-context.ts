@@ -105,10 +105,16 @@ function madeUpMachine() {
     chatFile,
     logFile: join(state, "compaction-note-log.jsonl"),
     noteFile: (chat: string) => join(state, "compact-notes", `${chat}.md`),
-    start: (hook: string, chat: string, source: string, more: Record<string, string> = {}) =>
+    start: (
+      hook: string,
+      chat: string,
+      source: string,
+      more: Record<string, string> = {},
+      fields: Record<string, string> = {}
+    ) =>
       run(
         [hook],
-        JSON.stringify({ session_id: chat, source, transcript_path: chatFile(chat) }),
+        JSON.stringify({ session_id: chat, source, transcript_path: chatFile(chat), ...fields }),
         more
       ),
     note: (chat: string, ...args: string[]) =>
@@ -206,6 +212,19 @@ async function madeUpChecks(hook: string): Promise<Check[]> {
         Buffer.byteLength(notedText, "utf8") <= TEXT_LIMIT,
       `note of ${filled.length} characters, text of ${notedText.length}`,
       noted.ms
+    );
+    // A worker of that chat compacts: the input names the chat and its file, and the worker.
+    const noteBefore = readFileSync(notePath, "utf8");
+    const linesBefore = logLines(machine.logFile).length;
+    const worker = await machine.start(hook, "chat-note", "compact", {}, { agent_id: "a1b2c3d4" });
+    check(
+      "a compaction of a worker of that chat gets nothing, and changes neither note nor log",
+      worker.code === 0 &&
+        worker.out.trim() === "" &&
+        readFileSync(notePath, "utf8") === noteBefore &&
+        logLines(machine.logFile).length === linesBefore,
+      `exit ${worker.code}, ${worker.out.length} characters of output`,
+      worker.ms
     );
     const stated = await machine.note("chat-note", "state");
     check(

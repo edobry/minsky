@@ -17,6 +17,7 @@ interface StartInput {
   session_id?: string;
   source?: string;
   transcript_path?: string;
+  agent_id?: string;
 }
 
 /** The hook's input. It can be read once only, so both users below are handed it. */
