@@ -278,20 +278,21 @@ function oldImages(mac: Mac, settings: Settings): Step {
 
 export const listed = (mac: Mac, path: string) => mac.file(path)?.split("\n").filter(Boolean) ?? [];
 
-/** A question about images. No answer is not "none": a guess here would decide what is deleted. */
-function imageList(mac: Mac, ...args: string[]): string {
-  const answer = mac.read(["docker", "image", "ls", ...args]);
+/**
+ * Every image name on this Mac, in the long form. The whole list is read, because a question for
+ * one name may not find it by its long form. No answer is not "none": a guess here would decide
+ * what is deleted.
+ */
+function imageNames(mac: Mac): string[] {
+  const answer = mac.read(["docker", "image", "ls", "--format={{.Repository}}:{{.Tag}}"]);
   if (answer === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
-  return answer;
+  return answer.split("\n").map((line) => (line.startsWith(LIBRARY) ? line : `${LIBRARY}${line}`));
 }
-const hasName = (mac: Mac, name: string) => imageList(mac, "--quiet", name) !== "";
+const hasName = (mac: Mac, name: string) => imageNames(mac).includes(name);
 
 /** Every installation's marks on this name. */
 const marksOn = (mac: Mac, name: string) =>
-  imageList(mac, "--format={{.Repository}}:{{.Tag}}")
-    .split("\n")
-    .map((line) => (line.startsWith(LIBRARY) ? line : `${LIBRARY}${line}`))
-    .filter((line) => line.startsWith(`${name}${MARK}`));
+  imageNames(mac).filter((line) => line.startsWith(`${name}${MARK}`));
 
 /**
  * Whether a name that the record lists as made is still the one that was made then. The content

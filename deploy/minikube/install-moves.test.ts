@@ -122,10 +122,13 @@ class PretendDocker {
     }
     if (has("docker volume inspect")) return this.volumes.get(name)?.label ?? "";
     if (has("docker image inspect")) return name.includes("other") ? OTHER_IMAGE_ID : IMAGE_ID;
-    // The whole list, with names as Docker prints them: without the registry of the library.
-    if (has("docker image ls --format"))
-      return [...this.tags].map((tag) => tag.replace(LIBRARY, "")).join("\n");
-    if (has("docker image ls")) return this.tags.has(name) ? "an id" : "";
+    // Names as Docker prints them: without the registry of the library. A filter may compare with
+    // that form only, so a question for one name by its long form finds nothing here.
+    if (has("docker image ls")) {
+      const short = [...this.tags].map((tag) => tag.replace(LIBRARY, ""));
+      if (has("--format")) return short.join("\n");
+      return short.includes(name) ? "an id" : "";
+    }
     if (has("crictl inspecti")) return this.loaded.get(`${argv[2]} ${name}`)?.toString();
     if (has("docker system df")) return JSON.stringify([{ Name: "old-volume", Size: "16GB" }]);
     if (has("du -s --block-size=1")) return `${16e9}\n${this.freeGib * 1024 ** 3}`;
