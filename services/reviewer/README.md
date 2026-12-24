@@ -365,7 +365,8 @@ bun scripts/smoke-claude-cli-review.ts --execute   # one real review of a sample
 
 How a review runs:
 
-- One CLI run per review, or per chunk of a large diff. The run returns a single object, constrained
+- One CLI run per review, or per part of a large diff; parts run at the same time (see
+  [Large changes are reviewed in parts](#large-changes-are-reviewed-in-parts)). The run returns a single object, constrained
   by a JSON schema, holding the findings, the spec verification, the documentation-impact assessment
   and the conclusion. Each part is validated and handled the same way as the OpenAI provider's
   output tool calls.
@@ -1114,6 +1115,25 @@ The service keeps no state on local disk that it needs back in API-key mode (the
   reviewed scope. Independent of the flag above by design, so the cost lever can run without
   changing what the reviewer blocks on. When both are on, the downgrade pass bounds itself to the
   same narrowed diff the model was shown.
+
+### Large changes are reviewed in parts
+
+A change with more than 20 files, more than 2000 lines of diff, more than 300,000 characters of diff,
+or one file with more than 150,000 of them, is split into parts of up to 20 files. Each part is one model call that sees only its own files.
+The results are combined into one review, in the order of the parts.
+
+- `REVIEWER_CHUNK_CONCURRENCY=3` — how many parts of one review run at the same time. A split review
+  then takes about as long as its slowest part, as long as it has no more parts than this. `1` reviews
+  the parts one after another. A value that is not a whole number above 0 is ignored: the default is
+  used, and `reviewer.chunk_concurrency_invalid` is logged at startup.
+
+With `REVIEWER_ANTHROPIC_AUTH=subscription` each part is its own `claude` process, so the host can see
+this many processes for every review that is running.
+
+When a part fails, no other part starts. The review waits for the parts that are already running and
+then fails with the first error, or goes on to the next provider. The log line
+`reviewer.chunked_review_start` carries the number of parts (`chunkCount`) and the limit in use
+(`chunkConcurrency`).
 
 ### Network-call timeouts
 
