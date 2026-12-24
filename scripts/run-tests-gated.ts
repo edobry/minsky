@@ -32,6 +32,7 @@ import {
   FULL_SUITE_PER_TEST_TIMEOUT_MS,
 } from "./spawn-with-watchdog";
 import { stripAnsi } from "./lib/strip-csi-ansi";
+import { startLeftoverCheck } from "./lib/temp-leftovers";
 
 // ---------------------------------------------------------------------------
 // Judging a run by its own JUnit report (mt#5639)
@@ -235,7 +236,12 @@ export interface StepRun {
  * (for gating) while re-emitting it so the invoking hook still shows the test
  * output. AGENT=1 keeps bun's reporter in clean non-interactive mode.
  */
-async function runStep(name: string, args: string[], stepBudgetMs: number): Promise<StepRun> {
+async function runStep(
+  name: string,
+  args: string[],
+  stepBudgetMs: number,
+  env: Record<string, string>
+): Promise<StepRun> {
   // mt#3156: async spawn under a wall-clock watchdog. `Bun.spawnSync` blocks the
   // JS thread, so no timer could fire to escalate SIGTERM -> SIGKILL — and its
   // own `timeout` option does not enforce (a SIGTERM-ignoring child runs to
@@ -251,7 +257,7 @@ async function runStep(name: string, args: string[], stepBudgetMs: number): Prom
       // DEBUG_TESTS=1 arrives alongside AGENT=1. Noted here because the literal
       // `{ AGENT: "1" }` reads like a replacement at this call site and has
       // already been misread once (PR #2552 R1).
-      env: { AGENT: "1" },
+      env: { AGENT: "1", ...env },
     })
   );
   if (result.timedOut) {
@@ -487,11 +493,18 @@ if (import.meta.main) {
   const mainRunner = "scripts/run-tests-main.ts";
   const scopeArgs = plan.base === null ? [] : [`--changed=${plan.base}`];
   const allTests = discoverTestFiles();
+  const leftovers = startLeftoverCheck();
   const failure = await runGate({
     plan,
     allTests,
     folderTests: folderTestsFor(changedFiles ?? [], allTests, (file) => readTextFileSync(file)),
-    runMain: () => runStep(mainRunner, [mainRunner, ...scopeArgs], WATCHDOG_BUDGETS_MS.GATED_STEP),
+    runMain: () =>
+      runStep(
+        mainRunner,
+        [mainRunner, ...scopeArgs],
+        WATCHDOG_BUDGETS_MS.GATED_STEP,
+        leftovers.env
+      ),
     runFiles: (files) =>
       runStep(
         "the folder tests",
@@ -502,12 +515,18 @@ if (import.meta.main) {
           `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
           ...toBunTestArgs(files),
         ],
-        WATCHDOG_BUDGETS_MS.MAIN
+        WATCHDOG_BUDGETS_MS.MAIN,
+        leftovers.env
       ),
     say: (line) => console.log(line),
   });
+  const cleanedUp = leftovers.finish();
   if (failure !== undefined) {
     console.error(`\nrun-tests-gated.ts: ${failure}`);
+    process.exit(1);
+  }
+  if (!cleanedUp) {
+    console.error("\nrun-tests-gated.ts: the tests passed, but left too much behind, see above.");
     process.exit(1);
   }
 

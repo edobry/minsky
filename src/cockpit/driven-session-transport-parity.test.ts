@@ -21,10 +21,10 @@
  * fixture's canned lines, per this module's own testing-constraint docblock.
  */
 /* eslint-disable custom/no-real-fs-in-tests -- mirrors driven-session-host.test.ts's own TEST_WORKSPACE_ROOT pattern: probeSpawnCwd's mt#3397 preflight does a real statSync, so the cwd under test must be a REAL directory, not an injectable mock */
-import { describe, test, expect } from "bun:test";
+import { afterEach, describe, test, expect } from "bun:test";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
-import { mkdtempSync } from "fs";
+import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -114,6 +114,9 @@ function snapshotRecord(record: {
 }
 
 describe("driven-session transport parity (mt#4934 SC4)", () => {
+  let cwd = "";
+  afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+
   test("post-refactor supervisor reproduces the pre-refactor eventLog, cost history, and observer calls", async () => {
     const observerLog: ObserverCallRecord[] = [];
     const resultSummaries: unknown[] = [];
@@ -124,7 +127,7 @@ describe("driven-session transport parity (mt#4934 SC4)", () => {
       return fakeProc;
     };
 
-    const cwd = mkdtempSync(join(tmpdir(), "driven-session-parity-"));
+    cwd = mkdtempSync(join(tmpdir(), "driven-session-parity-"));
 
     const { record } = startDrivenSession({
       cwd,
