@@ -1,7 +1,7 @@
 """A session's transcript: the hooks must be able to read it, and nothing else of the client's folder.
 
 No model, no Docker, no network. The transcripts here are made up and lie in a made-up home folder."""
-import json, os, re, shutil, subprocess, unittest
+import io, json, os, re, shutil, subprocess, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -14,10 +14,22 @@ ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 BUN = shutil.which('bun')
 
 
-def client_folder(home, d):
-    """Where the client keeps the transcripts of a session that runs in D: the folder's path, with every
+def slug(d):
+    """The client's name for the folder of a session that runs in D: the folder's path, with every
     character that is no letter or digit written as `-`."""
-    return Path(home) / '.claude/projects' / re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(d))
+    return re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(d))
+
+
+def client_folder(home, d):
+    """Where a client with the home folder HOME keeps the transcripts by itself: what Minsky's
+    ingestion watches."""
+    return Path(home) / '.claude/projects' / slug(d)
+
+
+def config_folder(d):
+    """Where the client of a comparison session that runs in D is told to keep them: in the trial
+    folder, two folders above D."""
+    return Path(os.path.realpath(d)).parents[1] / 'client-config/projects' / slug(d)
 
 
 def made_up(folder, *tools):
@@ -38,7 +50,7 @@ class Guard(test_run.Case):
     def decision(self, *tools):
         root, d = self.trial()
         home = self.tmp / 'home'
-        path = made_up(client_folder(home, d), *tools)
+        path = made_up(config_folder(d), *tools)
         (root / 'minsky-home').mkdir()
         profile = run.write_profile(root, None, runner=REPO, home=home)
         event = dict(hook_event_name='PreToolUse', tool_name='mcp__minsky__session_start', tool_input=dict(task='mt#1'),
@@ -62,13 +74,18 @@ class Opened(test_run.Case):
     def test_the_profile_lets_the_own_transcript_be_read_and_nothing_else_of_the_clients_folder(self):
         root, d = self.trial()
         home = self.tmp / 'home'
-        own = client_folder(home, d)
+        own = config_folder(d)
         transcript = made_up(own)
         (own / ID / 'subagents').mkdir(parents=True)
-        others = [made_up(own.with_name(own.name + '-other')), made_up(own.with_name('other'))]
+        live = client_folder(home, d)
+        others = [made_up(live), made_up(live.with_name('other'))]
         for name in ('.claude/history.jsonl', '.claude/settings.json', '.claude.json'):
             (home / name).write_text('made up\n')
             others.append(home / name)
+        # What else the client keeps in its config folder, the account it is signed in to among it.
+        kept = d.parents[1] / 'client-config/.claude.json'
+        kept.write_text('made up\n')
+        others.append(kept)
         box = run.sandboxed(run.write_profile(root, None, runner=self.checkout, home=home))
 
         def ok(*argv):
@@ -90,18 +107,22 @@ class Opened(test_run.Case):
 
 
 class Kept(test_run.Case):
-    """run.session: the transcript's folder is new at the start, lies in the trial folder afterwards, and a
-    session with hooks that left none is not counted."""
+    """run.session: the client writes its transcript into the trial folder, not where the live Minsky
+    reads transcripts, and a session with hooks that left none is not counted."""
 
     def session(self, launch, **kw):
         return test_run.Sessions.session(self, launch, **kw)
 
     def folder(self):
+        """The live home's folder for this session."""
         return client_folder(self.tmp / 'home', self.tmp / 'counted' / 'work' / 'repo')
 
-    def writes(self, then=None):
+    def writes(self, then=None, live=False):
         def launch(opts, d, env, base, prompt):
-            made_up(client_folder(self.tmp / 'home', d))
+            trial = Path(os.path.realpath(self.tmp / 'counted'))
+            self.assertEqual((env.get('CLAUDE_CONFIG_DIR'), env.get('CLAUDE_SECURESTORAGE_CONFIG_DIR')),
+                             (str(trial / 'client-config'), ''))
+            made_up(client_folder(self.tmp / 'home', d) if live else Path(env['CLAUDE_CONFIG_DIR']) / 'projects' / slug(d))
             (d / '.pilot-started').write_text('made up\n')
             if then:
                 raise then
@@ -132,6 +153,28 @@ class Kept(test_run.Case):
         self.assertFalse(got['harness']['valid'])
         self.assertIn('no transcript', got['harness']['why'])
 
+    def test_a_client_that_wrote_into_the_live_home_is_taken_out_of_it_and_not_counted(self):
+        got = self.session(self.writes(live=True))
+        self.assertFalse(self.folder().exists())
+        self.assertTrue((self.tmp / 'counted' / 'transcript-from-live-home' / f'{ID}.jsonl').is_file())
+        self.assertFalse(got['harness']['valid'])
+        self.assertIn('into the live home', got['harness']['why'])
+
+    def test_an_error_while_the_transcript_is_moved_still_leaves_a_record(self):
+        with mock.patch.object(run.transcript.shutil, 'move', side_effect=OSError('made up: no room')):
+            got = self.session(self.writes())
+        saved = json.loads((self.tmp / 'counted' / 'record.json').read_text())
+        self.assertEqual((saved['harness']['valid'], saved['transcript']['written']), (False, False))
+        self.assertIn('made up: no room', got['harness']['why'])
+
+    def test_hooks_on_and_no_guard_among_the_staged_hooks_starts_no_model(self):
+        def never(*a):
+            raise AssertionError('the model was started')
+
+        with mock.patch.object(run.transcript, 'check_guard', test_run.CHECK_GUARD), \
+                self.assertRaisesRegex(run.client.HarnessInvalid, 'no hook .* starts the task-spec guard'):
+            self.session(never)
+
     def test_a_folder_that_exists_before_the_start_starts_no_model(self):
         before = made_up(self.folder())
 
@@ -152,9 +195,9 @@ class DryCheck(test_run.Case):
         root, d = self.trial()
         home = self.tmp / 'home'
         (root / 'minsky-home').mkdir()
-        profile = run.write_profile(root, None, runner=REPO, home=self.tmp / ('elsewhere' if broken else 'home'))
-        if broken:  # the home folder's own `.claude` closed to the hooks, as it was
-            profile.write_text(profile.read_text() + f'(deny file-read* (subpath "{os.path.realpath(home)}"))\n')
+        profile = run.write_profile(root, None, runner=REPO, home=home)
+        if broken:  # the transcripts closed to the hooks
+            profile.write_text(profile.read_text() + f'(deny file-read* (subpath "{os.path.realpath(root)}/client-config"))\n')
         (d / '.claude').mkdir()
         command = (f"HOME='{root / 'minsky-home'}' CLAUDE_PROJECT_DIR='{REPO}' /usr/bin/sandbox-exec -f "
                    f"'{profile}' {BUN} --no-env-file {GUARD}")
@@ -164,16 +207,55 @@ class DryCheck(test_run.Case):
 
     def test_a_read_that_the_guard_sees_is_ready_and_the_folder_is_gone_afterwards(self):
         d = self.project()
-        line, problems = run.transcript.check_guard(d, dict(os.environ), 'mt#1')
+        line, problems = test_run.CHECK_GUARD(d, dict(os.environ), 'mt#1')
         self.assertEqual(problems, [])
         self.assertIn('refuses a start without a read of the spec: yes; after a read: no', line)
-        self.assertFalse(client_folder(self.tmp / 'home', d).exists())
+        self.assertFalse(config_folder(d).exists())
+        self.assertFalse(client_folder(self.tmp / 'home', d).exists(), 'nothing for the live ingestion to find')
+
+    def test_the_made_up_transcript_is_never_written_into_the_live_home(self):
+        d, seen = self.project(), []
+        real = run.transcript.refused
+
+        def watched(command, d, env, path, task):
+            seen.append(Path(path))
+            return real(command, d, env, path, task)
+
+        with mock.patch.object(run.transcript, 'refused', watched):
+            test_run.CHECK_GUARD(d, dict(os.environ), 'mt#1')
+        self.assertEqual({path.parent for path in seen}, {config_folder(d)})
 
     def test_a_guard_that_cannot_read_the_transcript_is_a_problem(self):
         d = self.project(broken=True)
-        _, problems = run.transcript.check_guard(d, dict(os.environ), 'mt#1')
+        _, problems = test_run.CHECK_GUARD(d, dict(os.environ), 'mt#1')
         self.assertEqual(len(problems), 1)
         self.assertIn('after a read', problems[0])
+
+    def test_no_guard_among_the_staged_hooks_is_a_problem_unless_hooks_are_off(self):
+        _, d = self.trial()
+        (d / '.claude').mkdir()
+        (d / '.claude/settings.json').write_text(json.dumps(dict(hooks={})))
+        line, problems = test_run.CHECK_GUARD(d, dict(os.environ), 'mt#1')
+        self.assertEqual(len(problems), 1, line)
+        self.assertEqual(test_run.CHECK_GUARD(d, dict(os.environ), 'mt#1', hooks=False)[1], [])
+
+
+class Arms(test_run.Case):
+    """The dry run judges the guard of both arms."""
+
+    def test_a_guard_that_is_blind_in_the_short_arm_alone_is_not_ready(self):
+        def check(d, env, task, hooks=True):
+            short = 'short-arm' in str(d)
+            return f'made-up guard line, {"blind" if short else "seeing"}', ['made-up: blind guard'] if short else []
+
+        root, out = self.tmp / 'dry', io.StringIO()
+        root.mkdir()
+        with mock.patch.object(run.transcript, 'check_guard', check):
+            got = run.dry(self.short, root, out=out, project=test_run.fake_project, minsky=self.minsky, sandbox=SANDBOX)
+        self.assertEqual(got['problems'], ['in the short arm: made-up: blind guard'])
+        self.assertIn('NOT READY for a session: in the short arm: made-up: blind guard', out.getvalue())
+        self.assertIn('made-up guard line, seeing (today arm)', out.getvalue())
+        self.assertIn('made-up guard line, blind (short arm)', out.getvalue())
 
 
 def load_tests(loader, tests, pattern):

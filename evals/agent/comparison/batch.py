@@ -51,8 +51,9 @@ that leaves a valid record and still stops the run (no rate-limit reading, overa
 
 THE COST printed is the sum, over every attempt that left a record, of the points of the shared week in its
 `cost.allowances`; also of the attempts that did not count: they used their tokens. The planned figure is the number of planned sessions per arm times the points per session
-given with `--planned-today` and `--planned-short`. Those two come from the trial's measurements and are not
-kept in this repository. A session without a cost is counted and named.
+given with `--planned-today` and `--planned-short`. Those two are the reader's to give; README.md, "What
+the 72 are expected to cost", has the figures of the ten sessions of the short text. A session without a
+cost is counted and named.
 """
 import argparse, json, random, sys
 from pathlib import Path

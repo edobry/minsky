@@ -81,6 +81,9 @@ def fake_client(path, version='9.9.9 (Made Up)'):
     return path
 
 
+CHECK_GUARD = run.transcript.check_guard
+
+
 class Case(test_arms.Case):
     """A made-up checkout (a repository with one commit), the made-up frozen text, a stand-in server and
     client, and the manifest of that state. `run.session` and `run.dry` get the manifest and the stand-in
@@ -95,6 +98,12 @@ class Case(test_arms.Case):
         self.client = fake_client(self.tmp / 'client')
         # No test writes into the real folder of transcripts.
         patch = mock.patch.object(run.transcript, 'projects', lambda: self.tmp / 'home/.claude/projects')
+        patch.start()
+        self.addCleanup(patch.stop)
+        # The made-up settings start no task-spec guard, which a run with hooks refuses. The tests of that
+        # check call CHECK_GUARD.
+        patch = mock.patch.object(run.transcript, 'check_guard',
+                                  lambda d, env, task, hooks=True: CHECK_GUARD(d, env, task, hooks=False))
         patch.start()
         self.addCleanup(patch.stop)
         # Two runs: one with the hooks and one without. A session belongs to the one its hooks say.

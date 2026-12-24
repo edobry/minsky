@@ -179,6 +179,21 @@ class Command(unittest.TestCase):
         self.assertEqual((got['effort'], got['identity_via'], got['max_turns'], got['slot']), ('high', 'shim', 50, 3))
         self.assertEqual(count.outcome(got), 'technical')
 
+    def test_a_session_that_left_no_transcript_stays_not_valid_and_is_not_counted(self):
+        # Only the run can see that the client wrote none; the stream says nothing about it.
+        folder = self.saved(kind='pass', name='blind', transcript=dict(written=False),
+                            harness=dict(valid=False, hooks='on', why='the client wrote no transcript'))
+        got = rescore.rescore(folder)
+        self.assertEqual((got['harness']['valid'], got.get('transcript')), (False, dict(written=False)))
+        self.assertIn('no transcript', got['harness']['why'])
+        self.assertEqual(count.outcome(got), 'technical')
+
+    def test_a_session_without_hooks_needs_no_transcript(self):
+        folder = self.saved(kind='pass', name='no-hooks', transcript=dict(written=False),
+                            harness=dict(valid=True, hooks='off by request'))
+        rescored = rescore.rescore(folder)['harness']
+        self.assertNotIn('transcript', str(rescored.get('why')))
+
     def test_the_same_session_without_a_difference_is_valid_and_counted(self):
         folder = self.saved(kind='pass', name='no-pins', pins_problems=[], effort='high', harness=dict(valid=True, hooks='on'))
         got = rescore.rescore(folder)

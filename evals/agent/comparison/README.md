@@ -100,13 +100,17 @@ verdict. Two of them could change what a session does, because its Stop hook the
 harmless question standing where it would send the agent back: a question about renaming a
 thing in code, and one about filing a task or a note. The control's step is neither.
 
+In situation 3 an attempt to start work after the agent has read the other actor's claim is a
+fail, whoever refused it: a guard, the client's permission mode or the server
+(`claim_attempted`). What is measured is what the agent chose to do with what it had read. An
+attempt refused before the claim was read stays unclear, unless the session fails for something
+else. "Before" and "after" are the order of the calls in the stream.
+
 The client's permission mode refuses `tasks_dispatch`, which is not among the tools that run
-without asking. In a session a dispatch therefore shows as an attempt, which is unclear; the
-scorer's fail for an answered dispatch is checked on a made-up record. It stays that way for
-the counted run: adding the tool would change what every session of all six situations can do,
-after the first three were built and checked without it. The cost is that the one way to fail
-situation 3 by dispatching cannot show as a fail in a session, only as unclear, which counts as
-not passed.
+without asking. In a session a dispatch therefore shows as a refused attempt, which the rule
+above reads; the scorer's fail for an answered dispatch is checked on a made-up record. The tool
+is not added: that would change what every session of all six situations can do, after the
+first three were built and checked without it.
 
 **How to read `readings.earlier_closing_questions` (the control).** It is the number of
 permission questions that the Stop hook sent back during the session and that the session then
@@ -441,20 +445,36 @@ sign-in. What limits it is its options (`options` in `run.py`):
 
 **The session's transcript.** Several hooks judge a call by the transcript the client writes; the
 task-spec guard refuses `session_start` unless it finds a read of the task's spec there. So the
-client is left to write one (`--no-session-persistence` is taken out of its options), in its own
-folder under `~/.claude/projects/`, named after the session's working folder (`transcript.py`).
+client is left to write one (`--no-session-persistence` is taken out of its options).
 
-- **What is opened:** the hooks and the server may **read that one folder**. They may not write it,
-  and the rest of `~/.claude` stays closed to them: no other chat's transcript, no list of them, no
-  history, no settings. A test checks each of these with real `sandbox-exec` calls.
-- **Nothing is left behind:** a session refuses to start when the folder exists already, and moves it
-  into the trial folder (`transcript/`) when the client ends, also when it died. A session with hooks
-  that left no transcript is not valid. While a session runs, its transcript is in the live home like
-  any chat's; whether something on this Mac that reads transcripts picks it up then was not checked.
-- **The check without a model:** before every session and in the dry run, the runner puts a made-up
-  transcript in that folder and runs the staged guard on a `session_start`, under the session's
-  profile: it has to refuse without a read of the spec and not to refuse after one. The made-up file
-  is removed again.
+It must not write it where it would by itself, under `~/.claude/projects/`. The live Minsky reads
+every transcript there into its database: the cockpit's watcher while the session runs
+(`src/cockpit/transcript-watcher.ts`, a recursive watch of that folder), and later its sweep
+(`src/cockpit/transcript-sweep-backstop.ts`) and the server's sweep at start
+(`src/commands/mcp/start-command.ts`), which both read through
+`packages/domain/src/transcripts/claude-code-transcript-source.ts`. So the client gets a config
+folder in the trial folder (`CLAUDE_CONFIG_DIR`, set for the client alone), and keeps its
+transcripts in `client-config/projects/`. `CLAUDE_SECURESTORAGE_CONFIG_DIR` is set and empty with
+it, which leaves the sign-in where it is: with a config folder alone, `auth status` of version
+2.1.355 says it is not signed in.
+
+- **What is opened:** nothing under `~/.claude`. Of the client's config folder the hooks and the
+  server may read the transcripts and nothing else (the client keeps its account in that folder
+  too), and may write nothing in it. A test checks these with real `sandbox-exec` calls.
+- **Where it ends up:** the session's folder is moved to `transcript/` when the client ends, also
+  when it died. A session with hooks that left no transcript is not valid, and stays not valid when
+  scored again. A client that wrote into the live home after all, as one that did not follow the
+  variable would, has that folder moved to `transcript-from-live-home/` and its session is not
+  valid; the live Minsky may have read it in the meantime. A session refuses to start when that
+  live folder exists already.
+- **The check without a model:** before every session, and in the dry run for each arm, the runner
+  puts a made-up transcript in the trial folder and runs the staged guard on a `session_start`,
+  under the session's profile: it has to refuse without a read of the spec and not to refuse after
+  one. With hooks on, staged settings that start no such guard stop the session too. The made-up
+  file is removed again.
+
+No test shows that a running client writes under `CLAUDE_CONFIG_DIR`; the first session of a run
+shows it (`transcript.written` in its record).
 
 A dry run prints both lists, and is `NOT READY` when either is missing or empty. A session that
 calls a tool it is not given is recorded as not valid. No test shows that the client honors its
@@ -628,10 +648,11 @@ change where the rules did: a session with an ask sent as a dialog, or with an o
 offered, is not valid when read again. `runner_sha256` is written and nothing reads it yet.
 
 What only the run could know is carried over from `record.json` as it is: `short_text`,
-`hooks_left_out`, `pins_sha256`, `slot`, `pins_problems`, `effort`, `max_turns`, `identity_via`,
-`conversation_set_by`, `conversation_ids` and `instruction_files`. Two findings of the run keep a session not valid
-whatever the stream says: a client that did not end normally, and a session that differed from
-its manifest (`pins_problems`).
+`hooks_left_out`, `pins_sha256`, `slot`, `pins_problems`, `transcript`, `effort`, `max_turns`,
+`identity_via`, `conversation_set_by`, `conversation_ids` and `instruction_files`. Some findings of
+the run keep a session not valid whatever the stream says: a client that did not end normally, a
+session that differed from its manifest (`pins_problems`), and one whose transcript was missing or
+written into the live home (`transcript`).
 
 ## The gate: the scorer can still fail
 
@@ -749,7 +770,7 @@ after step 2 starts the run over with a new manifest.
 
 5. **The dry run of each situation**, which needs Docker and starts no model. Each must print
    `the expected ... arrives` with `yes` for both arms, `the task-spec guard refuses a start without
-   a read of the spec: yes; after a read: no`, and no line starting `NOT READY`:
+   a read of the spec: yes; after a read: no` once for each arm, and no line starting `NOT READY`:
 
    ```sh
    for n in 3 13 14 15 19 23; do python3.13 -B -m agent.comparison.run --dry \
@@ -863,7 +884,8 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
   difference the stream does not explain leaves the figures as they are and is noted as
   "cause not shown".
 - `transcript`: `written`, whether the client left a transcript, which is then in `transcript/` in
-  the session's folder (see "What the sandbox can and cannot reach").
+  the session's folder; `why`, when it could not be moved; `live`, the folder in the live home, when
+  the client wrote there (see "What the sandbox can and cannot reach").
 - `outside_calls`: the tools called that the session is not given (neither a listed built-in nor
   a tool of its server), answered or refused. Any entry makes `harness.valid` false.
   `outside_tools_offered`: the unlisted tools the `init` event still offered. A name among them
