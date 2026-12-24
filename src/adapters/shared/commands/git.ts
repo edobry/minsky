@@ -18,6 +18,7 @@ import { conflictsCommandParams } from "@minsky/domain/git/commands/subcommands/
 import { log } from "@minsky/shared/logger";
 import { SESSION_DESCRIPTION } from "../../../utils/option-descriptions";
 import { CommonParameters, GitParameters, composeParams } from "../common-parameters";
+import { checkoutResultMessage, mergeResultMessage } from "./git-result-messages";
 import { execAsync, safeShellQuote } from "@minsky/shared/exec";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -1302,9 +1303,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       return {
         success: result.merged,
         workdir: result.workdir,
-        message: result.conflicts
-          ? result.conflictDetails || "Merge completed with conflicts"
-          : "Merge completed successfully",
+        message: mergeResultMessage(result, params.preview),
       };
     },
   });
@@ -1332,9 +1331,7 @@ export function registerGitCommands(container?: AppContainerInterface): void {
       return {
         success: result.switched,
         workdir: result.workdir,
-        message: result.conflicts
-          ? result.conflictDetails || "Checkout completed with warnings"
-          : "Checkout completed successfully",
+        message: checkoutResultMessage(result, params.preview),
       };
     },
   });

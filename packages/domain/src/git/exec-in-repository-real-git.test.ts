@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { GitService, checkoutFromParams, mergeFromParams } from "../git";
+import { ConflictType } from "./conflict-detection-types";
 import { readCurrentBranch } from "../context/components/project-context";
 import { checkWorkspaceForUnsavedChanges } from "../session/session-cleanup";
 import { deleteSessionImpl } from "../session/session-lifecycle-operations";
@@ -129,9 +130,9 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
   });
 
   /** `other` changes tracked.txt; the caller has staged, unstaged and untracked work. */
-  function prepare(otherContent: string): void {
+  function prepare(): void {
     git(repo, "checkout", "-b", "other");
-    writeFileSync(join(repo, "tracked.txt"), otherContent);
+    writeFileSync(join(repo, "tracked.txt"), "other\n");
     writeFileSync(join(repo, "other.txt"), "other\n");
     git(repo, "add", "-A");
     git(repo, "commit", "-m", "other work");
@@ -146,7 +147,7 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
   }
 
   it("checkout --preview", async () => {
-    prepare("other\n");
+    prepare();
     const before = snapshot();
 
     const result = await checkoutFromParams({ repo, branch: "other", preview: true });
@@ -156,7 +157,7 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
   });
 
   it("merge --preview without conflicts", async () => {
-    prepare("other\n");
+    prepare();
     const before = snapshot();
 
     const result = await mergeFromParams({ repo, sourceBranch: "other", preview: true });
@@ -165,10 +166,28 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
     expect(result).toMatchObject({ merged: false, conflicts: false });
   });
 
-  it("merge --preview with conflicts, also when asked to resolve them", async () => {
-    prepare("other\n");
+  it("merge --preview with a content conflict", async () => {
+    prepare();
     writeFileSync(join(repo, "tracked.txt"), "mine\n");
     git(repo, "commit", "-m", "conflicting work", "--", "tracked.txt");
+    const before = snapshot();
+
+    const result = await mergeFromParams({
+      repo,
+      sourceBranch: "other",
+      preview: true,
+    });
+
+    expect(snapshot()).toEqual(before);
+    expect(result).toMatchObject({ merged: false, conflicts: true });
+  });
+
+  // The one preview that could write: resolving a delete conflict runs
+  // `git rm` and a commit, which would take the staged work with it.
+  it("merge --preview of a deleted file, when asked to resolve conflicts", async () => {
+    prepare();
+    git(repo, "rm", "--quiet", "tracked.txt");
+    git(repo, "commit", "-m", "delete the file", "--", "tracked.txt");
     const before = snapshot();
 
     const result = await mergeFromParams({
@@ -178,8 +197,35 @@ describe("previews leave the caller's folder alone (mt#6163)", () => {
       autoResolve: true,
     });
 
+    expect(result.prediction?.conflictType).toBe(ConflictType.DELETE_MODIFY);
     expect(snapshot()).toEqual(before);
     expect(result).toMatchObject({ merged: false, conflicts: true });
+  });
+
+  describe("a branch name with shell characters", () => {
+    const NAME = "fix(a)&b";
+
+    it("checkout --preview reads it as a branch", async () => {
+      prepare();
+      git(repo, "branch", NAME, "other");
+      const before = snapshot();
+
+      const result = await checkoutFromParams({ repo, branch: NAME, preview: true });
+
+      expect(snapshot()).toEqual(before);
+      expect(result.warning?.wouldLoseChanges).toBe(false);
+    });
+
+    it("merge --preview reads it as a branch", async () => {
+      prepare();
+      git(repo, "branch", NAME, "other");
+      const before = snapshot();
+
+      const result = await mergeFromParams({ repo, sourceBranch: NAME, preview: true });
+
+      expect(snapshot()).toEqual(before);
+      expect(result).toMatchObject({ merged: false, conflicts: false });
+    });
   });
 });
 
