@@ -129,9 +129,11 @@ function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
   const runsOut = point?.kind === "runs-out" ? point : null;
   const gap = runsOut ? null : runOutGap(read);
   if (gap) return [gap];
-  // The level that ends first; if its reading is unknown, the level the verdict names instead.
-  const firstRead = first !== null && readLevel(read, first) !== null;
-  const level = (firstRead ? first : runsOut?.level) ?? first ?? null;
+  // The level the verdict names. It is another one than the level that ends first when that
+  // level's own time is not known; only a level already at its end is still spoken of then.
+  const named = runsOut?.level ?? null;
+  const atItsEnd = first !== null && readLevel(read, first)?.emptyAt.state === "reached";
+  const level = (named === null || atItsEnd ? first : named) ?? named;
   if (level === null) return [];
   const { plan } = read;
   const planned =

@@ -265,7 +265,10 @@ describe("what follows the verdict states nothing the page could not read", () =
     expect(picture.state === "drawn" && picture.band).toBeNull();
   });
 
-  test("the level that ends first is unknown: what follows is about the level named", () => {
+  test.each([
+    ["has no reading", { state: "a-state-not-known-yet" }],
+    ["has a reading without a time of its own", { emptyAt: { state: "unknown", reason: UNREAD } }],
+  ])("the level that ends first %s: what follows is about the level named", (_name, change) => {
     const { now, read } = fixtures.tonight;
     if (!("targets" in read.plan)) throw new Error("the fixture has no plan");
     const fable = read.endsFirst.known ? read.endsFirst.value : null;
@@ -273,9 +276,7 @@ describe("what follows the verdict states nothing the page could not read", () =
       ...read,
       // The plan sets a run-out for Fable only, so the two levels differ in what is planned.
       plan: { ...read.plan, targets: read.plan.targets.filter((item) => item.level === fable) },
-      levels: read.levels.map((level) =>
-        level.level === fable ? { ...level, state: "a-state-not-known-yet" } : level
-      ),
+      levels: read.levels.map((level) => (level.level === fable ? { ...level, ...change } : level)),
     };
     const reading = checkPaceRead(overTheWire(body));
     if (reading.state !== "read") throw new Error("not taken as a reading");
