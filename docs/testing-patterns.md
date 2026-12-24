@@ -469,8 +469,9 @@ its last test file, and a process that stops early leaves none. A run passes onl
   report (with a `-t` filter bun prints only the matching tests, so that count may be lower);
 - the process exits 0; and
 - the report lists every file the run was given, and for a shard no others. (Bun leaves out a file
-  that it cannot match or that `bunfig.toml` ignores, and still exits 0. A change-scoped gated run
-  has no such list, because bun picks its files.)
+  that it cannot match or that `bunfig.toml` ignores, and still exits 0. The first step of a
+  change-scoped gated run has no such list, because bun picks its files. Its second step, the
+  folder tests, has one.)
 
 The report lists every file bun loaded, including files with no tests or only skipped tests.
 Because each process needs its own report, `test:sharded` refuses `--reporter` and
@@ -536,6 +537,7 @@ two-stage kill.
 | ----------------------------------------- | ------ | ----------------------- |
 | `run-tests-gated.ts` -> one runner script | 20 min | — (outermost)           |
 | `run-tests-main.ts` -> `bun test`         | 15 min | ~103s                   |
+| `run-tests-gated.ts` -> the folder tests  | 15 min | ~48s                    |
 
 Budgets are ordered **outer > inner** deliberately. The inner watchdog must fire first so the
 actual `bun test` leaf is killed by its own runner; if the outer fired first it would kill the

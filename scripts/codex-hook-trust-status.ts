@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { contractVersionNotice } from "../packages/domain/src/compile/targets/codex-hook-contract";
+import { generatedMissingMessage } from "./lib/ensure-generated";
 
 const ANSWER_TIMEOUT_MS = 20_000;
 
@@ -161,9 +162,23 @@ function differsFrom(before: string, deps: TrustCheckDeps): boolean {
   }
 }
 
+/**
+ * The list's text. A list that is absent or empty is named with the command that writes it. It is
+ * not compiled here: the checkout asked about is any folder the person names.
+ */
+function readGeneratedList(list: string, deps: TrustCheckDeps): string {
+  try {
+    const text = deps.readList(list);
+    if (text.trim().length > 0) return text;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  throw new Error(generatedMissingMessage([list]));
+}
+
 export async function checkTrust(checkout: string, deps: TrustCheckDeps): Promise<TrustReport> {
   const list = join(checkout, ".codex", "hooks.json");
-  const { hooks } = JSON.parse(deps.readList(list));
+  const { hooks } = JSON.parse(readGeneratedList(list, deps));
   const report: TrustReport = {
     list,
     problems: [],

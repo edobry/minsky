@@ -38,7 +38,9 @@ const INDENT = " ".repeat(12);
 function clientLine(check: BehaviorCheckStatus): string {
   if (check.preCommit !== null) return `${INDENT}pre-commit: ${check.preCommit}${STEP_NOTE}`;
   if (check.claude === null) return `${INDENT}codex: ${check.codex}${LINT_NOTE}`;
-  return `${INDENT}claude: ${check.claude}, codex: ${check.codex}`;
+  const states = `${INDENT}claude: ${check.claude}, codex: ${check.codex}`;
+  // "table not found" is no answer about the guard: say which file and which command.
+  return check.notLooked === undefined ? states : `${states}\n${INDENT}${check.notLooked}`;
 }
 
 const word = (found: boolean): string => (found ? "found" : "NOT FOUND");

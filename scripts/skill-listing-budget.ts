@@ -16,7 +16,8 @@
  */
 
 import { access, readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { claudeSkillsTarget } from "../packages/domain/src/compile/targets/claude-skills";
 import {
   DESCRIPTION_CAP_CHARS,
   LISTING_TOTAL_TARGET_CHARS,
@@ -26,6 +27,10 @@ import {
   type SkillListingEntry,
 } from "../packages/domain/src/compile/skill-listing-budget";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { ensureGenerated, targetOutputs } from "./lib/ensure-generated";
+
+/** The listing reported is this checkout's, from whatever folder the script is started. */
+const CHECKOUT = resolve(import.meta.dir, "..");
 
 /**
  * Assumed harness listing budget — midpoint of the mt#3487 feasible window
@@ -124,7 +129,10 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  const entries = await collectSkills(process.cwd());
+  // Each generated skill, not the folder: the vendored skills in it would otherwise be reported
+  // as the whole listing, within every limit.
+  ensureGenerated(CHECKOUT, await targetOutputs(CHECKOUT, claudeSkillsTarget));
+  const entries = await collectSkills(CHECKOUT);
   const evaluation = evaluateSkillListingBudget(entries);
 
   if (json) {

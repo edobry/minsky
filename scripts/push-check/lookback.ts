@@ -7,6 +7,7 @@
  */
 import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import { NOT_HERE } from "../merge-combination/selection";
 import type { CommitCheck } from "./commit";
 import { quantile, WHY_LATE } from "./report";
 import type { PushSelection } from "./selection";
@@ -233,6 +234,13 @@ export function unanswered(failure: CiFailure, problem: string): Judged {
 }
 
 const NOT_SELECTED = "the quick check does not run it for this change at all, in either step";
+/**
+ * Not a matter of the selection: CI runs such a test in a suite of its own, and the quick check
+ * has no such suite. It would not run the test for any change.
+ */
+const LEFT_OUT = "the quick check never runs the tests of its folder, whatever changed";
+const notRun = ({ caught, reason }: Judged): boolean =>
+  !caught && (reason === NOT_SELECTED || reason === LEFT_OUT);
 
 /**
  * Whether step 1 runs the file of a failure, and why not. The same question the check answers when
@@ -264,7 +272,9 @@ export function judge(
     const reason = "step 1 runs it";
     return { ...failure, file, caught: true, why: reason, reason, caughtWith };
   }
-  if (!selection.tests.includes(file)) return no(NOT_SELECTED);
+  if (!selection.tests.includes(file)) {
+    return no(NOT_HERE.some((folder) => file.startsWith(folder)) ? LEFT_OUT : NOT_SELECTED);
+  }
   if ((steps.first[firstZone] ?? []).includes(file)) {
     return no("step 1 runs it in the first zone, and it failed in the second zone alone");
   }
@@ -317,7 +327,10 @@ export function renderFailures(all: readonly Judged[]): string {
     .toSorted((a, b) => b.tests - a.tests);
   const commits = (some: readonly Judged[]): number => new Set(some.map((one) => one.commit)).size;
   const inStepTwo = (some: readonly Judged[]): number =>
-    count(some, (one) => !one.caught && one.reason !== NOT_SELECTED);
+    count(some, (one) => !one.caught && !notRun(one));
+  const leftOut = (some: readonly Judged[]): string =>
+    ` ${count(some, (one) => one.reason === LEFT_OUT)} of these ${count(some, notRun)} are in a ` +
+    `folder whose tests it never runs.`;
   const aloneCaught = count(alone, (one) => one.caught);
   const line = ({ commit, file, test, why, url }: Judged): string =>
     `- ${commit.slice(0, 9)} ${file}${test === undefined ? "" : `: ${test}`}. ` +
@@ -330,11 +343,13 @@ export function renderFailures(all: readonly Judged[]): string {
       `${open.length > 0 ? ` For ${open.length} more there is no answer; they are not counted.` : ""}`,
     "",
     `Of those ${missed.length}, step 2 runs ${inStepTwo(judged)}, and ` +
-      `${missed.length - inStepTwo(judged)} the quick check does not run at all for that change.`,
+      `${missed.length - inStepTwo(judged)} the quick check does not run at all for that change.` +
+      `${leftOut(judged)}`,
     "",
     `${alone.length} of the ${judged.length} are tests that failed on one branch alone, which ` +
       `points at that branch's change: step 1 would have run ${aloneCaught} of them, step 2 ` +
-      `${inStepTwo(alone)}, and neither ${alone.length - aloneCaught - inStepTwo(alone)}.`,
+      `${inStepTwo(alone)}, and neither ${alone.length - aloneCaught - inStepTwo(alone)}.` +
+      `${leftOut(alone)}`,
     "",
     ...[...new Set(judged.flatMap((one) => one.caughtWith))].map(
       (way) =>

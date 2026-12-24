@@ -59,6 +59,18 @@ export type { AllowlistEntry, AllowlistProblem };
 
 export const COVERAGE_ALLOWLIST: readonly AllowlistEntry[] = [
   {
+    prefix: ".claude/hooks/",
+    reason:
+      "Excluded by design: generated copies of .minsky/hooks under a banner. " +
+      "tsconfig.hooks.json checks the sources.",
+  },
+  {
+    prefix: ".codex/hooks/",
+    reason:
+      "Excluded by design: generated copies of .minsky/hooks under a banner. " +
+      "tsconfig.hooks.json checks the sources.",
+  },
+  {
     prefix: "tests/fixtures/",
     reason:
       "Deliberately-malformed sample inputs (e.g. a NUL-byte source file) used AS TEST DATA. " +

@@ -149,6 +149,31 @@ describe("whether step 1 would have run a test that failed in CI", () => {
     });
   });
 
+  test("no for one in a folder whose tests the quick check never runs, and that is said apart", () => {
+    const leftOut = "evals/suite/unit.test.ts";
+    const inFolder = (file: string) =>
+      judge({ commit: "c".repeat(40), file }, [...files, leftOut], selection, steps, ZONES, others);
+    expect(inFolder(leftOut)).toMatchObject({
+      caught: false,
+      why: "the quick check never runs the tests of its folder, whatever changed",
+    });
+    const text = renderFailures(
+      [OTHER, leftOut].map((file) => ({ ...inFolder(file), test: "a > b" }))
+    );
+    // Both are tests that the quick check does not run, and the count says how many are which.
+    expect(text).toContain(
+      "Of those 2, step 2 runs 0, and 2 the quick check does not run at all for that change. " +
+        "1 of these 2 are in a folder whose tests it never runs."
+    );
+    expect(text).toContain(
+      "step 1 would have run 0 of them, step 2 0, and neither 2. 1 of these 2 are in a folder " +
+        "whose tests it never runs."
+    );
+    expect(text).toContain(
+      "| The quick check never runs the tests of its folder, whatever changed | 1 | 1 |"
+    );
+  });
+
   test("no for one that step 1 runs when it failed in the second zone alone", () => {
     expect(ask(NEAR, true)).toMatchObject({
       caught: false,

@@ -89,14 +89,35 @@ export interface SessionBaseline {
 /** Env var that disables the hook when set to a truthy value. */
 export const OPT_OUT_ENV = "MINSKY_SKIP_SKILL_STALENESS";
 
+export interface WatchRoot {
+  readonly dir: string;
+  readonly suffix: string;
+  /**
+   * For a generated folder: the folder its files are written from by hand, watched in its
+   * place while the generated one is missing or holds no watched file (a checkout that has not
+   * been compiled, a compile stopped before it wrote any). The hook reads; it starts no compile.
+   */
+  readonly whenAbsent?: { readonly dir: string; readonly suffixes: readonly string[] };
+}
+
+const SOURCE_SUFFIXES = [".md", ".ts"] as const;
+
 /**
  * Watch roots, relative to project cwd. Files under each root with the listed
  * suffix are tracked. The directory walk is shallow-recursive (depth 3 is
  * sufficient for the current layout: `.claude/skills/<name>/SKILL.md`).
  */
-export const WATCH_ROOTS: ReadonlyArray<{ readonly dir: string; readonly suffix: string }> = [
-  { dir: ".claude/skills", suffix: ".md" },
-  { dir: ".claude/agents", suffix: ".md" },
+export const WATCH_ROOTS: ReadonlyArray<WatchRoot> = [
+  {
+    dir: ".claude/skills",
+    suffix: ".md",
+    whenAbsent: { dir: ".minsky/skills", suffixes: SOURCE_SUFFIXES },
+  },
+  {
+    dir: ".claude/agents",
+    suffix: ".md",
+    whenAbsent: { dir: ".minsky/agents", suffixes: SOURCE_SUFFIXES },
+  },
   { dir: ".minsky/rules", suffix: ".mdc" },
 ];
 
@@ -201,17 +222,67 @@ export function snapshotMtimes(
   const result: MtimeMap = {};
 
   for (const root of roots) {
+    const found: MtimeMap = {};
     const absRoot = join(projectDir, root.dir);
-    if (!fs.existsSync(absRoot)) continue;
-    walkInto(absRoot, root.suffix, projectDir, 0, fs, result);
+    if (fs.existsSync(absRoot)) walkInto(absRoot, [root.suffix], projectDir, 0, fs, found);
+    const source = root.whenAbsent;
+    if (source && Object.keys(found).length === 0) {
+      const absSource = join(projectDir, source.dir);
+      if (fs.existsSync(absSource)) walkInto(absSource, source.suffixes, projectDir, 0, fs, found);
+    }
+    Object.assign(result, found);
   }
 
   return result;
 }
 
+/**
+ * The baseline with a new start for each generated folder whose pair switched: the baseline
+ * was read from one of the pair (the generated folder, its sources) and the current snapshot
+ * from the other. The two hold different paths, so comparing them would report every file of
+ * the first as deleted, and a compile that ran, or generated files that were cleaned away, is
+ * not a skill that changed under the agent. Only that pair's entries are replaced, in
+ * `baseline` and in `lastReported`; every other folder keeps its baseline and is compared as on
+ * any turn, so a real change in the same turn is still reported. Null when no pair switched.
+ */
+export function rebaseSwitchedFolders(
+  existing: SessionBaseline,
+  current: MtimeMap,
+  roots: typeof WATCH_ROOTS = WATCH_ROOTS
+): SessionBaseline | null {
+  const under = (dir: string) => (path: string) => path.startsWith(`${dir}/`);
+  const reads = (map: MtimeMap, dir: string): boolean => Object.keys(map).some(under(dir));
+  const moved = (from: string, to: string): boolean =>
+    reads(existing.baseline, from) &&
+    !reads(current, from) &&
+    reads(current, to) &&
+    !reads(existing.baseline, to);
+
+  const switched = roots.flatMap((root) => {
+    const source = root.whenAbsent?.dir;
+    if (source === undefined) return [];
+    if (moved(root.dir, source)) return [{ from: root.dir, to: source }];
+    if (moved(source, root.dir)) return [{ from: source, to: root.dir }];
+    return [];
+  });
+  if (switched.length === 0) return null;
+
+  const inPair = (path: string): boolean =>
+    switched.some(({ from, to }) => under(from)(path) || under(to)(path));
+  const outside = (map: MtimeMap): MtimeMap =>
+    Object.fromEntries(Object.entries(map).filter(([path]) => !inPair(path)));
+  const fresh = Object.fromEntries(
+    Object.entries(current).filter(([path]) => switched.some(({ to }) => under(to)(path)))
+  );
+  return {
+    baseline: { ...outside(existing.baseline), ...fresh },
+    lastReported: outside(existing.lastReported),
+  };
+}
+
 function walkInto(
   absDir: string,
-  suffix: string,
+  suffixes: readonly string[],
   projectDir: string,
   depth: number,
   fs: FsDeps,
@@ -236,12 +307,13 @@ function walkInto(
     const absChild = join(absDir, entry.name);
 
     if (entry.isDirectory()) {
-      walkInto(absChild, suffix, projectDir, depth + 1, fs, out);
+      walkInto(absChild, suffixes, projectDir, depth + 1, fs, out);
       continue;
     }
 
     if (!entry.isFile()) continue;
-    if (!entry.name.toLowerCase().endsWith(suffix.toLowerCase())) continue;
+    const lowerName = entry.name.toLowerCase();
+    if (!suffixes.some((suffix) => lowerName.endsWith(suffix.toLowerCase()))) continue;
     if (SKIP_FILENAME_RE.test(entry.name)) continue;
 
     let mtimeMs: number;
@@ -531,11 +603,16 @@ export function decideAndUpdate(args: {
     };
   }
 
-  const stale = detectStaleness(existing, current);
+  // A generated folder appeared or went away and its other half is read in its place: that
+  // folder alone starts again. Everything else is compared against the baseline it had.
+  const rebased = rebaseSwitchedFolders(existing, current);
+  const compared = rebased ?? existing;
+
+  const stale = detectStaleness(compared, current);
   if (stale.length === 0) {
     return {
       injection: null,
-      newBaseline: null,
+      newBaseline: rebased,
       baselinePath,
       log: {
         sessionId: args.sessionId,
@@ -552,12 +629,12 @@ export function decideAndUpdate(args: {
 
   // Update lastReported for the files we just warned about, so subsequent
   // turns won't re-warn unless the file changes again.
-  const newLastReported: MtimeMap = { ...existing.lastReported };
+  const newLastReported: MtimeMap = { ...compared.lastReported };
   for (const entry of stale) {
     newLastReported[entry.path] = entry.currentMtime;
   }
   const newBaseline: SessionBaseline = {
-    baseline: existing.baseline,
+    baseline: compared.baseline,
     lastReported: newLastReported,
   };
 

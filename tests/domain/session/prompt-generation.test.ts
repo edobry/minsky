@@ -657,10 +657,14 @@ describe("generateSubagentPrompt", () => {
         expect(result.skillsEmbedded).toEqual(["skill-alpha", "skill-beta"]);
       });
 
-      it("silently skips skills referenced by the agent but missing on disk", () => {
+      it("leaves out a skill the agent names that is missing on disk, and says so", () => {
+        // Updating test expectation (mt#6337): the prompt did not mention the missing skill at
+        // all. It still embeds nothing for it, and now names the file that was not read.
         const result = generateSubagentPrompt(standaloneParams);
-        expect(result.prompt).not.toContain(SKILL_MISSING);
+        expect(result.prompt).not.toContain(`### Skill: ${SKILL_MISSING}`);
         expect(result.skillsEmbedded).not.toContain(SKILL_MISSING);
+        expect(result.skillsNotEmbedded).toContain(`.claude/skills/${SKILL_MISSING}/SKILL.md`);
+        expect(result.prompt).toContain(result.skillsNotEmbedded ?? "never");
       });
 
       it("does not also emit the legacy /skill-name reference section", () => {

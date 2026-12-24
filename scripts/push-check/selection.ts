@@ -93,7 +93,10 @@ export const COMPUTED_IMPORTS: Readonly<Record<string, ComputedImports>> = {
  */
 const READ_BY_NOTHING: readonly RegExp[] = [
   // Documents, rules and skills. Tests read them by going through their folders, and those tests
-  // run always. A test that puts the path of one together from parts is not seen: a limit.
+  // run always. Code that puts the path of one together in `join()` or `resolve()` from a folder
+  // in quotes and a computed part is followed by the map (`foldersInQuotes`). A path that is put
+  // together in another way is not seen: a limit, listed in `docs/push-check.md` under "What it
+  // cannot see".
   /\.(md|mdc)$/,
   // Pictures and fonts of the apps and the sites.
   /\.(png|jpg|jpeg|gif|ico|icns|svg|webp|woff2?|ttf)$/,
@@ -180,8 +183,9 @@ export function reasonsForEverything(
     if (CODE.test(file) || SNAPSHOT.test(file)) continue;
     if (FOR_ALL_TESTS.some(([pattern]) => pattern.test(file))) continue;
     if (READ_BY_NOTHING.some((pattern) => pattern.test(file))) continue;
-    // Something names it, so the map leads to the tests that read it.
-    if (dependencies.reachedFrom([file]).size > 1) continue;
+    // Something names it, so the map leads to the tests that read it. A folder in quotes that
+    // holds it is no such name: its readers are selected, and every other test runs too.
+    if (dependencies.isNamed(file)) continue;
     reasons.push(`${file} changed, and no code names it: a test may still read it`);
   }
   return reasons;

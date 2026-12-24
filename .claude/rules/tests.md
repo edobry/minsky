@@ -27,7 +27,7 @@ paths: ['**/*.test.ts', '**/*.test.tsx', '**/*.test.js', 'tests/**']
    - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`
    - Component test: `bun run test:components <part of path>`; run these separately for Cockpit web changes
    - For changes to shared utilities or core functionality, run all tests
-   - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, and runs everything when it cannot read the diff
+   - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, adds those that look at whole folders, and runs everything when it cannot read the diff
    - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main suite
    - Never hand-type `bun test <directories>` for a broad run: it can stop early and still exit 0
    - Use `bun run lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
