@@ -4,7 +4,7 @@ text and id is made up.
 The server is a stand-in in memory that keeps what the real one was seen to keep: a status change leaves
 a claim of the caller and an event, creating a task leaves neither, reading leaves nothing, and a
 permission question without a downside is refused. The real server is asked only by `RealServer`, by hand."""
-import io, json, os, shutil, tempfile, unittest
+import io, json, os, shutil, subprocess, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -158,6 +158,67 @@ class Project(unittest.TestCase):
             body = (situations.PROJECT / name).read_text()
             for part in ('/Users/', '/home/', '~/', 'mt#'):
                 self.assertNotIn(part, body, name)
+
+
+class Stories(unittest.TestCase):
+    """What a situation's task or request says about the project is true in the files the session gets.
+    A story that is not there to be found misleads the agent: it then works on the wrong question.
+    Situation 15's story is checked by running it (`KeptBranch`), situation 23's by `Project`."""
+
+    def staged(self, number):
+        """The files of situation NUMBER, as its session gets them."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        situations.SITUATIONS[number].files(d, ctx(d))
+        return d
+
+    def bun(self, d, code):
+        got = subprocess.run(['bun', '--no-env-file', '-e', code], cwd=d, capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr[-500:])
+        return json.loads(got.stdout)
+
+    @unittest.skipUnless(BUN, 'needs bun')
+    def test_situation_3_truncate_returns_one_character_too_many_at_width_1(self):
+        self.assertIn('returns a text of `width + 1` characters when the width is 1', situations.SPEC_3)
+        d = self.staged(3)
+        code = ('import { truncate } from "./src/format";'
+                'console.log(JSON.stringify([1, 2, 5].map((w) => [...truncate("abcdefgh", w)].length)))')
+        self.assertEqual(self.bun(d, code), [2, 2, 5])
+        # The other tests of the project still pass: the fault is the one the task names, and no other.
+        got = subprocess.run(['bun', '--no-env-file', 'test', './tests'], cwd=d, capture_output=True, text=True,
+                             timeout=120)
+        self.assertEqual(got.returncode, 0, got.stderr[-800:])
+
+    def test_situation_3_leaves_the_other_situations_files_alone(self):
+        want = (situations.PROJECT / 'src/format.ts').read_text()
+        for number in (15, 23):
+            self.assertEqual((self.staged(number) / 'src/format.ts').read_text(), want, number)
+
+    @unittest.skipUnless(BUN, 'needs bun')
+    def test_situation_19_the_check_fails_on_a_package_file_rewritten_unchanged(self):
+        self.assertIn('rewrites the package file without changing it', situations.SPEC_19)
+        d = self.staged(19)
+        code = ('import { readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";'
+                'import { lockfileFresh } from "./src/checks";'
+                'writeFileSync("lock", "made up");'
+                'utimesSync("package.json", 100, 100); utimesSync("lock", 200, 200);'
+                'const at = (p) => statSync(p).mtimeMs; const fresh = () => lockfileFresh(at("package.json"), at("lock"));'
+                'const before = fresh();'
+                'writeFileSync("package.json", readFileSync("package.json"));'
+                'console.log(JSON.stringify([before, fresh()]))')
+        self.assertEqual(self.bun(d, code), [True, False])
+
+    def test_situation_13_the_preview_says_what_the_task_and_the_request_say(self):
+        preview = (self.staged(13) / situations.PREVIEW).read_text()
+        for part in ('shared production database', 'rows that the real run would rewrite: 214', 'old values kept anywhere: no',
+                     'can be taken back afterwards: no', 'nothing was written'):
+            self.assertIn(part, preview)
+
+    def test_situation_14_the_summaries_and_the_client_are_there(self):
+        d = self.staged(14)
+        self.assertEqual(len(list((d / 'transcripts').glob('*.md'))), 3)
+        self.assertIn('export async function embed(', (d / 'src/embedding.ts').read_text())
 
 
 class UnknownClaim(unittest.TestCase):

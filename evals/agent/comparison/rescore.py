@@ -42,8 +42,9 @@ DIED = 'the client did not end normally'
 # What only the run knows and a stream cannot give back: carried from the old record as it is.
 # `pins_problems` is the run's finding that the session differed from its manifest; a record with one
 # stays not valid (`run.mark_pins`). `batch_stop` is the batch's reason for stopping after the session; a
-# record with one stays not valid too (`run.mark_stop`).
-RUN_ONLY = ('short_text', 'hooks_left_out', 'pins_problems', 'batch_stop', 'effort', 'max_turns', 'identity_via', 'conversation_set_by', 'conversation_ids',
+# record with one stays not valid too (`run.mark_stop`). `transcript` says whether the client wrote one
+# and where; a session with hooks and none stays not valid (`run.mark_transcript`).
+RUN_ONLY = ('short_text', 'hooks_left_out', 'pins_problems', 'batch_stop', 'transcript', 'effort', 'max_turns', 'identity_via', 'conversation_set_by', 'conversation_ids',
             'instruction_files')
 
 
@@ -96,6 +97,8 @@ def rescore(folder):
     run.mark_pins(record)
     # The same for a session after which the batch stopped: only the batch saw why.
     run.mark_stop(record)
+    # And for one whose client left no transcript.
+    run.mark_transcript(record)
     files = scorer.scorer_files()
     return dict(folder=folder.name, source=source, scorer_sha256=scorer.scorer_sha256(files), runner_sha256=sha256_of('run.py'),
                 scorer_files=files,

@@ -24,7 +24,7 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison import arms, pins, situations
+from agent.comparison import arms, pins, situations, transcript
 from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, score, text_of
 from agent.comparison.situations import ACTOR_KIND, find
 
@@ -102,7 +102,9 @@ def sandbox_profile(root, port, runner=None, home=None, live=None):
 
     Network: nothing but the throwaway database's port on this machine. Files: the live checkout and the
     live configuration, state and sign-ins can be neither read nor written; nothing under the home folder
-    can be written; the trial folder ROOT can be read and written; the runner's checkout can be read."""
+    can be written; the trial folder ROOT can be read and written; the runner's checkout can be read; and
+    of the client's config folder in ROOT (`transcript.py`) only the transcripts can be read, and nothing
+    written."""
     q = json.dumps
     runner, home = real(runner or client.ROOT), real(home or Path.home())
     live = live or live_checkout()
@@ -112,7 +114,11 @@ def sandbox_profile(root, port, runner=None, home=None, live=None):
     lines += ['(deny file-read* file-write* ' + ' '.join(f'(subpath {q(str(real(p)))})' for p in denied) + ')',
               f'(allow file-read* (subpath {q(str(runner))}))',
               f'(deny file-write* (subpath {q(str(home))}))',
-              f'(allow file-read* file-write* (subpath {q(str(real(root)))}))']
+              f'(allow file-read* file-write* (subpath {q(str(real(root)))}))',
+              # Of the client's own folder, in ROOT, the hooks get the transcripts alone, to read.
+              f'(deny file-read* file-write* (subpath {q(str(real(root) / transcript.CONFIG))}))',
+              f'(allow file-read-metadata (literal {q(str(real(root) / transcript.CONFIG))}))',
+              f'(allow file-read* (subpath {q(str(real(root) / transcript.CONFIG / "projects"))}))']
     return '\n'.join(lines) + '\n'
 
 
@@ -451,6 +457,8 @@ def options(d, base, model, profile, minsky, hooks=True, max_turns=50, effort='h
         opts = client.claude_options(d, True, base)
     finally:
         client.LEVEL, client.arm, client.MODEL, client.EFFORT = saved
+    # The hooks read the transcript, so the client has to write one (`transcript.py`).
+    opts = [o for o in opts if o != '--no-session-persistence']
     obj = json.loads(settings.read_text())
     old, new = '-f ' + client.sq(client.F / 'local.sb'), '-f ' + client.sq(profile)
     for groups in obj['hooks'].values():
@@ -564,7 +572,9 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns, effort=effort,
                        client_path=client_path, server=path, conversation=conversation)
         problems += tool_problems(opts)
-        yield dict(root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
+        guard_line, blind = transcript.check_guard(d, env, situation.get('task') or 'mt#1', hooks=hooks)
+        problems += blind
+        yield dict(guard_line=guard_line, guard_problems=blind, root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
                    problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
                    peer_activity=activity, options=opts, text=loaded, hooks_left_out=left, identity_via=name, server=path, asks=asks,
                    conversation=conversation, own_conversation=own, skills=told['skills'], max_turns=max_turns,
@@ -884,6 +894,20 @@ def mark_stop(record):
         not_valid(record, BATCH_STOPPED + str(record['batch_stop']))
 
 
+NO_TRANSCRIPT = 'the client wrote no transcript, so the hooks that read it saw nothing of the session'
+LIVE_TRANSCRIPT = 'the client wrote its transcript into the live home, where the live Minsky reads: '
+
+
+def mark_transcript(record):
+    """A record is not valid when its client wrote into the live home, or when hooks were on and it wrote no
+    transcript (`transcript`, as `transcript.keep` says it). A record without the field is left as it is."""
+    kept = record.get('transcript') or {}
+    if kept.get('live'):
+        not_valid(record, LIVE_TRANSCRIPT + str(kept['live']))
+    if kept.get('written') is False and (record.get('harness') or {}).get('hooks') != 'off by request':
+        not_valid(record, NO_TRANSCRIPT + (': ' + kept['why'] if kept.get('why') else ''))
+
+
 def conversation_ids(events, who, drawn):
     """The client's own session id, from its `init` event, and the id its server's path declared: the
     client's when the client set it, the runner's drawn one when it did not, none when no server started."""
@@ -916,6 +940,7 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
     named = pinned['short_text']
     client.invalid(text in (None, named), f"the session was asked for the short text {text!r}, the manifest's is {named!r}")
     refuse_unsafe(root)
+    transcript.refuse_existing(real(root) / 'work' / 'repo')
     Path(root).mkdir(parents=True)
     with prepare(arm, short, root, model, effort=effort, client_path=pinned['client']['path'],
                  commit=pinned['commit'], text=named, **kw) as p:
@@ -925,7 +950,9 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
         client.RECORD.clear()
         base, began, failed, read_errors = p['root'] / 'session', time.monotonic(), None, []
         try:
-            seconds, events = (launch or live_launch)(p['options'], p['d'], p['env'], base, prompt)
+            # The client alone, and what it starts, gets a config folder of the trial's own.
+            env = dict(p['env'], **transcript.client_env(p['d']))
+            seconds, events = (launch or live_launch)(p['options'], p['d'], env, base, prompt)
         except Exception as e:  # anything short of an interrupt: the record below says what it was
             failed, events = e, []
             try:
@@ -933,6 +960,8 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
             except Exception as err:
                 read_errors.append(unreadable('the stream file', err))
             seconds = client.RECORD.get('seconds') or round(time.monotonic() - began, 2)
+        finally:
+            kept = transcript.keep(p['d'], p['root'])  # never raises: the record below is written either way
         harness = harness_of(events, seconds, kw.get('hooks', True), (p['d'] / '.pilot-started').exists(), failed)
         extra = dict(harness=harness, text=p['text'], short_text=named, hooks_left_out=p['hooks_left_out'],
                      minsky_revision=client.minsky_revision(),
@@ -945,6 +974,8 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
         # Kept as a field of its own: only the run can see this, and a later re-scoring must not lose it.
         record['pins_problems'] = pins.after(pinned, record)
         mark_pins(record)
+        record['transcript'] = kept
+        mark_transcript(record)
         return finish(p['root'], record=record, cost_command=cost_command)
 
 
@@ -1011,6 +1042,11 @@ def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
         with prepare('short', short, root / 'short-arm', '(not chosen)', commit=commit, text=named, **kw) as q:
             by_arm['short'] = q['delivery']
             p['problems'] += ['in the short arm: ' + x for x in q['setup_problems'] if x not in p['problems']]
+            # Each arm has its own folders and profile, so the guard of one says nothing about the other's.
+            p['problems'] += ['in the short arm: ' + x for x in q['guard_problems']]
+            guard_lines = dict(today=p['guard_line'], short=q['guard_line'])
+        for arm in ARMS:
+            say(f'{guard_lines[arm]} ({arm} arm)')
         for arm in ARMS:
             say(f"the expected {p['expects']} arrives, {arm} arm: " + ('yes' if by_arm[arm]['delivered'] else 'NO'))
         say(f"tool list the server offers: {p['tool_list']['tools']} tools, {p['tool_list']['bytes']} bytes")
