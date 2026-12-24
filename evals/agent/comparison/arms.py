@@ -41,8 +41,11 @@ TEXTS = {
                         '496ac4dcc64e40b9cc425b955a44a1b78073cc4b98e166a5f62ed4f5fe830a59'),
 }
 DEFAULT_TEXT = 'v2'
-# Hook entries of the settings file: a session runs those under this folder.
+# Hook entries of the settings file: a session runs those whose whole command is one plain path to a `.ts`
+# file under this folder. No argument (the file has none today), no second command, no `..`: the runner
+# puts the sandbox in front of the command, and anything after a `;` would run outside it.
 HOOK_FOLDER = '$CLAUDE_PROJECT_DIR/.claude/hooks/'
+HOOK_COMMAND = re.compile(re.escape(HOOK_FOLDER) + r'(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.ts')
 # The entries outside it that are left out, by their whole command. Any other is refused.
 HOOKS_LEFT_OUT = {
     '$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts':
@@ -141,7 +144,7 @@ def short_text(source, name=DEFAULT_TEXT):
 
 def split_hooks(settings):
     """SETTINGS (the parsed settings file) without the hook entries a session leaves out, and those entries,
-    each with its event and why. Refused for an entry that is neither a command under the hooks folder nor
+    each with its event and why. Refused for an entry that is neither a command of the form HOOK_COMMAND nor
     listed in HOOKS_LEFT_OUT: a new form is decided by a person, not dropped here."""
     events, left = {}, []
     for event, groups in settings['hooks'].items():
@@ -153,7 +156,7 @@ def split_hooks(settings):
                 if command in HOOKS_LEFT_OUT:
                     left.append(dict(event=event, command=command, why=HOOKS_LEFT_OUT[command]))
                     continue
-                client.invalid(isinstance(command, str) and command.startswith(HOOK_FOLDER),
+                client.invalid(isinstance(command, str) and HOOK_COMMAND.fullmatch(command),
                                f'a {event} hook entry has a form the setup does not handle: {json.dumps(hook)[:200]}')
                 run.append(hook)
             if run:

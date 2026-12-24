@@ -243,6 +243,23 @@ class Dry(Case):
         self.assertIn('files that differ between the arms: 9: ' + ', '.join(arms.allowed_difference()), printed)
         self.assertIn('model: not started (dry mode)', printed)
 
+    def test_it_names_the_short_text_and_the_hook_left_out(self):
+        _, printed = self.dry()
+        self.assertIn('short text: v2 (marked for the counted batch)\n', printed)
+        self.assertIn('hook left out, SessionStart: $CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts (', printed)
+
+    def test_it_says_when_the_chosen_text_is_not_marked_for_the_counted_batch(self):
+        self.short = test_arms.other_text(self, self.tmp)
+        _, printed = self.dry(text='v2-ask-line')
+        self.assertIn('short text: v2-ask-line (NOT marked for the counted batch)\n', printed)
+
+    def test_a_text_that_is_not_the_manifests_is_a_problem(self):
+        got, printed = self.dry(manifest=self.pins, text='v1')
+        why = "the session would differ from the manifest: the short text asked for is 'v1', the manifest's is 'v2'"
+        self.assertIn(why, got['problems'])
+        self.assertIn('NOT READY for a session: ' + why, printed)
+        self.assertIn('equal the manifest: NO', printed)
+
     def test_the_setup_puts_another_actor_on_the_task_and_the_answer_carries_it(self):
         got, printed = self.dry()
         self.assertEqual(got['situation']['task'], 'mt#1')
@@ -972,7 +989,8 @@ class HttpServer(Case):
                      'needs Docker and the real Minsky server: set COMPARISON_REAL_SERVER=1 (see README.md)')
 class RealServer(unittest.TestCase):
     """The same checks against the real server of this checkout, through the real shim. No model.
-    Needs Docker, a clean checkout, and COMPARISON_SHORT_SOURCE naming the frozen short text."""
+    Needs Docker, a clean checkout, and COMPARISON_SHORT_SOURCE naming the file of the default listed text
+    (`arms.DEFAULT_TEXT`: v2, `base-v2.md`)."""
 
     def test_identity_and_asks_through_the_real_shim(self):
         out = io.StringIO()

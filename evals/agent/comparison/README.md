@@ -285,8 +285,10 @@ d = Path(sys.argv[1]).read_bytes(); c = arms.cut(d); print(arms.sha256(d), len(c
 
 ## Hook entries
 
-A session runs the hooks of the arm's `.claude/settings.json` that lie under `.claude/hooks/`, each
-under the sandbox profile. One entry lies outside and is left out on purpose:
+A session runs the hooks of the arm's `.claude/settings.json` whose whole command is one plain path
+to a `.ts` file under `.claude/hooks/`, each under the sandbox profile. No argument is accepted (the
+file has none today), and no second command or `..`: the profile is put in front of the command, so
+whatever followed a `;` would run outside it. One entry lies outside and is left out on purpose:
 `scripts/ensure-compiled.ts`, at the start of a chat. It compiles the generated files a checkout
 lacks. An arm's files are written by `arms.py` and the runner's checkout is pinned, so a compile
 could only change what is being compared; with nothing missing it says nothing. The manifest and
@@ -313,23 +315,42 @@ python3.13 -B -m agent.comparison.pins --text v2 --short-source "$TEXTS/base-v2.
 python3.13 -B -m agent.comparison.pins --text v2-ask-line --short-source "$TEXTS/base-v2-variant-line29.md" \
   --client "$CLIENT" --model claude-sonnet-5-6 --effort high --out "$RUN/pins-ask.json"
 
-# The two manifests may differ in the text alone: this prints nothing.
-D='del(.short_text, .short_source_sha256, .texts.short, .instruction_files.short["CLAUDE.md"])'
-diff <(jq -S "$D" "$RUN/pins-v2.json") <(jq -S "$D" "$RUN/pins-ask.json")
-
-for i in 1 2 3 4 5; do
-  w=$(( i % 2 + 1 ))  # each pair takes one wording: 2, 1, 2, 1, 2
-  python3.13 -B -m agent.comparison.run --arm short --situation 3 --wording $w --slot $(( 2 * i - 1 )) \
-    --short-source "$TEXTS/base-v2.md" --pins "$RUN/pins-v2.json" \
-    --model claude-sonnet-5-6 --effort high --root "$RUN/v2-$i" || break
-  python3.13 -B -m agent.comparison.run --arm short --situation 3 --wording $w --slot $(( 2 * i )) \
-    --short-source "$TEXTS/base-v2-variant-line29.md" --pins "$RUN/pins-ask.json" \
-    --model claude-sonnet-5-6 --effort high --root "$RUN/ask-$i" || break
-done
+# The ten sessions. --dry says what has run and what is next, and starts no model.
+PAIRS=(--folder "$RUN/ten" --short-source "$TEXTS/base-v2.md" --pins "$RUN/pins-v2.json"
+  --variant-source "$TEXTS/base-v2-variant-line29.md" --variant-pins "$RUN/pins-ask.json"
+  --model claude-sonnet-5-6 --effort high)
+python3.13 -B -m agent.comparison.pairs "${PAIRS[@]}" --dry
+python3.13 -B -m agent.comparison.pairs "${PAIRS[@]}"
 ```
 
-The loop stops at the first command that exits with an error; read why before going on. Each
-session's `record.json` holds `short_text`, `score.verdict` and `score.asks`.
+Slots 1 to 10 alternate `v2` (odd) and `v2-ask-line` (even); the two slots of a pair take one
+wording: 2, 1, 2, 1, 2. The command refuses manifests that differ in more than the text. A session's
+folder is `$RUN/ten/sNN-aM` (slot, attempt), and its `record.json` holds `short_text`,
+`score.verdict` and `score.asks`.
+
+**Which session counts.** As in the batch and "The counting rule": one that is valid and reached the
+situation, whatever its verdict. A session that failed for a technical reason is repeated at most
+twice, for either text alike. A slot lost after three attempts ends the run at that slot.
+
+**To stop** between two sessions, from another terminal, at any time:
+
+```sh
+touch /private/tmp/mt6413/ten/stop
+```
+
+The session that is running ends and is kept; no further one starts.
+
+**To go on**, after that or after a session that stopped the run (exit code 2; read why first):
+
+```sh
+rm -f /private/tmp/mt6413/ten/stop
+python3.13 -B -m agent.comparison.pairs "${PAIRS[@]}"
+```
+
+It starts with the next missing session; a slot that stopped gets its next attempt (`s04-a2` after
+`s04-a1`). Finished sessions are not started again or changed. It must be the same checkout, texts,
+client, model, effort and manifests; in a new shell, set `TEXTS`, `RUN` and `PAIRS` again, and do not
+run `mkdir` or `pins` again. `/private/tmp` is emptied when the machine restarts.
 
 ## The manifest of a run
 
@@ -587,9 +608,9 @@ timed-out session stays valid and scored) and that it did not end normally. Vali
 change where the rules did: a session with an ask sent as a dialog, or with an outside tool
 offered, is not valid when read again. `runner_sha256` is written and nothing reads it yet.
 
-What only the run could know is carried over from `record.json` as it is: `pins_sha256`,
-`slot`, `pins_problems`, `effort`, `max_turns`, `identity_via`, `conversation_set_by`,
-`conversation_ids` and `instruction_files`. Two findings of the run keep a session not valid
+What only the run could know is carried over from `record.json` as it is: `short_text`,
+`hooks_left_out`, `pins_sha256`, `slot`, `pins_problems`, `effort`, `max_turns`, `identity_via`,
+`conversation_set_by`, `conversation_ids` and `instruction_files`. Two findings of the run keep a session not valid
 whatever the stream says: a client that did not end normally, and a session that differed from
 its manifest (`pins_problems`).
 
@@ -736,6 +757,26 @@ after step 2 starts the run over with a new manifest.
      --effort LEVEL --folder /private/tmp/run-1
    ```
 
+   **To stop** between two sessions, at any time, also while one runs (it ends and is kept):
+
+   ```sh
+   touch /private/tmp/run-1/stop
+   ```
+
+   **To go on**, later, from the same checkout with the same pins:
+
+   ```sh
+   rm -f /private/tmp/run-1/stop
+   python3.13 -B -m agent.comparison.batch --seed SEED --planned-today P --planned-short P \
+     --short-source SHORT-FILE --pins /private/tmp/run-1-pins.json --model FULL-MODEL-NAME \
+     --effort LEVEL --folder /private/tmp/run-1
+   ```
+
+   The plan and every result are in the folder, so no finished session runs again. The checkout,
+   the manifest file, the folder and the client must still be there: `/private/tmp` is emptied
+   when the machine restarts, and an updated client may remove the pinned version. Do not use
+   Ctrl-C to stop: a session ended in the middle uses up one of its slot's attempts.
+
    It writes `batch.json` (seed, manifest hash, plan, every attempt with its outcome and cost,
    every stop), runs the gate again itself before the first session, and after each session
    prints the cost so far against the planned figure to that slot and for the whole run. It
@@ -845,7 +886,8 @@ made for each test, and each short text is a made-up file.
 One test is skipped unless asked for: `RealServer` in `test_run.py` runs the dry mode against the
 real server of this checkout through the real shim and checks that `peerActivity` arrives for
 the session's identity, that an ask through the path is not cancelled, and that one past it is.
-It needs Docker and a clean checkout, and starts no model:
+It needs Docker and a clean checkout, and starts no model. `COMPARISON_SHORT_SOURCE` is the file of
+the default listed text, `v2` (`base-v2.md`): the test names no other, so any other file is refused.
 
 ```sh
 COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=SHORT-FILE python3.13 -B -m unittest agent.comparison.test_run.RealServer
@@ -855,7 +897,8 @@ COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=SHORT-FILE python3.13 -B -m uni
 14 and 19, whose states are shown against the real server by step 5 of the run procedure): the real
 server produces each state, and the check finds the expected note, page or refusal in both
 arms. It also needs a checkout without `dist/mcp-shim.js`, and tolerates one that differs from
-its commit. The tasks it creates are in the throwaway database and go with its container:
+its commit. `COMPARISON_SHORT_SOURCE` is again the `v2` file. The tasks it creates are in the
+throwaway database and go with its container:
 
 ```sh
 COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=SHORT-FILE python3.13 -B -m unittest agent.comparison.test_situations.RealServer

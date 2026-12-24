@@ -265,6 +265,45 @@ class HookEntries(unittest.TestCase):
                 arms.split_hooks({'hooks': {'Stop': [{'hooks': [entry]}]}})
             self.assertIn('Stop', str(caught.exception))
 
+    def refused(self, command):
+        with self.assertRaises(client.HarnessInvalid) as caught:
+            arms.split_hooks({'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': command}]}]}})
+        self.assertIn('a Stop hook entry has a form the setup does not handle', str(caught.exception))
+
+    GUARD = arms.HOOK_FOLDER + 'guard.ts'
+    OUTSIDE = '$CLAUDE_PROJECT_DIR/scripts/made-up.ts'
+
+    def test_a_second_command_after_a_semicolon_is_refused(self):
+        self.refused(f'{self.GUARD}; {self.OUTSIDE}')
+        self.refused(f'{self.GUARD};{self.OUTSIDE}')
+
+    def test_a_command_chained_or_piped_is_refused(self):
+        for joint in (' && ', ' || ', ' | ', ' & ', '\n'):
+            with self.subTest(joint=joint):
+                self.refused(self.GUARD + joint + self.OUTSIDE)
+
+    def test_a_substitution_or_a_redirect_is_refused(self):
+        for tail in ('$(made-up)', ' `made-up`', ' > made-up', ' < made-up'):
+            with self.subTest(tail=tail):
+                self.refused(self.GUARD + tail)
+
+    def test_a_path_that_leaves_the_hooks_folder_is_refused(self):
+        self.refused(arms.HOOK_FOLDER + '../../scripts/made-up.ts')
+        self.refused(arms.HOOK_FOLDER + 'below/../../made-up.ts')
+
+    def test_an_argument_is_refused_as_the_settings_file_has_none(self):
+        self.refused(f'{self.GUARD} --made-up')
+
+    def test_a_path_that_is_no_hook_file_is_refused(self):
+        for command in (arms.HOOK_FOLDER, arms.HOOK_FOLDER + 'made-up.sh', self.GUARD + '\n', self.GUARD + ' '):
+            with self.subTest(command=command):
+                self.refused(command)
+
+    def test_a_plain_path_in_a_folder_below_the_hooks_folder_is_run(self):
+        entry = {'type': 'command', 'command': arms.HOOK_FOLDER + 'below/made_up-2.ts'}
+        kept, left = arms.split_hooks({'hooks': {'Stop': [{'hooks': [entry]}]}})
+        self.assertEqual((kept['hooks']['Stop'][0]['hooks'], left), ([entry], []))
+
 
 class CleanTree(Case):
     def test_a_clean_checkout_is_not_dirty(self):

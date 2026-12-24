@@ -24,6 +24,10 @@ A RUN, in this order:
 4. A session that did not count for a technical reason (`count.outcome`) is run again, at most twice
    (`count.REPEATS`).
 
+TO STOP between two sessions, create the file `stop` in the run's folder, at any time, also while a session
+runs: that session ends and is kept, and no further one starts. Remove the file and give the same command to
+go on. (Ctrl-C ends a session in the middle, which uses up one of its slot's attempts.)
+
 A manifest whose short text is not marked for the counted batch (`arms.TEXTS`), a variant among them, is
 refused before anything is written.
 
@@ -60,6 +64,7 @@ NUMBERS = (3, 13, 14, 15, 19, 23)
 PER_ARM = count.PER_ARM
 STATE = 'batch.json'
 STOPPED = 2
+STOP_FILE = 'stop'  # in the run's folder: while it is there, no further session starts
 TODAY = run.ARMS[0]
 # Fixed before the run, and stated with its figures in the pull request that added this file: a situation
 # that today's text passes in 3 or fewer of its 6 sessions is set aside as untested, and "go" may have 2
@@ -209,6 +214,14 @@ def finished(state, slot):
     return 'lost' if len(attempts) >= 1 + count.REPEATS else None
 
 
+def refuse_if_asked_to_stop(folder):
+    """Called before a session starts: a person asks for a stop by creating STOP_FILE in the run's folder."""
+    path = Path(folder) / STOP_FILE
+    if path.exists():
+        raise Stop(f'a stop was asked for ({path} is there): no further session is started and every finished one is '
+                   'kept. Remove the file and give the same command to go on')
+
+
 def batch(seed, folder, *, short, model, effort, manifest, per_session, start=None, check=None, say=print,
           numbers=NUMBERS, per_arm=PER_ARM, **kw):
     """The run. START is `run.session` and CHECK is `rescore.self_check`; a test gives stand-ins, and no
@@ -243,6 +256,10 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=No
     for position, row in enumerate(rows):
         slot = row['slot']
         while finished(state, slot) is None:
+            try:
+                refuse_if_asked_to_stop(folder)
+            except Stop as e:
+                stop(str(e))
             attempt = 1 + sum(a['slot'] == slot for a in state['attempts'])
             root = folder / f's{slot:02}-a{attempt}'
             say(f"slot {slot}, attempt {attempt}: situation {row['situation']}, arm {row['arm']}, wording {row['wording']}: {root}")
