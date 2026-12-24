@@ -336,34 +336,73 @@ function valueOf(word: string): string {
   return word.replace(/^(?:--[\w-]+=)?(?:command=)?/, "");
 }
 
+/** Programs at which the reading of such a form's words stops. */
+const KNOWN_PROGRAMS: ReadonlySet<string> = new Set(
+  (
+    "minikube docker docker-compose bash sh zsh dash ksh eval " +
+    "echo printf grep rg git gh minsky"
+  ).split(" ")
+);
+
+/** A command text to read, and whether the backstop applies to it. */
+interface Payload {
+  text: string;
+  backstop: boolean;
+}
+
+/** A word as one argument of a command line again. */
+function requote(word: string): string {
+  return /\s/.test(word) ? `'${word.replace(/'/g, "'\\''")}'` : word;
+}
+
 /**
- * Every text that could be the command such a form runs. Which options it takes
- * is not known here, so the line is read from each of its words on, and from
- * each value given with `=`.
+ * The commands such a form runs. A word with a blank was one quoted argument, and
+ * is read alone. From the first single word that names a known program on, the
+ * line is one command; what stands to its left is not judged. A text program ends
+ * the reading: what follows it is text.
  */
-function possibleCommands(tail: readonly string[]): string[] {
-  const values = tail.map(valueOf);
-  return tail.flatMap((_, i) => [
-    tail.slice(i).join(" "),
-    [values[i], ...tail.slice(i + 1)].join(" "),
-    values.slice(i).join(" "),
-  ]);
+function runPayloads(tail: readonly string[]): Payload[] {
+  const words = tail.map(valueOf);
+  const at = words.findIndex(
+    (w) => !/\s/.test(w) && KNOWN_PROGRAMS.has(w.slice(w.lastIndexOf("/") + 1))
+  );
+  const alone = words
+    .slice(0, at === -1 ? words.length : at)
+    .filter((w) => /\s/.test(w))
+    .map((text) => ({ text, backstop: true }));
+  const program = words[at] ?? "";
+  if (at === -1 || TEXT_ONLY_PROGRAMS.has(program.slice(program.lastIndexOf("/") + 1))) {
+    return alone;
+  }
+  // The words after the program stay as written: `--profile=x` is part of the command.
+  const line = [program, ...tail.slice(at + 1).map(requote)].join(" ");
+  return [...alone, { text: line, backstop: false }];
 }
 
 /**
  * The command texts a shell, `eval` or Minsky's command line is given to run, or
  * `null` when this command is given none.
  */
-function payloadsOf(program: string, words: readonly string[]): string[] | null {
+function payloadsOf(program: string, words: readonly string[]): Payload[] | null {
   const rest = words.slice(programAt(words).start);
-  if (program === "eval") return [rest.slice(1).join(" ")];
+  if (program === "eval") return [{ text: rest.slice(1).join(" "), backstop: true }];
   const minsky = minskyArguments(program, words);
   if (minsky !== null) {
     const tail = wordsOfRunForm(minsky);
-    return tail === null ? null : [...new Set(possibleCommands(tail))];
+    if (tail === null) return null;
+    // `mcp proxy` is given a list of arguments, not one quoted command.
+    const proxy = minsky[0] === "mcp" && minsky[1] === "proxy";
+    return runPayloads(proxy ? argumentList(tail) : tail);
   }
   const payload = shellPayloadOf(program, rest);
-  return payload === null ? null : [payload];
+  return payload === null ? null : [{ text: payload, backstop: true }];
+}
+
+/** The `--child-command` and `--child-args` of `mcp proxy` as single words. */
+function argumentList(tail: readonly string[]): string[] {
+  return tail
+    .flatMap((w) => valueOf(w).split(/\s+/))
+    .filter((w) => w !== "--child-command" && w !== "--child-args");
 }
 
 /** Programs whose arguments are text: they print it, search for it or commit it. */
@@ -473,7 +512,11 @@ function carriesDeletion(segment: string): boolean {
 }
 
 /** The first thing in the command that would delete the live cluster, or `null`. */
-export function findLiveClusterDeletion(command: string, depth = 0): ClusterDeletion | null {
+export function findLiveClusterDeletion(
+  command: string,
+  depth = 0,
+  backstop = true
+): ClusterDeletion | null {
   const text = commandText(command);
   const calls = invocations(text);
   const inner = depth < MAX_NESTING ? substitutions(text) : [];
@@ -499,11 +542,12 @@ export function findLiveClusterDeletion(command: string, depth = 0): ClusterDele
       if (refused) return { segment, needsProfile: false };
     } else if (depth < MAX_NESTING) {
       for (const payload of payloadsOf(program, words) ?? []) {
-        const nested = findLiveClusterDeletion(payload, depth + 1);
+        const nested = findLiveClusterDeletion(payload.text, depth + 1, payload.backstop);
         if (nested) return nested;
       }
     }
   }
+  if (!backstop) return null;
   const unread = segmentsOf(text, INNER_SEPARATORS).find(
     (segment) => !read.has(segment) && carriesDeletion(segment)
   );

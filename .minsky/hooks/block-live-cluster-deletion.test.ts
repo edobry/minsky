@@ -152,6 +152,12 @@ const REFUSED: readonly string[] = [
   'minsky session exec "minikube delete" --task mt#1',
   'minsky mcp call session_exec --arg=command="minikube delete"',
   'minsky mcp proxy --child-command=docker --child-args="rm -f local-minsky"',
+  // fifth review: a run form is read from the first program the guard knows
+  "minsky session exec --task=mt#1 minikube delete --all",
+  'minsky session exec --foo bar "cd /tmp && minikube delete"',
+  "minsky session exec --task mt#1 sudo docker rm -f local-minsky",
+  'minsky mcp call session_exec --arg command="docker system prune -af"',
+  'minsky session exec --task mt#1 bash -c "minikube delete"',
 ];
 
 const ALLOWED: readonly string[] = [
@@ -234,6 +240,14 @@ const ALLOWED: readonly string[] = [
   'minsky session exec --task mt#1 "docker logs local-minsky"',
   'minsky session exec "minikube delete -p gitops-migrate" --timeout=5',
   'minsky tasks create --title "refuse minikube delete --all"',
+  // fifth review: searches, echoes and commit messages through session exec
+  "minsky session exec --task mt#1 'git commit -m \"refuse docker rm local-minsky\"'",
+  "minsky session exec --task mt#1 'grep -rn \"minikube delete --all\" docs'",
+  "minsky session exec --task mt#1 'echo \"minikube delete --all\"'",
+  'minsky session exec --task mt#1 git commit -m "refuse docker rm local-minsky"',
+  "minsky session exec --task mt#1 \"grep 'minikube delete --all' notes.txt\"",
+  "minsky session exec --task mt#1 grep 'minikube delete --all' notes.txt",
+  "minsky session exec --task=mt#1 minikube delete --profile=trial",
 ];
 
 describe("findLiveClusterDeletion", () => {

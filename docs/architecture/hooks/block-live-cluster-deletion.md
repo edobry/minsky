@@ -35,8 +35,13 @@ must be one that could be calling the program, not the value of an option such a
 `echo`, `printf`, `grep`, `rg`, `git`, `gh` and the `minsky` command line (also
 `bun run src/cli.ts`) are left out, because their arguments are text. The forms of that command
 line that run a command (`session exec`, `mcp call` or `mcp inspect` of the exec tool,
-`mcp proxy`) are not left out: the rest of their line is read as a command from each of its words
-on, and from each value given with `=`, so that no option in front can hide it. This catches, for example,
+`mcp proxy`) are not left out. There a quoted argument is read alone, as written. The single words
+are read from left to right up to the first one that names a program the guard knows (`minikube`,
+`docker`, `docker-compose`, a shell, `eval`, or one of the programs whose arguments are text), and
+the line from that word on is one command. What stands to its left is not judged, and the backstop
+does not run on that line.
+
+The backstop catches, for example,
 `ssh`, `su -c`, `find -exec` and a wrapper the exact reading does not know. It also refuses a
 double-quoted text that quotes such a command under another program (`python3 -c`). Put it in
 single quotes or in a file.
@@ -59,6 +64,8 @@ It reads the command text only.
   `minikube delete` does.
 - A shell text passed on by a pipe (`echo '...' | sh`).
 - A substitution inside an unquoted here-document, or nested more than four deep.
+- In the run forms of the `minsky` command line, a program named as the value of an option: the
+  reading starts there, so `--repo git minikube delete` passes as text.
 - A program name held in a variable, or a shell alias.
 - A container or volume given to Docker as a variable, an id, or a list on standard input.
 - Other ways to lose the data: `kubectl delete`, `minikube stop`, `minikube ssh`, `minikube kubectl`,
