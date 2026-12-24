@@ -98,7 +98,110 @@ function noonDay(used: number, left: Known<number>): Fixture {
   return { now, read: { ...read, today } };
 }
 
+/**
+ * Ahead of plan, with the shared week running out today. The plan aims at 100% of it by noon;
+ * the roster is not part of the plan. Fable's week renews first unless a time is given for it.
+ */
+function fullByNoon(weekEnds: When, fableEnds: When = p.renewsFirst(RENEWS)): Fixture {
+  const now = at(2, 6, 0);
+  const base = fixtures.tonight.read;
+  const stated = base.plan;
+  if (!("targets" in stated)) throw new Error("fixture");
+  const scenario = p.scenario(weekEnds);
+  const level = (
+    id: "shared-week" | "fable-week" | "five-hour",
+    used: number,
+    renews: number,
+    emptyAt: When
+  ) => p.level(id, used, renews, now, now, [p.pace(4, now), p.pace(4, now)], emptyAt);
+  return {
+    now,
+    read: {
+      ...base,
+      assembledAt: now,
+      plan: {
+        ...stated,
+        name: "Full by noon",
+        why: "The shared week is used up by midday.",
+        targets: [{ level: "shared-week", percent: 100, at: at(2, 12) }],
+      },
+      verdict: {
+        value: "ahead",
+        usedPercent: 83,
+        expectedPercent: 71,
+        differencePoints: 12,
+        tolerancePoints: 3,
+      },
+      levels: [
+        level("shared-week", 83, RENEWS, weekEnds),
+        level("fable-week", 34, RENEWS, fableEnds),
+        level("five-hour", 27, at(2, 9), p.renewsFirst(at(2, 9))),
+      ],
+      endsFirst: K("shared-week"),
+      today: p.today(2, 100, U("not-in-plan"), p.notKnown("no-daily-share")),
+      forecast: {
+        ...base.forecast,
+        measured: {
+          withoutReset: scenario,
+          withReset: scenario,
+          resetMoment: p.noMoment("no-reset-recorded"),
+        },
+      },
+      reset: { state: "none", reason: "no-reset-recorded" },
+      course: { state: "none", reason: "plan-states-no-course" },
+      roster: { state: "none", reason: "not-in-plan" },
+      series: p.series([...p.early, [now, 83]]),
+    },
+  };
+}
+
+/** The same plan recorded twice for the same chosen time, and one that reads differently. */
+function plansAlike(): Fixture {
+  const { now, read } = fullByNoon(p.range(at(2, 9, 8), at(2, 10, 4)));
+  const summary = (
+    name: string,
+    recordedAt: number,
+    state: "active" | "replaced"
+  ): PaceRead["recentPlans"][number] => ({
+    name,
+    strategy: "other",
+    setBy: "you",
+    chosenAt: at(1, 23, 23),
+    recordedAt,
+    ask: U("no-ask"),
+    state,
+  });
+  const recentPlans = [
+    summary("Full by noon", at(2, 5, 50), "active"),
+    summary("Full by noon", at(1, 23, 24), "replaced"),
+    summary("Even days", at(1, 23, 23), "replaced"),
+  ];
+  return { now, read: { ...read, recentPlans } };
+}
+
 export const rangeFixtures = {
+  "plans-alike": plansAlike(),
+  "overlap-before-target": fullByNoon(
+    p.range(at(2, 9, 8), at(2, 10, 4)),
+    p.range(at(2, 9, 40), at(2, 11, 40))
+  ),
+  "overlap-around-target": fullByNoon(
+    p.range(at(2, 11, 30), at(2, 12, 40)),
+    p.range(at(2, 10, 40), at(2, 13, 20))
+  ),
+  "overlap-open-range": fullByNoon(
+    { state: "at", earliest: at(2, 9, 8), latest: RENEWS, open: true },
+    p.range(at(2, 9, 40), at(2, 11, 40))
+  ),
+  "full-before-target": fullByNoon(p.range(at(2, 9, 8), at(2, 10, 4))),
+  "full-after-target": fullByNoon(p.range(at(2, 13, 10), at(2, 14, 0))),
+  "full-around-target": fullByNoon(p.range(at(2, 11, 30), at(2, 12, 40))),
+  "full-open-range": fullByNoon({
+    state: "at",
+    earliest: at(2, 9, 8),
+    latest: RENEWS,
+    open: true,
+  }),
   "ranges-overlap": twoWeeks(
     p.range(at(2, 4, 30), at(2, 9, 53)),
     p.range(at(2, 4, 49), at(2, 8, 35))
