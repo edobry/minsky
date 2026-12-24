@@ -40,7 +40,7 @@
     "glob": "11.0.3",
     "gpt-tokenizer": "3.0.1",
     "gray-matter": "4.0.3",
-    "js-yaml": "3.14.1",
+    "js-yaml": "3.15.3",
     "libpg-query": "18.3.0",
     "oidc-provider": "9.8.3",
     "postgres": "3.4.8",
