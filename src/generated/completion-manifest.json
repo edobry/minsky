@@ -6007,16 +6007,16 @@
             },
             {
               "name": "create",
-              "description": "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule \"Blocking operator Asks\".",
               "options": [
                 {
                   "flags": ["--waiter-id"],
-                  "description": "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
+                  "description": "When the answer gates all remaining work, or a Claude chat will act on it, generate a fresh UUID first, keep it and pass it here. It is used to look up the filing after a create timeout. Required when blocking.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--blocking"],
-                  "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand."
+                  "description": "Set true in Codex, or a chat without a waitCommand, when this operator decision gates all remaining work or a Claude chat will act on it. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand."
                 },
                 {
                   "flags": ["--title"],
