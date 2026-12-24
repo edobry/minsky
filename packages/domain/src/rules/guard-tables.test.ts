@@ -162,8 +162,15 @@ describe("a guard that runs through a dispatcher", () => {
     const settings = settingsOn(PRE_TOOL_USE);
     expect(hookRegistration(guard(ABSENT), settings, project())).toBe("not registered");
     expect(hookRegistration(guard(NOT_SPREAD), settings, project())).toBe("not registered");
+  });
+
+  test("says the table was not found when its file is not there", () => {
+    // Updating test expectation (mt#6337): this was "not registered". The table is a generated
+    // file, and a checkout that has not been compiled has none, so its absence is no longer
+    // read as "the table leaves this guard out".
+    const settings = settingsOn(PRE_TOOL_USE);
     expect(hookRegistration(guard(IN_FAMILY), settings, project({ [TABLE]: null }))).toBe(
-      "not registered"
+      "table not found"
     );
   });
 

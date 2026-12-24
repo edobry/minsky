@@ -10,7 +10,20 @@ import { posix } from "path";
 import { FILE_KINDS, lintCoverage, type LintConfigs } from "./enforcement-audit";
 import { getEnforcement } from "./enforcement-mapping";
 import type { EnforcementMechanism } from "./enforcement-types";
-import { dispatcherTable, pipelineSteps, type ReadProjectFile } from "./guard-tables";
+import { MANUAL_COMPILE_COMMAND } from "../compile/run-checkout-compile";
+import {
+  DISPATCHER_TABLE_FILE,
+  dispatcherTable,
+  pipelineSteps,
+  type ReadProjectFile,
+} from "./guard-tables";
+
+/**
+ * How a generated file or folder that is missing is produced, for a message: the command of an
+ * installed Minsky, and the one a Minsky source checkout runs it by.
+ */
+export const GENERATE_COMMAND = "minsky compile";
+export const GENERATE_COMMAND_HINT = `\`${GENERATE_COMMAND}\` (in a Minsky source checkout: \`${MANUAL_COMPILE_COMMAND}\`)`;
 
 type FileKind = (typeof FILE_KINDS)[number];
 
@@ -85,6 +98,12 @@ export interface CheckStatus {
   /** File kinds or cases the check does not cover. */
   misses: string[];
   detail: string;
+  /**
+   * Set when the state is "not checked" because a registered guard dispatcher's table, at this
+   * project-relative path, is missing or could not be read. The table is a generated file, so
+   * this is not "the guard is not installed": nothing was compared.
+   */
+  unreadTable?: string;
 }
 
 type Json = Record<string, unknown>;
@@ -149,8 +168,11 @@ export function isRegistered(
   );
 }
 
-/** "not read": the dispatcher is registered and no reader for its table was given. */
-export type HookRegistration = "registered" | "not registered" | "not read";
+/**
+ * "not read": the dispatcher is registered and no reader for its table was given.
+ * "table not found": it is registered, a reader was given, and the reader has no table file.
+ */
+export type HookRegistration = "registered" | "not registered" | "not read" | "table not found";
 
 /**
  * Whether a hook is registered in the settings supplied.
@@ -172,9 +194,11 @@ export function hookRegistration(
   if (guard === undefined) return "registered";
   if (!read) return "not read";
   const events = eventsOf(check);
-  const named = dispatcherTable(read, hooksDir)?.some(
-    (entry) => entry.name === guard && events.includes(entry.event)
-  );
+  const table = dispatcherTable(read, hooksDir);
+  // No table file is not a table that leaves the guard out: the file is generated, and a
+  // checkout that has not been compiled has none.
+  if (table === null) return "table not found";
+  const named = table.some((entry) => entry.name === guard && events.includes(entry.event));
   return named ? "registered" : "not registered";
 }
 
@@ -207,6 +231,18 @@ function hookStatus(
       "not checked",
       "The guard dispatcher is registered in the settings supplied; its table of guards was not read."
     );
+  }
+  if (registration === "table not found") {
+    const unreadTable = posix.join(posix.dirname(check.configPath ?? ""), DISPATCHER_TABLE_FILE);
+    return {
+      ...plain(
+        "not checked",
+        `The guard dispatcher is registered in the settings supplied; its table of guards, ` +
+          `${unreadTable}, is missing or could not be read, so whether it names this guard was ` +
+          `not compared. The table is generated: ${GENERATE_COMMAND_HINT}.`
+      ),
+      unreadTable,
+    };
   }
   if (registration === "not registered") {
     return isRegistered(check, settings.claudeSettings)

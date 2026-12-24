@@ -15,7 +15,7 @@ import { parse as parseYaml } from "yaml";
 import { FILE_KINDS } from "./enforcement-audit";
 import { getEnforcement } from "./enforcement-mapping";
 import type { EnforcementMechanism } from "./enforcement-types";
-import { hookRegistration, isPipelineStep } from "./rule-bundles";
+import { GENERATE_COMMAND_HINT, hookRegistration, isPipelineStep } from "./rule-bundles";
 
 type FileKind = (typeof FILE_KINDS)[number];
 type Mapping = Record<string, unknown>;
@@ -431,6 +431,19 @@ function parsedJson(text: string | null): unknown[] {
  * hooks are not switched off in that file. The Codex hook list has the shape of a
  * Claude Code settings file, so the one function reads both.
  */
+/** Where the compile writes: a file missing from one of these is generated, not moved. */
+const GENERATED_LOCATIONS = [".claude/", ".cursor/rules/", ".agents/", ".codex/hooks/"];
+const GENERATED_FILES = ["CLAUDE.md", "AGENTS.md"];
+
+/** For a missing file the compile writes: the command that produces it. "" for any other. */
+export function howToGet(file: string): string {
+  const generated =
+    GENERATED_FILES.includes(file) || GENERATED_LOCATIONS.some((dir) => file.startsWith(dir));
+  return generated
+    ? `It is a generated file, missing or not yet written: ${GENERATE_COMMAND_HINT} produces it. `
+    : "";
+}
+
 export function resolveBehavior(
   behavior: Behavior,
   files: BehaviorFiles,
@@ -439,7 +452,7 @@ export function resolveBehavior(
   const repair = `Edit ${behavior.location} if the file has moved or the rule was reworded.`;
   const there = (label: string, file: string): PartStatus =>
     files.read(file) === null
-      ? { label, file, found: false, detail: `${file} is not there. ${repair}` }
+      ? { label, file, found: false, detail: `${file} is not there. ${howToGet(file)}${repair}` }
       : { label, file, found: true, detail: "The file is there." };
 
   const guidance = behavior.guidance.map((pointer): PartStatus => {

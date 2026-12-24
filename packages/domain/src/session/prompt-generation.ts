@@ -21,6 +21,7 @@ import { readTextFileSync } from "@minsky/shared/fs";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
+import { GENERATE_COMMAND_HINT } from "../rules/rule-bundles";
 import { defaultScopedRuleDelivery } from "./scoped-rule-delivery";
 import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
 import type { DirectionLines } from "../tasks/direction-lines";
@@ -166,6 +167,11 @@ export interface GeneratePromptResult {
   agentType?: string;
   /** Skill names whose bodies were embedded inline. Empty on the lean path. */
   skillsEmbedded: string[];
+  /**
+   * Set when a prompt that embeds skill text could not embed all of it: which generated file is
+   * missing or unreadable, and the command that produces it. The same words are in the prompt.
+   */
+  skillsNotEmbedded?: string;
   suggestedModel?: string;
   scopeWarning?: string;
   batches?: GeneratePromptResult[]; // populated when scope > SCOPE_WARNING_THRESHOLD
@@ -296,30 +302,63 @@ const defaultSkillLoader: SkillLoader = {
   },
 };
 
+interface AgentSkills {
+  loaded: LoadedSkill[];
+  /** Skills the agent definition names whose body could not be read. */
+  unread: string[];
+}
+
 /**
  * Resolve the agent definition for `agentType` and load each referenced skill
  * body via the supplied loader. Returns `null` if the agent definition itself
- * cannot be located (caller falls back to legacy references). Skills declared
- * by the agent but missing on disk are silently skipped — they are additive
- * content, not invariants.
+ * cannot be located (caller falls back to legacy references). A skill the
+ * definition names whose body cannot be read is left out of `loaded` and named
+ * in `unread`, so that the prompt can say which text it lacks.
  */
 function loadAgentSkills(
   agentType: string,
   workspacePath: string,
   loader: SkillLoader
-): LoadedSkill[] | null {
+): AgentSkills | null {
   const declared = loader.loadAgentSkillNames(agentType, workspacePath);
   if (declared === null) return null;
 
   const loaded: LoadedSkill[] = [];
+  const unread: string[] = [];
   for (const skillName of declared) {
     const body = loader.loadSkillBody(skillName, workspacePath);
     if (body !== null) {
       loaded.push({ name: skillName, body });
+    } else {
+      unread.push(skillName);
     }
   }
-  return loaded;
+  return { loaded, unread };
 }
+
+/** Lead-in of the lines that say which skill text a prompt lacks, and why. */
+export const SKILLS_NOT_EMBEDDED_LABEL = "**Skill text not included.**";
+
+/** For a prompt whose agent definition was not read: the skills are named only. */
+function agentDefinitionNotRead(agentType: string): string {
+  return (
+    `No agent definition was read at .claude/agents/${agentType}.md (the file is missing or ` +
+    `incomplete), so the skills are named and their text is not in this prompt. It is a ` +
+    `generated file: where the project has .minsky/agents, ${GENERATE_COMMAND_HINT} produces it.`
+  );
+}
+
+/** For a prompt that lacks the text of skills its agent definition names. */
+function skillTextNotRead(unread: string[]): string {
+  const files = unread.map((name) => `.claude/skills/${name}/SKILL.md`).join(", ");
+  return (
+    `The agent definition names ${unread.length === 1 ? "a skill" : "skills"} whose text is not ` +
+    `in this prompt, because the file is missing or could not be read: ${files}. These are ` +
+    `generated files: ${GENERATE_COMMAND_HINT} produces them from .minsky/skills.`
+  );
+}
+
+const renderNotEmbedded = (note: string): string => `\n\n${SKILLS_NOT_EMBEDDED_LABEL} ${note}`;
 
 function renderSkillReferences(skills: string[]): string {
   if (skills.length === 0) return "";
@@ -584,6 +623,8 @@ interface SkillSectionPlan {
   skillsEmbedded: string[];
   /** Pre-rendered section text inserted between header and scope (may be empty). */
   rendered: string;
+  /** Why skill text is missing from a prompt that embeds it; absent when none is. */
+  notEmbedded?: string;
 }
 
 /**
@@ -595,6 +636,11 @@ interface SkillSectionPlan {
  * - standalone harness with agent def found → embed skill bodies inline
  * - standalone harness without agent def → fall back to legacy `/skill-name`
  *   references (also empty `skillsEmbedded` since nothing is actually embedded)
+ *
+ * On the standalone path the generated files may be missing (a checkout that
+ * has not been compiled) or incomplete. Then the section and `notEmbedded` say
+ * which file was not read and the command that produces it. Nothing is
+ * generated here: this function is synchronous and so are its callers.
  */
 function planSkillSection(
   type: PromptType,
@@ -609,21 +655,33 @@ function planSkillSection(
   }
 
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
-  const loaded = loadAgentSkills(agentType, workspacePath, loader);
+  const skills = loadAgentSkills(agentType, workspacePath, loader);
+  const notEmbedded =
+    skills === null
+      ? agentDefinitionNotRead(agentType)
+      : skills.unread.length > 0
+        ? skillTextNotRead(skills.unread)
+        : undefined;
+  const note = notEmbedded === undefined ? "" : renderNotEmbedded(notEmbedded);
 
-  if (loaded !== null && loaded.length > 0) {
+  if (skills !== null && skills.loaded.length > 0) {
     return {
-      skillsEmbedded: loaded.map((s) => s.name),
-      rendered: renderEmbeddedSkills(loaded),
+      skillsEmbedded: skills.loaded.map((s) => s.name),
+      rendered: `${renderEmbeddedSkills(skills.loaded)}${note}`,
+      ...(notEmbedded === undefined ? {} : { notEmbedded }),
     };
   }
 
-  // Fallback: legacy references. Either no agent def on disk, or the agent
-  // declared no skills — either way, point the standalone agent at the
-  // available `/skill-name` shortcuts as a soft hint.
+  // Fallback: legacy references. No agent def was read, none of its skills
+  // could be read, or the agent declared no skills. Point the standalone agent
+  // at the `/skill-name` shortcuts as a soft hint, and in the first two cases
+  // say that the text is missing. An agent without skills gets no such line.
+  // A type without legacy references gets the line alone, under no heading.
+  const references = renderSkillReferences(SKILL_REFERENCES[type]);
   return {
     skillsEmbedded: [],
-    rendered: renderSkillReferences(SKILL_REFERENCES[type]),
+    rendered: `${references}${note}`,
+    ...(notEmbedded === undefined ? {} : { notEmbedded }),
   };
 }
 
@@ -810,6 +868,9 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
         harness,
         agentType,
         skillsEmbedded: skillPlan.skillsEmbedded,
+        ...(skillPlan.notEmbedded === undefined
+          ? {}
+          : { skillsNotEmbedded: skillPlan.notEmbedded }),
         suggestedModel: params.model ?? DEFAULT_DISPATCH_MODEL_ID,
         batchIndex,
         totalBatches,
@@ -822,6 +883,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
       harness,
       agentType,
       skillsEmbedded: skillPlan.skillsEmbedded,
+      ...(skillPlan.notEmbedded === undefined ? {} : { skillsNotEmbedded: skillPlan.notEmbedded }),
       suggestedModel: params.model ?? DEFAULT_DISPATCH_MODEL_ID,
       scopeWarning,
       batches,
@@ -835,6 +897,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
     harness,
     agentType,
     skillsEmbedded: skillPlan.skillsEmbedded,
+    ...(skillPlan.notEmbedded === undefined ? {} : { skillsNotEmbedded: skillPlan.notEmbedded }),
     suggestedModel: params.model ?? DEFAULT_DISPATCH_MODEL_ID,
   };
 }

@@ -14,6 +14,7 @@ import {
   buildBaselineRegistration,
   findMissingBaselineRegistration,
 } from "../setup/hook-provisioning";
+import { GENERATE_COMMAND } from "../rules/rule-bundles";
 import {
   PROJECT_CHECKS,
   type CompileCheckSummary,
@@ -27,6 +28,9 @@ const HARNESS_OUTPUT_DIRS: Record<string, string[]> = {
   "claude-code": [".claude/rules", ".claude/skills"],
   cursor: [".cursor/rules"],
 };
+
+/** The source folders those outputs are generated from. */
+const COMPILE_SOURCE_DIRS = [".minsky/rules", ".minsky/skills"];
 
 export function harnessCheck(
   input: ProjectDoctorInput,
@@ -139,6 +143,31 @@ export async function compiledCheck(
     };
   }
   const gated = summary.gatedOut.filter((g) => g.kind === "harness").map((g) => g.target);
+  // With no harness mismatch too: the compile check can report "in sync" for a checkout whose
+  // output folders are all absent, and that is not a state to pass in silence.
+  const here = (dir: string): boolean => deps.pathExists(path.join(input.workspacePath, dir));
+  const outputDirs = HARNESS_OUTPUT_DIRS[recorded] ?? [];
+  const sources = COMPILE_SOURCE_DIRS.filter(here);
+  if (
+    !callerOutputsNote() &&
+    outputDirs.length > 0 &&
+    !outputDirs.some(here) &&
+    sources.length > 0
+  ) {
+    return {
+      check,
+      status: "warning",
+      scope: "project",
+      message:
+        `Harness "${recorded}" has no compiled outputs here (${outputDirs.join(", ")} absent) ` +
+        `while ${sources.join(" and ")} ${sources.length === 1 ? "is" : "are"} there, although ` +
+        `the compile check reports no stale target (${
+          summary.targets.map((t) => t.target).join(", ") || "no targets"
+        }). Rules tied to file paths and skills are not reachable until ` +
+        `\`${GENERATE_COMMAND}\` has generated them.`,
+      suggestion: `Run \`${GENERATE_COMMAND}\` in the project.`,
+    };
+  }
   return {
     check,
     status: harnessMismatch && callerOutputsNote() ? "error" : "pass",
