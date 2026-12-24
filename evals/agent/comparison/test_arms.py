@@ -169,7 +169,7 @@ class ShortText(Case):
 
     def test_a_listed_text_whose_hashes_are_not_entered_is_refused(self):
         with mock.patch.dict(arms.TEXTS, {'v4': arms.Text(True)}):
-            self.assertIn('hashes are not entered', self.refusal(self.short, 'v3'))
+            self.assertIn('hashes are not entered', self.refusal(self.short, 'v4'))
 
     def test_a_text_is_chosen_by_name_and_only_its_own_file_passes(self):
         second = other_text(self, self.tmp)

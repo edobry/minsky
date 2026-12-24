@@ -10,7 +10,7 @@ import collections, contextlib, functools, inspect, io, json, shutil, subprocess
 from pathlib import Path
 from unittest import mock  # noqa: F401  (used as unittest.mock)
 
-from agent.comparison import batch, count, pairs, pins, rescore, run, seeded, situations, test_arms
+from agent.comparison import arms, batch, count, pairs, pins, rescore, run, seeded, situations, test_arms
 from agent.comparison.test_run import Case, SANDBOX, fake_project, stream
 
 PER_SESSION = dict(today=0.02, short=0.01)  # made up
