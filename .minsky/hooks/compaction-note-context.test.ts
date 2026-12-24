@@ -95,6 +95,40 @@ describe("a start that is no compaction", () => {
   );
 });
 
+describe("a worker's compaction", () => {
+  // A worker's input holds the chat's `session_id` and `transcript_path`; `agent_id` is
+  // what the chat's own input does not have. Seen on Claude Code 2.1.357.
+  const untouched = (): never => {
+    throw new Error("nothing of the chat is read at a worker's compaction");
+  };
+  const asWorker = { transcript_path: FILE, agent_id: "a1b2c3d4", agent_type: "general-purpose" };
+
+  test("gets nothing of the chat's note, and nothing is read or logged", async () => {
+    const { compacted, log } = fake({
+      findNote: untouched,
+      readTranscript: untouched,
+      mainGoal: untouched,
+      readLog: untouched,
+    });
+
+    expect(await compacted(asWorker)).toBeNull();
+    expect(log).toEqual([]);
+  });
+
+  test.each(["", null, 7])(
+    "an agent id that cannot be read (%p) does not make it the chat",
+    async (agentId) => {
+      expect(await fake().compacted({ agent_id: agentId })).toBeNull();
+    }
+  );
+
+  test("a chat started as a named agent has a type and no id, and gets its text", async () => {
+    const text = await textOf(fake().compacted({ agent_type: "reviewer" }));
+
+    expect(text).toContain(`## Limits\n${NO_RED}`);
+  });
+});
+
 describe("after a compaction", () => {
   test("a chat with a note is handed its limits and the note's path, as start context", async () => {
     const output = await fake().compacted();

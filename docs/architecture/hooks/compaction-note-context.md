@@ -17,6 +17,19 @@ chat is handed a text as start context. No model writes it. It is put together f
 
 Every other start (`startup`, `resume`, `clear`, a fork) gets nothing, and the module is not loaded.
 
+## A worker's compaction
+
+A worker (a subagent) that compacts fires the same event with `source: compact`, and its input
+carries the `session_id` and `transcript_path` of the chat that started it. It gets nothing:
+handed the chat's note, it would take up the chat's work a second time. No note is read and no
+log line is written. The worker's own brief is what its summary keeps.
+
+What tells the two apart is `agent_id`, a field the chat's own input does not have. The
+[hooks reference](https://code.claude.com/docs/en/hooks) names it under the common input fields
+for hooks that fire inside a worker; that it arrives at this event was observed on Claude Code
+2.1.357. `agent_type` does not tell them apart: a chat started with `claude --agent` has it too.
+Any value of `agent_id`, also an unreadable one, counts as a worker.
+
 ## What the text holds
 
 With a note, in this order:
@@ -114,8 +127,8 @@ good. Anything else that fails hands the chat nothing, as before this hook exist
 bun scripts/verify-compaction-note-context.ts
 ```
 
-starts the hook program against made-up chats in a temporary home folder: only a compaction gets
-text, a note of more than 200 KB and a chat file of 80 MB stay within the size limit, an empty chat
+starts the hook program against made-up chats in a temporary home folder: only a compaction of
+the chat itself gets text, not one of its worker, a note of more than 200 KB and a chat file of 80 MB stay within the size limit, an empty chat
 file is reported as unreadable, and the log gets its lines. With `--chat <id>` it puts the text together for a real chat, writes nothing, and
 prints sizes, kinds and ids only.
 
