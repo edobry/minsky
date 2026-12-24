@@ -153,6 +153,9 @@ const execIn =
     if (line.startsWith("git worktree remove")) return ok();
     if (line.startsWith("git ls-files")) return ok(filesIn(cwd).join("\n"));
     if (line.startsWith("bun install")) return ok();
+    // The look at the base writes its generated files after the installation there.
+    // It writes no report here, which reads as no source left out.
+    if (line.endsWith(" bun run src/cli.ts compile")) return ok();
     if (line.startsWith("bun test")) return runBunTest(command, tree, zone);
     if (line.includes("tsgo")) {
       const errors = Object.entries(tree.types).map(

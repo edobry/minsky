@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { installPackages, type Exec, type Outcome } from "../merge-combination/install";
+import { generateFiles } from "../merge-combination/run";
 import type { Change } from "./selection";
 
 export type Git = (cwd: string, ...args: string[]) => Promise<string>;
@@ -109,9 +110,7 @@ export function packagesKey(root: string, files: readonly string[]): string {
   return hash.digest("hex");
 }
 
-/** Installs the packages of `root` unless the ones that are there were installed for the same
- * files. `installed` says whether it had to. */
-export async function ensurePackages(
+async function installIfChanged(
   exec: Exec,
   root: string,
   files: readonly string[]
@@ -128,6 +127,26 @@ export async function ensurePackages(
   // Not with a finding either: `bun.lock` did not fit, and the next check has to say so again.
   if (outcome.problem === undefined && outcome.findings.length === 0) writeFileSync(mark, key);
   return { ...outcome, installed: true };
+}
+
+/**
+ * Installs the packages of `root` unless the ones that are there were installed for the same
+ * files, then writes the files that are compiled from `.minsky/`. `installed` says whether it had
+ * to install.
+ *
+ * The generated files are written every time, whether or not anything was installed: `checkOut`
+ * leaves what git ignores where it is, so generated files that are not in git would stay those
+ * of the commit that was checked before this one. They need the packages, so they come after.
+ */
+export async function ensurePackages(
+  exec: Exec,
+  root: string,
+  files: readonly string[]
+): Promise<Outcome & { installed: boolean }> {
+  const packages = await installIfChanged(exec, root, files);
+  if (packages.problem !== undefined) return packages;
+  const generated = await generateFiles(exec, root);
+  return generated.problem === undefined ? packages : { ...packages, problem: generated.problem };
 }
 
 export interface TreeState extends Change {
