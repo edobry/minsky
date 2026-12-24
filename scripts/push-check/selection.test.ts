@@ -138,6 +138,77 @@ describe("the tests that a change reaches", () => {
     expect(selection.tests).toEqual(["src/weights.test.ts", FOLDERS]);
   });
 
+  describe("a folder that is named in quotes", () => {
+    const [fixture, reads] = ["tests/tooling/fixture.ts", "tests/tooling/fixture.test.ts"];
+    const [document, tool] = ["rendered/skills/plan/SKILL.md", "rendered/skills/plan/tool.ts"];
+    const lists = "tests/tooling/names-folder.test.ts";
+    const files = {
+      ...FILES,
+      // The path is put together: the folder in quotes, then a name that only the caller knows.
+      [fixture]:
+        'export const skill = (name: string) =>\n  read(join(import.meta.dir, "../../rendered/skills", name, "SKILL.md"));',
+      [reads]: 'import { skill } from "./fixture";\nskill;',
+      [document]: "# Plan",
+      [tool]: "export {};",
+      [lists]: 'start(join(root, "rendered/skills/", name, "tool.ts"));',
+    };
+
+    test("a document in it belongs to the tests of the code that names the folder", () => {
+      const selection = select([document], { files });
+      expect(selection.everything).toEqual([]);
+      expect(selection.tests).toEqual([reads, lists, FOLDERS]);
+      expect(selection.edgeTo(reads)).toBe("name");
+      expect(selection.loads(reads)).toBe(false);
+    });
+
+    test("not the code in it: that is reached by an import or by its own path", () => {
+      expect(select([tool], { files }).tests).toEqual([FOLDERS]);
+    });
+
+    test("code with a computed import in it does not make every test run", () => {
+      const loader = "rendered/skills/plan/loads.ts";
+      const more = { ...files, [loader]: "export const load = (path: string) => import(path);" };
+      expect(select([document], { files: more }).everything).toEqual([]);
+    });
+
+    test("only where a path is put together with a computed part, and not the folders above", () => {
+      const more = {
+        ...files,
+        "rendered/index.ts": "export {};",
+        // An import of a folder loads its index and reads nothing else of it.
+        "src/imports-folder.ts": 'import "../rendered";',
+        "src/imports-folder.test.ts": 'import "./imports-folder";',
+        // Two folders up is where a file begins to put a path together, not what it reads.
+        "rendered/skills/plan/deep/up.ts":
+          'export const at = (path: string) => join(import.meta.dir, "../../", path);',
+        "rendered/skills/plan/deep/up.test.ts": 'import "./up";',
+        // A path in quotes that is no part of a path put together is a message, or a pattern.
+        "src/says.ts": 'export const where = "rendered/skills";\nfail("see rendered/skills/");',
+        "src/says.test.ts": 'import "./says";',
+        // And a path whose every part stands in the text names one file, not a folder.
+        "src/whole.ts": 'export const one = join(root, "rendered/skills", "other", "SKILL.md");',
+        "src/whole.test.ts": 'import "./whole";',
+      };
+      expect(select([document], { files: more }).tests).toEqual([reads, lists, FOLDERS]);
+    });
+
+    test("every test still runs for a file in it that is no code and no document", () => {
+      const data = "rendered/skills/plan/settings.yaml";
+      const selection = select([data], { files: { ...files, [data]: "" } });
+      expect(selection.everything).toEqual([
+        `${data} changed, and no code names it: a test may still read it`,
+      ]);
+    });
+
+    test("the check before a merge does not follow folders", () => {
+      const names = Object.keys(files);
+      const tree = names.map((name) => [join(ROOT, name), files[name as keyof typeof files]]);
+      const fs = createMockFilesystem(Object.fromEntries(tree)) as unknown as FsLike;
+      const asTheMergeCheck = Dependencies.read(ROOT, names, [], fs);
+      expect([...asTheMergeCheck.reachedFrom([document])]).toEqual([document]);
+    });
+  });
+
   test("a script that a test starts, and what the script imports", () => {
     expect(select(["scripts/tool-helper.ts"]).tests).toEqual(["src/starts.test.ts", FOLDERS]);
   });

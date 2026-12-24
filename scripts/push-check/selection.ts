@@ -180,8 +180,9 @@ export function reasonsForEverything(
     if (CODE.test(file) || SNAPSHOT.test(file)) continue;
     if (FOR_ALL_TESTS.some(([pattern]) => pattern.test(file))) continue;
     if (READ_BY_NOTHING.some((pattern) => pattern.test(file))) continue;
-    // Something names it, so the map leads to the tests that read it.
-    if (dependencies.reachedFrom([file]).size > 1) continue;
+    // Something names it, so the map leads to the tests that read it. A folder in quotes that
+    // holds it is no such name: its readers are selected, and every other test runs too.
+    if (dependencies.isNamed(file)) continue;
     reasons.push(`${file} changed, and no code names it: a test may still read it`);
   }
   return reasons;
