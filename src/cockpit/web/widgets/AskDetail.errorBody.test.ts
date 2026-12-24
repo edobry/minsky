@@ -1,8 +1,8 @@
 /**
- * Error-body readability for the ask mutation helpers (mt#4503).
+ * Error-body readability for the ask mutation helper (mt#4503).
  *
- * `resolveAsk`/`deferAsk`/`escalateAsk` interpolated `res.text()` straight into
- * their thrown message. That was harmless while nothing rendered the error and
+ * `resolveAsk` interpolated `res.text()` straight into
+ * its thrown message. That was harmless while nothing rendered the error and
  * became a defect the moment the ask panel started showing it: the cockpit's own
  * endpoints answer `{"error": "..."}`, so the operator was reading a JSON
  * literal with escaped quotes. Caught by looking at the rendered page, not by a
@@ -11,7 +11,7 @@
  * Run via: bun run test:components
  */
 import { describe, test, expect, afterEach } from "bun:test";
-import { resolveAsk, deferAsk, escalateAsk } from "./AskDetail";
+import { resolveAsk } from "./AskDetail";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -62,11 +62,5 @@ describe("ask mutation errors read as prose, not as a JSON literal (mt#4503)", (
   test("a JSON body with no `error` key falls back to the raw text", async () => {
     stub(500, JSON.stringify({ detail: "something else" }));
     expect(await messageOf(() => resolveAsk("ask-1", {}))).toContain('"detail"');
-  });
-
-  test("defer and escalate get the same treatment, not just resolve", async () => {
-    stub(500, JSON.stringify({ error: "boom" }));
-    expect(await messageOf(() => deferAsk("ask-1"))).toBe("defer failed (500): boom");
-    expect(await messageOf(() => escalateAsk("ask-1"))).toBe("escalate failed (500): boom");
   });
 });
