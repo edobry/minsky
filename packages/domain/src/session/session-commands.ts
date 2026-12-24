@@ -32,7 +32,11 @@ import {
   isValidDestructiveOverride,
   recordDestructiveOverride,
 } from "../safety/destructive-override";
-import { restoreUpdateStashAfterCommit, type StashRestoreOutcome } from "./session-stash-restore";
+import {
+  reportParkedUpdateStash,
+  restoreUpdateStashAfterCommit,
+  type StashRestoreOutcome,
+} from "./session-stash-restore";
 import {
   addCompileOutcomeToError,
   compileWithoutThrowing,
@@ -637,6 +641,56 @@ async function hasUnpushedMerge(
   }
 }
 
+/**
+ * The mass-deletion gate (mt#3021): refuses to push a HEAD commit that deletes more than
+ * `DEFAULT_MASS_DELETION_THRESHOLD` files of its first parent, unless an override reason is given,
+ * which is then recorded. Asked before every push `sessionCommit` makes, so that a second call
+ * cannot push what the first one refused (mt#6360).
+ */
+async function assertDeletionAllowedForPush(
+  gitService: Pick<GitServiceInterface, "execInRepository">,
+  workdir: string,
+  context: {
+    overrideReason?: string;
+    commitHash: string;
+    persistenceProvider?: PersistenceProvider;
+    sessionId: string;
+    taskId?: string;
+  }
+): Promise<void> {
+  const deletionStats = await computeCommitDeletionStats(gitService, workdir);
+  if (!deletionStats || deletionStats.deletionCount <= DEFAULT_MASS_DELETION_THRESHOLD) return;
+
+  const override = resolveDestructiveOverride(context.overrideReason);
+  if (!isValidDestructiveOverride(override)) {
+    throw new MassDeletionGuardError(
+      `session_commit: staged delta deletes ${deletionStats.deletionCount} tracked file(s), ` +
+        `exceeding the mass-deletion sanity threshold (${DEFAULT_MASS_DELETION_THRESHOLD}). ` +
+        `The commit has landed LOCALLY but was NOT pushed. Sample of deleted paths: ` +
+        `${deletionStats.sampleDeletedPaths.slice(0, 10).join(", ")}` +
+        `${deletionStats.sampleDeletedPaths.length > 10 ? ", ..." : ""}. ` +
+        `If this deletion is intentional, retry with overrideReason set to a ` +
+        `justification (or set MINSKY_ACK_DESTRUCTIVE).`,
+      deletionStats.deletionCount,
+      DEFAULT_MASS_DELETION_THRESHOLD,
+      deletionStats.sampleDeletedPaths
+    );
+  }
+  await recordDestructiveOverride({
+    guard: "session-commit-mass-deletion",
+    reason: override.reason,
+    details: {
+      deletionCount: deletionStats.deletionCount,
+      threshold: DEFAULT_MASS_DELETION_THRESHOLD,
+      sampleDeletedPaths: deletionStats.sampleDeletedPaths,
+      commitHash: context.commitHash,
+    },
+    persistenceProvider: context.persistenceProvider,
+    relatedSessionId: context.sessionId,
+    relatedTaskId: context.taskId,
+  });
+}
+
 /** The part of a commit result that a push outcome decides. Only fields that are set. */
 function pushReport(
   outcome: Awaited<ReturnType<typeof pushSessionCommitWithFallback>>
@@ -766,12 +820,37 @@ export async function sessionCommit(
       if (!params.noFiles) {
         // Read before the push, which makes the merge a pushed one.
         const unpushedMerge = await hasUnpushedMerge(workdir, createGitService());
-        const pending = await tryResumePendingPush(workdir, {
-          session: params.session,
-          tokenProvider,
-          pushTimeoutMs: params.pushTimeoutMs ?? DEFAULT_PUSH_PHASE_TIMEOUT_MS,
-          callSignal: params.callSignal,
-        });
+        let pending: PendingPush;
+        try {
+          pending = await tryResumePendingPush(workdir, {
+            session: params.session,
+            tokenProvider,
+            pushTimeoutMs: params.pushTimeoutMs ?? DEFAULT_PUSH_PHASE_TIMEOUT_MS,
+            callSignal: params.callSignal,
+            beforePush: (commitHash) =>
+              assertDeletionAllowedForPush(createGitService(), workdir, {
+                overrideReason: params.overrideReason,
+                commitHash,
+                persistenceProvider,
+                sessionId: params.session,
+                taskId: sessionRecordForFreeze?.taskId,
+              }),
+          });
+        } catch (error) {
+          // A refusal replaces the result, which is where the compile is otherwise reported.
+          if (unpushedMerge) {
+            addCompileOutcomeToError(
+              error,
+              await compileWithoutThrowing(workdir, params.compileCheckout)
+            );
+          }
+          throw error;
+        }
+        // Work an update parked is named, not restored: this call makes no commit (mt#6360).
+        const parked = await reportParkedUpdateStash(workdir, createGitService());
+        if (parked) log.cli(`⚠️  ${parked.recovery}`);
+        const withParked = (message: string) =>
+          parked ? `${message}. ${parked.recovery}` : message;
         if ("resumed" in pending) {
           log.debug("Resumed a pending push on an otherwise-clean tree", {
             session: params.session,
@@ -779,6 +858,8 @@ export async function sessionCommit(
           });
           return {
             ...pending.resumed,
+            message: withParked(pending.resumed.message),
+            ...(parked ? { stashRestore: parked } : {}),
             ...(unpushedMerge ? { compile: await compileAfterMerge() } : {}),
           };
         }
@@ -790,8 +871,9 @@ export async function sessionCommit(
           success: true,
           nothingToCommit: true,
           commitHash: null,
-          message: "Nothing to commit, working tree clean",
+          message: withParked("Nothing to commit, working tree clean"),
           pushed: false,
+          ...(parked ? { stashRestore: parked } : {}),
           ...pending.lastCommit,
           ...(mergeWaits ? { compile: await compileAfterMerge() } : {}),
         };
@@ -979,37 +1061,13 @@ export async function sessionCommit(
       // one call (nothing below this point reaches `git push` unless this
       // gate passes). See `computeCommitDeletionStats`'s doc comment for why
       // the diff is against the first parent specifically.
-      const deletionStats = await computeCommitDeletionStats(gitService, workdir);
-      if (deletionStats && deletionStats.deletionCount > DEFAULT_MASS_DELETION_THRESHOLD) {
-        const override = resolveDestructiveOverride(params.overrideReason);
-        if (!isValidDestructiveOverride(override)) {
-          throw new MassDeletionGuardError(
-            `session_commit: staged delta deletes ${deletionStats.deletionCount} tracked file(s), ` +
-              `exceeding the mass-deletion sanity threshold (${DEFAULT_MASS_DELETION_THRESHOLD}). ` +
-              `The commit has landed LOCALLY but was NOT pushed. Sample of deleted paths: ` +
-              `${deletionStats.sampleDeletedPaths.slice(0, 10).join(", ")}` +
-              `${deletionStats.sampleDeletedPaths.length > 10 ? ", ..." : ""}. ` +
-              `If this deletion is intentional, retry with overrideReason set to a ` +
-              `justification (or set MINSKY_ACK_DESTRUCTIVE).`,
-            deletionStats.deletionCount,
-            DEFAULT_MASS_DELETION_THRESHOLD,
-            deletionStats.sampleDeletedPaths
-          );
-        }
-        await recordDestructiveOverride({
-          guard: "session-commit-mass-deletion",
-          reason: override.reason,
-          details: {
-            deletionCount: deletionStats.deletionCount,
-            threshold: DEFAULT_MASS_DELETION_THRESHOLD,
-            sampleDeletedPaths: deletionStats.sampleDeletedPaths,
-            commitHash: commitResult.commitHash,
-          },
-          persistenceProvider,
-          relatedSessionId: params.session,
-          relatedTaskId: sessionRecordForFreeze?.taskId,
-        });
-      }
+      await assertDeletionAllowedForPush(gitService, workdir, {
+        overrideReason: params.overrideReason,
+        commitHash: commitResult.commitHash,
+        persistenceProvider,
+        sessionId: params.session,
+        taskId: sessionRecordForFreeze?.taskId,
+      });
 
       const metadata = await collectCommitMetadata(gitService, workdir);
 
@@ -1416,6 +1474,8 @@ async function tryResumePendingPush(
     tokenProvider?: TokenProvider;
     pushTimeoutMs: number;
     callSignal?: AbortSignal;
+    /** Asked with the HEAD sha once there is something to push. A throw stops the push. */
+    beforePush: (headSha: string) => Promise<void>;
   }
 ): Promise<PendingPush> {
   const { createGitService, pushFromParamsWithConfirmation } = await import("../git");
@@ -1489,6 +1549,8 @@ async function tryResumePendingPush(
     headSha,
     remoteSha,
   });
+
+  await deps.beforePush(headSha);
 
   // mt#3210: same automatic-fallback wrapper as the main sessionCommit push
   // path — retries via system keychain credentials when the App-token push
