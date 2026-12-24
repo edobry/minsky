@@ -49,10 +49,10 @@
 // - ONE timeout policy: `DEFAULT_GH_TIMEOUT_MS` (10s) is the default for
 //   every call in this module, matching the majority of the pre-existing
 //   per-call timeouts across the four gates (which ranged 10-15s
-//   inconsistently). No retries — none of the four gates retried before
-//   this module either; adding retries now would change gate DECISIONS
-//   under flaky-network conditions, which the "zero behavior change"
-//   requirement forbids.
+//   inconsistently). No fetch function here asks again by itself: what a
+//   missing answer means is each gate's decision. The growth, evidence and
+//   deploy gates ask once more, for the pull request itself
+//   (`retryUnansweredLookup`) and for its file list (`retryUnreadFiles`).
 // - `withCallCounter` wraps any `ExecFn` so callers (and tests) can count
 //   how many `gh` subprocesses a code path spawns — the round-trip
 //   instrumentation used for the mt#2617 before/after evidence.
@@ -551,18 +551,22 @@ export function fetchPrMetaByNumber(
  * It never asks which pull request belongs to the folder in `cwd` (mt#5999).
  * That folder can be another task's workspace, and a caller that names a task
  * wants that task's pull request or none.
+ *
+ * `unanswered` is why GitHub gave no usable answer. It is absent when GitHub
+ * answered that the branch has no open pull request.
  */
 export function resolvePrMetaForTask(
   repo: string,
   task: string,
   opts: FetchOpts = {}
-): { meta: PrMeta | null; warning?: string } {
+): { meta: PrMeta | null; warning?: string; unanswered?: string } {
   const branch = opts.headBranch ?? `task/${task.replace("#", "-")}`;
-  const meta = fetchPrMetaByBranch(repo, branch, opts);
-  if (meta) return { meta };
+  const lookup = lookupPrByBranch(repo, branch, opts);
+  if (lookup.status === "found") return { meta: lookup.meta };
 
   return {
     meta: null,
+    ...(lookup.status === "failed" ? { unanswered: lookup.error } : {}),
     warning:
       `Could not resolve PR via \`gh pr list --head ${branch}\` — ` +
       `check skipped. Ensure the branch has an open PR and gh is authenticated.`,
@@ -963,6 +967,8 @@ export function resolvePrBodyFromTask(
 // ---------------------------------------------------------------------------
 
 export type FetchPrContextOptions = FetchOpts & {
+  /** The limit of the lookup of the pull request, where it differs from `timeout`. */
+  lookupTimeout?: number;
   /** Which optional pieces to also fetch, beyond the always-fetched meta. */
   include?: {
     files?: boolean;
@@ -998,6 +1004,12 @@ export interface PrContextFailure {
   ok: false;
   warning: string;
   /**
+   * Why there was no usable answer. Absent when GitHub answered that the branch has no open
+   * pull request; a gate that must not read "could not look" as "nothing there" checks this.
+   * A lookup by number cannot tell the two apart and always sets it.
+   */
+  lookupFailure?: string;
+  /**
    * Any non-fatal warnings accumulated BEFORE resolution failed (mt#2617 R1
    * BLOCKING #2). Pre-mt#2617, execution-evidence and deploy-verification
    * fetched files and meta as two INDEPENDENT calls, so a files-fetch
@@ -1013,6 +1025,27 @@ export interface PrContextFailure {
   ghCallCount: number;
 }
 export type PrContextResult = PrContextSuccess | PrContextFailure;
+
+/**
+ * How long the second ask for the pull request may take. Half the first: the growth gate's steps
+ * leave no room for a second ask of full length inside its hook's limit.
+ */
+export const SECOND_LOOKUP_LIMIT_MS = 5000;
+
+/**
+ * `context` asked for once more, when GitHub gave no answer about the pull request. An answered
+ * lookup, "there is none" included, is returned unchanged. `lookupFailure` stays set when the
+ * second ask did not answer either; the caller then decides what that means for it.
+ */
+export function retryUnansweredLookup(
+  repo: string,
+  options: FetchPrContextOptions,
+  context: PrContextResult
+): PrContextResult {
+  if (context.ok || context.lookupFailure === undefined) return context;
+  const retry = fetchPrContext(repo, { ...options, lookupTimeout: SECOND_LOOKUP_LIMIT_MS });
+  return { ...retry, ghCallCount: context.ghCallCount + retry.ghCallCount };
+}
 
 /**
  * `context` with the file list asked for once more, when the first ask did not give it.
@@ -1068,21 +1101,26 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions): Pr
 
   let meta: PrMeta | null;
   let resolutionWarning: string | undefined;
+  let lookupFailure: string | undefined;
+  const lookupOpts = { ...fetchOpts, timeout: options.lookupTimeout ?? timeout };
   if (options.prNumber !== undefined) {
-    meta = fetchPrMetaByNumber(repo, options.prNumber, fetchOpts);
-    resolutionWarning = meta
-      ? undefined
-      : `Could not fetch PR #${options.prNumber} metadata via \`gh pr view\`.`;
+    meta = fetchPrMetaByNumber(repo, options.prNumber, lookupOpts);
+    if (!meta) {
+      resolutionWarning = `Could not fetch PR #${options.prNumber} metadata via \`gh pr view\`.`;
+      lookupFailure = "gh pr view gave no pull request";
+    }
   } else {
-    const resolved = resolvePrMetaForTask(repo, options.task, fetchOpts);
+    const resolved = resolvePrMetaForTask(repo, options.task, lookupOpts);
     meta = resolved.meta;
     resolutionWarning = resolved.warning;
+    lookupFailure = resolved.unanswered;
   }
 
   if (!meta) {
     return {
       ok: false,
       warning: resolutionWarning ?? "Could not resolve PR metadata.",
+      ...(lookupFailure !== undefined ? { lookupFailure } : {}),
       warnings: [],
       ghCallCount: counting.count(),
     };

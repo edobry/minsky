@@ -70,6 +70,7 @@ import {
   fetchPrContext,
   fetchPrFilePatches,
   formatContextFailureWarnings,
+  retryUnansweredLookup,
   retryUnreadFiles,
   secondAskLimitMs,
 } from "./pr-context";
@@ -1197,6 +1198,17 @@ function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string 
   );
 }
 
+function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
+  return (
+    `Merge blocked: the execution-evidence gate could not look up the pull request of ${task}, ` +
+    `so it does not know whether the PR adds tests or scripts.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask). This gate ` +
+    `has no override, and it cannot read an \`Execution evidence:\` block or an ` +
+    `\`[unverified-tests]\` title tag without the pull request.`
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Top-level hook entry point
 // ---------------------------------------------------------------------------
@@ -1251,12 +1263,10 @@ if (import.meta.main) {
   // mt#2617: ONE consolidated fetch (PR-number resolution + title/body/files)
   // instead of the previous resolvePrNumber (1-2 calls) + fetchPrMeta (1
   // call) + fetchPrFiles (1 call) = up to 4 calls.
-  const context = fetchPrContext(repo, {
-    task,
-    headBranch,
-    cwd: repoDir,
-    include: { files: true },
-  });
+  const options = { task, headBranch, cwd: repoDir, include: { files: true } };
+  const first = fetchPrContext(repo, options);
+  const context = retryUnansweredLookup(repo, options, first);
+  const lookupAskedTwice = context !== first;
 
   // mt#2617 R1 BLOCKING #2 (class-not-instance fix — same pattern flagged in
   // require-deploy-verification-before-merge.ts): surface BOTH the primary
@@ -1265,6 +1275,17 @@ if (import.meta.main) {
   // behavior where `topLevelWarnings` (e.g. a fetchPrFiles warning) preceded
   // the terminal "could not fetch" message.
   if (!context.ok) {
+    // No answer is not "no pull request": the gate has seen neither its body nor its files.
+    if (context.lookupFailure !== undefined) {
+      writeOutput({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: buildCouldNotLookUpDenyMessage(task, context.lookupFailure),
+        },
+      });
+      recordAndExit("deny", undefined, "crashed");
+    }
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -1273,8 +1294,8 @@ if (import.meta.main) {
           .join("\n"),
       },
     });
-    // mt#3920: `crashed` — the PR-context fetch failed, so the check never ran. Fail-open
-    // on a broken probe, not a verdict.
+    // mt#3920: `crashed` — there was no pull request to check. GitHub said so, and the review
+    // gate on the same call refuses that merge.
     recordAndExit("warn", undefined, "crashed");
   }
 
@@ -1311,7 +1332,7 @@ if (import.meta.main) {
   }
   // The warn-only checks below ask GitHub and Minsky again. After a second ask they run only
   // while there is time for them: a hook stopped at its limit would lose the answer above.
-  if (askedTwice && Date.now() - startMs > WARN_CHECKS_START_LIMIT_MS) {
+  if ((askedTwice || lookupAskedTwice) && Date.now() - startMs > WARN_CHECKS_START_LIMIT_MS) {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",

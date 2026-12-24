@@ -87,8 +87,12 @@ otherwise allows with a warning. It records no deploy surface for that merge, an
 `crashed`. The reminder after the merge does not ask again (two asks of 15s do not fit in its 30s):
 it says that it could not read the list, also with `MINSKY_SKIP_DEPLOY_VERIFY` set.
 
-**Fail-open posture:** an unresolvable repo, a PR that could not be looked up, or a
-non-deploy-surface PR → allow, with a warning where the gate could not look. The PostToolUse hook is
+**A pull request GitHub did not answer about.** The gate asks once more (at most 5s). If that is not
+answered either, it refuses the merge and names `MINSKY_SKIP_DEPLOY_VERIFY`; the fire log says
+`crashed`.
+
+**Fail-open posture:** an unresolvable repo, GitHub's answer that there is no open pull request, or a
+non-deploy-surface PR → allow, with a warning where there was nothing to check. The PostToolUse hook is
 informational and exits 0 on any failure.
 
 **Env-var registration:** `MINSKY_SKIP_DEPLOY_VERIFY` is registered in

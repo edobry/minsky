@@ -22,6 +22,7 @@ import {
   fetchPrBody,
   resolvePrBodyFromTask,
   fetchPrContext,
+  retryUnansweredLookup,
   formatContextFailureWarnings,
   fetchMergeBaseSha,
   fetchFileSizeAtRef,
@@ -758,5 +759,44 @@ describe("formatContextFailureWarnings (mt#2617 R1 BLOCKING #2)", () => {
       "second accumulated warning",
       "final failure reason",
     ]);
+  });
+});
+
+describe("fetchPrContext: `no answer` and `no pull request` are two results (mt#6355)", () => {
+  const gives = (exitCode: number, stdout: string, stderr = "", timedOut = false): ExecFn => {
+    return () => ({ exitCode, stdout, stderr, timedOut });
+  };
+  const failureOf = (exec: ExecFn) => {
+    const result = fetchPrContext(REPO, { task: TASK, cwd: CWD, exec });
+    expect(result.ok).toBe(false);
+    return result.ok ? undefined : result.lookupFailure;
+  };
+  const jqEmpty = '{"number":null,"title":null,"body":"","headSha":null,"baseBranch":null}';
+
+  it("says why when there was no usable answer", () => {
+    expect(failureOf(gives(1, "", "HTTP 503: Service Unavailable"))).toBe(
+      "HTTP 503: Service Unavailable"
+    );
+    expect(failureOf(gives(1, "", "", true))).toBe("gh pr list timed out");
+    expect(failureOf(gives(0, "gh: a notice"))).toContain("could not be read");
+  });
+
+  it("says nothing when GitHub answered that there is none", () => {
+    expect(failureOf(gives(0, "null"))).toBeUndefined();
+    expect(failureOf(gives(0, jqEmpty))).toBeUndefined();
+  });
+
+  it("asks once more only when there was no answer", () => {
+    for (const [exec, asks] of [
+      [gives(1, "", "HTTP 503"), 2],
+      [gives(0, "null"), 1],
+      [gives(0, PR_META_JSON), 1],
+    ] as const) {
+      const counting = withCallCounter(exec);
+      const options = { task: TASK, cwd: CWD, exec: counting.exec };
+      const context = retryUnansweredLookup(REPO, options, fetchPrContext(REPO, options));
+      expect(counting.count()).toBe(asks);
+      expect(context.ghCallCount).toBe(asks);
+    }
   });
 });
