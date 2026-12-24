@@ -80,8 +80,15 @@ Not handled yet: the check reads words, not meaning. A section that puts the che
 sentence and names an unrelated check in another passes. So does a check in a paragraph under a label
 without a colon, and one in the second paragraph under a line with a colon.
 
-**Fail-open posture:** unresolvable repo/PR, fetch failure, or non-deploy-surface PR
-→ silent allow (the gate never blocks on inability to check). The PostToolUse hook is
+**A file list GitHub did not give.** For a PR that was found, "the list could not be read" is not
+"the PR touches no deploy surface". The gate asks once more (at most 15s, less when the hook's 60s
+are running out). If that fails too, it refuses the merge when some list could make it refuse, and
+otherwise allows with a warning. It records no deploy surface for that merge, and the fire log says
+`crashed`. The reminder after the merge does not ask again (two asks of 15s do not fit in its 30s):
+it says that it could not read the list, also with `MINSKY_SKIP_DEPLOY_VERIFY` set.
+
+**Fail-open posture:** an unresolvable repo, a PR that could not be looked up, or a
+non-deploy-surface PR → allow, with a warning where the gate could not look. The PostToolUse hook is
 informational and exits 0 on any failure.
 
 **Env-var registration:** `MINSKY_SKIP_DEPLOY_VERIFY` is registered in
