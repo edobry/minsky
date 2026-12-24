@@ -138,7 +138,7 @@ describe("setup command: the files generated from .minsky/", () => {
     // user's own files.
     expect(result.generatedFiles).toEqual([MADE_UP_RULE_FILE]);
     expect(result.trackedGenerated).toEqual([MADE_UP_RULE_FILE]);
-    expect(result.message).toContain(`git rm --cached -- ${MADE_UP_RULE_FILE}`);
+    expect(result.message).toContain(`git rm --cached -- '${MADE_UP_RULE_FILE}'`);
     expect(result.message).toContain("`minsky compile`");
   });
 });

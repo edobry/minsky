@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
 import { COPY, COPY_SPARE_GIB, DOCKER_SPARE_GIB, isProtected } from "./install-data";
 import { RESTORE_TEST_SPARE } from "./backup";
-import { GIB, LOGINS, installSteps } from "./install-steps";
+import { GIB, LOGINS, installSteps, perform } from "./install-steps";
 import { main, parse } from "./install";
 import type { Mac } from "./mac";
 
@@ -22,6 +22,7 @@ const PORT = "55432";
 const BACKUP = [`${PROFILE}-backup-backup-1`, `${PROFILE}-backup-watch-1`];
 const ALARM = `${homedir()}/Library/LaunchAgents/dev.minsky.backup-alarm.${PROFILE}.plist`;
 const OLD_RECORD = `${HOME}/old-database.json`;
+const LIBRARY = "docker.io/library/";
 
 interface Container {
   running: boolean;
@@ -52,6 +53,8 @@ class PretendDocker {
   unreadable = "";
   /** Names that images have on the Mac. All installations share them. */
   tags = new Set<string>();
+  /** Images in the nodes, as "node name", and whether the node must keep them. */
+  loaded = new Map<string, boolean>();
   /** Everything that was changed, and after how many changes the command is cut off. */
   changes: string[] = [];
   cut?: { at: number; before: boolean };
@@ -119,7 +122,14 @@ class PretendDocker {
     }
     if (has("docker volume inspect")) return this.volumes.get(name)?.label ?? "";
     if (has("docker image inspect")) return name.includes("other") ? OTHER_IMAGE_ID : IMAGE_ID;
-    if (has("docker image ls")) return this.tags.has(name) ? "an id" : "";
+    // Names as Docker prints them: without the registry of the library. A filter may compare with
+    // that form only, so a question for one name by its long form finds nothing here.
+    if (has("docker image ls")) {
+      const short = [...this.tags].map((tag) => tag.replace(LIBRARY, ""));
+      if (has("--format")) return short.join("\n");
+      return short.includes(name) ? "an id" : "";
+    }
+    if (has("crictl inspecti")) return this.loaded.get(`${argv[2]} ${name}`)?.toString();
     if (has("docker system df")) return JSON.stringify([{ Name: "old-volume", Size: "16GB" }]);
     if (has("du -s --block-size=1")) return `${16e9}\n${this.freeGib * 1024 ** 3}`;
     if (has("df --output=avail")) return `Avail\n${this.freeGib * 1024 ** 3}`;
@@ -154,9 +164,13 @@ class PretendDocker {
       argv.find((part) => part.startsWith(`--${key}=`))?.slice(key.length + 3);
     const cluster = this.cluster;
     if (has("docker tag")) this.tags.add(name);
-    else if (has("docker image rm")) for (const tag of argv.slice(3)) this.tags.delete(tag);
+    else if (has("docker image rm"))
+      for (const tag of argv.slice(3))
+        this.tags.delete(tag.startsWith(LIBRARY) ? tag : `${LIBRARY}${tag}`);
     // Loading an image into a cluster.
-    else if (argv[0] === "/bin/bash") return;
+    else if (argv[0] === "/bin/bash") this.loaded.set(`${name} ${argv.at(-2)}`, false);
+    else if (has("images label"))
+      for (const image of this.loaded.keys()) this.loaded.set(image, true);
     else if (has("launchctl bootout")) this.alarm = false;
     else if (has("docker rename")) {
       const container = this.containers.get(argv[2]);
@@ -641,16 +655,30 @@ describe("image names that installations on one Mac share", () => {
   const firstNames = [...shared, named("ops")].sort();
   const ownOfSecond = named("ops", "cd34cd34cd34");
   const at = ({ home, profile }: Installation) => ["--home", home, "--profile", profile];
-  const names = (docker: PretendDocker) => [...docker.tags].sort();
-
-  /** The step of `install` that names the images and loads them. */
-  function install(docker: PretendDocker, where: Installation, ...more: string[]) {
-    docker.files.set(`${where.home}/install.json`, JSON.stringify({ profile: where.profile }));
+  /** A mark is a second name that says who made the first. `every` includes the marks. */
+  const every = (docker: PretendDocker) => [...docker.tags].sort();
+  const names = (docker: PretendDocker) => every(docker).filter((tag) => !tag.includes("-by-"));
+  /** The cluster's container was made again, so its node has no images. */
+  const loseImages = (docker: PretendDocker, { profile }: Installation) => {
+    for (const key of [...docker.loaded.keys()])
+      if (key.startsWith(`${profile} `)) docker.loaded.delete(key);
+  };
+  const imagesStep = (docker: PretendDocker, where: Installation, ...more: string[]) => {
     const { settings } = parse(["install", ...at(where), ...more]);
     const step = installSteps(docker.mac(), settings).find(({ name }) =>
       name.startsWith("Images of")
     );
-    step?.run();
+    if (!step) throw Error("The step for the images is gone.");
+    return step;
+  };
+
+  /**
+   * The step of `install` that names the images and loads them, run as `install --execute` runs
+   * it: only when it finds its work not done.
+   */
+  function install(docker: PretendDocker, where: Installation, ...more: string[]) {
+    docker.files.set(`${where.home}/install.json`, JSON.stringify({ profile: where.profile }));
+    perform([imagesStep(docker, where, ...more)], true, () => {});
   }
   const installBoth = (docker: PretendDocker) => {
     install(docker, first);
@@ -683,14 +711,24 @@ describe("image names that installations on one Mac share", () => {
     expect(docker.changes).toEqual([]);
   });
 
+  test("a repeated install that finds its work done changes nothing", () => {
+    const docker = new PretendDocker();
+    installBoth(docker);
+    docker.changes = [];
+    installBoth(docker);
+    expect(docker.changes).toEqual([]);
+  });
+
   test("a repeated install does not change whose a name is", () => {
     const docker = new PretendDocker();
     installBoth(docker);
+    // Only an install that has to load the images again looks at the names again.
+    for (const where of [first, second]) loseImages(docker, where);
     installBoth(docker);
     remove(docker, second, "--execute");
     expect(names(docker)).toEqual(firstNames);
     remove(docker, first, "--execute");
-    expect(names(docker)).toEqual([]);
+    expect(every(docker)).toEqual([]);
   });
 
   test("a name that had to be made again is the maker's own", () => {
@@ -699,9 +737,118 @@ describe("image names that installations on one Mac share", () => {
     // The older installation goes first, and takes the shared names with it.
     remove(docker, first, "--execute");
     expect(names(docker)).toEqual([ownOfSecond]);
+    loseImages(docker, second);
     install(docker, second, "--ops-image", "minsky-ops:other");
+    expect(names(docker)).toEqual([...shared, ownOfSecond].sort());
     remove(docker, second, "--execute");
-    expect(names(docker)).toEqual([]);
+    expect(every(docker)).toEqual([]);
+  });
+
+  test("keeps a name that disappeared and was made again by another installation", () => {
+    const docker = new PretendDocker();
+    install(docker, first);
+    // Somebody removes the names by hand, and a second installation makes them anew.
+    for (const name of firstNames) docker.tags.delete(name);
+    install(docker, second);
+    const inOrder = [...shared, named("ops")].join(", ");
+    expect(remove(docker, first)).toContain(`made again since: ${inOrder}.`);
+    remove(docker, first, "--execute");
+    expect(names(docker)).toEqual(firstNames);
+    remove(docker, second, "--execute");
+    expect(every(docker)).toEqual([]);
+  });
+
+  test("does not take back such a name with a repeated install", () => {
+    const docker = new PretendDocker();
+    install(docker, first);
+    for (const name of firstNames) docker.tags.delete(name);
+    install(docker, second);
+    loseImages(docker, first);
+    install(docker, first);
+    remove(docker, first, "--execute");
+    expect(names(docker)).toEqual(firstNames);
+  });
+
+  test("removes what it made when its installation was cut off and repeated", () => {
+    const whole = new PretendDocker();
+    install(whole, first);
+    for (let at = 1; at <= whole.changes.length; at++)
+      for (const before of [true, false]) {
+        const docker = new PretendDocker();
+        docker.cut = { at, before };
+        expect(() => install(docker, first)).toThrow("cut off");
+        docker.cut = undefined;
+        install(docker, first);
+        remove(docker, first, "--execute");
+        expect({ at, before, left: every(docker) }).toEqual({ at, before, left: [] });
+      }
+  });
+
+  /** What an older checkout leaves of an installation that it removed. */
+  function leftByOlderRemoval(found: string) {
+    const docker = new PretendDocker();
+    docker.containers.delete(PROFILE);
+    docker.volumes.delete(PROFILE);
+    docker.cluster = undefined;
+    docker.files.delete(`${HOME}/install.json`);
+    for (const path of [...docker.files.keys()])
+      if (path.startsWith(HOME)) docker.files.delete(path);
+    docker.files.set(`${HOME}/images-found`, found);
+    return docker;
+  }
+
+  test("installs again into a folder that an older checkout removed", () => {
+    const docker = leftByOlderRemoval(shared.join("\n"));
+    const { code, text } = docker.run("install");
+    expect(code).toBe(0);
+    expect(text).toContain("to do         Delete images-found, left by a removal");
+    const { settings } = parse(["install", "--home", HOME, "--profile", PROFILE]);
+    perform(installSteps(docker.mac(), settings).slice(0, 1), true, () => {});
+    expect(docker.files.has(`${HOME}/images-found`)).toBe(false);
+  });
+
+  test("leaves a file of that name alone that it did not write", () => {
+    const docker = leftByOlderRemoval("holiday photos");
+    const { code, text } = docker.run("install", "--execute");
+    expect(code).toBe(1);
+    expect(text).toContain("already holds other files, such as images-found");
+    expect(docker.changes).toEqual([]);
+  });
+
+  test("a record without marks keeps a name that carries another installation's mark", () => {
+    const docker = new PretendDocker();
+    // Written by the older `install`. The names disappeared, and another installation made them.
+    docker.files.set(`${first.home}/install.json`, JSON.stringify({ profile: first.profile }));
+    docker.files.set(`${first.home}/images`, firstNames.join("\n"));
+    install(docker, second);
+    remove(docker, first, "--execute");
+    expect(names(docker)).toEqual(firstNames);
+    remove(docker, second, "--execute");
+    expect(every(docker)).toEqual([]);
+  });
+
+  test("deletes nothing when Docker does not say which marks there are", () => {
+    const docker = new PretendDocker();
+    install(docker, first);
+    const before = every(docker);
+    const mac = docker.mac();
+    const silent: Mac = {
+      ...mac,
+      read: (argv, input) => {
+        const text = argv.join(" ");
+        const aboutMarks = text.includes("--format={{.Repository}}") || text.includes("-by-");
+        return text.startsWith("docker image ls") && aboutMarks ? undefined : mac.read(argv, input);
+      },
+    };
+    const command = ["remove", ...at(first), "--execute"];
+    expect(() =>
+      main(
+        command,
+        () => {},
+        () => silent
+      )
+    ).toThrow("Docker does not answer");
+    expect(every(docker)).toEqual(before);
   });
 
   test("a record from before names were marked counts them as its own", () => {
@@ -709,8 +856,10 @@ describe("image names that installations on one Mac share", () => {
     docker.files.set(`${first.home}/install.json`, JSON.stringify({ profile: first.profile }));
     docker.files.set(`${first.home}/images`, firstNames.join("\n"));
     docker.tags = new Set(firstNames);
+    // Also after a repeated install that loads the images again.
+    install(docker, first);
     remove(docker, first, "--execute");
-    expect(names(docker)).toEqual([]);
+    expect(every(docker)).toEqual([]);
   });
 });
 

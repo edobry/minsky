@@ -8,10 +8,8 @@
  * substitutes for the other.
  *
  * **This command's input schema has no field that can carry a value, and that is
- * load-bearing rather than incidental.** `config.credentials.add` takes a
- * `token` parameter for its scripted path, so an agent calling THAT over MCP
- * writes the secret into its own tool-call input — which is the transcript. This
- * command is deliberately not a wrapper over it: the value travels
+ * load-bearing rather than incidental.** A value an agent passes to a tool is in
+ * its tool-call input, which is the transcript. The value here travels
  * browser → cockpit server → `~/.config/minsky/config.yaml` and never passes
  * through the MCP boundary at all.
  *
@@ -85,7 +83,7 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
   return defineCommand({
     id: "credentials.request",
     category: CommandCategory.CONFIG,
-    name: "credentials.request",
+    name: "request",
     description:
       "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; " +
       "resolves when the credential is present. Never accepts or returns the value. " +
@@ -325,7 +323,7 @@ export function createCredentialRequestStatusRegistration(container?: AppContain
   return defineCommand({
     id: "credentials.request-status",
     category: CommandCategory.CONFIG,
-    name: "credentials.request-status",
+    name: "request-status",
     description:
       "Check a credential request filed with credentials.request. Returns pending / satisfied / " +
       "declined / unanswered plus a status line. Never returns the credential. " +

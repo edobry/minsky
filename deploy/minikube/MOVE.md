@@ -317,6 +317,9 @@ to 35 more if a long review still runs. Every command can be repeated.
    If Ops was stopped in the middle of its job, it says so and writes no schedule. Go on. The Mac
    then runs the job at once.
 
+   If it says that the schedule in the cluster is damaged, it writes none either. Go on: the Mac
+   goes on with its own.
+
 3. Quit the Minsky Cockpit app. Check: this prints nothing.
 
    ```bash

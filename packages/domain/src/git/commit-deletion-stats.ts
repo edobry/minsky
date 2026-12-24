@@ -38,7 +38,23 @@
 import { safeShellQuote } from "@minsky/shared/exec";
 import type { GitServiceInterface } from "./types";
 
-type GitRunner = Pick<GitServiceInterface, "execInRepository">;
+/**
+ * Runs git in a repository. A caller that must not use a shell passes `execGitArgs`. Either form
+ * rejects on a non-zero exit with the exit code and stderr, on the error or on its `cause`.
+ */
+export type GitRunner =
+  | Pick<GitServiceInterface, "execInRepository">
+  | { execGitArgs: (workdir: string, args: string[]) => Promise<string> };
+
+/** Arguments that a shell takes as they are. */
+const SHELL_PLAIN = /^[A-Za-z0-9_./=:%-]+$/;
+
+export function runGit(gitService: GitRunner, workdir: string, ...args: string[]): Promise<string> {
+  if ("execGitArgs" in gitService) return gitService.execGitArgs(workdir, args);
+  const quoted = args.map((arg) => (SHELL_PLAIN.test(arg) ? arg : safeShellQuote(arg)));
+  // eslint-disable-next-line custom/no-unquoted-git-argument -- each argument is quoted above unless it holds only characters that no shell reads as syntax
+  return gitService.execInRepository(workdir, `git ${quoted.join(" ")}`);
+}
 
 export interface DeletingCommit {
   hash: string;
@@ -69,47 +85,73 @@ function lines(output: string): string[] {
     .filter(Boolean);
 }
 
-/** The commit a git command prints, or `null` when git says there is none. */
+/**
+ * Whether git answered "there is none", as `symbolic-ref -q`, `rev-parse -q` and `merge-base` do:
+ * exit 1 and nothing on stderr. Anything else, a timeout included, is a failure.
+ */
+function saysThereIsNone(error: unknown): boolean {
+  const thrown = error as { cause?: unknown };
+  const failure = (thrown.cause ?? thrown) as {
+    code?: unknown;
+    status?: unknown;
+    stderr?: unknown;
+    killed?: boolean;
+  };
+  if (failure.killed) return false;
+  return (failure.code ?? failure.status) === 1 && !String(failure.stderr ?? "").trim();
+}
+
+/** The commit a git command prints, or `null` when git says there is none. Throws when it fails. */
 async function findCommit(
   gitService: GitRunner,
   workdir: string,
-  command: string
+  ...args: string[]
 ): Promise<string | null> {
   try {
-    return (await gitService.execInRepository(workdir, command)).trim() || null;
-  } catch {
-    // intentional-swallow: git exits non-zero for a ref or common ancestor that does not exist.
-    return null;
+    return (await runGit(gitService, workdir, ...args)).trim() || null;
+  } catch (error) {
+    if (saysThereIsNone(error)) return null;
+    throw error;
   }
 }
 
-const mergeBase = (gitService: GitRunner, workdir: string, a: string, b: string) =>
-  findCommit(gitService, workdir, `git merge-base ${safeShellQuote(a)} ${safeShellQuote(b)}`);
-
 const resolveCommit = (gitService: GitRunner, workdir: string, revision: string) =>
-  findCommit(
-    gitService,
-    workdir,
-    `git rev-parse -q --verify --end-of-options ${safeShellQuote(revision)}`
-  );
+  findCommit(gitService, workdir, "rev-parse", "-q", "--verify", "--end-of-options", revision);
+
+/** `null` also when `a` does not exist; `merge-base` itself would fail on such a name. */
+async function mergeBase(gitService: GitRunner, workdir: string, a: string, b: string) {
+  if (!(await resolveCommit(gitService, workdir, a))) return null;
+  return findCommit(gitService, workdir, "merge-base", a, b);
+}
 
 /** The commit the push is compared with (see the module comment), `null` for a root commit. */
-async function findPushedBase(gitService: GitRunner, workdir: string): Promise<string | null> {
-  const branch = await findCommit(gitService, workdir, "git symbolic-ref --short -q HEAD");
+export async function findPushedBase(
+  gitService: GitRunner,
+  workdir: string
+): Promise<string | null> {
+  const branch = await findCommit(gitService, workdir, "symbolic-ref", "--short", "-q", HEAD);
   if (branch) {
     const base = await mergeBase(gitService, workdir, `refs/remotes/origin/${branch}`, HEAD);
     if (base) return base;
   }
 
-  const tracked = await gitService.execInRepository(
+  const tracked = await runGit(
+    gitService,
     workdir,
-    "git for-each-ref --count=1 refs/remotes/origin"
+    "for-each-ref",
+    "--count=1",
+    "refs/remotes/origin"
   );
   if (tracked.trim()) {
     const unpushed = lines(
-      await gitService.execInRepository(
+      await runGit(
+        gitService,
         workdir,
-        "git rev-list --first-parent HEAD --not --remotes=origin"
+        "rev-list",
+        "--first-parent",
+        HEAD,
+        "--not",
+        "--remotes=origin"
       )
     );
     const oldest = unpushed.at(-1);
@@ -136,7 +178,7 @@ async function findMainInHead(gitService: GitRunner, workdir: string): Promise<s
   return null;
 }
 
-async function changedPaths(
+export async function changedPaths(
   gitService: GitRunner,
   workdir: string,
   options: string,
@@ -144,10 +186,7 @@ async function changedPaths(
   to: string
 ): Promise<string[]> {
   return lines(
-    await gitService.execInRepository(
-      workdir,
-      `git diff --name-only ${options} ${safeShellQuote(from)} ${safeShellQuote(to)}`
-    )
+    await runGit(gitService, workdir, "diff", "--name-only", ...options.split(" "), from, to)
   );
 }
 
@@ -171,9 +210,16 @@ async function filesDeletedBesideMain(
   const deletedBefore = new Set(await diff(PATH_GONE, since, base));
 
   const deleted = new Set<string>();
-  const sinceBase = await gitService.execInRepository(
+  const sinceBase = await runGit(
+    gitService,
     workdir,
-    `git diff --name-status -M -C --diff-filter=DR ${safeShellQuote(base)} HEAD`
+    "diff",
+    "--name-status",
+    "-M",
+    "-C",
+    "--diff-filter=DR",
+    base,
+    HEAD
   );
   for (const line of lines(sinceBase)) {
     const [, path = "", movedTo] = line.split("\t");
@@ -198,11 +244,21 @@ async function findDeletingCommits(
   deletedPaths: string[]
 ): Promise<DeletingCommit[]> {
   const unexplained = new Set(deletedPaths);
-  const exclusions = known.map((commit) => safeShellQuote(`^${commit}`)).join(" ");
+  const exclusions = known.map((commit) => `^${commit}`);
   // With `-m` a merge is listed once for each parent, so what it dropped of either side shows.
-  const output = await gitService.execInRepository(
+  const output = await runGit(
+    gitService,
     workdir,
-    `git log --reverse --topo-order -m --no-renames --diff-filter=D --name-only --format=%x01%h%x01%s HEAD ${exclusions}`
+    "log",
+    "--reverse",
+    "--topo-order",
+    "-m",
+    "--no-renames",
+    "--diff-filter=D",
+    "--name-only",
+    "--format=%x01%h%x01%s",
+    HEAD,
+    ...exclusions
   );
   const commits = new Map<string, DeletingCommit>();
   let current: DeletingCommit | undefined;

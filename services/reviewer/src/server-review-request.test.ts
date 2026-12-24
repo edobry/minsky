@@ -2,7 +2,8 @@
  * A `/review` comment whose pull request cannot be read at once (mt#6129).
  */
 
-import { describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, test, expect } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { createHmac } from "crypto";
 import { createApp, type RunReviewFn } from "./server";
 import { extractPrCoordinates } from "./failure-alert";
@@ -118,8 +119,14 @@ function appWith(failures: Error[], review: () => Promise<Result>, pullRequest =
   return { ...app, comment, reviews, rows, reads: () => reads };
 }
 
-/** Long enough for every retry at a 1 ms base delay. */
-const settle = () => Bun.sleep(400);
+/** How often a read that always fails is made: at once, then the first and six further tries. */
+const READS_BEFORE_GIVING_UP = 8;
+
+beforeEach(() => clock.useFakeTimers());
+afterEach(() => clock.useRealTimers());
+
+/** Longer than every pause between the tries, at a 1 ms base delay, taken together. */
+const settle = () => pass(400);
 
 describe("/review when the pull request cannot be read", () => {
   async function run(failures: Error[], command = "/review") {
@@ -151,7 +158,7 @@ describe("/review when the pull request cannot be read", () => {
   test("the request is stored when every read fails", async () => {
     const result = await run(Array.from({ length: 20 }, () => httpError(503)));
     expect(result.reviews).toEqual([]);
-    expect(result.reads).toBeGreaterThan(3);
+    expect(result.reads).toBe(READS_BEFORE_GIVING_UP);
     expect(result.requests).toEqual(["held-delivery-1"]);
   });
 

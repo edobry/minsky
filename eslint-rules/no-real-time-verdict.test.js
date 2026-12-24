@@ -102,6 +102,32 @@ ruleTester.run("no-real-time-verdict", rule, {
       inTest(`res.write(reply); await received; res.socket?.destroy();`)
     ),
     valid(
+      "a connection cut on the next turn of the event loop, without a delay",
+      inTest(`res.write(half); setTimeout(() => res.socket?.destroy());`)
+    ),
+    valid(
+      "a connection cut on the next turn of the event loop, with a delay of 0",
+      inTest(`res.write(half); setTimeout(() => res.socket?.destroy(), 0);`)
+    ),
+    valid(
+      "an `act` that waits for an event",
+      inTest(`await act(() => reply); expect(calls.length).toBeGreaterThan(0);`)
+    ),
+    valid(
+      "a helper whose `act` waits for an event",
+      inTest(
+        `await settle(); expect(calls.length).toBeGreaterThan(0);`,
+        `const settle = () => act(() => reply);`
+      )
+    ),
+    valid(
+      "a helper that only calls itself",
+      inTest(
+        `await settle(); expect(calls.length).toBeGreaterThan(0);`,
+        `const settle = () => settle();`
+      )
+    ),
+    valid(
       "a helper that does more than wait",
       inTest(
         `await settle(); expect(calls.length).toBeGreaterThan(0);`,
@@ -135,6 +161,27 @@ ruleTester.run("no-real-time-verdict", rule, {
     invalid(
       "a call expected after a fixed wait",
       inTest(`await new Promise((r) => { setTimeout(r, 10); }); expect(fn).toHaveBeenCalled();`),
+      FIXED_WAIT
+    ),
+    invalid(
+      "a fixed wait inside `act`",
+      inTest(
+        `await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+         expect(reads).toBeGreaterThan(0);`
+      ),
+      FIXED_WAIT
+    ),
+    invalid(
+      "a fixed wait inside an async `act`",
+      inTest(`await act(async () => { await Bun.sleep(10); }); expect(fn).toHaveBeenCalled();`),
+      FIXED_WAIT
+    ),
+    invalid(
+      "a helper that only waits inside `act`",
+      inTest(
+        `await settle(); expect(calls.length).toBeGreaterThan(0);`,
+        `const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));`
+      ),
       FIXED_WAIT
     ),
     invalid(

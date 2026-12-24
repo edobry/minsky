@@ -18,10 +18,9 @@ during reviewer iteration" pattern, which recurred across several tasks.
 2. Checks whether `origin/<branch>` exists — if not (fresh branch, not yet pushed), allows silently.
 3. Compares `origin/<branch>..origin/main`. If main has no new commits, allows silently.
 4. If main IS ahead, asks the question that actually matters: do those commits
-   touch anything this branch touches? `computeDiffOverlap` intersects `mainRef...branchRef`
-   (this branch's own diff) plus the working tree against `branchRef...mainRef` (main's new
-   changes). No intersection → **allow**, with a non-silent line saying the branch is behind
-   but disjoint. Intersection → block.
+   touch anything this branch touches? The branch side is what is pushed, what is committed and
+   not pushed, and the working tree (see "Diff-overlap predicate"). No shared file → **allow**,
+   with a non-silent line saying the branch is behind but disjoint. A shared file → block.
 5. Block message leads with the reason — the overlapping files (capped at 10), or the failed
    probe on the fail-closed path — then the diverging commit subjects and the remedy.
 
@@ -52,9 +51,8 @@ says that freshness was NOT checked, why, and that nothing was merged. The call 
 than held back, because a wrong id makes the tool itself fail, and a database that is down must not
 stop every commit. The fire log records such a run as `crashed`, not `decided`.
 
-A task with two or more workspaces counts as not found. `session_commit` refuses such a call;
-`session_pr_create` and `session_pr_edit` pick one of the workspaces themselves, unchecked. Name the
-workspace by `sessionId`.
+A task with two or more workspaces counts as not found. All three tools refuse such a call themselves,
+with one message that lists the workspaces. Name the workspace by `sessionId`.
 
 **On block:** review the named overlapping files for a sibling fix that subsumes this work,
 then `session_update` (or `git_push` — see "Two states, opposite remedies" below) and retry.
@@ -73,17 +71,35 @@ Use only when you have already reviewed main's new commits and confirmed no over
 
 **When main moves during the commit:** on an allowed `session_commit` the hook writes the commit of
 `origin/main` it compared with to `.git/.minsky-freshness-sha` of the checked workspace.
-`session_commit` reads it there after the commit and before the push, fetches, and compares that one
-commit id with the current `origin/main`. It does not look at files, so it refuses with
-`Branch-freshness CAS check failed` also when the new commits touch none of the branch's files. The
-hook cannot change this: it writes the marker before main moves, and the check reads nothing from it
-that could say which files matter.
+`session_commit` reads it there after the commit and before the push, and fetches. If main has moved
+since, it compares files:
 
-**What to do:** call `session_commit` again. The commit is already made; on the now clean workspace
-the tool pushes the pending commit, and this path does not run the check. The hook runs again first
-and can hold the call back or merge main, as for any call. The cost is one extra call each time main
-moves between the hook and the push, a window that includes the pre-commit steps. How often that
-happens has not been measured.
+- **The files of the push:** everything the push sends, not only the newest commit, measured from the
+  same base as the mass-deletion gate. A file that is as main has it is left out: a merge brought it.
+- **The files of main:** those changed since the marker, without what the branch already contains.
+
+With no file in both, the push goes on. Otherwise it is refused with `Branch-freshness CAS check
+failed`, and the message names up to ten of the files. It is also refused when git cannot answer.
+Without a marker (the hook did not run, was overridden, or ran out of time) and when the fetch fails,
+the check is skipped, unless an earlier call was refused.
+
+**What to do after a refusal:** run `session_update`. It merges main and pushes. The commit is
+already made and stays in the workspace. Calling `session_commit` again does not help: a refusal
+keeps the commit it compared from in `.git/.minsky-freshness-refused`, and the next call compares from
+there, with or without a new commit, until a check passes. The new marker that the hook writes before
+that call does not replace it, and neither does a missing marker, a failed fetch or a missing
+`origin/main`: the hook also writes no marker when it ran out of time or did not find the workspace.
+
+**Overriding a refusal:** run the commit from a terminal as shown under "Override mechanism". No hook
+runs there; the commit tool reads the variable itself, and the refusal ends. Set only for the harness,
+the variable reaches the hook but not a Minsky server that runs apart from it. The hook leaves nothing
+in the workspace that says why there is no marker, so the refusal stays, and `session_update` is the
+way out.
+
+**How often main moves meanwhile:** in the seven days to 2026-12-24, main moved during 257 of 1,790
+`session_commit` calls that pushed (from the call to its result, so the push is included). In 20 of
+them it changed a file of the commit. The nine refusals in that week, all made when only the commit
+id was compared, had no file in common.
 
 **Clean-tree auto-merge:**
 
@@ -234,9 +250,33 @@ and found nothing. Conflating the two would make every no-op diff fail closed; c
 the other way would let a broken probe read as a pass. Budget exhaustion likewise falls back to
 the ahead-count block rather than allowing.
 
-**Working tree is included on the branch side.** At `session_commit` time the edit about to be
-committed is not in any committed range yet, but it is exactly the content at risk. Rename
-entries in `git status --porcelain` (`R  old -> new`) contribute the destination path.
+**The branch side has three parts.**
+
+- **Pushed:** `computeDiffOverlap` intersects `mainRef...branchRef`, the branch's own diff, with
+  `branchRef...mainRef`, main's new changes.
+- **Working tree:** at `session_commit` time the edit about to be committed is in no committed range
+  yet. It is read from `git status --porcelain -z -uall`, by column, so a first line that begins
+  with a space keeps its name whole. A new file in a new folder is listed by itself.
+- **Committed, not pushed:** `addPushOverlap` asks `findFilesSharedWithMain`, the function
+  `session_commit` asks before it pushes. It counts a file that the push sends, that is the
+  branch's own work, and that `origin/main` changed without HEAD containing that change. The hook
+  runs it from source (`packages/domain/src/git/push-overlap.ts`), so there is one rule. Its git
+  commands go through the hook helper, with an argument array and no shell.
+
+A rename counts under the old and the new name in all three, and on main's side.
+
+A probe that fails or runs out of time in any of the three holds the call back, subject to the
+automatic merge (see "Effect on the auto-merge"). In the shared function only git's own "there is
+none" (exit 1, nothing on stderr) is an answer; every other failure fails the comparison.
+
+**Not checked:**
+
+- A branch with no `origin/<branch>` yet is allowed without a comparison, and no marker is written,
+  so `session_commit` does not compare either.
+- A plain `git commit` or `git push`: the hook runs on the three Minsky tools only. In an agent's
+  shell another guard (`block-git-gh-cli`) refuses them. In a terminal nothing compares.
+- `session_commit` compares again only when main has moved since the marker. A call that this hook
+  allows is not checked a second time against the commits main already had.
 
 ### Two states, opposite remedies
 

@@ -11,6 +11,7 @@
  *    setup, and that a failed open does not leak the tab.
  */
 import { afterEach, describe, expect, it } from "bun:test";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { type CdpSocket, cdp, cdpSend, evaluate, openTab, pollUntil } from "./cdp-tab";
 
 type Sent = { id: number; method: string; params: Record<string, unknown> };
@@ -219,9 +220,19 @@ describe("openTab against a DevTools-shaped server", () => {
 
   it("applies commandTimeoutMs to the setup commands, and closes the tab when one times out", async () => {
     const { rec, cdpUrl } = startServer({ silentMethod: "Runtime.enable" });
-    await expect(openTab({ cdpUrl, url: "http://x/", commandTimeoutMs: 50 })).rejects.toThrow(
-      "CDP Runtime.enable timed out"
-    );
+    // The limit runs on the test's clock, so that no command before the silent one can reach it.
+    clock.useFakeTimers();
+    try {
+      const failure = openTab({ cdpUrl, url: "http://x/", commandTimeoutMs: 50 }).then(
+        () => "opened",
+        (error: unknown) => String(error)
+      );
+      await untilTrue(() => rec.methods.includes("Runtime.enable"));
+      clock.advanceTimersByTime(50);
+      expect(await failure).toContain("CDP Runtime.enable timed out");
+    } finally {
+      clock.useRealTimers();
+    }
     expect(rec.closedTargets).toEqual(["T1"]);
   });
 

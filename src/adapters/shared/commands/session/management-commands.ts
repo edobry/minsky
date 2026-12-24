@@ -7,6 +7,7 @@ import { CommandCategory, type CommandDefinition } from "../../command-registry"
 import { ValidationError } from "@minsky/domain/errors/index";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import { type LazySessionDeps, withErrorLogging } from "./types";
+import { assertTaskNamesOneSession } from "./pr-shared-helpers";
 import {
   sessionDeleteCommandParams,
   sessionUpdateCommandParams,
@@ -89,6 +90,10 @@ export function createSessionUpdateCommand(getDeps: LazySessionDeps): CommandDef
       async (params: Record<string, unknown>, context) => {
         const { SessionService } = await import("@minsky/domain/session/session-service");
         const deps = await getDeps();
+        await assertTaskNamesOneSession(deps, {
+          sessionId: params.sessionId as string | undefined,
+          task: params.task as string | undefined,
+        });
         const service = new SessionService(deps);
 
         const updateResult = await service.update(

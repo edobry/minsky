@@ -238,8 +238,8 @@ entry point in the same file fails to thread (rule 2 above).
 A test that waits 40 ms and then expects three calls fails on a slow machine, in a pull request that
 did not touch it. Wait for the event itself, or let the test move the clock:
 
-- `clock` and `pass()` from `src/mcp/test-support/fake-clock.ts`: Bun's fake timers. Real sockets and
-  imports go on working beside them.
+- `clock` and `pass()` from `@minsky/shared/test-support/fake-clock`: Bun's fake timers. Real sockets
+  and imports go on working beside them, and `untilTrue()` waits for those without moving the clock.
 - `createVirtualTime()` from `src/utils/test-utils/virtual-time.ts`: for code that takes its timers
   as a parameter.
 - `src/cockpit/web/test-utils/fake-clock.ts`: for components.
@@ -301,6 +301,9 @@ Fakes reach the code under test as dependencies. Module mocks (`mock.module()`, 
 | `dependencies.ts` | `createTestDeps`, `createTaskTestDeps`, `createSessionTestDeps`, `createGitTestDeps` |
 | `mock-logger.ts` | `createMockLogger` |
 | `factories.ts` | `createTaskData`, `createSessionData`, `createRepositoryData` |
+| `virtual-time.ts` | `createVirtualTime` (a clock and timers to inject; time moves only when the test moves it) |
+
+For code that takes its timers from the runtime: `clock`, `pass` and `untilTrue` from `@minsky/shared/test-support/fake-clock`, and `src/cockpit/web/test-utils/fake-clock.ts` for components.
 
 `FakeX` classes sit next to the interface they fake, for example `FakeTaskService`, `FakeSessionProvider` and `FakeGitService` under `packages/domain/src/`. The `create*TestDeps` helpers assemble them.
 
@@ -702,7 +705,7 @@ still applies to the operation as a whole. Mechanics:
 
 ## Acquiring a credential you do not have (mt#4030)
 
-**Never ask for a credential in chat** (chat is persisted to disk AND ingested into the transcripts DB), **and never call `config.credentials.add` over MCP to get one**: its `token` parameter writes the secret into your own tool-call input.
+**Never ask for a credential in chat** (chat is persisted to disk AND ingested into the transcripts DB), **and never call `config.credentials.add` over MCP to get one**: it takes no key and works only in a terminal, and a secret in a tool call's input is stored like chat.
 
 **Use `credentials.request`.** It names a provider plus a reason. The principal enters the value in a masked cockpit form, or in a terminal with `config credentials add`. Poll `credentials.request-status` for `pending` / `satisfied` / `declined` / `unanswered` plus a status line; do not re-ask on a decline. If the tool refuses because no provider is registered (it names the registry file), register the provider first.
 

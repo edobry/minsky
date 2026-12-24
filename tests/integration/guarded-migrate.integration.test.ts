@@ -542,11 +542,13 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     try {
       const folder = folderOf(BASE, NULLABLE);
       let release = () => {};
+      const { promise: isHolding, resolve: holding } = Promise.withResolvers<void>();
       const held = holder.begin(async (tx) => {
         await tx.unsafe("LOCK TABLE t IN ACCESS EXCLUSIVE MODE");
+        holding();
         await new Promise<void>((resolve) => (release = resolve));
       });
-      await Bun.sleep(200);
+      await isHolding;
       const started = performance.now();
       const refused = db.run(folder, {
         approvalFreeKinds: RECOMMENDED,
@@ -608,11 +610,13 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         sql: "SELECT pg_sleep(0.6);--> statement-breakpoint\nALTER TABLE t ADD COLUMN c text;",
       });
       let release = () => {};
+      const { promise: isHolding, resolve: holding } = Promise.withResolvers<void>();
       const held = holder.begin(async (tx) => {
         await tx.unsafe("LOCK TABLE t IN ACCESS EXCLUSIVE MODE");
+        holding();
         await new Promise<void>((resolve) => (release = resolve));
       });
-      await Bun.sleep(200);
+      await isHolding;
       const refused = db.run(folder, {
         approvalFreeKinds: ["adds", "unknown"],
         limits: { tableWaitMs: 300, tableWaitPauseMs: 50, totalMs: 1500 },

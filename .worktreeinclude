@@ -9,3 +9,6 @@
 /CLAUDE.md
 /AGENTS.md
 .claude/rules/
+#
+# mt#6391: a probe for this list, removed again once the observation is recorded.
+/.claude/.worktree-include-probe

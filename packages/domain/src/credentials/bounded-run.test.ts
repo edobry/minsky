@@ -1,5 +1,9 @@
 /** Real, short-lived shell processes: what is tested is how a process ends. */
+/* eslint-disable custom/no-real-fs-in-tests -- one program waits for a real file that the caller writes, to show that the caller can still act; the file is in a mkdtemp folder of its own. */
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runBounded } from "./bounded-run";
 
 const ENV = { PATH: "/usr/bin:/bin" };
@@ -44,11 +48,19 @@ test("a program left behind with the output open does not hold up the answer", a
 });
 
 test("the caller goes on working while the program hangs", async () => {
-  let ticks = 0;
-  const timer = setInterval(() => ticks++, 10);
-  await expect(sh("sleep 3", { timeoutMs: 300, graceMs: 50 })).rejects.toThrow();
-  clearInterval(timer);
-  expect(ticks).toBeGreaterThan(5);
+  const folder = mkdtempSync(join(tmpdir(), "bounded-run-"));
+  const go = join(folder, "go");
+  try {
+    // The program ends only when a timer of the caller has written the file.
+    const hanging = sh(`while [ ! -e '${go}' ]; do sleep 0.02; done; echo released`, {
+      timeoutMs: 10_000,
+      graceMs: 50,
+    });
+    setTimeout(() => writeFileSync(go, ""), 10);
+    expect((await hanging).stdout).toBe("released\n");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("a program that does not exist rejects", async () => {

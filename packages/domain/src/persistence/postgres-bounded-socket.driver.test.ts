@@ -17,10 +17,11 @@
  * loopback target and explicit TLS inputs.
  */
 import "reflect-metadata";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import net from "node:net";
 import tls from "node:tls";
 import postgres from "postgres";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { buildPostgresClient } from "./providers/postgres-provider";
 import {
   authority,
@@ -59,12 +60,38 @@ const givenUpBy = (bound: number): number => bound * 1.5 + 500;
 const CAP_MS = 8000;
 const TEST_TIMEOUT_MS = 20_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-/** The relay learns of a close a moment after the client does. */
-async function closedSoon(relay: Relay, index: number): Promise<boolean> {
-  const until = performance.now() + 1000;
-  while (!relay.links[index]?.clientClosed && performance.now() < until) await sleep(20);
-  return relay.links[index]?.clientClosed === true;
+
+/**
+ * Against the stand-in the test moves the clock: a query is answered while it stands still, and
+ * only the silences the bound is about take time. So a slow machine cannot turn a healthy
+ * connection into a silent one. A real Postgres runs on real time, and then the test does too.
+ */
+const STEP_MS = 10;
+async function step(ms = STEP_MS): Promise<void> {
+  // A few turns of the event loop, for what the sockets have to deliver.
+  for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+  clock.advanceTimersByTime(ms);
 }
+async function elapse(ms: number): Promise<void> {
+  if (real) await sleep(ms);
+  else for (let left = ms; left > 0; left -= STEP_MS) await step();
+}
+/** Lets time go on until `work` has settled. */
+async function whileTimePasses<T>(work: PromiseLike<T>, stepMs = STEP_MS): Promise<T> {
+  let settled = false;
+  const end = () => {
+    settled = true;
+  };
+  const both = Promise.resolve(work);
+  void both.then(end, end);
+  while (!real && !settled) await step(stepMs);
+  return both;
+}
+/** The answer to a query while time stands still. The driver connects from a timer of 0 ms. */
+const answer = <T>(query: PromiseLike<T>): Promise<T> => whileTimePasses(query, 0);
+/** The relay learns of a close a moment after the client does. */
+const clientClosed = (relay: Relay, index: number): Promise<void> =>
+  untilTrue(() => relay.links[index]?.clientClosed === true);
 
 let ca: Authority;
 let serverIdentity: Identity;
@@ -82,6 +109,7 @@ interface Stack {
 }
 const stacks: Stack[] = [];
 afterEach(async () => {
+  clock.useRealTimers();
   for (const { sql, relay, front } of stacks.splice(0)) {
     await sql.end({ timeout: 1 }).catch(() => {});
     await relay.close();
@@ -122,10 +150,14 @@ async function start(
 }
 
 describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mode) => {
+  beforeEach(() => {
+    if (!real) clock.useFakeTimers();
+  });
+
   test("the bound is installed and the connection is the kind it claims to be", async () => {
     const { sql, front } = await start(mode, { max: 1, idleTimeout: 1 });
     expect(typeof (sql.options as unknown as Record<string, unknown>).socket).toBe("function");
-    const rows = await sql.unsafe("select 1 as one");
+    const rows = await answer(sql.unsafe("select 1 as one"));
     // The stand-in answers with no rows; a real Postgres answers with the row.
     expect(rows.map((row) => row.one)).toEqual(real ? [1] : []);
     expect(front.secured).toBe(mode === "tls" ? 1 : 0);
@@ -136,15 +168,15 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
     async () => {
       const { sql, relay } = await start(mode, { max: 1, idleTimeout: 1 });
       const bound = boundMs(mode, 1);
-      await sql.unsafe("select 1");
+      await answer(sql.unsafe("select 1"));
 
       relay.freeze();
-      const frozen = await outcome(sql.unsafe("select 2"), CAP_MS);
+      const frozen = await whileTimePasses(outcome(sql.unsafe("select 2"), CAP_MS));
 
       expect(frozen.state).toBe("rejected");
       expect(frozen.ms).toBeGreaterThanOrEqual(bound - 100);
       expect(frozen.ms).toBeLessThan(givenUpBy(bound));
-      expect(await closedSoon(relay, 0)).toBe(true);
+      await clientClosed(relay, 0);
     },
     TEST_TIMEOUT_MS
   );
@@ -154,11 +186,11 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
     async () => {
       const { sql, relay } = await start(mode, { max: 3, idleTimeout: 1 });
       const bound = boundMs(mode, 1);
-      const first = await sql.reserve();
+      const first = await answer(sql.reserve());
       await first.unsafe("select 1");
-      const second = await sql.reserve();
+      const second = await answer(sql.reserve());
       await second.unsafe("select 1");
-      const third = await sql.reserve();
+      const third = await answer(sql.reserve());
       await third.unsafe("select 1");
       expect(relay.links).toHaveLength(3);
 
@@ -171,7 +203,7 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
       while (!settled) {
         await Promise.all([first.unsafe("select 3"), third.unsafe("select 3")]);
         healthyRounds += 1;
-        await sleep(100);
+        await elapse(100);
       }
       const result = await frozen;
 
@@ -180,7 +212,7 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
       expect(healthyRounds).toBeGreaterThan(3);
       // The healthy connections were never replaced, and still answer.
       await Promise.all([first.unsafe("select 4"), third.unsafe("select 4")]);
-      expect(await closedSoon(relay, 1)).toBe(true);
+      await clientClosed(relay, 1);
       expect(relay.links.map((link) => link.clientClosed)).toEqual([false, true, false]);
       expect(relay.links).toHaveLength(3);
       first.release();
@@ -196,9 +228,9 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
       const until = performance.now() + boundMs(mode, 1) * 3;
       let queries = 0;
       while (performance.now() < until) {
-        await sql.unsafe("select 1");
+        await answer(sql.unsafe("select 1"));
         queries += 1;
-        await sleep(150);
+        await elapse(150);
       }
       expect(queries).toBeGreaterThan(10);
       expect(relay.links).toHaveLength(1);
@@ -216,10 +248,10 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
       // are invisible, so a clock of one idle_timeout on received bytes would cut
       // this query at 2 s. This is the case the doubled bound exists for.
       const { sql, relay } = await start(mode, { max: 1, idleTimeout: 2 });
-      await sql.unsafe("select 1");
-      await sleep(1300);
+      await answer(sql.unsafe("select 1"));
+      await elapse(1300);
 
-      const silent = await outcome(sql.unsafe("select pg_sleep(1.5)"), CAP_MS);
+      const silent = await whileTimePasses(outcome(sql.unsafe("select pg_sleep(1.5)"), CAP_MS));
 
       expect(silent.state).toBe("resolved");
       expect(silent.ms).toBeGreaterThanOrEqual(1400);
@@ -233,11 +265,11 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
     "an idle connection is closed by idle_timeout and the next query reconnects",
     async () => {
       const { sql, relay } = await start(mode, { max: 1, idleTimeout: 1 });
-      await sql.unsafe("select 1");
-      await sleep(boundMs(mode, 1) + 1500);
-      expect(await closedSoon(relay, 0)).toBe(true);
+      await answer(sql.unsafe("select 1"));
+      await elapse(boundMs(mode, 1) + 1500);
+      await clientClosed(relay, 0);
 
-      const next = await outcome(sql.unsafe("select 2"), CAP_MS);
+      const next = await whileTimePasses(outcome(sql.unsafe("select 2"), CAP_MS));
 
       expect(next.state).toBe("resolved");
       expect(relay.links).toHaveLength(2);
@@ -293,22 +325,38 @@ describe("what a socket still shows once it is wrapped in TLS (mt#3603)", () => 
       await new Promise((resolve) => secure.once("secureConnect", resolve));
 
       const kilobyte = Buffer.alloc(1024, 1);
-      const moved = async (act: () => void): Promise<{ read: number; written: number }> => {
+      const arrived = { atServer: 0, atClient: 0 };
+      serverSide?.on("data", (chunk) => (arrived.atServer += chunk.length));
+      secure.on("data", (chunk) => (arrived.atClient += chunk.length));
+      const moved = async (
+        act: () => void,
+        delivered: () => boolean
+      ): Promise<{ read: number; written: number }> => {
         const before = { read: inner.bytesRead, written: inner.bytesWritten };
         for (let i = 0; i < 5; i++) {
           act();
           await sleep(40);
         }
-        await sleep(100);
+        await untilTrue(delivered);
         return {
           read: inner.bytesRead - before.read,
           written: inner.bytesWritten - before.written,
         };
       };
 
-      const sending = await moved(() => secure.write(kilobyte));
-      const receiving = await moved(() => serverSide?.write(kilobyte));
-      const silent = await moved(() => {});
+      const all = 5 * kilobyte.length;
+      const sending = await moved(
+        () => secure.write(kilobyte),
+        () => arrived.atServer === all
+      );
+      const receiving = await moved(
+        () => serverSide?.write(kilobyte),
+        () => arrived.atClient === all
+      );
+      const silent = await moved(
+        () => {},
+        () => true
+      );
 
       // If `written` ever moves here, the runtime now counts TLS writes and the
       // TLS rule can become the plaintext one (either direction, one idle_timeout).

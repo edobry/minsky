@@ -7,9 +7,8 @@
  *
  * A grep is a one-time check that rots the moment someone adds a parameter. These
  * assert the parameter sets EXACTLY, so adding a `token` field fails here rather
- * than shipping — which matters because the whole point of this command is that
- * it is NOT a wrapper over `config.credentials.add`, whose `token` parameter puts
- * the secret in the caller's tool-call input, i.e. the transcript.
+ * than shipping — which matters because a value passed to a tool sits in the
+ * caller's tool-call input, i.e. the transcript.
  */
 import { describe, test, expect } from "bun:test";
 import {
@@ -44,9 +43,8 @@ describe("credentials.request — no field can carry a value", () => {
     }
   });
 
-  test("is not a wrapper over config.credentials.add — it takes no token", () => {
-    // The distinction this whole command exists for. `config.credentials.add`
-    // masks on the CLI only; its MCP path takes the value as a parameter.
+  test("takes no token", () => {
+    // The reason this command exists: the value never crosses the MCP boundary.
     expect(Object.keys(registration.parameters)).not.toContain("token");
   });
 });

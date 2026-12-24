@@ -11,15 +11,41 @@
  *
  * What it does not see, so that nobody takes a clean run for a proof:
  *
+ * Shapes that no rule here looks for:
+ *
  * - a short limit handed to the code under test on a path that is expected to finish in time;
- * - a wait hidden in a helper of another file, or in a program that a test writes to disk;
- * - an exact claim after a fixed wait (`toBe(1)`, `toEqual([...])`). The same text also checks that
- *   nothing MORE happened, which a slow machine cannot turn red, and only a reader can tell the two
- *   apart. A lower bound (`toBeGreaterThan`) has just the one meaning;
- * - a `waitFor` on a state that lasts only a few milliseconds.
+ * - a `waitFor` on a state that lasts only a few milliseconds, or a poll with a short limit of its
+ *   own;
+ * - a stretch of real time in which something must NOT happen yet ("no call within 10 ms, while the
+ *   watchdog looks after 20").
+ *
+ * Waits it does not take for one:
+ *
+ * - in a helper of another file (also an imported `sleep`), in a helper of this file that does more
+ *   than wait, or in a program that a test writes to disk;
+ * - written otherwise than `Bun.sleep(n)` or `new Promise((r) => setTimeout(r, n))`, each also inside
+ *   `act(() => ...)`: `setTimeout(() => r(), n)`, `globalThis.setTimeout`, `Promise.all([...])`;
+ * - whose result is kept (`const x = await ...`);
+ * - in another block than the claim: a wait inside `try`, `if` or a loop, and the claim after it;
+ * - with any other `await` between it and the claim, even one that has nothing to do with the claim.
+ *
+ * Claims it does not judge:
+ *
+ * - an exact one after a fixed wait (`toBe(1)`, `toHaveLength(1)`, `toHaveBeenCalledTimes(1)`,
+ *   `toEqual([...])`). The same text also checks that nothing MORE happened, which a slow machine
+ *   cannot turn red, and only a reader can tell the two apart. A lower bound (`toBeGreaterThan`) has
+ *   just the one meaning;
+ * - any other matcher (`toContain`, `toBeDefined`, `toBe(true)`), a lower bound that is no number
+ *   written there, and an `expect` that is not a statement of its own;
+ * - an elapsed time that is not one read of `Date.now()` or `performance.now()` minus another
+ *   (`Bun.nanoseconds()`, `Math.abs(...)`, a time the code under test reports), or whose limit is no
+ *   number written there (`50 + 400`, `LIMIT_MS`) or is a second or more.
+ *
+ * Cuts it does not see: any but `.destroy()` (`close()`, `kill()`, `abort()`), one that does not
+ * follow the wait at once, and one in a `setTimeout` callback that does something else as well.
  *
  * Repair: wait for the event itself, or let the test move the clock
- * (`src/mcp/test-support/fake-clock.ts`, `src/utils/test-utils/virtual-time.ts`; for components
+ * (`@minsky/shared/test-support/fake-clock`, `src/utils/test-utils/virtual-time.ts`; for components
  * `src/cockpit/web/test-utils/fake-clock.ts`). A longer wait is not a repair.
  */
 
@@ -126,14 +152,20 @@ export default {
       return null;
     }
 
-    /** A fixed wait, written out or behind a helper of this file that does nothing else. */
-    function isFixedWait(node) {
+    /**
+     * A fixed wait, written out, inside `act`, or behind a helper of this file that only waits.
+     * `seen` holds the helpers on the way here, so that one that calls itself ends the search.
+     */
+    function isFixedWait(node, seen = new Set()) {
       if (isPlainWait(node)) return true;
       if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return false;
+      const [body] = node.arguments;
+      if (node.callee.name === "act" && body && FUNCTIONS.has(body.type)) {
+        return isFixedWait(unawait(onlyStep(body)), seen);
+      }
       const helper = definitionOf(node.callee);
-      return Boolean(
-        helper && FUNCTIONS.has(helper.type) && isPlainWait(unawait(onlyStep(helper)))
-      );
+      if (!helper || !FUNCTIONS.has(helper.type) || seen.has(helper)) return false;
+      return isFixedWait(unawait(onlyStep(helper)), seen.add(helper));
     }
 
     function isElapsed(node) {
@@ -191,8 +223,9 @@ export default {
       Program: (node) => checkStatements(node.body),
       BlockStatement: (node) => checkStatements(node.body),
       CallExpression(node) {
-        if (calleeName(node) === "setTimeout" && !isZero(node.arguments[1])) {
-          const [callback] = node.arguments;
+        const [callback, delay] = node.arguments;
+        // Without a delay it is a wait of 0 ms.
+        if (calleeName(node) === "setTimeout" && delay && !isZero(delay)) {
           const step = callback && FUNCTIONS.has(callback.type) ? onlyStep(callback) : null;
           if (step && isDestroy({ type: "ExpressionStatement", expression: step })) {
             context.report({ node, messageId: "cutAfterFixedWait" });

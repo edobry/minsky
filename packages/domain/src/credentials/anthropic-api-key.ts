@@ -14,6 +14,8 @@
  * consumer — not a new integration (mt#4935 Planning Audit, gate (n)).
  */
 import { getConfiguration } from "../configuration/index";
+import { resolveProviderKey } from "../ai/provider-connection";
+import type { ProviderKeySettings } from "../ai/provider-connection";
 
 /**
  * The configured Anthropic API key, or `null` when unset OR when the global
@@ -22,10 +24,11 @@ import { getConfiguration } from "../configuration/index";
  * `getConfiguration`'s own doc comment — which fires under `bun test` by
  * design, mt#3254). Never throws.
  */
-export function readConfiguredAnthropicApiKey(): string | null {
+export function readConfiguredAnthropicApiKey(
+  readConfig: () => { ai?: { providers?: { anthropic?: ProviderKeySettings } } } = getConfiguration
+): string | null {
   try {
-    const cfg = getConfiguration();
-    return cfg.ai?.providers?.anthropic?.apiKey ?? null;
+    return resolveProviderKey(readConfig().ai?.providers?.anthropic) ?? null;
   } catch {
     return null;
   }

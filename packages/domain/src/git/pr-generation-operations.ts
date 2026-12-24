@@ -169,7 +169,7 @@ async function findBaseBranch(
   // Try to get the upstream branch
   try {
     const { stdout } = await deps.execAsync(
-      `git -C ${qWorkdir} rev-parse --abbrev-ref ${branch}@{upstream}`
+      `git -C ${qWorkdir} rev-parse --abbrev-ref ${safeShellQuote(`${branch}@{upstream}`)}`
     );
     const baseBranch = stdout.trim().replace("origin/", "");
     log.debug("Found upstream branch", { baseBranch });
@@ -223,7 +223,7 @@ async function determineBaseBranchAndMergeBase(
   try {
     // Find common ancestor of the current branch and the base branch
     const { stdout } = await deps.execAsync(
-      `git -C ${qWorkdir} merge-base origin/${baseBranch} ${branch}`
+      `git -C ${qWorkdir} merge-base ${safeShellQuote(`origin/${baseBranch}`)} ${safeShellQuote(branch)}`
     );
     mergeBase = stdout.trim();
     comparisonDescription = `Showing changes from merge-base with ${baseBranch}`;
@@ -433,7 +433,7 @@ async function getCommitsOnBranch(
 ): Promise<string> {
   try {
     const { stdout } = await deps.execAsync(
-      `git -C ${safeShellQuote(workdir)} log --oneline ${mergeBase}..${branch}`,
+      `git -C ${safeShellQuote(workdir)} log --oneline ${safeShellQuote(`${mergeBase}..${branch}`)}`,
       { maxBuffer: 1024 * 1024 }
     );
     return stdout;
@@ -459,14 +459,14 @@ async function getModifiedFiles(
   try {
     // Get modified files in name-status format for processing
     const { stdout: nameStatus } = await deps.execAsync(
-      `git -C ${qWorkdir} diff --name-status ${mergeBase} ${branch}`,
+      `git -C ${qWorkdir} diff --name-status ${safeShellQuote(mergeBase)} ${safeShellQuote(branch)}`,
       { maxBuffer: 1024 * 1024 }
     );
     diffNameStatus = nameStatus;
 
     // Get name-only format for display
     const { stdout: nameOnly } = await deps.execAsync(
-      `git -C ${qWorkdir} diff --name-only ${mergeBase}..${branch}`,
+      `git -C ${qWorkdir} diff --name-only ${safeShellQuote(`${mergeBase}..${branch}`)}`,
       { maxBuffer: 1024 * 1024 }
     );
     modifiedFiles = nameOnly;
@@ -528,7 +528,7 @@ async function getChangeStats(
   try {
     // Try to get diff stats from git
     const { stdout: statOutput } = await deps.execAsync(
-      `git -C ${safeShellQuote(workdir)} diff --stat ${mergeBase}..${branch}`,
+      `git -C ${safeShellQuote(workdir)} diff --stat ${safeShellQuote(`${mergeBase}..${branch}`)}`,
       { maxBuffer: 1024 * 1024 }
     );
 

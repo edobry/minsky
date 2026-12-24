@@ -23,16 +23,8 @@ import {
   type PushWithConfirmationResult,
 } from "../git/push-operations";
 import { checkFreshnessCas, cleanupFreshnessMarker } from "./freshness-marker";
-import {
-  computePushDeletionStats,
-  type DeletingCommit,
-  DEFAULT_MASS_DELETION_THRESHOLD,
-} from "../git/commit-deletion-stats";
-import {
-  resolveDestructiveOverride,
-  isValidDestructiveOverride,
-  recordDestructiveOverride,
-} from "../safety/destructive-override";
+import { findFilesSharedWithMain } from "../git/push-overlap";
+import { assertDeletionAllowedForPush } from "./mass-deletion-gate";
 import {
   reportParkedUpdateStash,
   restoreUpdateStashAfterCommit,
@@ -111,29 +103,6 @@ export class SessionCommitPhaseTimeoutError extends MinskyError {
     message: string,
     public readonly phase: "commit" | "push",
     public readonly timeoutMs: number
-  ) {
-    super(message);
-  }
-}
-
-/**
- * Thrown when `sessionCommit`'s mass-deletion sanity gate (mt#3021 SC3)
- * refuses to push a commit whose staged delta deleted more than
- * `DEFAULT_MASS_DELETION_THRESHOLD` tracked files, absent a valid
- * destructive-override reason. The underlying commit has already landed
- * LOCALLY at this point (see this file's `sessionCommit` — the gate runs
- * after commit, before push, per the mt#3021 spec's "placement: push time,
- * not commit time" design decision) — it is NOT pushed, and per that same
- * design decision a local un-pushed commit is cheap to recover (amend /
- * reset / redo), so refusing here does not lose work.
- */
-export class MassDeletionGuardError extends MinskyError {
-  readonly code: "MASS_DELETION_GUARD_TRIPPED" = "MASS_DELETION_GUARD_TRIPPED";
-  constructor(
-    message: string,
-    public readonly deletionCount: number,
-    public readonly threshold: number,
-    public readonly sampleDeletedPaths: string[]
   ) {
     super(message);
   }
@@ -642,69 +611,55 @@ async function hasUnpushedMerge(
   }
 }
 
-const NAMED_COMMITS_LIMIT = 5;
-
-/** Names the unpushed commits behind a refusal: the newest one may not be among them. */
-function describeDeletingCommits(commits: DeletingCommit[]): string {
-  if (commits.length === 0) return "";
-  const named = commits
-    .slice(0, NAMED_COMMITS_LIMIT)
-    .map(({ hash, subject, deletionCount }) => `${hash} "${subject}" (${deletionCount} file(s))`);
-  const more = commits.length - named.length;
-  return `Deleted by unpushed commit(s): ${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}. `;
-}
-
 /**
- * The mass-deletion gate (mt#3021): refuses a push that would delete more than
- * `DEFAULT_MASS_DELETION_THRESHOLD` files, unless an override reason is given, which is then
- * recorded. Asked before every push `sessionCommit` makes, and about every commit that push would
- * send, so that a second call cannot push what the first one refused: neither on a clean tree
- * (mt#6360) nor with one more commit (mt#6371).
+ * The freshness check before a push (mt#1522, mt#6363): refuses when main has changed a file of
+ * this push since the freshness hook allowed the call. Asked before every push `sessionCommit`
+ * makes, so that a second call cannot push what the first one refused. `freshness-marker.ts` says
+ * when it is skipped, `push-overlap.ts` which files are compared.
+ *
+ * Main can still move between this check and the push. That is accepted: nothing can lock it, and
+ * a push to the branch does not conflict with it.
  */
-async function assertDeletionAllowedForPush(
+async function assertFreshForPush(
   gitService: Pick<GitServiceInterface, "execInRepository">,
-  workdir: string,
-  context: {
-    overrideReason?: string;
-    commitHash: string;
-    persistenceProvider?: PersistenceProvider;
-    sessionId: string;
-    taskId?: string;
-  }
+  workdir: string
 ): Promise<void> {
-  const deletionStats = await computePushDeletionStats(gitService, workdir);
-  if (deletionStats.deletionCount <= DEFAULT_MASS_DELETION_THRESHOLD) return;
-
-  const override = resolveDestructiveOverride(context.overrideReason);
-  if (!isValidDestructiveOverride(override)) {
-    throw new MassDeletionGuardError(
-      `session_commit: staged delta deletes ${deletionStats.deletionCount} tracked file(s), ` +
-        `exceeding the mass-deletion sanity threshold (${DEFAULT_MASS_DELETION_THRESHOLD}). ` +
-        `The commit has landed LOCALLY but was NOT pushed. ` +
-        `${describeDeletingCommits(deletionStats.deletingCommits)}Sample of deleted paths: ` +
-        `${deletionStats.sampleDeletedPaths.slice(0, 10).join(", ")}` +
-        `${deletionStats.sampleDeletedPaths.length > 10 ? ", ..." : ""}. ` +
-        `If this deletion is intentional, retry with overrideReason set to a ` +
-        `justification (or set MINSKY_ACK_DESTRUCTIVE).`,
-      deletionStats.deletionCount,
-      DEFAULT_MASS_DELETION_THRESHOLD,
-      deletionStats.sampleDeletedPaths
-    );
-  }
-  await recordDestructiveOverride({
-    guard: "session-commit-mass-deletion",
-    reason: override.reason,
-    details: {
-      deletionCount: deletionStats.deletionCount,
-      threshold: DEFAULT_MASS_DELETION_THRESHOLD,
-      sampleDeletedPaths: deletionStats.sampleDeletedPaths,
-      deletingCommits: deletionStats.deletingCommits.slice(0, NAMED_COMMITS_LIMIT),
-      commitHash: context.commitHash,
+  const result = await checkFreshnessCas(workdir, {
+    fetchOrigin: async (dir) => {
+      try {
+        await gitService.execInRepository(dir, "git fetch origin --prune --no-tags --quiet");
+        return true;
+      } catch (error) {
+        log.debug("Freshness check: git fetch failed", { error: getLoggableErrorSummary(error) });
+        return false;
+      }
     },
-    persistenceProvider: context.persistenceProvider,
-    relatedSessionId: context.sessionId,
-    relatedTaskId: context.taskId,
+    resolveRefSha: async (dir, ref) => {
+      try {
+        // `--verify --end-of-options`, never a `--` before the ref: git takes what follows `--`
+        // for a path, prints it back and resolves nothing, which skipped this check on every
+        // push until mt#3049. `--end-of-options` keeps a leading `-` from being read as an option.
+        const out = await gitService.execInRepository(
+          dir,
+          `git rev-parse --verify --end-of-options ${safeShellQuote(ref)}`
+        );
+        const sha = out.trim();
+        return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+      } catch {
+        // intentional-swallow: git exits non-zero for a ref that does not exist.
+        return null;
+      }
+    },
+    findSharedFiles: (dir, since, current) =>
+      findFilesSharedWithMain(gitService, dir, { since, current }),
   });
+  if (result.ok) return;
+  throw new FreshnessCasError(
+    `Branch-freshness CAS check failed: ${result.reason ?? "(no reason)"}`,
+    result.capturedSha ?? "(unknown)",
+    result.currentSha ?? "(unknown)",
+    result.mainRef ?? "(unknown)"
+  );
 }
 
 /** The part of a commit result that a push outcome decides. Only fields that are set. */
@@ -843,14 +798,16 @@ export async function sessionCommit(
             tokenProvider,
             pushTimeoutMs: params.pushTimeoutMs ?? DEFAULT_PUSH_PHASE_TIMEOUT_MS,
             callSignal: params.callSignal,
-            beforePush: (commitHash) =>
-              assertDeletionAllowedForPush(createGitService(), workdir, {
+            beforePush: async () => {
+              await assertFreshForPush(createGitService(), workdir);
+              await assertDeletionAllowedForPush(createGitService(), workdir, {
+                operation: "session_commit",
                 overrideReason: params.overrideReason,
-                commitHash,
                 persistenceProvider,
                 sessionId: params.session,
                 taskId: sessionRecordForFreeze?.taskId,
-              }),
+              });
+            },
           });
         } catch (error) {
           // A refusal replaces the result, which is where the compile is otherwise reported.
@@ -977,93 +934,7 @@ export async function sessionCommit(
         throw commitErr;
       }
 
-      // mt#1522: CAS check on origin/main SHA before push.
-      //
-      // The branch-freshness hook (mt#1483) captures origin/main's SHA at
-      // allow time and writes it to `.git/.minsky-freshness-sha`. Here we
-      // re-fetch and verify the SHA hasn't advanced. If it has, the agent
-      // would build on stale base — same shape of bug the freshness hook
-      // exists to prevent, just at a smaller (~seconds) time scale.
-      //
-      // §7b TOCTOU enumeration on this CAS pattern:
-      //   - Read atomicity: marker is one read; current-SHA is one
-      //     `git rev-parse` after fetch. PASS.
-      //   - Decision-action gap: between this CAS pass and the push that
-      //     follows, origin/main can advance again. ACCEPT — irreducible
-      //     (no remote locking on origin/main without server-side
-      //     enforcement) AND FF-conflict-preserving (push to
-      //     origin/<branch> doesn't conflict with origin/main advances).
-      //     The push-duration window is ms-class, orders of magnitude
-      //     smaller than the seconds-class gap we're closing.
-      //   - Stale-read at read time: forced fresh `git fetch` before SHA
-      //     resolve. PASS.
-      //
-      // When MINSKY_SKIP_FRESHNESS=1, the hook exits before writing a
-      // marker; checkFreshnessCas reads no marker and bypasses, mirroring
-      // the override semantics through to push.
-      const casGitService = createGitService();
-      const casResult = await checkFreshnessCas(workdir, {
-        fetchOrigin: async (dir) => {
-          try {
-            await casGitService.execInRepository(dir, "git fetch origin --prune --no-tags --quiet");
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        resolveRefSha: async (dir, ref) => {
-          try {
-            // Defense-in-depth (PR #963 R2 BLOCKING #1, corrected mt#3049):
-            // `--verify --end-of-options` prevents git from interpreting
-            // `ref` as an option even if a future regex regression were to
-            // admit a leading-`-` value (SAFE_REF_RE already forbids
-            // leading `-`; this keeps the call safe under any validator
-            // drift), WITHOUT the bug the original `--` separator had:
-            // `git rev-parse -- <ref>` treats `--`-terminated arguments as
-            // PATHSPECS, not revisions, so it never actually resolved `ref`
-            // to a SHA — it echoed the literal string back, which always
-            // failed the SHA regex below and made `resolveRefSha` return
-            // `null` on every call. `checkFreshnessCas` (freshness-marker.ts)
-            // treats a `null` resolution as `bypass: "ref-unresolvable"` —
-            // meaning the mt#1522 branch-freshness CAS check was silently
-            // bypassing on every single session_commit push since it
-            // shipped. `--end-of-options` (git >=2.24) blocks a leading-`-`
-            // string from being parsed as an option WITHOUT the pathspec
-            // reinterpretation `--` causes, verified empirically (git
-            // 2.49): `git rev-parse --verify --end-of-options origin/main`
-            // resolves to a real SHA; `git rev-parse --verify
-            // --end-of-options -- <ref>` (both together) or `-1` /
-            // `--upload-pack=x` as `ref` all still fail cleanly with "fatal:
-            // Needed a single revision" (exit 128), not option injection.
-            // mt#1742 R1: wrap `ref` with safeShellQuote rather than relying on
-            // the doc-asserted SAFE_REF_RE validation at this call site. Same
-            // shell-safety class as the commit-message fix; consistency at
-            // every interpolation in this file's git templates.
-            const out = await casGitService.execInRepository(
-              dir,
-              `git rev-parse --verify --end-of-options ${safeShellQuote(ref)}`
-            );
-            const sha = out.trim();
-            return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
-          } catch {
-            return null;
-          }
-        },
-      });
-      // Cleanup happens unconditionally in the outer `finally` block — see
-      // the bottom of sessionCommit. We don't clean up here so the casResult
-      // remains the source of truth for the throw decision.
-      if (!casResult.ok) {
-        throw new FreshnessCasError(
-          `Branch-freshness CAS check failed: ${casResult.reason ?? "(no reason)"}`,
-          casResult.capturedSha ?? "(unknown)",
-          casResult.currentSha ?? "(unknown)",
-          // mt#3049 review R1: checkFreshnessCas now threads `mainRef` back
-          // (it already had the marker in scope) instead of forcing the
-          // caller to re-read the marker or lose the ref entirely.
-          casResult.mainRef ?? "(unknown)"
-        );
-      }
+      await assertFreshForPush(createGitService(), workdir);
 
       // Collect commit metadata and changed files — independent of push
       // outcome below, since the commit itself already landed locally.
@@ -1077,8 +948,8 @@ export async function sessionCommit(
       // one call (nothing below this point reaches `git push` unless this
       // gate passes). `commit-deletion-stats.ts` says what is compared.
       await assertDeletionAllowedForPush(gitService, workdir, {
+        operation: "session_commit",
         overrideReason: params.overrideReason,
-        commitHash: commitResult.commitHash,
         persistenceProvider,
         sessionId: params.session,
         taskId: sessionRecordForFreeze?.taskId,
@@ -1489,8 +1360,8 @@ async function tryResumePendingPush(
     tokenProvider?: TokenProvider;
     pushTimeoutMs: number;
     callSignal?: AbortSignal;
-    /** Asked with the HEAD sha once there is something to push. A throw stops the push. */
-    beforePush: (headSha: string) => Promise<void>;
+    /** Asked once there is something to push. A throw stops the push. */
+    beforePush: () => Promise<void>;
   }
 ): Promise<PendingPush> {
   const { createGitService, pushFromParamsWithConfirmation } = await import("../git");
@@ -1565,7 +1436,7 @@ async function tryResumePendingPush(
     remoteSha,
   });
 
-  await deps.beforePush(headSha);
+  await deps.beforePush();
 
   // mt#3210: same automatic-fallback wrapper as the main sessionCommit push
   // path — retries via system keychain credentials when the App-token push

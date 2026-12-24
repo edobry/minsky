@@ -136,12 +136,26 @@ a restore needs all three.
 `install` gives each image a name made from its content, such as `minsky-db:54d3b41c1953`, so two
 installations on one Mac that use the same image share the name. `remove` deletes only the names
 that its own installation made. A name that was there already when `install` wanted to give it
-stays. The plan lists both groups.
+stays.
+
+A name can also disappear and be made again by another installation, and then it stays too. The
+image cannot show that, because the name comes from its content. So whoever makes a name gives the
+image a second one, the mark, such as `minsky-db:54d3b41c1953-by-0f3a9c2b7d1e`, and removes other
+marks of that name. An installation whose mark is gone leaves the name. `remove` deletes its marks
+with its names, and the plan lists what goes and what stays.
+
+**How an older record is read:** a record written by an older `install` lists names without a mark.
+`remove` counts such a name as made by that installation, as before, unless the name carries a mark:
+then another installation made it anew, and it stays. A name that was made again by hand, or by an
+older `install`, carries no mark and is deleted. A record from before `install` noted whose a name is
+counts all its names as its own, under the same rule.
+
+**After a removal with an older checkout:** it can leave the file `images-found` in the private
+folder. The next `install` into that folder deletes it and says so.
 
 **The limitation:** an installation does not know who started to use its names later. If you remove
-the older of two installations, the newer one loses the names they share. A record written before
-`install` noted whose a name is counts all its names as its own. After a removal, check the names
-that the other installation uses:
+the older of two installations, the newer one loses the names they share. After a removal, check the
+names that the other installation uses:
 
 ```bash
 docker image inspect --format='{{.Id}}' minsky-db:TAG minsky-reviewer:TAG minsky-ops:TAG
@@ -149,6 +163,61 @@ docker image inspect --format='{{.Id}}' minsky-db:TAG minsky-reviewer:TAG minsky
 
 A missing one can be given again with `docker tag IMAGE NAME`, as long as Docker still has the
 image.
+
+## Old images in the cluster
+
+The cluster keeps its images on Docker's disk, and every new version of a service adds one.
+
+- **Images that `install` brought in stay.** They exist only on this Mac, and their pods cannot
+  fetch them again. `install` marks them in the node as pinned, and then the cluster removes them
+  neither for their age nor because the disk is full, also when their pod is off. Each one stays
+  until the cluster is removed.
+- **Every other image goes when no pod has used it for a day.** Published versions of the Reviewer
+  and Ops are fetched again when a pod needs them, without a login. `start` and `sign-in` do that
+  first, a download of about 300 MB.
+
+**Why 24 hours:** one version takes about 0.7 GB for the Reviewer and 0.8 GB for Ops on the node
+(measured with six and five versions of 2026-12-22). GitHub published 79 versions in the 24 hours
+before 2026-12-24 04:05 EST. If every one came into the cluster, a day would keep 79 versions or
+about 115 GB, and 7 days about 550 versions or 800 GB. Only chosen versions come in, so it is less:
+with 5 a day, 5 versions or 8 GB against 35 versions or 50 GB. The age is one setting,
+`OLD_IMAGE_HOURS` in `install-steps.ts`. After a change, run the command below again.
+
+**Not handled:**
+
+- Going back to a version whose image has left the node while the registry cannot be reached, or
+  after its tag was deleted there.
+- A Mac or a Docker that restarts every day. The day starts again whenever the cluster or its
+  kubelet (the program that runs the pods) restarts, so nothing goes then.
+
+A new cluster does this from the start. **A cluster that exists is not changed by itself:** a
+repeated `install` marks the images and leaves the kubelet alone. Turn the rule on with:
+
+```bash
+bun install.ts install --remove-old-images             # shows the plan
+bun install.ts install --remove-old-images --execute
+```
+
+Give it the same other options as at the installation, above all the three images. It restarts the
+kubelet, but neither the node nor any pod. In a test the kubelet was away for less than a tenth of
+a second, no container restarted and the database stayed reachable.
+
+What the cluster has, and what is pinned:
+
+```bash
+docker exec local-minsky crictl images -o json | jq -r '.images[] | [.pinned, .repoTags[]] | @tsv'
+```
+
+To turn the rule off again, delete the file and set the age back to `0s`:
+
+```bash
+docker exec local-minsky sh -ec 'rm /etc/systemd/system/kubelet.service.d/30-old-images.conf
+  sed -i "s/^imageMaximumGCAge: .*/imageMaximumGCAge: 0s/" /var/lib/kubelet/config.yaml
+  systemctl daemon-reload; systemctl restart kubelet'
+```
+
+`docker exec local-minsky crictl rmi` and `deploy.ts` also remove pinned images when they are told
+to. The mark binds only the cluster's own cleaning.
 
 ## If the cluster's container is gone
 

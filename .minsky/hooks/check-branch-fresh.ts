@@ -11,8 +11,9 @@
 // Behaviour:
 //   - Compares origin/<branch> vs origin/main via `git log --oneline`.
 //   - If main has commits not reachable from the branch, checks whether they
-//     touch a file the branch changes, committed or in the working tree
-//     (mt#3484). No shared file: ALLOW, saying how far behind the branch is.
+//     touch a file the branch changes, committed (pushed or not, mt#6382) or
+//     in the working tree (mt#3484). No shared file: ALLOW, saying how far
+//     behind the branch is.
 //   - BLOCK, with a structured message listing the first 10 diverging commit
 //     subjects, when a file is shared, when a diff probe fails, or when the time
 //     budget runs out before the overlap probe.
@@ -83,6 +84,9 @@ const GUARD_NAME = "check-branch-fresh";
 // node:fs / node:path / errors — no transitive dependency surface that
 // would slow hook startup.
 import { writeFreshnessMarker } from "../../packages/domain/src/session/freshness-marker";
+// mt#6382: what a push sends is decided by the commit tool's own function. It imports only git
+// helpers and `@minsky/shared/exec`, so the hook runs it from source.
+import { findFilesSharedWithMain } from "../../packages/domain/src/git/push-overlap";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -698,37 +702,141 @@ export interface OverlapDeps {
   workingTreeFiles: (repoDir: string, timeoutMs: number) => string[] | null;
 }
 
+/**
+ * The paths of `git status --porcelain -z`. An entry is `XY <path>`, and either column can be a
+ * space. A rename or copy is followed by one more field, the old path. A renamed file counts under
+ * both names; the source of a copy did not change.
+ */
+function porcelainPaths(output: string): string[] {
+  const fields = output.split("\0");
+  const paths: string[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i] ?? "";
+    if (entry.length <= 3) continue;
+    paths.push(entry.slice(3));
+    const status = entry.slice(0, 2);
+    if (!/[RC]/.test(status)) continue;
+    const oldPath = fields[++i];
+    if (status.includes("R") && oldPath) paths.push(oldPath);
+  }
+  return paths;
+}
+
+// Both probes use `-z`: git then prints each name whole and unquoted, so the two sides compare.
 const DEFAULT_OVERLAP_DEPS: OverlapDeps = {
   filesChangedInRange: (repoDir, range, timeoutMs) => {
-    const result = execWithPath(["git", "-C", repoDir, "diff", "--name-only", range], {
-      timeout: timeoutMs,
-    });
+    // `--no-renames`: both names of a moved file count, as in the commit tool's rule.
+    const result = execWithPath(
+      ["git", "-C", repoDir, "diff", "--name-only", "--no-renames", "-z", range],
+      { timeout: timeoutMs, rawStdout: true }
+    );
     if (result.exitCode !== 0) return null;
-    return result.stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
+    return result.stdout.split("\0").filter(Boolean);
   },
   workingTreeFiles: (repoDir, timeoutMs) => {
-    const result = execWithPath(["git", "-C", repoDir, "status", "--porcelain"], {
+    // `-uall`: an untracked directory is otherwise one entry, which matches no file of main.
+    const result = execWithPath(["git", "-C", repoDir, "status", "--porcelain", "-z", "-uall"], {
       timeout: timeoutMs,
+      rawStdout: true,
     });
     if (result.exitCode !== 0) return null;
-    return (
-      result.stdout
-        .split("\n")
-        .filter((line) => line.length > 3)
-        // Porcelain v1 format is `XY <path>`; a rename reads `R  old -> new`.
-        // Take the destination path, which is the one that exists post-change.
-        .map((line) => {
-          const path = line.slice(3).trim();
-          const arrow = path.indexOf(" -> ");
-          return arrow === -1 ? path : path.slice(arrow + 4);
-        })
-        .filter(Boolean)
-    );
+    return porcelainPaths(result.stdout);
   },
 };
+
+// ---------------------------------------------------------------------------
+// Committed, unpushed changes (mt#6382)
+// ---------------------------------------------------------------------------
+//
+// The probes above compare what `origin/<branch>` holds and what the working tree holds. A commit
+// that is in neither, because it is not pushed yet, is added here. The rule for "what the push
+// sends" is the commit tool's own (`findFilesSharedWithMain`), so the two cannot drift apart.
+
+/** The files a push of HEAD sends that `mainRef` changed and HEAD does not contain. */
+export type PushOverlapProbe = (
+  repoDir: string,
+  mainRef: string,
+  hookStart: number
+) => Promise<string[]>;
+
+/**
+ * Runs the shared function's git commands as the other probes do: through the hook helper, which
+ * finds git where `PATH` does not, with an argument array and no shell, within what is left of the
+ * hook's time budget. A timeout or a spent budget throws without an exit code, so that the shared
+ * function cannot take it for git saying "there is none".
+ */
+export const findPushedFilesMainChanged = async (
+  repoDir: string,
+  mainRef: string,
+  hookStart: number,
+  exec: typeof execWithPath = execWithPath
+): Promise<string[]> => {
+  const current = resolveRefSha(repoDir, mainRef);
+  if (!current) throw new Error(`could not resolve ${mainRef}`);
+  return findFilesSharedWithMain(
+    {
+      execGitArgs: async (workdir, args) => {
+        const command = `git ${args.join(" ")}`;
+        const remainingMs = OVERALL_BUDGET_MS - (Date.now() - hookStart);
+        if (remainingMs <= 0) throw new Error(`${command}: time budget exhausted`);
+        // Unquoted names, as the `-z` probes above print them.
+        const result = exec(["git", "-c", "core.quotePath=false", ...args], {
+          cwd: workdir,
+          timeout: Math.min(GIT_TIMEOUT_MS, remainingMs),
+        });
+        if (result.timedOut) throw new Error(`${command}: timed out`);
+        if (result.exitCode !== 0) {
+          throw Object.assign(new Error(`${command}: exit ${result.exitCode} ${result.stderr}`), {
+            code: result.exitCode,
+            stderr: result.stderr,
+          });
+        }
+        return result.stdout;
+      },
+    },
+    repoDir,
+    { current }
+  );
+};
+
+/**
+ * Add the committed, unpushed changes to a finished overlap verdict. A probe that fails blocks,
+ * as the others do. A result without a verdict is returned as it is.
+ */
+export async function addPushOverlap(
+  result: BranchFreshnessResult,
+  repoDir: string,
+  hookStart: number,
+  probe: PushOverlapProbe = findPushedFilesMainChanged
+): Promise<BranchFreshnessResult> {
+  const { mainRef, branchRef, overlap, aheadCount } = result;
+  if (!mainRef || !overlap || overlap.undetermined || aheadCount === 0) return result;
+
+  let pushed: string[];
+  try {
+    pushed = await probe(repoDir, mainRef, hookStart);
+  } catch (error) {
+    // Files already found to overlap say more than the failure does.
+    if (result.blocked) return result;
+    // Not the domain error helpers: their import adds to the start time of every call.
+    const why = `unpushed-commits probe failed: ${String(error)}`;
+    return {
+      ...result,
+      blocked: true,
+      reason: `${mainRef} is ${aheadCount} commit(s) ahead of ${branchRef} and the overlap probe could not run (${why}) — blocking on the safe side`,
+      overlap: { overlaps: true, sharedFiles: [], undetermined: why },
+    };
+  }
+  if (pushed.length === 0) return result;
+
+  const sharedFiles = [...new Set([...overlap.sharedFiles, ...pushed])].sort();
+  return {
+    ...result,
+    blocked: true,
+    reason: `${mainRef} is ${aheadCount} commit(s) ahead of ${branchRef} and ${sharedFiles.length} file(s) overlap this branch's diff`,
+    overlap: { overlaps: true, sharedFiles },
+  };
+}
 
 export interface DiffOverlapResult {
   /** True when the guard should still block: a real overlap, or an undetermined probe. */
@@ -1370,7 +1478,11 @@ if (import.meta.main) {
   // Branch detection moved INSIDE checkBranchFreshness (round-5 BLOCKING fix)
   // so it's covered by the budget guard. Pass undefined so checkBranchFreshness
   // performs its own detection.
-  const result = checkBranchFreshness(repoDir, undefined, hookStart);
+  const result = await addPushOverlap(
+    checkBranchFreshness(repoDir, undefined, hookStart),
+    repoDir,
+    hookStart
+  );
 
   // mt#2815: when blocked, attempt an inline clean-tree auto-merge before
   // falling back to denial. See attemptCleanTreeAutoMerge's header comment

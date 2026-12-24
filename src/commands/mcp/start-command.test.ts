@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { clock, pass } from "../../mcp/test-support/fake-clock";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import type { spawn } from "child_process";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 
@@ -2020,7 +2020,12 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     ]);
     const staleContainer = makeContainer(stalePersistence) as AppContainerInterface;
 
-    const stale = wireSubagentDispatchTrackerWithRetry(staleContainer, 20);
+    let staleAttempt: Promise<boolean> | undefined;
+    const stale = wireSubagentDispatchTrackerWithRetry(
+      staleContainer,
+      20,
+      (container) => (staleAttempt = buildSubagentDispatchTracker(container))
+    );
     await connectionAsked.promise;
     await pass(20);
     expect(await stale).toBe(false);
@@ -2042,8 +2047,8 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // would call setInstance again and silently replace the newer,
     // already-wired instance with a redundant one.
     staleConnection.resolve({} as unknown);
-    clock.useRealTimers();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // `true` says that it got as far as the guard: every earlier way out is `false`.
+    expect(await staleAttempt).toBe(true);
 
     expect(SubagentDispatchTracker.isWired()).toBe(true);
     expect(SubagentDispatchTracker.getInstance()).toBe(wiredAfterFreshAttempt);

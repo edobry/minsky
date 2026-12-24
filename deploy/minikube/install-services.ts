@@ -101,6 +101,27 @@ function shared(mac: Mac, settings: Settings, service: Service) {
         throw Error(`Whether ${service} has a state in the cluster cannot be read. Try again.`);
       return answer.slice("there".length).trimStart();
     },
+    /**
+     * The node drops an image that no pod has used for a day. Fetched apart from the pod's start,
+     * because the limits for that do not cover a download, and a failed one ends the command at
+     * once with its reason. A version from the registry needs no login.
+     */
+    image: (needed = () => true): Step => {
+      const name = () => {
+        const path = "--output=jsonpath={.spec.template.spec.containers[0].image}";
+        const image = mac.read(inside("get", "deployment", service, path));
+        if (!image) throw Error(`The image of ${service} in the cluster cannot be read.`);
+        return image;
+      };
+      const crictl = ["docker", "exec", profile, "crictl"];
+      return {
+        name: `The image of ${HEALTH[service].title.replace("The", "the")} is in the cluster. If not, it is fetched, about 300 MB`,
+        done: () => !needed() || mac.read([...crictl, "inspecti", "--quiet", name()]) !== undefined,
+        run: () => {
+          mac.act([...crictl, "pull", name()]);
+        },
+      };
+    },
     /** Whether the cluster has this object. */
     has: (kind: string, name: string) => {
       const found = mac.read(inside("get", kind, name, "--ignore-not-found", "--output=name"));
@@ -193,7 +214,7 @@ export function startPlan(
   options: { record?: string; macPort?: number; state: string }
 ): Plan {
   const { profile } = settings;
-  const { found, inside, state, has, ready, pods } = shared(mac, settings, service);
+  const { found, inside, state, has, ready, pods, image } = shared(mac, settings, service);
   const { title, mac: usual } = HEALTH[service];
   const owner = ownership(mac, options.state);
   if (service === "ops") found.push(...owner.broken);
@@ -237,6 +258,8 @@ export function startPlan(
   return {
     obstacles: found,
     steps: [
+      // Before anything is handed over.
+      image(() => !ready()),
       ...(service === "ops" && wanted
         ? [
             {
@@ -310,10 +333,14 @@ function halfSaved(mac: Mac, profile: string): string[] {
   ];
 }
 
+const NOT_SIGNED_IN = "The Reviewer is not signed in. Run the same command again for a new page.";
+const NOT_CHECKED =
+  "Whether the Reviewer is signed in could not be checked. Run the same command again: it looks first.";
+
 /** What the person at the page has to know when it did not work. */
-function broken(log: string, reason = ""): string {
+function broken(log: string, verdict: string, reason: string): string {
   const why = reason && `${reason.trim()}\n`;
-  const again = `${why}The Reviewer is not signed in. Run the same command again for a new page.`;
+  const again = `${why}${verdict}`;
   return log.includes('"cleanup":"unconfirmed"') ? `${again} ${LISTED}.` : again;
 }
 
@@ -323,7 +350,7 @@ function broken(log: string, reason = ""): string {
  */
 export function signInPlan(mac: Mac, settings: Settings): Plan {
   const { profile } = settings;
-  const { found, inside, state, has, pods } = shared(mac, settings, "reviewer");
+  const { found, inside, state, has, pods, image } = shared(mac, settings, "reviewer");
   const { place, kubectl } = toolbox(mac, settings);
   const { folder } = STATE.reviewer;
   const leftovers = () => left(mac, profile);
@@ -339,6 +366,7 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
   return {
     obstacles: found,
     steps: [
+      image(() => state() === undefined),
       {
         name: `Clear what a sign-in left behind that broke off${old ? `. ${LISTED}` : ""}`,
         // Never beside a finished sign-in: there the same names belong to the Reviewer's own work.
@@ -404,7 +432,19 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
           } catch {
             // intentional-swallow: the person needs the first reason. The next try clears first.
           }
-          throw Error(broken(log, reason));
+          // The pod may have saved the sign-in while the page broke off or while it was removed.
+          let saved: boolean | undefined;
+          let half: string | undefined;
+          try {
+            saved = state() !== undefined;
+            if (saved) [half] = halfSaved(mac, profile);
+          } catch {
+            // intentional-swallow: the person needs the first reason, and that nobody knows.
+            saved = undefined;
+          }
+          if (!saved)
+            throw Error(broken(log, saved === false ? NOT_SIGNED_IN : NOT_CHECKED, reason));
+          if (half) throw Error(half);
         },
       },
       {
