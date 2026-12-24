@@ -6,9 +6,11 @@
  * error to throw, and records the prompt it was given. A call beyond the script fails the
  * test, so "one review" and "two reviews" are counted and not assumed.
  *
- * `CONFIG.provider` is Anthropic with an API key, which sends a review down the prose path.
- * The gate and the header are shared with the structured path; `second-review.test.ts`
- * covers the decision itself.
+ * `CONFIG.provider` is Anthropic with an API key, which sends a review down the prose path:
+ * the verdict is the last word of the model's text. `SUBSCRIPTION` is Anthropic signed in with
+ * a plan, as the deployed reviewer is, which sends it down the structured path: the verdict
+ * and the findings are tool calls. Each path has its own gate, so both are driven here.
+ * `second-review.test.ts` covers the decision itself.
  */
 
 import { describe, test, expect } from "bun:test";
@@ -17,6 +19,7 @@ import { runReview, type ReviewResult, type RunReviewDeps } from "./review-worke
 import type { ReviewerConfig } from "./config";
 import type { ReviewerDb } from "./db/client";
 import type { PullRequestContext } from "./github-client";
+import type { ReviewToolCall } from "./output-tools";
 import type { PriorReview } from "./prior-review-summary";
 import type { ReviewTimingInput } from "./review-timing";
 import { assessDiffRisk } from "./diff-risk";
@@ -77,6 +80,25 @@ const APPROVING = ["## Findings", "", "Nothing blocking here.", "", APPROVE].joi
 const BLOCKING_FINDING = "1. [BLOCKING] `install.sh` deletes the home folder when `name` is empty.";
 const OBJECTING = ["## Findings", "", BLOCKING_FINDING, "", REQUEST_CHANGES].join("\n");
 
+/** The same two reviews as tool calls, which is what the structured path reads. */
+const APPROVING_CALLS: ReviewToolCall[] = [
+  { name: "conclude_review", args: { event: APPROVE, summary: "Nothing blocking here." } },
+];
+const STRUCTURED_FINDING = "The home folder is deleted when name is empty.";
+const OBJECTING_CALLS: ReviewToolCall[] = [
+  {
+    name: "submit_finding",
+    args: {
+      severity: "BLOCKING",
+      file: NAMED_FILE,
+      line: 2,
+      summary: STRUCTURED_FINDING,
+      details: "With an empty name the path is the home folder itself. Refuse an empty name.",
+    },
+  },
+  { name: "conclude_review", args: { event: REQUEST_CHANGES, summary: "One blocking finding." } },
+];
+
 const CONFIG: ReviewerConfig = {
   appId: 1,
   privateKey: "not-a-real-private-key",
@@ -93,6 +115,7 @@ const CONFIG: ReviewerConfig = {
   modelTimeoutMs: 1_000,
   githubTimeoutMs: 1_000,
 };
+const SUBSCRIPTION: ReviewerConfig = { ...CONFIG, anthropicAuth: "subscription" };
 
 function prContext(diff: string): PullRequestContext {
   const files = [...diff.matchAll(/^diff --git a\/(\S+) /gm)].map((match) => match[1] ?? "");
@@ -154,8 +177,8 @@ function makeGrantingDb(): ReviewerDb {
 }
 
 interface Scenario {
-  /** What the model does, call by call. */
-  model: Array<string | Error>;
+  /** What the model does, call by call: a review as text, a review as tool calls, or a failure. */
+  model: Array<string | ReviewToolCall[] | Error>;
   diff?: string;
   priorReviews?: PriorReview[];
   extra?: RunReviewDeps;
@@ -195,7 +218,10 @@ function scenario({ model, diff = NAMED_DIFF, priorReviews = [], extra }: Scenar
       const next = script.shift();
       if (next === undefined) throw new Error("the model was called more often than scripted");
       if (next instanceof Error) throw next;
-      return { text: next, provider: "anthropic", model: "claude-sonnet-5", toolCalls: [] };
+      const answer = { provider: "anthropic" as const, model: "claude-sonnet-5" };
+      return typeof next === "string"
+        ? { ...answer, text: next, toolCalls: [] }
+        : { ...answer, text: "The review is in the tool calls.", toolCalls: next };
     },
     reviewSubmitter: async (_octokit, _owner, _repo, _pr, event, body) => {
       recorded.notices.push({ event, body });
@@ -328,6 +354,73 @@ describe("runReview: a named change that the first review approves", () => {
     // Its rows still belong to the second round of this pull request.
     expect(laterRound.recorded.timings.map((row) => row.iterationIndex)).toEqual([2, 2]);
     expect(only(laterRound.recorded.reviews).event).toBe(APPROVE);
+  });
+});
+
+describe("runReview: the structured path, which the deployed reviewer takes", () => {
+  test("two approvals post one approval, which says it is the second review's verdict", async () => {
+    const { recorded, run } = scenario({ model: [APPROVING_CALLS, APPROVING_CALLS] });
+
+    const { result, logs } = await run(SUBSCRIPTION);
+
+    expect(recorded.prompts).toHaveLength(2);
+    const posted = only(recorded.reviews);
+    expect(posted.event).toBe(APPROVE);
+    expect(posted.body.startsWith(secondReviewHeader(HEAD, "approved", RISK))).toBe(true);
+    expect(recorded.notes).toEqual([]);
+    expect(result.status).toBe("reviewed");
+    expect(recorded.timings.map((row) => row.iterationIndex)).toEqual([1, 1]);
+    expect(findLogEvent(logs, SECOND_REVIEW_EVENT)).toMatchObject({
+      head_sha: HEAD,
+      outcome: "approved",
+    });
+  });
+
+  test("an objecting second review ends in changes requested, with its finding", async () => {
+    const { recorded, run } = scenario({ model: [APPROVING_CALLS, OBJECTING_CALLS] });
+
+    const { result } = await run(SUBSCRIPTION);
+
+    const posted = only(recorded.reviews);
+    expect(posted.event).toBe(REQUEST_CHANGES);
+    expect(posted.body.startsWith(secondReviewHeader(HEAD, CHANGES_REQUESTED_OUTCOME, RISK))).toBe(
+      true
+    );
+    expect(posted.body).toContain(STRUCTURED_FINDING);
+    expect(result.blockingCount).toBe(1);
+  });
+
+  test("a first review that asks for changes is posted as it is", async () => {
+    const { recorded, run } = scenario({ model: [OBJECTING_CALLS] });
+
+    await run(SUBSCRIPTION);
+
+    expect(recorded.prompts).toHaveLength(1);
+    const posted = only(recorded.reviews);
+    expect(posted.event).toBe(REQUEST_CHANGES);
+    expect(posted.body).not.toContain(SECOND_REVIEW_WORDS);
+  });
+
+  test("a change the rule does not name gets one review", async () => {
+    const { recorded, run } = scenario({ model: [APPROVING_CALLS], diff: PLAIN_DIFF });
+
+    await run(SUBSCRIPTION);
+
+    expect(recorded.prompts).toHaveLength(1);
+    expect(only(recorded.reviews).body).not.toContain(SECOND_REVIEW_WORDS);
+  });
+
+  test("a second review that fails leaves the pull request without approval and says why", async () => {
+    const { recorded, run } = scenario({
+      model: [APPROVING_CALLS, new Error("connection reset")],
+    });
+
+    const { result } = await run(SUBSCRIPTION);
+
+    expect(recorded.reviews).toEqual([]);
+    expect(recorded.notices).toEqual([]);
+    expect(result.status).toBe("error");
+    expect(only(recorded.notes)).toContain("**The pull request is not approved.**");
   });
 });
 

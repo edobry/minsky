@@ -1192,7 +1192,8 @@ out of time after the usual one retry, the model returns nothing usable, or any 
 and every change gets one review. Any other value leaves it on and logs
 `reviewer.second_review_setting_invalid`, so that a misspelt value cannot remove the check unnoticed.
 
-**Cost.** Each second review is one more full review, about one to three minutes. Every one logs a
+**Cost.** Each second review is one more full review of the whole diff, on top of the review that
+approved (the figures for one review are under "Network-call timeouts" below). Every one logs a
 line `reviewer.second_review` with the pull request, the head commit, the rule's reasons, the outcome
 (`approved`, `changes-requested`, `comment` or `failed`) and the duration. Both reviews write a
 `review_timing` row for the same commit and round.

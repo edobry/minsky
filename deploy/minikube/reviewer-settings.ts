@@ -70,7 +70,7 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   // before its approval counts. services/reviewer/src/diff-risk.ts says which changes those are.
   // Off: set value to "false". Then every change gets one review, as before.
   // Only the exact word "false" is read as off: any other value leaves it on and logs a warning.
-  // While it is on, each such change costs one more full review, about one to three minutes.
+  // While it is on, each such change costs one more full review before it can be approved.
   REVIEWER_SECOND_REVIEW: { value: "true" },
   ...each(
     { unset: "The claude program gets the pod's usual surroundings, in /tmp." },
