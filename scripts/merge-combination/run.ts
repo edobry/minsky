@@ -28,6 +28,28 @@ async function gitLines(exec: Exec, root: string, ...args: string[]): Promise<st
   return stdout.split("\n").filter(Boolean);
 }
 
+/** As `MANUAL_COMPILE_COMMAND` in `packages/domain/src/compile/run-checkout-compile.ts`. */
+export const GENERATE = ["bun", "run", "src/cli.ts", "compile"];
+
+/**
+ * Writes the files that are compiled from `.minsky/` into `root` (`CLAUDE.md`, `AGENTS.md`, the
+ * folders under `.claude/`, `.cursor/rules/`), from the sources and with the code of that tree.
+ * Tests read those files, so this runs after the installation and before any check.
+ *
+ * The installation runs the same compile through `prepare`. That is not relied on here: outside
+ * CI a compile that fails there does not fail the installation, and a tree that keeps its
+ * packages (`push-check/tree.ts`) gets no installation at all.
+ */
+export async function generateFiles(exec: Exec, root: string): Promise<Outcome> {
+  const { exitCode, stdout, stderr } = await exec(GENERATE, root);
+  if (exitCode === 0) return { findings: [] };
+  const lines = `${stdout}\n${stderr}`.split("\n").filter((line) => line.trim() !== "");
+  const problem =
+    `generating the files compiled from .minsky/ failed (exit code ${exitCode}): ` +
+    `${lines.slice(-5).join("\n")}`;
+  return { findings: [], problem };
+}
+
 async function typeCheckJobs(exec: Exec, root: string): Promise<(() => Promise<Outcome>)[]> {
   const { projects } = await listTypecheckProjects(root);
   return projects.map(
@@ -106,6 +128,8 @@ export async function lookInBase(
   await gitLines(exec, root, "worktree", "add", "--quiet", "--detach", folder, base);
   const installed = await installPackages(folder, exec);
   if (installed.problem !== undefined) return { findings: [], problems: [installed.problem] };
+  const generated = await generateFiles(exec, folder);
+  if (generated.problem !== undefined) return { findings: [], problems: [generated.problem] };
 
   const there = new Set(await gitLines(exec, folder, "ls-files"));
   const filesOf = (check: Finding["check"]): string[] =>
@@ -139,7 +163,7 @@ async function explain(
 }
 
 /**
- * @param root The combined files, with their packages.
+ * @param root The combined files, with their packages. The generated files are written here.
  * @param installed What the installation of those packages found.
  * @param folder Where the base branch alone can be put. It must not exist yet.
  */
@@ -151,6 +175,8 @@ export async function checkCombinedTree(
   exec: Exec = execHere
 ): Promise<CheckResult> {
   const { mergeBase, base, head } = commits;
+  const generated = await generateFiles(exec, root);
+  if (generated.problem !== undefined) return { problem: generated.problem };
   const changedBy = (side: string, ...filter: string[]): Promise<string[]> =>
     gitLines(exec, root, "diff", "--name-only", "--no-renames", ...filter, mergeBase, side);
   const sides: Sides = { pullRequest: await changedBy(head), base: await changedBy(base) };

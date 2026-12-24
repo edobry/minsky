@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -189,7 +190,9 @@ describe("packages", () => {
 
   test("a bun.lock that does not fit is found every time, not only the first", async () => {
     const mismatch: Exec = async (command) => {
-      installs += 1;
+      // Only installations: the compile that follows each one is a command too, and counted
+      // with them it made 6 where the two installations of each of the two checks make 4.
+      if (command[1] === "install") installs += 1;
       return command.includes("--frozen-lockfile")
         ? { exitCode: 1, stdout: "", stderr: "error: lockfile had changes, but is frozen" }
         : { exitCode: 0, stdout: "", stderr: "" };
@@ -200,6 +203,91 @@ describe("packages", () => {
       expect(findings).toMatchObject([{ check: "dependencies", file: "bun.lock" }]);
     }
     expect(installs).toBe(4);
+  });
+});
+
+describe("the files that are compiled from .minsky/", () => {
+  const GENERATES = "bun run src/cli.ts compile";
+  const files = ["package.json", "bun.lock"];
+  let commands: string[];
+  const exec: Exec = async (command) => {
+    commands.push(command.join(" "));
+    return { exitCode: 0, stdout: "", stderr: "" };
+  };
+
+  beforeEach(() => {
+    commands = [];
+    write(origin, { "bun.lock": "1", "node_modules/x": "" });
+  });
+
+  test("are written on every check, after the packages, also when those are kept", async () => {
+    expect(await ensurePackages(exec, origin, files)).toMatchObject({ installed: true });
+    expect(commands).toEqual(["bun install --no-progress --frozen-lockfile", GENERATES]);
+
+    commands = [];
+    expect(await ensurePackages(exec, origin, files)).toEqual({ findings: [], installed: false });
+    expect(commands).toEqual([GENERATES]);
+  });
+
+  test("that cannot be written are a check without a result, and the packages stay right", async () => {
+    const failing: Exec = async (command, cwd) =>
+      command.join(" ") === GENERATES
+        ? { exitCode: 1, stdout: "", stderr: "a rule source that cannot be compiled" }
+        : exec(command, cwd);
+    const { problem, installed } = await ensurePackages(failing, origin, files);
+    expect(installed).toBe(true);
+    expect(problem).toContain("generating the files compiled from .minsky/ failed (exit code 1)");
+    expect(problem).toContain("a rule source that cannot be compiled");
+    expect(await ensurePackages(exec, origin, files)).toEqual({ findings: [], installed: false });
+  });
+
+  test("are not written when the packages could not be installed", async () => {
+    const failing: Exec = async (command, cwd) =>
+      command[1] === "install"
+        ? { exitCode: 1, stdout: "", stderr: "no network" }
+        : exec(command, cwd);
+    expect((await ensurePackages(failing, origin, files)).problem).toContain("no network");
+    expect(commands).toEqual([]);
+  });
+
+  test("with real git and a real compile: an ignored file of the commit before is replaced", async () => {
+    // A compile in small: one generated file that git ignores, written from one source.
+    write(origin, {
+      ".gitignore": "node_modules\nGENERATED.md\n",
+      "source.txt": "one",
+      "src/cli.ts":
+        'import { readFileSync, writeFileSync } from "fs";\n' +
+        'if (process.argv[2] === "compile") {\n' +
+        '  writeFileSync("GENERATED.md", `from ${readFileSync("source.txt", "utf8")}`);\n' +
+        "}\n",
+    });
+    rmSync(join(origin, "node_modules"), { recursive: true });
+    const first = await commit("first");
+    write(origin, { "source.txt": "two" });
+    const second = await commit("second");
+
+    const real = programs().exec;
+    // Only the installation is a fake: the fixture has no packages to install.
+    const mixed: Exec = (command, cwd) =>
+      command[1] === "install" ? exec(command, cwd) : real(command, cwd);
+    const git = gitWith(real);
+    const [mirror, tree] = [join(folder, "mirror.git"), join(folder, "tree")];
+    const generated = (): string => String(readFileSync(join(tree, "GENERATED.md")));
+
+    await fetchCommit(git, mirror, origin, first, "main");
+    await checkOut(git, mirror, tree, first);
+    // A new work tree has no generated file: git does not know it.
+    expect(existsSync(join(tree, "GENERATED.md"))).toBe(false);
+    write(tree, { "node_modules/x": "" });
+    expect(await ensurePackages(mixed, tree, files)).toMatchObject({ installed: true });
+    expect(generated()).toBe("from one");
+
+    await fetchCommit(git, mirror, origin, second, "main");
+    await checkOut(git, mirror, tree, second);
+    // The checkout left the ignored file alone: it is still that of the first commit.
+    expect(generated()).toBe("from one");
+    expect(await ensurePackages(mixed, tree, files)).toEqual({ findings: [], installed: false });
+    expect(generated()).toBe("from two");
   });
 });
 

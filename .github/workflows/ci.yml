@@ -165,6 +165,18 @@ jobs:
         timeout-minutes: 15
         run: bun install --frozen-lockfile --no-progress
 
+      # The install above has written the files compiled from `.minsky/` (CLAUDE.md,
+      # AGENTS.md, `.claude/`, `.cursor/rules/`): its `prepare` script runs the
+      # compile, in every job that installs at the root, and with `CI` set a failed
+      # compile fails the install. That compile writes, and a compile that writes
+      # never fails on size: it warns. `--check` is the one that fails, so it runs
+      # here once, on the files just written: when CLAUDE.md or AGENTS.md is over
+      # its size budget, when one always-loaded rule is over the per-rule ceiling,
+      # and when a source cannot be read (the writing compile leaves it out and
+      # still exits 0). It cannot find the files out of date: they are seconds old.
+      - name: Generated files within their size budget
+        run: bun run src/cli.ts compile --check
+
       # bun run typecheck covers the root tsconfig AND src/cockpit/web/tsconfig.json
       # (mt#2424) — the cockpit frontend has its own dedicated typecheck project since
       # the root tsconfig excludes it (browser-only lib/DOM settings) and `vite build`

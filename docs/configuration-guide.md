@@ -134,6 +134,26 @@ compile:
   compile with a message naming it.
 - `minsky compile --check`, the commit check and `config doctor` use the same list.
 
+### Where the compile runs without anybody calling it
+
+In a checkout of Minsky's own source, a check that reads a generated file generates it first:
+
+- **CI.** Every job that runs `bun install` at the repository root compiles through the `prepare`
+  script, also when the installed packages come from a cache. With `CI` set, a compile that fails
+  fails the install step. A job that installs with `--ignore-scripts`, or only in a subfolder, does
+  not compile; a new job that reads a generated file has to install at the root, or run
+  `bun run src/cli.ts compile` itself.
+- **The size budget.** A compile that writes never fails on size: it prints a warning. Only
+  `compile --check` fails when `CLAUDE.md` or `AGENTS.md` is over its budget, or one always-loaded
+  rule is over the per-rule ceiling. The `static-checks` job runs it once, right after its install.
+- **The check of a pushed commit** (`scripts/push-check`) keeps one work tree and its packages
+  between checks, and git leaves ignored files alone on a checkout. It therefore compiles before
+  every check, whether or not it had to install.
+- **The check before a merge** (`scripts/merge-combination`) compiles in the combined tree, and in
+  the tree of the base branch after installing there.
+
+In the two scripts a compile that fails gives a check without a result, never a pass.
+
 ### A source the compile cannot read
 
 A rule, skill or agent source that cannot be read, imported or validated (broken frontmatter, a

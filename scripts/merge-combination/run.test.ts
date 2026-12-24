@@ -43,7 +43,9 @@ let changedByBase: string[];
 let commands: string[];
 /** Set to let a program end without a result. */
 let broken: string | undefined;
-let brokenIn: "combined" | undefined;
+let brokenIn: "combined" | "base" | undefined;
+const GENERATES = "bun run src/cli.ts compile";
+const isCheck = (line: string): boolean => /bun test|eslint|prettier|tsgo/.test(line);
 
 const nothing = (): Tree => ({ failing: {}, types: {}, lint: {}, unformatted: [] });
 
@@ -113,7 +115,7 @@ const exec: Exec = async (command, cwd) => {
   const line = command.join(" ");
   const tree = cwd.startsWith(join(folder, "base")) ? base : combined;
   commands.push(`${tree === base ? "base" : "combined"}: ${line}`);
-  const isBrokenHere = brokenIn === undefined || tree === combined;
+  const isBrokenHere = brokenIn === undefined || tree === (brokenIn === "base" ? base : combined);
   if (broken !== undefined && line.includes(broken) && isBrokenHere) {
     return { exitCode: 134, stdout: "", stderr: "out of memory" };
   }
@@ -128,6 +130,7 @@ const exec: Exec = async (command, cwd) => {
   }
   if (line.startsWith("git log")) return ok("abc1234 feat: Count differently");
   if (line.startsWith("bun install")) return ok();
+  if (line === GENERATES) return ok();
   if (line.startsWith("bun test")) return runBunTest(command, tree);
   if (line.includes("tsgo")) {
     const errors = Object.entries(tree.types).map(([file, text]) => `${file}(3,1): error ${text}`);
@@ -158,6 +161,40 @@ const check = () =>
 test("nothing fails: passes, and does not look at the base", async () => {
   expect(await check()).toEqual({ notes: [] });
   expect(commands.filter((line) => line.startsWith("base"))).toEqual([]);
+});
+
+test("the generated files are written before any check, in the combination and in the base", async () => {
+  // A failure, so that the base is looked at too.
+  combined.failing[TEST] = [ADDS_UP];
+  await check();
+  for (const tree of ["combined", "base"]) {
+    const here = commands.filter((line) => line.startsWith(`${tree}: `));
+    const generated = here.indexOf(`${tree}: ${GENERATES}`);
+    expect(generated).toBeGreaterThanOrEqual(0);
+    expect(here.findIndex(isCheck)).toBeGreaterThan(generated);
+  }
+  // In the base after its packages: the compile is the code of that tree and needs them.
+  const inBase = commands.filter((line) => line.startsWith("base: bun "));
+  expect(inBase[0]).toContain("bun install");
+  expect(inBase.find((line) => !line.includes("bun install"))).toBe(`base: ${GENERATES}`);
+});
+
+test("generated files that cannot be written: a problem, and no check runs on what is there", async () => {
+  broken = "src/cli.ts compile";
+  const { problem } = await check();
+  expect(problem).toContain("generating the files compiled from .minsky/ failed (exit code 134)");
+  expect(problem).toContain("out of memory");
+  expect(commands.filter(isCheck)).toEqual([]);
+});
+
+test("the base's generated files cannot be written: a problem, and not a pass", async () => {
+  combined.failing[TEST] = [ADDS_UP];
+  brokenIn = "base";
+  broken = "src/cli.ts compile";
+  const { problem } = await check();
+  expect(problem).toContain("could not look at the base alone");
+  expect(problem).toContain("generating the files compiled from .minsky/ failed");
+  expect(commands.filter((line) => line.startsWith("base: ") && isCheck(line))).toEqual([]);
 });
 
 test("runs the tests that both sides reach, and no others", async () => {
