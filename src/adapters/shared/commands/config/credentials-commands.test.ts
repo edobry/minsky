@@ -19,6 +19,7 @@ import { CommandCategory, sharedCommandRegistry } from "../../command-registry";
 import { getConfigCustomizations } from "../../../cli/customizations/config-customizations";
 import {
   configCredentialsAddRegistration,
+  createCredentialsAddRegistration,
   configCredentialsListRegistration,
   configCredentialsRecheckRegistration,
   configCredentialsRemoveRegistration,
@@ -241,7 +242,7 @@ describe("credentials.request", () => {
   });
 });
 
-describe("removing a credential", () => {
+describe("what a change leaves in the backup", () => {
   const MARKER = "made-up-marker-rye-loaf";
   const variables = ["HOME", "XDG_CONFIG_HOME"] as const;
   const before = variables.map((name) => [name, process.env[name]] as const);
@@ -268,6 +269,43 @@ describe("removing a credential", () => {
     (readdirSync(home, { recursive: true }) as string[])
       .map((name) => join(home, name))
       .filter((path) => statSync(path).isFile() && String(readFileSync(path)).includes(MARKER));
+
+  test("adding over an existing key names the backups, never either key", async () => {
+    const dir = join(home, ".config", "minsky");
+    rmSync(dir, { recursive: true, force: true });
+    // Joined at run time so no key-shaped literal sits in the file. This provider
+    // checks the shape only, so nothing is called.
+    const key = (tag: string) => ["sk", "ant", "oat01", tag + "x".repeat(60)].join("-");
+    const [first, second] = [key("first"), key("second")];
+    const add = (value: string) => {
+      const registration = createCredentialsAddRegistration(async () => value);
+      return registration.execute(
+        { provider: "claude-code-token" } as never,
+        { interface: "cli" } as never
+      ) as Promise<{ success: boolean; note?: string }>;
+    };
+
+    const initial = await add(first);
+    const older = join(dir, "config.yaml.backup.2026-05-01T00-00-00-000Z");
+    writeFileSync(older, "made-up: true\n");
+    const replacing = await add(second);
+
+    expect(initial).toMatchObject({ success: true });
+    expect(initial.note).toBeUndefined();
+    const backup = join(dir, "config.yaml.backup");
+    expect(String(readFileSync(backup))).toContain(first);
+    expect(replacing.note).toBe(
+      `The previous key is still in ${backup}, the backup of the configuration file. ` +
+        `Delete that file if no copy should remain. Older backups can hold it too: ${older}. ` +
+        "Delete them as well."
+    );
+    const printed = JSON.stringify([initial, replacing]);
+    expect(printed).not.toContain(first);
+    expect(printed).not.toContain(second);
+
+    expect((await add(second)).note).toBeUndefined();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   test("names every file that still holds the removed value, never the value", async () => {
     const dir = join(home, ".config", "minsky");
