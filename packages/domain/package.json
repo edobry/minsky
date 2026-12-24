@@ -27,7 +27,11 @@
   "dependencies": {
     "@minsky/shared": "workspace:*",
     "@supabase/storage-js": "^2.110.1",
-    "libpg-query": "18.3.0"
+    "gray-matter": "4.0.3",
+    "js-yaml": "3.14.1",
+    "libpg-query": "18.3.0",
+    "tsyringe": "4.10.0",
+    "yaml": "2.8.0"
   },
   "devDependencies": {
     "@peculiar/x509": "1.14.3"

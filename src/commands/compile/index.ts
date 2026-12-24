@@ -28,10 +28,15 @@
  */
 
 import { Command } from "commander";
+import { join } from "path";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { runMinskyCompile } from "@minsky/domain/compile/compile";
-import { writeCompileReport } from "@minsky/domain/compile/run-checkout-compile";
+import {
+  PACKAGES_NOT_INSTALLED,
+  packagesNotInstalled,
+  writeCompileReport,
+} from "@minsky/domain/compile/run-checkout-compile";
 import {
   hasSizeBudgetFields,
   reportMonolithicSizeBudget,
@@ -76,6 +81,13 @@ export function createCompileCommand(): Command {
       false
     )
     .action(async (opts) => {
+      // Typed in a checkout without an install, Bun has fetched the packages by now, and the
+      // versions it took need not be the ones the lockfile gives: stop before anything is written
+      // (mt#6358). The folder asked about is the one this code runs from, not the project compiled.
+      if (packagesNotInstalled(join(import.meta.dir, "..", "..", ".."))) {
+        log.cliError(PACKAGES_NOT_INSTALLED);
+        process.exit(1);
+      }
       try {
         // mt#2992 review R1 (BLOCKING) — validate BEFORE any other work so a
         // bad flag fails fast with a clear, flag-named error rather than
