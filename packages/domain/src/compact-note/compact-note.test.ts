@@ -2,13 +2,18 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  LONG_SECTION,
   checkNote,
   compactLine,
   compactNoteEntry,
   findCompactNote,
+  mainGoalOf,
   messageTime,
+  moveOldRunning,
   noteSection,
+  noteState,
   openedBy,
+  runningLogPath,
   typedMessages,
   withTypedMessages,
 } from "./compact-note";
@@ -191,9 +196,11 @@ describe("what the person typed", () => {
     const answer = typedMessages(CHAT, line(LONG_AGO, "", card));
     const { text } = withTypedMessages(null, CHAT, [...MESSAGES, ...answer]);
     const { messages } = withTypedMessages(text, CHAT, []);
+    // Updating test expectation: the goal section now opens with the marked line
+    // `Main goal: "..."`. A bare quote is refused before its words are looked at.
     const problems = (goal: string) =>
       checkNote(
-        text.replace(`## ${GOAL}\n`, () => `## ${GOAL}\n\n"${goal}"\n`),
+        text.replace(`## ${GOAL}\n`, () => `## ${GOAL}\n\nMain goal: "${goal}"\n`),
         messages
       ).problems;
     const refused = expect.stringContaining("the person did not type");
@@ -246,28 +253,32 @@ describe("which chat opened this one", () => {
   });
 });
 
-describe("the check before the command is handed over", () => {
-  const filled = (changes: Record<string, string> = {}) => {
-    const bodies: Record<string, string> = {
-      [GOAL]: `"${PAINT}"\nFirst the door.`,
-      "Role and owners": "This chat paints.",
-      Limits: "- No red paint.",
-      Directions: `- ${SAID_FIRST}: My reading: no other colour.\n- via Garden: "Water at night."`,
-      Approvals: `- ${SAID_LAST}: "yes those 14", to: "Delete the 14 old plans?"`,
-      "Open requests": `- ${SAID_FIRST}: the door is not painted yet, worker a1 has it`,
-      "Promised to other chats": "- Garden: the ladder back by noon",
-      "Waiting for the person": "None.",
-      Running: "- Worker a1: sands the door",
-      Timers: "- 18:00: close the shed",
-      Learned: "None.",
-      Next: "1. Paint the door.",
-      ...changes,
-    };
-    return Object.entries(bodies).reduce(
-      (text, [title, body]) => text.replace(`## ${title}\n`, () => `## ${title}\n\n${body}\n`),
-      withTypedMessages(null, CHAT, MESSAGES).text
-    );
+/** A note with every section filled in. `changes` replace the text of single sections. */
+const filled = (changes: Record<string, string> = {}) => {
+  const bodies: Record<string, string> = {
+    // Updating test expectation: the goal section opens with the marked line
+    // `Main goal: "..."`, where it held a bare quote before.
+    [GOAL]: `Main goal: "${PAINT}"\nFirst the door.`,
+    "Role and owners": "This chat paints.",
+    Limits: "- No red paint.",
+    Directions: `- ${SAID_FIRST}: My reading: no other colour.\n- via Garden: "Water at night."`,
+    Approvals: `- ${SAID_LAST}: "yes those 14", to: "Delete the 14 old plans?"`,
+    "Open requests": `- ${SAID_FIRST}: the door is not painted yet, worker a1 has it`,
+    "Promised to other chats": "- Garden: the ladder back by noon",
+    "Waiting for the person": "None.",
+    Running: "- Worker a1: sands the door",
+    Timers: "- 18:00: close the shed",
+    Learned: "None.",
+    Next: "1. Paint the door.",
+    ...changes,
   };
+  return Object.entries(bodies).reduce(
+    (text, [title, body]) => text.replace(`## ${title}\n`, () => `## ${title}\n\n${body}\n`),
+    withTypedMessages(null, CHAT, MESSAGES).text
+  );
+};
+
+describe("the check before the command is handed over", () => {
   const problems = (changes: Record<string, string>) =>
     checkNote(filled(changes), MESSAGES).problems.join("\n");
 
@@ -275,6 +286,7 @@ describe("the check before the command is handed over", () => {
     expect(checkNote(filled(), MESSAGES)).toEqual({
       problems: [],
       goal: PAINT,
+      goalLine: `Main goal: "${PAINT}"`,
       counts: {
         directions: 2,
         relayed: 1,
@@ -294,7 +306,26 @@ describe("the check before the command is handed over", () => {
 
   test("the goal has to be in the person's words", () => {
     expect(problems({ [GOAL]: "Paint things." })).toContain("Goal");
-    expect(problems({ [GOAL]: '"Sell it."' })).toContain("Sell it.");
+    // Updating test expectation: a quote counts as the goal only on the marked line.
+    expect(problems({ [GOAL]: 'Main goal: "Sell it."' })).toContain('did not type "Sell it."');
+  });
+
+  test("the goal section opens with the marked line, and a quote found elsewhere is named", () => {
+    const bare = problems({ [GOAL]: `"${PAINT}"\nFirst the door.` });
+    const late = problems({ [GOAL]: `First the door.\nMain goal: "${PAINT}"` });
+
+    expect(bare).toContain(`must open with the line: Main goal: "the person's own words"`);
+    expect(bare).toContain(`Found there instead: "${PAINT}"`);
+    expect(late).toContain("must open with the line");
+    expect(mainGoalOf(filled())).toEqual({
+      line: `Main goal: "${PAINT}"`,
+      words: PAINT,
+      relayed: false,
+    });
+    expect(mainGoalOf(filled({ [GOAL]: 'Main goal: via Garden: "Sell it."' }))).toMatchObject({
+      words: "Sell it.",
+      relayed: true,
+    });
   });
 
   test("an approval the person never gave at that time is refused", () => {
@@ -315,11 +346,12 @@ describe("the check before the command is handed over", () => {
     const sell = `- ${SAID_LAST}: "Yes, sell it", to: "send the offer via email: now"`;
 
     expect(problems({ Approvals: sell })).toContain("Yes, sell it");
-    expect(problems({ [GOAL]: '"Sell it."\nFirst the offer, via Garden: "now".' })).toContain(
-      "Goal"
-    );
+    // Updating test expectations: both goals stand on the marked line `Main goal: ...` now.
+    expect(
+      problems({ [GOAL]: 'Main goal: "Sell it."\nFirst the offer, via Garden: "now".' })
+    ).toContain("Goal");
     expect(problems({ Directions: "- Send it via CI: always" })).toContain("via CI");
-    expect(problems({ [GOAL]: 'via Garden: "Sell it."' })).toBe("");
+    expect(problems({ [GOAL]: 'Main goal: via Garden: "Sell it."' })).toBe("");
   });
 
   test("an open request needs the time of a message, or the chat it came through", () => {
@@ -347,6 +379,145 @@ test("the line to paste is one short line that names the script and the skill's 
 test("the line to paste quotes the paths of a checkout with a space in its path", () => {
   const line = compactLine("/home/my projects/garden");
 
-  expect(line).toContain('run: bun "/home/my projects/garden/scripts/compact-note.ts" - ');
+  // Updating test expectation: the line names the `state` command, where it said to
+  // read the whole note before.
+  expect(line).toContain('run: bun "/home/my projects/garden/scripts/compact-note.ts" state - ');
+  expect(line).not.toContain("whole note");
   expect(line).toEndWith('in "/home/my projects/garden/.claude/skills/smart-compact/SKILL.md"');
+});
+
+describe("a list of what runs that became a journal", () => {
+  const LOG = runningLogPath(ENTRY);
+  const WHEN = new Date(LONG_AGO);
+  const entry = (n: number, size = 400) => `- ${String(n).padStart(3, "0")} ${"x".repeat(size)}\n`;
+  const journal = (count: number, from = 0) =>
+    Array.from({ length: count }, (_, n) => entry(from + n)).join("");
+  const withRunning = (body: string) => filled({ Running: body.trimEnd() });
+  const running = (note: string) => noteSection(note, "Running");
+  /** The entries a text holds, in order. */
+  const entriesOf = (text: string) => text.split("\n").filter((line) => /^- \d{3} /.test(line));
+  const numbers = (text: string) => entriesOf(text).map((line) => Number(line.slice(2, 5)));
+
+  test("the log stands beside the note", () => {
+    expect(LOG).toBe("/state/compact-notes/chat-1.log.md");
+  });
+
+  test("a list of what runs stays as it is", () => {
+    const note = withRunning(journal(3));
+
+    expect(moveOldRunning(note, LOG, WHEN)).toEqual({ text: note, log: "", count: 0 });
+  });
+
+  test("a long one keeps the entries at its start and end, and the log gets the rest", () => {
+    const all = journal(920);
+    const note = withRunning(all);
+
+    const move = moveOldRunning(note, LOG, WHEN);
+    const [head = "", tail = ""] = running(move.text).split(/^- Moved to .*$/m);
+
+    expect(all.length).toBeGreaterThan(370_000);
+    expect(numbers(head)[0]).toBe(0);
+    expect(numbers(tail).at(-1)).toBe(919);
+    expect(entriesOf(head).length).toBeGreaterThan(1);
+    expect(entriesOf(tail).length).toBeGreaterThan(1);
+    expect(head.length + tail.length).toBeLessThanOrEqual(LONG_SECTION);
+    expect([...entriesOf(head), ...entriesOf(move.log), ...entriesOf(tail)]).toEqual(
+      entriesOf(all)
+    );
+    expect(move.count).toBe(entriesOf(move.log).length);
+    expect(running(move.text)).toContain(
+      `- Moved to ${LOG}: ${move.count} entries that stood here.`
+    );
+    expect(running(move.text)).toContain("A worker that still runs may be among them");
+    expect(move.log).toStartWith(`## Moved from "Running" on ${messageTime(LONG_AGO)}\n`);
+  });
+
+  test("everything else in the note stays as it is, and a second run moves nothing", () => {
+    const note = withRunning(journal(40));
+    const withoutRunning = (text: string) => text.replace(/^## Running\n[\s\S]*?(?=^## )/m, "");
+
+    const move = moveOldRunning(note, LOG, WHEN);
+
+    expect(move.count).toBeGreaterThan(0);
+    expect(withoutRunning(move.text)).toBe(withoutRunning(note));
+    expect(moveOldRunning(move.text, LOG, WHEN)).toEqual({ text: move.text, log: "", count: 0 });
+  });
+
+  test("a later run adds to the count of the entries moved before", () => {
+    const first = moveOldRunning(withRunning(journal(40)), LOG, WHEN);
+    const grown = first.text.replace("## Running\n\n", () => `## Running\n\n${journal(20, 100)}`);
+
+    const second = moveOldRunning(grown, LOG, WHEN);
+
+    expect(second.count).toBeGreaterThan(0);
+    expect(running(second.text)).toContain(
+      `: ${first.count + second.count} entries that stood here.`
+    );
+    expect(running(second.text).match(/^- Moved to /gm)).toHaveLength(1);
+  });
+
+  test("of three entries with one over the limit, the first and the last stay", () => {
+    const big = entry(2, LONG_SECTION + 1000);
+
+    const inTheMiddle = moveOldRunning(withRunning(entry(1, 10) + big + entry(3, 10)), LOG, WHEN);
+    const atTheStart = moveOldRunning(withRunning(big + entry(1, 10) + entry(3, 10)), LOG, WHEN);
+
+    expect(numbers(running(inTheMiddle.text))).toEqual([1, 3]);
+    expect(numbers(inTheMiddle.log)).toEqual([2]);
+    expect(numbers(running(atTheStart.text))).toEqual([2, 3]);
+    expect(numbers(atTheStart.log)).toEqual([1]);
+  });
+
+  test("text before the first entry stays, and an entry keeps the lines that belong to it", () => {
+    const worker = "- 001 worker a1\n  - reports to chat-2\n  still sanding\n";
+
+    const move = moveOldRunning(
+      withRunning(`Checked at noon.\n\n${worker}${journal(40, 2)}`),
+      LOG,
+      WHEN
+    );
+
+    expect(move.count).toBeGreaterThan(0);
+    expect(running(move.text)).toStartWith(`Checked at noon.\n\n${worker}`);
+  });
+
+  test("the entry that says where the rest went is not counted as running", () => {
+    const move = moveOldRunning(withRunning(journal(40)), LOG, WHEN);
+
+    expect(checkNote(move.text, MESSAGES).counts.running).toBe(
+      entriesOf(running(move.text)).length
+    );
+  });
+});
+
+describe("the note's state, to read after a compaction", () => {
+  const list = (word: string) =>
+    Array.from({ length: 1500 }, (_, n) => `- ${word} ${n}.`).join("\n");
+
+  test("prints the twelve sections, and of the four that grow only start and end", () => {
+    const limits = list("limit");
+    const note = filled({ Limits: limits, Next: list("step"), Learned: "- Two coats." });
+
+    const { text } = noteState(note);
+
+    expect(text.match(/^## .*/gm)).toHaveLength(12);
+    expect(text).toContain(limits);
+    expect(text).toContain("- step 0.\n");
+    expect(text).toContain("- step 1499.");
+    expect(text).not.toContain("- step 700.");
+    expect(text).toMatch(/\[\d+ characters of "Next" left out here\]/);
+    expect(text).toContain("- Two coats.");
+    expect(text).not.toContain("| typed |");
+  });
+
+  test("names the sections it does not print, with their size", () => {
+    const { unprinted } = noteState(`${filled()}\n## Log of May\n\n${"x".repeat(5000)}\n`);
+
+    expect(unprinted.map(({ title }) => title)).toEqual([TYPED, "Log of May"]);
+    expect(unprinted[1]?.size).toBeGreaterThan(5000);
+  });
+
+  test("an empty section is printed as empty", () => {
+    expect(noteState(filled({ Timers: "" })).text).toContain("## Timers\n\n(empty)\n");
+  });
 });

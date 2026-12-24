@@ -1,0 +1,279 @@
+/** What the start hook hands a chat after a compaction. Every chat, note and task here is made up. */
+import { describe, expect, test } from "bun:test";
+
+import {
+  typedMessages,
+  withTypedMessages,
+  type CompactNote,
+} from "../../packages/domain/src/compact-note/compact-note";
+import type { CompactionLogLine } from "../../packages/domain/src/compact-note/after-compaction";
+import type { ChatMainGoal } from "../../packages/domain/src/watch/chat-main-goal";
+
+import {
+  chatFileText,
+  compactionNoteContext,
+  type ChatFiles,
+  type CompactionDeps,
+} from "./compaction-note-context";
+
+const CHAT = "chat-1";
+const PATH = "/state/compact-notes/chat-1.md";
+const FILE = "/home/someone/.claude/projects/-garden/chat-1.jsonl";
+const PAINT = "Paint the shed green.";
+const NO_RED = "- No red paint.";
+const GOAL = "## Goal and current priority";
+const FIRST = new Date(Date.UTC(2026, 11, 1, 12));
+
+const typed = (minute: number, text: string) =>
+  JSON.stringify({
+    type: "user",
+    uuid: `u${minute}`,
+    timestamp: new Date(Date.UTC(2026, 11, 1, 9, minute)).toISOString(),
+    origin: { kind: "human" },
+    message: { role: "user", content: text },
+  });
+const TRANSCRIPT = typed(0, PAINT);
+const NOTE: CompactNote = {
+  kind: "note",
+  path: PATH,
+  text: withTypedMessages(null, CHAT, typedMessages(CHAT, TRANSCRIPT))
+    .text.replace(`${GOAL}\n`, () => `${GOAL}\n\nMain goal: "${PAINT}"\n`)
+    .replace("## Limits\n", () => `## Limits\n\n${NO_RED}\n`),
+};
+
+function fake(changes: Partial<CompactionDeps> = {}) {
+  const log: CompactionLogLine[] = [];
+  const asked: Array<string | undefined> = [];
+  let ticks = 0;
+  const deps: CompactionDeps = {
+    findNote: () => NOTE,
+    readTranscript(_chat, named) {
+      asked.push(named);
+      return TRANSCRIPT;
+    },
+    mainGoal: () => Promise.resolve<ChatMainGoal>({ kind: "none" }),
+    readLog: () => log.map((line) => JSON.stringify(line)).join("\n"),
+    appendLog: (line) => void log.push(line),
+    noteCommand: "bun /garden/scripts/compact-note.ts",
+    // Each look at the clock is 40 ms after the one before.
+    now: () => new Date(FIRST.getTime() + 40 * ticks++),
+    ...changes,
+  };
+  const compacted = (input: Record<string, unknown> = {}) =>
+    compactionNoteContext({ session_id: CHAT, source: "compact", ...input }, deps);
+  return { compacted, log, asked };
+}
+const textOf = async (output: ReturnType<ReturnType<typeof fake>["compacted"]>) =>
+  (await output)?.hookSpecificOutput?.additionalContext ?? "";
+
+describe("a start that is no compaction", () => {
+  const untouched = (): never => {
+    throw new Error("nothing is read at a start that is no compaction");
+  };
+
+  test.each(["startup", "resume", "clear", "fork", undefined])(
+    "source %p gets nothing, and nothing is read or logged",
+    async (source) => {
+      const { compacted, log } = fake({
+        findNote: untouched,
+        readTranscript: untouched,
+        mainGoal: untouched,
+        readLog: untouched,
+      });
+
+      expect(await compacted({ source })).toBeNull();
+      expect(log).toEqual([]);
+    }
+  );
+
+  test.each([undefined, "", "../chat", 7])(
+    "a compaction without a usable chat id (%p) gets nothing",
+    async (id) => {
+      expect(await fake().compacted({ session_id: id })).toBeNull();
+    }
+  );
+});
+
+describe("after a compaction", () => {
+  test("a chat with a note is handed its limits and the note's path, as start context", async () => {
+    const output = await fake().compacted();
+
+    expect(output?.hookSpecificOutput?.hookEventName).toBe("SessionStart");
+    expect(output?.hookSpecificOutput?.additionalContext).toContain(`Note: ${PATH}`);
+    expect(output?.hookSpecificOutput?.additionalContext).toContain(`## Limits\n${NO_RED}`);
+  });
+
+  test("a chat without a note is handed what the person typed", async () => {
+    const { compacted, log } = fake({ findNote: () => ({ kind: "none", path: PATH }) });
+
+    expect(await textOf(compacted())).toContain(`| typed | ${PAINT}`);
+    expect(log[0]?.kind).toBe("no-note");
+  });
+
+  test("the chat's file is read where the hook's input says it is", async () => {
+    const { compacted, asked } = fake();
+
+    await compacted({ transcript_path: FILE });
+
+    expect(asked).toEqual([FILE]);
+  });
+
+  test("a chat's file that cannot be read is said so, and the note is shown all the same", async () => {
+    const { compacted, log } = fake({
+      readTranscript: () => {
+        throw new Error("no such file");
+      },
+    });
+
+    const text = await textOf(compacted());
+
+    expect(text).toContain("could not be read: no such file");
+    expect(text).toContain(NO_RED);
+    expect(log[0]?.reason).toContain("no such file");
+  });
+
+  test("the main goal set for the chat is named", async () => {
+    const goal: ChatMainGoal = {
+      kind: "task",
+      id: "mt#1",
+      title: "Shed",
+      status: "READY",
+      lines: [],
+      more: 0,
+    };
+    const { compacted, log } = fake({ mainGoal: () => Promise.resolve(goal) });
+
+    expect(await textOf(compacted())).toContain('mt#1 "Shed" (READY)');
+    expect(log[0]?.mainGoal).toBe("task");
+  });
+
+  test("a main goal that was not looked up leaves its reason in the log", async () => {
+    const { compacted, log } = fake({
+      mainGoal: () => Promise.resolve({ kind: "not-looked-up", reason: "no answer in time" }),
+    });
+
+    await compacted();
+
+    expect(log[0]).toMatchObject({ mainGoal: "not-looked-up", reason: "no answer in time" });
+  });
+});
+
+describe("the log of compactions", () => {
+  test("gets one line: which chat, what kind, how large, how long, and none of the words", async () => {
+    const { compacted, log } = fake();
+
+    const text = await textOf(compacted());
+
+    expect(log).toEqual([
+      {
+        at: FIRST.toISOString(),
+        chat: CHAT,
+        kind: "note",
+        bytes: Buffer.byteLength(text, "utf8"),
+        leftOut: [],
+        ms: 40,
+        mainGoal: "none",
+        goal: expect.stringMatching(/^[0-9a-f]{16}$/),
+        limits: expect.stringMatching(/^[0-9a-f]{16}$/),
+      },
+    ]);
+    expect(JSON.stringify(log)).not.toContain("shed");
+    expect(JSON.stringify(log)).not.toContain("red");
+  });
+
+  test("a second compaction says since when goal and limits stand unchanged", async () => {
+    const { compacted } = fake();
+    const first = await textOf(compacted());
+
+    const second = await textOf(compacted());
+
+    expect(first).toContain('"Limits" is not seen in this form at an earlier compaction');
+    expect(second).toMatch(/"Limits" is unchanged since at least 2026-12-0\d \d\d:\d\d\./);
+  });
+
+  test("a log that cannot be read costs only the line about since when", async () => {
+    const { compacted } = fake({
+      readLog: () => {
+        throw new Error("locked");
+      },
+    });
+
+    expect(await textOf(compacted())).toContain(NO_RED);
+  });
+});
+
+describe("a failure", () => {
+  const broken = (): never => {
+    throw new Error("disk gone");
+  };
+
+  test("hands the chat nothing, and leaves a line with the reason", async () => {
+    const { compacted, log } = fake({ findNote: broken });
+
+    expect(await compacted()).toBeNull();
+    expect(log).toEqual([
+      {
+        at: FIRST.toISOString(),
+        chat: CHAT,
+        kind: "failed",
+        bytes: 0,
+        leftOut: [],
+        ms: 40,
+        reason: "disk gone",
+      },
+    ]);
+  });
+
+  test("of the log itself does not take the text from the chat", async () => {
+    expect(await textOf(fake({ appendLog: broken }).compacted())).toContain(NO_RED);
+  });
+
+  test("of everything at once never throws", async () => {
+    expect(await fake({ findNote: broken, appendLog: broken }).compacted()).toBeNull();
+  });
+});
+
+describe("the text of a chat's file", () => {
+  const PROJECTS = "/home/someone/.claude/projects";
+  const files = (disk: Record<string, string>): ChatFiles => ({
+    projects: PROJECTS,
+    list: (dir) =>
+      Object.keys(disk)
+        .filter((path) => path.startsWith(`${dir}/`))
+        .map((path) => path.slice(dir.length + 1).split("/")[0] ?? ""),
+    read(path) {
+      const text = disk[path];
+      if (text === undefined) throw new Error(`no ${path}`);
+      return text;
+    },
+  });
+
+  test("is the file the hook's input names", () => {
+    expect(chatFileText(CHAT, FILE, files({ [FILE]: "a" }))).toBe("a");
+  });
+
+  test("with every other copy of the chat below the projects folder, each once", () => {
+    const copy = `${PROJECTS}/-shed/${CHAT}.jsonl`;
+    const other = `${PROJECTS}/-shed/chat-2.jsonl`;
+
+    expect(chatFileText(CHAT, FILE, files({ [FILE]: "a", [copy]: "b", [other]: "c" }))).toBe(
+      "a\nb"
+    );
+  });
+
+  test("is found without a name from the hook", () => {
+    expect(chatFileText(CHAT, undefined, files({ [FILE]: "a" }))).toBe("a");
+  });
+
+  test("a named file outside the projects folder is read as well", () => {
+    expect(chatFileText(CHAT, "/elsewhere/c.jsonl", files({ "/elsewhere/c.jsonl": "a" }))).toBe(
+      "a"
+    );
+  });
+
+  test("no readable file is an error that says where it looked", () => {
+    expect(() => chatFileText(CHAT, undefined, files({}))).toThrow(
+      `no file of chat ${CHAT} below ${PROJECTS}`
+    );
+  });
+});

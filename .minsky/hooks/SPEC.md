@@ -94,21 +94,29 @@ catches fixture names reaching the real log.
 ### Interface
 
 - **Event**: SessionStart
-- **Input**: None used from stdin
-- **Env vars**: `CLAUDE_CODE_REMOTE`, `CLAUDE_PROJECT_DIR`
-- **Output**: None (side effects only)
+- **Input**: `session_id`, `source` and `transcript_path` from stdin, read once
+- **Env vars**: `CLAUDE_CODE_REMOTE`, `CLAUDE_PROJECT_DIR`; for the compaction text also
+  `MINSKY_STATE_DIR` and `CLAUDE_CONFIG_DIR`
+- **Output**: None, except after a compaction: then `hookSpecificOutput.additionalContext`
 - **Exit code**: 0
 
 ### Behavior
 
-1. Guard: exits immediately if `CLAUDE_CODE_REMOTE` is not `"true"` (local sessions skip entirely)
-2. If `node_modules/` or `node_modules/winston/` is missing, runs `bun install`
-3. If `gitleaks` is not in PATH, downloads v8.21.2 linux_x64 binary from GitHub releases to `/usr/local/bin/gitleaks`
+1. Records the `<harness pid> -> conversation id` mapping, on every `source`
+2. If `source` is `compact`: hands the chat its goal, limits and the person's own words
+   (`compaction-note-context.ts`, page `docs/architecture/hooks/compaction-note-context.md`).
+   Every other `source` gets no text, and the module is not loaded
+3. Guard: exits if `CLAUDE_CODE_REMOTE` is not `"true"` (local sessions stop here)
+4. If `node_modules/` or `node_modules/winston/` is missing, runs `bun install`
+5. If `gitleaks` is not in PATH, downloads v8.21.2 linux_x64 binary from GitHub releases to `/usr/local/bin/gitleaks`
 
 ### Edge cases
 
 - Hardcodes gitleaks version `8.21.2` and architecture `linux_x64`
 - Assumes `/usr/local/bin/` is writable (container environment)
+- Stdin that cannot be read: nothing is recorded and no text is handed over; steps 3 to 5 still run
+- A failure while the compaction text is put together: the chat gets no text, and the log of
+  compactions gets a line with the reason
 
 ---
 
