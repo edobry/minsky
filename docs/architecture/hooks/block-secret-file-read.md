@@ -37,6 +37,19 @@ why `.mcp.json` was not considered until it was added.
 Narrowings:
 
 - A grep PATTERN is not read as a path.
+- A `sed`, `awk` or `gawk` SCRIPT is not read as a path (positional, `-e`, `--expression`,
+  `--source`), when it can open no file: `sed -n '/removeCredential/,/^}/p' <source>` passes. A
+  script file (`-f`, `--file`) is still a file, and so is every other argument. A script is still
+  matched, as a path was before, when it may open a file or run a command, or is not understood:
+  a `sed` command other than addresses with `s`, `y`, `p`, `d`, `q`, `=`, `n`, `N`, `g`, `G`,
+  `h`, `H`, `x`, `l`, `z`, `P`, `D` and braces (so `r`, `R`, `w`, `W`, `e`, the `w` and `e` flags
+  of `s`, and also `a`, `i`, `c`, `b`, `t`, labels); an `awk` program holding `getline`, `system`,
+  `ARGV`, `ARGC`, `<`, `|`, `@` or a backtick; and, after an option the guard does not know, every
+  positional argument. So `sed -i '/x/a credentialStore' <source>` and
+  `awk '/a|credential/' <source>` are still refused.
+- A command that prints nothing has no allowance of its own: `sed -i` on a real secret file is
+  refused. Telling that it prints nothing means telling GNU `-i` from BSD `-i SUFFIX`, and an edit
+  of a secret file is not worth that risk.
 - The generic `credential|secret` name match does not fire on a source file (`.ts`/`.js`).
 - That rescue keys on the file's extension, and a directory argument has none. So a token also
   escapes when it is a REPO-RELATIVE path rooted at `src`/`packages`/`scripts`/`services`
