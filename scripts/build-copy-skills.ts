@@ -23,7 +23,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
+  statSync,
 } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
@@ -50,14 +52,20 @@ export const SKILL_SOURCE_DIR = ".claude/skills";
 /** Where the compiled hooks are read from, relative to the repository root. Generated as well. */
 export const HOOK_SOURCE_DIR = ".claude/hooks";
 
+/** Where the hooks are written by hand, relative to the repository root. */
+export const HOOK_AUTHORED_DIR = ".minsky/hooks";
+
+/** Where the skills are written by hand, relative to the repository root. */
+export const SKILL_AUTHORED_DIR = ".minsky/skills";
+
 /**
- * The compile targets that write the two folders above, each with the folder of `.minsky/` it
- * reads. A build that runs from a narrowed copy of the repository has to admit these source
- * folders: the native image's ignore file does, and a test holds the two together.
+ * The compile targets that write the two generated folders, each with the folder of `.minsky/`
+ * it reads. A build that runs from a narrowed copy of the repository has to admit the sources:
+ * the native image's ignore file does, and a test holds the two together.
  */
 export const COPY_SOURCE_TARGETS = [
-  { target: "claude-hooks", sources: ".minsky/hooks", output: HOOK_SOURCE_DIR },
-  { target: "claude-skills", sources: ".minsky/skills", output: SKILL_SOURCE_DIR },
+  { target: "claude-hooks", sources: HOOK_AUTHORED_DIR, output: HOOK_SOURCE_DIR },
+  { target: "claude-skills", sources: SKILL_AUTHORED_DIR, output: SKILL_SOURCE_DIR },
 ] as const;
 
 /**
@@ -76,11 +84,28 @@ const reportFiles: ReportFiles = {
   release: (path) => rmSync(dirname(path), { recursive: true, force: true }),
 };
 
+/**
+ * The file system's own time, in `repoRoot`, at this moment: the modification time of a folder
+ * made there and removed again. Read from the same file system as the generated folders and not
+ * from the process's clock, so that it compares with a file's time whatever that file system
+ * rounds to.
+ */
+function fileSystemNow(repoRoot: string): number {
+  const marker = mkdtempSync(join(repoRoot, ".minsky-generate-"));
+  try {
+    return statSync(marker).mtimeMs;
+  } finally {
+    rmdirSync(marker);
+  }
+}
+
 export interface GenerateDeps {
   run?: RunProcess;
   reports?: ReportFiles;
   /** The bun that runs the compile. The native image build passes its own. */
   bunPath?: string;
+  /** The file system's time before the first compile. A test passes its own. */
+  now?: (repoRoot: string) => number;
 }
 
 function lastLines(text: string): string {
@@ -96,16 +121,28 @@ function lastLines(text: string): string {
  * Only these two targets: the builds read nothing else that is generated, and a rule source that
  * cannot be read then does not stand in the way of a build.
  *
+ * In place, not into a folder of the build's own: the two targets write only to those folders
+ * (the command line's `--output` does not move them). They are the files every compile of this
+ * checkout rewrites, with the same bytes while the sources are the same. A compile that is
+ * stopped half way can leave one file half written, as any compile can; the next compile
+ * writes it again.
+ *
  * Throws when a compile fails, and when it left a source out. The compile exits 0 also after
  * leaving out a source it could not read, so its report is read (the protocol of
  * `run-checkout-compile.ts`), and the message names each source. A compile that wrote no report
  * throws too: it is this checkout's own command line, which always writes one, so without it
  * nothing says that every source was read.
+ *
+ * Returns the file system's time from before the first compile. The compile does not report a
+ * source that is gone, or one in a folder it cannot list, and it removes no file. A file of an
+ * earlier compile would then be copied as if it were current. So the copies take this time and
+ * refuse a file that is older: every compile writes every file it generates, changed or not.
  */
-export function generateCopySources(repoRoot: string, deps: GenerateDeps = {}): void {
+export function generateCopySources(repoRoot: string, deps: GenerateDeps = {}): number {
   const run = deps.run ?? runProcess;
   const reports = deps.reports ?? reportFiles;
   const [, ...compile] = MANUAL_COMPILE_COMMAND.split(" ");
+  const startedAt = (deps.now ?? fileSystemNow)(repoRoot);
   for (const { target, sources, output } of COPY_SOURCE_TARGETS) {
     const what = `Generating ${output} from ${sources} (compile target ${target})`;
     const reportPath = reports.reserve();
@@ -147,26 +184,82 @@ export function generateCopySources(repoRoot: string, deps: GenerateDeps = {}): 
       reports.release(reportPath);
     }
   }
+  return startedAt;
 }
 
-/** Copy every shipped skill into `outDir`; returns the files written, relative to it. */
-export function copySkills(repoRoot: string, outDir: string): string[] {
+/**
+ * Whether the file was written at or after `since`. Without `since` nothing is asked: a caller
+ * that did not compile itself (the check of the packed tarball) takes the files as they are.
+ */
+export function isWrittenSince(path: string, since: number | undefined): boolean {
+  return since === undefined || statSync(path).mtimeMs >= since;
+}
+
+/** Whether nothing is at the path. A path that cannot be looked at counts as something. */
+function isGone(path: string): boolean {
+  try {
+    statSync(path);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
+/** The end of an error about a generated file this build's compile did not write. */
+export function notGeneratedBy(generated: string, source: string): string {
+  return (
+    `was not generated by this build: ${generated} is from an earlier compile. ` +
+    `Its source ${source} is missing or cannot be read`
+  );
+}
+
+/**
+ * Copy every shipped skill into `outDir`; returns the files written, relative to it.
+ *
+ * With `writtenSince` (the time `generateCopySources` returns) a file that is older is not
+ * copied. For `SKILL.md` that is an error naming the skill's source folder. A reference file
+ * whose source is gone is left out, with or without `writtenSince`: the source was removed, and
+ * the compile does not remove what it generated from it earlier. An older reference file whose
+ * source is there, or cannot be looked at, is an error.
+ */
+export function copySkills(repoRoot: string, outDir: string, writtenSince?: number): string[] {
   const sourceDir = join(repoRoot, SKILL_SOURCE_DIR);
   const written: string[] = [];
   for (const name of shippedSkillNames()) {
+    const authored = `${SKILL_AUTHORED_DIR}/${name}`;
     const main = join(sourceDir, name, SKILL_MAIN_FILE);
-    if (!existsSync(main)) throw new Error(`Shipped skill is not compiled: ${main}`);
+    if (!existsSync(main)) {
+      throw new Error(
+        `Shipped skill "${name}" is not compiled: ${main} is missing. ` +
+          `Its source is ${authored}/ (skill.ts or SKILL.md)`
+      );
+    }
+    if (!isWrittenSince(main, writtenSince)) {
+      throw new Error(
+        `Shipped skill "${name}" ${notGeneratedBy(main, `${authored}/ (skill.ts or SKILL.md)`)}`
+      );
+    }
     mkdirSync(join(outDir, name), { recursive: true });
     copyFileSync(main, join(outDir, name, SKILL_MAIN_FILE));
     written.push(join(name, SKILL_MAIN_FILE));
 
     const references = join(sourceDir, name, SKILL_REFERENCES_DIR);
     if (!existsSync(references)) continue;
-    mkdirSync(join(outDir, name, SKILL_REFERENCES_DIR), { recursive: true });
     for (const entry of readdirSync(references)
       .filter((e) => e.endsWith(".md"))
       .sort()) {
-      copyFileSync(join(references, entry), join(outDir, name, SKILL_REFERENCES_DIR, entry));
+      const authoredReference = `${authored}/${SKILL_REFERENCES_DIR}/${entry}`;
+      if (isGone(join(repoRoot, authoredReference))) continue;
+      const generated = join(references, entry);
+      if (!isWrittenSince(generated, writtenSince)) {
+        throw new Error(
+          `Reference file ${entry} of shipped skill "${name}" ` +
+            `${notGeneratedBy(generated, authoredReference)}`
+        );
+      }
+      mkdirSync(join(outDir, name, SKILL_REFERENCES_DIR), { recursive: true });
+      copyFileSync(generated, join(outDir, name, SKILL_REFERENCES_DIR, entry));
       written.push(join(name, SKILL_REFERENCES_DIR, entry));
     }
   }

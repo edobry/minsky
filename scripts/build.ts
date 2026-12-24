@@ -6,15 +6,15 @@
  * step fails, the previous build stays in place.
  *
  * The hooks and skills are copied out of `.claude/hooks` and `.claude/skills`, which are
- * generated. The build generates them itself first (`generateCopySources`), so it does not
- * depend on a compile that ran before it.
+ * generated. The build generates them itself first and copies only what that compile wrote
+ * (`generateAndCopy`), so it does not depend on a compile that ran before it. Those two folders
+ * are written in place, in the checkout, not in the staging folder: see `generateCopySources`.
  */
 import { cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { buildPage, PAGE_FOLDER } from "./build-cockpit-web";
-import { copyHooks } from "./build-copy-hooks";
-import { copySkills, generateCopySources } from "./build-copy-skills";
+import { generateAndCopy } from "./build-copy-hooks";
 import { bunBuildArgs } from "./cli-entry";
 import { createStagingFolder, publishBuild } from "./lib/publish-build";
 import { run } from "./lib/run-build-step";
@@ -33,7 +33,7 @@ export function buildAll(): void {
   const out = createStagingFolder(ROOT);
   try {
     // First, so that a source that cannot be read stops the build before the long steps.
-    generateCopySources(ROOT);
+    generateAndCopy(ROOT, { hooks: join(out, "hooks"), skills: join(out, "skills/corpus") });
     run(ROOT, ["bun", "scripts/build-completion-manifest.ts"]);
     run(ROOT, ["bun", "scripts/build-interceptor-catalog.ts"]);
     run(ROOT, ["bun", ...bunBuildArgs({ outDir: out })]);
@@ -55,8 +55,6 @@ export function buildAll(): void {
     cpSync(join(ROOT, "packages/domain/src/rules/corpus"), join(out, "rules/corpus"), {
       recursive: true,
     });
-    copyHooks(ROOT, join(out, "hooks"));
-    copySkills(ROOT, join(out, "skills/corpus"));
     const page = join(out, "cockpit-web");
     buildPage(ROOT, page);
     if (commit) writeFileSync(join(out, ".build-stamp"), commit);

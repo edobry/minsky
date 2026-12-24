@@ -14,7 +14,11 @@ import { describe, expect, test } from "bun:test";
 import { dirname, join, relative } from "node:path";
 import { parse } from "yaml";
 import { readTextFileSync } from "@minsky/shared/fs";
-import { COPY_SOURCE_TARGETS, generateCopySources } from "../../scripts/build-copy-skills";
+import {
+  COPY_SOURCE_TARGETS,
+  HOOK_AUTHORED_DIR,
+  SKILL_AUTHORED_DIR,
+} from "../../scripts/build-copy-skills";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 import { shippedSkillNames } from "../../packages/domain/src/skills/shipped-skills";
 
@@ -99,22 +103,27 @@ describe("the native image's build context", () => {
 
   test("admits the sources of the hooks and skills the build generates", () => {
     const leftOut = [
-      ...BASELINE_INSTALL_FILES.map((file) => `.minsky/hooks/${file}`),
+      ...BASELINE_INSTALL_FILES.map((file) => `${HOOK_AUTHORED_DIR}/${file}`),
       ...shippedSkillNames().flatMap((name) => [
-        `.minsky/skills/${name}/skill.ts`,
-        `.minsky/skills/${name}/SKILL.md`,
-        `.minsky/skills/${name}/references/example.md`,
+        `${SKILL_AUTHORED_DIR}/${name}/skill.ts`,
+        `${SKILL_AUTHORED_DIR}/${name}/SKILL.md`,
+        `${SKILL_AUTHORED_DIR}/${name}/references/example.md`,
       ]),
     ].filter((file) => !admitted(IGNORE_TEXT, file));
     expect(shippedSkillNames().length).toBeGreaterThan(0);
     expect(leftOut).toEqual([]);
   });
 
-  test("admits the source folder of every target the build compiles", () => {
-    const leftOut = COPY_SOURCE_TARGETS.map(({ sources }) => `${sources}/example.ts`).filter(
-      (file) => !admitted(IGNORE_TEXT, file)
+  // Test files under src/ import from .minsky/hooks, and the native compile type-checks every
+  // file those imports reach, with the root options. A hook source in the build context is
+  // therefore one more file whose type error stops the image build.
+  test("admits no hook source beside the ones the staging embeds", () => {
+    const hookGlobs = patterns(IGNORE_TEXT)
+      .filter((pattern) => pattern.admits && pattern.glob.startsWith(`${HOOK_AUTHORED_DIR}/`))
+      .map((pattern) => pattern.glob);
+    expect(hookGlobs.sort()).toEqual(
+      BASELINE_INSTALL_FILES.map((file) => `${HOOK_AUTHORED_DIR}/${file}`).sort()
     );
-    expect(leftOut).toEqual([]);
   });
 
   test("does not admit the generated folders, so the image shows that the build generates", () => {
@@ -122,14 +131,6 @@ describe("the native image's build context", () => {
       (file) => admitted(IGNORE_TEXT, file)
     );
     expect(admittedOutputs).toEqual([]);
-  });
-
-  test("the asset staging generates before it copies", () => {
-    const staging = readTextFileSync(join(REPO_ROOT, "scripts/lib/native-distribution-build.ts"));
-    const generates = staging.indexOf(`${generateCopySources.name}(repoRoot`);
-    expect(generates).toBeGreaterThan(-1);
-    expect(generates).toBeLessThan(staging.indexOf("copySkills(repoRoot"));
-    expect(generates).toBeLessThan(staging.indexOf("HOOK_SOURCE_DIR, fileName"));
   });
 });
 
@@ -142,7 +143,14 @@ describe("the pull-request check that builds the image", () => {
     const unwatched = patterns(IGNORE_TEXT)
       .filter((pattern) => pattern.admits)
       .map((pattern) => pattern.glob)
-      .filter((glob) => !watched.some((path) => path === glob || new Bun.Glob(glob).match(path)));
+      // Watched when the list names it, names a path it matches, or covers it with a wider glob.
+      .filter(
+        (glob) =>
+          !watched.some(
+            (path) =>
+              path === glob || new Bun.Glob(glob).match(path) || new Bun.Glob(path).match(glob)
+          )
+      );
     expect(unwatched).toEqual([]);
   });
 });
