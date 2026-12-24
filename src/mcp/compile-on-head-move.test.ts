@@ -19,6 +19,7 @@ import {
   MANUAL_COMPILE_COMMAND,
   NOT_A_MINSKY_CHECKOUT,
   SESSION_COMPILE_LIMIT_MS,
+  skippedSourcesWarning,
   type CheckoutCompileOutcome,
 } from "@minsky/domain/compile/run-checkout-compile";
 import {
@@ -49,6 +50,14 @@ const SERVER_FILE = "src/mcp/example.ts";
 const MINUTE = 60_000;
 const noPause = async () => undefined;
 const COMPILED: CheckoutCompileOutcome = { status: "compiled", changedFiles: [] };
+const LEFT_OUT_SOURCES = [
+  { kind: "rule" as const, name: "made-up-rule", reason: "made-up reason" },
+];
+const LEFT_OUT: CheckoutCompileOutcome = {
+  ...COMPILED,
+  skippedSources: LEFT_OUT_SOURCES,
+  warning: skippedSourcesWarning(LEFT_OUT_SOURCES),
+};
 const FAILED: CheckoutCompileOutcome = {
   status: "failed",
   warning: compileWarning("exit code 1\nmade-up compiler error"),
@@ -156,6 +165,45 @@ describe("the detector's look at HEAD starts the compile", () => {
 
     expect(standIn.roots).toEqual([ROOT]);
     expect(detector.isCurrentlyStale()).toBe(false);
+  });
+
+  test("a compile that left out a source it could not read is a stored warning naming it", async () => {
+    const { git, standIn, store, step, detector } = watchedCheckout(
+      { [`${HEAD_A}..${HEAD_B}`]: [RULE_FILE] },
+      [],
+      LEFT_OUT
+    );
+
+    git.head = HEAD_B;
+    detector.getStaleWarning(MINUTE);
+    await detector.settled();
+    await step.settled();
+
+    // Tried a second time, as a failed compile is: an import can fail while a pull installs.
+    expect(standIn.roots).toEqual([ROOT, ROOT]);
+    expect(store.text).toContain(ROOT);
+    expect(store.text).toContain("- rule made-up-rule: made-up reason");
+    expect(store.text).toContain("Chats do not get that rule until its source is repaired");
+  });
+
+  test("a source left out only in the first attempt is no warning", async () => {
+    const outcomes = [LEFT_OUT, COMPILED];
+    const store = memoryStore();
+    const { lines, logger } = recordingLogger();
+    const step = new CompileOnHeadMove(ROOT, {
+      compile: async () => outcomes.shift() ?? COMPILED,
+      store,
+      logger,
+      pause: noPause,
+    });
+
+    step.headMoved(HEAD_B, [RULE_FILE]);
+    await step.settled();
+
+    expect(outcomes).toEqual([]);
+    expect(step.takeWarning()).toBeNull();
+    expect(store.text).toBeNull();
+    expect(lines.filter((line) => line.level === "warn")).toEqual([]);
   });
 
   test("a move that changes no compile input does not compile", async () => {

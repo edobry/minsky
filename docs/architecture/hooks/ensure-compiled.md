@@ -42,12 +42,13 @@ folder, as a separate process, stopped after 60 seconds). It has no second copy 
 | compile failed, or ended and left something missing | that rules and guards are NOT active, the folder, what is missing, the reason, and the commands `bun install` and `bun run src/cli.ts compile` |
 
 A broken rule, skill or agent source does not fail the compile. The compile skips it, prints
-`skipping "<name>": <reason>` and exits 0, with that one output missing. The script reads the
-compile's output for those lines. For such a compile it says that the files were generated but
-not all of them, names each source left out with its reason, and says that the other rules and
-guards are in place. The wording "NOT active" is kept for a compile that failed or left a whole
-output missing. This check depends on the wording of that line: if the compile changes it, the
-check finds nothing, only the exit code is left, and a skipped source is reported as generated.
+`skipping "<name>": <reason>` and exits 0, with that one output missing. The compile call returns
+the sources left out as a list, each with its name and reason, and the script reads that list:
+it does not read the compile's printed output. For such a compile it says that the files were
+generated but not all of them, names each source left out with its reason, and says that the
+other rules and guards are in place. The wording "NOT active" is kept for a compile that failed
+or left a whole output missing. The list is described in `docs/configuration-guide.md`, under
+"A source the compile cannot read".
 
 The text goes three ways: as `additionalContext` (the model reads it before the first prompt), as
 `systemMessage` (a warning the person sees), and on stderr. The script always exits 0. On

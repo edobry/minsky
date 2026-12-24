@@ -12,7 +12,8 @@ import { resolveWorkspacePath } from "../workspace";
 import { isLocalFileIgnored } from "../configuration/sources/local-files";
 import { createMinskyCompileService, type MinskyCompileService } from "./compile-service";
 import type { MinskyCompileServiceResult, MinskyCompileTargetOutcome } from "./compile-service";
-import type { MinskyCompileFsDeps } from "./types";
+import type { MinskyCompileFsDeps, SkippedSource } from "./types";
+import { mergeSkippedSources } from "./targets/skip-recorder";
 import { applyRuleSelection, discoverRuleSourcesUnfiltered } from "./rule-sources";
 import type { SizeBudget } from "./size-budget";
 import type { MemoryLoadingMode } from "../configuration/schemas/memory";
@@ -463,10 +464,13 @@ export async function runMinskyCompile(
   // mt#573 SC5. Computed once per run, ahead of any target, and merged into
   // whichever result shape is returned below.
   const selectionReasons = await describeRuleSelectionIssues(workspacePath, fsDeps);
-  const withSelectionReasons = (result: MinskyCompileServiceResult): MinskyCompileServiceResult =>
-    selectionReasons.length === 0
-      ? result
-      : { ...result, skipReasons: [...selectionReasons, ...(result.skipReasons ?? [])] };
+  const withSelectionReasons = (result: MinskyCompileServiceResult): MinskyCompileServiceResult => {
+    // One form for every run, one target or several: a list, empty when nothing was left out.
+    const listed = { ...result, skippedSources: result.skippedSources ?? [] };
+    return selectionReasons.length === 0
+      ? listed
+      : { ...listed, skipReasons: [...selectionReasons, ...(result.skipReasons ?? [])] };
+  };
 
   if (options.target) {
     return withSelectionReasons(
@@ -529,6 +533,7 @@ export async function runMinskyCompile(
   const definitionsSkipped: string[] = [];
   const skippedForeignOutputs: { path: string; reason: string }[] = [...gateSkippedForeign];
   const foreignOverwritten: string[] = [];
+  let skippedSources: SkippedSource[] = [];
   let overallStale = false;
 
   for (const targetId of targetIds) {
@@ -548,6 +553,9 @@ export async function runMinskyCompile(
     skippedForeignOutputs.push(...(single.skippedForeignOutputs ?? []));
     // mt#5065: same treatment for the replacements `--overwrite` performed.
     foreignOverwritten.push(...(single.foreignOverwritten ?? []));
+    // A broken rule is left out by every target that reads the rules: it is listed once. A
+    // skill and a rule of one name stay two entries.
+    skippedSources = mergeSkippedSources(skippedSources, single.skippedSources);
   }
 
   return withSelectionReasons({
@@ -557,6 +565,7 @@ export async function runMinskyCompile(
     definitionsSkipped,
     skippedForeignOutputs: skippedForeignOutputs.length > 0 ? skippedForeignOutputs : undefined,
     foreignOverwritten: foreignOverwritten.length > 0 ? foreignOverwritten : undefined,
+    skippedSources,
     check: options.check,
     stale: options.check ? overallStale : undefined,
     targets,

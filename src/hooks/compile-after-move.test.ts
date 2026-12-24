@@ -207,6 +207,15 @@ describe("reportCompile", () => {
     expect(exitCode(FAILED, {}).text).toContain(MANUAL_COMPILE_COMMAND);
   });
 
+  test("a compile that left out a source names it, and exits 0 as the compile itself does", () => {
+    const skipped = [{ kind: "rule" as const, name: "made-up-rule", reason: "made-up reason" }];
+    const { code, text } = exitCode({ ...OK, skipped }, { CI: "true" });
+    expect(code).toBe(0);
+    expect(text).toContain("- rule made-up-rule: made-up reason");
+    expect(text).toContain(MANUAL_COMPILE_COMMAND);
+    expect(text).not.toContain("up to date");
+  });
+
   test("success and a skipped compile exit 0", () => {
     expect(exitCode(OK, { CI: "true" }).code).toBe(0);
     expect(exitCode(undefined, { CI: "true" })).toEqual({ code: 0, text: "" });
@@ -361,7 +370,9 @@ describe("what the script loads and how long it may run", () => {
       "fs",
     ]);
     expect(imports(`src/hooks/${SCRIPT_FILES[1]}`)).toEqual([]);
-    expect(imports(SHARED_CALL)).toEqual(["child_process", "crypto", "fs", "path"]);
+    // Expectation changed from ["child_process", "crypto", "fs", "path"]: the call makes a file
+    // for the compile's report in the temporary directory (mt#6315). "os" is a built-in too.
+    expect(imports(SHARED_CALL)).toEqual(["child_process", "crypto", "fs", "os", "path"]);
   });
 
   test("the compile in prepare has a longer limit, below the limit of an install around it", () => {

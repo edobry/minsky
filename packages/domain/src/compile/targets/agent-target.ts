@@ -251,27 +251,31 @@ export function makeAgentTarget(
       // mt#3119: a skip must never be silent. There is no `onSkip` parameter here, so the
       // recorder's default sink (log.warn) supplies the warn half and `skipReasons` the
       // visible half.
-      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder();
+      const recorder = createSkipRecorder(undefined, "agent");
+      const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const label = `[compile:${config.id}]`;
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];
 
       for (const dirName of dirNames) {
         const sourcePath = join(agentSourceDir(workspacePath), dirName, "agent.ts");
+        // A skip through this leaves the source out because it cannot be read: it is named as
+        // such. An agent that a harness cannot express is withheld through `recordSkip` instead.
+        const skipSource = (message: string) => recordSkip(message, dirName);
 
         let mod: unknown;
         try {
           mod = await dynamicImport(sourcePath);
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
-          recordSkip(`${label} skipping "${dirName}": failed to import ${sourcePath}: ${reason}`);
+          skipSource(`${label} skipping "${dirName}": failed to import ${sourcePath}: ${reason}`);
           definitionsSkipped.push(dirName);
           continue;
         }
 
         const extracted = extractAgentDefinition(mod, sourcePath);
         if ("error" in extracted) {
-          recordSkip(`${label} skipping "${dirName}": ${extracted.error}`);
+          skipSource(`${label} skipping "${dirName}": ${extracted.error}`);
           definitionsSkipped.push(dirName);
           continue;
         }
@@ -284,7 +288,7 @@ export function makeAgentTarget(
         // lockstep is simpler than making listOutputFiles load every definition
         // just to discover the real name.
         if (dirName !== agent.name) {
-          recordSkip(
+          skipSource(
             `${label} skipping "${dirName}": directory name does not match ` +
               `agent.name "${agent.name}" — rename one so they match`
           );
@@ -328,6 +332,7 @@ export function makeAgentTarget(
         definitionsIncluded,
         definitionsSkipped,
         skipReasons,
+        skippedSources,
         content: options.dryRun ? dryRunParts.join("\n\n") : undefined,
         contentsByPath: options.dryRun ? contentsByPath : undefined,
       };

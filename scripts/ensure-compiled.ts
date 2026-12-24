@@ -26,13 +26,13 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 import {
+  LEFT_OUT_CONSEQUENCE,
   compileOutputs,
+  describeSkippedSource,
   isMinskySourceCheckout,
   MANUAL_COMPILE_COMMAND,
   SESSION_COMPILE_LIMIT_MS,
-  runProcess,
   type CompileResult,
-  type RunProcess,
 } from "../packages/domain/src/compile/run-checkout-compile";
 
 /** Generated files a Claude chat reads. */
@@ -69,53 +69,6 @@ const START_MARGIN_MS = 5_000;
 export const CHAT_START_HOOK_TIMEOUT_SECONDS =
   (2 * CHAT_START_COMPILE_LIMIT_MS + FOLLOW_LIMIT_MS + START_MARGIN_MS) / 1000;
 
-/**
- * A line the compile prints for a source it left out. A broken rule, skill or agent source does
- * not fail the compile: it is skipped, and the compile exits 0 without its output.
- */
-const SKIPPED_SOURCE = /^\[compile\] \[compile:[^\]]+\] skipping "([^"]+)": (.*)$/;
-
-/** A compile's result, with the sources it left out where it ended without an error. */
-export interface CheckedCompile extends CompileResult {
-  /** Set when the compile itself succeeded and skipped these: `name: reason`. */
-  skipped?: string[];
-}
-
-/** The sources a compile left out, each once, as `name: reason`. */
-export function skippedSources(output: string): string[] {
-  const reasons = new Map<string, string>();
-  for (const line of output.split("\n")) {
-    const [, name, reason] = line.match(SKIPPED_SOURCE) ?? [];
-    if (name && !reasons.has(name)) reasons.set(name, reason ?? "");
-  }
-  return [...reasons].map(([name, reason]) => `${name}: ${reason}`);
-}
-
-/**
- * The one compile call, with a compile that left out a source counted as failed. The call itself
- * reports only the exit code, so the process's output is read here on its way through.
- */
-export function compileAndCheck(
-  root: string,
-  limitMs: number,
-  run: RunProcess = runProcess
-): CheckedCompile {
-  let output = "";
-  const result = compileOutputs(root, limitMs, (command, args, options) => {
-    const ended = run(command, args, options);
-    output = `${ended.stdout}\n${ended.stderr}`;
-    return ended;
-  });
-  if (!result.ok) return result;
-  const skipped = skippedSources(output);
-  if (skipped.length === 0) return result;
-  return {
-    ok: false,
-    detail: `the compile left out ${skipped.length} source(s) it could not read:\n${skipped.join("\n")}`,
-    skipped,
-  };
-}
-
 export interface ChatStartFiles {
   exists: (path: string) => boolean;
   /** The names in a folder. Empty when it is absent or not a folder. */
@@ -126,8 +79,12 @@ export interface ChatStartFiles {
 
 export interface RepairDeps {
   files: ChatStartFiles;
-  /** The one compile call, waited for. */
-  compile: (root: string) => CheckedCompile;
+  /**
+   * The one compile call, waited for. A broken rule, skill or agent source does not fail the
+   * compile: it is left out, the compile exits 0 without its output, and the call's result
+   * lists it in `skipped`.
+   */
+  compile: (root: string) => CompileResult;
   isCheckout: (root: string) => boolean;
 }
 
@@ -139,8 +96,10 @@ export interface RootReport {
   status: "present" | "generated" | "incomplete" | "failed";
   /** Why it failed. */
   reason?: string;
-  /** The sources left out, for `incomplete`: `name: reason`. */
+  /** The sources left out, for `incomplete`: `kind name: reason`. */
   skipped?: string[];
+  /** What leaving them out did to their generated files, once per kind of source. */
+  consequences?: string[];
   /** `.codex/hooks.json` is not the same text as before the compile. */
   codexHookListChanged?: boolean;
 }
@@ -174,7 +133,7 @@ export function repairRoot(root: string, deps: RepairDeps): RootReport {
 
   const listPath = join(root, CODEX_HOOK_LIST);
   const listBefore = deps.files.read(listPath);
-  let result: CheckedCompile;
+  let result: CompileResult;
   try {
     result = deps.compile(root);
   } catch (error) {
@@ -184,18 +143,22 @@ export function repairRoot(root: string, deps: RepairDeps): RootReport {
   const listAfter = deps.files.read(listPath);
   const codexHookListChanged = listAfter !== null && listAfter !== listBefore;
 
-  const skipped = result.skipped ?? [];
-  if (!result.ok && skipped.length === 0) {
+  if (!result.ok) {
     return { root, missing, status: "failed", reason: result.detail, codexHookListChanged };
   }
+  const skipped = (result.skipped ?? []).map(describeSkippedSource);
   // A compile can end without an error and without having written anything.
   const still = missingOutputs(root, deps.files);
   if (still.length > 0) {
-    const reason = `the compile ended without an error, but these are still missing: ${still.join(", ")}`;
+    // A source the compile left out may be why: it is named here too.
+    const leftOut = skipped.length > 0 ? `\nthe compile left out:\n${skipped.join("\n")}` : "";
+    const reason = `the compile ended without an error, but these are still missing: ${still.join(", ")}${leftOut}`;
     return { root, missing, status: "failed", reason, codexHookListChanged };
   }
   if (skipped.length > 0) {
-    return { root, missing, status: "incomplete", skipped, codexHookListChanged };
+    const kinds = [...new Set((result.skipped ?? []).map((source) => source.kind))];
+    const consequences = kinds.map((kind) => LEFT_OUT_CONSEQUENCE[kind]);
+    return { root, missing, status: "incomplete", skipped, consequences, codexHookListChanged };
   }
   return { root, missing, status: "generated", codexHookListChanged };
 }
@@ -254,12 +217,13 @@ export function describeReports(reports: RootReport[]): string | null {
   if (incomplete.length > 0) {
     lines.push(
       "Minsky generated the files compiled from .minsky/ when this chat started, but NOT all of " +
-        "them: the compile left out sources it could not read. Their outputs are missing here; " +
-        "the other rules and guards are in place."
+        "them: the compile left out sources it could not read. The rules and guards from the " +
+        "other sources are in place."
     );
     for (const report of incomplete) {
       lines.push(`- ${report.root}`, `  was missing: ${report.missing.join(", ")}`, "  left out:");
       lines.push(...(report.skipped ?? []).map((source) => `    ${source}`));
+      lines.push(...(report.consequences ?? []).map((consequence) => `  ${consequence}`));
     }
     lines.push(
       "Repair the sources named above, run this in that folder, then start a new chat:",
@@ -322,7 +286,7 @@ const realFiles: ChatStartFiles = {
 
 const realDeps: RepairDeps = {
   files: realFiles,
-  compile: (root) => compileAndCheck(root, CHAT_START_COMPILE_LIMIT_MS),
+  compile: (root) => compileOutputs(root, CHAT_START_COMPILE_LIMIT_MS),
   isCheckout: (root) => isMinskySourceCheckout(root),
 };
 

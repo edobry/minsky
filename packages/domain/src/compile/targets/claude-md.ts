@@ -158,7 +158,8 @@ function makeClaudeMdTarget(
     ): Promise<MinskyMonolithicCompileResult> {
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
       // mt#3119: capture the loader's FAILURE skips so they reach the result.
-      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder(onSkip);
+      const recorder = createSkipRecorder(onSkip, "rule");
+      const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
 
       const { content, rulesIncluded, rulesSkipped } = buildClaudeMdContent(
@@ -201,6 +202,7 @@ function makeClaudeMdTarget(
           definitionsIncluded: [],
           definitionsSkipped: [...rulesSkipped, ...rulesIncluded],
           skipReasons,
+          skippedSources,
           skippedForeignOutputs: [foreignSkip],
           // `content` still describes what WOULD have been emitted, so a
           // dry-run caller can show it; `contentsByPath` stays empty because it
@@ -229,6 +231,7 @@ function makeClaudeMdTarget(
         definitionsIncluded: rulesIncluded,
         definitionsSkipped: rulesSkipped,
         skipReasons,
+        skippedSources,
         content: options.dryRun ? content : undefined,
         contentsByPath: options.dryRun ? contentsByPath : undefined,
         sizeChars: sizeEvaluation.sizeChars,

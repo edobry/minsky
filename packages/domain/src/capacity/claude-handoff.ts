@@ -39,7 +39,7 @@ import { SessionStatus } from "../session/types";
 import type { DirectionLines } from "../tasks/direction-lines";
 import { sessionStartBlockedReason } from "../session/session-startability";
 import {
-  describeCompileOutcome,
+  describeCompileWarning,
   type CheckoutCompileOutcome,
 } from "../compile/run-checkout-compile";
 import { validateEvidenceArgument, type EvidenceArgument } from "../validation/evidence-argument";
@@ -516,7 +516,7 @@ export async function prepareClaudeHandoff(
   }
   // The worker reads rules, skills and hooks from the compiled files, so whoever launches it is
   // told here when they may be out of date.
-  if (compile?.status === "failed") notes.push(...describeCompileOutcome(compile));
+  notes.push(...describeCompileWarning(compile));
 
   return {
     status: "prepared",
