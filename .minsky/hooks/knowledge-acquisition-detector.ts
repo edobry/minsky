@@ -598,19 +598,62 @@ export function buildMatchExcerpt(
   return haystack.slice(start, start + MATCH_EXCERPT_CHARS);
 }
 
+/** The file reads `skillDescriptionAt` takes, so that a test can pass its own. */
+export interface SkillFileReads {
+  existsSync: (path: string) => boolean;
+  readFileSync: (path: string, encoding: "utf-8") => string;
+}
+
 /**
- * Read a loaded skill's compiled SKILL.md frontmatter description from disk.
- * Impure (fs read) — never throws; returns "" on any error (missing skill
- * dir, unreadable file, malformed frontmatter). Resolves relative to the
+ * A skill's description and the file it came from. "unknown": neither file gave one, so the
+ * description is "" because it could not be read, not because the skill has none.
+ */
+export interface SkillDescription {
+  description: string;
+  from: "compiled" | "source" | "unknown";
+}
+
+/**
+ * A skill's frontmatter description: from the compiled `.claude/skills/<name>/SKILL.md`, and
+ * where that is missing, unreadable or gives no description (a checkout that has not been
+ * compiled, a compile stopped half way), from the hand-written `.minsky/skills/<name>/SKILL.md`.
+ * A skill whose source is a `skill.ts` has no such file: its description is unknown until a
+ * compile has run. Nothing is generated here; a hook starts no compile. Never throws.
+ */
+export function skillDescriptionAt(
+  root: string,
+  skillName: string,
+  fs: SkillFileReads
+): SkillDescription {
+  const candidates = [
+    { from: "compiled", file: resolve(root, ".claude", "skills", skillName, "SKILL.md") },
+    { from: "source", file: resolve(root, ".minsky", "skills", skillName, "SKILL.md") },
+  ] as const;
+  for (const { from, file } of candidates) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const description = extractFrontmatterDescription(fs.readFileSync(file, "utf-8"));
+      if (description) return { description, from };
+    } catch {
+      // intentional-swallow: an unreadable file leaves the next candidate to answer
+    }
+  }
+  return { description: "", from: "unknown" };
+}
+
+/**
+ * Read a loaded skill's SKILL.md frontmatter description from disk, as
+ * `skillDescriptionAt` finds it. Impure (fs read) — never throws; returns "" when
+ * it is unknown (no readable file, malformed frontmatter). Resolves relative to the
  * repo root (`findRepoRoot(cwd)`), matching every sibling calibration log's
  * path-resolution convention.
  */
 function readSkillDescription(cwd: string, skillName: string): string {
   try {
-    const root = findRepoRoot(cwd);
-    const skillPath = resolve(root, ".claude", "skills", skillName, "SKILL.md");
-    if (!existsSync(skillPath)) return "";
-    return extractFrontmatterDescription(readFileSync(skillPath, "utf-8"));
+    return skillDescriptionAt(findRepoRoot(cwd), skillName, {
+      existsSync,
+      readFileSync: (path, encoding) => readFileSync(path, encoding),
+    }).description;
   } catch {
     return "";
   }

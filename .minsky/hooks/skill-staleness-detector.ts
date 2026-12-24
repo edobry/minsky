@@ -91,9 +91,30 @@ export const OPT_OUT_ENV = "MINSKY_SKIP_SKILL_STALENESS";
  * suffix are tracked. The directory walk is shallow-recursive (depth 3 is
  * sufficient for the current layout: `.claude/skills/<name>/SKILL.md`).
  */
-export const WATCH_ROOTS: ReadonlyArray<{ readonly dir: string; readonly suffix: string }> = [
-  { dir: ".claude/skills", suffix: ".md" },
-  { dir: ".claude/agents", suffix: ".md" },
+export interface WatchRoot {
+  readonly dir: string;
+  readonly suffix: string;
+  /**
+   * For a generated folder: the folder its files are written from by hand, watched in its
+   * place while the generated one is missing or holds no watched file (a checkout that has not
+   * been compiled, a compile stopped before it wrote any). The hook reads; it starts no compile.
+   */
+  readonly whenAbsent?: { readonly dir: string; readonly suffixes: readonly string[] };
+}
+
+const SOURCE_SUFFIXES = [".md", ".ts"] as const;
+
+export const WATCH_ROOTS: ReadonlyArray<WatchRoot> = [
+  {
+    dir: ".claude/skills",
+    suffix: ".md",
+    whenAbsent: { dir: ".minsky/skills", suffixes: SOURCE_SUFFIXES },
+  },
+  {
+    dir: ".claude/agents",
+    suffix: ".md",
+    whenAbsent: { dir: ".minsky/agents", suffixes: SOURCE_SUFFIXES },
+  },
   { dir: ".minsky/rules", suffix: ".mdc" },
 ];
 
@@ -198,17 +219,45 @@ export function snapshotMtimes(
   const result: MtimeMap = {};
 
   for (const root of roots) {
+    const found: MtimeMap = {};
     const absRoot = join(projectDir, root.dir);
-    if (!fs.existsSync(absRoot)) continue;
-    walkInto(absRoot, root.suffix, projectDir, 0, fs, result);
+    if (fs.existsSync(absRoot)) walkInto(absRoot, [root.suffix], projectDir, 0, fs, found);
+    const source = root.whenAbsent;
+    if (source && Object.keys(found).length === 0) {
+      const absSource = join(projectDir, source.dir);
+      if (fs.existsSync(absSource)) walkInto(absSource, source.suffixes, projectDir, 0, fs, found);
+    }
+    Object.assign(result, found);
   }
 
   return result;
 }
 
+/**
+ * True when, for a generated folder, the baseline was read from one of the pair (the generated
+ * folder, its sources) and the current snapshot from the other. The two hold different paths,
+ * so comparing them would report every file of the first as deleted: a compile that ran, or
+ * generated files that were cleaned away, is not a skill that changed under the agent.
+ */
+export function switchedWatchedFolder(
+  baseline: MtimeMap,
+  current: MtimeMap,
+  roots: typeof WATCH_ROOTS = WATCH_ROOTS
+): boolean {
+  const reads = (map: MtimeMap, dir: string): boolean =>
+    Object.keys(map).some((path) => path.startsWith(`${dir}/`));
+  const moved = (from: string, to: string): boolean =>
+    reads(baseline, from) && !reads(current, from) && reads(current, to) && !reads(baseline, to);
+  return roots.some(
+    (root) =>
+      root.whenAbsent !== undefined &&
+      (moved(root.dir, root.whenAbsent.dir) || moved(root.whenAbsent.dir, root.dir))
+  );
+}
+
 function walkInto(
   absDir: string,
-  suffix: string,
+  suffixes: readonly string[],
   projectDir: string,
   depth: number,
   fs: FsDeps,
@@ -233,12 +282,13 @@ function walkInto(
     const absChild = join(absDir, entry.name);
 
     if (entry.isDirectory()) {
-      walkInto(absChild, suffix, projectDir, depth + 1, fs, out);
+      walkInto(absChild, suffixes, projectDir, depth + 1, fs, out);
       continue;
     }
 
     if (!entry.isFile()) continue;
-    if (!entry.name.toLowerCase().endsWith(suffix.toLowerCase())) continue;
+    const lowerName = entry.name.toLowerCase();
+    if (!suffixes.some((suffix) => lowerName.endsWith(suffix.toLowerCase()))) continue;
     if (SKIP_FILENAME_RE.test(entry.name)) continue;
 
     let mtimeMs: number;
@@ -511,8 +561,9 @@ export function decideAndUpdate(args: {
 
   const existing = readBaseline(baselinePath, fs);
 
-  if (existing === null) {
-    // First invocation for this session — snapshot and persist; no warning.
+  if (existing === null || switchedWatchedFolder(existing.baseline, current)) {
+    // First invocation for this session, or the first since a generated folder appeared or went
+    // away and its sources are read in its place — snapshot and persist; no warning.
     const fresh: SessionBaseline = { baseline: current, lastReported: {} };
     return {
       injection: null,
@@ -522,7 +573,7 @@ export function decideAndUpdate(args: {
         sessionId: args.sessionId,
         skipped: true,
         skipReason: "baseline-init",
-        baselineExisted: false,
+        baselineExisted: existing !== null,
         watchedFileCount,
       },
     };

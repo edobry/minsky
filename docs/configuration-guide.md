@@ -346,6 +346,25 @@ Not handled yet: a move made while no server was running (the next server takes 
 as its start and compiles nothing); a move after which no tool call arrives; a checkout other
 than the one the server runs from; a source file edited without a new commit.
 
+### What reads a generated folder that is not there
+
+These readers start no compile. In a checkout whose generated files are missing, or only partly
+written, each says so or reads the hand-written sources. The command that writes the files is
+`minsky compile` (in a Minsky source checkout: `bun run src/cli.ts compile`).
+
+| Reader                                 | Without the generated files                                                                                                                                                                                                   |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config doctor`, rule checks           | A warning when a guard dispatcher is registered and its table (`.claude/hooks/registry.ts`) is missing or cannot be read: the guards were not compared. It is not reported as "hook not registered".                          |
+| `config doctor`, compiled outputs      | A warning when every output folder of the recorded harness is absent while `.minsky/rules` or `.minsky/skills` is there, even if the compile check reports no stale target.                                                   |
+| A worker prompt that embeds skill text | The prompt and the result's `skillsNotEmbedded` name the agent definition or skill file that was not read. The skills are then named only.                                                                                    |
+| `behaviors`                            | "is not there" for a generated file is followed by the command.                                                                                                                                                               |
+| The knowledge-acquisition hook         | Reads a skill's description from `.minsky/skills/<name>/SKILL.md`. A skill written as `skill.ts` has no description until a compile has run.                                                                                  |
+| The skill-staleness hook               | Watches `.minsky/skills` and `.minsky/agents` in place of `.claude/skills` and `.claude/agents`. When the generated folder appears or goes away between two turns, it takes a new baseline and reports nothing for that turn. |
+| The post-merge pull hook               | Its "run this hook again" instruction names the compile first when `.claude/hooks` lacks the hook or `types.ts`.                                                                                                              |
+
+Not handled yet: a guard table that is there but spreads in a list whose file is missing reads as
+"does not name this guard".
+
 ## Task Backend Configuration
 
 ### `tasks.githubBackend.enabled` (default: `false`)
