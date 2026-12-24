@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { Deploy, differences, type Swap, type World } from "./deploy";
+import { MIGRATION_LABEL, migrationJob } from "./migration-job";
 import { renderService, type Deployment, type PodSpec } from "./service";
 import { TRIAL_LABEL, TRIAL_SETTINGS, trialPod } from "./trial";
 
@@ -25,9 +26,17 @@ function cluster(options: { replicas?: number } = {}) {
     /** Why the trial pod cannot start its container. */
     waits: "",
     crashesLater: false,
-    /** When the init container has applied its migrations. */
-    migratedAt: 0,
-    migrationFails: false,
+    /** When the init container has fetched claude. */
+    preparedAt: 0,
+    prepareFails: false,
+    /** The migration Jobs in the cluster, by name, and how a new one ends after how long. */
+    jobs: {} as Record<string, number>,
+    jobEnds: "Complete",
+    jobTakes: 5000,
+    /** Why the Job's pod cannot start its container. */
+    jobWaits: "",
+    /** The versions whose Job was created, each with what was in use then. */
+    migrated: [] as { image: string; inUse: string }[],
     /** The database or the cluster is down, so nothing answers. */
     silent: false,
     /** This many questions after a swap get no answer from the cluster. */
@@ -54,7 +63,7 @@ function cluster(options: { replicas?: number } = {}) {
   const isNewVersion = () => imageOf(s.live.spec.template.spec) === NEW;
   const crashes = () => s.crashesLater && isNewVersion();
   const works = () =>
-    runs() && (!isNewVersion() || s.time >= s.migratedAt) && !s.silent && !crashes();
+    runs() && (!isNewVersion() || s.time >= s.preparedAt) && !s.silent && !crashes();
   const ok = (value: unknown = "") => ({
     ...{ code: 0, err: "" },
     out: typeof value === "string" ? value : JSON.stringify(value),
@@ -86,9 +95,20 @@ function cluster(options: { replicas?: number } = {}) {
             readyReplicas: works() ? 1 : 0,
           },
         });
+      if (verb === "get" && kind === "job") {
+        const ends = s.jobs[argv[6]];
+        if (ends === undefined) return ok();
+        const conditions = [{ type: s.jobEnds, status: "True", reason: "PodFailurePolicy" }];
+        return ok({ status: s.time >= ends ? { conditions } : {} });
+      }
+      if (verb === "get" && line.includes(MIGRATION_LABEL)) {
+        const state = s.jobWaits ? { waiting: { reason: s.jobWaits, message: "no key X" } } : {};
+        return ok({ items: [{ status: { containerStatuses: [{ state }] } }] });
+      }
+      if (verb === "delete" && kind === "jobs") s.jobs = {};
       if (verb === "get" && kind === "pods") {
-        const failed = s.migrationFails && isNewVersion() ? 3 : 0;
-        const initialized = s.time >= s.migratedAt ? "True" : "False";
+        const failed = s.prepareFails && isNewVersion() ? 3 : 0;
+        const initialized = s.time >= s.preparedAt ? "True" : "False";
         const status = {
           conditions: [{ type: "Initialized", status: initialized }],
           initContainerStatuses: [{ restartCount: failed }],
@@ -106,7 +126,18 @@ function cluster(options: { replicas?: number } = {}) {
       if (verb === "replace" && line.includes("--dry-run")) return ok(input);
       if (verb === "replace") swap(JSON.parse(input));
       if (verb === "rollout") swap(revisions[Number(argv.at(-1)?.split("=")[1]) - 1]);
-      if (verb === "create") s.trialStarted = true;
+      if (verb === "logs" && line.includes(MIGRATION_LABEL)) return ok("needs the operator's yes");
+      if (verb === "create") {
+        const made = JSON.parse(input);
+        if (made.kind === "Pod") s.trialStarted = true;
+        else {
+          // As Kubernetes does: a Job of that name must be gone first.
+          if (made.metadata.name in s.jobs) return bad;
+          s.jobs[made.metadata.name] = s.time + s.jobTakes;
+          const inUse = imageOf(s.live.spec.template.spec);
+          s.migrated.push({ image: imageOf(made.spec.template.spec), inUse });
+        }
+      }
       if (verb === "exec") {
         const up = kind === "reviewer-trial" ? !s.crashesInTrial : works();
         return up ? ok({ service: "minsky-reviewer", commit: "abc" }) : bad;
@@ -167,12 +198,53 @@ test("a version that fails only after the swap is taken back", async () => {
   expect(lab.time).toBeLessThan(MINUTE);
 });
 
-test("a migration may take longer than the start, and a failing one is taken back at once", async () => {
+test("the database changes go in after the trial, while the old version is in use", async () => {
+  const lab = cluster();
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.migrated).toEqual([{ image: NEW, inUse: OLD }]);
+  // The Job and its network rules do not stay behind.
+  expect(lab.jobs).toEqual({});
+  const steps = lab.commands.map((line) => line.split(" ").slice(4, 6).join(" "));
+  expect(steps.lastIndexOf("delete jobs")).toBeLessThan(steps.lastIndexOf("replace -f"));
+});
+
+test.each([
+  ["is refused", { jobEnds: "Failed" }, "failed (PodFailurePolicy)"],
+  ["lacks its login", { jobWaits: "CreateContainerConfigError" }, "ConfigError: no key X"],
+  ["never ends", { jobTakes: Infinity }, "did not end"],
+])("a version whose migration Job %s never touches the running one", async (_, fault, reason) => {
+  const lab = cluster();
+  Object.assign(lab, fault);
+  expect(await lab.deploy()).toBe(false);
+  expect(lab.swaps).toEqual([]);
+  expect(lab.note).toBeUndefined();
+  expect(lab.jobs).toEqual({});
+  expect(lab.said.at(-1)).toContain(reason);
+  expect(lab.said.at(-1)).toContain(`${OLD} stays in use`);
+});
+
+test("a refused change is explained with the Job's last lines", async () => {
+  const lab = cluster();
+  lab.jobEnds = "Failed";
+  await lab.deploy();
+  expect(lab.said.join("\n")).toContain("needs the operator's yes");
+});
+
+test("a Job that a cut-off deploy left behind does not stop the next one", async () => {
+  const lab = cluster();
+  const { name } = migrationJob("reviewer", renderService("reviewer", NEW)).metadata;
+  lab.jobs = { [name]: Infinity, "reviewer-migrate-older": Infinity };
+  expect(await lab.deploy()).toBe(true);
+  expect(lab.swaps).toEqual([NEW]);
+  expect(lab.jobs).toEqual({});
+});
+
+test("fetching claude may take longer than the start, and a failing pod is taken back at once", async () => {
   const slow = cluster();
-  slow.migratedAt = 10 * MINUTE;
+  slow.preparedAt = 10 * MINUTE;
   expect(await slow.deploy()).toBe(true);
   const failing = cluster();
-  Object.assign(failing, { migrationFails: true, migratedAt: Infinity });
+  Object.assign(failing, { prepareFails: true, preparedAt: Infinity });
   expect(await failing.deploy()).toBe(false);
   expect(failing.swaps).toEqual([NEW, OLD]);
 });

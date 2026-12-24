@@ -8,10 +8,13 @@
  *
  * 1. A trial pod downloads the image and starts it beside the running version (`trial.ts`).
  *    If it does not come up, the command ends here and nothing has changed.
- * 2. The manifest from `service.ts` replaces the live one. Kubernetes stops the old pod first
+ * 2. A Job applies the version's pending database changes (`migration-job.ts`). If it fails, for
+ *    example because a change lacks the operator's yes, the command ends here and the running
+ *    version goes on.
+ * 3. The manifest from `service.ts` replaces the live one. Kubernetes stops the old pod first
  *    (`Recreate`), because two Reviewers must not hold the same sign-in. The old Reviewer
  *    records new requests for its successor and finishes its running reviews.
- * 3. If the new version does not answer within {@link START_MS}, the old one is put back.
+ * 4. If the new version does not answer within {@link START_MS}, the old one is put back.
  *
  * It can be cut off and repeated at any point: what a swap replaced is written down before
  * it. It exits with 0 only when the image runs.
@@ -19,6 +22,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { MIGRATION_LABEL, migrationJob, migrationPolicies } from "./migration-job";
 import {
   NAMESPACE,
   renderService,
@@ -35,8 +39,8 @@ const POLL_MS = 2 * SECOND;
 /** How long a started version may take until it answers. Usually 5 to 20 seconds. */
 export const START_MS = 3 * MINUTE;
 /**
- * For the download of an image, 800 to 900 MB, for the migrations before a start, and for the
- * claude program with its 350 MB, which gives up after five and a half minutes.
+ * For the download of an image, 800 to 900 MB, and for the claude program with its 350 MB,
+ * which gives up after five and a half minutes.
  */
 const PREPARE_MS = 20 * MINUTE;
 
@@ -78,6 +82,9 @@ interface Pod {
     initContainerStatuses?: ContainerStatus[];
     containerStatuses?: ContainerStatus[];
   };
+}
+interface Job {
+  status?: { conditions?: { type: string; status: string; reason?: string }[] };
 }
 /** Reasons that waiting does not cure: the image, or a setting or Secret that is missing. */
 const CANNOT_START = /^(ErrImage|ImagePull|InvalidImage|CreateContainer(Config)?Error)/;
@@ -142,7 +149,8 @@ export class Deploy {
   }
 
   private async sayLastLines(pod: string): Promise<void> {
-    const logs = this.kubectl("logs", pod, "--all-containers", "--tail=30");
+    // A refused database change says in some 25 lines why, and how to get the operator's yes.
+    const logs = this.kubectl("logs", pod, "--all-containers", "--tail=40");
     const { out, err } = await this.world.shell(logs);
     this.world.say(`Its last lines:\n${out || err}`);
   }
@@ -182,6 +190,46 @@ export class Deploy {
   }
 
   /**
+   * Apply the new version's database changes while the old one runs. Returns what went wrong, or
+   * nothing. A Job that an earlier run left behind is removed first. If it was still at work, its
+   * one transaction is undone, and the new Job waits until the database has let go of it.
+   */
+  private async migrate(manifest: Deployment): Promise<string | undefined> {
+    const { service } = this.target;
+    const job = migrationJob(service, manifest);
+    const own = `--selector=${MIGRATION_LABEL}=${service}`;
+    const removeJobs = this.kubectl("delete", "jobs", own, "--cascade=foreground", "--wait=true");
+    const policies = JSON.stringify(migrationPolicies(service));
+    await this.run(removeJobs);
+    await this.run(this.kubectl("apply", "-f", "-"), policies);
+    try {
+      await this.run(this.kubectl("create", "-f", "-"), JSON.stringify(job));
+      const deadline = this.world.now() + job.spec.activeDeadlineSeconds * SECOND + MINUTE;
+      for (; this.world.now() < deadline; await this.world.sleep(POLL_MS)) {
+        // Asked again when the cluster does not answer: the Job goes on meanwhile.
+        const live = await this.read<Job>("job", job.metadata.name).catch(() => undefined);
+        const over = live?.status?.conditions?.find(
+          ({ type, status }) => status === "True" && (type === "Complete" || type === "Failed")
+        );
+        if (over?.type === "Complete") return undefined;
+        if (over) {
+          await this.sayLastLines(own);
+          return `the Job for its database changes failed (${over.reason})`;
+        }
+        const pods = await this.read<{ items: Pod[] }>("pods", own).catch(() => undefined);
+        const { reason = "", message = "" } =
+          pods?.items[0]?.status?.containerStatuses?.[0]?.state?.waiting ?? {};
+        if (CANNOT_START.test(reason))
+          return `the Job for its database changes cannot start (${reason}: ${message})`;
+      }
+      return "the Job for its database changes did not end";
+    } finally {
+      await this.world.shell(removeJobs);
+      await this.world.shell(this.kubectl("delete", "-f", "-", "--ignore-not-found"), policies);
+    }
+  }
+
+  /**
    * Wait until the old pod has finished its work and the new one answers. The new pod does not
    * exist before the old one is gone, so `updatedReplicas` tells the two apart.
    *
@@ -210,7 +258,7 @@ export class Deploy {
       ]);
       if (states.some(({ restartCount = 0 }) => restartCount >= RESTARTS)) return false;
       if (states.some(({ state }) => CANNOT_START.test(state?.waiting?.reason ?? ""))) return false;
-      // Its init containers apply migrations. The time to start begins when they are done.
+      // Its init container fetches claude. The time to start begins when that is done.
       const done = items.some(({ status: pod }) =>
         pod?.conditions?.some((c) => c.type === "Initialized" && c.status === "True")
       );
@@ -277,7 +325,14 @@ export class Deploy {
         world.say(`Not deployed: ${fault}. ${running} stays in use, nothing was changed.`);
         return false;
       }
-      world.say(`The trial start worked after ${seconds(began)} s. Swapping now.`);
+      world.say(`The trial start worked after ${seconds(began)} s.`);
+      const migrating = world.now();
+      const refused = await this.migrate(manifest);
+      if (refused) {
+        world.say(`Not deployed: ${refused}. ${running} stays in use.`);
+        return false;
+      }
+      world.say(`The database is ready for it after ${seconds(migrating)} s. Swapping now.`);
       // An unfinished version was never seen to work, so the way back leads past it.
       const revision = live.metadata.annotations?.[REVISION] ?? "0";
       world.remember({ before: running, revision, ...unfinished, image });
