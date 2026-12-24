@@ -34,6 +34,8 @@ const JUSTIFIED_BODY = "## Summary\n\nx\n\nSize-budget justification: made-up re
 const PLAIN_BODY = "## Summary\n\nNo marker here.";
 const COULD_NOT_MEASURE = "could not measure";
 const TEMP_PARENT_PREFIX = "growth-gate-temp-";
+const MADE_UP_ROOT = "/made/up";
+const SECOND_RULE_PATH = ".minsky/rules/second-rule.mdc";
 
 const madeFolders: string[] = [];
 afterAll(() => {
@@ -186,6 +188,61 @@ describe("measureGrowth: generated file committed on both sides", () => {
   );
 });
 
+describe("measureGrowth: where it is called from, and what it exports", () => {
+  test(
+    "from a subfolder of the repository it measures as from the root",
+    () => {
+      const repo = makeRepo();
+      const base = commitFiles(
+        repo,
+        { [RULE_PATH]: ruleSource("Base text."), "docs/guide/note.md": "a note\n" },
+        "base"
+      );
+      const head = commitFiles(repo, { [RULE_PATH]: ruleSource(GROWN_BODY) }, "grow");
+
+      const fromRoot = measure(repo, head, base);
+      const fromSubfolder = measure(join(repo, "docs", "guide"), head, base);
+
+      expect(fromRoot.ok).toBe(true);
+      expect(fromSubfolder.ok).toBe(true);
+      if (!fromRoot.ok || !fromSubfolder.ok) return;
+      expect(fromSubfolder.head.bytes).toBe(fromRoot.head.bytes);
+      expect(fromSubfolder.base.bytes).toBe(fromRoot.base.bytes);
+      expect(fromSubfolder.head.bytes - fromSubfolder.base.bytes).toBe(GROWN_BYTES);
+    },
+    SUBPROCESS_TEST_LIMIT_MS
+  );
+
+  test(
+    "the commit's rule selection in the project config decides which rules are counted",
+    () => {
+      const repo = makeRepo();
+      const rules = {
+        [RULE_PATH]: ruleSource("Base text."),
+        [SECOND_RULE_PATH]: ruleSource(GROWN_BODY),
+      };
+      const both = commitFiles(repo, rules, "two rules");
+      const oneDisabled = commitFiles(
+        repo,
+        { ".minsky/config.yaml": "rules:\n  disabled:\n    - second-rule\n" },
+        "disable one"
+      );
+      const single = makeRepo();
+      const onlyFirst = commitFiles(single, { [RULE_PATH]: ruleSource("Base text.") }, "one rule");
+
+      const selection = measure(repo, oneDisabled, both);
+      const reference = measure(single, onlyFirst, onlyFirst);
+
+      expect(selection.ok).toBe(true);
+      expect(reference.ok).toBe(true);
+      if (!selection.ok || !reference.ok) return;
+      expect(selection.head.bytes).toBe(reference.head.bytes);
+      expect(selection.base.bytes).toBeGreaterThan(selection.head.bytes + GROWTH_THRESHOLD_BYTES);
+    },
+    SUBPROCESS_TEST_LIMIT_MS
+  );
+});
+
 describe("a measurement that fails is a denial that says so", () => {
   function expectCouldNotMeasure(measurement: GrowthMeasurement, why: string): void {
     expect(measurement.ok).toBe(false);
@@ -207,7 +264,12 @@ describe("a measurement that fails is a denial that says so", () => {
       const broken = "---\nname: [never closed\nalwaysApply: true\n---\n\n# Sample\n\nBase text.\n";
       const head = commitFiles(repo, { [RULE_PATH]: broken }, "break");
 
-      expectCouldNotMeasure(measure(repo, head, base), 'rule source "sample-rule" cannot be read');
+      const measurement = measure(repo, head, base);
+
+      expectCouldNotMeasure(measurement, 'rule source "sample-rule" (');
+      // The refusal says what is wrong with the source, not only which one it is.
+      expectCouldNotMeasure(measurement, "Failed to parse markdown frontmatter");
+      expectCouldNotMeasure(measurement, "cannot be read at head");
     },
     SUBPROCESS_TEST_LIMIT_MS
   );
@@ -237,26 +299,25 @@ describe("a measurement that fails is a denial that says so", () => {
     const calls: string[][] = [];
     const neverReached: MeasureDeps["git"] = (cmd) => {
       calls.push(cmd);
-      return { exitCode: 0, stdout: "", stderr: "" };
+      return { exitCode: 0, stdout: MADE_UP_ROOT, stderr: "" };
     };
     const deps: MeasureDeps = {
       git: neverReached,
       run: neverReached,
-      nowMs: () => (nowMs += 30_000),
+      nowMs: () => (nowMs += 8_000),
       tempParent: tempFolder(TEMP_PARENT_PREFIX),
     };
 
     const measurement = measureGrowth(
       {
-        repoDir: "/made/up",
-        compilerDir: "/made/up",
+        repoDir: MADE_UP_ROOT,
         headSha: "a".repeat(40),
         baseSha: "b".repeat(40),
       },
       deps
     );
 
-    expectCouldNotMeasure(measurement, "the time limit of 50000 ms ran out");
+    expectCouldNotMeasure(measurement, "the time limit of 20000 ms ran out");
     expect(calls.length).toBeLessThan(3);
   });
 
@@ -265,7 +326,7 @@ describe("a measurement that fails is a denial that says so", () => {
       git: (cmd) =>
         cmd.includes("ls-tree")
           ? { exitCode: 1, stdout: "", stderr: "", timedOut: true }
-          : { exitCode: 0, stdout: "", stderr: "" },
+          : { exitCode: 0, stdout: MADE_UP_ROOT, stderr: "" },
       run: () => ({ exitCode: 0, stdout: "", stderr: "" }),
       nowMs: () => 0,
       tempParent: tempFolder(TEMP_PARENT_PREFIX),
@@ -273,8 +334,7 @@ describe("a measurement that fails is a denial that says so", () => {
 
     const measurement = measureGrowth(
       {
-        repoDir: "/made/up",
-        compilerDir: "/made/up",
+        repoDir: MADE_UP_ROOT,
         headSha: "a".repeat(40),
         baseSha: "b".repeat(40),
       },

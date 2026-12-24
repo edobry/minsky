@@ -7,8 +7,10 @@
 //
 // The growth gate read this size from the committed `CLAUDE.md` on GitHub. Once the generated
 // files are no longer committed there is no such file to read, so the size comes from the
-// sources: `.minsky/rules/` is exported from the commit with `git archive` and compiled with
-// the compiler of the checkout the gate runs in. Nothing is written into a checkout: the
+// sources: what the `claude.md` target reads (`.minsky/rules/` and the project's
+// `.minsky/config.yaml`, which selects rules) is exported from the commit with `git archive`
+// and compiled with the compiler of the checkout the gate runs in. The config file is only
+// handed to the compile; nothing of it is printed. Nothing is written into a checkout: the
 // export, the compiled file and the compile's report all live under one temporary folder,
 // which is removed afterwards.
 //
@@ -29,6 +31,12 @@ export const ALWAYS_LOADED_FILE = "CLAUDE.md";
 /** The folder of rule sources, relative to the repository root. */
 export const RULE_SOURCE_DIR = ".minsky/rules";
 
+/** The project's config file, relative to the repository root. The compile reads its rule selection. */
+export const PROJECT_CONFIG_FILE = ".minsky/config.yaml";
+
+/** Everything the `claude.md` target reads from a checkout. */
+const COMPILE_INPUTS = [RULE_SOURCE_DIR, PROJECT_CONFIG_FILE];
+
 /** The compile target that writes {@link ALWAYS_LOADED_FILE}. */
 const COMPILE_TARGET = "claude.md";
 
@@ -36,15 +44,17 @@ const COMPILE_TARGET = "claude.md";
 const COMPILE_REPORT_FILE_ENV = "COMPILE_REPORT_FILE";
 
 /**
- * Limit for both sides together. The hook is registered with 90s; the lookups before the
- * measurement take at most 35s (PR context 25s, merge-base 10s), so a measurement that runs
- * into this limit still leaves time to answer with a denial instead of being ended unanswered.
+ * Limit for both sides together, the lookup of the repository root included. The hook is
+ * registered with 90s. The limits of what runs before the measurement add up to 56s: the git
+ * lookups that resolve the target and the repository (2 x 3s, 3 x 5s), the pull request (10s)
+ * and its file list (15s), and the merge-base (10s). With this limit the sum is 76s, so a
+ * measurement that runs out of time still answers with a denial instead of being ended.
  */
-export const MEASURE_LIMIT_MS = 50_000;
+export const MEASURE_LIMIT_MS = 20_000;
 
-const GIT_STEP_LIMIT_MS = 10_000;
-const GIT_FETCH_LIMIT_MS = 20_000;
-const COMPILE_STEP_LIMIT_MS = 30_000;
+const GIT_STEP_LIMIT_MS = 5_000;
+const GIT_FETCH_LIMIT_MS = 8_000;
+const COMPILE_STEP_LIMIT_MS = 10_000;
 
 /** A rule over the per-rule ceiling, as the compile reports it. */
 export interface PerRuleViolation {
@@ -111,10 +121,13 @@ export type GrowthMeasurement =
   | { ok: false; reason: string; elapsedMs: number };
 
 export interface MeasureRequest {
-  /** A checkout of the repository that holds both commits, or can fetch them from `origin`. */
+  /**
+   * A folder inside a checkout of the repository that holds both commits, or can fetch them
+   * from `origin`. It may be a subfolder: the checkout's top-level folder is looked up.
+   */
   repoDir: string;
-  /** The checkout whose compiler (`src/cli.ts`) does the compiling. */
-  compilerDir: string;
+  /** The checkout whose compiler (`src/cli.ts`) does the compiling. Default: that top-level folder. */
+  compilerDir?: string;
   headSha: string;
   baseSha: string;
   limitMs?: number;
@@ -145,8 +158,14 @@ export function parsePerRuleViolations(stdout: string): PerRuleViolation[] | nul
   return violations;
 }
 
-/** The names of the sources the compile left out, or `null` when the report cannot be read. */
-export function readSkippedSources(reportPath: string): string[] | null {
+export interface LeftOutSource {
+  name: string;
+  /** What is wrong with the source, as the compile says it. Empty when it gave none. */
+  reason: string;
+}
+
+/** The sources the compile left out, or `null` when the report cannot be read. */
+export function readSkippedSources(reportPath: string): LeftOutSource[] | null {
   let text: string;
   try {
     text = readFileSync(reportPath, "utf-8");
@@ -157,8 +176,11 @@ export function readSkippedSources(reportPath: string): string[] | null {
     const sources = (JSON.parse(text) as { skippedSources?: unknown } | null)?.skippedSources;
     if (!Array.isArray(sources)) return null;
     return sources.map((source) => {
-      const name = (source as { name?: unknown } | null)?.name;
-      return typeof name === "string" ? name : "(unnamed)";
+      const { name, reason } = (source ?? {}) as { name?: unknown; reason?: unknown };
+      return {
+        name: typeof name === "string" ? name : "(unnamed)",
+        reason: typeof reason === "string" ? reason : "",
+      };
     });
   } catch {
     return null;
@@ -179,7 +201,10 @@ export function measureGrowth(
   request: MeasureRequest,
   deps: MeasureDeps = realMeasureDeps
 ): GrowthMeasurement {
-  const { repoDir, compilerDir, headSha, baseSha, limitMs = MEASURE_LIMIT_MS } = request;
+  const { headSha, baseSha, limitMs = MEASURE_LIMIT_MS } = request;
+  // Set first thing in the `try` below; every git call and the default compiler use it.
+  let repoDir = request.repoDir;
+  let compilerDir = request.compilerDir ?? request.repoDir;
   const startMs = deps.nowMs();
   const elapsed = () => deps.nowMs() - startMs;
 
@@ -229,27 +254,29 @@ export function measureGrowth(
     mkdirSync(outDir, { recursive: true });
 
     const listed = mustSucceed(
-      `listing ${RULE_SOURCE_DIR} at ${label}`,
-      deps.git(["git", "ls-tree", "-d", "--name-only", sha, "--", RULE_SOURCE_DIR], {
+      `listing the compile's inputs at ${label}`,
+      deps.git(["git", "ls-tree", "--name-only", sha, "--", ...COMPILE_INPUTS], {
         cwd: repoDir,
-        timeout: step(`listing the rule sources at ${label}`, GIT_STEP_LIMIT_MS),
+        timeout: step(`listing the compile's inputs at ${label}`, GIT_STEP_LIMIT_MS),
       })
     );
-    // A commit without the folder has no rules: the empty folder made above is compiled.
-    if (listed.stdout.trim().length > 0) {
-      const tarPath = join(sideDir, "rules.tar");
+    // Only what the commit holds is exported: `git archive` fails on a path that is not there.
+    // A commit without the rules folder has no rules: the empty folder made above is compiled.
+    const present = COMPILE_INPUTS.filter((path) => listed.stdout.split("\n").includes(path));
+    if (present.length > 0) {
+      const tarPath = join(sideDir, "inputs.tar");
       mustSucceed(
-        `exporting ${RULE_SOURCE_DIR} at ${label}`,
-        deps.git(["git", "archive", "--format=tar", "-o", tarPath, sha, "--", RULE_SOURCE_DIR], {
+        `exporting the compile's inputs at ${label}`,
+        deps.git(["git", "archive", "--format=tar", "-o", tarPath, sha, "--", ...present], {
           cwd: repoDir,
-          timeout: step(`exporting the rule sources at ${label}`, GIT_STEP_LIMIT_MS),
+          timeout: step(`exporting the compile's inputs at ${label}`, GIT_STEP_LIMIT_MS),
         })
       );
       mustSucceed(
-        `unpacking the rule sources of ${label}`,
+        `unpacking the compile's inputs of ${label}`,
         deps.run(["tar", "-xf", tarPath, "-C", sourceDir], {
           cwd: sideDir,
-          timeout: step(`unpacking the rule sources of ${label}`, GIT_STEP_LIMIT_MS),
+          timeout: step(`unpacking the compile's inputs of ${label}`, GIT_STEP_LIMIT_MS),
         })
       );
     }
@@ -283,9 +310,10 @@ export function measureGrowth(
       throw new MeasureFailure(`the compile of ${label} wrote no report of left-out sources`);
     }
     if (skipped.length > 0) {
-      throw new MeasureFailure(
-        `rule source ${skipped.map((name) => `"${name}"`).join(", ")} cannot be read at ${label}`
+      const named = skipped.map(({ name, reason }) =>
+        reason ? `"${name}" (${lastLines(reason)})` : `"${name}"`
       );
+      throw new MeasureFailure(`rule source ${named.join(", ")} cannot be read at ${label}`);
     }
     if (!existsSync(outPath)) {
       throw new MeasureFailure(`the compile of ${label} wrote no ${ALWAYS_LOADED_FILE}`);
@@ -299,6 +327,20 @@ export function measureGrowth(
 
   let root: string | null = null;
   try {
+    // The call may come from a subfolder: git pathspecs and `src/cli.ts` are relative to the
+    // checkout's top-level folder.
+    const topLevel = mustSucceed(
+      `looking up the repository root of ${request.repoDir}`,
+      deps.git(["git", "rev-parse", "--show-toplevel"], {
+        cwd: request.repoDir,
+        timeout: step("looking up the repository root", GIT_STEP_LIMIT_MS),
+      })
+    ).stdout.trim();
+    if (topLevel.length === 0) {
+      throw new MeasureFailure(`git gave no repository root for ${request.repoDir}`);
+    }
+    repoDir = topLevel;
+    compilerDir = request.compilerDir ?? topLevel;
     root = mkdtempSync(join(deps.tempParent, "minsky-always-loaded-"));
     const head = measureSide("head", headSha, root);
     const base = measureSide("base", baseSha, root);

@@ -65,9 +65,14 @@ the same answer whether the generated file is committed on both sides, on one, o
 
 1. `GET /repos/{repo}/compare/{base}...{head}` → `.merge_base_commit.sha` (ONE `gh api` call)
    resolves the merge-base.
-2. For the head commit and for the merge-base, `measureGrowth` (`.minsky/hooks/always-loaded-size.ts`):
+2. `measureGrowth` (`.minsky/hooks/always-loaded-size.ts`) looks up the top-level folder of the
+   checkout (`git rev-parse --show-toplevel`), so a call from a subfolder measures as one from the
+   root. Then, for the head commit and for the merge-base, it:
    - checks that the commit is in the local repository, and fetches it from `origin` if not;
-   - exports `.minsky/rules/` of that commit into a temporary folder (`git archive`, then `tar`);
+   - exports what the `claude.md` target reads from that commit into a temporary folder
+     (`git archive`, then `tar`): `.minsky/rules/` and, where the commit has it,
+     `.minsky/config.yaml`, whose `rules:` block selects which rules are compiled. The config file
+     is handed to the compile only; the gate prints nothing of it;
    - runs `compile --target claude.md --output <temporary file>` there, with the compiler of the
      folder the gate judges;
    - reads the compile's report of left-out sources (the file named in `COMPILE_REPORT_FILE`),
@@ -92,18 +97,20 @@ the committed files.
 Registered at `timeout: 90` in `.claude/settings.json` (seconds). The limits of the single steps, for
 a PR that touches a rule and has no justification:
 
-| Step                                                | Limit     |
-| --------------------------------------------------- | --------- |
-| `fetchPrContext`: one meta lookup and the file list | 10s + 15s |
-| `fetchMergeBaseSha`                                 | 10s       |
-| `measureGrowth`, both sides together                | 50s       |
+| Step                                                     | Limit     |
+| -------------------------------------------------------- | --------- |
+| Git lookups that resolve the target and the repository   | 2 × 3s    |
+| `deriveRepoFromGit`, up to three times                   | 3 × 5s    |
+| `fetchPrContext`: one meta lookup and the file list      | 10s + 15s |
+| `fetchMergeBaseSha`                                      | 10s       |
+| `measureGrowth`, both sides and the root lookup together | 20s       |
 
-Together that is 85s, under the 90s. `measureGrowth` holds its own limit (`MEASURE_LIMIT_MS`): each
-step inside it gets what is left of the 50s, so running out of time ends in a refusal that says so,
-not in a gate ended before it answered.
+Together that is 76s, under the 90s. `measureGrowth` holds its own limit (`MEASURE_LIMIT_MS`): each
+step inside it gets what is left of the 20s (a git step at most 5s, a fetch 8s, a compile 10s), so
+running out of time ends in a refusal that says so, not in a gate ended before it answered.
 
-Measured on this repository (54 rule sources): 1.0 to 2.7 seconds for both sides together, of
-which each compile is about one second.
+Measured on this repository (54 rule sources and the project config): 2.9 to 3.1 seconds for both
+sides together.
 
 ## Marker acceptance
 
@@ -134,7 +141,7 @@ timestamp; the env var's VALUE is never echoed). Registered in `HOOK_ONLY_ENV_VA
 
 ## When the gate cannot check
 
-Two cases, with opposite outcomes:
+Three cases:
 
 - **The call contradicts itself: refused.** It names two things that are not known to match: a `task`
   and a workspace on another task or one that cannot be read, or a `repo` that is not the judged
@@ -144,7 +151,8 @@ Two cases, with opposite outcomes:
   resolved and nothing contradicts it, or the repository or the PR is not found.
 - **The sizes could not be measured: refused.** The merge-base cannot be resolved, a commit is not
   in the repository and cannot be fetched, a rule source cannot be read, the compile fails, or the
-  time limit runs out. The refusal says that the gate could not measure, gives the reason, and
+  time limit runs out. The refusal says that the gate could not measure, gives the reason (for a
+  rule source: which one and what is wrong with it), and
   names the ways on: repair the cause, add the justification, or the operator override. A failed
   measurement is never read as "no growth".
 

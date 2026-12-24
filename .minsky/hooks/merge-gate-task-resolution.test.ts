@@ -995,9 +995,15 @@ describe(`${GROWTH_GATE}: measures the commits of the named pull request`, () =>
   }
 
   /** Run the gate with the shell in `dir`; the reason and context of its ONE JSON answer. */
-  function measure(dir: string, toolInput: Record<string, unknown>, branch?: string) {
+  function measure(
+    dir: string,
+    toolInput: Record<string, unknown>,
+    branch?: string,
+    shellFolder: string = dir
+  ) {
     try {
-      const { stdout, entries } = runGate(GROWTH_GATE, hookInput(toolInput, dir), branch, dir);
+      const input = hookInput(toolInput, shellFolder);
+      const { stdout, entries } = runGate(GROWTH_GATE, input, branch, dir);
       const answer = (stdout ? JSON.parse(stdout) : {}) as {
         hookSpecificOutput?: { permissionDecisionReason?: string; additionalContext?: string };
       };
@@ -1032,6 +1038,15 @@ describe(`${GROWTH_GATE}: measures the commits of the named pull request`, () =>
     const dir = initRulesRepo(SHELL_BRANCH, OVERSIZED_RULE_TEXT);
     const { decision, text } = measure(dir, { task: RULE_TASK_ID });
     expect(decision).toBe("deny");
+    expect(text).toContain(BREACH);
+  });
+
+  test("run from a subfolder of the repository, measures and decides as from the root", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, OVERSIZED_RULE_TEXT);
+    const subfolder = join(dir, "src");
+    const { decision, outcome, text } = measure(dir, { task: RULE_TASK_ID }, undefined, subfolder);
+    expect(decision).toBe("deny");
+    expect(outcome).toBe("decided");
     expect(text).toContain(BREACH);
   });
 

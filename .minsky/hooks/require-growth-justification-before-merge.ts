@@ -386,7 +386,7 @@ export function buildCouldNotMeasureDenyMessage(reason: string, rulesFiles: stri
     `whether ${TARGET_FILE} grows past ${GROWTH_THRESHOLD_BYTES} bytes or a rule passes the ` +
     `per-rule ceiling.\n\n` +
     `Reason: ${reason}\n\n` +
-    `The gate compiles \`.minsky/rules/\` of the head commit and of the merge-base in a ` +
+    `The gate compiles the rule sources of the head commit and of the merge-base in a ` +
     `temporary folder and compares the two files.\n\n` +
     `Rules files touched:\n${fileList}\n\n` +
     `To unblock, choose one of:\n` +
@@ -562,11 +562,12 @@ if (import.meta.main) {
   }
 
   // Both sizes come from compiling the rule sources of the two commits in a temporary
-  // folder (./always-loaded-size), with the compiler of the folder this gate judges.
+  // folder (./always-loaded-size), with the compiler of the checkout this gate judges. `repoDir`
+  // may be a subfolder of it: the measurement looks up the top-level folder.
   // Anything that keeps the gate from a number is a refusal that says so.
   const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, { cwd: repoDir });
   const measurement: GrowthMeasurement = mergeBaseSha
-    ? measureGrowth({ repoDir, compilerDir: repoDir, headSha, baseSha: mergeBaseSha })
+    ? measureGrowth({ repoDir, headSha, baseSha: mergeBaseSha })
     : {
         ok: false,
         reason: `GitHub did not give the merge-base of ${baseBranch} and ${headSha}`,
