@@ -203,6 +203,15 @@ jobs:
       - name: Type check (hooks)
         run: bun run typecheck:hooks
 
+      # mt#6326: what `bun run build:aot` would report as a type error, without
+      # building. The native compile checks everything the executable takes in,
+      # hook sources among them, with Bun's checker, which rejects code the
+      # `tsgo` steps here accept. Nothing else on a pull request compiles natively
+      # from a full checkout.
+      - name: Type check (native compile)
+        if: ${{ !cancelled() }}
+        run: bun run check:native-types
+
       - name: Type check (scripts)
         run: bun run typecheck:scripts
 

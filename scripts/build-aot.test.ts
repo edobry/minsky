@@ -9,6 +9,15 @@ import {
   meetsMinimumVersion,
   parseArgs,
 } from "./build-aot";
+import packageJson from "../package.json" with { type: "json" };
+
+describe("check:native-types", () => {
+  test("type-checks the entry that build:aot compiles", () => {
+    expect<string | undefined>(packageJson.scripts["check:native-types"]).toBe(
+      `bun check --aot --no-script ${AOT_ENTRY}`
+    );
+  });
+});
 
 describe("meetsMinimumVersion", () => {
   test("accepts the minimum and anything newer", () => {
