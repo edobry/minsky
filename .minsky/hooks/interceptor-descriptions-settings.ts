@@ -266,8 +266,8 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "session-start",
     {
       description:
-        "Records this conversation's identity as a `<harness pid> -> conversation id` mapping the MCP proxy reads, and bootstraps the remote environment in web sessions. The proxy reads its conversation id once at spawn, so without this every `/clear`, resume and fork leaves it stamping the previous conversation onto tool calls — including presence claims, which then attribute an agent's work to a stranger.",
-      failureClasses: ["corrupt-record"],
+        "Records this conversation's identity as a `<harness pid> -> conversation id` mapping the MCP proxy reads, and bootstraps the remote environment in web sessions. The proxy reads its conversation id once at spawn, so without this every `/clear`, resume and fork leaves it stamping the previous conversation onto tool calls — including presence claims, which then attribute an agent's work to a stranger. After a compaction it also hands the chat its goal, its limits and what the person typed since the chat's note was last saved, taken from the note and the chat's own file and not from the summary a model wrote; a chat without a note gets what the person typed.",
+      failureClasses: ["corrupt-record", "stale-context"],
       provenance: [hook("session-start"), HOOK_OBSERVERS_RULE],
       stratum: "standalone",
     },
