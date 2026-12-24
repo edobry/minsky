@@ -55,6 +55,7 @@ import {
   type LinkFor,
 } from "./pace-read-blocks";
 import {
+  DOES_NOT_APPLY,
   LEVEL_IDS,
   known,
   unknown,
@@ -73,11 +74,11 @@ import {
 } from "./pace-read-types";
 import type { PromotionEvent } from "./promotions";
 import type { RecentReading } from "./recent-history";
-import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES, type ResetUse } from "./reset-use";
+import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES, type WeekFall } from "./reset-use";
 
 const FIVE_HOUR_MINUTES = 300;
 const NO_PLAN = "no-plan";
-const NOT_IN_PLAN = "not-in-plan";
+const NOT_IN_PLAN = DOES_NOT_APPLY.notInPlan;
 
 const ALLOWANCES: Readonly<Record<LevelId, { scope: string; durationMinutes: number }>> = {
   "shared-week": { scope: SHARED_SCOPE, durationMinutes: WEEK_MINUTES },
@@ -322,7 +323,9 @@ function endsFirstOf(allowances: PaceRead["forecast"]["allowances"]): Known<Leve
   if (first !== undefined) return known(first.level);
   const failed = allowances.find((a) => a.fillsAt.state === "unknown");
   return unknown(
-    failed?.fillsAt.state === "unknown" ? failed.fillsAt.reason : "every-level-renews-first"
+    failed?.fillsAt.state === "unknown"
+      ? failed.fillsAt.reason
+      : DOES_NOT_APPLY.everyLevelRenewsFirst
   );
 }
 
@@ -333,7 +336,7 @@ const seriesSamples = (id: LevelId, read: LevelRead): readonly Sample[] =>
 /** The falls and the renewals that lie inside the series, oldest first. */
 function eventsOf(
   reads: Readonly<Record<LevelId, LevelRead>>,
-  uses: readonly ResetUse[]
+  uses: readonly WeekFall[]
 ): PaceEvent[] {
   const begins = (id: LevelId): number => seriesSamples(id, reads[id])[0]?.at ?? Infinity;
   const weekBegan = begins("shared-week");

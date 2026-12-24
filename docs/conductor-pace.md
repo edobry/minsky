@@ -80,6 +80,14 @@ payload:
   less the level now) and when the limit is reached. `leftPoints` is what can still be used before
   work stops for the day. It is not the share less what was used: the two differ after a used reset,
   or when the day began above the limit of the day before.
+
+  `startsAt` is the one instant the day is counted from: `usedPoints`, `sharePoints` and the pace
+  of today all begin there. It is the end of the course day before, and for the first day 24 hours
+  before its own end. When the plan began inside the day (its `startsAt`, else `chosenAt`), it is
+  the plan's start instead: what was used before the plan began, a used reset included, is not
+  counted, and without a daily share the share is the rise from the plan's start level to the
+  day's limit. A plan whose start is still ahead leaves the day as the course states it.
+
 - **course**: the line the plan itself expects, and when it reaches each line.
 - **forecast**: when today's limit, the stop line and a full week are reached at the measured
   pace and under the plan, each with and without the recorded reset, and for each allowance whether
@@ -92,7 +100,16 @@ payload:
   five-hour window over the last six hours, across its renewals.
 - **events**: what happened inside the series, oldest first. A `renewal` for each level, at the
   first reading after it, and a `reset-use` for each fall since the shared week began that was not a
-  renewal.
+  renewal. The events are a history: a use stays in them when the reset's record is confirmed
+  again, runs out or is withdrawn. `capacity recommend` names a use only until it is recorded, so
+  the two can differ, and the count in `reset.left` follows the recommendation.
+
+  Each `reset-use` says whether a recorded reset matches it (`attributed`): one of its kind that
+  existed by then, had not run out and had not been withdrawn before the fall, whatever became of
+  its record since. With none it is `false`, and the fall is an event all the same. `clears` is the
+  kind of reset, read from where the shared week ended, else from the record. It is unknown with
+  `kind-unknown` when the fall fits both kinds (Fable did nearly all the work, or its share of the
+  shared week is unknown) and no record says which; `expectedPointsBack` is then unknown as well.
 
 The payload carries numbers, times and state codes. It carries no sentence to show: the words
 belong to the page. It holds no account, subscription or binding identifier.
@@ -102,6 +119,12 @@ belong to the page. It holds no account, subscription or binding identifier.
 Whatever cannot be known says so, with a reason, in place of a guess: `{ "known": false,
 "reason": "…" }` for a value, `{ "state": "unknown", "reason": "…" }` for a time or a block.
 The payload has one `assembledAt` time; each reading keeps its own time and age.
+
+Five reasons say that a thing does not apply, which is an answer and not a gap in what is known:
+`not-in-plan`, `every-level-renews-first`, `no-reset-left`, `no-use-seen` and `record-withdrawn`.
+They are the constants of `DOES_NOT_APPLY` in `packages/domain/src/capacity/pace-read-types.ts`.
+The read emits them from there and the page's own list is typed by them, so the page writes no
+"unknown" for them and a code the read does not send cannot be listed on the page.
 
 When the stored readings cannot be read at all, the plan still comes back and every level is
 unknown with `history-unavailable`. A recorded reset is then still named, but how many of its uses
@@ -177,6 +200,16 @@ week, as in the promotion commands. An advertised factor is never applied to a b
   confirmation could not be read, so a use cannot be ruled out. `needsPrincipal` names a used reset
   only while a recorded reset still counts: for one that has run out there is no record left to
   correct. While the shared week cannot be read, "this week" is the last seven days.
+- A reset whose record was withdrawn is `used` as well, when this week's readings show a fall that
+  is attributed to it. `lastUsedAt` is the last such fall, `left` is 0 and `recorded` is empty.
+  `validUntil`, `givesBackNow` and `sharedPercentAfter` are unknown with `record-withdrawn`, which
+  is how this case is told from a reset that ran out (`reset-expired`, with its expiry in
+  `validUntil`). The withdrawn record's expiry is not repeated: a date still ahead beside "none
+  left" would contradict it. `confirmedAt` is when the record was last confirmed, or unknown with
+  `never-confirmed`. `needsPrincipal` does not name it. With no such fall seen this week, or with
+  the week's readings unread, the state is `none` with `no-reset-recorded`, as before a reset was
+  ever recorded. When one reset ran out this week and another had its record withdrawn after a
+  use, the one that came to its end last is reported: the later of the use and of the running out.
 - `now` and the moment follow one rule, so they cannot disagree: the state is `now` exactly when
   `reset.moment.when` is `reached`, and `needsPrincipal` then names the reset. The reset is due when
   `capacity recommend` says so, or when a plan in force states a stop line under 95 and the shared
@@ -228,5 +261,13 @@ write, such as the background sampler, has opened the file.
   weekly readings only, that level is unknown with `no-readings`, and the verdict cannot say
   "paused by the five-hour window".
 - `needsPrincipal` is derived from the plan and the reset state. It does not look up open asks.
+- A plan that began before its first course day's own start still counts the day's share and the
+  day's use from two different instants: the share is the rise from the plan's start level, and
+  the use is counted from the day's start, 24 hours before its end. The plan states no level for
+  the day's start, so the share cannot be counted from there. The two agree when the plan begins
+  at the day's start or inside the day.
+- A plan that began inside a later course day and states no start level gives an unknown share
+  for that day (`not-in-plan`), unless it states a daily share: without a level at the plan's
+  start there is nothing to count the rise from.
 - The thresholds above (3 readings, 10 minutes, 30 minutes, a fall of 1 point, a tolerance of 2
   points) are chosen starting values, not measured ones.

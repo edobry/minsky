@@ -1,6 +1,6 @@
 name: Bundle Boot Smoke
 
-# Builds the production bundle once and runs five checks against that build,
+# Builds the production bundle once and runs its checks against that build,
 # each as its own named step (mt#5781). Until then each check was a workflow
 # that repeated the same install and build, about 45s of setup for a check of a
 # few seconds, and a push queued behind its own jobs.
@@ -10,6 +10,9 @@ name: Bundle Boot Smoke
 #   cold-start-cockpit-web  can an installed copy serve the cockpit? (mt#3611)
 #   cold-start-migrate      can the bundle migrate an empty database? (mt#2369)
 #   npm-pack-install-smoke  can a user INSTALL and run what we PUBLISH? (mt#3949)
+#   rebuild-keeps-serving   does a rebuild leave what is served complete? (mt#5975)
+#   tasks list              does a command read the migrated database? (mt#6133)
+#   no cluster tool called  does all of it work without Docker or kubectl? (mt#6133)
 #
 # Source-tree tests cannot answer any of these: they need the built artifact.
 #
@@ -83,8 +86,9 @@ jobs:
         run: bun run build
 
       # A step and not `services:`, because a service container that fails to
-      # start ends the job before any check runs. Here it fails only the two
-      # checks that need a database. Each gets its own empty one.
+      # start ends the job before any check runs. Here it fails only the checks
+      # that need a database. The migration check and the pack check each get an
+      # empty one; `tasks list` reads the one the migration check prepared.
       #
       # pgvector image because the schema uses the `vector` type; pulled from the
       # public GHCR mirror, not Docker Hub (mt#5281). `cluster_name` marks the
@@ -114,6 +118,31 @@ jobs:
           docker logs --tail 50 smoke-postgres
           exit 1
 
+      # Other users of Minsky have no cluster, but this runner has Docker,
+      # kubectl, kind, minikube and Helm installed (mt#6133). Every step below
+      # that runs Minsky puts stand-ins first on its own PATH: each records the
+      # call and exits 127, and "No cluster tool was called" fails on a record,
+      # also when the caller swallowed the error. Give a new step that runs
+      # Minsky the same `export PATH` line. The Postgres step above needs the
+      # real Docker, so this is never set for the whole job.
+      # Not seen: a call by absolute path, a call through a library, code that
+      # no step runs, and work the server does after it first answers /health.
+      - name: Set up stand-ins for the cluster tools
+        id: stand-ins
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cluster-tool-stand-ins"
+          mkdir -p "$dir/bin"
+          # The record's path is written into each stand-in: the smoke scripts
+          # start Minsky with PATH and few other variables.
+          for tool in kubectl docker minikube kind helm flux; do
+            printf '#!/bin/sh\necho "%s $* (in $PWD)" >> "%s/calls"\necho "%s: not available in this step (mt#6133)" >&2\nexit 127\n' \
+              "$tool" "$dir" "$tool" > "$dir/bin/$tool"
+            chmod +x "$dir/bin/$tool"
+          done
+
       - name: bundle-boot-smoke (boot and probe /health)
         id: boot
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -123,6 +152,7 @@ jobs:
           MINSKY_STATE_DIR: ${{ runner.temp }}/boot-state
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
 
           test -f dist/minsky.js || { echo "::error::dist/minsky.js missing after build"; exit 1; }
           ls -la dist/minsky.js
@@ -206,6 +236,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
           for f in record-conversation-run-state.ts transcript-ingest-on-session-end.ts types.ts; do
             test -f "dist/hooks/$f" \
               || { echo "::error::dist/hooks/$f missing (scripts/build-copy-hooks.ts regression)"; exit 1; }
@@ -219,6 +250,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
           test -f dist/cockpit-web/index.html \
             || { echo "::error::dist/cockpit-web/index.html missing (scripts/build.ts regression)"; exit 1; }
           bun scripts/smoke-cold-start-cockpit-web.ts
@@ -231,7 +263,10 @@ jobs:
         id: rebuild-keeps-serving
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 10
-        run: bun scripts/smoke-rebuild-keeps-serving.ts
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
+          bun scripts/smoke-rebuild-keeps-serving.ts
 
       - name: cold-start-migrate
         id: cold-start-migrate
@@ -241,6 +276,7 @@ jobs:
           MINSKY_PERSISTENCE_BACKEND: postgres
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
           # bootstrap/ is the fresh-database snapshot (mt#2439).
           for f in meta/_journal.json bootstrap/full-schema.sql bootstrap/meta.json; do
             test -f "dist/storage/migrations/pg/$f" \
@@ -263,6 +299,24 @@ jobs:
           BOOTSTRAP_COMPARE_SERVER_URL="${DATABASE_URL%/*}/postgres" \
             bun scripts/verify-bootstrap-schema.ts
 
+      # A command that reads the database, which the migration step above
+      # prepared. An unreachable database makes it exit 1.
+      - name: tasks list against the migrated test database
+        id: tasks-list
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          MINSKY_PERSISTENCE_BACKEND: postgres
+          MINSKY_STATE_DIR: ${{ runner.temp }}/tasks-list-state
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
+          export MINSKY_POSTGRES_URL="${SMOKE_PG_SCHEME}://${SMOKE_PG_USER}:${SMOKE_PG_PASSWORD}@localhost:5432/minsky_cold_start"
+          bun run dist/minsky.js tasks list || {
+            echo "::error title=tasks list failed::'minsky tasks list' failed against the migrated test database. This is not the cluster-tool check. If cold-start-migrate failed too, start there."
+            exit 1
+          }
+
       # Packs what `npm publish` would upload, installs it locally and globally
       # into throwaway folders, and migrates its own empty database from the
       # INSTALLED copy (mt#3887). The limit is above the script's own 300s per
@@ -273,6 +327,7 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
           export DATABASE_URL="${SMOKE_PG_SCHEME}://${SMOKE_PG_USER}:${SMOKE_PG_PASSWORD}@localhost:5432/minsky_pack_smoke"
           bun scripts/verify-npm-pack-install.ts
 
@@ -290,6 +345,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
+          export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"
           # `set -e` already fails the step if the shim exits non-zero, which is
           # the crash this check exists for. The parsing below is for the quieter
           # failure: a shim that exits 0 having printed something that is not a
@@ -303,6 +359,25 @@ jobs:
             printf '%s\n' "$OUTPUT"
             exit 1
           }
+
+      # LAST of the checks, so that it sees the calls of all of them.
+      - name: No cluster tool was called
+        id: no-cluster-tool-calls
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cluster-tool-stand-ins"
+          test -x "$dir/bin/kubectl" || {
+            echo "::error title=cluster-tool check saw nothing::The stand-ins were never set up, so no call could be recorded."
+            exit 1
+          }
+          if [ -s "$dir/calls" ]; then
+            echo "::error title=cluster tool called::Minsky called a cluster or container tool, which other users do not have (mt#6133). The recorded calls follow."
+            cat "$dir/calls"
+            exit 1
+          fi
+          echo "No call to kubectl, docker, minikube, kind, helm or flux was recorded."
 
       # Names every result in the job summary, and fails unless each check ran
       # and passed. Without it, a condition that skipped every check would leave
@@ -318,6 +393,9 @@ jobs:
             rebuild-keeps-serving=${{ steps.rebuild-keeps-serving.outcome }}
             cold-start-migrate=${{ steps.cold-start-migrate.outcome }}
             npm-pack-install-smoke=${{ steps.npm-pack-install-smoke.outcome }}
+            stand-ins for the cluster tools=${{ steps.stand-ins.outcome }}
+            tasks list against the migrated test database=${{ steps.tasks-list.outcome }}
+            no cluster tool was called=${{ steps.no-cluster-tool-calls.outcome }}
         run: |
           set -euo pipefail
           failed=0

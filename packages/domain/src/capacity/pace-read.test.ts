@@ -369,11 +369,15 @@ describe("buildPaceRead around a reset", () => {
       usedPercent: 19,
       pace: { lastHour: { known: true, perHour: 2, from: hours(-1) }, today: { perHour: 2 } },
     });
+    // Updating test expectation (mt#6392): a `reset-use` now says whether a recorded reset
+    // matches it (`attributed`; none is recorded here), and `clears` is a known value, because a
+    // fall that fits both kinds is an event too and has no kind to give.
     expect(payload.events).toEqual([
       {
         type: "reset-use",
         at: hours(-1),
-        clears: "fable",
+        attributed: false,
+        clears: known("fable"),
         sharedBefore: 66,
         sharedAfter: 17,
         fableBefore: 86,
@@ -689,10 +693,13 @@ describe("buildPaceRead with a reset that ran out this week", () => {
   const lately = [...both(-1, 30, 20), ...both(-0.5, 31, 21), ...both(0, 32, 22)];
   /** A fall that looks like a used Fable reset, between the two times given. */
   const fall = (before: number, after: number) => [...both(before, 66, 86), ...both(after, 17, 0)];
-  const useSeen = (at: number): PaceEvent => ({
+  // Updating test expectation (mt#6392): a `reset-use` now carries `attributed` (true while the
+  // fall lies before the reset ran out) and `clears` as a known value; before, `clears: "fable"`.
+  const useSeen = (at: number, attributed = true): PaceEvent => ({
     type: "reset-use",
     at,
-    clears: "fable",
+    attributed,
+    clears: known("fable"),
     sharedBefore: 66,
     sharedAfter: 17,
     fableBefore: 86,
@@ -743,7 +750,8 @@ describe("buildPaceRead with a reset that ran out this week", () => {
   test("a fall after it ran out is not its use, and is an event all the same", () => {
     const payload = read({ weekly: [...fall(-9, -8), ...lately], promotionEvents: ranOut });
     expect(payload.reset).toMatchObject({ state: "missed", lastUsedAt: unknown(NO_USE_SEEN) });
-    expect(payload.events).toEqual([useSeen(hours(-8))]);
+    // The reset had run out before the fall, so no record matches it.
+    expect(payload.events).toEqual([useSeen(hours(-8), false)]);
   });
 
   test("when the longer look-back cannot be read, no use is not claimed", () => {

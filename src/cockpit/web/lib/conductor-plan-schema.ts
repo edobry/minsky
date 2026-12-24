@@ -168,6 +168,7 @@ const resetBlock = z.union([
     clears: known(resetClears),
     left: known(z.number()),
     leftIsMinimum: z.boolean(),
+    // Unknown with `record-withdrawn` for a used reset whose record was withdrawn since.
     validUntil: known(ms),
     confirmedAt: known(ms),
     lastUsedAt: known(ms),
@@ -201,7 +202,10 @@ const paceEvent = z.union([
   z.object({
     type: z.literal("reset-use"),
     at: ms,
-    clears: resetClears,
+    // Whether a recorded reset matches the fall; its record may have been withdrawn since.
+    attributed: z.boolean(),
+    // Unknown when the fall fits both kinds of reset and no record says which.
+    clears: known(resetClears),
     sharedBefore: percent,
     sharedAfter: percent,
     fableBefore: percent,

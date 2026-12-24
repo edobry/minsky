@@ -5,6 +5,7 @@
  * its weekday; further away it is a date. `timeZone` is the reader's zone (the browser's when
  * left out); tests pass one so that their sentences do not depend on the machine.
  */
+import type { DoesNotApplyReason } from "@minsky/domain/capacity/pace-read-types";
 import { UNREAD, type WhenAt } from "./conductor-plan-schema";
 
 export type Clock = { now: number; timeZone?: string };
@@ -183,6 +184,16 @@ export const why = (reason: string) => REASONS[reason] ?? reason.replaceAll("-",
 export const unknownWith = (reason: string) => `unknown: ${why(reason)}`;
 
 // Codes that say a thing does not apply. That is an answer, not a gap in what is known, so the
-// page does not write "unknown" for them.
-const DOES_NOT_APPLY = new Set(["plan-has-none", "none-before-renewal", "none-left", "never-used"]);
-export const isGap = (reason: string) => !DOES_NOT_APPLY.has(reason);
+// page does not write "unknown" for them. The keys are typed by the read's own list (the codes of
+// `DOES_NOT_APPLY` in the domain's `capacity/pace-read-types.ts`, which the read emits them from):
+// a code the read does not send, or one of its codes left out here, fails the type check. Only the
+// type is imported, since the page's bundle cannot load the domain.
+const DOES_NOT_APPLY: Record<DoesNotApplyReason, true> = {
+  "not-in-plan": true,
+  "every-level-renews-first": true,
+  "no-reset-left": true,
+  "no-use-seen": true,
+  "record-withdrawn": true,
+};
+const NOT_A_GAP: ReadonlySet<string> = new Set(Object.keys(DOES_NOT_APPLY));
+export const isGap = (reason: string) => !NOT_A_GAP.has(reason);
