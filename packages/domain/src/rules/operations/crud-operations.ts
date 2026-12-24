@@ -9,6 +9,7 @@ import path from "path";
 import { RuleService, type RuleServiceFs } from "../../rules";
 import { readContentFromFileIfExists, parseGlobs } from "../../utils/rules-helpers";
 import type { CompileService } from "../compile/compile-service";
+import { readShortTextSetting } from "../../compile/short-text";
 import { unknownCompileTargetMessage } from "../compile/target-error-hint";
 import type {
   ListRulesOptions,
@@ -267,6 +268,27 @@ async function compileSingleTarget(
   };
 }
 
+/** The targets whose file the short text is, when the project's setting selects it. */
+const ALWAYS_LOADED_TARGETS = ["claude.md", "agents.md"];
+
+/**
+ * This pipeline assembles the two always-loaded files from the rules and does not know the short
+ * text, so with the setting on it would write the long ones over it, and its check would call the
+ * short ones stale.
+ */
+async function refuseIfShortTextReplaces(
+  target: string,
+  workspacePath: string,
+  fs: RuleServiceFs
+): Promise<void> {
+  if (!ALWAYS_LOADED_TARGETS.includes(target)) return;
+  if (!(await readShortTextSetting(workspacePath, fs))) return;
+  throw new Error(
+    `"rules compile --target ${target}" does not write the short text, and compile.shortText is ` +
+      `on in .minsky/config.yaml. Run "minsky compile --target ${target}" instead.`
+  );
+}
+
 /**
  * Compile rules into a monolithic file, with optional check (staleness) mode.
  *
@@ -311,6 +333,7 @@ export async function compileRules(
   const compileService = createCompileService();
 
   if (options.target) {
+    await refuseIfShortTextReplaces(options.target, options.workspacePath, fs);
     return compileSingleTarget(options.target, options, ruleService, compileService, fs);
   }
 

@@ -32,7 +32,7 @@
 
 import { describe, test, expect } from "bun:test";
 import planTaskSkill from "../../.minsky/skills/plan-task/skill.ts";
-import { expectedOn, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
+import { expectedOn, isShortText, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
 
 // Named because each is referenced from both the presence guard and the drift guard
 // below, and a typo'd path would silently read a different file.
@@ -119,7 +119,7 @@ describe("a principal decision pauses the gated action while the caller waits", 
   ]) {
     test(`${surface} separates stale tools from pending waits and external watchers`, () => {
       const rule = read(surface);
-      if (expectedOn(surface, [], shortProtocol).length > 0) {
+      if (isShortText(surface)) {
         expect(missingFrom(rule, shortProtocol)).toEqual([]);
         return;
       }

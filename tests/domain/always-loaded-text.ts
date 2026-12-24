@@ -33,9 +33,13 @@ export const SHORT_TEXT_ON = await readShortTextSetting(REPO_ROOT, realFs);
 /** The generated files that follow the setting. Cursor's files and the rule sources do not. */
 const FOLLOWS_THE_SETTING = ["CLAUDE.md", "AGENTS.md"];
 
+/** Whether `surface` holds the short text rather than the assembled rules. */
+export const isShortText = (surface: string): boolean =>
+  SHORT_TEXT_ON && FOLLOWS_THE_SETTING.includes(surface);
+
 /** What `surface` has to hold: `short` where it is the short text, `long` everywhere else. */
 export const expectedOn = (surface: string, long: string[], short: string[]): string[] =>
-  SHORT_TEXT_ON && FOLLOWS_THE_SETTING.includes(surface) ? short : long;
+  isShortText(surface) ? short : long;
 
 /** The short text as each platform would get it, whatever the setting says. */
 export const SHORT_TEXTS: Array<[string, string]> = (

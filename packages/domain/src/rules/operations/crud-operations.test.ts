@@ -144,6 +144,66 @@ describe("compileRules — bare invocation is a no-op post-cutover (mt#3058)", (
   });
 });
 
+describe("compileRules with compile.shortText (mt#6423)", () => {
+  const HAND_MARK = "STALE PLACEHOLDER BODY";
+
+  async function project(config: string | null): Promise<string> {
+    const workspacePath = await withScratchDir();
+    if (config !== null) {
+      await mkdir(join(workspacePath, ".minsky"), { recursive: true });
+      await writeFile(join(workspacePath, ".minsky", "config.yaml"), config, "utf-8");
+    }
+    for (const file of ["AGENTS.md", "CLAUDE.md"]) {
+      await writeFile(join(workspacePath, file), `${GENERATED_BANNER}\n${HAND_MARK}\n`, "utf-8");
+    }
+    return workspacePath;
+  }
+
+  const LEGACY = [
+    ["claude.md", "CLAUDE.md"],
+    ["agents.md", "AGENTS.md"],
+  ] as const;
+
+  for (const [target, output] of LEGACY) {
+    for (const [mode, extra] of [
+      ["a write", {}],
+      ["--dry-run", { dryRun: true }],
+      ["--check", { check: true }],
+    ] as const) {
+      it(`refuses ${mode} of ${target} while the setting is on, and writes nothing`, async () => {
+        const workspacePath = await project("compile:\n  shortText: true\n");
+
+        await expect(compileRules({ workspacePath, target, ...extra })).rejects.toThrow(
+          `minsky compile --target ${target}`
+        );
+        expect(await readFile(join(workspacePath, output), "utf-8")).toContain(HAND_MARK);
+      });
+    }
+
+    for (const [setting, config] of [
+      ["no config file", null],
+      ["the key absent", "compile:\n  targets: [claude.md]\n"],
+      ["the setting false", "compile:\n  shortText: false\n"],
+    ] as const) {
+      it(`writes ${target} as before with ${setting}`, async () => {
+        const workspacePath = await project(config);
+
+        await compileRules({ workspacePath, target });
+
+        expect(await readFile(join(workspacePath, output), "utf-8")).not.toContain(HAND_MARK);
+      });
+    }
+  }
+
+  it("still compiles claude-rules while the setting is on", async () => {
+    const workspacePath = await project("compile:\n  shortText: true\n");
+
+    const result = await compileRules({ workspacePath, target: "claude-rules", check: true });
+
+    expect(result.check).toBe(true);
+  });
+});
+
 describe("compileRules — explicit --target still works until mt#2996 (mt#3058)", () => {
   it("explicit --target agents.md compiles exactly that target, ignoring other outputs", async () => {
     const workspacePath = await withScratchDir();
