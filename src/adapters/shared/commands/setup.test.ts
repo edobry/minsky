@@ -12,6 +12,12 @@ import { describe, test, expect } from "bun:test";
 import { sharedCommandRegistry } from "../command-registry";
 import { registerSetupCommands, type SetupCommandDeps } from "./setup";
 import type { SetupResult } from "@minsky/domain/setup";
+import {
+  describeDeclaredCompile,
+  describeFileOwnership,
+  type FileOwnershipReport,
+  type GeneratedOutputsResult,
+} from "@minsky/domain/init/generated-outputs";
 
 const BASE_RESULT: Omit<SetupResult, "dbConnection"> = {
   success: true,
@@ -32,12 +38,105 @@ const BASE_RESULT: Omit<SetupResult, "dbConnection"> = {
 };
 
 const WIZARD_SUCCESS_MESSAGE = "Postgres configured via wizard.";
+// A placeholder, not a connection to anything.
+const MADE_UP_CONNECTION = "postgresql://user:pass@host:5432/db"; // gitleaks:allow
 
+const NOTHING_DECLARED: GeneratedOutputsResult = {
+  compile: {
+    status: "no-declared-targets",
+    targets: [],
+    filesWritten: [],
+    failures: [],
+    skippedSources: [],
+  },
+  lines: [],
+};
+
+// The step that generates files is a fake in every test here, so that no test compiles into, or
+// writes a `.gitignore` in, the folder the tests run from.
 function registerWithDeps(overrides: SetupCommandDeps): void {
-  registerSetupCommands(overrides);
+  registerSetupCommands({ generateDeclaredOutputs: async () => NOTHING_DECLARED, ...overrides });
 }
 
-type RunCommandResult = { success: boolean; message: string };
+type RunCommandResult = {
+  success: boolean;
+  message: string;
+  ownFiles?: string[];
+  generatedFiles?: string[];
+  trackedGenerated?: string[] | null;
+};
+
+const CONNECTED: SetupCommandDeps = {
+  performSetup: async () => ({
+    ...BASE_RESULT,
+    dbConnection: {
+      found: true,
+      connectionString: MADE_UP_CONNECTION,
+      source: "user config",
+      sourceName: "user",
+      connectivity: { ok: true },
+    },
+  }),
+  runInteractiveSetupDb: async () => ({ success: true, message: "wizard ran" }),
+};
+
+describe("setup command: the files generated from .minsky/", () => {
+  test("a failed compile fails the command and is named with its reason and the command to run", async () => {
+    const failed: GeneratedOutputsResult = {
+      compile: {
+        status: "failed",
+        targets: ["claude-rules"],
+        filesWritten: [],
+        failures: [{ subject: "rule made-up-rule", reason: "made-up reason" }],
+        skippedSources: [{ kind: "rule", name: "made-up-rule", reason: "made-up reason" }],
+      },
+      lines: describeDeclaredCompile({
+        status: "failed",
+        targets: ["claude-rules"],
+        filesWritten: [],
+        failures: [{ subject: "rule made-up-rule", reason: "made-up reason" }],
+        skippedSources: [{ kind: "rule", name: "made-up-rule", reason: "made-up reason" }],
+      }),
+    };
+    registerWithDeps({ ...CONNECTED, generateDeclaredOutputs: async () => failed });
+
+    const result = await runCommand();
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("rule made-up-rule: made-up reason");
+    expect(result.message).toContain("then run: minsky compile");
+    // The rest of the setup is still reported.
+    expect(result.message).toContain("Using existing Postgres connection");
+  });
+
+  test("returns the two lists and the tracked files, and prints them", async () => {
+    const fileOwnership: FileOwnershipReport = {
+      ownFiles: [".gitignore", ".minsky/config.yaml", ".minsky/rules/"],
+      generatedFiles: [".claude/rules/"],
+      leftAlone: [],
+      trackedGenerated: [".claude/rules/made-up.md"],
+      trackedUnder: [".claude/rules/"],
+      ignoreBlock: "created",
+    };
+    registerWithDeps({
+      ...CONNECTED,
+      generateDeclaredOutputs: async () => ({
+        compile: { ...NOTHING_DECLARED.compile, status: "compiled", targets: ["claude-rules"] },
+        fileOwnership,
+        lines: describeFileOwnership(fileOwnership),
+      }),
+    });
+
+    const result = await runCommand();
+
+    expect(result.success).toBe(true);
+    expect(result.ownFiles).toEqual(fileOwnership.ownFiles);
+    expect(result.generatedFiles).toEqual([".claude/rules/"]);
+    expect(result.trackedGenerated).toEqual([".claude/rules/made-up.md"]);
+    expect(result.message).toContain("git rm -r --cached -- .claude/rules");
+    expect(result.message).toContain("`minsky compile`");
+  });
+});
 
 async function runCommand(params: Record<string, unknown> = {}): Promise<RunCommandResult> {
   const cmd = sharedCommandRegistry.getCommand("setup");
@@ -56,7 +155,7 @@ describe("setup command — DB-connection inheritance (mt#2502)", () => {
         ...BASE_RESULT,
         dbConnection: {
           found: true,
-          connectionString: "postgresql://user:pass@host:5432/db",
+          connectionString: MADE_UP_CONNECTION,
           source: "user config (~/.config/minsky/config.yaml)",
           sourceName: "user",
           connectivity: { ok: true },
@@ -137,7 +236,7 @@ describe("setup command — DB-connection inheritance (mt#2502)", () => {
         dbConnection: configWritten
           ? {
               found: true,
-              connectionString: "postgresql://user:pass@host:5432/db",
+              connectionString: MADE_UP_CONNECTION,
               source: "user config (~/.config/minsky/config.yaml)",
               sourceName: "user",
               connectivity: { ok: true },

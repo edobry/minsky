@@ -167,3 +167,85 @@ export async function ensurePathIgnored(
   await fileSystem.writeFile(gitignorePath, `${existing}${separator}${entry}\n`);
   return { action: "appended", gitignorePath };
 }
+
+/**
+ * The two lines that enclose the block of generated paths in a project's `.gitignore`. `init`
+ * and `setup` own everything between them and nothing outside.
+ */
+export const GENERATED_BLOCK_START =
+  "# >>> minsky: files generated from .minsky/ (this block is rewritten by `minsky init` and `minsky setup`) >>>";
+export const GENERATED_BLOCK_END = "# <<< minsky: files generated from .minsky/ <<<";
+
+/** The block for these paths, each anchored at the repository root. */
+function generatedBlock(paths: readonly string[]): string {
+  return [GENERATED_BLOCK_START, ...paths.map((p) => `/${p}`), GENERATED_BLOCK_END].join("\n");
+}
+
+/**
+ * The `.gitignore` text with the block of generated paths in it: an existing block is replaced
+ * where it stands, otherwise the block is added at the end. Every line outside the block is kept
+ * as it is. `null` is "no file yet". With no paths the text comes back unchanged.
+ */
+export function withGeneratedIgnoreBlock(
+  existing: string | null,
+  paths: readonly string[]
+): string | null {
+  if (paths.length === 0) return existing;
+  const block = generatedBlock(paths);
+  if (existing === null || existing.length === 0) return `${block}\n`;
+
+  const lines = existing.split("\n");
+  const start = lines.findIndex((line) => line.trim() === GENERATED_BLOCK_START);
+  const end = lines.findIndex(
+    (line, index) => index > start && line.trim() === GENERATED_BLOCK_END
+  );
+  if (start !== -1 && end !== -1) {
+    return [...lines.slice(0, start), block, ...lines.slice(end + 1)].join("\n");
+  }
+  const separator = existing.endsWith("\n") ? "\n" : "\n\n";
+  return `${existing}${separator}${block}\n`;
+}
+
+export type GeneratedIgnoreBlockAction = "created" | "updated" | "unchanged" | "nothing-to-ignore";
+
+/** Writes the block of generated paths into the project's `.gitignore`, once. */
+export async function ensureGeneratedIgnoreBlock(
+  repoPath: string,
+  paths: readonly string[],
+  fileSystem: FsLike
+): Promise<GeneratedIgnoreBlockAction> {
+  if (paths.length === 0) return "nothing-to-ignore";
+  const gitignorePath = path.join(repoPath, ".gitignore");
+  const existing = (await fileSystem.exists(gitignorePath))
+    ? await fileSystem.readFile(gitignorePath, "utf8")
+    : null;
+  const next = withGeneratedIgnoreBlock(existing, paths);
+  if (next === null || next === existing) return "unchanged";
+  await fileSystem.writeFile(gitignorePath, next);
+  return existing === null ? "created" : "updated";
+}
+
+/**
+ * The files git tracks under the given paths, or `null` when git could not say (no git, not a
+ * repository). `null` is "unknown", never "none".
+ */
+export type ListTrackedFiles = (
+  repoPath: string,
+  paths: readonly string[]
+) => Promise<string[] | null>;
+
+export const listTrackedFiles: ListTrackedFiles = async (repoPath, paths) => {
+  if (paths.length === 0) return [];
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", repoPath, "ls-files", "-z", "--", ...paths],
+      { timeout: 5000, maxBuffer: 16 * 1024 * 1024 }
+    );
+    return stdout.split("\0").filter((file) => file.length > 0);
+  } catch {
+    // intentional-swallow: a folder that is not a repository has no tracked files to report,
+    // and the caller says "unknown" instead of "none".
+    return null;
+  }
+};
