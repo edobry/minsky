@@ -311,8 +311,9 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
   },
   {
     name: "railway-token",
-    // No scanner or provider rule: the value has no shape of its own. `RAILWAY_TOKEN` and
-    // `RAILWAY_API_TOKEN` as the variable names are from memory, not verified.
+    // No scanner or provider rule: the value has no shape of its own, so this rule is this file's
+    // own. The two names are the ones this repository uses (`docs/deploy-minsky-railway.md`, the
+    // isolated test environment).
     // The lookahead comes first so that the lookbehind is only tried where a UUID stands.
     regex: new RegExp(`(?=${UUID})${AFTER_RAILWAY_TOKEN_NAME}${UUID}`, "g"),
     precisionBasis:
