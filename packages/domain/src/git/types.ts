@@ -147,6 +147,8 @@ export interface GitServiceInterface {
     options?: {
       skipIfAlreadyMerged?: boolean;
       autoResolveConflicts?: boolean;
+      /** Variables added to the environment of the merge, and so of the git hooks it runs. */
+      env?: Record<string, string>;
     }
   ): Promise<SmartUpdateResult>;
 

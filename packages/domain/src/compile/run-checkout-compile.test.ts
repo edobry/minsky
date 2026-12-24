@@ -20,6 +20,7 @@ import {
   LEFT_OUT_CONSEQUENCE,
   addCompileOutcomeToError,
   compileCheckout,
+  compileOutcomeOfError,
   compileOutputs,
   compileWithoutThrowing,
   describeCompileOutcome,
@@ -480,6 +481,22 @@ describe("the compile step of a session operation", () => {
     addCompileOutcomeToError(error, { status: "compiled", changedFiles: ["CLAUDE.md"] });
     expect(error.message).toStartWith("the push failed\n\n");
     expect(error.message).toContain("left uncommitted: CLAUDE.md");
+  });
+
+  test("the outcome can be read back from the error, also through an error made from it", () => {
+    const nothingToSay = { status: "compiled" as const, changedFiles: [] };
+    const error = new Error("the push failed");
+    addCompileOutcomeToError(error, nothingToSay);
+    expect(compileOutcomeOfError(error)).toEqual(nothingToSay);
+    expect(compileOutcomeOfError(new Error("wrapped", { cause: error }))).toEqual(nothingToSay);
+  });
+
+  test("an error that was given no outcome has none, also when its causes form a circle", () => {
+    const error = new Error("the push failed");
+    addCompileOutcomeToError(error, undefined);
+    error.cause = new Error("the reason", { cause: error });
+    expect(compileOutcomeOfError(error)).toBeUndefined();
+    expect(compileOutcomeOfError("not an error")).toBeUndefined();
   });
 });
 

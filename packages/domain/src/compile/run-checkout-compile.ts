@@ -101,6 +101,15 @@ const OUTPUT_KEPT_CHARS = 64_000;
  */
 export const COMPILE_REPORT_FILE_ENV = "COMPILE_REPORT_FILE";
 
+/**
+ * Set by `session_update` for the merge and the dependency install it runs while it holds the
+ * user's uncommitted work in a stash. The compile that git's post-merge hook and the install's
+ * `prepare` script start (`src/hooks/compile-after-move.ts`) is then left out: a generated file it
+ * changed could be one the stash also holds, git would refuse to put the stash back, and the work
+ * would stay parked. `session_update` compiles itself once the stash is back.
+ */
+export const COMPILE_HELD_FOR_STASH_ENV = "COMPILE_AFTER_MOVE_HELD_FOR_STASH";
+
 /** What the compile reports to the process that started it. */
 export interface CompileReport {
   /** The sources left out because they could not be read. Empty when there are none. */
@@ -671,14 +680,36 @@ export function describeCompileOutcome(outcome: CheckoutCompileOutcome | undefin
   ];
 }
 
+/** The outcomes that `addCompileOutcomeToError` gave to errors. */
+const outcomeByError = new WeakMap<Error, CheckoutCompileOutcome>();
+
 /**
- * Puts a compile outcome that needs saying into the message of an error that is about to replace
- * the result which would have carried it. The error stays the error.
+ * Gives a compile outcome to an error that is about to replace the result which would have carried
+ * it. What needs saying goes into the message, and the outcome itself can be read back with
+ * `compileOutcomeOfError`, also when it says nothing. The error stays the error.
  */
 export function addCompileOutcomeToError(
   error: unknown,
   outcome: CheckoutCompileOutcome | undefined
 ): void {
+  if (!(error instanceof Error) || !outcome) return;
+  outcomeByError.set(error, outcome);
   const lines = describeCompileOutcome(outcome);
-  if (error instanceof Error && lines.length > 0) error.message += `\n\n${lines.join("\n")}`;
+  if (lines.length > 0) error.message += `\n\n${lines.join("\n")}`;
+}
+
+/**
+ * The outcome that `addCompileOutcomeToError` gave to this error or to one it was made from
+ * (`cause`), for a caller that goes on after the error and has a result of its own.
+ */
+export function compileOutcomeOfError(error: unknown): CheckoutCompileOutcome | undefined {
+  const seen = new Set<Error>();
+  let current = error;
+  while (current instanceof Error && !seen.has(current)) {
+    const outcome = outcomeByError.get(current);
+    if (outcome) return outcome;
+    seen.add(current);
+    current = current.cause;
+  }
+  return undefined;
 }

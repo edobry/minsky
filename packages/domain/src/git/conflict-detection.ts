@@ -126,6 +126,7 @@ export class ConflictDetectionService {
     options?: {
       skipIfAlreadyMerged?: boolean;
       autoResolveConflicts?: boolean;
+      env?: Record<string, string>;
     },
     deps?: ConflictDetectionDeps
   ): Promise<SmartUpdateResult> {
@@ -241,6 +242,12 @@ export class ConflictDetectionService {
     return analyzeBranchDivergenceImpl(repoPath, sessionBranch, baseBranch, this.deps);
   }
 
+  /** Runs a merge command, with variables added for it and for the git hooks it runs. */
+  private async runMerge(command: string, env: Record<string, string> | undefined): Promise<void> {
+    if (env) await this.deps.execAsync(command, { env: { ...process.env, ...env } });
+    else await this.deps.execAsync(command);
+  }
+
   async mergeWithConflictPrevention(
     repoPath: string,
     sourceBranch: string,
@@ -249,6 +256,7 @@ export class ConflictDetectionService {
       skipConflictCheck?: boolean;
       autoResolveDeleteConflicts?: boolean;
       dryRun?: boolean;
+      env?: Record<string, string>;
     }
   ): Promise<EnhancedMergeResult> {
     this.deps.log.debug("Enhanced merge with conflict prevention", {
@@ -293,7 +301,10 @@ export class ConflictDetectionService {
 
         try {
           // mt#1829: sourceBranch is operator/PR-controlled; quote it.
-          await this.deps.execAsync(`git -C ${qRepoPath} merge ${safeShellQuote(sourceBranch)}`);
+          await this.runMerge(
+            `git -C ${qRepoPath} merge ${safeShellQuote(sourceBranch)}`,
+            options?.env
+          );
 
           const afterHashResult = await this.deps.execAsync(`git -C ${qRepoPath} rev-parse HEAD`);
           const afterHash = afterHashResult?.stdout?.toString().trim() || "";
@@ -387,6 +398,7 @@ export class ConflictDetectionService {
     options?: {
       skipIfAlreadyMerged?: boolean;
       autoResolveConflicts?: boolean;
+      env?: Record<string, string>;
     }
   ): Promise<SmartUpdateResult> {
     this.deps.log.debug("Smart session update", {
@@ -450,8 +462,9 @@ export class ConflictDetectionService {
         // Base branch already fetched above; just fast-forward merge.
         // mt#1829: remoteBranch is operator-controlled (e.g., "origin/main"
         // but can be operator-passed); quote per mt#1742 pattern.
-        await this.deps.execAsync(
-          `git -C ${safeShellQuote(repoPath)} merge --ff-only ${safeShellQuote(remoteBranch)}`
+        await this.runMerge(
+          `git -C ${safeShellQuote(repoPath)} merge --ff-only ${safeShellQuote(remoteBranch)}`,
+          options?.env
         );
 
         return {
@@ -467,7 +480,7 @@ export class ConflictDetectionService {
           repoPath,
           remoteBranch,
           sessionBranch,
-          { autoResolveDeleteConflicts: options?.autoResolveConflicts }
+          { autoResolveDeleteConflicts: options?.autoResolveConflicts, env: options?.env }
         );
 
         return {

@@ -583,7 +583,8 @@ export interface SessionCommitResult {
    */
   resumedPush?: boolean;
   /**
-   * mt#6301: set when this commit finished a merge. What generating the files compiled from
+   * mt#6301: set when this commit finished a merge, or when the branch still held a merge commit
+   * that an earlier call made and did not push. What generating the files compiled from
    * `.minsky/` did afterwards; a failed compile is a warning here, never a failed commit.
    */
   compile?: CheckoutCompileOutcome;
@@ -602,6 +603,30 @@ export async function isMergeInProgress(
     return head.trim().length > 0;
   } catch {
     // intentional-swallow: git exits non-zero when there is no MERGE_HEAD, which is the answer.
+    return false;
+  }
+}
+
+/**
+ * Whether the branch holds a merge commit that `origin` does not have, as far as the remote-tracking
+ * refs say. Such a merge was made by an earlier call that did not get to its push (a gate refused
+ * it), and what the compile after it did was then only in that call's error.
+ */
+async function hasUnpushedMerge(
+  workdir: string,
+  gitService: Pick<GitServiceInterface, "execInRepository">
+): Promise<boolean> {
+  try {
+    const merge = await gitService.execInRepository(
+      workdir,
+      "git rev-list --merges --max-count=1 HEAD --not --remotes=origin"
+    );
+    return merge.trim().length > 0;
+  } catch (error) {
+    log.debug("Could not look for an unpushed merge commit; none is assumed", {
+      error: getLoggableErrorSummary(error),
+      workdir,
+    });
     return false;
   }
 }
@@ -685,6 +710,13 @@ export async function sessionCommit(
   // Resolve session to repo path at this boundary (needed for clean-tree check below)
   const workdir = await sessionProvider.getSessionWorkdir(params.session);
 
+  // mt#6301: the compile after a merge commit. Never throws: a failure is a warning in the outcome.
+  const compileAfterMerge = async (): Promise<CheckoutCompileOutcome> => {
+    const outcome = await compileWithoutThrowing(workdir, params.compileCheckout);
+    describeCompileOutcome(outcome).forEach((line) => log.cli(line));
+    return outcome;
+  };
+
   // mt#1522 / PR #963 R1 BLOCKING #5: marker cleanup must run on EVERY exit
   // path of sessionCommit (clean-tree early return, NothingToCommitError
   // early return, commit failure, CAS abort, push failure, success). Wrapping
@@ -726,6 +758,8 @@ export async function sessionCommit(
       // call on an otherwise-clean tree should complete the pending push
       // instead of silently reporting "nothing to commit" forever.
       if (!params.noFiles) {
+        // Read before the push, which makes the merge a pushed one.
+        const unpushedMerge = await hasUnpushedMerge(workdir, createGitService());
         const pending = await tryResumePendingPush(workdir, {
           session: params.session,
           tokenProvider,
@@ -737,7 +771,10 @@ export async function sessionCommit(
             session: params.session,
             pushed: pending.resumed.pushed,
           });
-          return pending.resumed;
+          return {
+            ...pending.resumed,
+            ...(unpushedMerge ? { compile: await compileAfterMerge() } : {}),
+          };
         }
         log.debug("Nothing to commit in session (clean working tree)", { session: params.session });
         return {
@@ -754,15 +791,18 @@ export async function sessionCommit(
       });
     }
 
-    // mt#6301: whether this commit finishes a merge, whether it has landed, and what the compile
-    // after it did. Kept outside the block below because its error path needs them.
-    let finishesMerge = false;
+    // mt#6301: whether this commit finishes a merge or follows one that was never pushed, whether
+    // it has landed, and what the compile after it did. Kept outside the block below because its
+    // error path needs them.
+    let followsMerge = false;
     let commitLanded = false;
     let compile: CheckoutCompileOutcome | undefined;
     try {
       // Commit changes using session-scoped git command
       // Read before the commit, which removes the sign of a merge in progress (mt#6301).
-      finishesMerge = await isMergeInProgress(workdir, createGitService());
+      followsMerge =
+        (await isMergeInProgress(workdir, createGitService())) ||
+        (await hasUnpushedMerge(workdir, createGitService()));
       let commitResult!: { commitHash: string; message: string };
       const commitTimeoutMs = params.commitTimeoutMs ?? DEFAULT_COMMIT_PHASE_TIMEOUT_MS;
       try {
@@ -1048,12 +1088,10 @@ export async function sessionCommit(
       // mt#6301: a merge that had conflicts is finished by this commit, and git runs no
       // post-merge hook for it, so the files compiled from `.minsky/` are generated here. After
       // the stash restore above, so that the compile cannot make that restore collide; what the
-      // compile changes is left uncommitted and named in the result. An ordinary commit moves the
-      // working tree nowhere and does not compile.
-      compile = finishesMerge
-        ? await compileWithoutThrowing(workdir, params.compileCheckout)
-        : undefined;
-      describeCompileOutcome(compile).forEach((line) => log.cli(line));
+      // compile changes is left uncommitted and named in the result. The same after a merge commit
+      // that an earlier call could not push, whose outcome no result carried. An ordinary commit
+      // moves the working tree nowhere and does not compile.
+      compile = followsMerge ? await compileAfterMerge() : undefined;
 
       // mt#4307 SC2: a failed pop is the PRIMARY outcome of this call, not a
       // secondary field beside a downstream error. The originating incident is
@@ -1151,10 +1189,10 @@ export async function sessionCommit(
       };
     } catch (error) {
       // mt#6301: an error after the merge commit has landed (the freshness check, the mass-deletion
-      // gate, a push that throws) replaces the result, and a retry finds a clean tree and no
-      // merge in progress, so it would never compile. Compile here if that has not happened yet,
-      // and say in the error what needs saying: a failure, or the files that were changed.
-      if (commitLanded && finishesMerge) {
+      // gate, a push that throws) replaces the result, and nobody has to retry. Compile here if
+      // that has not happened yet, and say in the error what needs saying: a failure, or the files
+      // that were changed.
+      if (commitLanded && followsMerge) {
         compile ??= await compileWithoutThrowing(workdir, params.compileCheckout);
         addCompileOutcomeToError(error, compile);
       }

@@ -22,10 +22,12 @@ import {
   type StashRestoreOutcome,
 } from "./session-stash-restore";
 import {
+  COMPILE_HELD_FOR_STASH_ENV,
   addCompileOutcomeToError,
   changedBetween,
   compileWithoutThrowing,
   describeCompileOutcome,
+  isMinskySourceCheckout,
   snapshotWithoutThrowing,
   withEarlierChanges,
   type CheckoutCompileOutcome,
@@ -159,7 +161,9 @@ export async function refreshDependenciesIfLockfileChanged(
   workdir: string,
   gitService: GitServiceInterface,
   preUpdateSha: string | undefined,
-  installDeps: DependencyInstallDeps = defaultDependencyInstallDeps
+  installDeps: DependencyInstallDeps = defaultDependencyInstallDeps,
+  /** Variables added to the environment of the root install, whose scripts may compile. */
+  installEnv?: Record<string, string>
 ): Promise<DependencyRefreshResult> {
   if (!preUpdateSha) {
     return { checked: false, changed: false, installed: false };
@@ -217,6 +221,7 @@ export async function refreshDependenciesIfLockfileChanged(
   const { success, error } = await installDeps.installDependencies(workdir, {
     quiet: false,
     packageManager: detectedManager,
+    ...(installEnv ? { env: installEnv } : {}),
   });
   if (!success) {
     installDeps.cli(
@@ -623,6 +628,14 @@ export async function updateSessionImpl(
 
       baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
 
+      // While the stash is held, the compile that the merge's git hook and the install's `prepare`
+      // script would start is left out: see `COMPILE_HELD_FOR_STASH_ENV`. Only where the explicit
+      // compile after the restore really runs, so that no checkout loses its compile.
+      const heldEnv =
+        didStash && isMinskySourceCheckout(workdir)
+          ? { [COMPILE_HELD_FOR_STASH_ENV]: "1" }
+          : undefined;
+
       // Use smart session update for enhanced conflict handling (only if not forced).
       // Route through deps.gitService so tests can inject a fake implementation.
       if (!force) {
@@ -633,6 +646,7 @@ export async function updateSessionImpl(
           {
             skipIfAlreadyMerged,
             autoResolveConflicts: autoResolveDeleteConflicts,
+            ...(heldEnv ? { env: heldEnv } : {}),
           }
         );
 
@@ -786,7 +800,7 @@ export async function updateSessionImpl(
       merged = true;
       try {
         const refresh = deps.refreshDependencies ?? refreshDependenciesIfLockfileChanged;
-        await refresh(workdir, deps.gitService, preUpdateSha);
+        await refresh(workdir, deps.gitService, preUpdateSha, undefined, heldEnv);
       } catch (refreshError) {
         log.debug("Dependency-refresh check failed unexpectedly", {
           error: getLoggableErrorSummary(refreshError),
