@@ -123,6 +123,9 @@ export function planChat(
   };
 }
 
+/** The plan is not the one the caller expected. Its message holds numbers only. */
+export class PlanChangedError extends Error {}
+
 export interface FillInOptions {
   execute: boolean;
   /** Only these chats. */
@@ -243,7 +246,7 @@ export async function fillInChats(
 
   if (!execute) return report;
   if (expectLines !== undefined && expectLines !== report.linesToInsert) {
-    throw new Error(
+    throw new PlanChangedError(
       `The plan inserts ${report.linesToInsert} line(s), not the ${expectLines} given with ` +
         `--expect-lines. Nothing was written. Run without --execute and compare.`
     );
@@ -318,6 +321,13 @@ async function main(argv: string[]): Promise<number> {
       );
     }
     return report.chatsFailed > 0 ? 1 : 0;
+  } catch (err) {
+    // A database error carries the statement and its values, which are chat contents:
+    // only its kind is printed. intentional-swallow: reported by the exit code
+    console.error(
+      err instanceof PlanChangedError ? err.message : `Stopped: ${(err as Error)?.name}`
+    );
+    return 1;
   } finally {
     await client.end({ timeout: 5 });
   }
