@@ -813,15 +813,15 @@ describe("AcpTransport.stop — session/close lifecycle (mt#4936 PR #3596 R1)", 
     transport.attach(spawnResult.proc, TEST_CWD, (event) => events.push(event));
     await waitFor(() => events.some((e) => e.kind === HARNESS_SESSION_DISCOVERED));
 
+    // The second call comes while the first is still at work: the first ends the agent's input
+    // once its close is answered, and nothing can be sent after that.
     transport.stop(proc);
-    await waitFor(() => seenRef.seen.some((f) => f.method === "session/close"));
-
     transport.stop(proc);
-    // Give any (incorrect) second round-trip a chance to land before asserting.
-    await new Promise((r) => setTimeout(r, 50));
+    await untilTrue(() => proc.stdin.readableEnded);
 
-    const closeFrames = seenRef.seen.filter((f) => f.method === "session/close");
-    expect(closeFrames).toHaveLength(1);
+    const sent = (method: string) => seenRef.seen.filter((f) => f.method === method);
+    expect(sent("session/cancel")).toHaveLength(1);
+    expect(sent("session/close")).toHaveLength(1);
   });
 
   test("sendUserTurn refuses after stop() — no session/prompt on a closed session", async () => {

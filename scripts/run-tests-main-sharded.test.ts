@@ -1187,7 +1187,8 @@ describe("printSlowReports", () => {
     writeFileSync(
       suite,
       `import { test } from "bun:test";\n` +
-        `test("waits", async () => { await Bun.sleep(300); }, 500);\n` +
+        // Its limit is only read back by the report below; the case ends by itself.
+        `test("waits", async () => { await Bun.sleep(300); }, 25_000);\n` +
         `test("returns", () => {});\n`
     );
     try {
@@ -1210,7 +1211,7 @@ describe("printSlowReports", () => {
         /name="waits"[^>]*? time="([^"]+)"/.exec(readTextFileSync(reportPath))?.[1]
       );
       expect(recorded).toBeGreaterThanOrEqual(0.29);
-      expect(printed[0]).toContain(`${recorded.toFixed(2)}s of`);
+      expect(printed[0]).toContain(`${recorded.toFixed(2)}s of 25s (own)`);
       expect(printed[1]).toContain("shard-1: no case timings (");
     } finally {
       rmSync(dir, { recursive: true, force: true });

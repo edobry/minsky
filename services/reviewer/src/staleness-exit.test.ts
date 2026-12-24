@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { filesThatRestart } from "@minsky/domain/deployment/restart-rule";
+import { clock } from "@minsky/shared/test-support/fake-clock";
 import {
   DISABLE_ENV_VAR,
   StalenessExit,
@@ -330,14 +331,29 @@ describe("StalenessExit: failing safe", () => {
     expect(h.watcher.disabledReason()).toBeNull();
   });
 
-  test("start runs the tick on a timer, and stop ends it", async () => {
-    const h = harness({ idlePollMs: 5 });
-    h.state.head = NEXT;
-    h.state.changed = [REVIEWER_FILE];
-    expect(h.watcher.start()).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(h.exits.length).toBe(1);
-    h.watcher.stop();
+  test("start runs the tick on a timer, and stop ends it", () => {
+    clock.useFakeTimers();
+    try {
+      const h = harness({ idlePollMs: 2_000 });
+      h.state.head = NEXT;
+      h.state.changed = [REVIEWER_FILE];
+      expect(h.watcher.start()).toBe(true);
+      clock.advanceTimersByTime(1_999);
+      expect(h.exits.length).toBe(0);
+      clock.advanceTimersByTime(1);
+      expect(h.exits.length).toBe(1);
+
+      const stopped = harness({ idlePollMs: 2_000 });
+      stopped.state.head = NEXT;
+      stopped.state.changed = [REVIEWER_FILE];
+      expect(stopped.watcher.start()).toBe(true);
+      stopped.watcher.stop();
+      clock.advanceTimersByTime(10_000);
+      expect(stopped.diffCalls).toEqual([]);
+      expect(stopped.exits).toEqual([]);
+    } finally {
+      clock.useRealTimers();
+    }
   });
 });
 
