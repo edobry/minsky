@@ -18,10 +18,9 @@ during reviewer iteration" pattern, which recurred across several tasks.
 2. Checks whether `origin/<branch>` exists — if not (fresh branch, not yet pushed), allows silently.
 3. Compares `origin/<branch>..origin/main`. If main has no new commits, allows silently.
 4. If main IS ahead, asks the question that actually matters: do those commits
-   touch anything this branch touches? `computeDiffOverlap` intersects `mainRef...branchRef`
-   (this branch's own diff) plus the working tree against `branchRef...mainRef` (main's new
-   changes). No intersection → **allow**, with a non-silent line saying the branch is behind
-   but disjoint. Intersection → block.
+   touch anything this branch touches? The branch side is what is pushed, what is committed and
+   not pushed, and the working tree (see "Diff-overlap predicate"). No shared file → **allow**,
+   with a non-silent line saying the branch is behind but disjoint. A shared file → block.
 5. Block message leads with the reason — the overlapping files (capped at 10), or the failed
    probe on the fail-closed path — then the diverging commit subjects and the remedy.
 
@@ -251,9 +250,29 @@ and found nothing. Conflating the two would make every no-op diff fail closed; c
 the other way would let a broken probe read as a pass. Budget exhaustion likewise falls back to
 the ahead-count block rather than allowing.
 
-**Working tree is included on the branch side.** At `session_commit` time the edit about to be
-committed is not in any committed range yet, but it is exactly the content at risk. Rename
-entries in `git status --porcelain` (`R  old -> new`) contribute the destination path.
+**The branch side has three parts.**
+
+- **Pushed:** `computeDiffOverlap` intersects `mainRef...branchRef`, the branch's own diff, with
+  `branchRef...mainRef`, main's new changes.
+- **Working tree:** at `session_commit` time the edit about to be committed is in no committed range
+  yet. It is read from `git status --porcelain -z -uall`, by column, so a first line that begins
+  with a space keeps its name whole. A rename contributes the new path, and a new file in a new
+  folder is listed by itself.
+- **Committed, not pushed:** `addPushOverlap` asks `findFilesSharedWithMain`, the function
+  `session_commit` asks before it pushes. It counts a file that the push sends, that is the
+  branch's own work, and that `origin/main` changed without HEAD containing that change. The hook
+  runs it from source (`packages/domain/src/git/push-overlap.ts`), so there is one rule.
+
+A probe that fails in any of the three blocks the call.
+
+**Not checked:**
+
+- A branch with no `origin/<branch>` yet is allowed without a comparison, and no marker is written,
+  so `session_commit` does not compare either.
+- A plain `git commit` or `git push`: the hook runs on the three Minsky tools only. In an agent's
+  shell another guard (`block-git-gh-cli`) refuses them. In a terminal nothing compares.
+- `session_commit` compares again only when main has moved since the marker. A call that this hook
+  allows is not checked a second time against the commits main already had.
 
 ### Two states, opposite remedies
 

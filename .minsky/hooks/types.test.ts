@@ -796,3 +796,16 @@ describe("typecheckRootsStateFile", () => {
     expect(typecheckRootsStateFile("s1", "a9")).toBe("/tmp/claude-typecheck-roots-s1-a9.txt");
   });
 });
+
+describe("exec helpers: trimmed output (mt#6382)", () => {
+  const printed = " M first.ts\n M second.ts\n";
+
+  test("stdout is trimmed unless the caller asks for it as printed", () => {
+    for (const run of [execSync, execWithPath]) {
+      const spawn = makeSpawnSyncRecorder({ stdout: printed });
+      const { spawnSyncImpl } = spawn;
+      expect(run(["git", "status"], { spawnSyncImpl }).stdout).toBe(printed.trim());
+      expect(run(["git", "status"], { spawnSyncImpl, rawStdout: true }).stdout).toBe(printed);
+    }
+  });
+});
