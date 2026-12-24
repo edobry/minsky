@@ -80,7 +80,7 @@ Block 3
 Make sure it is clear what the edit should be, and where it should be applied.
 Make edits to a file in a single edit_file call instead of multiple edit_file calls to the same file. The apply model can handle many distinct edits at once.
 
-PROVIDER UNAVAILABLE: if the model provider refuses or lacks its key the call fails; use session_search_replace or session_write_file instead.
+PROVIDER UNAVAILABLE: if the model provider refuses or lacks its key the call fails; use session_search_replace or session_write_file instead. The principal can enter the key, hidden, in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal.
 
 FAIL-CLOSED (mt#2400): editing an EXISTING file with content that has NO '// ... existing code ...' marker is REFUSED, because it would silently overwrite the whole file. For an intentional full rewrite, use session_write_file, or pass fullReplace=true.
 

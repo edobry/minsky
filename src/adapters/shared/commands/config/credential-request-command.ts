@@ -85,7 +85,7 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
   return defineCommand({
     id: "credentials.request",
     category: CommandCategory.CONFIG,
-    name: "credentials.request",
+    name: "request",
     description:
       "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; " +
       "resolves when the credential is present. Never accepts or returns the value. " +
@@ -325,7 +325,7 @@ export function createCredentialRequestStatusRegistration(container?: AppContain
   return defineCommand({
     id: "credentials.request-status",
     category: CommandCategory.CONFIG,
-    name: "credentials.request-status",
+    name: "request-status",
     description:
       "Check a credential request filed with credentials.request. Returns pending / satisfied / " +
       "declined / unanswered plus a status line. Never returns the credential. " +

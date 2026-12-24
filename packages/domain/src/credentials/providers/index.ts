@@ -13,6 +13,7 @@ import { claudeCodeTokenProvider } from "./claude-code-token";
 import { railwayProvider } from "./railway";
 import { googleProvider } from "./google";
 import { telegramProvider } from "./telegram";
+import { morphProvider } from "./morph";
 
 const REGISTRY: ReadonlyMap<string, CredentialProvider> = new Map([
   [supabaseProvider.id, supabaseProvider],
@@ -23,6 +24,7 @@ const REGISTRY: ReadonlyMap<string, CredentialProvider> = new Map([
   [railwayProvider.id, railwayProvider],
   [googleProvider.id, googleProvider],
   [telegramProvider.id, telegramProvider],
+  [morphProvider.id, morphProvider],
 ]);
 
 export const KNOWN_PROVIDER_IDS: readonly string[] = Array.from(REGISTRY.keys());
