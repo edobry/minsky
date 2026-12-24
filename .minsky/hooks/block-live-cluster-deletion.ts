@@ -11,14 +11,20 @@
  * two old database containers; the system, volume and container prunes; and
  * stopping or removing the backup's compose project.
  *
+ * Behind that exact reading stands one plain backstop: a command that still
+ * carries the words of a deletion together with a protected name or `--all`,
+ * outside single quotes, is refused too.
+ *
  * It reads the command text only. What it does not catch is listed in
  * `docs/architecture/hooks/block-live-cluster-deletion.md`.
  */
 
 import {
+  expandBraces,
   programIndex,
+  separateRedirects,
   shellPayloadOf,
-  tokenize,
+  spaceRedirects,
   withoutComments,
   withoutHeredocBodies,
 } from "./block-secret-file-read";
@@ -41,17 +47,62 @@ export interface ClusterDeletion {
   needsProfile: boolean;
 }
 
-/** A word as the program receives it: without quotes, escapes or a closing paren. */
-function bare(token: string): string {
-  return token.replace(/['"\\]/g, "").replace(/[)}]+$/, "");
+/** A word with its quotes and escapes resolved, as the program receives it. */
+function unquote(word: string): string {
+  let out = "";
+  let quote = "";
+  for (let i = 0; i < word.length; i++) {
+    const ch = word.charAt(i);
+    if (ch === quote) quote = "";
+    else if (quote === "'") out += ch;
+    else if (ch === "\\" && (quote === "" || /["\\$`]/.test(word.charAt(i + 1)))) {
+      out += word.charAt(++i);
+    } else if (quote === "" && (ch === '"' || ch === "'")) quote = ch;
+    else out += ch;
+  }
+  return out;
+}
+
+/** The words of one command, without its redirections. */
+function shellWords(segment: string): string[] {
+  const raw = splitOutsideQuotes(spaceRedirects(segment), (ch) => (/\s/.test(ch) ? 1 : 0));
+  return separateRedirects(raw).args.map(unquote);
+}
+
+/** The arguments a program receives: braces expanded, no closing paren of a subshell. */
+function argumentsOf(words: readonly string[]): string[] {
+  return words.flatMap(expandBraces).map((word) => word.replace(/[)}]+$/, ""));
 }
 
 interface Invocation {
   segment: string;
   program: string;
   args: string[];
-  tokens: string[];
+  words: string[];
   viaXargs: boolean;
+}
+
+/** The program a command runs, without its path, and where it stands. */
+function programAt(words: readonly string[]): { start: number; program: string } {
+  const start = programIndex([...words]);
+  const word = (words[start] ?? "").replace(/^[({`]+/, "").replace(/[)}]+$/, "");
+  return { start, program: word.slice(word.lastIndexOf("/") + 1) };
+}
+
+/** Command separators, and the same with parentheses and backticks. */
+const SEPARATORS = /^[\n;&|]$/;
+const INNER_SEPARATORS = /^[\n;&|()`]$/;
+
+/** The command without here-document bodies, comments, continuations and `2>&1`. */
+function commandText(command: string): string {
+  return withoutComments(withoutHeredocBodies(command))
+    .replace(/\\\n/g, " ")
+    .replace(/\d*>&[\d-]/g, " ")
+    .replace(/&>/g, " >");
+}
+
+function segmentsOf(text: string, separator: RegExp): string[] {
+  return splitOutsideQuotes(text, (ch) => (separator.test(ch) ? 1 : 0));
 }
 
 /**
@@ -59,26 +110,23 @@ interface Invocation {
  * separators, which keeps the words after a `$(…)` with their command, and once
  * also at parentheses and backticks, which finds the commands inside them.
  */
-function invocations(command: string): Invocation[] {
-  const text = withoutComments(withoutHeredocBodies(command)).replace(/\\\n/g, " ");
-  const separators = [/^[\n;&|]$/, /^[\n;&|()`]$/];
-  const found: Invocation[] = [];
-  for (const separator of separators) {
-    for (const segment of splitOutsideQuotes(text, (ch) => (separator.test(ch) ? 1 : 0))) {
-      const tokens = tokenize(segment);
-      const start = programIndex(tokens);
-      if (start === -1) continue;
-      const word = bare((tokens[start] ?? "").replace(/^[({`]+/, ""));
-      found.push({
-        segment,
-        program: word.slice(word.lastIndexOf("/") + 1),
-        args: tokens.slice(start + 1).map(bare),
-        tokens: tokens.slice(start),
-        viaXargs: tokens.slice(0, start).some((t) => bare(t).endsWith("xargs")),
-      });
-    }
-  }
-  return found;
+function invocations(text: string): Invocation[] {
+  return [SEPARATORS, INNER_SEPARATORS].flatMap((separator) =>
+    segmentsOf(text, separator).flatMap((segment) => {
+      const words = shellWords(segment);
+      const { start, program } = programAt(words);
+      if (start === -1) return [];
+      return [
+        {
+          segment,
+          program,
+          args: argumentsOf(words.slice(start + 1)),
+          words,
+          viaXargs: words.slice(0, start).some((w) => w.endsWith("xargs")),
+        },
+      ];
+    })
+  );
 }
 
 /** The words that are not options, skipping the values of `valueFlags`. */
@@ -171,12 +219,14 @@ const REMOVING_VERBS: ReadonlySet<string> = new Set(["rm", "remove", "stop", "ki
 function isProtectedContainer(name: string): boolean {
   const plain = name.replace(/^\//, "");
   return (
-    plain === CLUSTER || plain.startsWith(`${CLUSTER}-backup`) || OLD_DATABASES.includes(plain)
+    plain === CLUSTER ||
+    OLD_DATABASES.includes(plain) ||
+    [...BACKUP_PROJECTS].some((project) => plain.startsWith(`${project}-`))
   );
 }
 
 function isProtectedVolume(name: string): boolean {
-  return [CLUSTER, ...OLD_DATABASES].some((prefix) => name.startsWith(prefix));
+  return [CLUSTER, ...BACKUP_PROJECTS, ...OLD_DATABASES].some((prefix) => name.startsWith(prefix));
 }
 
 /** Each value of an option, given as `--flag value` or `--flag=value`. */
@@ -192,12 +242,12 @@ function valuesOf(args: readonly string[], flags: readonly string[]): string[] {
 }
 
 /** `compose down|stop|kill|rm` of the backup's project. A named other project passes. */
-function removesBackupProject(args: readonly string[], tokens: readonly string[]): boolean {
+function removesBackupProject(args: readonly string[], line: readonly string[]): boolean {
   const verb = words(args, COMPOSE_VALUE_FLAGS)[0] ?? "";
   if (verb !== "down" && !REMOVING_VERBS.has(verb)) return false;
   const named = [
     ...valuesOf(args, ["-p", "--project-name"]),
-    ...tokens.map((t) => /^COMPOSE_PROJECT_NAME=(.*)$/.exec(bare(t))?.[1] ?? "").filter(Boolean),
+    ...line.map((w) => /^COMPOSE_PROJECT_NAME=(.*)$/.exec(w)?.[1] ?? "").filter(Boolean),
   ];
   if (named.length > 0) return named.some((name) => BACKUP_PROJECTS.has(name));
   return valuesOf(args, ["-f", "--file"]).some(
@@ -232,10 +282,21 @@ function listsEveryContainer({ program, args }: Invocation): boolean {
   );
 }
 
+/** Where `compose` stands, past Docker's own options, or -1. */
+function composeAt(args: readonly string[]): number {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (DOCKER_VALUE_FLAGS.has(arg)) i++;
+    else if (!arg.startsWith("-")) return arg === "compose" ? i : -1;
+  }
+  return -1;
+}
+
 function dockerRefused(call: Invocation, everyContainerListed: boolean): boolean {
-  const { args, viaXargs } = call;
-  // The segment keeps the assignments in front of the program.
-  if (args[0] === "compose") return removesBackupProject(args.slice(1), tokenize(call.segment));
+  const { args, words: line, viaXargs } = call;
+  const compose = composeAt(args);
+  // The whole line keeps the assignments in front of the program.
+  if (compose !== -1) return removesBackupProject(args.slice(compose + 1), line);
   if (args.includes("--help")) return false;
   const { group, verb, targets } = dockerCommand(args);
   if (verb === "prune") return ["system", "volume", "container"].includes(group);
@@ -248,27 +309,75 @@ function dockerRefused(call: Invocation, everyContainerListed: boolean): boolean
   return viaXargs || targets.length === 0 || targets.some((t) => t.startsWith("$"));
 }
 
+/** The command text a shell or `eval` is given to run, or `null`. */
+function payloadOf(program: string, words: readonly string[]): string | null {
+  const rest = words.slice(programAt(words).start);
+  return program === "eval" ? rest.slice(1).join(" ") : shellPayloadOf(program, rest);
+}
+
+/** Programs whose arguments are text: they print it, search for it or commit it. */
+const TEXT_ONLY_PROGRAMS: ReadonlySet<string> = new Set(["echo", "printf", "grep", "rg", "git"]);
+
+const PROTECTED_NAME = new RegExp(
+  `(?<![\\w.-])(?:${CLUSTER}(?:-backup[\\w.-]*)?|minsky-backup[_-][\\w.-]+|` +
+    `${OLD_DATABASES.join("|")})(?![\\w./-])`
+);
+const EVERYTHING = /(?<!\S)--all(?:=true)?(?!\S)/;
+
+/** A segment without what stands in single quotes. Double quotes become blanks. */
+function outsideSingleQuotes(segment: string): string {
+  return segment.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, (part) =>
+    part.startsWith("'") ? " " : part.replace(/["\\]/g, " ")
+  );
+}
+
+/**
+ * The backstop for what the exact reading cannot follow (an unknown wrapper,
+ * `ssh`, `find -exec`): the words of a deletion and what it would hit, in one
+ * command. It does not ask which program runs them.
+ */
+function carriesDeletion(segment: string): boolean {
+  const words = shellWords(segment);
+  const { program } = programAt(words);
+  // A shell's own payload is read by itself.
+  if (TEXT_ONLY_PROGRAMS.has(program) || payloadOf(program, words) !== null) return false;
+  const text = outsideSingleQuotes(segment);
+  const has = (word: string) => new RegExp(`(?<![\\w.-])(?:${word})(?![\\w./-])`).test(text);
+  const deletes =
+    (has("minikube") && has("delete")) || (has("docker") && has("rm|remove|stop|kill|down|prune"));
+  return deletes && (PROTECTED_NAME.test(text) || EVERYTHING.test(text));
+}
+
 /** The first thing in the command that would delete the live cluster, or `null`. */
 export function findLiveClusterDeletion(command: string, depth = 0): ClusterDeletion | null {
-  const calls = invocations(command);
+  const text = commandText(command);
+  const calls = invocations(text);
   const everyContainerListed = calls.some(listsEveryContainer);
+  // What the exact reading has judged, so that the backstop does not judge it again.
+  const read = new Set<string>();
   for (const call of calls) {
-    const { segment, program, args, tokens } = call;
+    const { segment, program, args, words } = call;
     if (program === "minikube") {
+      read.add(segment);
       const verdict = minikubeVerdict(args);
       if (verdict) return { segment, ...verdict };
-    } else if (program === "docker") {
-      if (dockerRefused(call, everyContainerListed)) return { segment, needsProfile: false };
-    } else if (program === "docker-compose") {
-      if (removesBackupProject(args, tokenize(segment))) return { segment, needsProfile: false };
+    } else if (program === "docker" || program === "docker-compose") {
+      read.add(segment);
+      const refused =
+        program === "docker"
+          ? dockerRefused(call, everyContainerListed)
+          : removesBackupProject(args, words);
+      if (refused) return { segment, needsProfile: false };
     } else if (depth < MAX_NESTING) {
-      const payload =
-        program === "eval" ? tokens.slice(1).join(" ") : shellPayloadOf(program, tokens);
+      const payload = payloadOf(program, words);
       const nested = payload === null ? null : findLiveClusterDeletion(payload, depth + 1);
       if (nested) return nested;
     }
   }
-  return null;
+  const unread = segmentsOf(text, INNER_SEPARATORS).find(
+    (segment) => !read.has(segment) && carriesDeletion(segment)
+  );
+  return unread === undefined ? null : { segment: unread, needsProfile: false };
 }
 
 export function buildDenialReason({ segment, needsProfile }: ClusterDeletion): string {
@@ -278,7 +387,7 @@ export function buildDenialReason({ segment, needsProfile }: ClusterDeletion): s
     `Ask the Local production supervisor first, and ignore the advice of ` +
     `\`minikube profile list\`, which wrongly calls the live cluster an invalid profile.${
       needsProfile ? " To delete another cluster, name it: `minikube delete -p <name>`." : ""
-    }`
+    } If it is meant, the override is \`MINSKY_HOOK_OVERRIDE=${GUARD_NAME}\`.`
   );
 }
 

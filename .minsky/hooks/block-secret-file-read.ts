@@ -648,7 +648,7 @@ const READER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
 };
 
 /** Expand `{a,b}` the way the shell would, so each alternative is checked. */
-function expandBraces(path: string): string[] {
+export function expandBraces(path: string): string[] {
   const group = /\{([^{}]*,[^{}]*)\}/.exec(path);
   if (!group) return [path];
   const before = path.slice(0, group.index);
@@ -720,7 +720,7 @@ function resolveFrom(directory: string, path: string): string {
 }
 
 /** Put spaces around unquoted redirect operators, so `cat<file` tokenizes. */
-function spaceRedirects(stage: string): string {
+export function spaceRedirects(stage: string): string {
   let out = "";
   let quote: string | null = null;
   for (let i = 0; i < stage.length; i++) {
@@ -749,7 +749,7 @@ function spaceRedirects(stage: string): string {
 }
 
 /** Split a stage's tokens into arguments and the files fed to stdin. */
-function separateRedirects(tokens: string[]): { args: string[]; inputs: string[] } {
+export function separateRedirects(tokens: string[]): { args: string[]; inputs: string[] } {
   const args: string[] = [];
   const inputs: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -1820,7 +1820,7 @@ export function withoutHeredocBodies(command: string): string {
       continue;
     }
     kept.push(line);
-    const opened = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(line);
+    const opened = /(?<!<)<<(?!<)-?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(line);
     const fedToShell = /(^|[\s;&|(/])(bash|sh|zsh|dash|ksh)\b[^|;&]*<</.test(line);
     if (opened && !fedToShell) until = opened[2] ?? null;
   }

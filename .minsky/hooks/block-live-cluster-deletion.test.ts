@@ -91,6 +91,36 @@ const REFUSED: readonly string[] = [
   "docker compose -f deploy/minikube/backup.compose.yaml down -v",
   "docker-compose -f backup.compose.yaml kill",
   "COMPOSE_PROJECT_NAME=local-minsky-backup docker compose rm -sf",
+  // review: escaped quotes in a shell payload
+  'sh -c "echo \\"hello world\\" && minikube delete --all"',
+  'bash -lc "git commit -m \\"a b\\"; docker rm -f local-minsky"',
+  // review: a global option before compose
+  "docker --context desktop-linux compose -p local-minsky-backup down -v",
+  "docker -H unix:///x.sock compose -p local-minsky-backup stop",
+  // review: a here-string is not a here-document
+  "cat <<< yes\nminikube delete --all",
+  'cat <<< "abc"\ndocker rm -f local-minsky',
+  // review: attached redirects and brace lists
+  "docker rm -f local-minsky>/dev/null",
+  "docker stop local-minsky>/dev/null",
+  "docker rm -f minsky-audit-pg-closed>/dev/null 2>&1",
+  "docker rm -f 2>&1 local-minsky",
+  "minikube delete>/dev/null",
+  "docker system prune>/dev/null",
+  "docker rm -f minsky-audit-pg-{closed,before-minikube}",
+  "docker rm -f {local-minsky,other}",
+  // review: the backup project under its default name
+  "docker rm -f minsky-backup-backup-1",
+  "docker volume rm minsky-backup_scratch",
+  // the backstop: the words stand there, but the program is not read
+  "caffeinate -i minikube delete --all",
+  "sudo --user root minikube delete --all",
+  'env -S "minikube delete --all"',
+  'su -c "docker rm -f local-minsky"',
+  'ssh localhost "docker stop local-minsky"',
+  "find . -maxdepth 0 -exec docker rm -f local-minsky \\;",
+  'bash <<< "minikube delete --all"',
+  'x="$(docker rm -f local-minsky)"',
 ];
 
 const ALLOWED: readonly string[] = [
@@ -137,6 +167,24 @@ const ALLOWED: readonly string[] = [
   "bun deploy/minikube/install.ts remove --execute",
   "bun deploy/minikube/install.ts handback --execute",
   "kubectl --context local-minsky get pods",
+  'sh -c "echo \\"hello world\\" && minikube profile list"',
+  "cat <<< yes\nminikube profile list",
+  "docker logs local-minsky>/tmp/node.log",
+  "docker stop other>/dev/null 2>&1",
+  "docker rm -f pg-{one,two}",
+  "docker --context desktop-linux compose -p trial-backup down",
+  // ordinary work the backstop must leave alone
+  "minikube delete -p gitops-migrate && docker logs local-minsky",
+  "docker rm -f other && docker ps --all",
+  "docker rm -f $(docker ps --all -q --filter name=pg-test)",
+  "docker run --rm -v /tmp/local-minsky:/x alpine ls",
+  "docker compose -p trial -f /x/cluster/local-minsky/backup/compose.yaml down",
+  "docker stop pg-test; kubectl --context local-minsky get pods",
+  "sh -c 'echo docker rm local-minsky'",
+  'sh -c "echo docker rm local-minsky"',
+  'git commit -m "refuse docker rm local-minsky"',
+  'grep -rn "minikube delete --all" docs | head',
+  "which minikube docker",
 ];
 
 describe("findLiveClusterDeletion", () => {
@@ -168,6 +216,7 @@ describe("run", () => {
     expect(reason).toContain("Local production supervisor");
     expect(reason).toContain(PROFILE_LIST);
     expect(reason).toContain("invalid");
+    expect(reason).toContain("MINSKY_HOOK_OVERRIDE=block-live-cluster-deletion");
   });
 
   test("says nothing for a command it allows", () => {
