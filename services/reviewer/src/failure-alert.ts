@@ -47,7 +47,8 @@
  * Fail-open throughout: alerting is best-effort and must never affect a review.
  */
 
-import { and, eq, gt, ne } from "drizzle-orm";
+import { and, eq, gt, ne, notInArray } from "drizzle-orm";
+import { FAILED_REVIEW_CLASSES } from "./failed-review";
 import { log } from "./logger";
 import type { ReviewerDb } from "./db/client";
 import { webhookEventsTable } from "./db/schemas/webhook-events-schema";
@@ -438,6 +439,9 @@ async function fetchPriorFailures(
  * decides ownership: it records a failure only when `classifySubmissionError`
  * returns non-retryable, so a RETRYABLE submit failure writes no row and is
  * correctly still ours to alert on.
+ *
+ * The table's rows about reviews that failed before the submit are not such a claim: the
+ * breaker reports those only when it stops trying, so the failure itself is ours.
  */
 async function isOwnedByCircuitBreaker(
   db: ReviewerDb,
@@ -452,7 +456,8 @@ async function isOwnedByCircuitBreaker(
         eq(submissionFailuresTable.owner, coords.owner),
         eq(submissionFailuresTable.repo, coords.repo),
         eq(submissionFailuresTable.prNumber, coords.prNumber),
-        eq(submissionFailuresTable.headSha, headSha)
+        eq(submissionFailuresTable.headSha, headSha),
+        notInArray(submissionFailuresTable.errorClass, [...FAILED_REVIEW_CLASSES])
       )
     )
     .limit(1);
