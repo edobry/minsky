@@ -46,6 +46,7 @@ import {
   listedSchema,
   SCOPED_RULE_TOOL_NAMES,
   type ConnectorListing,
+  ASK_TOOLS_NEEDING_CALLER,
 } from "./connector-caller";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
@@ -362,9 +363,7 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   DISPATCH_RECOVER_TOOL_NAME,
   CALIBRATION_REVIEW_TOOL_NAME,
   ASKS_CREATE_TOOL_NAME,
-  "asks.list",
-  "asks.respond",
-  "asks.wait-for-response",
+  ...ASK_TOOLS_NEEDING_CALLER,
   CLAIMS_RELEASE_TOOL_NAME,
   WORK_PACKAGE_CLAIM_TOOL_NAME,
   WORK_PACKAGE_RELEASE_TOOL_NAME,
