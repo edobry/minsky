@@ -12,6 +12,7 @@ import { tmpdir } from "os";
 
 import { join } from "path";
 import { execSync } from "child_process";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 export interface TmpCleanGitRepoOptions {
   /** mkdtemp prefix (the directory is created under the OS tmpdir). */
@@ -25,7 +26,7 @@ export interface TmpCleanGitRepoOptions {
 /** Create a temp git repo with one empty initial commit (clean tree, no remote). */
 export async function makeTmpCleanGitRepo(options: TmpCleanGitRepoOptions): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), options.prefix));
-  const initCommand = options.branch ? `git init -b ${options.branch}` : "git init";
+  const initCommand = options.branch ? `git init -b ${safeShellQuote(options.branch)}` : "git init";
   execSync(initCommand, { cwd: dir, stdio: "ignore" });
   execSync("git config user.email test@example.com", { cwd: dir, stdio: "ignore" });
   execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
