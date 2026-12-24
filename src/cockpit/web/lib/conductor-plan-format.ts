@@ -1,0 +1,156 @@
+/**
+ * How the plan view writes times, spans, numbers and the reasons for "unknown".
+ *
+ * A time on the same calendar day as now is written without a day; within a few days it carries
+ * its weekday; further away it is a date. `timeZone` is the reader's zone (the browser's when
+ * left out); tests pass one so that their sentences do not depend on the machine.
+ */
+import type { WhenAt } from "./conductor-plan";
+
+export type Clock = { now: number; timeZone?: string };
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const FIVE_MINUTES = 5 * MINUTE;
+/** A range wider than this is written as a span, never as "about" its middle. */
+const WIDE_MS = 6 * HOUR;
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+function part(ms: number, clock: Clock, options: Intl.DateTimeFormatOptions): string {
+  const key = `${clock.timeZone ?? ""}|${JSON.stringify(options)}`;
+  let formatter = formatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", { ...options, timeZone: clock.timeZone });
+    formatters.set(key, formatter);
+  }
+  // Some engines put a narrow no-break space before AM and PM.
+  return formatter.format(ms).replace(/\u202f/g, " ");
+}
+
+export const clockTime = (ms: number, clock: Clock) =>
+  part(ms, clock, { hour: "numeric", minute: "2-digit" });
+export const dateOnly = (ms: number, clock: Clock) =>
+  part(ms, clock, { month: "short", day: "numeric" });
+const weekday = (ms: number, clock: Clock, width: "short" | "long") =>
+  part(ms, clock, { weekday: width });
+
+function dayIndex(ms: number, clock: Clock): number {
+  const [month = 1, day = 1, year = 1970] = part(ms, clock, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  })
+    .split("/")
+    .map(Number);
+  return Date.UTC(year, month - 1, day) / DAY;
+}
+
+/** Whether `ms` is at a calendar midnight where the reader is. */
+export const isMidnight = (ms: number, clock: Clock) =>
+  part(ms, clock, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) === "00:00";
+
+type DayKind = "today" | "weekday" | "date";
+function dayKind(ms: number, clock: Clock): DayKind {
+  const days = dayIndex(ms, clock) - dayIndex(clock.now, clock);
+  if (days === 0) return "today";
+  // A weekday names one day only this near: six days ahead, three back.
+  return days > 0 ? (days <= 6 ? "weekday" : "date") : days >= -3 ? "weekday" : "date";
+}
+const farDate = (ms: number, clock: Clock) =>
+  ms < clock.now ? `${dateOnly(ms, clock)}, ${clockTime(ms, clock)}` : dateOnly(ms, clock);
+
+/** "12:20 AM", "Thu 12:20 AM" or a date. */
+export function moment(ms: number, clock: Clock): string {
+  const kind = dayKind(ms, clock);
+  if (kind === "today") return clockTime(ms, clock);
+  if (kind === "date") return farDate(ms, clock);
+  return `${weekday(ms, clock, "short")} ${clockTime(ms, clock)}`;
+}
+
+/** "today at 12:20 AM", "Thursday at 12:20 AM" or a date. */
+export function momentLong(ms: number, clock: Clock): string {
+  const kind = dayKind(ms, clock);
+  if (kind === "today") return `today at ${clockTime(ms, clock)}`;
+  if (kind === "date") return farDate(ms, clock);
+  return `${weekday(ms, clock, "long")} at ${clockTime(ms, clock)}`;
+}
+
+/** "about 12:20 AM" or "Thu about 12:20 AM": the short form, as written on the picture. */
+export function about(ms: number, clock: Clock): string {
+  const kind = dayKind(ms, clock);
+  if (kind === "today") return `about ${clockTime(ms, clock)}`;
+  if (kind === "date") return `about ${dateOnly(ms, clock)}`;
+  return `${weekday(ms, clock, "short")} about ${clockTime(ms, clock)}`;
+}
+
+/** "today about 12:30 PM" or "Thursday about 12:20 AM": the form used in a sentence. */
+export function aboutLong(ms: number, clock: Clock): string {
+  const kind = dayKind(ms, clock);
+  if (kind === "today") return `today about ${clockTime(ms, clock)}`;
+  if (kind === "date") return `about ${dateOnly(ms, clock)}`;
+  return `${weekday(ms, clock, "long")} about ${clockTime(ms, clock)}`;
+}
+
+/** The middle of a range, on a five-minute mark: the one time a verdict or a label names. */
+export const midOf = (range: WhenAt) =>
+  Math.round((range.earliest + range.latest) / 2 / FIVE_MINUTES) * FIVE_MINUTES;
+export const isWide = (range: WhenAt) => range.latest - range.earliest > WIDE_MS;
+
+/** A forecast time as the range the read gave. */
+export function span(range: WhenAt, clock: Clock): string {
+  const { earliest, latest } = range;
+  if (earliest === latest) return moment(earliest, clock);
+  if (dayIndex(earliest, clock) !== dayIndex(latest, clock)) {
+    return `between ${moment(earliest, clock)} and ${moment(latest, clock)}`;
+  }
+  const times = `between ${clockTime(earliest, clock)} and ${clockTime(latest, clock)}`;
+  const kind = dayKind(earliest, clock);
+  if (kind === "today") return times;
+  return `${kind === "date" ? dateOnly(earliest, clock) : weekday(earliest, clock, "short")} ${times}`;
+}
+
+/** A wide range on the picture, where room is short: "Sat 5 AM to Mon 9 PM". */
+export function spanShort(range: WhenAt, clock: Clock): string {
+  const end = (ms: number) => {
+    const onTheHour = ms % HOUR === 0;
+    const time = onTheHour ? part(ms, clock, { hour: "numeric" }) : clockTime(ms, clock);
+    return dayKind(ms, clock) === "today" ? time : `${weekday(ms, clock, "short")} ${time}`;
+  };
+  return `${end(range.earliest)} to ${end(range.latest)}`;
+}
+
+/** "50 min", "3 h 20 min", "4 d 14 h". */
+export function duration(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / MINUTE));
+  const days = Math.floor(minutes / (24 * 60));
+  const hours = Math.floor((minutes % (24 * 60)) / 60);
+  const rest = minutes % 60;
+  if (days > 0) return hours > 0 ? `${days} d ${hours} h` : `${days} d`;
+  if (hours > 0) return rest > 0 ? `${hours} h ${rest} min` : `${hours} h`;
+  return `${rest} min`;
+}
+
+/** A number with at most one decimal. */
+export const num = (value: number) => String(Math.round(value * 10) / 10);
+export const pct = (value: number) => `${num(value)}%`;
+
+const REASONS: Record<string, string> = {
+  "readings-too-old": "the last reading is too old",
+  "history-unavailable": "the usage history can't be read",
+  "renewed-since-last-reading": "it renewed since the last reading",
+  "span-too-short": "the readings span too short a time",
+  "no-plan": "no plan is set",
+  "not-signed-in": "Claude Code isn't signed in on the computer running Minsky",
+  "untrusted-caller": "this device isn't verified as the owner of this cockpit",
+  "store-unavailable": "the plan store can't be read",
+  network: "the cockpit didn't answer",
+  denied: "this device isn't allowed to read it",
+  "missing-route": "this cockpit doesn't offer the plan read yet",
+  "http-error": "the cockpit answered with an error",
+  "empty-answer": "the cockpit's answer was empty or not JSON",
+  "unknown-shape": "the answer has a shape this page doesn't know",
+};
+
+/** A reason code in words. A code this page has never seen is shown as it came. */
+export const why = (reason: string) => REASONS[reason] ?? reason.replaceAll("-", " ");

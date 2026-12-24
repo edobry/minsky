@@ -1,6 +1,7 @@
 /**
- * Invented readings for the plan view's tests and pictures: one per state the read can give.
- * Every number, name and time in this file is made up.
+ * Invented readings for the plan view's tests and pictures: the parts they are built from, and
+ * the two states of the evening a planned reset is due. The other states are in
+ * `conductor-plan.states.fixtures.ts`. Every number, name and time in this file is made up.
  */
 import type {
   Known,
@@ -68,6 +69,18 @@ const noMoment = (reason: string): ResetMoment => ({
   rule: U(reason),
   ruleLevelPercent: 100,
 });
+const fableMoment = (when: When): ResetMoment => ({
+  when,
+  rule: K("fable-reaches-rule-level"),
+  ruleLevelPercent: 100,
+});
+const onPlan = (usedPercent: number, expectedPercent: number): PaceRead["verdict"] => ({
+  value: "on-plan",
+  usedPercent,
+  expectedPercent,
+  differencePoints: usedPercent - expectedPercent,
+  tolerancePoints: 3,
+});
 
 function forecast(o: {
   used: number;
@@ -126,20 +139,16 @@ const fableFirst: StatedPlan = {
   ],
 };
 const evenDays: StatedPlan = {
-  state: "active",
+  ...fableFirst,
   name: "Even days",
   why: "The same share of the week every day, with a part kept back.",
   strategy: "spread-evenly",
   ask: K("ask#102"),
-  setBy: "you",
   chosenAt: at(1, 11, 40),
   recordedAt: at(1, 11, 41),
-  validUntil: K(RENEWS),
   dailySharePoints: K(15),
   stopLinePercent: K(85),
   reservePoints: K(15),
-  tolerancePoints: 3,
-  priority: ["North", "East", "South", "West"],
   targets: [{ level: "shared-week", percent: 85, at: at(5, 0) }],
 };
 const summary = (
@@ -155,13 +164,13 @@ const summary = (
   ask: U("no-ask"),
   state,
 });
+const plansBeforeSwitch = [
+  summary("Even days", at(1, 11, 40), "active"),
+  summary("Four at full speed", at(0, 21, 20), "replaced"),
+];
 const plansAfterSwitch = [
   summary("Fable first", at(1, 23, 23), "active"),
   summary("Even days", at(1, 11, 40), "replaced"),
-  summary("Four at full speed", at(0, 21, 20), "replaced"),
-];
-const plansBeforeSwitch = [
-  summary("Even days", at(1, 11, 40), "active"),
   summary("Four at full speed", at(0, 21, 20), "replaced"),
 ];
 
@@ -254,47 +263,34 @@ const series = (shared: [number, number][]): PaceRead["series"] => [
   { level: "five-hour", points: [] },
 ];
 
-type Fixture = { now: number; read: PaceRead };
+export type Fixture = { now: number; read: PaceRead };
+const WINDOW_RENEWS = at(2, 1, 40);
+const WEEK_ENDS = range(at(2, 11, 30), at(2, 13, 0));
+const WITHOUT_RESET = scenario(range(at(2, 7, 30), at(2, 8, 30)));
 
 function tonight(): Fixture {
   const now = at(1, 23, 40);
-  const moment: ResetMoment = {
-    when: range(at(2, 0, 10), at(2, 0, 35)),
-    rule: K("fable-reaches-rule-level"),
-    ruleLevelPercent: 100,
-  };
-  const weekEnds = range(at(2, 11, 30), at(2, 13, 0));
+  const fableEmpty = range(at(2, 0, 10), at(2, 0, 30));
+  const moment = fableMoment(fableEmpty);
+  const paces: [PaceMeasure, PaceMeasure] = [pace(5, now), pace(2, now, 20 * HOUR)];
+  const fablePaces: [PaceMeasure, PaceMeasure] = [pace(15, now), pace(9, now, 20 * HOUR)];
   const read: PaceRead = {
     kind: "pace",
     assembledAt: now,
     plan: fableFirst,
     recentPlans: plansAfterSwitch,
-    verdict: {
-      value: "on-plan",
-      usedPercent: 61,
-      expectedPercent: 60,
-      differencePoints: 1,
-      tolerancePoints: 3,
-    },
+    verdict: onPlan(61, 60),
     levels: [
-      level("shared-week", 61, RENEWS, now, now, [pace(5, now), pace(2, now, 20 * HOUR)], weekEnds),
-      level(
-        "fable-week",
-        92,
-        RENEWS,
-        now,
-        now,
-        [pace(15, now), pace(9, now, 20 * HOUR)],
-        range(at(2, 0, 10), at(2, 0, 35))
-      ),
+      level("shared-week", 61, RENEWS, now, now, paces, WEEK_ENDS),
+      level("fable-week", 92, RENEWS, now, now, fablePaces, fableEmpty),
       level(
         "five-hour",
         41,
-        at(2, 1, 40),
+        WINDOW_RENEWS,
         now,
         now,
         [pace(8, now), noPace("too-few-readings")],
-        renewsFirst(at(2, 1, 40))
+        renewsFirst(WINDOW_RENEWS)
       ),
     ],
     endsFirst: K("fable-week"),
@@ -306,9 +302,9 @@ function tonight(): Fixture {
       fable: 92,
       todayLimit: K(64),
       stop: U(NONE),
-      paces: [pace(5, now), pace(2, now, 20 * HOUR)],
-      without: scenario(range(at(2, 7, 30), at(2, 8, 30))),
-      withReset: scenario(weekEnds),
+      paces,
+      without: WITHOUT_RESET,
+      withReset: scenario(WEEK_ENDS),
       moment,
     }),
     behindPlan: U("not-behind"),
@@ -322,38 +318,20 @@ function tonight(): Fixture {
 }
 
 function resetNow(): Fixture {
-  const base = tonight().read;
   const now = at(2, 0, 26);
-  const moment: ResetMoment = {
-    when: { state: "reached" },
-    rule: K("fable-reaches-rule-level"),
-    ruleLevelPercent: 100,
-  };
-  const weekEnds = range(at(2, 11, 30), at(2, 13, 0));
+  const moment = fableMoment({ state: "reached" });
+  const same = (perHour: number): [PaceMeasure, PaceMeasure] => [
+    pace(perHour, now),
+    pace(perHour, now),
+  ];
   const read: PaceRead = {
-    ...base,
+    ...tonight().read,
     assembledAt: now,
-    verdict: {
-      value: "on-plan",
-      usedPercent: 64,
-      expectedPercent: 64,
-      differencePoints: 0,
-      tolerancePoints: 3,
-    },
+    verdict: onPlan(64, 64),
     levels: [
-      level("shared-week", 64, RENEWS, now, now, [pace(4, now), pace(4, now)], weekEnds),
-      level("fable-week", 100, RENEWS, now, now, [pace(12, now), pace(12, now)], {
-        state: "reached",
-      }),
-      level(
-        "five-hour",
-        58,
-        at(2, 1, 40),
-        now,
-        now,
-        [pace(9, now), pace(9, now)],
-        renewsFirst(at(2, 1, 40))
-      ),
+      level("shared-week", 64, RENEWS, now, now, same(4), WEEK_ENDS),
+      level("fable-week", 100, RENEWS, now, now, same(12), { state: "reached" }),
+      level("five-hour", 58, WINDOW_RENEWS, now, now, same(9), renewsFirst(WINDOW_RENEWS)),
     ],
     today: today(2, 100, U(NONE), notKnown("no-daily-share")),
     course: fableCourse(64),
@@ -364,8 +342,8 @@ function resetNow(): Fixture {
       todayLimit: K(100),
       stop: U(NONE),
       paces: [pace(4, now)],
-      without: scenario(range(at(2, 7, 30), at(2, 8, 30))),
-      withReset: scenario(weekEnds),
+      without: WITHOUT_RESET,
+      withReset: scenario(WEEK_ENDS),
       moment,
     }),
     reset: unusedReset("now", 50, 14, moment),
@@ -376,34 +354,8 @@ function resetNow(): Fixture {
 }
 
 export const fixtureParts = {
-  at,
-  K,
-  U,
-  WEEK,
-  RENEWS,
-  HOUR,
-  range,
-  notKnown,
-  renewsFirst,
-  pace,
-  noPace,
-  level,
-  scenario,
-  noMoment,
-  forecast,
-  fableFirst,
-  evenDays,
-  summary,
-  plansAfterSwitch,
-  plansBeforeSwitch,
-  fableCourse,
-  evenCourse,
-  today,
-  roster,
-  unusedReset,
-  early,
-  slow,
-  series,
+  ...{ at, K, U, RENEWS, HOUR, range, notKnown, renewsFirst, pace, noPace, level, scenario },
+  ...{ noMoment, forecast, evenDays, summary, plansBeforeSwitch, fableCourse, evenCourse },
+  ...{ today, roster, unusedReset, early, slow, series, onPlan },
 };
-export type { Fixture };
 export const fableFixtures = { tonight: tonight(), resetnow: resetNow() };
