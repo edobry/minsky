@@ -39,7 +39,7 @@
     "start": "bun run src/cli.ts",
     "build": "bun scripts/build.ts",
     "build:aot": "bun scripts/build-aot.ts",
-    "check:native-types": "bun check --aot --no-script src/native-cli.ts",
+    "check:native-types": "bun scripts/build-aot.ts --check-types",
     "build:completion-manifest": "bun run scripts/build-completion-manifest.ts",
     "build:interceptor-catalog": "bun run scripts/build-interceptor-catalog.ts",
     "generate:dockerfile-workspace-copies": "bun run scripts/generate-dockerfile-workspace-copies.ts",

@@ -4,6 +4,7 @@
  *
  *   bun scripts/build-aot.ts [--outfile=<path>] [--verify]
  *   bun run build:aot
+ *   bun run check:native-types   (the build's type errors, without building)
  *
  * Requires Bun >= 1.5.0, whose experimental `bun build --compile --aot`
  * compiles JavaScript and TypeScript to machine code. Run this script WITH
@@ -84,6 +85,33 @@ interface NativeCommandOptions {
   assetDirectory: string;
 }
 
+/** The constants the native build substitutes. The type check takes the same names: a define
+ * can remove a branch, and a module only that branch imports, from what is checked. */
+function nativeDefineFlags(buildCommit: string, assetDirectory: string): string[] {
+  return [
+    "--define",
+    `MINSKY_NATIVE_BUILD_COMMIT:${JSON.stringify(buildCommit)}`,
+    "--define",
+    `MINSKY_NATIVE_ASSET_DIR:${JSON.stringify(assetDirectory)}`,
+  ];
+}
+
+/**
+ * The type errors of the native build, without building. The values stand in for a clean
+ * checkout's. `bun check` has no `--external`, so it also follows the packages in
+ * AOT_EXTERNALS, where an import that does not resolve fails the check.
+ */
+export function buildNativeTypeCheckCommand(bunPath: string): string[] {
+  return [
+    bunPath,
+    "check",
+    "--aot",
+    "--no-script",
+    ...nativeDefineFlags("0000000", ".minsky-native-assets-check"),
+    AOT_ENTRY,
+  ];
+}
+
 /** Both native launchers use the same runtime assets and externals. */
 export function buildNativeCommand(opts: NativeCommandOptions): string[] {
   return [
@@ -92,10 +120,7 @@ export function buildNativeCommand(opts: NativeCommandOptions): string[] {
     "--compile",
     ...(opts.mode === "aot" ? ["--aot"] : []),
     "--env=disable",
-    "--define",
-    `MINSKY_NATIVE_BUILD_COMMIT:${JSON.stringify(opts.buildCommit ?? "")}`,
-    "--define",
-    `MINSKY_NATIVE_ASSET_DIR:${JSON.stringify(opts.assetDirectory)}`,
+    ...nativeDefineFlags(opts.buildCommit ?? "", opts.assetDirectory),
     `--asset=${opts.assetDirectory}`,
     `--outfile=${opts.outfile}`,
     ...AOT_EXTERNALS.flatMap((pkg) => ["--external", pkg]),
@@ -299,7 +324,9 @@ function cleanBuildCommit(repoRoot: string): string {
 }
 
 async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const checkTypes = argv.length === 1 && argv[0] === "--check-types";
+  const args = parseArgs(checkTypes ? [] : argv);
   if (!meetsMinimumVersion(Bun.version, MIN_AOT_BUN_VERSION)) {
     console.error(
       `AOT compilation needs Bun >= ${MIN_AOT_BUN_VERSION}; this is Bun ${Bun.version}.\n` +
@@ -309,6 +336,16 @@ async function main(): Promise<void> {
   }
 
   const repoRoot = resolve(import.meta.dir, "..");
+  if (checkTypes) {
+    const check = Bun.spawnSync(buildNativeTypeCheckCommand(process.execPath), {
+      cwd: repoRoot,
+      timeout: BUILD_TIMEOUT_MS,
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    // A check killed at the timeout has no exit code, which must not read as a pass.
+    process.exit(check.exitCode ?? 1);
+  }
   // Capture before creating the output parent or staging artifacts. Custom
   // output directories inside the checkout may not be gitignored.
   const buildCommit = cleanBuildCommit(repoRoot);

@@ -25,7 +25,8 @@
  * from path segments rather than one string literal) so it is not eagerly
  * inlined into the `dist/minsky.js` bundle graph. The native compile
  * (`build:aot`) resolves it all the same, so that executable type-checks and
- * takes in the declaration files and the hook sources they reach (mt#6326).
+ * takes in the declaration files and whichever hook sources they reach are on
+ * disk (mt#6326; the server image leaves most of them out).
  * Wrapped in try/catch so a
  * context where the source tree is unavailable (or the import otherwise
  * fails) degrades gracefully to the pre-mt#3716 behavior — the static
