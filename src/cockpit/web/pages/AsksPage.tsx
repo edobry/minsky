@@ -3,10 +3,10 @@
  *
  * Console altitude (/product-thinking): every pending ask is answerable FROM
  * THIS SURFACE — inline typed actions (the ask's own options, or
- * Approve/Deny, plus Defer) reuse the same resolve/defer endpoints the
+ * Approve/Deny) reuse the same resolve endpoint the
  * detail page drives; row expansion shows the full question + option
- * descriptions so the common decision needs no navigation. Escalate and the
- * full context live on /ask/:id (the "open" affordance per row).
+ * descriptions so the common decision needs no navigation. The
+ * full context lives on /ask/:id (the "open" affordance per row).
  *
  * Unit-of-work bundles (agent-inbox pattern, mt#2882): asks sharing kind +
  * work anchor (parentTaskId — mt#N / gh#N) render as ONE decision group with
@@ -39,7 +39,6 @@ import { entityToPath } from "../lib/entity-codec";
 import { useMutation, useQuery, useQueryClient, useMutationState } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { Button } from "../components/ui/button";
-import { PendingButton } from "../components/PendingButton";
 import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
@@ -65,8 +64,8 @@ import {
   fetchAsksScoped,
   fetchTerminalAsks,
   resolveAsk,
-  deferAsk,
   AskActionFailure,
+  SAVING_ANSWER_WORDS,
   mayHaveBeenRecorded,
   composeResolvePayload,
   kindStyle,
@@ -118,7 +117,7 @@ type Filters = {
 const INLINE_ACTION_KEY = "asks-inline-action";
 
 type ResolveVariables = { ask: AskItem; optionLetter: string };
-type ActionVariables = { ask: AskItem; scope: string | null; optionLetter?: string };
+type ActionVariables = ResolveVariables & { scope: string | null };
 
 function useInlineAskActions() {
   // Which project's list a request was sent from: only that list can lose the
@@ -149,7 +148,7 @@ function useInlineAskActions() {
 
   const resolveMutation = useMutation({
     mutationKey: [INLINE_ACTION_KEY, "resolve"],
-    mutationFn: ({ ask, optionLetter }: ResolveVariables & { scope: string | null }) =>
+    mutationFn: ({ ask, optionLetter }: ActionVariables) =>
       resolveAsk(ask.id, composeResolvePayload(ask, optionLetter, "inbox")),
     onSuccess: (_data, { ask }) => {
       // Only a sent answer is forgotten; a failed one keeps its choice (mt#5804).
@@ -160,16 +159,8 @@ function useInlineAskActions() {
     onSettled: (_data, _error, { ask }) => inFlight.current.delete(ask.id),
   });
 
-  const deferMutation = useMutation({
-    mutationKey: [INLINE_ACTION_KEY, "defer"],
-    mutationFn: ({ ask }: ActionVariables) => deferAsk(ask.id),
-    onSuccess: settle,
-    onError: onFailure,
-    onSettled: (_data, _error, { ask }) => inFlight.current.delete(ask.id),
-  });
-
   /**
-   * Every inline action's state, read from the mutation cache (mt#4503,
+   * Every inline answer's state, read from the mutation cache (mt#4503,
    * mt#5804). Per ask, because a choice can be sent on one row while another
    * row's request is still out, and `useMutation` only reports the newest.
    */
@@ -191,7 +182,7 @@ function useInlineAskActions() {
 
   return {
     choices,
-    /** The action in flight on this ask, and which option it carries. */
+    /** The answer in flight on this ask, and which option it carries. */
     actingOn(askId: string): { optionLetter?: string } | null {
       const send = latest.get(askId);
       return send?.status === "pending" ? send : null;
@@ -204,11 +195,6 @@ function useInlineAskActions() {
       if (inFlight.current.has(variables.ask.id)) return;
       inFlight.current.add(variables.ask.id);
       resolveMutation.mutate({ ...variables, scope: selectedSlug });
-    },
-    defer(ask: AskItem) {
-      if (inFlight.current.has(ask.id)) return;
-      inFlight.current.add(ask.id);
-      deferMutation.mutate({ ask, scope: selectedSlug });
     },
     /** Asks this list no longer holds, whose last action may have been recorded. */
     leftPending(pending: AskItem[]): AskItem[] {
@@ -257,7 +243,7 @@ function RequestorCell({
 // Option labels are producer-supplied and routinely 40-60 chars ("[a] GitHub
 // Actions migrate-on-merge (recommended)"), so this bar CANNOT share the
 // title line: three of them need ~860px against a row width of ~970px, which
-// is what pushed Defer and the open-detail affordance off-screen and squeezed
+// is what pushed the open-detail affordance off-screen and squeezed
 // the title button to zero width (mt#3246). It wraps within its own band
 // instead, and each label is width-capped with the full text on hover so one
 // pathological label can't reintroduce the overflow.
@@ -271,7 +257,7 @@ const ACTION_LABEL_CLASSES =
 /**
  * Choosing an option sends nothing; the send control under the band does
  * (mt#5804). That control takes its own full line, so appearing does not move
- * the options. Defer settles nothing and stays one tap.
+ * the options.
  */
 function InlineActionBar({
   ask,
@@ -290,48 +276,27 @@ function InlineActionBar({
   const failure = actions.failureOf(ask.id);
   const chosen = actions.choices.chosen(ask);
 
-  const options = inline.flatMap((a) =>
-    a.action === "resolve"
-      ? [
-          {
-            letter: a.optionLetter ?? "A",
-            name: stripOptionLetterPrefix(a.label),
-            title: optionTitle(ask, a),
-            content: (
-              <span className="min-w-0 [overflow-wrap:anywhere] [@container_(min-width:56rem)]:truncate">
-                {stripOptionLetterPrefix(a.label)}
-              </span>
-            ),
-          },
-        ]
-      : []
-  );
+  const options = inline.map((a) => ({
+    letter: a.optionLetter,
+    name: stripOptionLetterPrefix(a.label),
+    title: optionTitle(ask, a),
+    content: (
+      <span className="min-w-0 [overflow-wrap:anywhere] [@container_(min-width:56rem)]:truncate">
+        {stripOptionLetterPrefix(a.label)}
+      </span>
+    ),
+  }));
 
   const layout = (group: ReactNode) => (
     <div data-testid="inline-ask-bar" className="flex min-w-0 flex-wrap items-center gap-1">
       {group}
-      {inline
-        .filter((a) => a.action === "defer")
-        .map((a) => (
-          <PendingButton
-            key={a.label}
-            size="sm"
-            variant="ghost"
-            className="h-6 flex-shrink-0 px-2 text-xs"
-            pending={acting !== null && acting.optionLetter === undefined}
-            disabled={pending}
-            onClick={() => actions.defer(ask)}
-          >
-            {a.label}
-          </PendingButton>
-        ))}
     </div>
   );
 
   const status =
     acting !== null ? (
       <p role="status" className="text-xs text-muted-foreground" data-testid="inline-ask-status">
-        {acting.optionLetter === undefined ? "Deferring…" : "Saving your response…"}
+        {SAVING_ANSWER_WORDS}
       </p>
     ) : failure !== null ? (
       <div data-testid="inline-ask-error">
@@ -362,7 +327,7 @@ function InlineActionBar({
  *  normalized label, matching what the button shows — the tooltip's job is to
  *  un-truncate the visible text, not to reintroduce a stripped prefix. */
 function optionTitle(ask: AskItem, a: InlineAction): string {
-  const description = ask.options?.[(a.optionLetter ?? "A").charCodeAt(0) - 65]?.description;
+  const description = ask.options?.[a.optionLetter.charCodeAt(0) - 65]?.description;
   const label = stripOptionLetterPrefix(a.label);
   return description ? `${label} — ${description}` : label;
 }
@@ -581,7 +546,7 @@ function AskRow({
             <button
               type="button"
               aria-label={`Open ask ${ask.shortId ?? ask.id}`}
-              title="Full detail (context, escalate)"
+              title="Full detail (context, discussion)"
               onClick={() => navigate(`/ask/${encodeURIComponent(ask.id)}`)}
               className="flex-shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
@@ -593,7 +558,7 @@ function AskRow({
 
       {/* Consequence + actions share one band, consequence FIRST: what the
           decision does is read before it is taken. Short action sets (Approve
-          / Deny / Defer) sit on the consequence's line, so a row that already
+          / Deny) sit on the consequence's line, so a row that already
           fit keeps its two-line height; a long option set wraps beneath it
           rather than overflowing the card (mt#3246). */}
       {!expanded && (

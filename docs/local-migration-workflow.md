@@ -79,7 +79,12 @@ lost ledger, not a first installation, and the rule applies.
 
 - **One run at a time.** A run takes a lock in the database. A second run waits for the
   first, 10 seconds longer than a run may take, then finds nothing to do and ends with
-  success. If the lock is still held then, it gives up with a message.
+  success. If the lock is still held then, it gives up with a message. While it waits it
+  holds no lock on any table, so it cannot block the run that it waits for. How long a
+  run may take is read from the asks before the wait. If the running migration holds the
+  asks table itself, the second run waits until that run has ended and reads then. If
+  some other session holds the asks table and no run holds the lock, the second run
+  gives that up after the usual wait (70 seconds) and goes on.
 - **Limits.** A statement waits at most 5 seconds for a table that another session holds;
   the run is then tried again, up to three times. The whole run may take 60 seconds from
   the moment it holds the lock, all tries together. At a limit nothing stays changed. The server counts the remaining time for each statement, so a piece of a file that holds several statements can end after the limit; the run is then undone as well. An

@@ -5,8 +5,8 @@
  * /tasks/:id, /session/:id, /agents/:id). Retires AsksPage's local-state
  * full-page swap: the ask is addressed by URL and opens as a tab.
  *
- * Settle convention (PR #1668 R1): asks are CONSUMABLE — resolving,
- * deferring, or escalating removes the ask from the pending set, so the
+ * Settle convention (PR #1668 R1): asks are CONSUMABLE — an answer removes
+ * the ask from the pending set, so the
  * entity this tab addresses ceases to exist. On settle the page therefore
  * closes its own tab and returns to /asks (via closeTab's navigateTo), in
  * the same single navigation. This intentionally diverges from durable
@@ -33,10 +33,7 @@ import {
   AskDetail,
   fetchAskById,
   resolveAsk,
-  deferAsk,
-  escalateAsk,
   AskNotFoundError,
-  AskActionError,
   AskActionFailure,
   isReplyLost,
   mayHaveBeenRecorded,
@@ -81,13 +78,11 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
   const { closeTab } = useTabs();
   const queryClient = useQueryClient();
 
-  // Set when a request fails and the server may have acted all the same, until
-  // the next action starts.
+  // Set when an answer fails and the server may have recorded it all the same,
+  // until the next one is sent.
   const [unsettled, setUnsettled] = useState<Error | null>(null);
   const replyLost = isReplyLost(unsettled);
-  // Only an answer changes what a read returns: Defer and Escalate change
-  // nothing on the server, so reading again could not show what became of them.
-  const awaitingAnswer = unsettled instanceof AskActionError && unsettled.action === "resolve";
+  const awaitingAnswer = unsettled !== null;
 
   const query = useQuery<AskItem, Error>({
     queryKey: ["asks", askId],
@@ -127,7 +122,7 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
     [ask]
   );
 
-  // True while an answer, a defer or an escalate is on the wire. A ref, because
+  // True while an answer is on the wire. A ref, because
   // TanStack publishes `isPending` a tick late and a second tap can arrive
   // before it does.
   const sendingRef = useRef(false);
@@ -143,17 +138,12 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
     void queryClient.invalidateQueries({ queryKey: ["attention"] });
   }
 
-  /** The one way a request leaves this page: Send, Confirm, Defer and Escalate
-   * all come through here, so a tap on any of them blocks the rest (mt#6017).
-   * Each mutation keeps its error until it runs again, so all three are cleared
-   * here: the error on screen is then the last action's own (mt#6032). */
+  /** The one way an answer leaves this page: Send and Confirm both come through
+   * here, so a tap on either blocks the other (mt#6017). */
   function sendOnce(send: () => void): void {
     if (sendingRef.current) return;
     sendingRef.current = true;
     setUnsettled(null);
-    resolveMutation.reset();
-    deferMutation.reset();
-    escalateMutation.reset();
     send();
   }
 
@@ -185,22 +175,8 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
     sendOnce(() => resolveMutation.mutate({ target, optionLetter, resolvedIn }));
   }
 
-  const deferMutation = useMutation({
-    mutationFn: (targetId: string) => deferAsk(targetId),
-    onSuccess: settle,
-    onError: onFailure,
-    onSettled: release,
-  });
-
-  const escalateMutation = useMutation({
-    mutationFn: (targetId: string) => escalateAsk(targetId),
-    onSuccess: settle,
-    onError: onFailure,
-    onSettled: release,
-  });
-
   /**
-   * Which control is mid-request, derived from the mutations themselves
+   * Which answer is mid-request, derived from the mutation itself
    * (mt#4503).
    *
    * The page used to carry `const [resolving, setResolving] = useState(false)`
@@ -226,17 +202,9 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
   const resolveVars = resolveMutation.variables;
 
   const acting: AskActionInFlight | null =
-    resolveMutation.isPending && resolveVars
-      ? { kind: "resolve", optionLetter: resolveVars.optionLetter }
-      : deferMutation.isPending
-        ? { kind: "defer" }
-        : escalateMutation.isPending
-          ? { kind: "escalate" }
-          : null;
+    resolveMutation.isPending && resolveVars ? { optionLetter: resolveVars.optionLetter } : null;
 
-  // At most one of the three holds an error: `sendOnce` clears them all.
-  const actionError =
-    resolveMutation.error ?? deferMutation.error ?? escalateMutation.error ?? null;
+  const actionError = resolveMutation.error;
 
   return (
     <div className="p-4 max-w-3xl mx-auto w-full">
@@ -287,8 +255,6 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
         <AskDetail
           ask={ask}
           onResolve={(target, optionLetter) => sendAnswer(target, optionLetter)}
-          onDefer={(target) => sendOnce(() => deferMutation.mutate(target.id))}
-          onEscalate={(target) => sendOnce(() => escalateMutation.mutate(target.id))}
           acting={acting}
           actionError={actionError}
           onClose={() => navigate("/asks")}
