@@ -256,6 +256,8 @@ export interface ExecInjection {
 export interface ExecOptions extends ExecInjection {
   cwd?: string;
   timeout?: number;
+  /** Return stdout as printed. Set it for output that is read by column, such as `status`. */
+  rawStdout?: boolean;
 }
 
 const realSpawnSync: SpawnSyncImpl = (cmd, options) => Bun.spawnSync(cmd, options);
@@ -289,7 +291,7 @@ function execInjection(options?: ExecInjection): ExecInjection {
  */
 function safeSpawnSync(
   cmd: string[],
-  options: { cwd?: string; timeout?: number; env?: SpawnEnv } & ExecInjection
+  options: { cwd?: string; timeout?: number; rawStdout?: boolean; env?: SpawnEnv } & ExecInjection
 ): ExecResult {
   const spawnSyncImpl = options.spawnSyncImpl ?? realSpawnSync;
   const onDegraded = options.onDegraded ?? ((message: string) => console.error(message));
@@ -309,9 +311,10 @@ function safeSpawnSync(
     // false`) for any of those other signals. `exitCode === null` alone is
     // the reliable "did not exit normally" signal.
     const timedOut = result.exitCode === null;
+    const stdout = result.stdout.toString();
     return {
       exitCode: result.exitCode ?? 1,
-      stdout: result.stdout.toString().trim(),
+      stdout: options.rawStdout ? stdout : stdout.trim(),
       stderr: result.stderr.toString().trim(),
       timedOut,
     };
@@ -484,6 +487,7 @@ export function execSync(cmd: string[], options?: ExecOptions): ExecResult {
   return safeSpawnSync(resolveGitCommand(cmd), {
     cwd: options?.cwd,
     timeout: options?.timeout,
+    rawStdout: options?.rawStdout,
     ...execInjection(options),
   });
 }
@@ -528,6 +532,7 @@ export function execWithPath(cmd: string[], options?: ExecOptions): ExecResult {
     // FALLBACK, not a forced cap, and has been this helper's default since before this
     // refactor. `execSync` deliberately has no default — it is the plain wrapper.
     timeout: options?.timeout ?? 10000,
+    rawStdout: options?.rawStdout,
     env: {
       MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT: HOOK_MINSKY_CLI_PG_CONNECT_TIMEOUT_SEC,
       ...process.env,
