@@ -11,7 +11,8 @@ import {
   getErrorMessageWithCause,
   getLoggableErrorSummary,
 } from "@minsky/domain/errors/index";
-import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
+import type { StalenessDetector } from "./staleness-detector";
+import { watchHead, type CompileOnHeadMove } from "./compile-on-head-move";
 import { callLimitMs } from "./call-limits";
 import { waitForRunningCalls, type RunningCall } from "./restart-wait";
 // mt#4938 PR #3615 R2 (CI): a VALUE import here (`createProdStateTouchRefresherForProvider`)
@@ -541,6 +542,7 @@ export class MinskyMCPServer {
   private resources: Map<string, ResourceDefinition> = new Map();
   private prompts: Map<string, PromptDefinition> = new Map();
   private stalenessDetector: StalenessDetector;
+  private compileOnHeadMove: CompileOnHeadMove;
   private diag: DiagnosticCapture;
   private container: AppContainerInterface | undefined;
   /**
@@ -870,10 +872,11 @@ export class MinskyMCPServer {
     }
 
     // Initialize staleness detector to warn when server code is outdated
-    this.stalenessDetector = new StalenessDetector(
-      this.projectContext.repositoryPath || process.cwd()
-    );
-    setProcessStalenessDetector(this.stalenessDetector);
+    // The detector's look at HEAD also starts the compile of this checkout when a compile input
+    // changed. The compile is listed among the running work, so a restart waits for it.
+    // `watchHead` also makes the detector the one `/health` reports on.
+    const checkout = this.projectContext.repositoryPath || process.cwd();
+    [this.stalenessDetector, this.compileOnHeadMove] = watchHead(checkout, this.inFlightRequests);
 
     // mt#1645: disconnect/reconnect cadence tracker. Server name is the
     // MCP server name as configured (e.g. "Minsky MCP Server", "minsky",
@@ -1880,6 +1883,10 @@ export class MinskyMCPServer {
               },
               ...(enrichmentBlock ? [enrichmentBlock] : []),
               ...(wakeBlock ? [wakeBlock] : []),
+              // A compile of this checkout that failed after HEAD moved is said once, on the
+              // next response that goes out, with the command to run by hand. Its own block,
+              // so the tool's result stays what the tool returned.
+              ...this.compileOnHeadMove.warningBlocks(),
             ],
           };
         } catch (error) {

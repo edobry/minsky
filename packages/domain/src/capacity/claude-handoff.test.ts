@@ -14,9 +14,15 @@ import {
   resolveHandoffCaller,
   type ClaudeHandoffDeps,
   type ClaudeHandoffInput,
-  type HandoffDependencyOutcome,
   type HandoffSession,
+  type HandoffStartedSession,
 } from "./claude-handoff";
+import {
+  compileWarning,
+  MANUAL_COMPILE_COMMAND,
+  NOT_A_MINSKY_CHECKOUT,
+  type CheckoutCompileOutcome,
+} from "../compile/run-checkout-compile";
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
 const R_UNVERIFIED = "session-unverified";
@@ -62,10 +68,7 @@ function harness(
     dependenciesReady?: boolean;
     lastActivityMs?: number | null;
     activityError?: string;
-    startImpl?: (
-      taskId: string,
-      h: Harness
-    ) => Promise<{ sessionId: string; dependencies?: HandoffDependencyOutcome }>;
+    startImpl?: (taskId: string, h: Harness) => Promise<HandoffStartedSession>;
     env?: NodeJS.ProcessEnv;
   } = {}
 ): Harness {
@@ -627,6 +630,57 @@ describe("prepareClaudeHandoff — partial success and clean machine output", ()
     // The whole result round-trips through JSON: clean machine output.
     expect(JSON.parse(JSON.stringify(result))).toEqual(result);
     expect(result.prompt).not.toContain("Installing dependencies");
+  });
+});
+
+describe("prepareClaudeHandoff — the compile of a freshly started workspace", () => {
+  function startedWith(compile: CheckoutCompileOutcome) {
+    return harness({
+      startImpl: async (taskId, hh) => {
+        hh.sessions.set(taskId, {
+          sessionId: SESSION_ID,
+          taskId,
+          status: SessionStatus.CREATED,
+        });
+        return { sessionId: SESSION_ID, compile };
+      },
+    });
+  }
+
+  test("a compile that failed in the start is a warning on a prepared handoff", async () => {
+    const compile: CheckoutCompileOutcome = {
+      status: "failed",
+      warning: compileWarning("exit code 1\nmade-up compiler error"),
+    };
+
+    const result = await prepareClaudeHandoff(input(), startedWith(compile).deps);
+
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.compile).toEqual(compile);
+    expect(result.notes.join("\n")).toContain(MANUAL_COMPILE_COMMAND);
+    // The worker's prompt is the same whatever the compile did.
+    expect(result.prompt).not.toContain("made-up compiler error");
+  });
+
+  test("a skipped compile is carried with its reason and adds no note", async () => {
+    const compile: CheckoutCompileOutcome = { status: "skipped", reason: NOT_A_MINSKY_CHECKOUT };
+
+    const result = await prepareClaudeHandoff(input(), startedWith(compile).deps);
+
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.compile).toEqual(compile);
+    expect(result.notes.join("\n")).not.toContain(MANUAL_COMPILE_COMMAND);
+  });
+
+  test("a reused session has no compile to report", async () => {
+    const h = harness({
+      sessions: [{ sessionId: SESSION_ID, taskId: TASK, status: SessionStatus.CREATED }],
+    });
+
+    const result = await prepareClaudeHandoff(input(), h.deps);
+
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect("compile" in result).toBe(false);
   });
 });
 
