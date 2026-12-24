@@ -97,7 +97,7 @@ function rulesNotGeneratedSection(readOnly: boolean): string {
     `It is generated from \`${RULE_SOURCES_DIR}/\`. Run \`${MANUAL_COMPILE_COMMAND}\` in the ` +
     `workspace, then check \`${RULES_DIR}/\` by hand for rules whose \`paths\` match each file, ` +
     `before ${verb} it. Minsky's file tools start that compile by themselves at the first file ` +
-    `they read there and say so in their answer; the shell and \`session_exec\` do not.`
+    `they touch there and say so in their answer; the shell and \`session_exec\` do not.`
   );
 }
 

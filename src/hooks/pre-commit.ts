@@ -1480,12 +1480,17 @@ export class PreCommitHook {
    * sibling targets (SC#4).
    */
   private async runClaudeHooksCompileRegen(): Promise<HookResult> {
-    return regenerateStagedClaudeHooks({
+    const regenerated = await regenerateStagedClaudeHooks({
       projectRoot: this.projectRoot,
       runGit: (args) => this.runGitArgv(args),
       logLine: (line) => log.cli(line),
       exec: execAsync,
     });
+    if (!regenerated.success) return regenerated;
+    // The generated hooks of this commit's sources exist only now. Where `.claude/hooks/` is not
+    // tracked they are never staged, so the check of staged files at the start cannot see them.
+    const permission = await this.runHookPermissionCheck("generated");
+    return permission.success ? regenerated : permission;
   }
 
   private async runMigrationJournalCheck(): Promise<HookResult> {
@@ -1986,9 +1991,16 @@ export class PreCommitHook {
   /**
    * Check that all shebang-bearing entry points staged for commit have execute permission.
    * Covers .claude/hooks/*.ts (hook files) and scripts/cli-entry.ts (CLI binary entry).
+   *
+   * `generated` looks instead at the generated file of every staged hook source, on disk. It runs
+   * after the step that regenerates those files, so it sees what this commit generated; it says
+   * nothing unless it refuses.
    */
-  private async runHookPermissionCheck(): Promise<HookResult> {
-    log.cli("🔐 Checking hook file permissions...");
+  private async runHookPermissionCheck(
+    scope: "staged" | "generated" = "staged"
+  ): Promise<HookResult> {
+    const say = (line: string) => (scope === "staged" ? log.cli(line) : undefined);
+    say("🔐 Checking hook file permissions...");
 
     try {
       const result = await execGitWithTimeout(
@@ -1998,10 +2010,13 @@ export class PreCommitHook {
       );
 
       const stagedFiles = result.stdout.toString().trim().split("\n").filter(Boolean);
-      const executableEntryPoints = executableEntryPointsOf(stagedFiles);
+      const executableEntryPoints =
+        scope === "staged"
+          ? stagedEntryPointsOf(stagedFiles)
+          : generatedHooksOfStagedSources(stagedFiles);
 
       if (executableEntryPoints.length === 0) {
-        log.cli("✅ No executable entry points staged.");
+        say("✅ No executable entry points staged.");
         return { success: true, message: "No executable entry points to check", exitCode: 0 };
       }
 
@@ -2038,7 +2053,7 @@ export class PreCommitHook {
         };
       }
 
-      log.cli("✅ All executable entry points have execute permission.");
+      say("✅ All executable entry points have execute permission.");
       return { success: true, message: "Execute permission check passed", exitCode: 0 };
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error);
@@ -2971,24 +2986,24 @@ const HOOK_SOURCES_DIR = ".minsky/hooks/";
 const CLI_ENTRY_POINT = "scripts/cli-entry.ts";
 
 /**
- * The files whose execute permission a commit is checked for, from its staged paths: a staged
- * generated hook, the CLI entry, and the generated file of every staged hook source.
- *
- * The last is what keeps the check when `.claude/hooks/` is not tracked: a generated hook is
- * then never staged, so the file on disk is looked at for the source that is. While the folder
- * is tracked, the commit step stages the generated file with its source, and both name one file.
- * The compile copies each `.minsky/hooks/<name>.ts` that is no test to `.claude/hooks/<name>.ts`.
+ * The staged files whose execute permission is checked: a generated hook and the CLI entry.
  */
-export function executableEntryPointsOf(stagedFiles: readonly string[]): string[] {
+export function stagedEntryPointsOf(stagedFiles: readonly string[]): string[] {
+  return stagedFiles.filter(
+    (file) =>
+      file === CLI_ENTRY_POINT || (file.startsWith(GENERATED_HOOKS_DIR) && file.endsWith(".ts"))
+  );
+}
+
+/**
+ * The generated file of every staged hook source. This is what keeps the check when
+ * `.claude/hooks/` is not tracked: a generated hook is then never staged, so the file on disk is
+ * looked at for the source that is, after the step that regenerates it. The compile copies each
+ * `.minsky/hooks/<name>.ts` that is no test to `.claude/hooks/<name>.ts`.
+ */
+export function generatedHooksOfStagedSources(stagedFiles: readonly string[]): string[] {
   const files = new Set<string>();
   for (const file of stagedFiles) {
-    if (
-      file === CLI_ENTRY_POINT ||
-      (file.startsWith(GENERATED_HOOKS_DIR) && file.endsWith(".ts"))
-    ) {
-      files.add(file);
-      continue;
-    }
     const name = file.startsWith(HOOK_SOURCES_DIR) ? file.slice(HOOK_SOURCES_DIR.length) : "";
     if (name.endsWith(".ts") && !name.endsWith(".test.ts") && !name.includes("/")) {
       files.add(`${GENERATED_HOOKS_DIR}${name}`);

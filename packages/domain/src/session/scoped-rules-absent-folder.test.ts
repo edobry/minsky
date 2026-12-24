@@ -30,9 +30,9 @@ const STARTED = "Minsky has started generating it";
 
 /** A workspace whose rules folder can appear later, as after a compile. */
 function workspace(options: { generated?: boolean } = {}) {
-  const state = { folderPresent: false };
+  const state = { folderPresent: false, files: [`${WIDGET_RULE}.md`] };
   const loader: ScopedRuleLoader = {
-    listRuleFiles: () => (state.folderPresent ? [`${WIDGET_RULE}.md`] : null),
+    listRuleFiles: () => (state.folderPresent ? [...state.files] : null),
     readRuleFile: () => RULE_TEXT,
     fileExists: () => false,
     rulesAreGenerated: () => options.generated ?? true,
@@ -71,6 +71,81 @@ function deliveryOf(loader: ScopedRuleLoader, overrides: Partial<ScopedRuleDeliv
 async function settled(): Promise<void> {
   for (let turn = 0; turn < 10; turn++) await Promise.resolve();
 }
+
+describe("a rules folder that holds a part of the rules", () => {
+  const SECOND_RULE = "widget-naming";
+  const PART = [`${WIDGET_RULE}.md`];
+  const WHOLE = [`${WIDGET_RULE}.md`, `${SECOND_RULE}.md`];
+  const namesOf = (block: ReturnType<ReturnType<typeof deliveryOf>["read"]>) =>
+    block?.rules.map((rule) => rule.name);
+
+  test("a read while the compile writes the folder gets the note, not the part written so far", async () => {
+    const { state, loader } = workspace();
+    const compile = compileByHand();
+    const { read } = deliveryOf(loader, { generateRules: compile.generateRules });
+
+    read();
+    // The compile has made the folder and written the first of two files.
+    state.folderPresent = true;
+    state.files = PART;
+    const during = read();
+    expect(during?.rules).toEqual([]);
+    expect(during?.note).toContain(STARTED);
+
+    state.files = WHOLE;
+    compile.end({ ok: true, detail: "" });
+    await settled();
+
+    // Nothing of the part was kept: the read right after the compile brings both rules.
+    expect(namesOf(read())).toEqual([WIDGET_RULE, SECOND_RULE]);
+    expect(compile.calls).toHaveLength(1);
+  });
+
+  test("a read after a compile that stopped part-way gets the reason, and the rules only after a compile that ended well", async () => {
+    const { state, loader } = workspace();
+    const compile = compileByHand();
+    const { read, clock } = deliveryOf(loader, { generateRules: compile.generateRules });
+
+    read();
+    state.folderPresent = true;
+    state.files = PART;
+    compile.end({ ok: false, detail: "stopped after 60 seconds" });
+    await settled();
+
+    const stopped = read();
+    expect(stopped?.rules).toEqual([]);
+    expect(stopped?.note).toContain("is not in this workspace or is not complete");
+    expect(stopped?.note).toContain("Generating it failed: stopped after 60 seconds");
+    for (let reads = 0; reads < 20; reads++) expect(read()?.rules).toEqual([]);
+    expect(compile.calls).toHaveLength(1);
+
+    clock.now += SCOPED_RULE_GENERATE_RETRY_MS;
+    expect(read()?.note).toContain(STARTED);
+    expect(compile.calls).toHaveLength(2);
+    state.files = WHOLE;
+    compile.end({ ok: true, detail: "" });
+    await settled();
+
+    expect(namesOf(read())).toEqual([WIDGET_RULE, SECOND_RULE]);
+  });
+
+  test("the notes fit a write and a search as well as a read", async () => {
+    const { loader } = workspace();
+    const compile = compileByHand();
+    const { read } = deliveryOf(loader, { generateRules: compile.generateRules });
+
+    const started = read()?.note ?? "";
+    compile.end({ ok: false, detail: "exit code 1" });
+    await settled();
+    const failed = read()?.note ?? "";
+
+    for (const note of [started, failed]) {
+      expect(note).toContain("the files of this call");
+      expect(note).toContain("If this call already changed a file, check that change");
+      expect(note).not.toContain("Read the file again");
+    }
+  });
+});
 
 describe("a file read in a workspace without the generated rules folder", () => {
   test("says the rules could not be loaded, starts one compile, and the next read brings the rule", async () => {

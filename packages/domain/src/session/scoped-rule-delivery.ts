@@ -104,16 +104,20 @@ export const SCOPED_RULE_GENERATE_RETRY_MS = SESSION_COMPILE_LIMIT_MS;
 /** How much of a failed compile's report an answer carries. */
 const FAILURE_DETAIL_MAX_CHARS = 600;
 
+// The notes go with the answer of a read, a write, an edit, a replace and a search alike, so
+// they name no one of them: the change may already be made when the note is read.
 const NOT_LOADED =
-  `The rules tied to this file could not be loaded: ${RULES_DIR}/ is not in this workspace. ` +
-  `It is generated from ${RULE_SOURCES_DIR}/.`;
+  `The rules tied to the files of this call could not be loaded: ${RULES_DIR}/ is not in this ` +
+  `workspace or is not complete. It is generated from ${RULE_SOURCES_DIR}/.`;
 const GENERATING_NOTE =
-  `${NOT_LOADED} Minsky has started generating it (${MANUAL_COMPILE_COMMAND}). ` +
-  "Read the file again for its rules before you change it.";
+  `${NOT_LOADED} Minsky has started generating it (${MANUAL_COMPILE_COMMAND}). Read a ` +
+  "matching file with session_read_file in a moment to get its rules. If this call already " +
+  "changed a file, check that change against them.";
 const failedNote = (detail: string) =>
   `${NOT_LOADED} Generating it failed: ${detail.slice(0, FAILURE_DETAIL_MAX_CHARS)}\n` +
   `Run in the workspace: ${MANUAL_COMPILE_COMMAND}. Until then, read the rules under ` +
-  `${RULE_SOURCES_DIR}/ whose globs match the file before you change it.`;
+  `${RULE_SOURCES_DIR}/ whose globs match a file before you change it. If this call already ` +
+  "changed a file, check that change against them.";
 
 export type ShownLevel = "pointer" | "full";
 export type ShownEntries = Record<string, { at: number; level: ShownLevel }>;
@@ -262,12 +266,38 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
    * A workspace whose rules folder is being generated, or could not be. Kept apart from `cache`:
    * a folder that is not there, or an attempt that failed, is never remembered as "no rules".
    */
-  const attempts = new Map<string, { running: boolean; failedAt?: number; detail?: string }>();
+  const attempts = new Map<
+    string,
+    {
+      running: boolean;
+      failedAt?: number;
+      detail?: string;
+      /**
+       * The compile started here failed or was stopped and a folder is there: it may hold a part
+       * of the rules. It is not read until a compile started here has ended well.
+       *
+       * Decided by this record and not by a look at the folder. The compile's report names the
+       * sources it could not read, not the files a stopped compile did not get to write, and a
+       * compile stopped by its time limit writes no report. Which sources get a file is the
+       * compile's own selection (globs, `alwaysApply`, the declared targets); checking the
+       * folder against the sources would repeat that selection here.
+       */
+      partial?: boolean;
+    }
+  >();
 
   function startGenerating(sessionDir: string, generate: (dir: string) => Promise<CompileResult>) {
+    cache.delete(sessionDir);
     attempts.set(sessionDir, { running: true });
-    const failed = (detail: string) =>
-      attempts.set(sessionDir, { running: false, failedAt: deps.now(), detail });
+    const failed = (detail: string) => {
+      let partial = true;
+      try {
+        partial = deps.loader.listRuleFiles(sessionDir) !== null;
+      } catch {
+        // intentional-swallow: a folder that cannot be listed is not read as complete
+      }
+      attempts.set(sessionDir, { running: false, failedAt: deps.now(), detail, partial });
+    };
     const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
     let compile: Promise<CompileResult>;
     try {
@@ -293,11 +323,15 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
       .catch((error: unknown) => failed(reasonOf(error)));
   }
 
-  /** What an answer says while the rules folder is absent; `null` where none is expected. */
-  function absentFolderBlock(sessionDir: string): ScopedRulesBlock | null {
+  /**
+   * What an answer says while the rules folder is absent, is being written by a compile started
+   * here, or was left by one that failed; `null` where no rules folder is expected.
+   */
+  function notLoadedBlock(sessionDir: string): ScopedRulesBlock | null {
     const generate = deps.generateRules;
-    if (!generate || deps.loader.rulesAreGenerated?.(sessionDir) !== true) return null;
+    if (!generate) return null;
     const attempt = attempts.get(sessionDir);
+    if (!attempt && deps.loader.rulesAreGenerated?.(sessionDir) !== true) return null;
     if (attempt?.running) return { note: GENERATING_NOTE, rules: [] };
     if (
       attempt?.failedAt !== undefined &&
@@ -353,8 +387,14 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
       .filter((file): file is string => file !== null);
     if (files.length === 0) return null;
 
+    // While a compile started here writes the folder, and after one that failed and left a
+    // folder, what is in it is not all the rules: it is neither read nor cached.
+    const attempt = attempts.get(sessionDir);
+    if (attempt?.running || attempt?.partial) return notLoadedBlock(sessionDir);
     const loaded = loadRules(sessionDir);
-    if (loaded === null) return absentFolderBlock(sessionDir);
+    if (loaded === null) return notLoadedBlock(sessionDir);
+    // The failed compile left no folder and one is there now: something else made it.
+    if (attempt) attempts.delete(sessionDir);
     const matching = loaded.filter((rule) =>
       files.some((file) => rule.globs.some((glob) => glob.match(file)))
     );
