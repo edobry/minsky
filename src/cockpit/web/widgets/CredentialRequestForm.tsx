@@ -46,14 +46,16 @@ export interface CredentialRequestFormProps {
    * True while THIS form's own Decline is in flight — labels the button and
    * blocks input (mt#4503).
    *
-   * Narrowed from "some caller action is in flight": the ask's Defer and
-   * Escalate controls also disable this form, and reporting those as "Declining…"
-   * would name the wrong action. `blocked` carries that case.
+   * Narrowed from "some caller action is in flight": another answer to this
+   * ask, such as the discussion's confirm card, also disables this form, and
+   * reporting that as "Declining…" would name the wrong action. `blocked`
+   * carries that case.
    */
   declining?: boolean;
   /**
-   * True while a DIFFERENT caller action (Defer / Escalate) is in flight
-   * (mt#4503). Blocks input without claiming the decline is what is happening.
+   * True while another answer to this ask is in flight, e.g. the discussion's
+   * confirm card (mt#4503). Blocks input without claiming the decline is what
+   * is happening.
    */
   blocked?: boolean;
 }

@@ -42,14 +42,21 @@ export type MeaningRefusal =
 
 export type Reading =
   | { ok: true; payload: Record<string, string | boolean> }
-  | { ok: false; refusal: MeaningRefusal; why: string };
+  | {
+      ok: false;
+      refusal: MeaningRefusal;
+      why: string;
+      /** The part of his message that kept it from allowing something, when one part did. */
+      blockedBy?: string;
+    };
 
 /** What every refusal of his typed words ends on. */
 export const ASK_AGAIN = "Ask him once more, in one line.";
-const refuse = (refusal: MeaningRefusal, why: string): Reading => ({
+const refuse = (refusal: MeaningRefusal, why: string, blockedBy?: string): Reading => ({
   ok: false,
   refusal,
   why: `${why} ${ASK_AGAIN}`,
+  ...(blockedBy === undefined ? {} : { blockedBy }),
 });
 
 const set = (words: string): Set<string> => new Set(words.split(" "));
@@ -200,7 +207,8 @@ const inTheWay = (stop: { part: string; saysNo: boolean }): Reading =>
       ? `His message holds "${stop.part}", a word that says no, later or only if, and this ` +
           "answer would allow something."
       : `His message holds "${stop.part}", which is not known to be harmless beside a yes, and ` +
-          "this answer would allow something."
+          "this answer would allow something.",
+    stop.part
   );
 
 /** Words beside a no that change nothing about it. Short on purpose. */
@@ -278,8 +286,16 @@ function opensWith(clause: string[], words: Set<string>, phrases: string[]): boo
 
 const refuses = (words: string[]): boolean =>
   words.some((word) => NO_WORDS.has(word) || word.endsWith("n't"));
+const AS_LONG_AS = "as long as";
 const depends = (words: string[]): boolean =>
-  words.some((word) => IFS.has(word)) || words.join(" ").includes("as long as");
+  words.some((word) => IFS.has(word)) || words.join(" ").includes(AS_LONG_AS);
+/** The words that make `depends` true, for the notice of a refusal. Decides nothing. */
+const conditionIn = (words: string[]): string | undefined =>
+  words.find((word) => IFS.has(word)) ??
+  (words.join(" ").includes(AS_LONG_AS) ? AS_LONG_AS : undefined);
+/** The word that makes `refuses` or `depends` true, for the notice of a refusal. Decides nothing. */
+const noOrConditionIn = (words: string[]): string | undefined =>
+  words.find((word) => NO_WORDS.has(word) || word.endsWith("n't")) ?? conditionIn(words);
 
 /** True for an answer like "ok, go ahead": it agrees, and names nothing it agrees to. */
 export function onlyAgrees(text: string): boolean {
@@ -350,7 +366,7 @@ interface Naming {
 }
 
 /** A label without what stands in brackets: "(recommended)" is a remark, not the option's name. */
-const nameOf = (label: string): string => label.replace(/\([^)]*\)/g, " ");
+export const nameOf = (label: string): string => label.replace(/\([^)]*\)/g, " ");
 
 /** What stands for an option in a sentence: its label and its value, as words. */
 function phrasesOf(option: AskOption): string[] {
@@ -368,17 +384,14 @@ function ownWords(options: readonly AskOption[], place: number): Set<string> {
     return [...wordsOf(nameOf(option.label)), ...wordsOf(String(option.value))];
   };
   const others = new Set(options.flatMap((_, at) => (at === place ? [] : wordsAt(at))));
-  const general = [AGREEING, NO_WORDS, IFS, FILLER, COMMON, POINTING];
-  return new Set(
-    wordsAt(place).filter(
-      (word) =>
-        word.length >= 3 &&
-        !/^\d+$/.test(word) &&
-        !others.has(word) &&
-        !general.some((list) => list.has(word))
-    )
-  );
+  return new Set(wordsAt(place).filter((word) => canNameAlone(word) && !others.has(word)));
 }
+
+const GENERAL = [AGREEING, NO_WORDS, IFS, FILLER, COMMON, POINTING];
+
+/** Can this word alone stand for the one thing that has it? Not a short, general or number word. */
+export const canNameAlone = (word: string): boolean =>
+  word.length >= 3 && !/^\d+$/.test(word) && !GENERAL.some((list) => list.has(word));
 
 const TAKEN = "\u0000";
 
@@ -499,7 +512,13 @@ export function readTheMessage(ask: Ask, option: AskOption | undefined, text: st
   if (isANo(option)) {
     const theOnlyNo = options.length <= 2 && options.filter(isANo).length === 1;
     if (agrees || depends(rest) || !(named.has(chosen) || (saysNo && theOnlyNo))) {
-      return refuse("words-pick-no-option", `His message is not a clear pick of ${label}.`);
+      return refuse(
+        "words-pick-no-option",
+        `His message is not a clear pick of ${label}.`,
+        // The part named for the notice: a condition, or the yes that stands beside this no.
+        conditionIn(rest) ??
+          (agrees ? wordsOf(text).find((word) => YES_WORDS.has(word)) : undefined)
+      );
     }
     // On an approval nothing is stored from a message that holds an unknown part, a no included.
     const unknown =
@@ -508,7 +527,8 @@ export function readTheMessage(ask: Ask, option: AskOption | undefined, text: st
     return refuse(
       "words-pick-no-option",
       `His message holds "${unknown}", which is not known beside a no, so it is not a clear ` +
-        `pick of ${label}.`
+        `pick of ${label}.`,
+      unknown
     );
   }
 
@@ -519,10 +539,12 @@ export function readTheMessage(ask: Ask, option: AskOption | undefined, text: st
     );
   }
   const naming = readings.filter((reading) => reading.named.has(chosen));
-  if (naming.some((reading) => refuses(reading.rest) || depends(reading.rest))) {
+  const stopped = naming.find((reading) => refuses(reading.rest) || depends(reading.rest));
+  if (stopped) {
     return refuse(
       "words-pick-no-option",
-      `The sentence that names ${label} also holds a no or a condition.`
+      `The sentence that names ${label} also holds a no or a condition.`,
+      noOrConditionIn(stopped.rest)
     );
   }
   return accepted;

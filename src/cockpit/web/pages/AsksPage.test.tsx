@@ -260,8 +260,8 @@ describe("AsksPage resolved view (mt#4092)", () => {
     switchTo("Resolved");
 
     await waitFor(() => expect(screen.getByText("already decided")).toBeDefined());
-    expect(screen.queryByRole("button", { name: "Defer" })).toBeNull();
-    expect(screen.queryByRole("radio", { name: "Ship it" })).toBeNull();
+    expect(screen.queryAllByRole("radio")).toEqual([]);
+    expect(querySendButton()).toBeNull();
   });
 
   test("the resolved view does not poison the shared cache the home band reads", async () => {
@@ -315,13 +315,34 @@ function renderAsksPage(asks: AskItem[]) {
   );
 }
 
+describe("AsksPage offers no Defer (mt#6158)", () => {
+  const QUESTIONS: [string, Partial<AskItem>][] = [
+    ["with options", {}],
+    ["without options", { options: undefined }],
+    ["of kind quality.review", { kind: "quality.review", options: undefined }],
+  ];
+
+  test.each(QUESTIONS)("a question %s shows its answers and no Defer", async (_, overrides) => {
+    renderAsksPage([{ ...askWithLongOptions(), ...overrides }]);
+
+    expect((await screen.findAllByRole("radio")).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole("button", { name: /defer/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /escalate/i })).toBeNull();
+    // The hover text of the open control named Escalate as a reason to open.
+    const open = screen.getByRole("button", { name: "Open ask ask#3346" });
+    expect(open.getAttribute("title")).not.toMatch(/defer|escalat/i);
+  });
+});
+
 describe("AsksPage row layout — long option labels stay in-bounds (mt#3246)", () => {
-  test("every inline action renders, including Defer, for a 3-long-option ask", async () => {
+  // Updating test expectation (mt#6158): Defer is gone, so the three answers
+  // are the whole set. Before, a Defer button was expected after them.
+  test("every inline answer renders for a 3-long-option ask", async () => {
     renderAsksPage([askWithLongOptions()]);
     for (const label of LONG_OPTION_LABELS) {
       await waitFor(() => expect(screen.getByRole("radio", { name: label })).toBeDefined());
     }
-    expect(screen.getByRole("button", { name: "Defer" })).toBeDefined();
+    expect(screen.getAllByRole("radio").length).toBe(LONG_OPTION_LABELS.length);
   });
 
   test("the action bar is a wrapping band, NOT an unshrinkable cell on the title line", async () => {
@@ -333,8 +354,8 @@ describe("AsksPage row layout — long option labels stay in-bounds (mt#3246)", 
 
     // The bar wraps its own buttons rather than forcing one long line...
     expect(bar.className).toContain("flex-wrap");
-    // ...and never pins itself at natural width, which is what pushed Defer
-    // and the open-detail affordance off-screen.
+    // ...and never pins itself at natural width, which is what pushed
+    // the open-detail affordance off-screen.
     expect(bar.className).not.toContain("flex-shrink-0");
 
     // It is a sibling band below the title line, not a cell inside it.
@@ -845,10 +866,7 @@ describe("AsksPage rows on narrow lists (mt#5659)", () => {
       screen.getByRole("button", { name: `Expand question: ${ask.title}` })
     );
 
-    const answers = [
-      ...LONG_OPTION_LABELS.map((name) => screen.getByRole("radio", { name })),
-      screen.getByRole("button", { name: "Defer" }),
-    ];
+    const answers = LONG_OPTION_LABELS.map((name) => screen.getByRole("radio", { name }));
     for (const answer of answers) {
       expect(expand.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     }
@@ -1008,16 +1026,18 @@ describe("AsksPage choose, then send (mt#5804)", () => {
     expect(querySendButton()).toBeNull();
   });
 
-  test("Approve and Deny take the same two steps; Defer is one tap", async () => {
+  // Updating test expectation (mt#6158): the second half sent a one-tap Defer
+  // (`/defer`), which is gone. It now sends the chosen answer (`/resolve`).
+  test("Approve and Deny take the same two steps", async () => {
     const ask = { ...askWithLongOptions(), options: undefined };
     const { sent } = renderInbox([ask], ok);
     fireEvent.click(await waitFor(() => screen.getByRole("radio", { name: "Deny" })));
     await settleRequests();
     expect(sent).toEqual([]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Defer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send: Deny" }));
     await settleRequests();
-    expect(sent.map((s) => s.url)).toEqual([`/api/asks/${ask.id}/defer`]);
+    expect(sent.map((s) => s.url)).toEqual([`/api/asks/${ask.id}/resolve`]);
   });
 
   test("all options look alike until one is chosen", async () => {
@@ -1112,24 +1132,22 @@ describe("AsksPage says what failed, or that it is not known (mt#6051)", () => {
   };
   const rowError = async () => (await screen.findByTestId("inline-ask-error")).textContent;
 
-  test("a failed Defer names itself", async () => {
+  // Updating test expectations (mt#6158): these two covered a failed Defer
+  // ("The question was not deferred") beside a failed answer. Defer is gone,
+  // so the refused and the lost answer are what is left to tell apart.
+  test("a refused answer reads as not saved, and its error may wrap", async () => {
     renderStandIn(refused);
-    fireEvent.click(await screen.findByRole("button", { name: "Defer" }));
+    await chooseFirst();
 
-    expect(await rowError()).toContain("The question was not deferred");
-    expect(screen.queryByText(/response was not saved/)).toBeNull();
+    expect(await rowError()).toContain("Your response was not saved");
     expect(screen.getByRole("alert").className).toContain("[overflow-wrap:anywhere]");
   });
 
-  test.each([
-    ["Defer", "It is not known whether the question was deferred"],
-    ["send", "It is not known whether your response was saved"],
-  ])("a %s with no reply says it is not known", async (name, words) => {
+  test("an answer with no reply says it is not known", async () => {
     renderStandIn(drop);
-    if (name === "send") await chooseFirst();
-    else fireEvent.click(await screen.findByRole("button", { name }));
+    await chooseFirst();
 
-    expect(await rowError()).toContain(words);
+    expect(await rowError()).toContain("It is not known whether your response was saved");
   });
 
   test.each([
@@ -1156,12 +1174,13 @@ describe("AsksPage says what failed, or that it is not known (mt#6051)", () => {
 
   test("a failed refresh keeps the rows on screen", async () => {
     const { client, reads } = renderStandIn(refused);
-    await screen.findByRole("button", { name: "Defer" });
+    const firstAnswer = { name: LONG_OPTION_LABELS[0] as string };
+    await screen.findByRole("radio", firstAnswer);
 
     reads.failing = true;
     await client.refetchQueries({ queryKey: ["asks"] });
 
     await waitFor(() => expect(screen.getByText(/Failed to load asks/)).toBeDefined());
-    expect(screen.getByRole("button", { name: "Defer" })).toBeDefined();
+    expect(screen.getByRole("radio", firstAnswer)).toBeDefined();
   });
 });
