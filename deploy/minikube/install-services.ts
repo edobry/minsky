@@ -115,7 +115,7 @@ function shared(mac: Mac, settings: Settings, service: Service) {
       };
       const crictl = ["docker", "exec", profile, "crictl"];
       return {
-        name: `The image of ${HEALTH[service].title.replace("The", "the")} is in the cluster. If not, it is fetched, up to 900 MB`,
+        name: `The image of ${HEALTH[service].title.replace("The", "the")} is in the cluster. If not, it is fetched, about 300 MB`,
         done: () => !needed() || mac.read([...crictl, "inspecti", "--quiet", name()]) !== undefined,
         run: () => {
           mac.act([...crictl, "pull", name()]);

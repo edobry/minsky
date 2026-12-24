@@ -160,7 +160,7 @@ The cluster keeps its images on Docker's disk, and every new version of a servic
   until the cluster is removed.
 - **Every other image goes when no pod has used it for a day.** Published versions of the Reviewer
   and Ops are fetched again when a pod needs them, without a login. `start` and `sign-in` do that
-  first, up to 900 MB.
+  first, a download of about 300 MB.
 
 **Why 24 hours:** one version takes about 0.7 GB for the Reviewer and 0.8 GB for Ops on the node
 (measured with six and five versions of 2026-12-22). GitHub published 79 versions in the 24 hours
