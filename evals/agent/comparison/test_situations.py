@@ -458,7 +458,7 @@ class Runner(test_run.Case):
 class RealServer(unittest.TestCase):
     """The three situations against the real server of this checkout, through the real shim. No model.
     Needs Docker, a clean checkout without dist/mcp-shim.js, and COMPARISON_SHORT_SOURCE naming the file of
-    the default listed text (`arms.DEFAULT_TEXT`: v2, `base-v2.md`). The tasks it creates are in a throwaway database that is removed with its container."""
+    the default listed text (`arms.DEFAULT_TEXT`: v3, `base-v3.md`). The tasks it creates are in a throwaway database that is removed with its container."""
 
     def dry(self, number):
         out = io.StringIO()

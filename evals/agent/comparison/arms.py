@@ -29,18 +29,20 @@ WATCHED = (*STAGED, '.claude/hooks', 'evals/agent')
 # The short texts, by name. An entry holds whether the counted batch takes it, then the SHA-256 of its
 # source file, and the size and SHA-256 of its cut. One without the three figures is listed and refused.
 # v1 is the frozen text (mt#6261 criterion 1), kept for the records already made with it. v2 is its
-# successor (mt#6419). v2-ask-line is v2 with one sentence changed (mt#6413): a variant, which the
-# counted batch never takes.
+# successor (mt#6419), kept the same way. v2-ask-line is v2 with one sentence changed (mt#6413): a
+# variant, which the counted batch never takes. v3 is v2 with five instructions added (mt#6429).
 Text = collections.namedtuple('Text', 'counted source_sha256 bytes sha256', defaults=(None, None, None))
 TEXTS = {
     'v1': Text(False, 'decea77682aa564a566de330f7013b6d91bcb4d660790714cb9ee6fe9f162b4f', 29727,
                '18b0fceba91d2ccddefaac95e336d80c75bd450c9c52fa59bea0e8b394be2ec6'),
-    'v2': Text(True, 'b6b12e0d5ae601b516e37b8c5a8bc1e6efbbffbba49357f14489bb6daf0b4840', 31062,
+    'v2': Text(False, 'b6b12e0d5ae601b516e37b8c5a8bc1e6efbbffbba49357f14489bb6daf0b4840', 31062,
                'bf23d4fbbd751aa896e3e452aa1717f22edb56278c508f415db76efb9eec753e'),
     'v2-ask-line': Text(False, '9488ee582585cf7ba70e71e7bde2b1055f625b88eb35086e4b09a7fff6a09d5d', 31064,
                         '496ac4dcc64e40b9cc425b955a44a1b78073cc4b98e166a5f62ed4f5fe830a59'),
+    'v3': Text(True, '8ba53ca4d5180881d5216f480c1aa4eb917ca69720f656056fee046c9e0ba74b', 31600,
+               'ce9633040a372808b9f9ab2e2b1a1726191d53c120d12a642cc6e8bf9833eb2c'),
 }
-DEFAULT_TEXT = 'v2'
+DEFAULT_TEXT = 'v3'
 # Hook entries of the settings file: a session runs those whose whole command is one plain path to a `.ts`
 # file under this folder. No argument (the file has none today), no second command, no `..`: the runner
 # puts the sandbox in front of the command, and anything after a `;` would run outside it.

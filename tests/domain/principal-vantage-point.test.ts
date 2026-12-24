@@ -89,7 +89,6 @@ const KNOWLEDGE_HALF_MARKER = "When you do ask, ask in terms he does not have to
 // files that hold it (the rule sources and Cursor's copies still are):
 //   - the narrowing conjunct (your channels reach the subject only indirectly);
 //   - that asking is not a deferral, and needs no block;
-//   - the floor of two different kinds of channel (only: a negative holds for the channel searched);
 //   - why a modality mismatch carries no information (only: ask whether the channel could show it);
 //   - the worked example and the falsifier for a rendered behaviour (only: a skill to load).
 // Each test below is titled by what it checks on the text the surface holds.
@@ -100,6 +99,8 @@ const SHORT_COUNTER_CASE = "Never ask him what you can read yourself.";
 const SHORT_COST = "in a message you are writing anyway";
 const SHORT_WORDS = "in words he need not decode.";
 const SHORT_BOUNDED_NEGATIVE = '"Not found" holds only for the channel you searched';
+const SHORT_TWO_CHANNELS =
+  "When it will decide something, use two channels of different kinds (three text searches are one kind) or say why one is enough.";
 
 describe("the vantage-point guidance is present on every surface (mt#4259)", () => {
   for (const surface of VANTAGE_SURFACES) {
@@ -140,10 +141,12 @@ describe("the vantage-point guidance is present on every surface (mt#4259)", () 
     test(
       title(
         "states the multi-channel floor for a decision-licensing negative",
-        "says a negative holds only for the channel searched"
+        "says a negative that decides something takes two kinds of channel"
       ),
       () => {
-        expect(missing([CHANNEL_KINDS_MARKER], [SHORT_BOUNDED_NEGATIVE])).toEqual([]);
+        expect(
+          missing([CHANNEL_KINDS_MARKER], [SHORT_BOUNDED_NEGATIVE, SHORT_TWO_CHANNELS])
+        ).toEqual([]);
       }
     );
 
@@ -171,6 +174,7 @@ describe("the vantage-point guidance is present on every surface (mt#4259)", () 
           SHORT_COST,
           SHORT_WORDS,
           SHORT_BOUNDED_NEGATIVE,
+          SHORT_TWO_CHANNELS,
         ])
       ).toEqual([]);
     });

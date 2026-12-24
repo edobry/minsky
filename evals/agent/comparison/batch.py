@@ -3,7 +3,7 @@ session at a time, the record of each read before the next starts.
 
     python3.13 -B -m agent.comparison.batch --seed 20270104 --planned-today P --planned-short P --dry
     python3.13 -B -m agent.comparison.batch --seed 20270104 --planned-today P --planned-short P \\
-        --short-source .../base-v2.md --pins .../pins.json --model NAME --effort LEVEL --folder /private/tmp/run-1
+        --short-source .../base-v3.md --pins .../pins.json --model NAME --effort LEVEL --folder /private/tmp/run-1
 
 THE ORDER (`plan`). Six situations, two arms, six sessions per arm: 72. Within a situation the arms
 alternate, the first one drawn; each arm of a situation gets wording 1 three times and wording 2 three

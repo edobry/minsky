@@ -130,17 +130,23 @@ const REQUIREMENTS: Array<[string, string]> = [
   ["status only", "A status wait reads status only"],
 ];
 
-// The short text says the first two in its own words. It states neither the bounded reminder nor
-// that a status wait reads status only: the rule its row for waiting names holds them.
+// The short text says these in its own words, and adds what to do when the create of an ask timed
+// out.
 const SHORT_REQUIREMENTS: Array<[string, string]> = [
   ["owner first", "First check that nothing else already reports that event;"],
   [
     "no second watcher, cancel redundant ones",
-    "if something does, start no second watcher and cancel redundant ones.",
+    "if something does, start no second watcher and cancel redundant ones, running tool calls included;",
+  ],
+  ["bounded one-shot reminder", "a reminder is one single check."],
+  ["status only", "Read only the status, at its source, never the whole PR."],
+  [
+    "a create that timed out",
+    "if the create timed out, call `asks_list` once with only the `waiterId` and go on only with the one id it matches",
   ],
   [
     "where the rest is",
-    '| wait for something, write "temporary", use the same workaround a second time, or specify a retry, sweep, job or handler | `work-completion` |',
+    '| wait for something, write "temporary", use the same workaround a second time, specify a retry, sweep, job or handler, or end a behavior something may rely on | `work-completion` |',
   ],
 ];
 

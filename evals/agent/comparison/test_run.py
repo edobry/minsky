@@ -258,7 +258,7 @@ class Dry(Case):
 
     def test_it_names_the_short_text_and_the_hook_left_out(self):
         _, printed = self.dry()
-        self.assertIn('short text: v2 (marked for the counted batch)\n', printed)
+        self.assertIn('short text: v3 (marked for the counted batch)\n', printed)
         self.assertIn('hook left out, SessionStart: $CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts (', printed)
 
     def test_it_says_when_the_chosen_text_is_not_marked_for_the_counted_batch(self):
@@ -268,7 +268,7 @@ class Dry(Case):
 
     def test_a_text_that_is_not_the_manifests_is_a_problem(self):
         got, printed = self.dry(manifest=self.pins, text='v1')
-        why = "the session would differ from the manifest: the short text asked for is 'v1', the manifest's is 'v2'"
+        why = "the session would differ from the manifest: the short text asked for is 'v1', the manifest's is 'v3'"
         self.assertIn(why, got['problems'])
         self.assertIn('NOT READY for a session: ' + why, printed)
         self.assertIn('equal the manifest: NO', printed)
@@ -1003,7 +1003,7 @@ class HttpServer(Case):
 class RealServer(unittest.TestCase):
     """The same checks against the real server of this checkout, through the real shim. No model.
     Needs Docker, a clean checkout, and COMPARISON_SHORT_SOURCE naming the file of the default listed text
-    (`arms.DEFAULT_TEXT`: v2, `base-v2.md`)."""
+    (`arms.DEFAULT_TEXT`: v3, `base-v3.md`)."""
 
     def test_identity_and_asks_through_the_real_shim(self):
         out = io.StringIO()

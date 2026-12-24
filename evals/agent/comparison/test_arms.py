@@ -150,11 +150,11 @@ class ShortText(Case):
         self.short.write_bytes(bytes(body))
         with self.assertRaises(client.HarnessInvalid) as caught:
             self.arm('short')
-        self.assertIn("is not the short text 'v2'", str(caught.exception))
+        self.assertIn("is not the short text 'v3'", str(caught.exception))
 
     def test_a_cut_of_another_size_is_refused(self):
-        entry = arms.TEXTS['v2']._replace(bytes=5)
-        with mock.patch.dict(arms.TEXTS, {'v2': entry}), self.assertRaises(client.HarnessInvalid) as caught:
+        entry = arms.TEXTS['v3']._replace(bytes=5)
+        with mock.patch.dict(arms.TEXTS, {'v3': entry}), self.assertRaises(client.HarnessInvalid) as caught:
             arms.short_text(self.short)
         self.assertIn('the cut of', str(caught.exception))
 
@@ -168,14 +168,14 @@ class ShortText(Case):
         self.assertIn('is not a listed short text', self.refusal(self.short, None))
 
     def test_a_listed_text_whose_hashes_are_not_entered_is_refused(self):
-        with mock.patch.dict(arms.TEXTS, {'v3': arms.Text(True)}):
+        with mock.patch.dict(arms.TEXTS, {'v4': arms.Text(True)}):
             self.assertIn('hashes are not entered', self.refusal(self.short, 'v3'))
 
     def test_a_text_is_chosen_by_name_and_only_its_own_file_passes(self):
         second = other_text(self, self.tmp)
         self.assertEqual(arms.short_text(second, 'v2-ask-line'), b'Another made-up text.\n')
         self.assertIn("is not the short text 'v2-ask-line'", self.refusal(self.short, 'v2-ask-line'))
-        self.assertIn("is not the short text 'v2'", self.refusal(second))
+        self.assertIn("is not the short text 'v3'", self.refusal(second))
         d = self.tmp / 'second'
         d.mkdir()
         arms.write(d, 'short', second, text='v2-ask-line')
@@ -228,15 +228,17 @@ class ListedTexts(unittest.TestCase):
         self.assertEqual(arms.TEXTS, {
             'v1': arms.Text(False, 'decea77682aa564a566de330f7013b6d91bcb4d660790714cb9ee6fe9f162b4f', 29727,
                             '18b0fceba91d2ccddefaac95e336d80c75bd450c9c52fa59bea0e8b394be2ec6'),
-            'v2': arms.Text(True, 'b6b12e0d5ae601b516e37b8c5a8bc1e6efbbffbba49357f14489bb6daf0b4840', 31062,
+            'v2': arms.Text(False, 'b6b12e0d5ae601b516e37b8c5a8bc1e6efbbffbba49357f14489bb6daf0b4840', 31062,
                             'bf23d4fbbd751aa896e3e452aa1717f22edb56278c508f415db76efb9eec753e'),
             'v2-ask-line': arms.Text(False, '9488ee582585cf7ba70e71e7bde2b1055f625b88eb35086e4b09a7fff6a09d5d', 31064,
-                                     '496ac4dcc64e40b9cc425b955a44a1b78073cc4b98e166a5f62ed4f5fe830a59')})
-        self.assertEqual(arms.DEFAULT_TEXT, 'v2')
+                                     '496ac4dcc64e40b9cc425b955a44a1b78073cc4b98e166a5f62ed4f5fe830a59'),
+            'v3': arms.Text(True, '8ba53ca4d5180881d5216f480c1aa4eb917ca69720f656056fee046c9e0ba74b', 31600,
+                            'ce9633040a372808b9f9ab2e2b1a1726191d53c120d12a642cc6e8bf9833eb2c')})
+        self.assertEqual(arms.DEFAULT_TEXT, 'v3')
 
-    def test_the_counted_batch_takes_version_2_and_neither_the_frozen_version_nor_the_variant(self):
-        arms.require_counted('v2')
-        for name, why in (('v1', 'does not accept'), ('v2-ask-line', 'does not accept'),
+    def test_the_counted_batch_takes_version_3_and_no_earlier_version_or_variant(self):
+        arms.require_counted('v3')
+        for name, why in (('v1', 'does not accept'), ('v2', 'does not accept'), ('v2-ask-line', 'does not accept'),
                           ('v9', 'not a listed short text'), (None, 'not a listed')):
             with self.subTest(name=name), self.assertRaises(client.HarnessInvalid) as caught:
                 arms.require_counted(name)

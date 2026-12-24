@@ -22,8 +22,8 @@ class Manifest(Case):
         self.assertEqual(m['commit'], self.commit)
         self.assertEqual(m['texts'], dict(today=dict(bytes=len(LONG), sha256=arms.sha256(LONG.encode())),
                                           short=dict(bytes=len(SHORT), sha256=arms.sha256(SHORT.encode()))))
-        self.assertEqual(m['short_source_sha256'], arms.TEXTS['v2'].source_sha256)
-        self.assertEqual(m['short_text'], 'v2')
+        self.assertEqual(m['short_source_sha256'], arms.TEXTS['v3'].source_sha256)
+        self.assertEqual(m['short_text'], 'v3')
         self.assertEqual([x['command'] for x in m['hooks_left_out']], ['$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts'])
         self.assertEqual(sorted(m['scoped_rules']), sorted(arms.SCOPED))
         rule = m['scoped_rules']['code-style']
@@ -156,7 +156,7 @@ class NoModel(Case):
         with self.assertRaises(client.HarnessInvalid) as caught:
             run.session('today', self.short, self.MODEL, self.tmp / 'other-name', project=fake_project, minsky=self.minsky,
                         sandbox=SANDBOX, launch=never, text='v1')
-        self.assertIn("the manifest's is 'v2'", str(caught.exception))
+        self.assertIn("the manifest's is 'v3'", str(caught.exception))
         self.assertFalse((self.tmp / 'other-name').exists())
 
     def test_no_manifest_at_all(self):
@@ -189,7 +189,7 @@ class Records(Case):
             self.assertEqual((record['pins_problems'], record['max_turns'], record['harness']['hooks']), ([], 50, 'off by request'))
             self.assertEqual(record['harness']['valid'], True)
             self.assertEqual((record['short_text'], [x['command'] for x in record['hooks_left_out']]),
-                             ('v2', ['$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts']))
+                             ('v3', ['$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts']))
 
     def test_a_record_of_a_client_that_died_carries_them_too(self):
         def died(*a):

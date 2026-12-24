@@ -175,7 +175,7 @@ class Batch(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp(prefix='comparison-batch-', dir='/private/tmp')).resolve()
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
         self.pins = self.folder / 'pins.json'
-        self.pins.write_text(json.dumps(dict(client=dict(path='/made-up/client'), commit='made-up', short_text='v2')))
+        self.pins.write_text(json.dumps(dict(client=dict(path='/made-up/client'), commit='made-up', short_text='v3')))
         self.run_folder = self.folder / 'run'
         self.said = []
 
@@ -189,7 +189,7 @@ class Batch(unittest.TestCase):
         return str(caught.exception)
 
     def test_a_manifest_of_a_variant_or_of_no_listed_text_starts_nothing(self):
-        for name, why in (('v2-ask-line', 'does not accept'), ('v1', 'does not accept'),
+        for name, why in (('v2-ask-line', 'does not accept'), ('v1', 'does not accept'), ('v2', 'does not accept'),
                           ('v9', 'not a listed short text'), (None, 'not a listed')):
             with self.subTest(name=name):
                 self.pins.write_text(json.dumps(dict(client=dict(path='/made-up/client'), commit='made-up', short_text=name)))
@@ -390,7 +390,7 @@ class Batch(unittest.TestCase):
         self.stop_at_slot_3(dict(harness=dict(valid=False)))
         self.assertIn('its seed differs', self.stopped(never, seed='10'))
         other = self.folder / 'other-pins.json'
-        other.write_text(json.dumps(dict(client=dict(path='/made-up/other'), commit='made-up', short_text='v2')))
+        other.write_text(json.dumps(dict(client=dict(path='/made-up/other'), commit='made-up', short_text='v3')))
         self.assertIn('its pins_sha256 differs', self.stopped(never, pins_file=other))
 
     def test_a_run_without_its_arguments_is_refused_by_the_command_line(self):
@@ -603,7 +603,12 @@ class Pairs(Real):
     def setUp(self):
         super().setUp()
         self.variant = test_arms.other_text(self, self.tmp)
-        self.v2_pins = self.pins_off
+        # The pairs stay on v2 (`pairs.TEXTS`), which is no longer the default: the made-up text under that name too.
+        patch = mock.patch.dict(arms.TEXTS, {'v2': arms.TEXTS[arms.DEFAULT_TEXT]})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.v2_pins = self.tmp / 'pins-v2.json'
+        pins.write(self.v2_pins, pins.build(self.short, self.client, self.MODEL, self.EFFORT, hooks=False, text='v2'))
         self.variant_pins = self.tmp / 'pins-variant.json'
         pins.write(self.variant_pins, pins.build(self.variant, self.client, self.MODEL, self.EFFORT, hooks=False,
                                                  text='v2-ask-line'))
