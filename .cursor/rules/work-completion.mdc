@@ -20,7 +20,8 @@ Detail and how to apply: `docs/rules-rationale/work-completion.md`, same heading
 
 ## Blocking operator Asks
 
-When the answer gates all remaining work, check the tool schemas before filing.
+When the answer gates all remaining work, or a Claude chat will act on it, check
+the tool schemas before filing.
 Require `waiterId` on create, wait and list, and `claim` on wait. If a field is
 missing, reconnect Minsky and check again. If still unavailable, pause the gated
 action and report the missing support. If already filed or uncertain, retain the
@@ -29,10 +30,11 @@ original id and receipt. Never refile.
 Generate a fresh receipt with `bun -e 'console.log(crypto.randomUUID())'`, keep
 it and pass it to `asks_create` as `waiterId`. Then:
 
-- **A Claude chat stops and is woken.** Leave `blocking` off. Start the returned
-  `waitCommand` once, with Bash and `run_in_background: true`, and end the turn.
-  It wakes you when the wait is over. Read its output. Stopped by a time limit:
-  start it again. Failed: start it once more, then renew as below.
+- **A Claude chat that will act on the answer starts the wait, whatever else it
+  is doing.** Leave `blocking` off. Start the returned `waitCommand` once, with
+  Bash and `run_in_background: true`. It wakes you when the wait is over. Read
+  its output. Stopped by a time limit: start it again. Failed: start it once
+  more, then renew as below.
 - **Codex, or a chat without a `waitCommand`, keeps the turn active.** Create
   with `blocking: true`. While `wait.status` is `pending`, immediately renew via
   `asks_wait-for-response` (Codex `asks_wait_for_response`) with the original

@@ -5022,6 +5022,45 @@
       "sourceFile": "turn-end-untaken-action-scan"
     },
     {
+      "guardName": "turn-end-unwaited-ask-check",
+      "description": "Holds the turn once when a chat stops while an ask it filed is open with the operator and no background wait for it runs, and names the command to start. An ask without a usable receipt is recorded only. Keyed on the ask table and the Stop input.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/turn-end-unwaited-ask-check.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "Stop",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "turn-end-unwaited-ask-check"
+    },
+    {
       "guardName": "turn-end-unwalked-task-scan",
       "description": "Injects when a turn minted a task id and ended with no status-set, session-start, dispatch, or ask naming it. Keyed on tool-call state, so it sees the SILENT stop.",
       "failureClasses": ["lost-signal"],

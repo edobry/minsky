@@ -28,6 +28,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Turn-end-untaken-action": ["turn-end-untaken-action-scan"],
   "Turn-end-unwalked-task": ["turn-end-unwalked-task-scan"],
   "Turn-end-own-work": ["turn-end-own-work-check"],
+  "Turn-end-unwaited-ask": ["turn-end-unwaited-ask-check"],
   "Code-mechanism-assertion": ["code-mechanism-assertion-detector"],
   "Negative-existence-claim": ["negative-existence-claim-detector"],
   "Secret-request-in-chat": ["secret-request-in-chat-detector"],

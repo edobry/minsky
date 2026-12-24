@@ -645,6 +645,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // family's other hybrid.
   ["turn-end-stale-state-assertion-scan", lexicalRecorder],
   ["turn-end-own-work-check", structuralRecorder],
+  [
+    "turn-end-unwaited-ask-check",
+    {
+      interventions: [injectAgent, recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Keyed on the ask table and the Stop input's running commands; the chat's words play no part.",
+    },
+  ],
   ["turn-end-unescalated-incident-scan", lexicalDetector],
   ["turn-end-untaken-action-scan", lexicalDetector],
   [
