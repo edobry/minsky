@@ -1,5 +1,8 @@
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
+import { ConductorPlan } from "./ConductorPlan";
+import { fetchPaceRead } from "../lib/conductor-plan";
+import { useConductorPlan, type PlanLoader } from "../lib/use-conductor-plan";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useConductorReading } from "../lib/use-conductor-reading";
 import { LoadingState } from "../components/LoadingState";
@@ -538,17 +541,23 @@ export function ConductorPage({
   now = Date.now,
   loadClaude = (signal) => fetchClaudeReading(fetch, signal),
   loadCodex = (signal) => fetchCodexReading(fetch, signal),
+  loadPlan = (signal) => fetchPaceRead(fetch, signal),
   refreshMs = REREAD_MS,
 }: {
   now?: () => number;
   loadClaude?: Loader;
   loadCodex?: Loader;
+  loadPlan?: PlanLoader;
   refreshMs?: number;
 }) {
   const [imported, setImported] = useState<(Snapshot & { revision: number })[]>([]);
   const revision = useRef(0);
   const claude = useConductorReading(claudeSource, loadClaude, now, refreshMs);
   const codex = useConductorReading(codexSource, loadCodex, now, refreshMs);
+  const plan = useConductorPlan(loadPlan, now, refreshMs);
+  const noPlan =
+    plan.reading?.state === "read" &&
+    (plan.reading.read.verdict.value === "no-plan" || plan.reading.read.plan.state === "none");
   const loading = claude.loading || codex.loading;
   // A manual reading overrides only its own source until the user clears it.
   const snapshots = useMemo(() => {
@@ -564,7 +573,7 @@ export function ConductorPage({
   const [picked, setPicked] = useState<string | null>(null);
   const snapshot = snapshots.find((item) => item.source === picked) ?? snapshots[0] ?? example;
   const [tick, setTick] = useState(now);
-  const time = Math.max(tick, claude.at, codex.at);
+  const time = Math.max(tick, claude.at, codex.at, plan.at);
   useEffect(() => {
     if (!snapshots.length) return;
     const next = Math.min(
@@ -618,13 +627,16 @@ export function ConductorPage({
   }
   return (
     <div className="mx-auto max-w-5xl p-4 pb-12 sm:p-6 lg:px-10">
-      <header className="flex min-h-9 flex-wrap items-center justify-between gap-2">
-        <h1 className="text-lg font-semibold">
-          Conductor{" "}
-          <span className="ml-1 text-sm font-normal text-muted-foreground">
-            Subscription capacity
-          </span>
-        </h1>
+      {loadPlan && <ConductorPlan reading={plan.reading} loading={plan.loading} nowMs={time} />}
+      <header
+        className={cn(
+          "flex min-h-9 flex-wrap items-center justify-between gap-2",
+          loadPlan && "mt-10 border-t pt-5"
+        )}
+      >
+        <h2 className="text-lg font-semibold">
+          {noPlan ? "Work out a plan" : "Work out another plan"}
+        </h2>
         <div className="flex flex-wrap gap-2">
           {imported.length > 0 && (
             <Button
