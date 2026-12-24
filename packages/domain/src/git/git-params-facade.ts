@@ -147,30 +147,6 @@ export async function checkoutFromParams(params: {
 }
 
 /**
- * Interface-agnostic function to rebase branches with conflict detection
- */
-export async function rebaseFromParams(params: {
-  baseBranch: string;
-  featureBranch?: string;
-  repo?: string;
-  preview?: boolean;
-  autoResolve?: boolean;
-  conflictStrategy?: string;
-}): Promise<{
-  workdir: string;
-  rebased: boolean;
-  conflicts: boolean;
-  conflictDetails?: string;
-  prediction?: {
-    canAutoResolve: boolean;
-    recommendations: string[];
-    overallComplexity: string;
-  };
-}> {
-  return await modularGitCommandsManager.rebaseFromParams(params);
-}
-
-/**
  * Bound the wall-clock time any single git_* main-workspace-ops subprocess
  * may run before `executeCommand` (packages/shared/src/exec.ts) sends its
  * hardcoded `killSignal: "SIGTERM"` (per Node's `child_process.exec` timeout

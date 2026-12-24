@@ -29,7 +29,6 @@ describe("Git Commands Integration Tests with Dependency Injection", () => {
       if (command.includes("status --porcelain")) return Promise.resolve("");
       if (command.includes("merge")) return Promise.resolve("");
       if (command.includes("checkout")) return Promise.resolve("");
-      if (command.includes("rebase")) return Promise.resolve("");
       return Promise.resolve("");
     };
     fakeGit.getCurrentBranch = () => Promise.resolve("main");
