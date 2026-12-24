@@ -22,6 +22,7 @@ import {
   nodeTranscriptFs,
   readTranscriptUsage,
 } from "../packages/domain/src/capacity/transcript-usage-files";
+import { generatedMissingMessage, missingGenerated } from "./lib/ensure-generated";
 
 function fail(message: string): never {
   console.error(message);
@@ -61,6 +62,14 @@ const untilMs = instant("--until", now);
 const sinceMs = instant("--since", untilMs - (positive("--days") ?? 7) * 86_400_000);
 const bucketMinutes = positive("--bucket");
 const root = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
+
+// Said here: the catch below prints only the error's class. Nothing is compiled, because this
+// script writes nothing.
+const missing = missingGenerated(join(import.meta.dir, ".."), [".claude/agents"]);
+if (missing.length > 0) {
+  console.error(generatedMissingMessage(missing));
+  process.exit(1);
+}
 
 try {
   // This repository's own agent definitions: their names are safe to print.

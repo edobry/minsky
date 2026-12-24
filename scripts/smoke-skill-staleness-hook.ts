@@ -17,9 +17,11 @@ import { mkdtempSync, writeFileSync, mkdirSync, statSync, utimesSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync as nodeSpawnSync } from "child_process";
+import { ensureGenerated } from "./lib/ensure-generated";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const HOOK_PATH = join(REPO_ROOT, ".claude/hooks/skill-staleness-detector.ts");
+ensureGenerated(REPO_ROOT, [".claude/hooks/skill-staleness-detector.ts"]);
 
 interface HookOutput {
   hookSpecificOutput?: { hookEventName: string; additionalContext?: string };

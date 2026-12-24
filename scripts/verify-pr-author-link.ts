@@ -27,8 +27,11 @@
 
 import { ensureHookDomainBootstrap } from "../.minsky/hooks/domain-bootstrap";
 import type { ConversationId } from "@minsky/domain/ids";
+import { ensureGenerated } from "./lib/ensure-generated";
 
 const RUN_E2E = process.argv.includes("--e2e");
+// Before any database write: the run below spawns a generated hook.
+if (RUN_E2E) ensureGenerated(process.cwd(), [".claude/hooks/stamp-pr-author-link.ts"]);
 
 interface Step {
   name: string;

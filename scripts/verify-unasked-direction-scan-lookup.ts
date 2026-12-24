@@ -50,8 +50,11 @@ import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { safeTruncate } from "../src/utils/safe-truncate";
+import { ensureGenerated } from "./lib/ensure-generated";
 
 const RUN_E2E = process.argv.includes("--e2e");
+// Before any database use: the end of this run spawns a generated hook.
+if (RUN_E2E) ensureGenerated(process.cwd(), [".claude/hooks/post-merge-unasked-direction-scan.ts"]);
 
 interface Step {
   name: string;

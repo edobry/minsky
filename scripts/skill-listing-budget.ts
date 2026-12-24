@@ -26,6 +26,7 @@ import {
   type SkillListingEntry,
 } from "../packages/domain/src/compile/skill-listing-budget";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { ensureGenerated } from "./lib/ensure-generated";
 
 /**
  * Assumed harness listing budget — midpoint of the mt#3487 feasible window
@@ -124,6 +125,8 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
+  // An empty folder would report a listing of nothing, within every limit.
+  ensureGenerated(process.cwd(), [".claude/skills"]);
   const entries = await collectSkills(process.cwd());
   const evaluation = evaluateSkillListingBudget(entries);
 

@@ -51,8 +51,11 @@
 
 import { ensureHookDomainBootstrap } from "../.minsky/hooks/domain-bootstrap";
 import type { ConversationId } from "@minsky/domain/ids";
+import { ensureGenerated } from "./lib/ensure-generated";
 
 const RUN_E2E = process.argv.includes("--e2e");
+// Before any database write: the run below spawns a generated hook.
+if (RUN_E2E) ensureGenerated(process.cwd(), [".claude/hooks/stamp-session-creator-link.ts"]);
 const RUN_MEASURE = process.argv.includes("--measure");
 const RUN_LIVE_UI = process.argv.includes("--live-ui");
 const WORKSPACE_ID_ARG = process.argv.find((a) => a.startsWith("--workspace-id="));
