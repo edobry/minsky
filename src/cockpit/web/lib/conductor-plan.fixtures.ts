@@ -116,7 +116,7 @@ function forecast(o: {
   };
 }
 
-const NONE = "plan-has-none";
+const NONE = "not-in-plan";
 type StatedPlan = Extract<PaceRead["plan"], { name: string }>;
 const fableFirst: StatedPlan = {
   state: "active",
@@ -244,7 +244,7 @@ const unusedReset = (
   leftIsMinimum: false,
   validUntil: K(Date.UTC(2027, 2, 9, 12)),
   confirmedAt: K(at(1, 9)),
-  lastUsedAt: U("never-used"),
+  lastUsedAt: U("no-use-seen"),
   givesBackNow: K(givesBack),
   sharedPercentAfter: K(after),
   moment,

@@ -120,6 +120,12 @@ Whatever cannot be known says so, with a reason, in place of a guess: `{ "known"
 "reason": "…" }` for a value, `{ "state": "unknown", "reason": "…" }` for a time or a block.
 The payload has one `assembledAt` time; each reading keeps its own time and age.
 
+Five reasons say that a thing does not apply, which is an answer and not a gap in what is known:
+`not-in-plan`, `every-level-renews-first`, `no-reset-left`, `no-use-seen` and `record-withdrawn`.
+They are the constants of `DOES_NOT_APPLY` in `packages/domain/src/capacity/pace-read-types.ts`.
+The read emits them from there and the page's own list is typed by them, so the page writes no
+"unknown" for them and a code the read does not send cannot be listed on the page.
+
 When the stored readings cannot be read at all, the plan still comes back and every level is
 unknown with `history-unavailable`. A recorded reset is then still named, but how many of its uses
 are left, and when it was last used, are unknown with `readings-unknown`: a use shows only as a
@@ -195,11 +201,12 @@ week, as in the promotion commands. An advertised factor is never applied to a b
   only while a recorded reset still counts: for one that has run out there is no record left to
   correct. While the shared week cannot be read, "this week" is the last seven days.
 - A reset whose record was withdrawn is `used` as well, when this week's readings show a fall that
-  is attributed to it. `lastUsedAt` is the last such fall, `left` is 0, `recorded` is empty, and
-  `validUntil` and `confirmedAt` repeat the withdrawn record's own terms (`confirmedAt` is unknown
-  with `never-confirmed` for a record that never was). `givesBackNow` and `sharedPercentAfter` are
-  unknown with `record-withdrawn`, which is how this case is told from a reset that ran out
-  (`reset-expired`). `needsPrincipal` does not name it. With no such fall seen this week, or with
+  is attributed to it. `lastUsedAt` is the last such fall, `left` is 0 and `recorded` is empty.
+  `validUntil`, `givesBackNow` and `sharedPercentAfter` are unknown with `record-withdrawn`, which
+  is how this case is told from a reset that ran out (`reset-expired`, with its expiry in
+  `validUntil`). The withdrawn record's expiry is not repeated: a date still ahead beside "none
+  left" would contradict it. `confirmedAt` is when the record was last confirmed, or unknown with
+  `never-confirmed`. `needsPrincipal` does not name it. With no such fall seen this week, or with
   the week's readings unread, the state is `none` with `no-reset-recorded`, as before a reset was
   ever recorded. When one reset ran out this week and another had its record withdrawn after a
   use, the one that came to its end last is reported: the later of the use and of the running out.
@@ -254,5 +261,13 @@ write, such as the background sampler, has opened the file.
   weekly readings only, that level is unknown with `no-readings`, and the verdict cannot say
   "paused by the five-hour window".
 - `needsPrincipal` is derived from the plan and the reset state. It does not look up open asks.
+- A plan that began before its first course day's own start still counts the day's share and the
+  day's use from two different instants: the share is the rise from the plan's start level, and
+  the use is counted from the day's start, 24 hours before its end. The plan states no level for
+  the day's start, so the share cannot be counted from there. The two agree when the plan begins
+  at the day's start or inside the day.
+- A plan that began inside a later course day and states no start level gives an unknown share
+  for that day (`not-in-plan`), unless it states a daily share: without a level at the plan's
+  start there is nothing to count the rise from.
 - The thresholds above (3 readings, 10 minutes, 30 minutes, a fall of 1 point, a tolerance of 2
   points) are chosen starting values, not measured ones.

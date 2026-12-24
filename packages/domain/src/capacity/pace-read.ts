@@ -55,6 +55,7 @@ import {
   type LinkFor,
 } from "./pace-read-blocks";
 import {
+  DOES_NOT_APPLY,
   LEVEL_IDS,
   known,
   unknown,
@@ -77,7 +78,7 @@ import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES, type WeekFall } from "./reset-
 
 const FIVE_HOUR_MINUTES = 300;
 const NO_PLAN = "no-plan";
-const NOT_IN_PLAN = "not-in-plan";
+const NOT_IN_PLAN = DOES_NOT_APPLY.notInPlan;
 
 const ALLOWANCES: Readonly<Record<LevelId, { scope: string; durationMinutes: number }>> = {
   "shared-week": { scope: SHARED_SCOPE, durationMinutes: WEEK_MINUTES },
@@ -322,7 +323,9 @@ function endsFirstOf(allowances: PaceRead["forecast"]["allowances"]): Known<Leve
   if (first !== undefined) return known(first.level);
   const failed = allowances.find((a) => a.fillsAt.state === "unknown");
   return unknown(
-    failed?.fillsAt.state === "unknown" ? failed.fillsAt.reason : "every-level-renews-first"
+    failed?.fillsAt.state === "unknown"
+      ? failed.fillsAt.reason
+      : DOES_NOT_APPLY.everyLevelRenewsFirst
   );
 }
 

@@ -168,6 +168,7 @@ const resetBlock = z.union([
     clears: known(resetClears),
     left: known(z.number()),
     leftIsMinimum: z.boolean(),
+    // Unknown with `record-withdrawn` for a used reset whose record was withdrawn since.
     validUntil: known(ms),
     confirmedAt: known(ms),
     lastUsedAt: known(ms),

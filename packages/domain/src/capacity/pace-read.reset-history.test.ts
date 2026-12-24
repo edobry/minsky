@@ -134,7 +134,8 @@ describe("a reset whose record was withdrawn after it was used", () => {
       clears: known("fable"),
       left: known(0),
       leftIsMinimum: false,
-      validUntil: known(VALID_UNTIL),
+      // Not the withdrawn record's expiry, which still lies ahead.
+      validUntil: unknown(RECORD_WITHDRAWN),
       confirmedAt: known(hours(-40)),
       lastUsedAt: known(hours(-29)),
       givesBackNow: unknown(RECORD_WITHDRAWN),

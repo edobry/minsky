@@ -5,7 +5,9 @@
  * Each reading is one of the states' invented fixtures with the reset changed.
  */
 import { describe, expect, test } from "bun:test";
+import { DOES_NOT_APPLY } from "@minsky/domain/capacity/pace-read-types";
 import type { PaceRead, When } from "./conductor-plan";
+import { isGap } from "./conductor-plan-format";
 import { pictureOf } from "./conductor-plan-picture";
 import { planView } from "./conductor-plan-words";
 import { fixtures, type FixtureName } from "./conductor-plan.states.fixtures";
@@ -44,6 +46,32 @@ describe("a reset whose count and time of use the read could not give", () => {
   });
   test("a reset never used has no time of use, and that is not called unknown", () => {
     expect(resetRow("behind", () => ({})).line.text).not.toContain("when is unknown");
+  });
+});
+
+describe("a reset whose record was withdrawn after it was used", () => {
+  const WITHDRAWN = { known: false as const, reason: DOES_NOT_APPLY.recordWithdrawn };
+  const withdrawn = (reset: Reset) => ({
+    reset: {
+      ...reset,
+      validUntil: WITHDRAWN,
+      givesBackNow: WITHDRAWN,
+      sharedPercentAfter: WITHDRAWN,
+    },
+  });
+  test("the row says none is left and when it was used, and names no validity", () => {
+    const { line } = resetRow("after", withdrawn);
+    expect(line.text).toMatch(/^None left\. Used .+\.$/);
+    // The same words as for any used reset: the withdrawn record adds no sentence of its own.
+    expect(line.text).toBe(resetRow("after", () => ({})).line.text);
+    expect(`${line.text} ${line.detail ?? ""}`).not.toMatch(/valid until|unknown/i);
+  });
+});
+
+describe("the reasons that are an answer and not a gap", () => {
+  test("every reason the read says does not apply is written without 'unknown'", () => {
+    for (const reason of Object.values(DOES_NOT_APPLY)) expect(isGap(reason)).toBe(false);
+    expect(isGap("readings-unknown")).toBe(true);
   });
 });
 

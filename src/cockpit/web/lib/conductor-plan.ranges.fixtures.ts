@@ -43,7 +43,7 @@ function twoWeeks(fableEnds: When, weekEnds: When): Fixture {
         },
       },
       reset: { state: "none", reason: "no-reset-recorded" },
-      course: { state: "none", reason: "plan-has-none" },
+      course: { state: "none", reason: "plan-states-no-course" },
       series: p.series([...p.early, [now, 71]]),
     },
   };

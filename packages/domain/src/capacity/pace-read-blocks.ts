@@ -31,6 +31,7 @@ import {
   type StoredPacePlan,
 } from "./pace-plan";
 import {
+  DOES_NOT_APPLY,
   known,
   unknown,
   type Known,
@@ -73,12 +74,14 @@ import {
   type WeekReading,
 } from "./reset-use";
 
-const NOT_IN_PLAN = "not-in-plan";
-const NO_RESET_LEFT = "no-reset-left";
+const {
+  notInPlan: NOT_IN_PLAN,
+  noResetLeft: NO_RESET_LEFT,
+  noUseSeen: NO_USE_SEEN,
+  recordWithdrawn: RECORD_WITHDRAWN,
+} = DOES_NOT_APPLY;
 const LEVELS_UNKNOWN = "levels-or-share-unknown";
 const READINGS_UNKNOWN = "readings-unknown";
-const NO_USE_SEEN = "no-use-seen";
-const RECORD_WITHDRAWN = "record-withdrawn";
 const KIND_UNKNOWN = "kind-unknown";
 const RECENT_PLANS = 5;
 
@@ -399,7 +402,8 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
           clears: stated(kindOf(grant), KIND_UNKNOWN),
           left: known(0),
           leftIsMinimum: false,
-          validUntil: known(grant.expiresAt),
+          // Not the record's expiry: a date still ahead beside "none left" would contradict it.
+          validUntil: unknown(RECORD_WITHDRAWN),
           confirmedAt: stated(grant.confirmedShownAt, "never-confirmed"),
           lastUsedAt: known(fall.seenAt),
           givesBackNow: unknown(RECORD_WITHDRAWN),
