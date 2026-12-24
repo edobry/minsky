@@ -64,8 +64,9 @@ with its own name:
 Other users of Minsky have no cluster, but GitHub's runners have these tools installed. So each step
 that runs Minsky puts stand-ins for them first on its own `PATH`. A stand-in records the call and
 exits 127, and `No cluster tool was called` fails on a record, also when the caller swallowed the
-error. A record holds the tool's name and its first argument only, cut at any `=`, because the log is
-public and arguments can carry a password.
+error. A record holds the tool's name, its first argument cut at any `=`, and the working directory.
+No later argument is kept, because the log is public and arguments can carry a password. A password
+glued to a short flag in the first place (`-pVALUE`) would still be recorded.
 
 The same step fails when a `run` step after the stand-ins lacks the `export PATH` line, so a new step
 there needs it. It looks for that exact line, not for its position in the step, and it does not see a
