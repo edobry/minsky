@@ -4,10 +4,12 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 /* eslint-disable custom/no-real-fs-in-tests -- the hook runs real git in real folders */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { findPushedFilesMainChanged } from "./check-branch-fresh";
 import { buildGitStateSnapshot } from "./inject-git-state";
+import { execWithPath } from "./types";
 
 const HOOK = join(import.meta.dir, "check-branch-fresh.ts");
 const COMMIT = "mcp__minsky__session_commit";
@@ -89,7 +91,7 @@ interface HookRun {
   text: string;
 }
 
-function runHook(toolName = COMMIT): HookRun {
+function runHook(toolName = COMMIT, extraEnv: Record<string, string> = {}): HookRun {
   const stdin = JSON.stringify({
     session_id: "chat",
     cwd: root,
@@ -105,6 +107,7 @@ function runHook(toolName = COMMIT): HookRun {
       ...cleanEnv(),
       MINSKY_STATE_DIR: root,
       CLAUDE_PROJECT_DIR: join(import.meta.dir, "../.."),
+      ...extraEnv,
     },
   });
   expect(run.exitCode).toBe(0);
@@ -119,11 +122,22 @@ function runHook(toolName = COMMIT): HookRun {
 /** The line under "Overlapping file(s)" that names a file, whole. */
 const named = (file: string): string => `\n  ${file}\n`;
 
+const inheritedGit: Record<string, string> = {};
+
 beforeAll(() => {
   base = mkdtempSync(join(tmpdir(), "minsky-fresh-unpushed-"));
+  // In-process calls run git with this process's environment. A git hook sets these.
+  for (const [name, value] of Object.entries(process.env)) {
+    if (!name.startsWith("GIT_") || value === undefined) continue;
+    inheritedGit[name] = value;
+    delete process.env[name];
+  }
 });
 
-afterAll(() => rmSync(base, { recursive: true, force: true }));
+afterAll(() => {
+  Object.assign(process.env, inheritedGit);
+  rmSync(base, { recursive: true, force: true });
+});
 
 /** A workspace on a pushed branch that is level with `main`. */
 beforeEach(() => {
@@ -258,6 +272,128 @@ describe("a new file in a new folder that main also added", () => {
 
       expect(run.decision).toBe("deny");
       expect(run.text).toContain(named(file));
+    },
+    TIMEOUT
+  );
+});
+
+// The hook helper finds git where `PATH` does not; a shell would not.
+describe("with a PATH that holds no programs", () => {
+  const emptyPath = (): Record<string, string> => {
+    const empty = join(root, "no-programs");
+    mkdirSync(empty);
+    return { PATH: empty };
+  };
+
+  test(
+    "a branch behind main with no shared file is allowed",
+    () => {
+      commitFile(OWN, "committed, not pushed\n");
+      moveMain(FIRST, withLine(20, "from main"));
+
+      const run = runHook(COMMIT, emptyPath());
+
+      expect(run.decision).toBeUndefined();
+      expect(run.text).toContain("none of those commits touch files this branch changes");
+    },
+    TIMEOUT
+  );
+
+  test(
+    "a shared file is held back and named",
+    () => {
+      commitFile(FIRST, withLine(1, "from the branch"));
+      moveMain(FIRST, withLine(1, "from main"));
+
+      const run = runHook(COMMIT, emptyPath());
+
+      expect(run.decision).toBe("deny");
+      expect(run.text).toContain(named(FIRST));
+    },
+    TIMEOUT
+  );
+});
+
+describe("a rename of a file main changed", () => {
+  const RENAMED = "renamed.txt";
+  const cases: Array<[string, () => void]> = [
+    ["staged", () => git("mv", FIRST, RENAMED)],
+    [
+      "not staged",
+      () => {
+        renameSync(join(dir, FIRST), join(dir, RENAMED));
+        git("add", "--intent-to-add", "--", RENAMED);
+      },
+    ],
+  ];
+
+  for (const [state, rename] of cases) {
+    test(
+      `${state}: held back and the old name is named`,
+      () => {
+        moveMain(FIRST, withLine(20, "from main"));
+        rename();
+
+        const run = runHook();
+
+        expect(run.decision).toBe("deny");
+        expect(run.text).toContain(named(FIRST));
+      },
+      TIMEOUT
+    );
+  }
+});
+
+// A clean tree, so the overlap shows as a merge of main, which follows the rename.
+describe("a pushed rename of a file main changed", () => {
+  test(
+    "is seen as an overlap and main is merged first",
+    () => {
+      moveMain(FIRST, withLine(20, "from main"));
+      git("mv", FIRST, "renamed.txt");
+      git("commit", "--quiet", "-m", "rename");
+      git("push", "--quiet", "origin", BRANCH);
+
+      const run = runHook();
+
+      expect(run.decision).toBeUndefined();
+      expect(run.text).toContain("auto-merged 1 commit(s)");
+    },
+    TIMEOUT
+  );
+});
+
+describe("finding what the push sends", () => {
+  const onTheRemoteBranch = (args: string[]): boolean =>
+    args.some((arg) => arg.startsWith("refs/remotes/origin/task/"));
+
+  for (const command of ["rev-parse", "merge-base"]) {
+    test(
+      `a ${command} of the remote branch that times out fails the comparison`,
+      async () => {
+        commitFile(FIRST, withLine(1, "from the branch"));
+        moveMain(FIRST, withLine(20, "from main"));
+        const exec: typeof execWithPath = (cmd, options) =>
+          cmd.includes(command) && onTheRemoteBranch(cmd)
+            ? { exitCode: 1, stdout: "", stderr: "", timedOut: true }
+            : execWithPath(cmd, options);
+
+        const found = findPushedFilesMainChanged(dir, "origin/main", Date.now(), exec);
+
+        await expect(found).rejects.toThrow("timed out");
+      },
+      TIMEOUT
+    );
+  }
+
+  test(
+    "without a remote branch, what the branch holds beyond main is compared",
+    async () => {
+      git("checkout", "--quiet", "-b", "task/mt-2");
+      commitFile(FIRST, withLine(1, "from the branch"));
+      moveMain(FIRST, withLine(20, "from main"));
+
+      expect(await findPushedFilesMainChanged(dir, "origin/main", Date.now())).toEqual([FIRST]);
     },
     TIMEOUT
   );

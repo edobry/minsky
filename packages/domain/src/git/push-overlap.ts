@@ -8,10 +8,9 @@
  * The files of main are those it changed since a given commit, without what HEAD already contains.
  *
  * The commit tool and the branch-freshness hook (mt#6382) both ask this. The hook runs it from
- * source in its own process, so keep this module's imports to leaf modules.
+ * source in its own process with its own `GitRunner`, so keep this module's imports to leaf modules.
  */
-import { safeShellQuote } from "@minsky/shared/exec";
-import { changedPaths, findPushedBase, type GitRunner } from "./commit-deletion-stats";
+import { changedPaths, findPushedBase, runGit, type GitRunner } from "./commit-deletion-stats";
 
 /** Both names of a moved file count. */
 const ANY_CHANGE = "--no-renames";
@@ -23,12 +22,7 @@ export async function findFilesSharedWithMain(
   /** Without `since`: all that main has and HEAD does not. */
   main: { since?: string; current: string }
 ): Promise<string[]> {
-  const contained = (
-    await gitService.execInRepository(
-      workdir,
-      `git merge-base ${safeShellQuote(main.current)} HEAD`
-    )
-  ).trim();
+  const contained = (await runGit(gitService, workdir, "merge-base", main.current, "HEAD")).trim();
   if (contained === main.current) return [];
 
   const changed = async (from: string, to: string) =>

@@ -87,7 +87,6 @@ import { writeFreshnessMarker } from "../../packages/domain/src/session/freshnes
 // mt#6382: what a push sends is decided by the commit tool's own function. It imports only git
 // helpers and `@minsky/shared/exec`, so the hook runs it from source.
 import { findFilesSharedWithMain } from "../../packages/domain/src/git/push-overlap";
-import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -705,7 +704,8 @@ export interface OverlapDeps {
 
 /**
  * The paths of `git status --porcelain -z`. An entry is `XY <path>`, and either column can be a
- * space. A rename or copy is followed by one more field, the old path: the new one is taken.
+ * space. A rename or copy is followed by one more field, the old path. A renamed file counts under
+ * both names; the source of a copy did not change.
  */
 function porcelainPaths(output: string): string[] {
   const fields = output.split("\0");
@@ -714,7 +714,10 @@ function porcelainPaths(output: string): string[] {
     const entry = fields[i] ?? "";
     if (entry.length <= 3) continue;
     paths.push(entry.slice(3));
-    if (/[RC]/.test(entry.slice(0, 2))) i++;
+    const status = entry.slice(0, 2);
+    if (!/[RC]/.test(status)) continue;
+    const oldPath = fields[++i];
+    if (status.includes("R") && oldPath) paths.push(oldPath);
   }
   return paths;
 }
@@ -722,10 +725,11 @@ function porcelainPaths(output: string): string[] {
 // Both probes use `-z`: git then prints each name whole and unquoted, so the two sides compare.
 const DEFAULT_OVERLAP_DEPS: OverlapDeps = {
   filesChangedInRange: (repoDir, range, timeoutMs) => {
-    const result = execWithPath(["git", "-C", repoDir, "diff", "--name-only", "-z", range], {
-      timeout: timeoutMs,
-      rawStdout: true,
-    });
+    // `--no-renames`: both names of a moved file count, as in the commit tool's rule.
+    const result = execWithPath(
+      ["git", "-C", repoDir, "diff", "--name-only", "--no-renames", "-z", range],
+      { timeout: timeoutMs, rawStdout: true }
+    );
     if (result.exitCode !== 0) return null;
     return result.stdout.split("\0").filter(Boolean);
   },
@@ -755,21 +759,38 @@ export type PushOverlapProbe = (
   hookStart: number
 ) => Promise<string[]>;
 
-/** Runs the shared function's commands within what is left of the hook's time budget. */
-export const findPushedFilesMainChanged: PushOverlapProbe = async (repoDir, mainRef, hookStart) => {
+/**
+ * Runs the shared function's git commands as the other probes do: through the hook helper, which
+ * finds git where `PATH` does not, with an argument array and no shell, within what is left of the
+ * hook's time budget. A timeout or a spent budget throws without an exit code, so that the shared
+ * function cannot take it for git saying "there is none".
+ */
+export const findPushedFilesMainChanged = async (
+  repoDir: string,
+  mainRef: string,
+  hookStart: number,
+  exec: typeof execWithPath = execWithPath
+): Promise<string[]> => {
   const current = resolveRefSha(repoDir, mainRef);
   if (!current) throw new Error(`could not resolve ${mainRef}`);
   return findFilesSharedWithMain(
     {
-      execInRepository: async (workdir, command) => {
+      execGitArgs: async (workdir, args) => {
+        const command = `git ${args.join(" ")}`;
         const remainingMs = OVERALL_BUDGET_MS - (Date.now() - hookStart);
-        if (remainingMs <= 0) throw new Error("time budget exhausted");
-        const result = execWithPath(
-          // Unquoted names, as the `-z` probes above print them.
-          ["sh", "-c", command.replace(/^git /, "git -c core.quotePath=false ")],
-          { cwd: workdir, timeout: Math.min(GIT_TIMEOUT_MS, remainingMs) }
-        );
-        if (result.exitCode !== 0) throw new Error(`${command}: ${result.stderr}`);
+        if (remainingMs <= 0) throw new Error(`${command}: time budget exhausted`);
+        // Unquoted names, as the `-z` probes above print them.
+        const result = exec(["git", "-c", "core.quotePath=false", ...args], {
+          cwd: workdir,
+          timeout: Math.min(GIT_TIMEOUT_MS, remainingMs),
+        });
+        if (result.timedOut) throw new Error(`${command}: timed out`);
+        if (result.exitCode !== 0) {
+          throw Object.assign(new Error(`${command}: exit ${result.exitCode} ${result.stderr}`), {
+            code: result.exitCode,
+            stderr: result.stderr,
+          });
+        }
         return result.stdout;
       },
     },
@@ -797,7 +818,8 @@ export async function addPushOverlap(
   } catch (error) {
     // Files already found to overlap say more than the failure does.
     if (result.blocked) return result;
-    const why = `unpushed-commits probe failed: ${getLoggableErrorSummary(error)}`;
+    // Not the domain error helpers: their import adds to the start time of every call.
+    const why = `unpushed-commits probe failed: ${String(error)}`;
     return {
       ...result,
       blocked: true,

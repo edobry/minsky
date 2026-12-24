@@ -256,14 +256,18 @@ the ahead-count block rather than allowing.
   `branchRef...mainRef`, main's new changes.
 - **Working tree:** at `session_commit` time the edit about to be committed is in no committed range
   yet. It is read from `git status --porcelain -z -uall`, by column, so a first line that begins
-  with a space keeps its name whole. A rename contributes the new path, and a new file in a new
-  folder is listed by itself.
+  with a space keeps its name whole. A new file in a new folder is listed by itself.
 - **Committed, not pushed:** `addPushOverlap` asks `findFilesSharedWithMain`, the function
   `session_commit` asks before it pushes. It counts a file that the push sends, that is the
   branch's own work, and that `origin/main` changed without HEAD containing that change. The hook
-  runs it from source (`packages/domain/src/git/push-overlap.ts`), so there is one rule.
+  runs it from source (`packages/domain/src/git/push-overlap.ts`), so there is one rule. Its git
+  commands go through the hook helper, with an argument array and no shell.
 
-A probe that fails in any of the three blocks the call.
+A rename counts under the old and the new name in all three, and on main's side.
+
+A probe that fails or runs out of time in any of the three holds the call back, subject to the
+automatic merge (see "Effect on the auto-merge"). In the shared function only git's own "there is
+none" (exit 1, nothing on stderr) is an answer; every other failure fails the comparison.
 
 **Not checked:**
 
