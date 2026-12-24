@@ -14,7 +14,11 @@ import { describe, expect, test } from "bun:test";
 import { dirname, join, relative } from "node:path";
 import { parse } from "yaml";
 import { readTextFileSync } from "@minsky/shared/fs";
-import { SKILL_SOURCE_DIR } from "../../scripts/build-copy-skills";
+import {
+  COPY_SOURCE_TARGETS,
+  HOOK_AUTHORED_DIR,
+  SKILL_AUTHORED_DIR,
+} from "../../scripts/build-copy-skills";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 import { shippedSkillNames } from "../../packages/domain/src/skills/shipped-skills";
 
@@ -97,23 +101,36 @@ describe("the native image's build context", () => {
     expect(leftOut).toEqual([]);
   });
 
-  test("admits the compiled skills the asset staging copies", () => {
-    const names = shippedSkillNames();
-    expect(names.length).toBeGreaterThan(0);
-    const leftOut = names
-      .flatMap((name) => [
-        `${SKILL_SOURCE_DIR}/${name}/SKILL.md`,
-        `${SKILL_SOURCE_DIR}/${name}/references/example.md`,
-      ])
-      .filter((file) => !admitted(IGNORE_TEXT, file));
+  test("admits the sources of the hooks and skills the build generates", () => {
+    const leftOut = [
+      ...BASELINE_INSTALL_FILES.map((file) => `${HOOK_AUTHORED_DIR}/${file}`),
+      ...shippedSkillNames().flatMap((name) => [
+        `${SKILL_AUTHORED_DIR}/${name}/skill.ts`,
+        `${SKILL_AUTHORED_DIR}/${name}/SKILL.md`,
+        `${SKILL_AUTHORED_DIR}/${name}/references/example.md`,
+      ]),
+    ].filter((file) => !admitted(IGNORE_TEXT, file));
+    expect(shippedSkillNames().length).toBeGreaterThan(0);
     expect(leftOut).toEqual([]);
   });
 
-  test("admits the hook files the asset staging copies", () => {
-    const leftOut = BASELINE_INSTALL_FILES.map((file) => `.claude/hooks/${file}`).filter(
-      (file) => !admitted(IGNORE_TEXT, file)
+  // Test files under src/ import from .minsky/hooks, and the native compile type-checks every
+  // file those imports reach, with the root options. A hook source in the build context is
+  // therefore one more file whose type error stops the image build.
+  test("admits no hook source beside the ones the staging embeds", () => {
+    const hookGlobs = patterns(IGNORE_TEXT)
+      .filter((pattern) => pattern.admits && pattern.glob.startsWith(`${HOOK_AUTHORED_DIR}/`))
+      .map((pattern) => pattern.glob);
+    expect(hookGlobs.sort()).toEqual(
+      BASELINE_INSTALL_FILES.map((file) => `${HOOK_AUTHORED_DIR}/${file}`).sort()
     );
-    expect(leftOut).toEqual([]);
+  });
+
+  test("does not admit the generated folders, so the image shows that the build generates", () => {
+    const admittedOutputs = COPY_SOURCE_TARGETS.map(({ output }) => `${output}/example.ts`).filter(
+      (file) => admitted(IGNORE_TEXT, file)
+    );
+    expect(admittedOutputs).toEqual([]);
   });
 });
 
@@ -126,7 +143,14 @@ describe("the pull-request check that builds the image", () => {
     const unwatched = patterns(IGNORE_TEXT)
       .filter((pattern) => pattern.admits)
       .map((pattern) => pattern.glob)
-      .filter((glob) => !watched.some((path) => path === glob || new Bun.Glob(glob).match(path)));
+      // Watched when the list names it, names a path it matches, or covers it with a wider glob.
+      .filter(
+        (glob) =>
+          !watched.some(
+            (path) =>
+              path === glob || new Bun.Glob(glob).match(path) || new Bun.Glob(path).match(glob)
+          )
+      );
     expect(unwatched).toEqual([]);
   });
 });

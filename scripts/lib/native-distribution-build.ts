@@ -1,6 +1,5 @@
 /** Stage the runtime assets embedded in the native executable, and publish the verified executable. */
 import {
-  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -12,10 +11,9 @@ import {
   rmSync,
   statSync,
 } from "fs";
-import { basename, dirname, join, resolve } from "path";
-import { copySkills } from "../build-copy-skills";
+import { basename, dirname, join, resolve, sep } from "path";
+import { generateAndCopy } from "../build-copy-hooks";
 import { receiptPath, verifiedDigest } from "./native-receipt";
-import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 
 export function buildNativeAssets(
   repoRoot: string,
@@ -23,6 +21,22 @@ export function buildNativeAssets(
   bunPath: string,
   timeout: number
 ): void {
+  // The hooks and skills are generated files. Generated here, from `.minsky/`, so that the
+  // staging has them also where no compile ran before: the image build installs with scripts
+  // ignored. First, so that a source that cannot be read stops the build early.
+  const staged = generateAndCopy(
+    repoRoot,
+    { hooks: join(assetRoot, "hooks"), skills: join(assetRoot, "skills/corpus") },
+    { bunPath }
+  );
+  // The files are inside the executable afterwards, where nothing lists them: the build's log
+  // is where the staged list can be read and compared.
+  const posix = (path: string) => path.split(sep).join("/");
+  console.log(`Staged hooks (${staged.hooks.length}): ${staged.hooks.join(" ")}`);
+  console.log(
+    `Staged skill files (${staged.skills.length}): ${staged.skills.map(posix).sort().join(" ")}`
+  );
+
   // Straight into the assets: the checkout's own page folder also keeps scripts of earlier builds.
   // With vite itself, because the image build has only a few files of `scripts/`.
   const page = resolve(assetRoot, "cockpit-web");
@@ -55,14 +69,6 @@ export function buildNativeAssets(
     recursive: true,
     filter: (path) => statSync(path).isDirectory() || path.endsWith(".mdc"),
   });
-  copySkills(repoRoot, join(assetRoot, "skills/corpus"));
-  const hooks = join(assetRoot, "hooks");
-  mkdirSync(hooks, { recursive: true });
-  for (const fileName of BASELINE_INSTALL_FILES) {
-    const target = join(hooks, fileName);
-    copyFileSync(join(repoRoot, ".claude/hooks", fileName), target);
-    if (process.platform !== "win32") chmodSync(target, 0o755);
-  }
 }
 
 /**

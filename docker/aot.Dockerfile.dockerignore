@@ -17,9 +17,16 @@
 !services/reviewer/migrations/**
 !src/**
 !.minsky/config.yaml
-!.claude/hooks/**
-!.claude/skills/**
+# The sources of the hooks and skills the asset staging embeds. The build generates
+# .claude/hooks and .claude/skills from them itself; those folders are not admitted.
+# Of the hooks only the embedded ones (BASELINE_INSTALL_FILES), by name: tests under src/
+# import from .minsky/hooks, and the native compile type-checks every file they reach.
+!.minsky/hooks/record-conversation-run-state.ts
+!.minsky/hooks/transcript-ingest-on-session-end.ts
+!.minsky/hooks/types.ts
+!.minsky/skills/**
 !scripts/build-aot.ts
+!scripts/build-copy-hooks.ts
 !scripts/build-copy-skills.ts
 !scripts/lib/**
 **/node_modules
