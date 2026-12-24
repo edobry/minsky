@@ -139,9 +139,9 @@ beforeEach(() => {
 });
 
 const PUBLISHED_BY: Array<[string, string]> = [
-  [COMMIT, "The push of this session_commit publishes it"],
-  [PR_CREATE, "session_pr_create pushes the branch"],
-  [PR_EDIT, `Call mcp__minsky__git_push with session "${WORKSPACE}"`],
+  [COMMIT, "If the commit is refused or the result lacks `pushed: true`, treat it as unpushed"],
+  [PR_CREATE, "If the create fails, it may still be unpushed"],
+  [PR_EDIT, `call mcp__minsky__git_push with session "${WORKSPACE}" to publish it`],
 ];
 
 describe("AT1: the message about an automatic merge", () => {
@@ -261,6 +261,43 @@ describe("AT3: a remote that refuses the push", () => {
       expect(run.text).toContain(NOT_PUSHED);
       expect(() => git("push", "origin", BRANCH)).toThrow();
       expect(runHook(PR_EDIT).text).toContain(STILL_LOCAL);
+    },
+    TIMEOUT
+  );
+});
+
+describe("a failed fetch", () => {
+  const MAY_BE_GONE = `origin/${BRANCH} may be gone`;
+
+  test(
+    "does not send the next call straight to a push",
+    () => {
+      moveMain(3);
+      runHook(PR_EDIT);
+      git("remote", "set-url", "origin", join(root, "no-such-remote.git"));
+
+      const run = runHook(PR_EDIT);
+
+      expect(run.text).toContain(STILL_LOCAL);
+      expect(run.text).toContain(MAY_BE_GONE);
+      expect(run.text).not.toContain("to publish it");
+    },
+    TIMEOUT
+  );
+
+  test(
+    "says so in a denial too",
+    () => {
+      moveMain(3);
+      runHook(PR_EDIT);
+      writeFileSync(join(dir, SHARED), withLine(5, "edited after the merge"));
+      git("remote", "set-url", "origin", join(root, "no-such-remote.git"));
+
+      const run = runHook(COMMIT);
+
+      expect(run.decision).toBe("deny");
+      expect(run.text).toContain(MAY_BE_GONE);
+      expect(run.text).not.toContain("Run git_push.");
     },
     TIMEOUT
   );

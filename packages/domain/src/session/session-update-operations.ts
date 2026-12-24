@@ -659,12 +659,18 @@ export async function updateSessionImpl(
         baseBranch: branchToMerge,
       };
 
-      /** Pushes where the caller allows it and `mayPublish` does, and names the remote's state. */
-      const publishOrReport = async (allowed: boolean): Promise<void> => {
+      const baseRef = `${unpushedQuery.remote}/${unpushedQuery.baseBranch}`;
+      const askedNotToPush = noPush ? "noPush is set" : null;
+
+      /**
+       * Pushes where nothing holds the push back and `mayPublish` allows it, and names the
+       * remote's state. `heldBecause` is why this path must not push.
+       */
+      const publishOrReport = async (heldBecause: string | null): Promise<void> => {
         const state = await readBranchState(unpushedQuery, deps.gitService);
-        const publish = allowed && mayPublish(state);
+        const publish = heldBecause === null && mayPublish(state);
         if (publish) await pushSessionBranch();
-        remoteState = describeUnpushed(unpushedQuery, state, publish);
+        remoteState = describeUnpushed(unpushedQuery, state, publish, heldBecause);
         if (remoteState) log.cli(remoteState.message);
       };
 
@@ -690,7 +696,7 @@ export async function updateSessionImpl(
           );
         } else {
           log.cli("✅ No conflicts detected. Safe to proceed with update.");
-          await publishOrReport(false);
+          await publishOrReport("this is a dry run");
           // Dry run made no commits, but a stash may have been created above —
           // restore it (or report it) rather than abandoning it on this return.
           return await finalize();
@@ -736,7 +742,13 @@ export async function updateSessionImpl(
           // a commit that the remote lacks. A branch that still lacks some of the base branch, or
           // whose comparison failed, is not pushed from here.
           const divergence = updateResult.divergenceAnalysis?.divergenceType;
-          await publishOrReport(!noPush && (divergence === "ahead" || divergence === "none"));
+          let notAhead: string | null = null;
+          if (divergence === "behind" || divergence === "diverged") {
+            notAhead = `the branch lacks commits of ${baseRef}`;
+          } else if (divergence !== "ahead" && divergence !== "none") {
+            notAhead = `it could not be compared with ${baseRef}`;
+          }
+          await publishOrReport(askedNotToPush ?? notAhead);
 
           // No merge happened, but a stash may exist — restore/report it.
           return await finalize();
@@ -895,7 +907,7 @@ export async function updateSessionImpl(
         baseline && beforeRestore ? changedBetween(baseline, beforeRestore) : null;
 
       // Push changes if needed
-      await publishOrReport(!noPush);
+      await publishOrReport(askedNotToPush);
 
       log.cli(`Session '${sessionId}' updated successfully`);
 

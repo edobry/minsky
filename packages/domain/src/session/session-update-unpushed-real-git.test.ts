@@ -106,7 +106,7 @@ describe("an update never pushes what main already holds, or creates a remote br
 
         expect(remoteHead()).toBe(before);
         expect(result.remoteState?.pushed).toBe(false);
-        expect(result.remoteState?.message).toContain("nothing to publish");
+        expect(result.remoteState?.message).toContain("No push is needed");
       },
       TIMEOUT
     );
@@ -140,6 +140,7 @@ describe("an update never pushes what main already holds, or creates a remote br
         expect(onRemote()).toBe(false);
         expect(result.remoteState?.pushed).toBe(false);
         expect(result.remoteState?.message).toContain(`origin/${BRANCH} does not exist`);
+        expect(result.remoteState?.message).toContain("check whether its pull request was merged");
       },
       TIMEOUT
     );
@@ -160,7 +161,7 @@ describe("an update that merges main", () => {
 
       expect(git(repo, "rev-list", "--count", "HEAD..origin/main")).toBe("0");
       expect(onRemote()).toBe(false);
-      expect(result.remoteState?.message).toContain("nothing to publish");
+      expect(result.remoteState?.message).toContain("No push is needed");
     },
     TIMEOUT
   );
@@ -198,6 +199,7 @@ describe("a dry run of an update", () => {
       expect(remoteHead()).toBe(before);
       expect(result.remoteState?.pushed).toBe(false);
       expect(result.remoteState?.message).toContain(`ahead of origin/${BRANCH}`);
+      expect(result.remoteState?.message).toContain("NOT pushed: this is a dry run.");
     },
     TIMEOUT
   );
@@ -235,7 +237,7 @@ describe("AT4: an update of a branch that is ahead of its remote", () => {
 
       expect(remoteHead()).toBe(before);
       expect(result.remoteState?.pushed).toBe(false);
-      expect(result.remoteState?.message).toContain("ahead of origin/");
+      expect(result.remoteState?.message).toContain("NOT pushed: noPush is set.");
     },
     TIMEOUT
   );

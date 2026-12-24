@@ -96,11 +96,15 @@ export function mayPublish(state: BranchState): boolean {
   );
 }
 
-/** `undefined` when there is nothing to say: the remote lacks nothing. */
+/**
+ * `undefined` when there is nothing to say: the remote lacks nothing. `heldBecause` is why the
+ * caller did not allow a push.
+ */
 export function describeUnpushed(
   query: UnpushedQuery,
   state: BranchState,
-  pushed: boolean
+  pushed: boolean,
+  heldBecause: string | null = null
 ): SessionRemoteState | undefined {
   const published = `${query.remote}/${query.branch}`;
   const base = `${query.remote}/${query.baseBranch}`;
@@ -111,8 +115,9 @@ export function describeUnpushed(
     if (ownCommits === 0) return undefined;
     const rest =
       addsToBase === false
-        ? `${base} already holds everything on this branch, so there is nothing to publish.`
-        : `Nothing was pushed. If it was not deleted on purpose, git_push creates it.`;
+        ? `No push is needed: ${base} already has all its content.`
+        : "Nothing was pushed. Before git_push, which would create it, check whether its pull " +
+          "request was merged or closed.";
     return {
       pushed: false,
       message: `${published} does not exist, and this update does not create it. ${rest}`,
@@ -121,7 +126,9 @@ export function describeUnpushed(
   if (remoteBranchExists === null || aheadCount === null) {
     return {
       pushed: false,
-      message: `Whether the branch is ahead of ${published} could not be read. Nothing was pushed.`,
+      message:
+        `Whether the branch is ahead of ${published} could not be read. Nothing was pushed. ` +
+        "Run session_update again; if it still cannot be read, check the pull request before any push.",
     };
   }
   if (aheadCount === 0) return undefined;
@@ -129,23 +136,28 @@ export function describeUnpushed(
     return {
       pushed,
       aheadCount,
-      message: `Pushed ${aheadCount} commit(s) that ${published} did not hold.`,
+      message: `Pushed ${aheadCount} commit(s) that ${published} did not have.`,
     };
   }
-  const ahead = `The branch is ahead of ${published} by ${aheadCount} commit(s), which are NOT pushed.`;
   if (addsToBase === false) {
     return {
       pushed,
       aheadCount,
-      message: `${ahead} ${base} already holds everything on this branch, so there is nothing to publish.`,
+      message:
+        `${aheadCount} commit(s) are not on ${published}. ` +
+        `No push is needed: ${base} already has all their content.`,
     };
   }
+  const ahead = `The branch is ahead of ${published} by ${aheadCount} commit(s), which are NOT pushed`;
   if (addsToBase === null) {
     return {
       pushed,
       aheadCount,
-      message: `${ahead} Whether ${base} already holds them could not be read.`,
+      message:
+        `${ahead}. Whether ${base} already has them could not be read: run session_update again, ` +
+        "and if it still cannot, check the pull request before any push.",
     };
   }
-  return { pushed, aheadCount, message: `${ahead} git_push publishes them.` };
+  const why = heldBecause === null ? "" : `: ${heldBecause}`;
+  return { pushed, aheadCount, message: `${ahead}${why}. git_push publishes them.` };
 }

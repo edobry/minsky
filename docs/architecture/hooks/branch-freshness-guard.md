@@ -119,6 +119,15 @@ resulting block is resolved by a plain `session_update` with zero actual conflic
   | `session_pr_create` | it pushes the branch before it opens the pull request                 |
   | `session_pr_edit`   | nothing: it changes only title and body, so the line names `git_push` |
 
+  The line for `session_commit` says to treat the merge as unpushed when the commit is refused or
+  the result lacks `pushed: true`; the line for `session_pr_create` says that it may still be
+  unpushed when the create fails.
+
+- **When the fetch failed**, the lines that would send the agent to a push say instead that
+  `origin/<branch>` may be gone, and to check for a merged or closed pull request first. With a
+  fetch that worked, a deleted remote branch has no `origin/<branch>` left (`--prune`), and the hook
+  allows silently before any of these lines.
+
 - **The next call** finds that the local branch already contains main and does not merge again. It
   says `local merge of origin/main not yet pushed` and names the same publishing call. It is allowed
   when no file is shared or the tree is clean. With edits in the working tree and a shared file it is
@@ -304,8 +313,9 @@ distinguishes them:
 | (b) local branch does not contain main | main genuinely advanced         | `session_update` |
 
 `session_update` publishes (a) too: when it finds nothing to merge and the branch holds commits
-that `origin/<branch>` lacks, it pushes them and says so in `remoteState`. With `noPush` or
-`dryRun` it only says that the branch is ahead. The clean-tree auto-merge CREATES state (a),
+that `origin/<branch>` lacks, it pushes them and says so in `remoteState`. With `noPush`, with
+`dryRun`, or when the branch still lacks commits of the base branch, it only says that the branch
+is ahead, and why. The clean-tree auto-merge CREATES state (a),
 because it merges local-only.
 
 An update, whether or not it merged, pushes only when both of these hold:
@@ -316,7 +326,9 @@ An update, whether or not it merged, pushes only when both of these hold:
 - **The branch adds something to the base branch.** A branch with no commit that the base lacks, or
   whose files are all as the base has them (as after a squash merge), is left as it is.
 
-Otherwise, or when either question gets no answer, `remoteState` says what was found. A workspace
+Otherwise, or when either question gets no answer, `remoteState` says what was found. Where the
+remote branch does not exist or could not be read, it says to check the pull request before a push.
+A workspace
 whose pull request is recorded as merged is refused before any of this: an update of it fails.
 
 `git_status` against a session workspace does not tell the two states apart.

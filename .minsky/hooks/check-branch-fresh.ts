@@ -1141,22 +1141,37 @@ export function attemptCleanTreeAutoMerge(
 // not. So every message about such a merge says that the remote is unchanged and which call
 // publishes it.
 
-/** What publishes the local branch, for the call that the hook is checking. */
-function publishingCall(toolName: string, sessionId: unknown): string {
+/**
+ * What publishes the local branch, for the call that the hook is checking. `fetched` is false when
+ * the hook's `git fetch --prune` failed: then `origin/<branch>` may be gone from the remote, as
+ * after a merged pull request, and a push would bring it back.
+ */
+function publishingCall(
+  toolName: string,
+  sessionId: unknown,
+  branch: string,
+  fetched: boolean
+): string {
   if (toolName === "mcp__minsky__session_commit") {
-    return "The push of this session_commit publishes it; check `pushed` in its result.";
+    return (
+      "This session_commit's push publishes it. If the commit is refused or the result lacks " +
+      "`pushed: true`, treat it as unpushed."
+    );
   }
   if (toolName === "mcp__minsky__session_pr_create") {
-    return "session_pr_create pushes the branch before it opens the pull request.";
+    return "session_pr_create's push publishes it. If the create fails, it may still be unpushed.";
   }
   const session =
     typeof sessionId === "string" && WORKSPACE_NAME_PATTERN.test(sessionId)
-      ? `"${sessionId}"`
-      : "this workspace";
-  return (
-    "This call pushes nothing, so the pull request's head is still the old commit. " +
-    `Call mcp__minsky__git_push with session ${session} to publish it.`
-  );
+      ? `with session "${sessionId}"`
+      : "for this workspace";
+  if (!fetched) {
+    return (
+      `This call pushes nothing, and the fetch failed, so origin/${branch} may be gone: check for ` +
+      `a merged or closed pull request before mcp__minsky__git_push ${session}.`
+    );
+  }
+  return `This call pushes nothing: call mcp__minsky__git_push ${session} to publish it.`;
 }
 
 /** The note for the merge this call made, or for one that an earlier call left unpushed. */
@@ -1165,14 +1180,16 @@ export function formatLocalMergeNote(
   mainRef: string,
   branch: string,
   toolName: string,
-  sessionId: unknown
+  sessionId: unknown,
+  fetched = true
 ): string {
   const happened =
     merged === "earlier"
-      ? `local merge of ${mainRef} not yet pushed: the local branch ${branch} holds it, and origin/${branch} is unchanged.`
+      ? `local merge of ${mainRef} not yet pushed: the local branch ${branch} has it, and origin/${branch} is unchanged.`
       : `auto-merged ${merged.commits > 0 ? `${merged.commits} commit(s) from ` : ""}${mainRef} into the local branch ${branch} (clean tree, no conflicts). ` +
         `The merge is NOT pushed: origin/${branch} is unchanged.`;
-  return `[check-branch-fresh] ${happened} ${publishingCall(toolName, sessionId)}`;
+  const publishing = publishingCall(toolName, sessionId, branch, fetched);
+  return `[check-branch-fresh] ${happened} ${publishing}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1200,7 +1217,8 @@ export function formatBlockMessage(
   aheadCount: number,
   subjects: string[],
   overlap?: DiffOverlapResult,
-  localHasMain?: boolean | null
+  localHasMain?: boolean | null,
+  fetched = true
 ): string {
   // Derive the branch name from the ref so guidance reflects the actual default
   // branch (e.g. "origin/master" → "master") rather than hardcoding "main".
@@ -1267,8 +1285,10 @@ export function formatBlockMessage(
       `  1. PUSH. Your LOCAL branch already contains ${mainBranch} — only origin/${branch} is behind.`
     );
     lines.push(
-      "     Run git_push. (session_update pushes it too, unless the remote branch was deleted or " +
-        "main already holds its content.)"
+      fetched
+        ? "     Run git_push."
+        : `     The fetch failed, so origin/${branch} may be gone: check for a merged or closed ` +
+            "pull request, then git_push."
     );
   } else {
     lines.push(`  1. RUN session_update to merge current ${mainBranch} into this branch.`);
@@ -1659,7 +1679,8 @@ if (import.meta.main) {
           result.mainRef,
           denialBranchName(result),
           input.tool_name,
-          input.tool_input?.["sessionId"]
+          input.tool_input?.["sessionId"],
+          fetchResult.ok
         )
       );
     }
@@ -1697,7 +1718,8 @@ if (import.meta.main) {
     result.aheadCount,
     result.aheadSubjects,
     result.overlap,
-    localHasMain
+    localHasMain,
+    fetchResult.ok
   );
 
   // When fetch failed, the comparison ran against possibly-stale refs.
