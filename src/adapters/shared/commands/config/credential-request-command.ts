@@ -136,8 +136,7 @@ export function createCredentialRequestRegistration(
       if (checkForUnmaskedCredentials(params.reason).hasUnmaskedCredential) {
         throw new Error(
           "credentials.request: the reason looks like it holds a credential, so no request was " +
-            "filed and the reason was not stored with one. Describe in words why the credential " +
-            "is needed, with no key or part of one."
+            "filed. Describe in words why the credential is needed, with no key or part of one."
         );
       }
 
