@@ -3,6 +3,7 @@ import {
   AFTER_DOCKER,
   BACKUPS,
   LOGINS,
+  OLD_IMAGES,
   OWN_NAMES,
   bytes,
   imageName,
@@ -104,6 +105,7 @@ describe("command line", () => {
     [["install", "--port", "80"], "--port must be"],
     [["database"], "database needs --from"],
     [["handback", "--from", "x1"], "handback needs --to"],
+    [["jobs", "--remove-old-images"], "belongs to install"],
     [["everything"], "Usage:"],
   ])("refuses %p", (argv, reason) => {
     expect(() => parse(argv)).toThrow(reason);
@@ -184,6 +186,97 @@ test("the cluster comes back with Docker only if the node can start its pods by 
   // The line must name what the pods look up, and must not grow with every start.
   expect(AFTER_DOCKER.text).toContain("control-plane.minikube.internal");
   expect(AFTER_DOCKER.text).toContain("grep -q");
+});
+
+describe("images in the node", () => {
+  const { settings } = parse(["install", ...options]);
+  const KEPT = "marked so that the node keeps them";
+  const RULE = "This restarts the kubelet";
+  const CONFIGZ = "proxy/configz";
+  const configz = (imageMaximumGCAge: string) =>
+    JSON.stringify({ kubeletconfig: { imageMaximumGCAge } });
+  const find = (mac: Mac, part: string, removeOldImages = false) =>
+    installSteps(mac, { ...settings, removeOldImages }).find(({ name }) => name.includes(part));
+
+  test("a cluster that exists gets the age only when somebody asks for it", () => {
+    const { mac } = fakeMac([...CLUSTER, [IMAGE_INSPECT, IMAGE_ID]], RECORD);
+    const names = (removeOldImages: boolean) =>
+      installSteps(mac, { ...settings, removeOldImages }).map(({ name }) => name);
+    const added = names(true).filter((name) => !names(false).includes(name));
+    expect(added).toEqual([expect.stringContaining(RULE)]);
+    // The images are marked first, and creating the cluster is over.
+    expect(names(true).findIndex((name) => name.includes(KEPT))).toBe(
+      names(true).indexOf(added[0]) - 1
+    );
+    expect(find(mac, "reachable only from this Mac")?.done()).toBe(true);
+    // A repeated install writes this file again when its text changes, so the age must stay out.
+    expect(AFTER_DOCKER.text).not.toContain("GCAge");
+    expect(AFTER_DOCKER.path).not.toBe(OLD_IMAGES.path);
+  });
+
+  test("a new cluster gets the age before it counts as created", () => {
+    const { mac, acts, store } = fakeMac([
+      ["shasum", "f7039072dc5b78e038aa6327deb37f6e74f9a0a659b9a2113e9616aab750d46a"],
+      [UNIT, OLD_IMAGES.text],
+      [CONFIGZ, configz(OLD_IMAGES.age)],
+      ...CLUSTER,
+    ]);
+    const { act } = mac;
+    let recordAtRestart = "";
+    mac.act = (argv, input) => {
+      if (argv.includes("restart")) recordAtRestart = store.get(`${HOME}/install.json`) ?? "";
+      return act(argv, input);
+    };
+    find(mac, "reachable only from this Mac")?.run();
+    const at = (part: string) => acts.findIndex(({ command }) => command.includes(part));
+    expect(at("minikube start")).toBeGreaterThan(-1);
+    expect(at(OLD_IMAGES.path)).toBeGreaterThan(at("minikube start"));
+    expect(at("systemctl restart kubelet")).toBeGreaterThan(at(OLD_IMAGES.path));
+    expect(JSON.parse(recordAtRestart).node).toBeUndefined();
+    expect(JSON.parse(store.get(`${HOME}/install.json`) ?? "").node).toBe("node-1");
+  });
+
+  test("the age counts only when the kubelet itself reports it", () => {
+    const done = (unit: Answer, live: Answer) =>
+      find(
+        fakeMac([
+          [UNIT, unit],
+          [CONFIGZ, live],
+        ]).mac,
+        RULE,
+        true
+      )?.done();
+    expect(done(OLD_IMAGES.text, configz(OLD_IMAGES.age))).toBe(true);
+    expect(done(OLD_IMAGES.text, configz("0s"))).toBe(false);
+    expect(done(OLD_IMAGES.text, undefined)).toBe(false);
+    expect(done(undefined, configz(OLD_IMAGES.age))).toBe(false);
+  });
+
+  test("an imported image is marked, and one that is there is not loaded again", () => {
+    const inNode = new Map([[`docker.io/library/minsky-db:ab12ab12ab12`, false]]);
+    const { mac, acts } = fakeMac([
+      [IMAGE_INSPECT, IMAGE_ID],
+      ["docker image ls", ""],
+      ["crictl inspecti", (argv) => inNode.get(argv.at(-1) ?? "")?.toString()],
+    ]);
+    const { act } = mac;
+    mac.act = (argv, input) => {
+      if (argv[0] === "/bin/bash") inNode.set(argv.at(-2) ?? "", false);
+      if (argv.includes("io.cri-containerd.pinned=pinned"))
+        for (const name of inNode.keys()) inNode.set(name, true);
+      return act(argv, input);
+    };
+    const step = find(mac, KEPT);
+    expect(step?.done()).toBe(false);
+    step?.run();
+    expect(step?.done()).toBe(true);
+    const loaded = acts.filter(({ command }) => command.startsWith("/bin/bash"));
+    expect(loaded.map(({ command }) => /minsky-\w+/.exec(command)?.[0])).toEqual([
+      "minsky-reviewer",
+      "minsky-ops",
+    ]);
+    expect(acts.some(({ command }) => command.includes("kubelet"))).toBe(false);
+  });
 });
 
 test("install never touches a cluster that replaced its own", () => {

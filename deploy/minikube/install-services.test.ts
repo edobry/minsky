@@ -52,6 +52,8 @@ class TwoSides {
   cutInside = false;
   /** Names on the Reviewer's volume. */
   volume: string[] = [];
+  /** Whether the node still has the images of the services. */
+  imageThere = true;
   /** Lets one test answer some commands itself. */
   special: (text: string, input?: string) => string | undefined = () => "not special";
 
@@ -60,6 +62,8 @@ class TwoSides {
     const service = text.includes("reviewer") ? "reviewer" : "ops";
     const own = this.special(text);
     if (own !== "not special") return own;
+    if (text.includes("crictl inspecti")) return this.imageThere ? "" : undefined;
+    if (text.includes("containers[0].image")) return `ghcr.io/edobry/minsky-${service}:main-1`;
     if (text.includes("docker container ls")) return PROFILE;
     if (text.includes("docker container inspect")) return "node-1";
     if (text.includes("curl")) {
@@ -103,6 +107,7 @@ class TwoSides {
         step(text, () => {
           this.special(text, input);
           const replicas = /--replicas=(\d)/.exec(text)?.[1];
+          if (text.includes("crictl pull")) this.imageThere = true;
           if (replicas) this.replicas[service] = Number(replicas);
           if (text.includes("cat >") && this.cutInside) {
             // What is under the file's own name now is what the next command finds.
@@ -128,6 +133,48 @@ class TwoSides {
     return { code, text: lines.join("\n") };
   }
 }
+
+describe("an image that the node has dropped", () => {
+  const PULL = `docker exec ${PROFILE} crictl pull`;
+
+  test.each(["ops", "reviewer"] as const)("is fetched before anything of %s changes", (service) => {
+    const both = new TwoSides();
+    both.imageThere = false;
+    const command = service === "ops" ? startOps : ["start", service];
+    expect(both.run(...command).code).toBe(0);
+    expect(both.changes[0]).toBe(`${PULL} ghcr.io/edobry/minsky-${service}:main-1`);
+    expect(both.replicas[service]).toBe(1);
+  });
+
+  test("that cannot be fetched stops the start, and nothing was handed over", () => {
+    const both = new TwoSides();
+    both.imageThere = false;
+    both.special = (text) => {
+      if (text.includes("crictl pull")) throw Error("not found");
+      return "not special";
+    };
+    expect(() => both.run(...startOps)).toThrow("not found");
+    expect(both.changes).toEqual([]);
+    expect(both.files.has(OWNERS)).toBe(false);
+    expect(both.replicas.ops).toBe(0);
+  });
+
+  test("is fetched before the pod of a sign-in, but not when somebody is signed in", () => {
+    const both = new TwoSides();
+    both.imageThere = false;
+    // Nobody signs in here, so the pod ends without one.
+    both.special = (text) => {
+      if (text.includes("get pod subscription-link")) return "";
+      return text.includes("{.status.phase}") ? "Failed" : "not special";
+    };
+    expect(both.run("sign-in").text).toContain("Nothing to do.");
+    both.state.reviewer = undefined;
+    expect(() => both.run("sign-in")).toThrow("not signed in");
+    const at = (part: string) => both.changes.findIndex((change) => change.includes(part));
+    expect(at(PULL)).toBe(0);
+    expect(at("create --filename=-")).toBeGreaterThan(0);
+  });
+});
 
 const startOps = ["start", "ops", "--record", RECORD];
 const stopOps = ["stop", "ops", "--record", OUT];

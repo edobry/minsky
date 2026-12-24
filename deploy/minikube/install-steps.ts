@@ -35,8 +35,37 @@ export const AFTER_DOCKER = {
   text: `[Service]
 ExecStartPre=/bin/sh -c 'grep -q " control-plane.minikube.internal$" /etc/hosts || echo "$(hostname -i) control-plane.minikube.internal" >> /etc/hosts'`,
 };
+/**
+ * The names that this command gives to images. They exist only on this Mac: a pod whose image is
+ * gone from the node cannot fetch it from anywhere.
+ */
+const OWN_IMAGES = "docker.io/library/minsky-";
+/** The kubelet removes no image with this mark, whatever its age and however full the disk. */
+const PIN = "io.cri-containerd.pinned=pinned";
+/**
+ * How long an image stays that no pod uses. The kubelet has to run that long without a break. The
+ * numbers behind the choice are in INSTALL.md, "Old images in the cluster". After a change, a
+ * cluster that exists takes it over with `install --remove-old-images`.
+ */
+export const OLD_IMAGE_HOURS = 24;
+/**
+ * Minikube tells the kubelet never to remove an image, so every version of a service would stay.
+ * With this, an image that no pod uses goes after {@link OLD_IMAGE_HOURS}. The kubelet forgets
+ * the ages when it restarts, so a long time would hardly ever pass on a Mac. Minikube has no
+ * option for it, and the file is Minikube's own, so the line is set again before each start of the
+ * kubelet. The `-` lets the kubelet start also when that fails.
+ */
+export const OLD_IMAGES = {
+  path: "/etc/systemd/system/kubelet.service.d/30-old-images.conf",
+  text: `[Service]
+ExecStartPre=-/bin/sed -i "s/^imageMaximumGCAge: .*/imageMaximumGCAge: ${OLD_IMAGE_HOURS}h/" /var/lib/kubelet/config.yaml`,
+  /** How the kubelet reports it. */
+  age: `${OLD_IMAGE_HOURS}h0m0s`,
+};
 /** Nobody watches these certificates, so they must not run out one day and stop everything. */
 const CERTIFICATE_DAYS = 3650;
+const KUBELET_MS = 120_000;
+const PIN_MS = 10_000;
 const MIB = 1024 ** 2;
 export const GIB = 1024 ** 3;
 
@@ -70,6 +99,8 @@ export interface Settings {
   images: Record<Role, string>;
   /** A private folder with one file for each secret of the Reviewer, named like its variable. */
   reviewerSecrets?: string;
+  /** Turn on {@link OLD_IMAGES} in a cluster that exists. A new one gets it at its creation. */
+  removeOldImages?: boolean;
 }
 /** What this command created. It never changes or removes anything else. */
 export interface Installed {
@@ -198,6 +229,49 @@ export function toolbox(mac: Mac, { home, profile }: Pick<Settings, "home" | "pr
   };
 }
 
+/** Containerd and the kubelet take a moment until they report a change. */
+function settles(check: () => boolean, limitMs: number) {
+  const deadline = Date.now() + limitMs;
+  while (!check() && Date.now() < deadline) Bun.sleepSync(500);
+}
+
+/** Puts a file with settings of the kubelet's service into the node. Its next start reads it. */
+const kubeletSetting = (
+  mac: Mac,
+  profile: string,
+  { path, text }: { path: string; text: string }
+) =>
+  mac.act(
+    [
+      ...["docker", "exec", "-i", profile, "sh", "-ec"],
+      ...['mkdir -p "$(dirname "$0")"; cat > "$0"; systemctl daemon-reload', path],
+    ],
+    text
+  );
+
+/** Restarts the kubelet. That restarts no pod. */
+function oldImages(mac: Mac, settings: Settings): Step {
+  const { profile } = settings;
+  const { kubectl } = toolbox(mac, settings);
+  /** Asked from the kubelet itself, because a line that is not in its file changes nothing. */
+  const live = () => {
+    const text = mac.read(kubectl("get", "--raw", `/api/v1/nodes/${profile}/proxy/configz`));
+    type Answer = { kubeletconfig?: { imageMaximumGCAge?: string } };
+    return text ? (JSON.parse(text) as Answer).kubeletconfig?.imageMaximumGCAge : undefined;
+  };
+  return {
+    name: `Images that no pod has used for ${OLD_IMAGE_HOURS} hours leave the node. This restarts the kubelet, not the pods`,
+    done: () =>
+      mac.read(["docker", "exec", profile, "cat", OLD_IMAGES.path]) === OLD_IMAGES.text &&
+      live() === OLD_IMAGES.age,
+    run: () => {
+      kubeletSetting(mac, profile, OLD_IMAGES);
+      mac.act(["docker", "exec", profile, "systemctl", "restart", "kubelet"]);
+      settles(() => live() === OLD_IMAGES.age, KUBELET_MS);
+    },
+  };
+}
+
 export const listed = (mac: Mac, path: string) => mac.file(path)?.split("\n").filter(Boolean) ?? [];
 
 /**
@@ -216,7 +290,7 @@ function noteName(mac: Mac, { images, foundImages }: ReturnType<typeof paths>, n
 export function imageName(mac: Mac, role: Role, image: string): string | undefined {
   const id = mac.read(["docker", "image", "inspect", "--format={{.Id}}", image]);
   const short = /[0-9a-f]{12}/.exec(id ?? "")?.[0];
-  return short && `docker.io/library/minsky-${role}:${short}`;
+  return short && `${OWN_IMAGES}${role}:${short}`;
 }
 
 const UNITS: Record<string, number> = {
@@ -396,6 +470,10 @@ function cluster(mac: Mac, settings: Settings): Step[] {
         mac.act(
           kubectl("config", "set-cluster", profile, `--server=https://127.0.0.1:${port + 1}`)
         );
+        // Only here, while nothing runs yet. A cluster that exists needs --remove-old-images.
+        const rule = oldImages(mac, settings);
+        rule.run();
+        if (!rule.done()) throw Error("The kubelet did not take over the age for old images.");
         mac.write(place.record, JSON.stringify({ ...record, node: tool.node() }));
       },
     },
@@ -409,16 +487,7 @@ function cluster(mac: Mac, settings: Settings): Step[] {
       run: () => {
         mac.act(["docker", "update", "--restart=unless-stopped", profile]);
         mac.act(["docker", "start", profile]);
-        mac.act(
-          [
-            ...["docker", "exec", "-i", profile, "sh", "-ec"],
-            ...[
-              'mkdir -p "$(dirname "$0")"; cat > "$0"; systemctl daemon-reload',
-              AFTER_DOCKER.path,
-            ],
-          ],
-          AFTER_DOCKER.text
-        );
+        kubeletSetting(mac, profile, AFTER_DOCKER);
         mac.act(["docker", "exec", profile, "systemctl", "enable", "kubelet"]);
       },
     },
@@ -546,7 +615,7 @@ function claudeProgram(mac: Mac, settings: Settings, rendered: () => Manifest[])
 }
 
 export function installSteps(mac: Mac, settings: Settings): Step[] {
-  const { profile, port, images, reviewerSecrets } = settings;
+  const { profile, port, images, reviewerSecrets, removeOldImages } = settings;
   const { place, inside, kubectl } = toolbox(mac, settings);
   const scope = ["--profile", NAMESPACE, "--namespace", NAMESPACE];
   const has = (kind: string, name: string) =>
@@ -605,32 +674,43 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
   };
   const open = () => Object.keys(secrets).filter((name) => !has("Secret", name));
 
+  const inNode = (...args: string[]) => ["docker", "exec", profile, ...args];
+  const pinned = (name: string) =>
+    mac.read(
+      inNode("crictl", "inspecti", "--output=go-template", "--template={{.status.pinned}}", name)
+    ) === "true";
+  const allPinned = () => names().every(({ name }) => pinned(name));
+
   const steps: Step[] = [
     certificates(mac, settings),
     backupKey(mac, settings),
     ...cluster(mac, settings),
     {
-      name: "Images of the database, the Reviewer and Ops",
-      done: () =>
-        names().every(
-          ({ name }) =>
-            mac.read(["docker", "exec", profile, "crictl", "inspecti", "--quiet", name]) !==
-            undefined
-        ),
+      name: "Images of the database, the Reviewer and Ops, marked so that the node keeps them",
+      done: allPinned,
       run: () => {
         for (const { image, name } of names()) {
           if (image !== name) {
             noteName(mac, place, name);
             mac.act(["docker", "tag", image, name]);
           }
+          if (mac.read(inNode("crictl", "inspecti", "--quiet", name)) !== undefined) continue;
           mac.act([
             ...["/bin/bash", "-c"],
             'set -o pipefail; docker image save "$1" | docker exec -i "$2" ctr --namespace=k8s.io images import --platform linux/arm64 -',
             ...["images", name, profile],
           ]);
         }
+        // Also those of an earlier installation: a pod may still name them.
+        mac.act([
+          ...inNode("sh", "-ec"),
+          'ctr --namespace=k8s.io images ls --quiet "name~=^$0" | while read -r name; do ctr --namespace=k8s.io images label "$name" "$1"; done',
+          ...[OWN_IMAGES, PIN],
+        ]);
+        settles(allPinned, PIN_MS);
       },
     },
+    ...(removeOldImages ? [oldImages(mac, settings)] : []),
     {
       name: "Image of the backup, so that nothing has to be downloaded on the evening of the move",
       done: () =>
