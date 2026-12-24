@@ -107,8 +107,12 @@ Generated folders are the exception: `.claude/hooks` and `.claude/skills` are no
 the same test fails when they are. The staging generates them inside the build, so what is
 admitted is their sources: `.minsky/skills/**`, and of `.minsky/hooks/` only the files the
 staging embeds (`BASELINE_INSTALL_FILES`), each by name. A hook added to that list must be
-added to the ignore file. The other hook sources stay out because test files under `src/`
-import from `.minsky/hooks/`, and the native compile type-checks whatever those imports reach.
+added to the ignore file. The other hook sources stay out because the server's own source
+reaches them: `src/domain/calibration/swept-entries.ts` imports
+`scripts/lib/calibration-log-declarations.ts`, which imports the hook registry and the guard
+canaries, and the native compile type-checks every hook source it finds there. In the image
+those imports find nothing, so the build only warns (`Could not resolve`), and that
+executable's calibration review falls back to its static list of logs.
 
 An executable built without its embedded files reports the missing path. Rebuild it from source.
 The native asset resolvers do not search for a checkout in the current working directory.

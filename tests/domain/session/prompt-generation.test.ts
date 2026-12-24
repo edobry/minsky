@@ -78,6 +78,8 @@ describe("generateSubagentPrompt", () => {
       // omitting it invites a subagent to pick it as "the session edit tool".
       expect(result.prompt).toContain("session_edit_file");
       expect(result.prompt).toContain("NOT the default");
+      // mt#6316: a worker is told the tool depends on the model provider.
+      expect(result.prompt).toContain("fails when the model provider refuses or lacks its key");
       expect(result.prompt).not.toContain("MUST be absolute");
     });
 

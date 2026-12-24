@@ -203,7 +203,19 @@ jobs:
       - name: Type check (hooks)
         run: bun run typecheck:hooks
 
+      # mt#6326: the type errors of `bun run build:aot`, without building. The
+      # native compile checks everything the executable takes in, hook sources
+      # among them, with Bun's checker, which rejects code the `tsgo` steps here
+      # accept. No other pull-request job runs that checker over a full checkout:
+      # the image build (docker-build-smoke.yml) compiles with `--aot` from a
+      # narrowed copy, and release.yml compiles without `--aot`, which checks no
+      # types.
+      - name: Type check (native compile)
+        if: ${{ !cancelled() }}
+        run: bun run check:native-types
+
       - name: Type check (scripts)
+        if: ${{ !cancelled() }}
         run: bun run typecheck:scripts
 
       # mt#3102: `packages/**` test files were in NO tsconfig program — the root

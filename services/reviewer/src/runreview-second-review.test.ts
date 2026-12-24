@@ -639,6 +639,7 @@ describe("runSecondReview: an error after the verdict is posted", () => {
     priorReviewIngestion: {} as SecondReviewPass["priorReviewIngestion"],
     threadResolves: [],
     reviewThreads: [],
+    postingStarted: false,
     posted: null,
   });
 
