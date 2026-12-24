@@ -13,6 +13,9 @@
  */
 
 import { describe, test, expect, mock } from "bun:test";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { FAILED_REVIEW_CLASSES } from "./failed-review";
 import {
   classifyReviewFailure,
   extractPrCoordinates,
@@ -60,6 +63,7 @@ interface StubRows {
 
 function makeDb(rows: StubRows = {}) {
   const updates: Array<Record<string, unknown>> = [];
+  const ownershipConditions: SQL[] = [];
 
   const db = {
     update: () => ({
@@ -75,7 +79,8 @@ function makeDb(rows: StubRows = {}) {
         const result =
           table === submissionFailuresTable ? (rows.circuitRows ?? []) : (rows.priorRows ?? []);
         return {
-          where: () => {
+          where: (condition: SQL) => {
+            if (table === submissionFailuresTable) ownershipConditions.push(condition);
             const promise = Promise.resolve(result);
             return Object.assign(promise, { limit: () => Promise.resolve(result) });
           },
@@ -84,7 +89,7 @@ function makeDb(rows: StubRows = {}) {
     }),
   };
 
-  return { db, updates };
+  return { db, updates, ownershipConditions };
 }
 
 function makeEmitter() {
@@ -497,6 +502,18 @@ describe("recordReviewFailure", () => {
     expect(captured).toHaveLength(0);
     // The outcome row is STILL written — suppression is about the alert only.
     expect(updates).toHaveLength(1);
+  });
+
+  test("the rows that count failed reviews do not make a failure the circuit breaker's", async () => {
+    const { db, ownershipConditions } = makeDb();
+    await recordReviewFailure(db as never, { ...BASE_CTX, message: MSG_TOOLLOOP_TIMEOUT }, {});
+
+    expect(ownershipConditions).toHaveLength(1);
+    const [condition] = ownershipConditions;
+    if (condition === undefined) throw new Error("the table was not asked");
+    const query = new PgDialect().sqlToQuery(condition);
+    expect(query.sql).toContain('"error_class" not in (');
+    expect(query.params).toEqual(expect.arrayContaining([...FAILED_REVIEW_CLASSES]));
   });
 
   test("AT6: a boot_recovery-stage failure alerts on the same seam, carrying its stage", async () => {

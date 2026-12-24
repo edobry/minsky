@@ -927,11 +927,8 @@ describe("plant route convergence (App.tsx plantRoutes)", () => {
     mockPlantBoardFetch();
     renderPlantRoutesAt("/plant");
 
-    await waitFor(() => {
-      expect(screen.getByTestId("plant-flow-page")).toBeDefined();
-    });
-
-    fireEvent.click(screen.getByTestId("weld-history-link"));
+    // The page is there before its board has drawn the link, so the wait is for the link.
+    fireEvent.click(await screen.findByTestId("weld-history-link"));
 
     await waitFor(() => {
       expect(screen.getByTestId("plant-test-location").textContent).toBe("/interceptors");

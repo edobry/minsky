@@ -6,7 +6,8 @@
  * AT1/AT6 need a real turn and a real chat — `scripts/principal-channel/verify-streaming.ts`.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { clock, pass } from "../mcp/test-support/fake-clock";
 import {
   createReplyStream,
   findChunkBreak,
@@ -88,10 +89,13 @@ function harness(
   return { stream, sends, sendSilent, edits };
 }
 
-/** Let the stream's timer fire and its in-flight write settle. */
+/** Let the stream's timer fire and its in-flight write settle, on the clock the test moves. */
 async function settle(ms = 30): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
+  await pass(ms);
 }
+
+beforeEach(() => clock.useFakeTimers());
+afterEach(() => clock.useRealTimers());
 
 describe("renderTelegramPayload", () => {
   test("renders markdown as HTML and keeps the plain text as a fallback", () => {
