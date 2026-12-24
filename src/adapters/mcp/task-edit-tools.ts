@@ -288,7 +288,7 @@ Make all edits to a task spec in a single call instead of multiple calls to the 
 
 FAIL-CLOSED (mt#2400): patching an EXISTING spec with content that has NO // ... existing code ... marker is REFUSED, because it would silently replace the entire spec. For an intentional full replacement, use tasks_edit with specContent.
 
-PROVIDER UNAVAILABLE: if the model provider refuses or lacks its key, only the append, prepend and anchored-addition shapes below work; use tasks_spec_search_replace to change existing lines.
+PROVIDER UNAVAILABLE: if the model provider refuses or lacks its key, only the append, prepend and anchored-addition shapes below work; use tasks_spec_search_replace to change existing lines. The principal can enter the key, hidden, in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal.
 
 COLLAPSE-GUARD (mt#3674): the marker check above validates the MARKER, not the rest of the payload, and the merge is performed by a fast-apply model. A merge result dramatically smaller than the original spec is REFUSED — that is the signature of the model mis-resolving a marker (e.g. because stray text was prefixed before the intended patch body). Re-issue with tighter marker regions, or pass allowShrink=true for an intentional large deletion. Task specs have no version history, so this refusal is the last line before unrecoverable content loss.
 

@@ -247,7 +247,9 @@ export async function listCredentials(
       // themselves; the config.yaml check is the default-path fallback.
       const configured = provider.isConfigured
         ? await provider.isConfigured().catch(() => false)
-        : hasNestedValue(userConfig, provider.configPath);
+        : provider.resolveStored
+          ? provider.resolveStored(userConfig) !== null
+          : hasNestedValue(userConfig, provider.configPath);
       return {
         provider: provider.id,
         displayName: provider.displayName,
@@ -349,7 +351,9 @@ export async function recheckCredential(
   // store when it owns persistence; config.yaml is the default path.
   const token = provider.read
     ? await provider.read().catch(() => null)
-    : await readStoredToken(provider.configPath);
+    : provider.resolveStored
+      ? provider.resolveStored(await readUserConfigFile())
+      : await readStoredToken(provider.configPath);
   if (!token) {
     return { provider: provider.id, configured: false };
   }

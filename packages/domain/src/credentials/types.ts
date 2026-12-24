@@ -109,6 +109,13 @@ export interface CredentialProvider {
   test(token: string): Promise<CredentialCheckResult>;
 
   /**
+   * For a credential in the user config that can come from more than
+   * `configPath` (a key file): the value the given config yields, or null.
+   * The listing and the recheck use it in place of reading `configPath`.
+   */
+  resolveStored?(userConfig: Record<string, unknown>): string | null;
+
+  /**
    * Optional provider-owned persistence (mt#2419). When present,
    * `addCredential` calls this INSTEAD of the default ConfigWriter path —
    * for credentials whose source of truth is not `~/.config/minsky/config.yaml`

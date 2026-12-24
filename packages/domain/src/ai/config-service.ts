@@ -12,6 +12,7 @@ import { z } from "zod";
 import { log } from "@minsky/shared/logger";
 import { processCwd } from "@minsky/shared/process";
 import { getAIErrorLogContext } from "./completion-transforms";
+import { resolveProviderKey } from "./provider-connection";
 
 // Properly typed AI provider using existing enum
 type AIProvider = z.infer<typeof enumSchemas.aiProvider>;
@@ -158,8 +159,7 @@ export class DefaultAIConfigurationService implements AIConfigurationService {
       return null;
     }
 
-    // Extract API key from unified config (schema-based configuration uses camelCase)
-    const apiKey = providerConfig.apiKey || providerConfig.api_key; // Support both formats for compatibility
+    const apiKey = resolveProviderKey(providerConfig);
 
     // If no API key is available, we can't use this provider
     if (!apiKey) {
@@ -169,7 +169,7 @@ export class DefaultAIConfigurationService implements AIConfigurationService {
     // Create provider config from unified configuration (support both camelCase and snake_case)
     return {
       provider: provider as AIProvider,
-      apiKey: String(apiKey),
+      apiKey,
       baseURL: (providerConfig.baseUrl || providerConfig.base_url) as string | undefined,
       defaultModel: (providerConfig.model || providerConfig.default_model) as string | undefined,
       supportedCapabilities: await this.getProviderCapabilities(provider),
