@@ -697,7 +697,8 @@ export async function adoptionSweeperTick(
       event: "adoption_sweeper.list_error",
       error: message,
     });
-    // A failed run, not a finished one: the host runs it again if the database is away.
+    // A failed run, not a finished one, under plain `ops start` too. The local daemon
+    // runs it again early when the database was the reason.
     throw err;
   }
 

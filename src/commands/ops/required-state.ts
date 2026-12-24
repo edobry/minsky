@@ -1,5 +1,5 @@
 import { isExecuteFlagValue } from "./env";
-import type { PersistedState, StateFileIo } from "./loop-host";
+import type { PersistedLoopState, PersistedState, StateFileIo } from "./loop-host";
 
 export const REQUIRED_LOOP = "package-lifecycle";
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -39,13 +39,35 @@ function decode(bytes: string | Uint8Array): string {
     : new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
+/** The two fields a record carries for a loop the database held up, read from a file. */
+export function databaseMarks(
+  failedForDatabase: unknown,
+  databaseRetries: unknown
+): Pick<PersistedLoopState, "failedForDatabase" | "databaseRetries"> {
+  return {
+    ...(failedForDatabase === true ? { failedForDatabase: true as const } : {}),
+    ...(typeof databaseRetries === "number" &&
+    Number.isSafeInteger(databaseRetries) &&
+    databaseRetries > 0
+      ? { databaseRetries }
+      : {}),
+  };
+}
+
 function parseProjection(bytes: string | Uint8Array, recovery: boolean): PersistedState {
   const data = JSON.parse(decode(bytes));
   const job = data?.[REQUIRED_LOOP];
   if (!job || typeof job !== "object" || Array.isArray(job) || Object.keys(data).length !== 1) {
     throw new Error(INVALID_STATE);
   }
-  const { lastStartedAt, lastRunAt, lastErrorAt, startedByPid } = job;
+  const {
+    lastStartedAt,
+    lastRunAt,
+    lastErrorAt,
+    startedByPid,
+    failedForDatabase,
+    databaseRetries,
+  } = job;
   if (
     !timestamp(lastStartedAt) ||
     !timestamp(lastRunAt) ||
@@ -62,7 +84,14 @@ function parseProjection(bytes: string | Uint8Array, recovery: boolean): Persist
     throw new Error("Required cold Ops transfer has no successful completion");
   }
   return {
-    [REQUIRED_LOOP]: { lastStartedAt, lastRunAt, lastErrorAt, startedByPid: startedByPid ?? null },
+    [REQUIRED_LOOP]: {
+      lastStartedAt,
+      lastRunAt,
+      lastErrorAt,
+      startedByPid: startedByPid ?? null,
+      // Without these a loop the database held up would wait a whole interval after a restart.
+      ...databaseMarks(failedForDatabase, databaseRetries),
+    },
   };
 }
 

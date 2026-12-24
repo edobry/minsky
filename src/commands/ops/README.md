@@ -58,6 +58,36 @@ parsed contributes nothing.
 The Conductor jobs (`capacity-*`) are switched by their own enrollment and ignore
 this setting.
 
+### While the database is away
+
+Under `--local-daemon` a job that needs the database is not started while the database
+cannot be used. It starts as soon as the database answers again, without a restart of
+Ops. `GET /health` then has two more fields, and only then:
+
+- `database: { "reachable": false, "waitingJobs": [...] }` at the top, with the names of
+  the jobs that are due and held back, or owed a turn.
+- `waitsForDatabase: true` on each of those jobs. A job that is owed a turn keeps it
+  until it has started again, also when the database is back, and its `dueAt` is then
+  the time of the failed attempt.
+
+`status` stays `ok` and the answer stays 200, so nothing restarts Ops because of it.
+
+A job whose attempt failed because of the database is owed a turn: it runs again as soon
+as the database answers, not at its next regular time. That is decided by the error (a
+connection that was refused, timed out or lost, or Postgres saying that it is stopping or
+starting), or by a database that still does not answer when the attempt has ended. A job
+that fails for another reason waits for its regular turn. A job is started early at most
+five times in a row, then it waits for its regular turn, so a database that comes and
+goes cannot make it run every minute.
+
+Not handled yet: an attempt that hangs and never ends is given up on after 15 minutes
+and counts as an ordinary failure.
+
+The capacity sampler, notices and refresh jobs are never held back. Plain `ops start`
+does none of this: there a failed attempt waits its interval. One thing did change there
+too: when the adoption sweeper cannot list the tasks, its run now counts as failed
+(`errorCount`, `lastErrorAt`), where it used to count as finished.
+
 ## The `table-writes` job
 
 Once a day it compares how many rows Postgres inserted and updated per table with the reading
@@ -95,8 +125,11 @@ It judges two things:
 
 In dry-run a finding is the warning `transcript_check.findings` in the log. Live, it also
 becomes a task with the tag `transcript-check`, unless one is open. When nothing is wrong it
-files nothing. A part that could not run (no totals from the Cockpit, no chat folder, no
-database) is a finding too, and the run fails.
+files nothing. A part that could not run (no totals from the Cockpit, no chat folder, a
+database that fails during the run) is a finding too, and the run fails. Under
+`--local-daemon` the job is not started at all while the database is known to be away:
+then there is no run and no finding, and `/health` names the job as waiting (see "While
+the database is away").
 
 Not noticed: chats outside the sample, a delay under five seconds, lines from before
 23 December 2026, turns of chats begun before that day or larger than 32 MB, a stored line

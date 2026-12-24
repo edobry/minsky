@@ -16,6 +16,7 @@ import {
   createReadinessProbe,
   type ReadinessProbe,
 } from "@minsky/domain/persistence/readiness-probe";
+import { classifyConnectionFailure } from "@minsky/domain/persistence/connection-failure";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
 import { isDegradedSubstitute } from "@minsky/domain/persistence/unconfigured-provider";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -23,6 +24,32 @@ import { log } from "@minsky/shared/logger";
 
 /** A query that takes longer than this counts as no answer. The server's probe uses the same. */
 const ANSWER_TIMEOUT_MS = 5_000;
+
+/**
+ * The server saying that it is stopping or starting (`57P01` to `57P03`, what queries
+ * get while Postgres restarts) or that the connection broke (class `08`). A cancelled
+ * statement (`57014`) is not among them: that is the job's own query being slow.
+ */
+const SERVER_GOING_OR_COMING = /^(08...|57P0[123])$/;
+
+/**
+ * Whether a tick's error says that the database was the reason: it could not be
+ * reached, or the connection was lost. The kinds are those of
+ * `classifyConnectionFailure`, which reads the driver's code from the error's cause
+ * chain, so an error wrapped by Drizzle or by the job counts. A rejected login does
+ * not count, because waiting does not cure it. An error without a code counts only
+ * when it is the provider's own "persistence unavailable".
+ */
+export function databaseWasTheReason(error: unknown): boolean {
+  let link: unknown = error;
+  for (let depth = 0; depth < 8 && typeof link === "object" && link !== null; depth++) {
+    if ((link as { bootDeferrable?: unknown }).bootDeferrable === true) return true;
+    link = (link as { cause?: unknown }).cause;
+  }
+  const { kind, code } = classifyConnectionFailure(error);
+  if (kind === "auth") return false;
+  return kind !== "unknown" || (code !== null && SERVER_GOING_OR_COMING.test(code));
+}
 
 export interface OpsDatabase {
   /**
