@@ -21,7 +21,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import net from "node:net";
 import tls from "node:tls";
 import postgres from "postgres";
-import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
+import { clock, pass, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { buildPostgresClient } from "./providers/postgres-provider";
 import {
   authority,
@@ -65,6 +65,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * Against the stand-in the test moves the clock: a query is answered while it stands still, and
  * only the silences the bound is about take time. So a slow machine cannot turn a healthy
  * connection into a silent one. A real Postgres runs on real time, and then the test does too.
+ *
+ * The rule for a new test: no connect, handshake or query may be on its way while the clock moves.
+ * How many turns of the event loop those take is up to the machine, and each turn would cost them
+ * fake time, until the bound cuts a connection that is only slow.
  */
 const STEP_MS = 10;
 async function step(ms = STEP_MS): Promise<void> {
@@ -76,7 +80,7 @@ async function elapse(ms: number): Promise<void> {
   if (real) await sleep(ms);
   else for (let left = ms; left > 0; left -= STEP_MS) await step();
 }
-/** Lets time go on until `work` has settled. */
+/** Lets time go on until `work` has settled. For work that waits for a timer, not for the network. */
 async function whileTimePasses<T>(work: PromiseLike<T>, stepMs = STEP_MS): Promise<T> {
   let settled = false;
   const end = () => {
@@ -92,6 +96,14 @@ const answer = <T>(query: PromiseLike<T>): Promise<T> => whileTimePasses(query, 
 /** The relay learns of a close a moment after the client does. */
 const clientClosed = (relay: Relay, index: number): Promise<void> =>
   untilTrue(() => relay.links[index]?.clientClosed === true);
+/** Settles when the driver itself has seen a connection close, which can be after the relay has. */
+const driverClosed = (sql: ReturnType<typeof postgres>): Promise<void> =>
+  new Promise((resolve) => {
+    // The driver reads this option at every close.
+    Object.assign(sql.options, { onclose: () => resolve() });
+  });
+/** Longer than the driver waits after a first close before it connects again (10 ms at most). */
+const RECONNECT_PAUSE_MS = 100;
 
 let ca: Authority;
 let serverIdentity: Identity;
@@ -251,7 +263,15 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
       await answer(sql.unsafe("select 1"));
       await elapse(1300);
 
-      const silent = await whileTimePasses(outcome(sql.unsafe("select pg_sleep(1.5)"), CAP_MS));
+      const asked = outcome(sql.unsafe("select pg_sleep(1.5)"), CAP_MS);
+      if (!real) {
+        // The clock stands still until the query is at the server, which then arms its timer.
+        await pass(0);
+        const armed = clock.getTimerCount();
+        await untilTrue(() => clock.getTimerCount() > armed);
+        await elapse(1500);
+      }
+      const silent = await answer(asked);
 
       expect(silent.state).toBe("resolved");
       expect(silent.ms).toBeGreaterThanOrEqual(1400);
@@ -265,11 +285,15 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
     "an idle connection is closed by idle_timeout and the next query reconnects",
     async () => {
       const { sql, relay } = await start(mode, { max: 1, idleTimeout: 1 });
+      const closed = driverClosed(sql);
       await answer(sql.unsafe("select 1"));
-      await elapse(boundMs(mode, 1) + 1500);
+      // Up to idle_timeout and no further: the inactivity bound would close it a little later.
+      await elapse(1000);
       await clientClosed(relay, 0);
+      await closed;
+      await elapse(RECONNECT_PAUSE_MS);
 
-      const next = await whileTimePasses(outcome(sql.unsafe("select 2"), CAP_MS));
+      const next = await answer(outcome(sql.unsafe("select 2"), CAP_MS));
 
       expect(next.state).toBe("resolved");
       expect(relay.links).toHaveLength(2);
