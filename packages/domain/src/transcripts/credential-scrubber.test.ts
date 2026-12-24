@@ -599,6 +599,10 @@ describe("mt#6224 — the sk- prefix inside a longer word", () => {
     // has its own letter in front of "sk-".
     JSON.stringify("first line\ntask-status-workflow-protocol\task-routing-deferral-detector"),
     encodeURIComponent("docs/ask-routing-deferral-detector and task-status-workflow-protocol"),
+    // A path written with backslashes: `\a` and `\t` look like escapes and are not.
+    "docs\\hooks\\ask-routing-deferral-detector.md and C:\\repo\\task-status-workflow-protocol",
+    // An equals sign followed by a word is no quoted-printable escape.
+    "rule=task-status-workflow-protocol dir=desk-booking-system-for-the-office",
   ])("leaves %j as it is", (input) => {
     const { text, redactions } = scrubText(input);
     expect(text).toBe(input);
@@ -612,8 +616,9 @@ describe("mt#6224 — the sk- prefix inside a longer word", () => {
     expect(scrubText(input).redactions).toEqual([]);
   });
 
-  // Where a key stands in real text. The last six fronts END in a letter or digit and still
-  // stand for a separator, so a rule that only looked at one character would lose the key.
+  // Where a key stands in real text. From "after an escaped line break" on, every front ENDS
+  // in a letter or digit and still stands for a separator, so a rule that only looked at one
+  // character would lose the key.
   const FRONTS: ReadonlyArray<[string, (key: string) => string]> = [
     ["at the start of the text", (k) => k],
     ["after an equals sign", (k) => `OPENAI_KEY=${k}`],
@@ -628,6 +633,24 @@ describe("mt#6224 — the sk- prefix inside a longer word", () => {
     ["in percent-encoded JSON", (k) => `payload=${encodeURIComponent(JSON.stringify({ key: k }))}`],
     ["after a terminal colour code", (k) => `\u001b[32m${k}\u001b[0m`],
     ["after a colour code written as text", (k) => JSON.stringify(`\u001b[1;32m${k}`)],
+    ["after a form feed and a backspace written out", (k) => JSON.stringify(`a\f\b${k}`)],
+    ["after \\v", (k) => `first\\v${k}`],
+    ["after \\0", (k) => `first\\0${k}`],
+    ["after \\x22", (k) => `{\\x22apiKey\\x22:\\x22${k}\\x22}`],
+    ["after \\x3d", (k) => `OPENAI_KEY\\x3d${k}`],
+    ["after an octal escape", (k) => `printf '\\042${k}\\042'`],
+    ["after a \\U escape", (k) => `OPENAI_KEY\\U0000003d${k}`],
+    [
+      "in JSON percent-encoded twice",
+      (k) => `next=${encodeURIComponent(encodeURIComponent(JSON.stringify({ key: k })))}`,
+    ],
+    ["after %u0022", (k) => `key%u003D%u0022${k}%u0022`],
+    ["after a quoted-printable equals sign", (k) => `api_key=3D${k}`],
+    ["after \\x1b[0m written out", (k) => `\\x1b[0m${k}`],
+    ["after \\033[0m written out", (k) => `\\033[1;31m${k}`],
+    ["after \\e[0m written out", (k) => `\\e[0m${k}`],
+    ["after ^[[0m", (k) => `^[[32m${k}^[[0m`],
+    ["after a character-set code", (k) => `\u001b(B${k}`],
   ];
 
   for (const [layout, key] of KEYS) {
