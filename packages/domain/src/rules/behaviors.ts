@@ -15,7 +15,13 @@ import { parse as parseYaml } from "yaml";
 import { FILE_KINDS } from "./enforcement-audit";
 import { getEnforcement } from "./enforcement-mapping";
 import type { EnforcementMechanism } from "./enforcement-types";
-import { GENERATE_COMMAND_HINT, hookRegistration, isPipelineStep } from "./rule-bundles";
+import {
+  GENERATE_COMMAND_HINT,
+  hookRegistration,
+  isPipelineStep,
+  tableFilesNotRead,
+  type HookRegistration,
+} from "./rule-bundles";
 
 type FileKind = (typeof FILE_KINDS)[number];
 type Mapping = Record<string, unknown>;
@@ -364,12 +370,20 @@ export interface BehaviorCheckStatus extends PartStatus {
    * for a pre-commit step. For a guard of a dispatcher: the dispatcher is such a
    * command and the table beside its script names the guard.
    */
-  claude: "registered" | "not registered" | null;
+  claude: "registered" | "not registered" | typeof TABLE_NOT_FOUND | null;
   /** Whether the generated Codex hook list holds the hook, by the same two conditions. */
-  codex: "listed" | "not listed";
+  codex: "listed" | "not listed" | typeof TABLE_NOT_FOUND;
   /** Whether the pre-commit pipeline names the step; null for every other kind. */
   preCommit: "registered" | "not registered" | null;
+  /**
+   * Set when a client's state is "table not found": which files of the dispatcher's table
+   * are missing or unreadable, and the command that produces them. Nothing was compared.
+   */
+  notLooked?: string;
 }
+
+/** The dispatcher is registered and its table could not be read whole: no answer about the guard. */
+const TABLE_NOT_FOUND = "table not found";
 
 export interface BehaviorStatus {
   name: string;
@@ -424,16 +438,21 @@ function parsedJson(text: string | null): unknown[] {
 }
 
 /**
- * Whether each pointer of a behavior resolves in the files given.
- *
- * A hook counts as registered, or listed, by `isRegistered` of ./rule-bundles.ts:
- * its script is a command on the event the rule-to-check list records for it, and
- * hooks are not switched off in that file. The Codex hook list has the shape of a
- * Claude Code settings file, so the one function reads both.
+ * Where the compile writes: a file missing from one of these is generated, not moved. A list
+ * kept by hand from the compile targets' output paths, not read from them. `.claude/settings.json`
+ * is not among them: no compile target writes it.
  */
-/** Where the compile writes: a file missing from one of these is generated, not moved. */
-const GENERATED_LOCATIONS = [".claude/", ".cursor/rules/", ".agents/", ".codex/hooks/"];
-const GENERATED_FILES = ["CLAUDE.md", "AGENTS.md"];
+const GENERATED_LOCATIONS = [
+  ".claude/rules/",
+  ".claude/skills/",
+  ".claude/agents/",
+  ".claude/hooks/",
+  ".cursor/rules/",
+  ".agents/",
+  ".codex/hooks/",
+  ".codex/agents/",
+];
+const GENERATED_FILES = ["CLAUDE.md", "AGENTS.md", CODEX_HOOK_LIST, ".codex/hooks.withheld.md"];
 
 /** For a missing file the compile writes: the command that produces it. "" for any other. */
 export function howToGet(file: string): string {
@@ -444,6 +463,18 @@ export function howToGet(file: string): string {
     : "";
 }
 
+/**
+ * Whether each pointer of a behavior resolves in the files given.
+ *
+ * A hook counts as registered, or listed, by `isRegistered` of ./rule-bundles.ts:
+ * its script is a command on the event the rule-to-check list records for it, and
+ * hooks are not switched off in that file. The Codex hook list has the shape of a
+ * Claude Code settings file, so the one function reads both.
+ *
+ * For a guard of a dispatcher whose table could not be read whole, the client's
+ * state is "table not found" and `notLooked` says which file and which command:
+ * that is no answer about the guard, and `couldNotLook` is then true.
+ */
 export function resolveBehavior(
   behavior: Behavior,
   files: BehaviorFiles,
@@ -485,14 +516,30 @@ export function resolveBehavior(
         preCommit: named ? "registered" : "not registered",
       };
     }
-    const inSettings = (settings: unknown[], hooksDir?: string): boolean =>
-      check !== undefined && hookRegistration(check, settings, read, hooksDir) === "registered";
-    const registered = inSettings(claudeSettings) ? "registered" : "not registered";
+    const unread: string[] = [];
+    const lookUp = (settings: unknown[], hooksDir?: string): HookRegistration => {
+      if (check === undefined) return "not registered";
+      const registration = hookRegistration(check, settings, read, hooksDir);
+      if (registration === TABLE_NOT_FOUND) unread.push(tableFilesNotRead(check, read, hooksDir));
+      return registration;
+    };
+    const claude = lookUp(claudeSettings);
+    const codex = lookUp(codexList, CODEX_HOOKS_DIR);
+    const asClaude =
+      claude === "registered" || claude === TABLE_NOT_FOUND ? claude : "not registered";
     return {
       ...part,
-      claude: pointer.kind === "eslint" ? null : registered,
-      codex: inSettings(codexList, CODEX_HOOKS_DIR) ? "listed" : "not listed",
+      claude: pointer.kind === "eslint" ? null : asClaude,
+      codex: codex === "registered" ? "listed" : codex === TABLE_NOT_FOUND ? codex : "not listed",
       preCommit: null,
+      ...(unread.length === 0
+        ? {}
+        : {
+            notLooked:
+              `The dispatcher's table of guards could not be read whole (missing or ` +
+              `unreadable: ${unread.join(", ")}), so whether it names this guard was not ` +
+              `compared. The table is generated: ${GENERATE_COMMAND_HINT} produces it.`,
+          }),
     };
   });
 
@@ -512,3 +559,7 @@ export const partFound = (parts: readonly PartStatus[]): boolean =>
 
 export const allPartsFound = (status: BehaviorStatus): boolean =>
   partFound(status.guidance) && partFound(status.checks) && partFound(status.tests);
+
+/** True when a check's registration could not be looked up, so the status is not a full answer. */
+export const couldNotLook = (status: BehaviorStatus): boolean =>
+  status.checks.some((check) => check.notLooked !== undefined);

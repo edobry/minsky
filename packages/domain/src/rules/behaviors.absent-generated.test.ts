@@ -3,7 +3,15 @@
  * the command that produces the file. Files are held in memory and made up.
  */
 import { describe, test, expect } from "bun:test";
-import { howToGet, resolveBehavior, type Behavior, type BehaviorFiles } from "./behaviors";
+import {
+  couldNotLook,
+  howToGet,
+  resolveBehavior,
+  type Behavior,
+  type BehaviorFiles,
+} from "./behaviors";
+import type { EnforcementMechanism } from "./enforcement-types";
+import { DISPATCHER_TABLE_FILE, DISPATCHER_TABLE_NAME } from "./guard-tables";
 
 const LOCATION = ".minsky/behaviors/made-up/BEHAVIOR.md";
 const SKILL_FILE = ".claude/skills/made-up/SKILL.md";
@@ -53,6 +61,70 @@ describe("a pointer to a file that is not there", () => {
   });
 });
 
+describe("a guard whose dispatcher table is not there", () => {
+  const GUARD = "made-up-guard";
+  const DISPATCHER = ".claude/hooks/made-up-dispatcher.ts";
+  const TABLE = `.claude/hooks/${DISPATCHER_TABLE_FILE}`;
+  const FAMILY = ".claude/hooks/made-up-family.ts";
+  const TABLE_NOT_FOUND = "table not found";
+  const dispatched: EnforcementMechanism = {
+    type: "claude-code-hook",
+    name: "PreToolUse[Edit]: made-up-dispatcher.ts",
+    description: "Refuses a made-up edit.",
+    configPath: DISPATCHER,
+    dispatcherGuard: GUARD,
+    portability: "harness-trapped",
+  };
+  const guarded = {
+    ...behavior,
+    checks: [{ kind: "dispatched-guard", entry: "made-up", file: DISPATCHER, run: "On an edit." }],
+  } as unknown as Behavior;
+  const settings = JSON.stringify({
+    hooks: { PreToolUse: [{ hooks: [{ type: "command", command: `$DIR/${DISPATCHER}` }] }] },
+  });
+  const entry = `  {\n    name: "${GUARD}",\n    event: "PreToolUse",\n  },`;
+  const held = (more: Record<string, string>) =>
+    files({ [DISPATCHER]: "text", ".claude/settings.json": settings, ...more });
+  const resolve = (more: Record<string, string>) =>
+    resolveBehavior(guarded, held(more), () => dispatched);
+
+  test("no table file: the state says so and names the file and the command", () => {
+    const status = resolve({});
+    const check = status.checks[0];
+    expect(check?.claude).toBe(TABLE_NOT_FOUND);
+    expect(check?.notLooked).toContain(TABLE);
+    expect(check?.notLooked).toContain(COMPILE);
+    expect(couldNotLook(status)).toBe(true);
+  });
+
+  test("a list the table spreads in comes from a missing file: the same, naming that file", () => {
+    const status = resolve({
+      [TABLE]:
+        `import { MADE_UP } from "./made-up-family";\n` +
+        `export const ${DISPATCHER_TABLE_NAME} = [\n  ...MADE_UP,\n];\n`,
+    });
+    expect(status.checks[0]?.claude).toBe(TABLE_NOT_FOUND);
+    expect(status.checks[0]?.notLooked).toContain(FAMILY);
+    expect(couldNotLook(status)).toBe(true);
+  });
+
+  test("the table names the guard: registered, and nothing was left unlooked", () => {
+    const status = resolve({
+      [TABLE]: `export const ${DISPATCHER_TABLE_NAME} = [\n${entry}\n];\n`,
+    });
+    expect(status.checks[0]?.claude).toBe("registered");
+    expect(status.checks[0]?.notLooked).toBeUndefined();
+    expect(couldNotLook(status)).toBe(false);
+  });
+
+  test("the table is there and leaves the guard out: not registered, which is an answer", () => {
+    const status = resolve({ [TABLE]: `export const ${DISPATCHER_TABLE_NAME} = [\n];\n` });
+    expect(status.checks[0]?.claude).toBe("not registered");
+    expect(status.checks[0]?.notLooked).toBeUndefined();
+    expect(couldNotLook(status)).toBe(false);
+  });
+});
+
 describe("howToGet", () => {
   test.each([
     "CLAUDE.md",
@@ -62,6 +134,9 @@ describe("howToGet", () => {
     ".cursor/rules/made-up.mdc",
     ".agents/behaviors/made-up/BEHAVIOR.md",
     ".codex/hooks/made-up.ts",
+    ".codex/hooks.json",
+    ".codex/hooks.withheld.md",
+    ".codex/agents/made-up.toml",
   ])("%s is generated", (file) => {
     expect(howToGet(file)).toContain(COMPILE);
   });
@@ -71,6 +146,7 @@ describe("howToGet", () => {
     "src/made-up.ts",
     "docs/CLAUDE.md",
     ".codex/config.toml",
+    ".claude/settings.json",
   ])("%s is not", (file) => {
     expect(howToGet(file)).toBe("");
   });

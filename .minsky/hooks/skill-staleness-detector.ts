@@ -86,11 +86,6 @@ export interface SessionBaseline {
 /** Env var that disables the hook when set to a truthy value. */
 export const OPT_OUT_ENV = "MINSKY_SKIP_SKILL_STALENESS";
 
-/**
- * Watch roots, relative to project cwd. Files under each root with the listed
- * suffix are tracked. The directory walk is shallow-recursive (depth 3 is
- * sufficient for the current layout: `.claude/skills/<name>/SKILL.md`).
- */
 export interface WatchRoot {
   readonly dir: string;
   readonly suffix: string;
@@ -104,6 +99,11 @@ export interface WatchRoot {
 
 const SOURCE_SUFFIXES = [".md", ".ts"] as const;
 
+/**
+ * Watch roots, relative to project cwd. Files under each root with the listed
+ * suffix are tracked. The directory walk is shallow-recursive (depth 3 is
+ * sufficient for the current layout: `.claude/skills/<name>/SKILL.md`).
+ */
 export const WATCH_ROOTS: ReadonlyArray<WatchRoot> = [
   {
     dir: ".claude/skills",
@@ -234,25 +234,47 @@ export function snapshotMtimes(
 }
 
 /**
- * True when, for a generated folder, the baseline was read from one of the pair (the generated
- * folder, its sources) and the current snapshot from the other. The two hold different paths,
- * so comparing them would report every file of the first as deleted: a compile that ran, or
- * generated files that were cleaned away, is not a skill that changed under the agent.
+ * The baseline with a new start for each generated folder whose pair switched: the baseline
+ * was read from one of the pair (the generated folder, its sources) and the current snapshot
+ * from the other. The two hold different paths, so comparing them would report every file of
+ * the first as deleted, and a compile that ran, or generated files that were cleaned away, is
+ * not a skill that changed under the agent. Only that pair's entries are replaced, in
+ * `baseline` and in `lastReported`; every other folder keeps its baseline and is compared as on
+ * any turn, so a real change in the same turn is still reported. Null when no pair switched.
  */
-export function switchedWatchedFolder(
-  baseline: MtimeMap,
+export function rebaseSwitchedFolders(
+  existing: SessionBaseline,
   current: MtimeMap,
   roots: typeof WATCH_ROOTS = WATCH_ROOTS
-): boolean {
-  const reads = (map: MtimeMap, dir: string): boolean =>
-    Object.keys(map).some((path) => path.startsWith(`${dir}/`));
+): SessionBaseline | null {
+  const under = (dir: string) => (path: string) => path.startsWith(`${dir}/`);
+  const reads = (map: MtimeMap, dir: string): boolean => Object.keys(map).some(under(dir));
   const moved = (from: string, to: string): boolean =>
-    reads(baseline, from) && !reads(current, from) && reads(current, to) && !reads(baseline, to);
-  return roots.some(
-    (root) =>
-      root.whenAbsent !== undefined &&
-      (moved(root.dir, root.whenAbsent.dir) || moved(root.whenAbsent.dir, root.dir))
+    reads(existing.baseline, from) &&
+    !reads(current, from) &&
+    reads(current, to) &&
+    !reads(existing.baseline, to);
+
+  const switched = roots.flatMap((root) => {
+    const source = root.whenAbsent?.dir;
+    if (source === undefined) return [];
+    if (moved(root.dir, source)) return [{ from: root.dir, to: source }];
+    if (moved(source, root.dir)) return [{ from: source, to: root.dir }];
+    return [];
+  });
+  if (switched.length === 0) return null;
+
+  const inPair = (path: string): boolean =>
+    switched.some(({ from, to }) => under(from)(path) || under(to)(path));
+  const outside = (map: MtimeMap): MtimeMap =>
+    Object.fromEntries(Object.entries(map).filter(([path]) => !inPair(path)));
+  const fresh = Object.fromEntries(
+    Object.entries(current).filter(([path]) => switched.some(({ to }) => under(to)(path)))
   );
+  return {
+    baseline: { ...outside(existing.baseline), ...fresh },
+    lastReported: outside(existing.lastReported),
+  };
 }
 
 function walkInto(
@@ -561,9 +583,8 @@ export function decideAndUpdate(args: {
 
   const existing = readBaseline(baselinePath, fs);
 
-  if (existing === null || switchedWatchedFolder(existing.baseline, current)) {
-    // First invocation for this session, or the first since a generated folder appeared or went
-    // away and its sources are read in its place — snapshot and persist; no warning.
+  if (existing === null) {
+    // First invocation for this session — snapshot and persist; no warning.
     const fresh: SessionBaseline = { baseline: current, lastReported: {} };
     return {
       injection: null,
@@ -573,17 +594,22 @@ export function decideAndUpdate(args: {
         sessionId: args.sessionId,
         skipped: true,
         skipReason: "baseline-init",
-        baselineExisted: existing !== null,
+        baselineExisted: false,
         watchedFileCount,
       },
     };
   }
 
-  const stale = detectStaleness(existing, current);
+  // A generated folder appeared or went away and its other half is read in its place: that
+  // folder alone starts again. Everything else is compared against the baseline it had.
+  const rebased = rebaseSwitchedFolders(existing, current);
+  const compared = rebased ?? existing;
+
+  const stale = detectStaleness(compared, current);
   if (stale.length === 0) {
     return {
       injection: null,
-      newBaseline: null,
+      newBaseline: rebased,
       baselinePath,
       log: {
         sessionId: args.sessionId,
@@ -600,12 +626,12 @@ export function decideAndUpdate(args: {
 
   // Update lastReported for the files we just warned about, so subsequent
   // turns won't re-warn unless the file changes again.
-  const newLastReported: MtimeMap = { ...existing.lastReported };
+  const newLastReported: MtimeMap = { ...compared.lastReported };
   for (const entry of stale) {
     newLastReported[entry.path] = entry.currentMtime;
   }
   const newBaseline: SessionBaseline = {
-    baseline: existing.baseline,
+    baseline: compared.baseline,
     lastReported: newLastReported,
   };
 

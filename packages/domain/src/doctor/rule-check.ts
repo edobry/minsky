@@ -202,7 +202,8 @@ async function missingChecksRow(
         ? "the Claude Code hook behind it is not registered in this project's settings"
         : `the check behind it is a Claude Code hook and this project uses "${harness}"`;
     parts.push(`Written guidance only here, because ${why}: ${missing.join(", ")}.`);
-  } else {
+  } else if (unreadTables.size === 0) {
+    // Only when every hook was compared: with a table unread, "none missing" is not known.
     parts.push("No missing Claude Code hook for the installed rules.");
   }
   if (partial.size > 0) {
@@ -224,7 +225,8 @@ async function missingChecksRow(
       ...base,
       status: "warning",
       message:
-        `Not compared, because the generated table of guards is missing or could not be read: ` +
+        `Not compared, because the generated table of guards could not be read whole ` +
+        `(missing or unreadable): ` +
         `${tables.join("; ")}. Whether the guards behind these rules run is unknown until ` +
         `${GENERATE_COMMAND_HINT} has produced it. ${parts.join(" ")}`,
       suggestion: GENERATE_COMMAND,

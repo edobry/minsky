@@ -29,8 +29,18 @@ const HARNESS_OUTPUT_DIRS: Record<string, string[]> = {
   cursor: [".cursor/rules"],
 };
 
-/** The source folders those outputs are generated from. */
-const COMPILE_SOURCE_DIRS = [".minsky/rules", ".minsky/skills"];
+/**
+ * The folder a compile target writes, and the source folder it writes it from. With a rule file
+ * (`suffix`) or a skill in the source folder the compile creates the output folder: `claude-rules` makes its folder on
+ * every run, also when no rule is tied to a path; the other two make theirs with the first file.
+ * So the folder being absent then is never the state a compile leaves, whichever harness is
+ * recorded, and a folder whose target the compile does not run here is not expected at all.
+ */
+const TARGET_OUTPUT_DIRS: Record<string, { dir: string; source: string; suffix?: string }> = {
+  "claude-rules": { dir: ".claude/rules", source: ".minsky/rules", suffix: ".mdc" },
+  "claude-skills": { dir: ".claude/skills", source: ".minsky/skills" },
+  "cursor-rules-ts": { dir: ".cursor/rules", source: ".minsky/rules", suffix: ".mdc" },
+};
 
 export function harnessCheck(
   input: ProjectDoctorInput,
@@ -104,6 +114,33 @@ export function harnessCheck(
   };
 }
 
+/**
+ * The output folders the compile would have written here and that are not there: the folder of
+ * each target the compile runs in this project whose source folder holds a file. A source folder
+ * that cannot be listed says nothing about its outputs.
+ */
+function absentOutputFolders(
+  workspacePath: string,
+  summary: CompileCheckSummary,
+  deps: Deps
+): Array<{ target: string; dir: string; source: string }> {
+  const at = (dir: string): string => path.join(workspacePath, dir);
+  const holdsSource = (dir: string, suffix = ""): boolean => {
+    try {
+      return deps.pathExists(at(dir)) && deps.listDir(at(dir)).some((n) => n.endsWith(suffix));
+    } catch {
+      // intentional-swallow: an unlistable source folder is not evidence of a missing output
+      return false;
+    }
+  };
+  return summary.targets.flatMap(({ target }) => {
+    const output = TARGET_OUTPUT_DIRS[target];
+    if (!output || deps.pathExists(at(output.dir))) return [];
+    if (!holdsSource(output.source, output.suffix)) return [];
+    return [{ target, dir: output.dir, source: output.source }];
+  });
+}
+
 export async function compiledCheck(
   input: ProjectDoctorInput,
   deps: Deps,
@@ -143,28 +180,23 @@ export async function compiledCheck(
     };
   }
   const gated = summary.gatedOut.filter((g) => g.kind === "harness").map((g) => g.target);
-  // With no harness mismatch too: the compile check can report "in sync" for a checkout whose
-  // output folders are all absent, and that is not a state to pass in silence.
-  const here = (dir: string): boolean => deps.pathExists(path.join(input.workspacePath, dir));
-  const outputDirs = HARNESS_OUTPUT_DIRS[recorded] ?? [];
-  const sources = COMPILE_SOURCE_DIRS.filter(here);
-  if (
-    !callerOutputsNote() &&
-    outputDirs.length > 0 &&
-    !outputDirs.some(here) &&
-    sources.length > 0
-  ) {
+  // With no harness mismatch and with no harness recorded too: the compile check can report
+  // "in sync" for a checkout that lacks a folder the compile would write, and that is not a
+  // state to pass in silence. Decided from the targets the compile runs here, not the harness.
+  const absent = absentOutputFolders(input.workspacePath, summary, deps);
+  if (!callerOutputsNote() && absent.length > 0) {
     return {
       check,
       status: "warning",
       scope: "project",
       message:
-        `Harness "${recorded}" has no compiled outputs here (${outputDirs.join(", ")} absent) ` +
-        `while ${sources.join(" and ")} ${sources.length === 1 ? "is" : "are"} there, although ` +
-        `the compile check reports no stale target (${
-          summary.targets.map((t) => t.target).join(", ") || "no targets"
-        }). Rules tied to file paths and skills are not reachable until ` +
-        `\`${GENERATE_COMMAND}\` has generated them.`,
+        `The compile check reports no stale target (${summary.targets
+          .map((t) => t.target)
+          .join(", ")}), yet ${absent.length === 1 ? "a folder" : "folders"} the compile writes ` +
+        `${absent.length === 1 ? "is" : "are"} absent: ${absent
+          .map((a) => `${a.dir} (target ${a.target}, from ${a.source})`)
+          .join("; ")}. What ${absent.length === 1 ? "it carries" : "they carry"} is not ` +
+        `reachable until \`${GENERATE_COMMAND}\` has written ${absent.length === 1 ? "it" : "them"}.`,
       suggestion: `Run \`${GENERATE_COMMAND}\` in the project.`,
     };
   }

@@ -5,7 +5,13 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { EnforcementMechanism } from "./enforcement-types";
-import { dispatcherTable, pipelineSteps, type ReadProjectFile } from "./guard-tables";
+import {
+  dispatcherTable,
+  pipelineSteps,
+  readDispatcherTable,
+  unreadTableFiles,
+  type ReadProjectFile,
+} from "./guard-tables";
 import { checkStatus, hookRegistration, isPipelineStep } from "./rule-bundles";
 
 const HOOKS_DIR = ".claude/hooks";
@@ -19,6 +25,7 @@ const INLINE = "sample-inline-guard";
 const NOT_SPREAD = "sample-guard-outside-the-table";
 const ABSENT = "sample-guard-nobody-wrote";
 const STEP = "sample-step-check";
+const TABLE_NOT_FOUND = "table not found";
 
 const registration = (name: string, event: string): string =>
   [
@@ -101,6 +108,12 @@ const guard = (name: string): EnforcementMechanism => ({
   portability: "harness-trapped",
 });
 
+/** The same guard as the list would record it for the Stop event. */
+const guardOnStop = (name: string): EnforcementMechanism => ({
+  ...guard(name),
+  name: `Stop: ${name} (a guard of dispatch-pretooluse.ts)`,
+});
+
 const step = (name: string): EnforcementMechanism => ({
   type: "git-hook",
   name: `pre-commit: ${name}`,
@@ -146,8 +159,37 @@ describe("a dispatcher's table, read from the file beside its script", () => {
   });
 
   test("reads the table of the folder it is given", () => {
-    const codex = reader({ ".codex/hooks/registry.ts": TABLE_TEXT });
-    expect(dispatcherTable(codex, ".codex/hooks")).toEqual([{ name: INLINE, event: "Stop" }]);
+    // Updating test expectation (mt#6337): this folder held the table alone and the result was
+    // the one inline guard, the spread list's guards silently missing. A table whose spread list
+    // has no file is now "not read whole" (the next tests), so the folder here holds both files.
+    const codex = reader({
+      ".codex/hooks/registry.ts": TABLE_TEXT,
+      ".codex/hooks/registry-sample-guards.ts": FAMILY_TEXT,
+    });
+    expect(dispatcherTable(codex, ".codex/hooks")).toEqual([
+      { name: IN_FAMILY, event: PRE_TOOL_USE },
+      { name: INLINE, event: "Stop" },
+    ]);
+  });
+
+  test("is null, and names the file, where a list it spreads in comes from a missing file", () => {
+    const partial = project({ [FAMILY]: null });
+    expect(dispatcherTable(partial, HOOKS_DIR)).toBeNull();
+    expect(unreadTableFiles(partial, HOOKS_DIR)).toEqual([FAMILY]);
+    expect(readDispatcherTable(partial, HOOKS_DIR).entries).toEqual([
+      { name: INLINE, event: "Stop" },
+    ]);
+  });
+
+  test("is null where the file of a spread list is there and does not hold the list", () => {
+    const cutOff = project({ [FAMILY]: "export const OTHER_GUARDS = [\n];\n" });
+    expect(dispatcherTable(cutOff, HOOKS_DIR)).toBeNull();
+    expect(unreadTableFiles(cutOff, HOOKS_DIR)).toEqual([FAMILY]);
+  });
+
+  test("names the table file itself when that is the one missing, and nothing when read whole", () => {
+    expect(unreadTableFiles(project({ [TABLE]: null }), HOOKS_DIR)).toEqual([TABLE]);
+    expect(unreadTableFiles(project(), HOOKS_DIR)).toEqual([]);
   });
 });
 
@@ -170,8 +212,28 @@ describe("a guard that runs through a dispatcher", () => {
     // read as "the table leaves this guard out".
     const settings = settingsOn(PRE_TOOL_USE);
     expect(hookRegistration(guard(IN_FAMILY), settings, project({ [TABLE]: null }))).toBe(
-      "table not found"
+      TABLE_NOT_FOUND
     );
+  });
+
+  test("says the table was not found when a list it spreads in comes from a missing file", () => {
+    // Before mt#6337 this read as "not registered": the guards of the missing list were taken
+    // for guards the table leaves out.
+    const settings = settingsOn(PRE_TOOL_USE);
+    const partial = project({ [FAMILY]: null });
+    expect(hookRegistration(guard(IN_FAMILY), settings, partial)).toBe(TABLE_NOT_FOUND);
+    expect(hookRegistration(guard(ABSENT), settings, partial)).toBe(TABLE_NOT_FOUND);
+    const status = checkStatus(guard(IN_FAMILY), "claude", {
+      claudeSettings: settings,
+      readFile: partial,
+    });
+    expect(status.state).toBe("not checked");
+    expect(status.detail).toContain(FAMILY);
+  });
+
+  test("is registered when the table names it itself, whatever list is missing", () => {
+    const partial = project({ [FAMILY]: null });
+    expect(hookRegistration(guardOnStop(INLINE), settingsOn("Stop"), partial)).toBe("registered");
   });
 
   test("is not registered when the table names it for another event", () => {
@@ -199,9 +261,14 @@ describe("a guard that runs through a dispatcher", () => {
   test("reads the table of another client's hook folder when told to", () => {
     const codex = reader({ ".codex/hooks/registry.ts": TABLE_TEXT, [FAMILY]: FAMILY_TEXT });
     const settings = settingsOn(PRE_TOOL_USE);
-    // The family file lies in the other folder, so this table holds only the inline guard.
+    // Updating test expectation (mt#6337): this was "not registered". The family file lies in
+    // the other folder, so the table of THIS folder is read (its inline guard is found) and is
+    // not whole: a guard of the missing list is "table not found", not "left out".
     expect(hookRegistration(guard(IN_FAMILY), settings, codex, ".codex/hooks")).toBe(
-      "not registered"
+      TABLE_NOT_FOUND
+    );
+    expect(hookRegistration(guardOnStop(INLINE), settingsOn("Stop"), codex, ".codex/hooks")).toBe(
+      "registered"
     );
   });
 });

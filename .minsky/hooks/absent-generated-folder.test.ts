@@ -5,12 +5,17 @@
  * Every path and file here is made up and held in memory.
  */
 import { describe, expect, test } from "bun:test";
-import { skillDescriptionAt, type SkillFileReads } from "./knowledge-acquisition-detector";
+import {
+  buildCalibrationRecord,
+  skillDescriptionAt,
+  skillKeywordsFrom,
+  type SkillFileReads,
+} from "./knowledge-acquisition-detector";
 import { rerunInstruction } from "./post-merge-pull";
 import {
   decideAndUpdate,
+  rebaseSwitchedFolders,
   snapshotMtimes,
-  switchedWatchedFolder,
   type FsDeps,
 } from "./skill-staleness-detector";
 
@@ -194,16 +199,76 @@ describe("skill staleness: a turn without the generated folders", () => {
     delete files[at(COMPILED_SKILL_BETA)];
     expect(turn(files).injection).toContain(COMPILED_SKILL_BETA);
   });
+
+  test("a compile and a rule edit in the same turn: the rule is reported, the switch is not", () => {
+    const files = sources();
+    turn(files);
+    Object.assign(files, compiled());
+    files[at(RULE)] = { mtimeMs: 51 };
+    const second = turn(files);
+    expect(second.injection).toContain(RULE);
+    expect(second.injection).not.toContain(SOURCE_SKILL);
+    expect(second.injection).not.toContain(COMPILED_SKILL);
+    expect(second.injection).not.toContain(SOURCE_AGENT);
+    // The rule keeps the baseline it had; the switched folders start again.
+    expect(second.newBaseline?.baseline).toEqual(COMPILED_SNAPSHOT);
+    expect(second.newBaseline?.lastReported).toEqual({ [RULE]: 51 });
+    // Reported once: the next turn, with nothing changed, says nothing.
+    expect(turn(files).injection).toBeNull();
+  });
+
+  test("only the skills folder is generated, and an agent source is edited: the agent is reported", () => {
+    const files = sources();
+    turn(files);
+    files[at(COMPILED_SKILL)] = { mtimeMs: 100 };
+    files[at(SOURCE_AGENT)] = { mtimeMs: 31 };
+    const second = turn(files);
+    expect(second.injection).toContain(SOURCE_AGENT);
+    expect(second.injection).not.toContain(SOURCE_SKILL);
+    expect(second.injection).not.toContain(COMPILED_SKILL);
+  });
+
+  test("generated files cleaned away and a rule deleted in the same turn: the rule is reported", () => {
+    const files = { ...sources(), ...compiled() };
+    turn(files);
+    for (const file of Object.keys(compiled())) delete files[file];
+    delete files[at(RULE)];
+    const second = turn(files);
+    expect(second.injection).toContain(RULE);
+    expect(second.injection).not.toContain(COMPILED_AGENT);
+  });
 });
 
-describe("switchedWatchedFolder", () => {
-  test("true only when a pair moved from one folder to the other", () => {
-    expect(switchedWatchedFolder(SOURCES_SNAPSHOT, COMPILED_SNAPSHOT)).toBe(true);
-    expect(switchedWatchedFolder(COMPILED_SNAPSHOT, SOURCES_SNAPSHOT)).toBe(true);
-    expect(switchedWatchedFolder(COMPILED_SNAPSHOT, COMPILED_SNAPSHOT)).toBe(false);
-    expect(switchedWatchedFolder(SOURCES_SNAPSHOT, SOURCES_SNAPSHOT)).toBe(false);
+describe("rebaseSwitchedFolders", () => {
+  const from = (baseline: Record<string, number>, lastReported: Record<string, number> = {}) => ({
+    baseline,
+    lastReported,
+  });
+
+  test("a pair that moved from one folder to the other starts again; the rest is kept", () => {
+    const stale = { ...SOURCES_SNAPSHOT, [RULE]: 40 };
+    expect(rebaseSwitchedFolders(from(stale, { [SOURCE_SKILL]: 9 }), COMPILED_SNAPSHOT)).toEqual({
+      baseline: { ...COMPILED_SNAPSHOT, [RULE]: 40 },
+      lastReported: {},
+    });
+    expect(rebaseSwitchedFolders(from(COMPILED_SNAPSHOT), SOURCES_SNAPSHOT)?.baseline).toEqual(
+      SOURCES_SNAPSHOT
+    );
+  });
+
+  test("what was reported for a folder that did not switch stays reported", () => {
+    const rebased = rebaseSwitchedFolders(
+      from(SOURCES_SNAPSHOT, { [RULE]: 45 }),
+      COMPILED_SNAPSHOT
+    );
+    expect(rebased?.lastReported).toEqual({ [RULE]: 45 });
+  });
+
+  test("null when no pair switched", () => {
+    expect(rebaseSwitchedFolders(from(COMPILED_SNAPSHOT), COMPILED_SNAPSHOT)).toBeNull();
+    expect(rebaseSwitchedFolders(from(SOURCES_SNAPSHOT), SOURCES_SNAPSHOT)).toBeNull();
     // The generated folder went away and there are no sources: the files are deleted.
-    expect(switchedWatchedFolder(COMPILED_SNAPSHOT, { [RULE]: 50 })).toBe(false);
+    expect(rebaseSwitchedFolders(from(COMPILED_SNAPSHOT), { [RULE]: 50 })).toBeNull();
   });
 });
 
@@ -260,6 +325,37 @@ describe("knowledge acquisition: a loaded skill's description", () => {
       },
     };
     expect(skillDescriptionAt(ROOT, "alpha", fs)).toEqual({ description: "", from: "unknown" });
+  });
+});
+
+describe("knowledge acquisition: an unknown description is recorded, not dropped", () => {
+  const describeSkill = (name: string) =>
+    name === "alpha"
+      ? { description: "Made-up widgets and gadgets.", from: "source" as const }
+      : { description: "", from: "unknown" as const };
+  const detection = {
+    result: { loadedSkills: ["alpha", "beta"], researchTools: ["WebSearch"] },
+    dedupeKey: "made-up-key",
+    suppressionReasons: [],
+  } as unknown as Parameters<typeof buildCalibrationRecord>[1];
+  const input = { session_id: "made-up-session" } as Parameters<typeof buildCalibrationRecord>[0];
+
+  test("the skills with no description are named beside the keyword map", () => {
+    const skills = skillKeywordsFrom(["alpha", "beta"], describeSkill);
+    expect(skills.unknownDescriptions).toEqual(["beta"]);
+    // Every loaded skill still gets an entry: name tokens when there is no description.
+    expect([...skills.keywords.keys()]).toEqual(["alpha", "beta"]);
+    expect(skills.keywords.get("alpha")).toContain("widgets");
+  });
+
+  test("the calibration record carries them", () => {
+    const record = buildCalibrationRecord(input, detection, ["beta"]);
+    expect(record.unknownSkillDescriptions).toEqual(["beta"]);
+  });
+
+  test("every description read: the record has no such field", () => {
+    expect("unknownSkillDescriptions" in buildCalibrationRecord(input, detection, [])).toBe(false);
+    expect("unknownSkillDescriptions" in buildCalibrationRecord(input, detection)).toBe(false);
   });
 });
 

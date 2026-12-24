@@ -270,35 +270,45 @@ interface LoadedSkill {
   body: string;
 }
 
+/** A header block that is opened and closed: what every generated agent and skill file starts with. */
+const COMPLETE_HEADER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * A generated file read whole enough to use, or null: the file is not there, cannot be read, has
+ * no complete header block (a write stopped inside it), or its header does not parse. A file cut
+ * off after its header, inside the text, is not told apart from a whole one.
+ */
+function readGenerated(path: string): ReturnType<typeof matter> | null {
+  try {
+    const raw = readTextFileSync(path);
+    return COMPLETE_HEADER.test(raw) ? matter(raw) : null;
+  } catch {
+    // intentional-swallow: a missing or unparseable file is the "not read" answer the caller reports
+    return null;
+  }
+}
+
 /**
  * Default filesystem-backed loader. Reads compiled outputs from
  * `<workspacePath>/.claude/agents` and `<workspacePath>/.claude/skills`.
- * Both methods return `null` on missing-file (not throw) so callers can
- * apply their own fallback logic.
+ * Both methods return `null` (not throw) for a file that is missing or was
+ * not written whole, as `readGenerated` tells it, and a skill file with no
+ * text after its header counts as not written whole. Callers apply their own
+ * fallback and say so in the prompt.
  */
 const defaultSkillLoader: SkillLoader = {
   loadAgentSkillNames(agentType, workspacePath) {
-    const agentPath = join(workspacePath, ".claude", "agents", `${agentType}.md`);
-    let raw: string;
-    try {
-      raw = readTextFileSync(agentPath);
-    } catch {
-      return null;
-    }
-    const parsed = matter(raw);
+    const parsed = readGenerated(join(workspacePath, ".claude", "agents", `${agentType}.md`));
+    if (parsed === null) return null;
     const declaredRaw = parsed.data["skills"];
     return Array.isArray(declaredRaw)
       ? declaredRaw.filter((s: unknown): s is string => typeof s === "string")
       : [];
   },
   loadSkillBody(skillName, workspacePath) {
-    const skillPath = join(workspacePath, ".claude", "skills", skillName, "SKILL.md");
-    try {
-      const raw = readTextFileSync(skillPath);
-      return matter(raw).content.trim();
-    } catch {
-      return null;
-    }
+    const parsed = readGenerated(join(workspacePath, ".claude", "skills", skillName, "SKILL.md"));
+    const body = parsed?.content.trim() ?? "";
+    return body.length > 0 ? body : null;
   },
 };
 
@@ -342,8 +352,8 @@ export const SKILLS_NOT_EMBEDDED_LABEL = "**Skill text not included.**";
 /** For a prompt whose agent definition was not read: the skills are named only. */
 function agentDefinitionNotRead(agentType: string): string {
   return (
-    `No agent definition was read at .claude/agents/${agentType}.md (the file is missing or ` +
-    `incomplete), so the skills are named and their text is not in this prompt. It is a ` +
+    `No agent definition was read at .claude/agents/${agentType}.md (the file is missing, or has ` +
+    `no complete header block), so the skills are named and their text is not in this prompt. It is a ` +
     `generated file: where the project has .minsky/agents, ${GENERATE_COMMAND_HINT} produces it.`
   );
 }
@@ -353,7 +363,8 @@ function skillTextNotRead(unread: string[]): string {
   const files = unread.map((name) => `.claude/skills/${name}/SKILL.md`).join(", ");
   return (
     `The agent definition names ${unread.length === 1 ? "a skill" : "skills"} whose text is not ` +
-    `in this prompt, because the file is missing or could not be read: ${files}. These are ` +
+    `in this prompt, because the file is missing, has no complete header block or has no text ` +
+    `after it: ${files}. These are ` +
     `generated files: ${GENERATE_COMMAND_HINT} produces them from .minsky/skills.`
   );
 }

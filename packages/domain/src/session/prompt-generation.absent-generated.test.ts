@@ -35,7 +35,9 @@ describe("skill text that could not be embedded", () => {
     expect(result.prompt).toContain(RECOMMENDED_SKILLS_HEADER);
     expect(result.prompt).toContain(SKILLS_NOT_EMBEDDED_LABEL);
     expect(result.prompt).toContain(".claude/agents/implementer.md");
-    expect(result.prompt).toContain("missing or incomplete");
+    // Updating test expectation: the message now names what the loader can tell (a missing file,
+    // or one with no complete header block), not "incomplete" in general.
+    expect(result.prompt).toContain("is missing, or has no complete header block");
     expect(result.prompt).toContain("minsky compile");
     expect(result.skillsNotEmbedded).toContain(".claude/agents/implementer.md");
     expect(result.prompt).toContain(result.skillsNotEmbedded ?? "never");
