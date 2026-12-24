@@ -257,7 +257,12 @@ describe("a compile that leaves out a broken source", () => {
   it("is a failed compile when it also left a whole output missing", () => {
     const { disk, deps } = setup(() => ({ ok: true, detail: "", skipped: SKIPPED }));
     disk.remove(join(MAIN, ".claude/rules"));
-    expect(repairRoot(MAIN, deps).status).toBe("failed");
+
+    const report = repairRoot(MAIN, deps);
+    expect(report.status).toBe("failed");
+    // The source that was left out is named in the reason, and so in the message.
+    expect(report.reason).toContain(SKIPPED_RULE);
+    expect(describeReports([report])).toContain(SKIPPED_RULE);
   });
 
   it("is a failed compile, with the call's own reason, when the compile itself failed", () => {

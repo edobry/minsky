@@ -146,7 +146,9 @@ export function repairRoot(root: string, deps: RepairDeps): RootReport {
   // A compile can end without an error and without having written anything.
   const still = missingOutputs(root, deps.files);
   if (still.length > 0) {
-    const reason = `the compile ended without an error, but these are still missing: ${still.join(", ")}`;
+    // A source the compile left out may be why: it is named here too.
+    const leftOut = skipped.length > 0 ? `\nthe compile left out:\n${skipped.join("\n")}` : "";
+    const reason = `the compile ended without an error, but these are still missing: ${still.join(", ")}${leftOut}`;
     return { root, missing, status: "failed", reason, codexHookListChanged };
   }
   if (skipped.length > 0) {
