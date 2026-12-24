@@ -79,8 +79,11 @@ function gapToTarget(
   clock: Clock
 ): string | null {
   if (plan.state !== "active" || range.open) return null;
-  const target = plan.targets.find((item) => item.level === level && item.percent >= 100);
-  if (!target) return null;
+  const [target, second] = plan.targets.filter(
+    (item) => item.level === level && item.percent >= 100
+  );
+  // With two full targets the page cannot tell which one the run-out answers.
+  if (!target || second) return null;
   const aim = shownMinute(target.at);
   const earliest = shownMinute(range.earliest);
   const latest = shownMinute(range.latest);
@@ -114,7 +117,9 @@ export function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: C
   const renews = shared ? momentLong(shared.renewsAt, clock) : null;
   const overlap = level === first ? overlapOf(read) : null;
   // With both weeks' times overlapping, or a level already at its end, no gap is said.
-  const stated = overlap || runsOut?.level !== level ? null : runsOut.range;
+  // A forecast with a reset still to use keeps a time for a week that is already used up.
+  const reached = readLevel(read, level)?.emptyAt.state === "reached";
+  const stated = overlap || reached || runsOut?.level !== level ? null : runsOut.range;
   let intent = planned ? "That is planned." : "The plan does not set that.";
   if (planned && stated) intent = gapToTarget(plan, level, stated, clock) ?? intent;
   if (plan.state === "unread") intent = `Whether the plan sets that is ${unknownWith(UNREAD)}.`;

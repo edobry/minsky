@@ -96,6 +96,25 @@ describe("a run-out that the plan aims at, against the plan's time", () => {
     expect(subOf(withWeekEnd(read, { state: "reached" }))).toStartWith(`${PLANNED} `);
   });
 
+  test("a week already used up with a reset still pending says no gap", () => {
+    const { read } = BEFORE;
+    // The forecast with the reset still has the week running out later; the level is at its end.
+    const levels = withWeekEnd(read, { state: "reached" }).levels;
+    const reset = { ...fixtures.resetnow.read.reset };
+    expect(subOf({ ...read, levels, reset })).toStartWith(`${PLANNED} `);
+  });
+
+  test("with two full targets for the level, neither is compared", () => {
+    const { read } = BEFORE;
+    if (!("targets" in read.plan)) throw new Error("fixture");
+    const targets = [2, 3].map((day) => ({
+      level: "shared-week" as const,
+      percent: 100,
+      at: at(day, 12),
+    }));
+    expect(subOf({ ...read, plan: { ...read.plan, targets } })).toStartWith(`${PLANNED} `);
+  });
+
   test("a target without a time leaves the plan unread, so no order is said", () => {
     const { read } = BEFORE;
     if (!("targets" in read.plan)) throw new Error("fixture");
