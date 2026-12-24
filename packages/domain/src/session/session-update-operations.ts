@@ -14,8 +14,9 @@ import type { SessionProviderInterface, SessionRecord, Session } from "../sessio
 import { resolveSessionContextWithFeedback } from "./session-context-resolver";
 import { assertDeletionAllowedForPush } from "./mass-deletion-gate";
 import {
-  countUnpushedCommits,
   describeUnpushed,
+  mayPublish,
+  readBranchState,
   type SessionRemoteState,
   type UnpushedQuery,
 } from "./session-update-unpushed";
@@ -658,6 +659,15 @@ export async function updateSessionImpl(
         baseBranch: branchToMerge,
       };
 
+      /** Pushes where the caller allows it and `mayPublish` does, and names the remote's state. */
+      const publishOrReport = async (allowed: boolean): Promise<void> => {
+        const state = await readBranchState(unpushedQuery, deps.gitService);
+        const publish = allowed && mayPublish(state);
+        if (publish) await pushSessionBranch();
+        remoteState = describeUnpushed(unpushedQuery, state, publish);
+        if (remoteState) log.cli(remoteState.message);
+      };
+
       // Enhanced conflict detection and smart merge handling
       if (dryRun) {
         log.cli("🔍 Performing dry run conflict check...");
@@ -680,6 +690,7 @@ export async function updateSessionImpl(
           );
         } else {
           log.cli("✅ No conflicts detected. Safe to proceed with update.");
+          await publishOrReport(false);
           // Dry run made no commits, but a stash may have been created above —
           // restore it (or report it) rather than abandoning it on this return.
           return await finalize();
@@ -722,18 +733,10 @@ export async function updateSessionImpl(
           }
 
           // Nothing to merge is not nothing to publish (mt#6396): the branch may hold a merge or
-          // a commit that the remote lacks. Changes already in the base branch are not pushed,
-          // which would bring back a remote branch that the merge deleted.
-          const ahead = await countUnpushedCommits(unpushedQuery, deps.gitService);
+          // a commit that the remote lacks. A branch that still lacks some of the base branch, or
+          // whose comparison failed, is not pushed from here.
           const divergence = updateResult.divergenceAnalysis?.divergenceType;
-          const publish =
-            !noPush &&
-            ahead !== null &&
-            ahead > 0 &&
-            (divergence === "ahead" || divergence === "none");
-          if (publish) await pushSessionBranch();
-          remoteState = describeUnpushed(unpushedQuery, ahead, publish);
-          if (remoteState) log.cli(remoteState.message);
+          await publishOrReport(!noPush && (divergence === "ahead" || divergence === "none"));
 
           // No merge happened, but a stash may exist — restore/report it.
           return await finalize();
@@ -892,13 +895,7 @@ export async function updateSessionImpl(
         baseline && beforeRestore ? changedBetween(baseline, beforeRestore) : null;
 
       // Push changes if needed
-      if (!noPush) {
-        await pushSessionBranch();
-      } else {
-        const ahead = await countUnpushedCommits(unpushedQuery, deps.gitService);
-        remoteState = describeUnpushed(unpushedQuery, ahead, false);
-        if (remoteState) log.cli(remoteState.message);
-      }
+      await publishOrReport(!noPush);
 
       log.cli(`Session '${sessionId}' updated successfully`);
 

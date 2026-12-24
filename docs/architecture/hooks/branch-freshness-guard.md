@@ -6,10 +6,10 @@
 
 A PreToolUse hook on `mcp__minsky__session_commit`, `mcp__minsky__session_pr_create`, and
 `mcp__minsky__session_pr_edit` blocks the call when `origin/main` has commits not reachable
-from the session's branch. It is the structural guard against the "branch-behind-main
+from the session's branch that touch files the branch changes. It is the structural guard against the "branch-behind-main
 during reviewer iteration" pattern, which recurred across several tasks.
 
-**Hook file:** `.claude/hooks/check-branch-fresh.ts`
+**Hook file:** `.minsky/hooks/check-branch-fresh.ts`, compiled to `.claude/hooks/`.
 
 **How it works:**
 
@@ -55,7 +55,7 @@ A task with two or more workspaces counts as not found. All three tools refuse s
 with one message that lists the workspaces. Name the workspace by `sessionId`.
 
 **On block:** review the named overlapping files for a sibling fix that subsumes this work,
-then `session_update` (or `git_push` — see "Two states, opposite remedies" below) and retry.
+then `session_update` (or `git_push` — see "Two states, two remedies" below) and retry.
 A clean tree whose merge applies without conflicts is handled inline (see
 "Clean-tree auto-merge" below).
 
@@ -120,12 +120,16 @@ resulting block is resolved by a plain `session_update` with zero actual conflic
   | `session_pr_edit`   | nothing: it changes only title and body, so the line names `git_push` |
 
 - **The next call** finds that the local branch already contains main and does not merge again. It
-  says `local merge of origin/main not yet pushed` and names the same publishing call. With a clean
-  tree it is allowed. With edits in the working tree it is held back with the "PUSH" remedy below.
-  Once the merge is pushed, the line is gone.
+  says `local merge of origin/main not yet pushed` and names the same publishing call. It is allowed
+  when no file is shared or the tree is clean. With edits in the working tree and a shared file it is
+  held back with the "PUSH" remedy below. Once the merge is pushed, the line is gone.
+- **A merge that added no commit** (git answered "Already up to date", or HEAD could not be read) is
+  not reported as a new merge: the line is the "not yet pushed" one. A new merge whose commits could
+  not be counted is named without a number.
 - **The hook never pushes.** It runs inside the check of a tool call, with seconds where a push with
-  its pre-push tests takes minutes, and a push from here would pass the mass-deletion gate that
-  `session_commit` and `session_update` apply before theirs.
+  its pre-push tests takes minutes, and a push from here would go around the mass-deletion gate:
+  `session_commit` and `session_update` run that gate before their own pushes, and the hook does
+  not.
 - **No upstream is needed.** The lines name `origin/<branch>`, and `git_push` names the branch
   itself.
 - **On a conflicting merge** (non-zero exit): the merge is immediately aborted
@@ -156,9 +160,10 @@ genuine line-level conflict.
 
 **Behavioral Contract:**
 
-- **Blocks** when `origin/main` is N commits ahead of `origin/<branch>`. The denial
-  message lists the count, the first 10 commit subjects (oneline), and instruction
-  to review before continuing.
+- **Blocks** when `origin/main` is N commits ahead of `origin/<branch>`, those commits share a file
+  with the branch or the comparison failed (see "Diff-overlap predicate"), and no merge resolved it.
+  The denial message lists the count, the shared files, the first 10 commit subjects (oneline), and
+  instruction to review before continuing.
 - **Allows silently** (no stdout, no `additionalContext`) on these four paths — they
   are the "nothing to report" cases:
   - branch even with main
@@ -288,7 +293,7 @@ none" (exit 1, nothing on stderr) is an answer; every other failure fails the co
 - `session_commit` compares again only when main has moved since the marker. A call that this hook
   allows is not checked a second time against the commits main already had.
 
-### Two states, opposite remedies
+### Two states, two remedies
 
 When `origin/main` is ahead of `origin/<branch>` there are two situations, and the block message
 distinguishes them:
@@ -299,9 +304,20 @@ distinguishes them:
 | (b) local branch does not contain main | main genuinely advanced         | `session_update` |
 
 `session_update` publishes (a) too: when it finds nothing to merge and the branch holds commits
-that `origin/<branch>` lacks, it pushes them and says so in `remoteState`. With `noPush` it only
-says that the branch is ahead. It does not push a branch whose changes are already in the base
-branch. The clean-tree auto-merge CREATES state (a), because it merges local-only.
+that `origin/<branch>` lacks, it pushes them and says so in `remoteState`. With `noPush` or
+`dryRun` it only says that the branch is ahead. The clean-tree auto-merge CREATES state (a),
+because it merges local-only.
+
+An update, whether or not it merged, pushes only when both of these hold:
+
+- **The remote has the branch.** It asks the remote, so a tracking ref left over from a deleted
+  branch does not count. It never creates a remote branch: `session_commit`, `session_pr_create` and
+  `git_push` do. This covers a branch that was never pushed as well as one that was deleted.
+- **The branch adds something to the base branch.** A branch with no commit that the base lacks, or
+  whose files are all as the base has them (as after a squash merge), is left as it is.
+
+Otherwise, or when either question gets no answer, `remoteState` says what was found. A workspace
+whose pull request is recorded as merged is refused before any of this: an update of it fails.
 
 `git_status` against a session workspace does not tell the two states apart.
 `localBranchContainsMain` runs `git merge-base --is-ancestor <mainRef> HEAD` and the message names

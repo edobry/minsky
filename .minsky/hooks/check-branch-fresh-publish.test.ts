@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { attemptCleanTreeAutoMerge, formatLocalMergeNote } from "./check-branch-fresh";
 
 const HOOK = join(import.meta.dir, "check-branch-fresh.ts");
 const COMMIT = "mcp__minsky__session_commit";
@@ -263,4 +264,31 @@ describe("AT3: a remote that refuses the push", () => {
     },
     TIMEOUT
   );
+});
+
+describe("a merge is reported as new only when HEAD moved", () => {
+  const outcome = (headCommit: () => string | null) =>
+    attemptCleanTreeAutoMerge("/made-up", "origin/task/mt-1", "origin/main", 3, Date.now(), {
+      headCommit,
+      isWorkingTreeClean: () => true,
+      runMerge: () => ({ exitCode: 0 }),
+      abortMerge: () => {},
+      listConflictedFiles: () => [],
+    });
+
+  for (const [name, head] of [
+    ["left HEAD where it was", "same"],
+    ["has a HEAD that cannot be read", null],
+  ] as const) {
+    test(`a merge that ${name} is not reported as a new merge`, () => {
+      expect(outcome(() => head)).toMatchObject({ merged: true, headMoved: false });
+    });
+  }
+
+  test("a new merge whose commits could not be counted is named without a number", () => {
+    const note = formatLocalMergeNote({ commits: 0 }, "origin/main", BRANCH, PR_EDIT, "ws#1");
+
+    expect(note).toContain(`auto-merged origin/main into the local branch ${BRANCH}`);
+    expect(note).not.toContain("commit(s)");
+  });
 });

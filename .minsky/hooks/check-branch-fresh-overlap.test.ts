@@ -27,7 +27,7 @@ const OVERLAP_TIMEOUT_MS = 1500;
 const MAIN_DIFF_PROBE_FAILED = "main-diff probe failed";
 // mt#6396: session_update now pushes a branch that is ahead of its remote, so the message no longer
 // says it will not help (old: "session_update will NOT help here"; new: it pushes too).
-const SESSION_UPDATE_PUSHES_TOO = "(session_update pushes it too.)";
+const SESSION_UPDATE_PUSHES_TOO = "(session_update pushes it too, unless the remote branch";
 const GENERIC_UPDATE_REMEDY = "RUN session_update to merge current main into this branch";
 
 const FIXTURE_COMMITS = [

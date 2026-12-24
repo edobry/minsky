@@ -605,6 +605,10 @@ describe("session_update", () => {
   ])("with $tree, the pre-push hook sees the output as: $seen", async ({ clean, seen }) => {
     const { workspace } = heldByStash();
     if (clean) git(workspace, "checkout -- .");
+    // An update pushes only work that main lacks (mt#6396), so the branch gets a commit of its own.
+    write(workspace, "own.txt", "made-up\n");
+    git(workspace, "add own.txt");
+    git(workspace, "commit --quiet -m own");
     git(workspace, PUSH_TASK);
     const hook = join(git(workspace, "config core.hooksPath").trim(), "pre-push");
     writeFileSync(hook, `#!/bin/sh\ncat ${OUTPUT} > .git/pre-push.log\n`);

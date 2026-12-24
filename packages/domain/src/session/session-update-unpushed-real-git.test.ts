@@ -15,6 +15,7 @@ import {
 } from "../git/test-utils/odd-names-repo";
 import { FakeSessionProvider } from "./fake-session-provider";
 import { updateSessionImpl } from "./session-update-operations";
+import { describeUnpushed, mayPublish, readBranchState } from "./session-update-unpushed";
 import { SessionStatus } from "./types";
 
 const SESSION_ID = "aaaaaaaa-bbbb-4ccc-8ddd-639600000001";
@@ -82,6 +83,125 @@ function update(extra: Record<string, unknown> = {}) {
 
 const localHead = () => git(repo, "rev-parse", "HEAD");
 const remoteHead = () => git(origin, "rev-parse", BRANCH);
+const onRemote = () => git(origin, "branch", "--list", BRANCH) !== "";
+
+/** `main` takes the branch's own change, as a squash merge does, and the branch merges `main`. */
+function mergeBranchIntoMain(): void {
+  const other = join(root, "other");
+  commitFile(other, "feature.txt", "feature\n", "add the feature (squashed)");
+  git(other, "push", "origin", "main");
+  git(repo, "fetch", "origin");
+  git(repo, "merge", "--no-edit", "origin/main");
+}
+
+describe("an update never pushes what main already holds, or creates a remote branch", () => {
+  for (const skipIfAlreadyMerged of [false, true]) {
+    it(
+      `does not push a branch whose content is all in main (skipIfAlreadyMerged ${skipIfAlreadyMerged})`,
+      async () => {
+        mergeBranchIntoMain();
+        const before = remoteHead();
+
+        const result = await update({ skipIfAlreadyMerged });
+
+        expect(remoteHead()).toBe(before);
+        expect(result.remoteState?.pushed).toBe(false);
+        expect(result.remoteState?.message).toContain("nothing to publish");
+      },
+      TIMEOUT
+    );
+  }
+
+  it(
+    "does not recreate a deleted remote branch whose content is all in main",
+    async () => {
+      mergeBranchIntoMain();
+      git(origin, "branch", "-D", BRANCH);
+      git(repo, "update-ref", "-d", `refs/remotes/origin/${BRANCH}`);
+
+      const result = await update({ skipIfAlreadyMerged: true });
+
+      expect(onRemote()).toBe(false);
+      expect(result.remoteState?.pushed).toBe(false);
+      expect(result.remoteState?.message).toContain("does not exist");
+    },
+    TIMEOUT
+  );
+
+  for (const pruned of [false, true]) {
+    it(
+      `does not recreate a deleted remote branch (tracking ref ${pruned ? "pruned" : "left over"})`,
+      async () => {
+        git(origin, "branch", "-D", BRANCH);
+        if (pruned) git(repo, "update-ref", "-d", `refs/remotes/origin/${BRANCH}`);
+
+        const result = await update();
+
+        expect(onRemote()).toBe(false);
+        expect(result.remoteState?.pushed).toBe(false);
+        expect(result.remoteState?.message).toContain(`origin/${BRANCH} does not exist`);
+      },
+      TIMEOUT
+    );
+  }
+});
+
+describe("an update that merges main", () => {
+  it(
+    "does not bring back a deleted remote branch after a squash merge",
+    async () => {
+      const other = join(root, "other");
+      commitFile(other, "feature.txt", "feature\n", "add the feature (squashed)");
+      commitFile(other, "later.txt", "later\n", "main goes on");
+      git(other, "push", "origin", "main");
+      git(origin, "branch", "-D", BRANCH);
+
+      const result = await update();
+
+      expect(git(repo, "rev-list", "--count", "HEAD..origin/main")).toBe("0");
+      expect(onRemote()).toBe(false);
+      expect(result.remoteState?.message).toContain("nothing to publish");
+    },
+    TIMEOUT
+  );
+});
+
+describe("when the remote cannot be asked for the branch", () => {
+  it(
+    "publishes nothing and says that it could not tell",
+    async () => {
+      const service = new GitService();
+      const query = { workdir: repo, remote: "origin", branch: BRANCH, baseBranch: "main" };
+      const state = await readBranchState(query, {
+        execInRepository: (dir, command, options) =>
+          command.startsWith("git ls-remote")
+            ? Promise.reject(new Error("unreachable"))
+            : service.execInRepository(dir, command, options),
+      });
+
+      expect(state.remoteBranchExists).toBeNull();
+      expect(mayPublish(state)).toBe(false);
+      expect(describeUnpushed(query, state, false)?.message).toContain("could not be read");
+    },
+    TIMEOUT
+  );
+});
+
+describe("a dry run of an update", () => {
+  it(
+    "names a branch that is ahead of its remote, and pushes nothing",
+    async () => {
+      const before = remoteHead();
+
+      const result = await update({ dryRun: true });
+
+      expect(remoteHead()).toBe(before);
+      expect(result.remoteState?.pushed).toBe(false);
+      expect(result.remoteState?.message).toContain(`ahead of origin/${BRANCH}`);
+    },
+    TIMEOUT
+  );
+});
 
 describe("AT4: an update of a branch that is ahead of its remote", () => {
   it(
