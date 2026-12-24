@@ -11,7 +11,8 @@
  * Run via: bun run test:components
  */
 import { jsonResponse } from "../test-utils/query-client";
-import { describe, test, expect, afterEach, mock } from "bun:test";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -38,6 +39,7 @@ const ROW_EXPAND_SELECTOR = 'button[aria-label^="Expand question"]';
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
 });
 
@@ -882,10 +884,15 @@ describe("AsksPage rows on narrow lists (mt#5659)", () => {
 // Choosing an answer and sending it are two actions (mt#5804)
 // ---------------------------------------------------------------------------
 
-/** Long enough for a mutation started by a click to reach `fetch`. */
-const settleRequests = () => new Promise((r) => setTimeout(r, 50));
+/**
+ * Lets a mutation started by a click reach `fetch`, and its answer reach the page. On the clock that
+ * the test moves, so nothing can be late.
+ */
+const settleRequests = () => passTime(50);
 
 describe("AsksPage choose, then send (mt#5804)", () => {
+  beforeEach(startFakeClock);
+
   type Sent = { url: string; body: unknown };
 
   /** The inbox over a mutable list, recording every non-GET request. */

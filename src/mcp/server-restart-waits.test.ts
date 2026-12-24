@@ -4,7 +4,8 @@
  * The server and the wait loops are the real ones. GitHub and the Ask table are fakes whose status
  * never changes, and time is a fake clock.
  */
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { clock } from "@minsky/shared/test-support/fake-clock";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import { blockingWaitDigest, waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
 import { BLOCKING_WAIT_KEY } from "@minsky/domain/ask/edit";
@@ -40,13 +41,6 @@ const ASK = "asks.wait-for-response";
 const ASK_WITH_RECEIPT = "asks.wait-for-response with a waiterId";
 const COMMIT = "session.commit";
 const QUICK = "quick";
-
-/** Bun has these, and the installed version of its types does not know them yet. */
-const clock = jest as typeof jest & {
-  useFakeTimers(): void;
-  useRealTimers(): void;
-  advanceTimersByTime(ms: number): void;
-};
 
 let looks: Record<string, number>;
 let reviews: object[];

@@ -88,15 +88,27 @@ async function connectedServer() {
   const client = new Client({ name: "claude-code", version: "1.0.0" });
   await client.connect(clientTransport);
 
+  // The server starts the claim write before it responds, and does not wait for it. The test does,
+  // also when the write decides that there is nothing to claim.
+  const internals = server as unknown as { writeTaskClaim(...args: unknown[]): Promise<void> };
+  const writeTaskClaim = internals.writeTaskClaim.bind(server);
+  const writes: Promise<void>[] = [];
+  internals.writeTaskClaim = (...args) => {
+    const write = writeTaskClaim(...args);
+    writes.push(write);
+    return write;
+  };
+
   /** Call a tool as `actorId` (declared), or undeclared when it is omitted. */
   async function call(name: string, args: Record<string, unknown>, actorId?: string) {
+    const before = writes.length;
     await client.callTool({
       name,
       arguments: args,
       ...(actorId ? { _meta: { [AGENT_ID_META_KEY]: actorId } } : {}),
     });
-    // The claim write is fire-and-forget after the response; let it settle.
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(writes.length).toBe(before + 1);
+    await writes[before];
   }
 
   return {

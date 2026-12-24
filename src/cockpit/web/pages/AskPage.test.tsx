@@ -18,6 +18,7 @@
  *   bun test --preload ./tests/dom-setup.ts src/cockpit/web/pages/AskPage.test.tsx
  */
 
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
@@ -82,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   globalThis.fetch = originalFetch;
 });
 
@@ -695,6 +697,9 @@ describe("AskPage renders with an entity thread (mt#3452)", () => {
 describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", () => {
   const ID = "0147caa5-e208-4fac-9b1c-0479787a9a25";
 
+  // The slow answers below take their time on the clock that the test moves.
+  beforeEach(startFakeClock);
+
   function stub(letter: string, captured: unknown[]): void {
     const ask = makeAsk({
       id: ID,
@@ -779,7 +784,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     const confirm = await screen.findByRole("button", { name: /confirm and answer/i });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
-    await new Promise((r) => setTimeout(r, 200));
+    await passTime(200);
 
     expect(captured.length).toBe(1);
   });
@@ -819,7 +824,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
 
     first();
     second();
-    await new Promise((r) => setTimeout(r, 200));
+    await passTime(200);
 
     expect(captured.length).toBe(1);
     const sent = captured[0] as { attentionCost?: { resolvedIn?: string } };
@@ -843,7 +848,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
 
     tapConfirm();
     await sentCount(2);
-    await new Promise((r) => setTimeout(r, 150));
+    await passTime(150);
     await idle();
 
     tapSend();
@@ -891,7 +896,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
 
       CONTROLS[first].tap();
       CONTROLS[second].tap();
-      await new Promise((r) => setTimeout(r, 200));
+      await passTime(200);
 
       expect(sent).toEqual([CONTROLS[first].request]);
     }
@@ -908,7 +913,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     CONTROLS[name].tap();
 
     await waitFor(() => expect(sent).toEqual(Array(2).fill(CONTROLS[name].request)));
-    await new Promise((r) => setTimeout(r, 150));
+    await passTime(150);
   });
 
   /** Answers fail after a delay, each with its own numbered error. */
@@ -1162,6 +1167,8 @@ describe("mt#4503: a failed resolve keeps the ask on screen and says why", () =>
 });
 
 describe("AskPage choose, then send (mt#5804)", () => {
+  beforeEach(startFakeClock);
+
   const ID = "0147caa5-e208-4fac-9b1c-0479787a9a27";
 
   test("one tap on an option sends no request", async () => {
@@ -1187,13 +1194,13 @@ describe("AskPage choose, then send (mt#5804)", () => {
     renderAskPage(ID);
 
     fireEvent.click(await screen.findByText(/Hold off/, { selector: "label span" }));
-    await new Promise((r) => setTimeout(r, 50));
+    await passTime(50);
     expect(sent).toEqual([]);
 
     const send = screen.getByRole("button", { name: "Send: B) Hold off" });
     fireEvent.click(send);
     fireEvent.click(send);
-    await new Promise((r) => setTimeout(r, 50));
+    await passTime(50);
     expect(sent).toEqual([`POST /api/asks/${ID}/resolve`]);
   });
 });
