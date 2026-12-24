@@ -17,8 +17,8 @@
 import { reviewedHeadFromBody } from "@minsky/domain/repository/review-verdict";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { assessDiffRisk, describeDiffRisk, type DiffRisk } from "./diff-risk";
+import { FAILED_REVIEW_LIMIT, classifyFailedReview } from "./failed-review";
 import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
-import { TimeoutError } from "./with-timeout";
 
 export type SecondReviewOutcome = "approved" | "changes-requested" | "comment";
 
@@ -141,11 +141,7 @@ export function secondReviewFailureWords(failure: unknown): string {
     return `the ${failure.provider} plan has no usage left`;
   if (failure instanceof SubscriptionSignInError)
     return `${failure.provider} did not accept the reviewer's sign-in`;
-  if (
-    failure instanceof TimeoutError ||
-    (failure instanceof Error && /tim(?:e|ed)[ -]?out/i.test(`${failure.name} ${failure.message}`))
-  )
-    return "it ran out of time";
+  if (classifyFailedReview(failure) === "review_timed_out") return "it ran out of time";
   return "it stopped with an error, which the reviewer's log holds";
 }
 
@@ -165,7 +161,7 @@ export function buildSecondReviewFailureNote(
     `This change has ${describeDiffRisk(risk)}. Such a change is approved only after a second, fresh review of the same commit. The first review of commit \`${shortSha(headSha)}\` approved it, but the second review could not run: ${failureWords}.`,
     "",
     // Said of the commit, so that it stays true under whatever is posted for a later one.
-    `**Commit \`${shortSha(headSha)}\` is not approved.** No review was posted for it, so the pull request stays without the reviewer's approval until one is. The reviewer starts again with its next sweep, or when a new commit is pushed.`,
+    `**Commit \`${shortSha(headSha)}\` is not approved.** No review was posted for it, so the pull request stays without the reviewer's approval until one is. The reviewer starts again with its next sweep, or when a new commit is pushed. After ${FAILED_REVIEW_LIMIT} failed tries for one commit it stops and says so here. A used-up plan or a refused sign-in does not count as one.`,
   ].join("\n");
 }
 
@@ -196,5 +192,5 @@ export function buildSecondReviewSettledNote(
 
 /** The reason on the error result and on the failed check. */
 export function secondReviewFailureReason(headSha: string, failureWords: string): string {
-  return `The second review of commit ${shortSha(headSha)} did not run: ${failureWords}. The pull request is not approved, and the next sweep starts the review again.`;
+  return `The second review of commit ${shortSha(headSha)} did not run: ${failureWords}. The pull request is not approved, and the next sweep starts the review again unless ${FAILED_REVIEW_LIMIT} tries for this commit have failed.`;
 }
