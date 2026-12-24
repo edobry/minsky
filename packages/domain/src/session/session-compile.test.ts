@@ -56,6 +56,9 @@ const COMPILE_ERROR = "made-up compile error";
 const REPO_URL = "https://example.com/made-up/repo.git";
 const CONFLICTED = "shared.txt";
 const STATUS = "status --porcelain";
+/** The output once main's change of the source is merged and compiled. */
+const GENERATED_FROM_MAIN = "generated from two\n";
+const PUSH_TASK = "push --quiet -u origin task";
 const COUNT_MERGES = "rev-list --count --merges HEAD";
 const MERGE_MESSAGE = "merge(mt#1): main into task";
 const USER_WORK = "uncommitted work\n";
@@ -499,7 +502,10 @@ describe("session_update", () => {
    * committed output is stale and whose user has uncommitted work, that output included. Main has
    * changed the source since. The command line notes for each compile whether a stash was held.
    */
-  function heldByStash(mainChange: (dir: string) => void = () => {}) {
+  function heldByStash(
+    mainChange: (dir: string) => void = () => {},
+    { diverged = false }: { diverged?: boolean } = {}
+  ) {
     const { workspace, advanceMain } = workspaceWithRemote({
       staleOutput: true,
       seedMore: (dir) => {
@@ -515,6 +521,11 @@ describe("session_update", () => {
       write(dir, SOURCE, "two\n");
       mainChange(dir);
     });
+    // With a commit of its own the branch cannot fast-forward: the update makes a merge commit.
+    if (diverged) {
+      write(workspace, "from-task.txt", "from the task\n");
+      commitAll(workspace, "task has a commit of its own");
+    }
     write(workspace, OUTPUT, GENERATED);
     write(workspace, CONFLICTED, USER_WORK);
     return {
@@ -524,18 +535,84 @@ describe("session_update", () => {
     };
   }
 
-  test("the real post-merge hook leaves the compile to the update while a stash is held", async () => {
-    const { workspace, hookLog, compiles } = heldByStash();
+  test.each([
+    { shape: "a fast-forward", diverged: false, merges: "0" },
+    { shape: "a merge commit", diverged: true, merges: "1" },
+  ])(
+    "the real post-merge hook leaves the compile to the update while a stash is held: $shape",
+    async (shape) => {
+      const { workspace, hookLog, compiles } = heldByStash(undefined, shape);
 
-    const result = await updateSessionImpl(params(), deps(workspace, createGitService()));
+      const result = await updateSessionImpl(params(), deps(workspace, createGitService()));
 
-    expect(hookLog()).toBe("fired\n");
-    expect(result.stashRestore).toMatchObject({ restored: true });
+      expect(git(workspace, COUNT_MERGES).trim()).toBe(shape.merges);
+      expect(hookLog()).toBe("fired\n");
+      expect(result.stashRestore).toMatchObject({ restored: true });
+      expect(git(workspace, "stash list")).toBe("");
+      expect(String(readFileSync(join(workspace, CONFLICTED)))).toBe(USER_WORK);
+      expect(compiles()).toBe("no stash\n");
+      expect(String(readFileSync(join(workspace, OUTPUT)))).toBe(GENERATED_FROM_MAIN);
+      expect(result.compile).toEqual({ status: "compiled", changedFiles: [OUTPUT] });
+    }
+  );
+
+  test("an update that throws right after git merged still compiles once the work is back", async () => {
+    const { workspace, compiles } = heldByStash();
+    const gitService = createGitService();
+    const update = gitService.smartSessionUpdate.bind(gitService);
+    gitService.smartSessionUpdate = async (...args) => {
+      await update(...args);
+      throw new Error("made-up failure after the merge");
+    };
+
+    let thrown: unknown;
+    try {
+      await updateSessionImpl(params(), deps(workspace, gitService));
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect((thrown as Error).message).toContain("made-up failure after the merge");
     expect(git(workspace, "stash list")).toBe("");
-    expect(String(readFileSync(join(workspace, CONFLICTED)))).toBe(USER_WORK);
     expect(compiles()).toBe("no stash\n");
-    expect(String(readFileSync(join(workspace, OUTPUT)))).toBe("generated from two\n");
-    expect(result.compile).toEqual({ status: "compiled", changedFiles: [OUTPUT] });
+    expect(compileOutcomeOfError(thrown)).toEqual({ status: "compiled", changedFiles: [OUTPUT] });
+  });
+
+  test("an update that throws before git merged does not compile", async () => {
+    const { workspace } = heldByStash();
+    const gitService = createGitService();
+    gitService.smartSessionUpdate = async () => {
+      throw new Error("made-up failure before the merge");
+    };
+
+    let thrown: unknown;
+    try {
+      await updateSessionImpl(params(), deps(workspace, gitService));
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect((thrown as Error).message).toContain("made-up failure before the merge");
+    expect(existsSync(join(workspace, ".git/compile.log"))).toBe(false);
+    expect(compileOutcomeOfError(thrown)).toBeUndefined();
+  });
+
+  // The order the guide describes: the push, and the tests before it, come before the compile.
+  test.each([
+    { tree: "uncommitted work", clean: false, seen: "stale\n" },
+    { tree: "a clean tree", clean: true, seen: GENERATED_FROM_MAIN },
+  ])("with $tree, the pre-push hook sees the output as: $seen", async ({ clean, seen }) => {
+    const { workspace } = heldByStash();
+    if (clean) git(workspace, "checkout -- .");
+    git(workspace, PUSH_TASK);
+    const hook = join(git(workspace, "config core.hooksPath").trim(), "pre-push");
+    writeFileSync(hook, `#!/bin/sh\ncat ${OUTPUT} > .git/pre-push.log\n`);
+    chmodSync(hook, 0o755);
+
+    await updateSessionImpl(params({ noPush: false }), deps(workspace, createGitService()));
+
+    expect(String(readFileSync(join(workspace, ".git/pre-push.log")))).toBe(seen);
+    expect(String(readFileSync(join(workspace, OUTPUT)))).toBe(GENERATED_FROM_MAIN);
   });
 
   test("work parked by another writer of generated files comes back as the guide says", async () => {
@@ -640,7 +717,7 @@ describe("session_commit", () => {
     const { workspace, advanceMain } = workspaceWithRemote(options);
     write(workspace, CONFLICTED, "from the task\n");
     commitAll(workspace, "task changes the shared file");
-    git(workspace, "push --quiet -u origin task");
+    git(workspace, PUSH_TASK);
     advanceMain((dir) => {
       write(dir, CONFLICTED, "from main\n");
       mainChange(dir);
@@ -758,7 +835,7 @@ describe("session_commit", () => {
 
   test("a retry that commits what was left changed reports a compile as well", async () => {
     const workspace = await refusedMerge();
-    write(workspace, OUTPUT, "generated from two\n");
+    write(workspace, OUTPUT, GENERATED_FROM_MAIN);
     const { mergeInProgress, compile } = notingCompile(COMPILED);
 
     const result = await retry(workspace, compile);
@@ -769,9 +846,40 @@ describe("session_commit", () => {
     expect(result.compile).toEqual(COMPILED);
   });
 
+  test("a retry that cannot ask the remote pushes nothing, and still reports a compile", async () => {
+    const workspace = await refusedMerge();
+    git(workspace, `remote set-url origin "${join(workspace, "no-such-remote")}"`);
+    const { mergeInProgress, compile } = notingCompile(FAILED);
+
+    const result = await retry(workspace, compile);
+
+    expect(result).toMatchObject({ nothingToCommit: true, pushed: false, pushState: "unknown" });
+    expect(mergeInProgress).toEqual([false]);
+    expect(result.compile).toEqual(FAILED);
+  });
+
+  test("without remote-tracking refs, an old merge does not make an ordinary commit compile", async () => {
+    const { workspace } = workspaceWithRemote();
+    git(workspace, "checkout --quiet -b side");
+    write(workspace, "side.txt", "side\n");
+    commitAll(workspace, "side");
+    git(workspace, "checkout --quiet task");
+    git(workspace, "merge --quiet --no-ff --no-edit side");
+    git(workspace, "remote remove origin");
+    write(workspace, "ordinary.txt", "ordinary\n");
+    const { mergeInProgress, compile } = notingCompile(FAILED);
+
+    const result = await retry(workspace, compile);
+
+    expect(git(workspace, COUNT_MERGES).trim()).toBe("1");
+    expect(result.success).toBe(true);
+    expect(mergeInProgress).toEqual([]);
+    expect(result.compile).toBeUndefined();
+  });
+
   test("an ordinary commit does not compile", async () => {
     const { workspace } = workspaceWithRemote();
-    git(workspace, "push --quiet -u origin task");
+    git(workspace, PUSH_TASK);
     write(workspace, "ordinary.txt", "ordinary\n");
     expect(await isMergeInProgress(workspace, createGitService())).toBe(false);
     const { mergeInProgress, compile } = notingCompile(FAILED);

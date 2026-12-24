@@ -610,13 +610,19 @@ export async function isMergeInProgress(
 /**
  * Whether the branch holds a merge commit that `origin` does not have, as far as the remote-tracking
  * refs say. Such a merge was made by an earlier call that did not get to its push (a gate refused
- * it), and what the compile after it did was then only in that call's error.
+ * it), and what the compile after it did was then only in that call's error. Without any
+ * remote-tracking ref of `origin` nothing tells a pushed merge from another, and the answer is no.
  */
 async function hasUnpushedMerge(
   workdir: string,
   gitService: Pick<GitServiceInterface, "execInRepository">
 ): Promise<boolean> {
   try {
+    const tracked = await gitService.execInRepository(
+      workdir,
+      "git for-each-ref --count=1 refs/remotes/origin"
+    );
+    if (tracked.trim().length === 0) return false;
     const merge = await gitService.execInRepository(
       workdir,
       "git rev-list --merges --max-count=1 HEAD --not --remotes=origin"
@@ -777,6 +783,9 @@ export async function sessionCommit(
           };
         }
         log.debug("Nothing to commit in session (clean working tree)", { session: params.session });
+        // No push was started, for example because the remote could not be asked: the merge is
+        // still unpushed, unless the look at the remote has just shown that it landed.
+        const mergeWaits = unpushedMerge && pending.lastCommit.pushState !== "landed";
         return {
           success: true,
           nothingToCommit: true,
@@ -784,6 +793,7 @@ export async function sessionCommit(
           message: "Nothing to commit, working tree clean",
           pushed: false,
           ...pending.lastCommit,
+          ...(mergeWaits ? { compile: await compileAfterMerge() } : {}),
         };
       }
       log.debug("Creating empty commit (noFiles=true, clean tree) for webhook wake", {

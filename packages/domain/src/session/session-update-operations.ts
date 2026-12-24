@@ -450,6 +450,19 @@ export async function updateSessionImpl(
     let baseline: WorktreeSnapshot | null = null;
     let changedBeforeRestore: string[] | null = null;
     let compile: CheckoutCompileOutcome | undefined;
+    // Set while the compile of the merge's git hook and of the install is left out.
+    let heldEnv: Record<string, string> | undefined;
+
+    /** Whether HEAD is no longer where the update found it. True when git cannot say. */
+    const headMoved = async (): Promise<boolean> => {
+      try {
+        const head = await deps.gitService.execInRepository(workdir, "git rev-parse HEAD");
+        return head.trim() !== preUpdateSha;
+      } catch {
+        // intentional-swallow: a compile too many does no harm, a missing one leaves files stale.
+        return true;
+      }
+    };
 
     // The explicit compile runs only after the stash has been restored (or its restore has been
     // given up), never before: the user's uncommitted work wins. A compile before the restore can
@@ -629,12 +642,12 @@ export async function updateSessionImpl(
       baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
 
       // While the stash is held, the compile that the merge's git hook and the install's `prepare`
-      // script would start is left out: see `COMPILE_HELD_FOR_STASH_ENV`. Only where the explicit
-      // compile after the restore really runs, so that no checkout loses its compile.
-      const heldEnv =
-        didStash && isMinskySourceCheckout(workdir)
-          ? { [COMPILE_HELD_FOR_STASH_ENV]: "1" }
-          : undefined;
+      // script would start is left out: see `COMPILE_HELD_FOR_STASH_ENV`. Only in a checkout where
+      // the explicit compile after the restore starts a process; elsewhere it is skipped. When the
+      // update throws after git has merged, the error path below makes up for the one left out.
+      if (didStash && isMinskySourceCheckout(workdir)) {
+        heldEnv = { [COMPILE_HELD_FOR_STASH_ENV]: "1" };
+      }
 
       // Use smart session update for enhanced conflict handling (only if not forced).
       // Route through deps.gitService so tests can inject a fake implementation.
@@ -871,7 +884,12 @@ export async function updateSessionImpl(
       }
       // mt#6301: an error after the merge (a failed push) replaces the result, but the working tree
       // has moved: compile all the same, after the restore above, and say in the error what
-      // needs saying.
+      // needs saying. The error can also come right after git merged, before `merged` was set: the
+      // hook's compile was then left out and changed nothing, so it is made up for here.
+      if (!merged && !mergeInProgress && heldEnv && (await headMoved())) {
+        merged = true;
+        changedBeforeRestore = [];
+      }
       if (merged && !mergeInProgress && !compile) {
         compile = await compileAfterRestore();
         addCompileOutcomeToError(error, compile);

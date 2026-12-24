@@ -339,6 +339,11 @@ runs. One compile is stopped after 60 seconds.
 Not handled yet:
 
 - A merge that is finished by another command than `session_commit` gets no compile from Minsky.
+- `session_update` pushes before it puts stashed changes back and compiles. With uncommitted
+  changes, the tests that run before the push therefore see the generated files as the merge left
+  them, not generated again. Where the merged files do not match their sources, a test that
+  compares the two can refuse the push. The update then ends in an error, after it has put the
+  changes back and compiled. Commit the generated files with `session_commit`, which also pushes the merge.
 - Stashed changes can still stay parked over a generated file in two cases. A merge that brings
   changes under `src/` or `packages/` starts a build in the background, and that build writes
   `.claude/hooks` and `.claude/skills`. And after a merge with conflicts, or a merge commit that a
