@@ -446,7 +446,7 @@ async function otherAsksMeant(
 ): Promise<AskTheWordsMayAnswer[]> {
   try {
     const waiting = await repo.listByState("suspended");
-    return asksTheWordsMayAnswer(ask, blocked.message, chat, waiting);
+    return asksTheWordsMayAnswer(ask, blocked.message, chat, waiting, blocked.at);
   } catch (err) {
     log.warn("asks.respond: the chat's other open asks could not be read", {
       askId: ask.id,

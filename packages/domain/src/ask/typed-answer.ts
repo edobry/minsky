@@ -76,11 +76,11 @@ export type TypedAnswerVerdict =
       why: string;
       searched?: number;
       /**
-       * Set when one part of his whole message kept it from allowing something: the part, the
-       * message and what the notice says was read. The part may belong to his answer to another
-       * ask (`word-of-another-ask`).
+       * Set when one part of his whole message kept it from being his answer: the part, the
+       * message, when he typed it and what the notice says was read. The part may belong to his
+       * answer to another ask (`word-of-another-ask`).
        */
-      blocked?: { by: string; message: string; read: string };
+      blocked?: { by: string; message: string; at: string; read: string };
     };
 
 const MESSAGE_KEPT = 2000;
@@ -330,7 +330,14 @@ export function judgeTypedAnswer(
       ...refuse(reading.refusal, `${reading.why} ${read}`),
       ...(reading.blockedBy === undefined
         ? {}
-        : { blocked: { by: reading.blockedBy, message: search.message.text, read } }),
+        : {
+            blocked: {
+              by: reading.blockedBy,
+              message: search.message.text,
+              at: search.message.at,
+              read,
+            },
+          }),
     };
   }
   // The chat went on before his message was handed over. Only a question he had surely seen

@@ -4,6 +4,7 @@ import { waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
 import { editAskContent } from "@minsky/domain/ask/edit";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
+import { asksTheWordsMayAnswer } from "@minsky/domain/ask/word-of-another-ask";
 import {
   NOT_FROM_A_PERSON,
   appResumes,
@@ -470,6 +471,8 @@ describe("one typed sentence that answers two asks of a chat", () => {
   const SENTENCE = "yes clear them and I will order later";
   const TINS_TITLE = "Clear the old paint tins";
   const BRUSHES_TITLE = "Order the new brushes";
+  const TINS_ANSWERS = "yes / no";
+  const BRUSHES_ANSWERS = "not now / yes order them / no";
 
   /** Two open asks of one chat. Each has an option word the sentence holds and the other has not. */
   async function twoAsks(filedBy = ASKING_CHAT) {
@@ -540,10 +543,12 @@ describe("one typed sentence that answers two asks of a chat", () => {
       expect(result.notice).toContain(STILL_OPEN);
       expect(result.notice).toContain('His message holds "later"');
       expect(result.notice).toContain("does not split a sentence between two asks");
-      expect(result.notice).toContain(`(${other.shortId})`);
-      // The question numbers both asks, each on a line of its own and named by its short number.
-      expect(result.notice).toContain(`\n1. ${ask.title} (${ask.shortId})\n`);
-      expect(result.notice).toContain(`\n2. ${other.title} (${other.shortId})\n`);
+      // The question numbers both asks, each on a line of its own, named by its short number,
+      // with the answers that can be read for that ask.
+      const line = (each: Ask) =>
+        `${each.shortId}, ${each.title}, answer with ${each === tins ? TINS_ANSWERS : BRUSHES_ANSWERS}\n`;
+      expect(result.notice).toContain(`\n1. ${line(ask)}`);
+      expect(result.notice).toContain(`\n2. ${line(other)}`);
       // It no longer says that he was unclear, and it still says what was read.
       expect(result.notice).not.toContain("a word that says no, later or only if");
       expect(result.notice).toContain("(Read: his whole message of ");
@@ -553,32 +558,126 @@ describe("one typed sentence that answers two asks of a chat", () => {
     }
   });
 
-  test("his numbered reply to the question of the notice is recorded for both asks", async () => {
-    const { repo, tins, brushes, deps } = await twoAsks();
-    const refused = await record(repo, tins, "approve", deps);
-    const question = (refused.notice ?? "").split("\n").slice(1, 4).join("\n");
-    expect(question).toContain(`2. ${BRUSHES_TITLE} (${brushes.shortId})`);
+  /** The question of a refusal's notice, and the answers each of its lines invites. */
+  const questionOf = (notice: string | undefined, asks: number) => {
+    const lines = (notice ?? "").split("\n").slice(1, 2 + asks);
+    const invited = lines
+      .slice(1)
+      .map((line) => (line.split(", answer with ")[1] ?? "").split(" / "));
+    return { question: lines.join("\n"), invited };
+  };
+
+  /** He replies to the question by number, and each part is recorded on its ask. */
+  async function replyIsRecorded(
+    repo: FakeAskRepository,
+    question: string,
+    answers: readonly [first: Ask, option: string, words: string][]
+  ) {
+    const newest = answers[answers.length - 1]?.[0] as Ask;
+    const reply = answers.map(([, , words], place) => `${place + 1}. ${words}`).join("\n");
     const again = chatWith(
-      secondsAfter(brushes, 60, fromApp(SENTENCE, 0)),
-      secondsAfter(brushes, 90, chatSaid(question, 0)),
-      secondsAfter(brushes, 120, fromApp("1. yes\n2. not now", 0))
+      secondsAfter(newest, 60, fromApp(SENTENCE, 0)),
+      secondsAfter(newest, 90, chatSaid(question, 0)),
+      secondsAfter(newest, 120, fromApp(reply, 0))
     );
-    const first = await record(repo, tins, "approve", again);
-    expect(first.ask.response).toMatchObject({
-      responder: OPERATOR,
-      payload: { option: "approve", chosen: "approve" },
-      inChat: { part: { number: 1, text: "yes" } },
-    });
-    const second = await respondWithTypedWords(
+    for (const [place, [ask, option, words]] of answers.entries()) {
+      const result = await respondWithTypedWords(
+        repo,
+        { id: ask.id, chat: CHAT, quote: words, option, recordedBy: ASKING_CHAT },
+        again
+      );
+      expect(result.refusal).toBeUndefined();
+      expect(result.ask.response).toMatchObject({
+        responder: OPERATOR,
+        answeredVia: "chat",
+        payload: { option, chosen: option },
+        inChat: { part: { number: place + 1, text: words } },
+      });
+    }
+  }
+
+  // Every answer the question invites is read: for the ask with two options and for the one
+  // with three, where a bare yes picks nothing.
+  test.each([
+    [0, 0],
+    [1, 1],
+    [0, 2],
+  ])(
+    "the answers the question invites are recorded: answer %i of the first ask, %i of the second",
+    async (ofTins, ofBrushes) => {
+      const { repo, tins, brushes, deps } = await twoAsks();
+      const refused = await record(repo, tins, "approve", deps);
+      const { question, invited } = questionOf(refused.notice, 2);
+      expect(invited).toEqual([TINS_ANSWERS.split(" / "), BRUSHES_ANSWERS.split(" / ")]);
+      await replyIsRecorded(repo, question, [
+        [tins, ["approve", "decline"][ofTins] ?? "", invited[0]?.[ofTins] ?? ""],
+        [brushes, ["wait", "order", "no"][ofBrushes] ?? "", invited[1]?.[ofBrushes] ?? ""],
+      ]);
+    }
+  );
+
+  test("a title that holds numbers with marks leaves the question readable", async () => {
+    const { repo, file } = await twoAsks();
+    const phase = await file(APPROVAL, "Roll out phase 3: billing", "Roll it out?", [
+      { label: "Roll out", value: "approve" },
+      { label: "Hold it", value: "decline" },
+    ]);
+    const paper = await file(DIRECTION, "Paper: 1. A4? 2) Letter (b) other", "Which paper?", [
+      { label: "Not now", value: "wait" },
+      { label: "Yes, buy paper", value: "buy" },
+    ]);
+    const words = "yes roll it out and I will buy paper later";
+    const deps = chatWith(secondsAfter(paper, 60, fromApp(words, 0)));
+    const refused = await record(repo, phase, "approve", deps);
+    expect(refused).toMatchObject({ recorded: false, refusal: NO_CLEAR_YES, blockedBy: "later" });
+    const { question } = questionOf(refused.notice, 2);
+    expect(question.split("\n").slice(1)).toEqual([
+      `1. ${phase.shortId}, Roll out phase 3 billing, answer with yes / no`,
+      `2. ${paper.shortId}, Paper 1 A4 2 Letter b other, answer with not now / yes`,
+    ]);
+    await replyIsRecorded(repo, question, [
+      [phase, "approve", "yes"],
+      [paper, "wait", "not now"],
+    ]);
+  });
+
+  test("the same sentence is named for an ask whose picked option is no yes", async () => {
+    const { repo, tins, file } = await twoAsks();
+    const fence = await file(DIRECTION, "Which stain for the fence", "Walnut or oak?", [
+      { label: "Walnut", value: "walnut" },
+      { label: "Oak", value: "oak" },
+    ]);
+    const words = "yes clear them and walnut later";
+    const deps = chatWith(secondsAfter(fence, 60, fromApp(words, 0)));
+    const result = await respondWithTypedWords(
       repo,
-      { id: brushes.id, chat: CHAT, quote: "not now", option: "wait", recordedBy: ASKING_CHAT },
-      again
+      { id: fence.id, chat: CHAT, quote: "walnut", option: "walnut", recordedBy: ASKING_CHAT },
+      deps
     );
-    expect(second.ask.response).toMatchObject({
-      responder: OPERATOR,
-      payload: { option: "wait", chosen: "wait" },
-      inChat: { part: { number: 2, text: "not now" } },
+    expect(result).toMatchObject({
+      recorded: false,
+      refusal: "words-pick-no-option",
+      blockedBy: "later",
+      mayAnswer: [{ id: tins.id, word: "clear" }],
     });
+    expect(result.notice).toContain("does not split a sentence between two asks");
+    expect(result.notice).toContain(
+      `\n1. ${fence.shortId}, ${fence.title}, answer with walnut / oak\n`
+    );
+    expect(result.notice).toContain(`\n2. ${tins.shortId}, ${TINS_TITLE}, answer with yes / no\n`);
+    await expectStillOpen(repo, fence);
+    await expectStillOpen(repo, tins);
+  });
+
+  test("an ask filed after he typed the message is not named", async () => {
+    const { tins, brushes } = await twoAsks();
+    const filed = Date.parse(brushes.createdAt);
+    const at = (ms: number) => new Date(filed + ms).toISOString();
+    expect(asksTheWordsMayAnswer(tins, SENTENCE, CHAT, [tins, brushes], at(1))).toMatchObject([
+      { ask: { id: brushes.id }, word: "order" },
+    ]);
+    expect(asksTheWordsMayAnswer(tins, SENTENCE, CHAT, [tins, brushes], at(-1))).toEqual([]);
+    expect(asksTheWordsMayAnswer(tins, SENTENCE, CHAT, [tins, brushes], "")).toEqual([]);
   });
 
   test('"yes, but later" for a single ask is refused, with the word and the plain notice', async () => {
@@ -620,8 +719,12 @@ describe("one typed sentence that answers two asks of a chat", () => {
     const result = await record(repo, tins, "approve", deps);
     expect(result).toMatchObject({ recorded: false, refusal: NO_CLEAR_YES, blockedBy: "later" });
     expect(result.mayAnswer?.map((other) => other.word)).toEqual(["order", "walnut"]);
-    expect(result.notice).toContain(`\n2. ${BRUSHES_TITLE} (${brushes.shortId})\n`);
-    expect(result.notice).toContain(`\n3. ${fence.title} (${fence.shortId})\n`);
+    expect(result.notice).toContain(
+      `\n2. ${brushes.shortId}, ${BRUSHES_TITLE}, answer with ${BRUSHES_ANSWERS}\n`
+    );
+    expect(result.notice).toContain(
+      `\n3. ${fence.shortId}, ${fence.title}, answer with walnut / oak\n`
+    );
     for (const ask of [tins, brushes, fence]) await expectStillOpen(repo, ask);
   });
 
