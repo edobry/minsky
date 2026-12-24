@@ -167,6 +167,24 @@ In a checkout of Minsky's own source, a check that reads a generated file genera
   of them half written; the next compile or build writes it again. A rule
   or agent source that cannot be read does not stop a build: the builds read no file generated
   from those.
+- **`minsky init` run from the source.** `init` installs two hooks and scaffolds the shipped
+  skills, and reads both from Minsky's own installation: `hooks/` and `skills/corpus/` beside the
+  bundle in a build, the embedded assets in the native executable, and `.claude/hooks/` and
+  `.claude/skills/` in a source checkout. In a source checkout where one of those two folders is
+  not there and its sources under `.minsky/` are, `init` runs the checkout's compile first
+  (`bun run src/cli.ts compile`, stopped after 60 seconds) and reads the result. The compile
+  writes every generated file of that checkout, in place. The sources are not read in place of
+  the generated files, because the two are not the same bytes: a generated hook has a header its
+  source lacks, and five of the shipped skills are rendered from a `skill.ts`. A folder that is
+  there is read as it is, also when it is older than its sources. The lookup fails, and
+  nothing is read from that folder, when the compile fails, when it left out a hook or skill
+  that `init` needs (the message names it), and when a needed file is still missing afterwards.
+  For the hooks, `init` prints that error as a warning and goes on without installing them.
+  Where neither the folder nor its sources are there, the error names both, the folder a build
+  would have written, and the two commands: `bun run build` for an installation,
+  `bun run src/cli.ts compile` for a checkout. `MINSKY_HOOK_SOURCE_DIR` and
+  `MINSKY_SKILL_CORPUS_DIR` still override the lookup, and nothing is generated for a folder
+  they name.
 
 In the two scripts a compile that fails gives a check without a result, never a pass. So does a
 compile that ends without an error and left out a source it could not read (see the next

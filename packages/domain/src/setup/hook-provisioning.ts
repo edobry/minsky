@@ -40,6 +40,15 @@ import * as os from "os";
 import { existsSync } from "fs";
 import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import { fileURLToPath } from "url";
+import {
+  MANUAL_COMPILE_COMMAND,
+  SESSION_COMPILE_LIMIT_MS,
+  describeSkippedSource,
+  isMinskySourceCheckout,
+  startCompileOutputs,
+  type CompileResult,
+  type SourceKind,
+} from "../compile/run-checkout-compile";
 import type { FsLike } from "../interfaces/fs-like";
 import { createRealFs } from "../interfaces/real-fs";
 import { parseJsonText } from "../configuration/parse-config-text";
@@ -117,6 +126,209 @@ export function resolveHookInstallDir(env: NodeJS.ProcessEnv = process.env): str
   return path.join(getStateDir(env), "hooks");
 }
 
+// ---------------------------------------------------------------------------
+// A generated folder of Minsky's own checkout, read by Minsky's setup code
+// ---------------------------------------------------------------------------
+
+/**
+ * A folder of files that Minsky's setup code reads from its own installation and that the compile
+ * generates: the hooks here, the shipped skills in `../skills/corpus`. A build copies it beside
+ * the bundle; a source checkout has it only after a compile.
+ */
+export interface GeneratedFolder {
+  /** What it holds, as the messages say it. */
+  what: string;
+  /** The kind of source it is generated from, as the compile's report names it. */
+  kind: SourceKind;
+  /** Beside the compiled module, relative to it: where a build puts the copy. */
+  bundled: string;
+  /** In a source checkout, relative to its root: where the compile writes. */
+  generated: string;
+  /** In a source checkout, relative to its root: where the sources are written by hand. */
+  authored: string;
+  /** A file, relative to the folder, that must be there for a candidate to count. */
+  sentinel: string;
+  /** A path, relative to `authored`, that is there when the sources are. */
+  authoredSentinel: string;
+  /** The names of the sources the reader needs, as the compile's report names them. */
+  neededSources: readonly string[];
+  /** The files, relative to the folder, the reader needs after a compile. */
+  requiredFiles: readonly string[];
+  /** The environment variable that overrides the lookup, and what its folder must hold. */
+  overrideEnv: string;
+  overrideContents: string;
+}
+
+/** What the lookup takes from outside, so that a test can pass its own. */
+export interface SourceCheckoutDeps {
+  /** The URL of the module whose place says where the bundle or the checkout is. */
+  moduleUrl?: string;
+  exists?: (path: string) => boolean;
+  /** The folder among the assets of the native executable, when this is one. */
+  nativeAssetDir?: (relativePath: string, requiredFile: string) => string | undefined;
+  isSourceCheckout?: (root: string) => boolean;
+  /** Generates the checkout's files from `.minsky/` without blocking the process. */
+  compile?: (root: string, limitMs: number) => Promise<CompileResult>;
+}
+
+/**
+ * From a module in `packages/domain/src/<area>/` to the repository root. In a bundle the same
+ * steps lead out of the installation, to a folder that is no checkout.
+ */
+const CHECKOUT_ROOT_FROM_MODULE = "../../../../";
+
+/** Where a generated folder was looked for, and where it is when it was found. */
+export interface GeneratedFolderLookup {
+  found: string | null;
+  tried: string[];
+  checkoutRoot: string;
+  /** Whether the root is a Minsky source checkout that has the folder's sources. */
+  canGenerate: boolean;
+}
+
+/**
+ * Looks for the folder beside the compiled module first (a bundle, an installed package), then
+ * in the source checkout the module is in. Nothing is generated here.
+ */
+export function lookUpGeneratedFolder(
+  folder: GeneratedFolder,
+  moduleUrl: string,
+  deps: SourceCheckoutDeps = {}
+): GeneratedFolderLookup {
+  const exists = deps.exists ?? existsSync;
+  const from = deps.moduleUrl ?? moduleUrl;
+  const checkoutRoot = fileURLToPath(new URL(CHECKOUT_ROOT_FROM_MODULE, from));
+  const tried = [
+    fileURLToPath(new URL(folder.bundled, from)),
+    path.join(checkoutRoot, folder.generated),
+  ];
+  const found = tried.find((candidate) => exists(path.join(candidate, folder.sentinel))) ?? null;
+  if (found) return { found, tried, checkoutRoot, canGenerate: false };
+  const canGenerate =
+    (deps.isSourceCheckout ?? isMinskySourceCheckout)(checkoutRoot) &&
+    exists(path.join(checkoutRoot, folder.authored, folder.authoredSentinel));
+  return { found: null, tried, checkoutRoot, canGenerate };
+}
+
+/** The error for a folder that is nowhere: what is missing, and the command that makes it. */
+export function generatedFolderNotFound(
+  folder: GeneratedFolder,
+  lookup: GeneratedFolderLookup
+): Error {
+  const root = lookup.checkoutRoot;
+  const missing = lookup.canGenerate
+    ? `${root} is a Minsky source checkout whose ${folder.generated} has not been generated ` +
+      `from ${folder.authored}. Run in it: ${MANUAL_COMPILE_COMMAND}. `
+    : `Missing: the folder ${folder.bundled} beside the installed bundle, which ` +
+      `\`bun run build\` writes; or, in a source checkout, ${folder.generated}, which ` +
+      `\`${MANUAL_COMPILE_COMMAND}\` generates from ${folder.authored}. Neither ` +
+      `${folder.generated} nor ${folder.authored} is at ${root}. `;
+  return new Error(
+    `Minsky ${folder.what} not found. Tried: ${lookup.tried.join(", ")}. ${missing}` +
+      `Or set ${folder.overrideEnv} to an absolute path containing ${folder.overrideContents}.`
+  );
+}
+
+/**
+ * Generates the folder in the source checkout with the one compile call of
+ * `../compile/run-checkout-compile`, and returns it. The compile writes every generated file of
+ * the checkout, in place, as any compile of it does.
+ *
+ * Generated and not read from the sources: the generated file is what an installed build ships,
+ * and it is not the same bytes as its source (a hook gets a header; half of the shipped skills
+ * are rendered from a `skill.ts`).
+ *
+ * The limit is the one a session operation gives the same compile. Nothing shorter bounds
+ * `minsky init`, and a compile of this repository took 0.75 seconds when that limit was set.
+ *
+ * Throws when the compile failed, when it left out a source the reader needs, and when a file
+ * the reader needs is still not there.
+ */
+export async function generateFolderInCheckout(
+  folder: GeneratedFolder,
+  lookup: GeneratedFolderLookup,
+  deps: SourceCheckoutDeps = {}
+): Promise<string> {
+  const exists = deps.exists ?? existsSync;
+  const root = lookup.checkoutRoot;
+  const what = `Generating ${folder.generated} from ${folder.authored} in ${root}`;
+  const byHand = `Run it by hand in ${root}: ${MANUAL_COMPILE_COMMAND}`;
+
+  const result = await (deps.compile ?? startCompileOutputs)(root, SESSION_COMPILE_LIMIT_MS);
+  if (!result.ok) {
+    throw new Error(`${what} failed${result.detail ? `: ${result.detail}` : ""}\n${byHand}`);
+  }
+  const leftOut = (result.skipped ?? []).filter(
+    (source) => source.kind === folder.kind && folder.neededSources.includes(source.name)
+  );
+  if (leftOut.length > 0) {
+    throw new Error(
+      `${what} left out ${leftOut.length} source(s) that cannot be read: ` +
+        `${leftOut.map(describeSkippedSource).join("; ")}. Repair each source. ${byHand}`
+    );
+  }
+  const dir = path.join(root, folder.generated);
+  const notWritten = folder.requiredFiles.filter((file) => !exists(path.join(dir, file)));
+  if (notWritten.length > 0) {
+    throw new Error(
+      `${what} did not write ${notWritten.join(", ")}: the source of each is missing under ` +
+        `${folder.authored}. ${byHand}`
+    );
+  }
+  return dir;
+}
+
+/**
+ * The folder, generated first where it can be: found as `lookUpGeneratedFolder` finds it, and
+ * otherwise generated in a source checkout that has its sources.
+ */
+export async function findOrGenerateFolder(
+  folder: GeneratedFolder,
+  moduleUrl: string,
+  deps: SourceCheckoutDeps = {}
+): Promise<string> {
+  const lookup = lookUpGeneratedFolder(folder, moduleUrl, deps);
+  if (lookup.found) return lookup.found;
+  if (!lookup.canGenerate) throw generatedFolderNotFound(folder, lookup);
+  return generateFolderInCheckout(folder, lookup, deps);
+}
+
+const HOOK_SOURCE_DIR_ENV = "MINSKY_HOOK_SOURCE_DIR";
+
+/** The compiled baseline hooks: `hooks/` beside a bundle, `.claude/hooks` in a checkout. */
+export const BASELINE_HOOKS_FOLDER: GeneratedFolder = {
+  what: "hook sources",
+  kind: "hook",
+  bundled: "./hooks",
+  generated: ".claude/hooks",
+  authored: ".minsky/hooks",
+  sentinel: OBSERVABILITY_BASELINE_HOOKS[0],
+  authoredSentinel: OBSERVABILITY_BASELINE_HOOKS[0],
+  neededSources: BASELINE_INSTALL_FILES,
+  requiredFiles: BASELINE_INSTALL_FILES,
+  overrideEnv: HOOK_SOURCE_DIR_ENV,
+  overrideContents: BASELINE_INSTALL_FILES.join(", "),
+};
+
+/** The override's folder or the native executable's, when either applies. */
+function overrideOrNativeHooks(env: NodeJS.ProcessEnv, deps: SourceCheckoutDeps): string | null {
+  const override = env[HOOK_SOURCE_DIR_ENV];
+  if (override) {
+    if (!(deps.exists ?? existsSync)(override)) {
+      throw new Error(
+        `${HOOK_SOURCE_DIR_ENV}=${override} but that directory does not exist. ` +
+          `Point it at a directory containing ${BASELINE_INSTALL_FILES.join(", ")}, or unset it to use the default.`
+      );
+    }
+    return override;
+  }
+  const native = (deps.nativeAssetDir ?? resolveNativeAssetDir)(
+    "hooks",
+    OBSERVABILITY_BASELINE_HOOKS[0]
+  );
+  return native ?? null;
+}
+
 /**
  * Locate the compiled baseline hook sources inside the Minsky installation.
  *
@@ -131,32 +343,32 @@ export function resolveHookInstallDir(env: NodeJS.ProcessEnv = process.env): str
  *   3. `./hooks` beside the compiled module — the bundled-install layout.
  *   4. `../../../../.claude/hooks` — the dev/source layout: this file sits at
  *      `packages/domain/src/setup/`, so four levels up is the repo root.
+ *
+ * A lookup only: nothing is generated. In a source checkout whose `.claude/hooks` has not been
+ * generated the error names the command; `ensureHookSourceDir` runs it.
  */
-export function resolveHookSourceDir(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env["MINSKY_HOOK_SOURCE_DIR"];
-  if (override) {
-    if (!existsSync(override)) {
-      throw new Error(
-        `MINSKY_HOOK_SOURCE_DIR=${override} but that directory does not exist. ` +
-          `Point it at a directory containing ${BASELINE_INSTALL_FILES.join(", ")}, or unset it to use the default.`
-      );
-    }
-    return override;
-  }
+export function resolveHookSourceDir(
+  env: NodeJS.ProcessEnv = process.env,
+  deps: SourceCheckoutDeps = {}
+): string {
+  const given = overrideOrNativeHooks(env, deps);
+  if (given) return given;
+  const lookup = lookUpGeneratedFolder(BASELINE_HOOKS_FOLDER, import.meta.url, deps);
+  if (lookup.found) return lookup.found;
+  throw generatedFolderNotFound(BASELINE_HOOKS_FOLDER, lookup);
+}
 
-  const nativeHooks = resolveNativeAssetDir("hooks", OBSERVABILITY_BASELINE_HOOKS[0]);
-  if (nativeHooks) return nativeHooks;
-  const candidates = [
-    fileURLToPath(new URL("./hooks", import.meta.url)),
-    fileURLToPath(new URL("../../../../.claude/hooks", import.meta.url)),
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(path.join(candidate, OBSERVABILITY_BASELINE_HOOKS[0]))) return candidate;
-  }
-  throw new Error(
-    `Minsky hook sources not found. Tried: ${candidates.join(", ")}. ` +
-      `This indicates the installed build does not ship .claude/hooks/. ` +
-      `Set MINSKY_HOOK_SOURCE_DIR to an absolute path containing ${BASELINE_INSTALL_FILES.join(", ")}.`
+/**
+ * The same candidates, and where none is there in a source checkout that has `.minsky/hooks`,
+ * the checkout's compile first. What provisioning calls.
+ */
+export async function ensureHookSourceDir(
+  env: NodeJS.ProcessEnv = process.env,
+  deps: SourceCheckoutDeps = {}
+): Promise<string> {
+  return (
+    overrideOrNativeHooks(env, deps) ??
+    (await findOrGenerateFolder(BASELINE_HOOKS_FOLDER, import.meta.url, deps))
   );
 }
 
@@ -304,6 +516,8 @@ export interface ProvisionHooksOptions {
   sourceDir?: string;
   /** Override where hooks are installed (testing). */
   installDir?: string;
+  /** Override how the hook sources are looked for and generated (testing). */
+  sourceDeps?: SourceCheckoutDeps;
 }
 
 export interface ProvisionHooksResult {
@@ -330,7 +544,7 @@ export async function provisionObservabilityHooks(
   fileSystem: FsLike = createRealFs()
 ): Promise<ProvisionHooksResult> {
   const env = options.env ?? process.env;
-  const sourceDir = options.sourceDir ?? resolveHookSourceDir(env);
+  const sourceDir = options.sourceDir ?? (await ensureHookSourceDir(env, options.sourceDeps));
   const installDir = options.installDir ?? resolveHookInstallDir(env);
 
   // 1. Install the hook files into the Minsky-owned directory.

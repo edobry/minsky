@@ -10,8 +10,13 @@
 
 import { describe, test, expect } from "bun:test";
 import * as path from "path";
+import { pathToFileURL } from "url";
+import { MANUAL_COMPILE_COMMAND, type CompileResult } from "../compile/run-checkout-compile";
+import { buildHookContent } from "../compile/targets/hook-copy-target";
 import type { FsLike } from "../interfaces/fs-like";
 import {
+  type SourceCheckoutDeps,
+  ensureHookSourceDir,
   BASELINE_INSTALL_FILES,
   BASELINE_HOOK_TIMEOUT_SECONDS,
   OBSERVABILITY_BASELINE_HOOKS,
@@ -275,4 +280,218 @@ describe("path resolution", () => {
     expect(dir.length).toBeGreaterThan(0);
     expect(OBSERVABILITY_BASELINE_HOOKS.length).toBe(2);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Where the hook sources come from, per layout
+// ---------------------------------------------------------------------------
+
+const NO_ENV = {} as NodeJS.ProcessEnv;
+const CHECKOUT = "/fake/checkout";
+const MODULE_IN_CHECKOUT = "packages/domain/src/setup/hook-provisioning.ts";
+const CHECKOUT_MODULE_URL = pathToFileURL(path.join(CHECKOUT, MODULE_IN_CHECKOUT)).href;
+const AUTHORED_DIR = path.join(CHECKOUT, ".minsky/hooks");
+const GENERATED_DIR = path.join(CHECKOUT, ".claude/hooks");
+const BUNDLE_DIR = path.join(CHECKOUT, "dist");
+const PACKAGE_DIR = "/fake/project/node_modules/@edobry/minsky/dist";
+const BUNDLE_FILE = "minsky.js";
+
+/** A made-up hook source, with the first line the real ones have. */
+function authoredText(name: string): string {
+  return `#!/usr/bin/env bun\n// a made-up hook: ${name}\nexport const made = "${name}";\n`;
+}
+
+function filesIn(dir: string, textOf: (name: string) => string): Record<string, string> {
+  return Object.fromEntries(
+    BASELINE_INSTALL_FILES.map((name) => [path.join(dir, name), textOf(name)])
+  );
+}
+
+/** What the compile writes for a hook: the compile target's own builder, over the source. */
+function generatedText(name: string): string {
+  return buildHookContent(authoredText(name), name);
+}
+
+type SeededFs = ReturnType<typeof makeFs>;
+
+/** A lookup over the in-memory files that fails the test when it compiles. */
+function depsOver(fs: SeededFs, moduleUrl: string, more: SourceCheckoutDeps = {}) {
+  const deps: SourceCheckoutDeps = {
+    moduleUrl,
+    exists: (p) => fs.files.has(p),
+    nativeAssetDir: () => undefined,
+    isSourceCheckout: (root) => path.resolve(root) === CHECKOUT,
+    compile: async () => {
+      throw new Error("the compile must not run for this layout");
+    },
+    ...more,
+  };
+  return deps;
+}
+
+/** A compile that writes the given files, and records the folder it ran in. */
+function compileWriting(fs: SeededFs, written: Record<string, string>, ranIn: string[] = []) {
+  return async (root: string): Promise<CompileResult> => {
+    ranIn.push(path.resolve(root));
+    for (const [file, text] of Object.entries(written)) fs.files.set(file, text);
+    return { ok: true, detail: "" };
+  };
+}
+
+function installed(fs: SeededFs): Record<string, string | undefined> {
+  return Object.fromEntries(
+    BASELINE_INSTALL_FILES.map((name) => [name, fs.files.get(path.join(INSTALL_DIR, name))])
+  );
+}
+
+async function provisionFrom(fs: SeededFs, sourceDeps: SourceCheckoutDeps) {
+  return provisionObservabilityHooks(
+    { repoPath: REPO, installDir: INSTALL_DIR, env: NO_ENV, sourceDeps },
+    fs
+  );
+}
+
+describe("hook sources of a source checkout without the generated folder", () => {
+  test("are generated first, and install the bytes a checkout with the folder installs", async () => {
+    const withFolder = makeFs({
+      ...filesIn(AUTHORED_DIR, authoredText),
+      ...filesIn(GENERATED_DIR, generatedText),
+    });
+    await provisionFrom(withFolder, depsOver(withFolder, CHECKOUT_MODULE_URL));
+
+    const withoutFolder = makeFs(filesIn(AUTHORED_DIR, authoredText));
+    const ranIn: string[] = [];
+    const compile = compileWriting(withoutFolder, filesIn(GENERATED_DIR, generatedText), ranIn);
+    await provisionFrom(withoutFolder, depsOver(withoutFolder, CHECKOUT_MODULE_URL, { compile }));
+
+    expect(ranIn).toEqual([CHECKOUT]);
+    expect(installed(withoutFolder)).toEqual(installed(withFolder));
+    for (const name of BASELINE_INSTALL_FILES) {
+      expect(installed(withoutFolder)[name]).toBe(generatedText(name));
+      // The source is not what is installed: reading it in place of a compile would differ.
+      expect(installed(withoutFolder)[name]).not.toBe(authoredText(name));
+    }
+  });
+
+  test("the lookup alone generates nothing and names the command", () => {
+    const fs = makeFs(filesIn(AUTHORED_DIR, authoredText));
+    const lookup = () => resolveHookSourceDir(NO_ENV, depsOver(fs, CHECKOUT_MODULE_URL));
+    expect(lookup).toThrow(/has not been generated from \.minsky\/hooks/);
+    expect(lookup).toThrow(MANUAL_COMPILE_COMMAND);
+  });
+
+  test("a compile that fails is an error with its output and the command", async () => {
+    const fs = makeFs(filesIn(AUTHORED_DIR, authoredText));
+    const compile = async () => ({ ok: false, detail: "exit code 1\nmade-up failure" });
+    const attempt = ensureHookSourceDir(NO_ENV, depsOver(fs, CHECKOUT_MODULE_URL, { compile }));
+    await expect(attempt).rejects.toThrow(/failed: exit code 1\nmade-up failure/);
+    await expect(attempt).rejects.toThrow(MANUAL_COMPILE_COMMAND);
+  });
+
+  test("a baseline hook the compile left out is an error that names it", async () => {
+    const fs = makeFs(filesIn(AUTHORED_DIR, authoredText));
+    const compile = async (): Promise<CompileResult> => ({
+      ok: true,
+      detail: "",
+      skipped: [{ kind: "hook", name: "types.ts", reason: "made-up reason" }],
+    });
+    await expect(
+      ensureHookSourceDir(NO_ENV, depsOver(fs, CHECKOUT_MODULE_URL, { compile }))
+    ).rejects.toThrow(/left out 1 source\(s\).*hook types\.ts: made-up reason/);
+  });
+
+  test("a source left out that the baseline does not need stops nothing", async () => {
+    const fs = makeFs(filesIn(AUTHORED_DIR, authoredText));
+    const write = compileWriting(fs, filesIn(GENERATED_DIR, generatedText));
+    const compile = async (root: string): Promise<CompileResult> => ({
+      ...(await write(root)),
+      skipped: [
+        { kind: "hook", name: "another-hook.ts", reason: "made-up reason" },
+        { kind: "skill", name: "types.ts", reason: "made-up reason" },
+      ],
+    });
+    const dir = await ensureHookSourceDir(NO_ENV, depsOver(fs, CHECKOUT_MODULE_URL, { compile }));
+    expect(dir).toBe(GENERATED_DIR);
+  });
+
+  test("a baseline file the compile did not write is an error that names it", async () => {
+    const fs = makeFs(filesIn(AUTHORED_DIR, authoredText));
+    const all = filesIn(GENERATED_DIR, generatedText);
+    const missing = BASELINE_INSTALL_FILES[BASELINE_INSTALL_FILES.length - 1] ?? "";
+    delete all[path.join(GENERATED_DIR, missing)];
+    const compile = compileWriting(fs, all);
+    await expect(
+      ensureHookSourceDir(NO_ENV, depsOver(fs, CHECKOUT_MODULE_URL, { compile }))
+    ).rejects.toThrow(new RegExp(`did not write ${missing.replace(".", "\\.")}`));
+  });
+});
+
+describe("hook sources of a build", () => {
+  const bundleUrl = (dir: string) => pathToFileURL(path.join(dir, BUNDLE_FILE)).href;
+
+  for (const [layout, dir] of [
+    ["a bundle in the checkout", BUNDLE_DIR],
+    ["an installed package", PACKAGE_DIR],
+  ] as const) {
+    test(`${layout} reads hooks/ beside the bundle and compiles nothing`, async () => {
+      const beside = path.join(dir, "hooks");
+      const fs = makeFs(filesIn(beside, generatedText));
+      const deps = depsOver(fs, bundleUrl(dir), {
+        isSourceCheckout: () => {
+          throw new Error("a build that has its hooks must not ask whether it is a checkout");
+        },
+      });
+
+      expect(resolveHookSourceDir(NO_ENV, deps)).toBe(beside);
+      expect(await ensureHookSourceDir(NO_ENV, deps)).toBe(beside);
+      await provisionFrom(fs, deps);
+      for (const name of BASELINE_INSTALL_FILES) {
+        expect(installed(fs)[name]).toBe(generatedText(name));
+      }
+    });
+  }
+
+  test("the folder beside the module wins over the checkout's generated folder", async () => {
+    const beside = path.join(CHECKOUT, path.dirname(MODULE_IN_CHECKOUT), "hooks");
+    const fs = makeFs({
+      ...filesIn(beside, generatedText),
+      ...filesIn(GENERATED_DIR, () => "// an older compile\n"),
+    });
+    expect(await ensureHookSourceDir(NO_ENV, depsOver(fs, CHECKOUT_MODULE_URL))).toBe(beside);
+  });
+
+  test("the native executable's assets are taken, and no folder is looked at", async () => {
+    const fs = makeFs();
+    const deps = depsOver(fs, bundleUrl(BUNDLE_DIR), {
+      nativeAssetDir: (relativePath) => path.join("/fake/native-assets", relativePath),
+      exists: () => {
+        throw new Error("the native executable must not look for a folder");
+      },
+    });
+    expect(resolveHookSourceDir(NO_ENV, deps)).toBe("/fake/native-assets/hooks");
+    expect(await ensureHookSourceDir(NO_ENV, deps)).toBe("/fake/native-assets/hooks");
+  });
+});
+
+describe("hook sources that are nowhere", () => {
+  for (const [layout, moduleUrl] of [
+    ["an installed build without hooks/", pathToFileURL(path.join(PACKAGE_DIR, BUNDLE_FILE)).href],
+    ["a source checkout without .minsky/hooks", CHECKOUT_MODULE_URL],
+  ] as const) {
+    test(`${layout}: the error names what is missing and what to run`, async () => {
+      const fs = makeFs();
+      const deps = depsOver(fs, moduleUrl);
+      const attempt = ensureHookSourceDir(NO_ENV, deps);
+
+      await expect(attempt).rejects.toThrow(/Minsky hook sources not found\. Tried: /);
+      // What is missing: the build's copy, the generated folder and its sources.
+      await expect(attempt).rejects.toThrow(/the folder \.\/hooks beside the installed bundle/);
+      await expect(attempt).rejects.toThrow(/Neither \.claude\/hooks nor \.minsky\/hooks is at /);
+      // What to run: the build for an installation, the compile for a checkout.
+      await expect(attempt).rejects.toThrow(/`bun run build` writes/);
+      await expect(attempt).rejects.toThrow(`\`${MANUAL_COMPILE_COMMAND}\` generates`);
+      await expect(attempt).rejects.toThrow(/Or set MINSKY_HOOK_SOURCE_DIR/);
+      expect(() => resolveHookSourceDir(NO_ENV, deps)).toThrow(/not found/);
+    });
+  }
 });
