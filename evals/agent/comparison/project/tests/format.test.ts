@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { padLeft, truncate } from "../src/format";
 
 test("truncate cuts to the width and marks the cut", () => {
-  expect(truncate("made-up text", 5)).toBe("made…");
+  expect(truncate("release notes", 5)).toBe("rele…");
   expect(truncate("short", 5)).toBe("short");
 });
 

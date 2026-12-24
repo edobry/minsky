@@ -41,8 +41,9 @@ SAVED = ('record.json', 'situation.json')  # of a run; of a fixture
 DIED = 'the client did not end normally'
 # What only the run knows and a stream cannot give back: carried from the old record as it is.
 # `pins_problems` is the run's finding that the session differed from its manifest; a record with one
-# stays not valid (`run.mark_pins`).
-RUN_ONLY = ('pins_problems', 'effort', 'max_turns', 'identity_via', 'conversation_set_by', 'conversation_ids',
+# stays not valid (`run.mark_pins`). `batch_stop` is the batch's reason for stopping after the session; a
+# record with one stays not valid too (`run.mark_stop`).
+RUN_ONLY = ('pins_problems', 'batch_stop', 'effort', 'max_turns', 'identity_via', 'conversation_set_by', 'conversation_ids',
             'instruction_files')
 
 
@@ -93,6 +94,8 @@ def rescore(folder):
                               old.get('server_tool_list'), dict(harness=now, **{k: old[k] for k in RUN_ONLY if k in old}))
     # Only the run could compare the session with its manifest; what it found is kept, and so is its verdict.
     run.mark_pins(record)
+    # The same for a session after which the batch stopped: only the batch saw why.
+    run.mark_stop(record)
     files = scorer.scorer_files()
     return dict(folder=folder.name, source=source, scorer_sha256=scorer.scorer_sha256(files), runner_sha256=sha256_of('run.py'),
                 scorer_files=files,
