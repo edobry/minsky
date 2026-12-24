@@ -40,6 +40,10 @@ ExecStartPre=/bin/sh -c 'grep -q " control-plane.minikube.internal$" /etc/hosts 
  * gone from the node cannot fetch it from anywhere.
  */
 const OWN_IMAGES = "docker.io/library/minsky-";
+/** Docker prints a name of this registry without it. */
+const LIBRARY = "docker.io/library/";
+/** A mark is a second name of an image, the first one with this and a random ending behind it. */
+const MARK = "-by-";
 /** The kubelet removes no image with this mark, whatever its age and however full the disk. */
 const PIN = "io.cri-containerd.pinned=pinned";
 /**
@@ -127,7 +131,7 @@ export const paths = (home: string) => ({
   kubeconfig: `${home}/kubeconfig`,
   keys: `${home}/keys`,
   client: (login: Login) => `${home}/clients/${login}`,
-  /** The names that this command gave to images, one per line. */
+  /** The names that this command gave to images, and its marks on them, one per line. */
   images: `${home}/images`,
   /** The names it wanted to give that images had already. Somebody else made them. */
   foundImages: `${home}/images-found`,
@@ -274,16 +278,71 @@ function oldImages(mac: Mac, settings: Settings): Step {
 
 export const listed = (mac: Mac, path: string) => mac.file(path)?.split("\n").filter(Boolean) ?? [];
 
+/** Whether Docker has this name. No answer counts as no. */
+const hasName = (mac: Mac, name: string) =>
+  Boolean(mac.read(["docker", "image", "ls", "--quiet", name]));
+
+/**
+ * Whether a name that the record lists as made is still the one that was made then. The content
+ * cannot show that, because the name is derived from it. But whoever makes a name that is not
+ * there takes the marks of others away. A name noted without a mark counts as made.
+ */
+function stillOwn(mac: Mac, noted: string[], name: string) {
+  const marks = noted.filter((line) => line.startsWith(`${name}${MARK}`));
+  return marks.length === 0 || marks.some((mark) => hasName(mac, mark));
+}
+
+/** What the record of the names says today: what `remove` deletes and what it keeps. */
+export function notedNames(mac: Mac, { images, foundImages }: ReturnType<typeof paths>) {
+  const noted = listed(mac, images);
+  const there = (name: string) => mac.read(["docker", "image", "ls", "--quiet", name]) !== "";
+  const names = noted.filter((line) => !line.includes(MARK) && there(line));
+  return {
+    made: names.filter((name) => stillOwn(mac, noted, name)),
+    marks: noted.filter((line) => line.includes(MARK) && there(line)),
+    madeAgain: names.filter((name) => !stillOwn(mac, noted, name)),
+    found: listed(mac, foundImages).filter((name) => !noted.includes(name) && there(name)),
+  };
+}
+
 /**
  * Writes down, before the tag, whose a name is, so that `remove` leaves alone what somebody
  * else made. Installations on one Mac share names, because the names come from the content.
  */
-function noteName(mac: Mac, { images, foundImages }: ReturnType<typeof paths>, name: string) {
+function noteName(
+  mac: Mac,
+  { images, foundImages }: ReturnType<typeof paths>,
+  name: string,
+  image: string
+) {
   const there = mac.read(["docker", "image", "ls", "--quiet", name]);
   if (there === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
-  // A name that is there on a repeated run can be the one that this installation made.
-  const list = there && !listed(mac, images).includes(name) ? foundImages : images;
-  mac.write(list, [...new Set([...listed(mac, list), name])].join("\n"));
+  const noted = listed(mac, images);
+  if (there) {
+    // A name that is there on a repeated run can be the one that this installation made.
+    if (noted.includes(name) && stillOwn(mac, noted, name)) return;
+    mac.write(foundImages, [...new Set([...listed(mac, foundImages), name])].join("\n"));
+    return;
+  }
+  const mark = `${name}${MARK}${randomHex(6)}`;
+  const others = noted.filter((line) => line !== name && !line.startsWith(`${name}${MARK}`));
+  mac.write(images, [...others, name, mark].join("\n"));
+  // Before the name itself, so that a command that is cut off leaves no name without its mark.
+  mac.act(["docker", "tag", image, mark]);
+  const all = mac.read(["docker", "image", "ls", "--format={{.Repository}}:{{.Tag}}"]);
+  if (all === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
+  const stale = all
+    .split("\n")
+    .map((line) => (line.startsWith(LIBRARY) ? line : `${LIBRARY}${line}`))
+    .filter((line) => line.startsWith(`${name}${MARK}`) && line !== mark);
+  if (stale.length) mac.act(["docker", "image", "rm", ...stale]);
+}
+
+/** A removal by a checkout that did not know `images-found` leaves that file behind. */
+function leftFoundNames(mac: Mac, home: string): boolean {
+  if (installed(mac, home)) return false;
+  const lines = listed(mac, paths(home).foundImages);
+  return lines.length > 0 && lines.every((line) => line.startsWith(OWN_IMAGES));
 }
 
 /** Named after what is in the image, so a tag that moves later cannot change what runs. */
@@ -328,7 +387,9 @@ export function obstacles(mac: Mac, settings: Settings): string[] {
   if (names === undefined) found.push(`${home} cannot be read.`);
   // A write that was cut off leaves the name with a number behind it (mac.ts), the record's too.
   const ours = (name: string) =>
-    BEFORE_RECORD.includes(name.replace(/\.\d+$/, "")) || /^install\.json\.\d+$/.test(name);
+    BEFORE_RECORD.includes(name.replace(/\.\d+$/, "")) ||
+    /^install\.json\.\d+$/.test(name) ||
+    (name === "images-found" && leftFoundNames(mac, home));
   const foreign = names?.split("\n").filter((name) => name && !ours(name)) ?? [];
   if (foreign.length)
     found.push(`${home} already holds other files, such as ${foreign[0]}. Choose an empty folder.`);
@@ -681,7 +742,14 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
     ) === "true";
   const allPinned = () => names().every(({ name }) => pinned(name));
 
+  // Its lines would count for this installation, which has not looked at any name yet.
+  const leftover: Step = {
+    name: "Delete images-found, left by a removal with an older checkout",
+    done: () => mac.file(place.foundImages) === undefined,
+    run: () => mac.erase(place.foundImages),
+  };
   const steps: Step[] = [
+    ...(leftFoundNames(mac, settings.home) ? [leftover] : []),
     certificates(mac, settings),
     backupKey(mac, settings),
     ...cluster(mac, settings),
@@ -691,7 +759,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
       run: () => {
         for (const { image, name } of names()) {
           if (image !== name) {
-            noteName(mac, place, name);
+            noteName(mac, place, name, image);
             mac.act(["docker", "tag", image, name]);
           }
           if (mac.read(inNode("crictl", "inspecti", "--quiet", name)) !== undefined) continue;
