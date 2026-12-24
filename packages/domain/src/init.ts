@@ -865,6 +865,28 @@ export async function initializeProject(
 
   await createFileIfNotExists(configPath, mergedConfigContent, overwrite, fileSystem);
 
+  // `claude-rules` decides where the always-apply rules go from the list in the config file,
+  // and it ran above, before that file held the list of this run. Where this run ADDED
+  // `claude.md` to a list the project already had, it therefore wrote those rules although
+  // CLAUDE.md carries them. It runs once more against the list as written, and removes them.
+  if (
+    attempted.has("claude-rules") &&
+    priorDeclaredTargets.length > 0 &&
+    !priorDeclaredTargets.includes("claude.md") &&
+    declaredTargets.includes("claude.md")
+  ) {
+    try {
+      noteSkippedSources(await compileForHarness("claude-rules", repoPath));
+    } catch (error) {
+      warn(
+        `minsky init: could not compile "claude-rules" again after adding "claude.md" to the ` +
+          `declared targets, so the always-loaded rules may be in both CLAUDE.md and ` +
+          `.claude/rules/. Run \`${REGENERATE_COMMAND}\` after repairing the cause: ` +
+          `${noteCompileFailure("claude-rules", error)}`
+      );
+    }
+  }
+
   // Every declared target is compiled, also the ones the harness blocks above do not name: the
   // agents and hooks of a project that has such sources, and whatever a list the project
   // already had names.
@@ -1022,8 +1044,9 @@ export async function initializeProject(
     warn(
       `Could not write the block of generated files into .gitignore: ` +
         `${error instanceof Error ? error.message : String(error)}\n` +
-        `The files Minsky generates from .minsky/ are not meant to be committed. Add their ` +
-        `folders to .gitignore by hand before committing.`
+        `The files Minsky generates from .minsky/ are not meant to be committed. Repair the ` +
+        `cause, then run \`minsky setup\`: it writes the block again, naming each generated ` +
+        `file. Do not add their folders to .gitignore: that would also hide your own files there.`
     );
   }
 
