@@ -94,7 +94,7 @@ function makeGitService(remoteAheadCount: number, currentBranch = "task/mt-1304"
 
   // Return deterministic SHAs for rev-parse
   svc.setCommandResponse("rev-parse HEAD", LOCAL_SHA);
-  svc.setCommandResponse("rev-parse origin/", REMOTE_SHA);
+  svc.setCommandResponse("rev-parse 'origin/", REMOTE_SHA);
 
   return svc;
 }
@@ -116,7 +116,7 @@ function makeGitServiceLocalAhead(
   svc.setCommandResponse(REV_LIST_CMD, `${localAheadCount}\t0`);
 
   svc.setCommandResponse("rev-parse HEAD", LOCAL_SHA);
-  svc.setCommandResponse("rev-parse origin/", REMOTE_SHA);
+  svc.setCommandResponse("rev-parse 'origin/", REMOTE_SHA);
 
   return svc;
 }
@@ -415,7 +415,7 @@ describe("updateSessionImpl — pre-push origin-ahead safety check (mt#1304)", (
     // rev-list returns remote ahead = 5
     gitService.setCommandResponse(REV_LIST_CMD, "0\t5");
     gitService.setCommandResponse("rev-parse HEAD", LOCAL_SHA);
-    gitService.setCommandResponse("rev-parse upstream/", REMOTE_SHA);
+    gitService.setCommandResponse("rev-parse 'upstream/", REMOTE_SHA);
 
     let caughtError: unknown;
     try {

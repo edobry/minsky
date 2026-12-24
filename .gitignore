@@ -218,3 +218,7 @@ supabase/
 /scripts/supavisor-slot-reclaim-baseline.json
 /scripts/supavisor-slot-reclaim-arm-a.json
 /scripts/supavisor-slot-reclaim-arm-b.json
+
+# mt#6391: a probe for the worktree include list (.worktreeinclude), removed
+# again once the observation is recorded.
+/.claude/.worktree-include-probe

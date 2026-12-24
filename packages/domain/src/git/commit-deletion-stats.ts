@@ -52,6 +52,7 @@ const SHELL_PLAIN = /^[A-Za-z0-9_./=:%-]+$/;
 export function runGit(gitService: GitRunner, workdir: string, ...args: string[]): Promise<string> {
   if ("execGitArgs" in gitService) return gitService.execGitArgs(workdir, args);
   const quoted = args.map((arg) => (SHELL_PLAIN.test(arg) ? arg : safeShellQuote(arg)));
+  // eslint-disable-next-line custom/no-unquoted-git-argument -- each argument is quoted above unless it holds only characters that no shell reads as syntax
   return gitService.execInRepository(workdir, `git ${quoted.join(" ")}`);
 }
 
