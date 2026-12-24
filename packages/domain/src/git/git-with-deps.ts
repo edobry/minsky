@@ -204,7 +204,7 @@ export async function pullLatestWithDepsImpl(
   const qWorkdir = safeShellQuote(workdir);
   try {
     const { stdout: beforeHash } = await deps.execAsync(`git -C ${qWorkdir} rev-parse HEAD`);
-    await deps.execAsync(`git -C ${qWorkdir} fetch ${remote}`);
+    await deps.execAsync(`git -C ${qWorkdir} fetch ${safeShellQuote(remote)}`);
     const { stdout: afterHash } = await deps.execAsync(`git -C ${qWorkdir} rev-parse HEAD`);
     return { workdir, updated: beforeHash.trim() !== afterHash.trim() };
   } catch (err) {

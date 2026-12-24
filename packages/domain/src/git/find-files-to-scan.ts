@@ -1,4 +1,4 @@
-import { execAsync as defaultExecAsync } from "@minsky/shared/exec";
+import { safeShellQuote, execAsync as defaultExecAsync } from "@minsky/shared/exec";
 import { log as defaultLog } from "@minsky/shared/logger";
 import { isTextFile } from "./is-text-file";
 
@@ -28,7 +28,7 @@ export async function findFilesToScan(
 
     if (pattern) {
       // Use find with pattern
-      command = `find . -name "${pattern}" -type f`;
+      command = `find . -name ${safeShellQuote(pattern)} -type f`;
     } else {
       // Use git ls-files to get tracked files
       command = "git ls-files";

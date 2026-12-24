@@ -32,6 +32,6 @@ describe("Git command entry points", () => {
     );
 
     expect(result).toEqual({ workdir, session });
-    expect(commands).toEqual([`git clone ${repoUrl} ${workdir}`]);
+    expect(commands).toEqual([`git clone '${repoUrl}' '${workdir}'`]);
   });
 });

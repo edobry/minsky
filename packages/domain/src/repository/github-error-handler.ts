@@ -8,6 +8,7 @@
 import { MinskyError, getErrorMessage } from "../errors/index";
 import { getLastGithubRateLimitSnapshot } from "./github-rate-limit-state";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 // ── HTML-body sanitization (mt#2888) ─────────────────────────────────────
 //
@@ -632,7 +633,7 @@ export function handleCreatePR422(info: OctokitErrorInfo, ctx: ErrorContext): vo
         `${ctx.sourceBranch} and ${ctx.baseBranch}.\n\n` +
         `To fix this:\n` +
         `  - Make sure your changes are committed to ${ctx.sourceBranch}\n` +
-        `  - Push your branch: git push origin ${ctx.sourceBranch}\n` +
+        `  - Push your branch: git push origin ${ctx.sourceBranch ? safeShellQuote(ctx.sourceBranch) : "<branch>"}\n` +
         `  - Verify you're on the correct branch: git branch`
     );
   }

@@ -8,9 +8,12 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- mt#6379: the shipped guide is the input under test */
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
-import { readFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "fs";
+import { writeFileSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 import { Command } from "commander";
+import { __setCredentialInvalidationPersistenceProviderForTests } from "@minsky/domain/credentials/invalidations";
 import { createModularCliBridge } from "../../bridges/cli-bridge-modular";
 import { CommandCategory, sharedCommandRegistry } from "../../command-registry";
 import { getConfigCustomizations } from "../../../cli/customizations/config-customizations";
@@ -233,6 +236,56 @@ describe("credentials.request", () => {
   });
 
   test("still refuses a provider nothing can take", async () => {
-    await expect(file("openai")).rejects.toThrow("no credential provider is registered");
+    // mt#6390: was "openai", which has a credential provider now.
+    await expect(file("braintrust")).rejects.toThrow("no credential provider is registered");
+  });
+});
+
+describe("removing a credential", () => {
+  const MARKER = "made-up-marker-rye-loaf";
+  const variables = ["HOME", "XDG_CONFIG_HOME"] as const;
+  const before = variables.map((name) => [name, process.env[name]] as const);
+  let home: string;
+
+  beforeAll(() => {
+    home = mkdtempSync(join(tmpdir(), "minsky-cred-remove-"));
+    process.env.HOME = home;
+    process.env.XDG_CONFIG_HOME = join(home, ".config");
+    __setCredentialInvalidationPersistenceProviderForTests(async () => null);
+  });
+
+  afterAll(() => {
+    __setCredentialInvalidationPersistenceProviderForTests(null);
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  /** Every file under the home that holds the removed value. */
+  const holding = () =>
+    (readdirSync(home, { recursive: true }) as string[])
+      .map((name) => join(home, name))
+      .filter((path) => statSync(path).isFile() && String(readFileSync(path)).includes(MARKER));
+
+  test("names every file that still holds the removed value, never the value", async () => {
+    const dir = join(home, ".config", "minsky");
+    mkdirSync(dir, { recursive: true });
+    const config = `ai:\n  providers:\n    google:\n      apiKey: ${MARKER}\n`;
+    writeFileSync(join(dir, "config.yaml"), config);
+    // What an earlier version of the config writer left behind.
+    writeFileSync(join(dir, "config.yaml.backup.2026-05-01T00-00-00-000Z"), config);
+
+    const result = await configCredentialsRemoveRegistration.execute(
+      { provider: "google" } as never,
+      {} as never
+    );
+
+    const left = holding();
+    expect(left.length).toBe(2);
+    const printed = JSON.stringify(result);
+    for (const path of left) expect(printed).toContain(path);
+    expect(printed).not.toContain(MARKER);
   });
 });

@@ -152,8 +152,11 @@ export const OWN_NAMES = [
   "install.json",
 ];
 
-/** What an installation leaves that stopped before it wrote its record. */
-const BEFORE_RECORD = [
+/**
+ * What an installation leaves that stopped before it wrote its record. A test compares it with
+ * what `install` writes up to that point.
+ */
+export const BEFORE_RECORD = [
   ...BACKUPS,
   "cilium.tgz",
   "cilium.yaml",
