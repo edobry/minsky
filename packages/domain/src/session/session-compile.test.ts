@@ -709,23 +709,25 @@ describe("session_commit", () => {
   const provider = (workdir: string) =>
     new FakeSessionProvider({ initialSessions: [record(SESSION)], sessionWorkdir: workdir });
 
-  /** A workspace whose merge of main stopped on a conflict that is now resolved, not committed. */
+  /**
+   * A workspace whose merge of main stopped on a conflict that is now resolved, not committed.
+   * `resolution` changes the workspace further. The large deletions of the gate tests are made
+   * there and not on main: the gate no longer counts what main itself removed (mt#6371).
+   */
   async function resolvedMerge(
     options: Parameters<typeof workspaceWithRemote>[0],
-    mainChange: (dir: string) => void
+    resolution: (dir: string) => void
   ): Promise<string> {
     const { workspace, advanceMain } = workspaceWithRemote(options);
     write(workspace, CONFLICTED, "from the task\n");
     commitAll(workspace, "task changes the shared file");
     git(workspace, PUSH_TASK);
-    advanceMain((dir) => {
-      write(dir, CONFLICTED, "from main\n");
-      mainChange(dir);
-    });
+    advanceMain((dir) => write(dir, CONFLICTED, "from main\n"));
     git(workspace, "fetch --quiet origin");
     expect(() => git(workspace, "merge origin/main")).toThrow();
     expect(await isMergeInProgress(workspace, createGitService())).toBe(true);
     write(workspace, CONFLICTED, "resolved\n");
+    resolution(workspace);
     return workspace;
   }
 
@@ -809,7 +811,7 @@ describe("session_commit", () => {
         session: SESSION,
         message: "chore(mt#1): retry after the gate",
         all: true,
-        overrideReason: "made-up reason: main removed these files",
+        overrideReason: "made-up reason: these files were removed on purpose",
         compileCheckout: compile,
       },
       provider(workspace)
