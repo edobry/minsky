@@ -98,6 +98,8 @@ export const paths = (home: string) => ({
   client: (login: Login) => `${home}/clients/${login}`,
   /** The names that this command gave to images, one per line. */
   images: `${home}/images`,
+  /** The names it wanted to give that images had already. Somebody else made them. */
+  foundImages: `${home}/images-found`,
   backup: `${home}/backup`,
   backupKey: `${home}/backup.key`,
 });
@@ -110,7 +112,8 @@ export const BACKUPS = ["backup", "backup.key"];
  */
 export const OWN_NAMES = [
   ...["alarm", "cilium.tgz", "cilium.yaml", "clients", "deploy-ops.json", "deploy-reviewer.json"],
-  ...["helm", "images", "keys", "kubeconfig", "logs", "minikube", "old-database.json"],
+  ...["helm", "images", "images-found", "keys", "kubeconfig", "logs", "minikube"],
+  "old-database.json",
   "install.json",
 ];
 
@@ -193,6 +196,20 @@ export function toolbox(mac: Mac, { home, profile }: Pick<Settings, "home" | "pr
     ask: (sql: string) => mac.read(psql, sql),
     tell: (sql: string) => mac.act(psql, sql),
   };
+}
+
+export const listed = (mac: Mac, path: string) => mac.file(path)?.split("\n").filter(Boolean) ?? [];
+
+/**
+ * Writes down, before the tag, whose a name is, so that `remove` leaves alone what somebody
+ * else made. Installations on one Mac share names, because the names come from the content.
+ */
+function noteName(mac: Mac, { images, foundImages }: ReturnType<typeof paths>, name: string) {
+  const there = mac.read(["docker", "image", "ls", "--quiet", name]);
+  if (there === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
+  // A name that is there on a repeated run can be the one that this installation made.
+  const list = there && !listed(mac, images).includes(name) ? foundImages : images;
+  mac.write(list, [...new Set([...listed(mac, list), name])].join("\n"));
 }
 
 /** Named after what is in the image, so a tag that moves later cannot change what runs. */
@@ -603,8 +620,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
       run: () => {
         for (const { image, name } of names()) {
           if (image !== name) {
-            const known = new Set(mac.file(place.images)?.split("\n") ?? []);
-            mac.write(place.images, [...known.add(name)].join("\n"));
+            noteName(mac, place, name);
             mac.act(["docker", "tag", image, name]);
           }
           mac.act([
