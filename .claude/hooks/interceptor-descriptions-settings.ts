@@ -277,6 +277,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "ensure-compiled",
+    {
+      description:
+        "When a chat starts, generates the files compiled from `.minsky/` where they are missing, in the checkout the hooks come from and in the checkout the chat works in, and says so. A checkout that never compiled has no rules and no guard scripts, and nothing else reports that: every other hook entry points into the generated tree, so there it cannot start.",
+      failureClasses: ["blind-enforcement"],
+      provenance: ["scripts/ensure-compiled.ts", "docs/architecture/hooks/ensure-compiled.md"],
+      stratum: "standalone",
+    },
+  ],
+  [
     "record-agent-launch",
     {
       description:

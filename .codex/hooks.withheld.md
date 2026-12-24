@@ -2,7 +2,7 @@
 
 # Claude hook entries that Codex does not run
 
-`.claude/settings.json` has 84 hook entries. `.codex/hooks.json` has 33 of them.
+`.claude/settings.json` has 85 hook entries. `.codex/hooks.json` has 33 of them.
 The rest are below. Codex does not read this file.
 
 To turn an entry on for Codex, add it to
@@ -74,6 +74,7 @@ runs on Codex.
 - PreToolUse: `dispatch-pretooluse` on `session_pr_create`
 - PreToolUse: `record-conversation-run-state` on `*`
 - PreToolUse: `compose-step` on `*`
+- SessionStart: `ensure-compiled`
 - Stop: `dispatch-stop`
 - Stop: `record-conversation-run-state`
 - Stop: `compose-step`
