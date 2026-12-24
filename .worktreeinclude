@@ -10,5 +10,7 @@
 /AGENTS.md
 .claude/rules/
 #
-# mt#6391: a probe for this list, removed again once the observation is recorded.
-/.claude/.worktree-include-probe
+# mt#6393: a temporary probe. It points at an ignored file that already exists in the
+# main checkout, to see whether the app copies it into a new worktree. Removed after
+# the observation.
+/.minsky/silent-stretch-evaluations.jsonl.bak
