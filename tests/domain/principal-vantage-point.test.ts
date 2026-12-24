@@ -34,12 +34,11 @@
    the real files. */
 
 import { describe, test, expect } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { expectedOn, missingFrom, read, SHORT_TEXTS } from "./always-loaded-text";
 
 const REPO_ROOT = join(import.meta.dir, "../..");
-
-const read = (relPath: string): string => readFileSync(join(REPO_ROOT, relPath), "utf8") as string;
 
 /**
  * Whitespace-normalized read. The markers below are full clauses rather than short noun
@@ -86,33 +85,60 @@ const CHANNEL_KINDS_MARKER = "use ≥2 channels of DIFFERENT KINDS";
 // The reciprocal pointer into mt#4248's half — asking well is asking in terms he need not decode.
 const KNOWLEDGE_HALF_MARKER = "When you do ask, ask in terms he does not have to decode";
 
+// The short text says this in its own words. It does not state the narrowing conjunct or the floor
+// of two kinds of channel: those are held by the rule source and Cursor's copy, and of the floor it
+// keeps only that a negative holds for the channel searched.
+const SHORT_SOURCE_FOR_WHAT_HE_SEES =
+  "Eugene is a source for what only he can see: his screen, his accounts, tools he uses daily, what he meant.";
+const SHORT_EARLY = "Ask him that early,";
+const SHORT_COUNTER_CASE = "Never ask him what you can read yourself.";
+const SHORT_COST = "in a message you are writing anyway";
+const SHORT_WORDS = "in words he need not decode.";
+const SHORT_BOUNDED_NEGATIVE = '"Not found" holds only for the channel you searched';
+
 describe("the vantage-point guidance is present on every surface (mt#4259)", () => {
   for (const surface of VANTAGE_SURFACES) {
+    const missing = (long: string[], short: string[]): string[] =>
+      missingFrom(read(surface), expectedOn(surface, long, short));
+
     test(`${surface} states the inverted trigger and its narrowing conjunct`, () => {
-      const content = readFlat(surface);
-      expect(content).toContain(FIRST_TIER_MARKER);
-      expect(content).toContain(INDIRECT_MARKER);
+      expect(
+        missing([FIRST_TIER_MARKER, INDIRECT_MARKER], [SHORT_SOURCE_FOR_WHAT_HE_SEES, SHORT_EARLY])
+      ).toEqual([]);
     });
 
     test(`${surface} states the counter-case that keeps the trigger narrow`, () => {
-      expect(readFlat(surface)).toContain(COUNTER_CASE_MARKER);
+      expect(missing([COUNTER_CASE_MARKER], [SHORT_COUNTER_CASE])).toEqual([]);
     });
 
     test(`${surface} argues from cost, and does not require the agent to be blocked`, () => {
-      const content = readFlat(surface);
-      expect(content).toContain(ASYMMETRY_MARKER);
-      expect(content).toContain(NOT_DEFERRAL_MARKER);
+      expect(missing([ASYMMETRY_MARKER, NOT_DEFERRAL_MARKER], [SHORT_COST])).toEqual([]);
     });
 
     test(`${surface} states the multi-channel floor for a decision-licensing negative`, () => {
-      expect(readFlat(surface)).toContain(CHANNEL_KINDS_MARKER);
+      expect(missing([CHANNEL_KINDS_MARKER], [SHORT_BOUNDED_NEGATIVE])).toEqual([]);
     });
 
     test(`${surface} routes back to the knowledge half when the probe is a question`, () => {
       // mt#4248 ships the state half of this model and forward-references this one. The
       // reciprocal pointer has to exist too: an agent that reaches him without the knowledge
       // model asks in terms he must decode, which reproduces the root from the other side.
-      expect(readFlat(surface)).toContain(KNOWLEDGE_HALF_MARKER);
+      expect(missing([KNOWLEDGE_HALF_MARKER], [SHORT_WORDS])).toEqual([]);
+    });
+  }
+
+  for (const [name, text] of SHORT_TEXTS) {
+    test(`${name} states who to ask, when, what not to ask and in which words`, () => {
+      expect(
+        missingFrom(text, [
+          SHORT_SOURCE_FOR_WHAT_HE_SEES,
+          SHORT_EARLY,
+          SHORT_COUNTER_CASE,
+          SHORT_COST,
+          SHORT_WORDS,
+          SHORT_BOUNDED_NEGATIVE,
+        ])
+      ).toEqual([]);
     });
   }
 });
@@ -125,21 +151,44 @@ const CANNOT_FAIL_MARKER =
   'A modality mismatch returns "not found" whether or not the thing exists';
 const FALSIFIER_MARKER = "The falsifier for a rendered behaviour is a rendering";
 
+// The short text carries the check in one sentence and no worked example: the example is held by
+// the rule source and Cursor's copy. What the short text names for this work is a skill.
+const SHORT_MODALITY = "First ask whether that channel could show this kind of thing at all.";
+const SHORT_MODALITY_POINTER =
+  "rule something out, conclude from a silent log or an empty field, say what your own script sends out, or say who decided something | /check-premise |";
+
 describe("the modality-match rule is present on every surface (mt#4259)", () => {
   for (const surface of MODALITY_SURFACES) {
+    const missing = (long: string[], short: string[]): string[] =>
+      missingFrom(read(surface), expectedOn(surface, long, short));
+
     test(`${surface} states the check and why a mismatch carries no information`, () => {
-      const content = readFlat(surface);
-      expect(content).toContain(MODALITY_MARKER);
-      expect(content).toContain(CANNOT_FAIL_MARKER);
+      expect(
+        missing([MODALITY_MARKER, CANNOT_FAIL_MARKER], [SHORT_MODALITY, SHORT_BOUNDED_NEGATIVE])
+      ).toEqual([]);
     });
 
     test(`${surface} carries the worked example, not just the principle`, () => {
-      const content = readFlat(surface);
       // A VISUAL subject probed by a TEXT search — both halves, or the example proves nothing.
-      expect(content).toContain("a VISUAL behaviour");
-      expect(content).toContain("TEXT search for a rendered artifact");
-      expect(content).toContain("`strings`");
-      expect(content).toContain(FALSIFIER_MARKER);
+      expect(
+        missing(
+          [
+            "a VISUAL behaviour",
+            "TEXT search for a rendered artifact",
+            "`strings`",
+            FALSIFIER_MARKER,
+          ],
+          [SHORT_MODALITY_POINTER]
+        )
+      ).toEqual([]);
+    });
+  }
+
+  for (const [name, text] of SHORT_TEXTS) {
+    test(`${name} states the check and names where to go for it`, () => {
+      expect(
+        missingFrom(text, [SHORT_MODALITY, SHORT_BOUNDED_NEGATIVE, SHORT_MODALITY_POINTER])
+      ).toEqual([]);
     });
   }
 });
