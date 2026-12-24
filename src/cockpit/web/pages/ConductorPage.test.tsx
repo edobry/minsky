@@ -6,9 +6,10 @@ import { ConductorPage as Page } from "./ConductorPage";
 import type { ClaudeFetch } from "../lib/conductor-claude";
 import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 
-// Isolate the local Codex integration unless a test provides its own source.
+// Isolate the local Codex integration unless a test provides its own source. These tests are
+// about the calculators, so the plan view above them is left out; it has its own tests.
 function ConductorPage(props: ComponentProps<typeof Page>) {
-  return <Page loadCodex={null} {...props} />;
+  return <Page loadCodex={null} loadPlan={null} {...props} />;
 }
 
 function renderPage(page: ReactElement) {
