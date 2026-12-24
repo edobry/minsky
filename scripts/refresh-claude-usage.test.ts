@@ -55,7 +55,7 @@ const LOAD_SOURCE = `const { runRefresh } = await import(${JSON.stringify(TOOL)}
 
 // The fake client: `auth status` signs in; usage behaves per the `mode` file.
 const FAKE = `
-import { appendFileSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 const h = process.env.HOME;
 appendFileSync(h + "/launches", "1\\n");
 const argv = process.argv.slice(2);
@@ -117,8 +117,12 @@ const result = { type: "result", subtype: "success", is_error: false, num_turns:
   local_command: "usage", result: "${PRIVATE}", session_id: "${PRIVATE}" };
 if (mode === "drift") { delete result.local_command; result.localCommand = "usage"; }
 console.log(JSON.stringify(result));
-// "linger:<ms>": the result is complete, then the client is slow to exit.
-if (mode.startsWith("linger:")) await Bun.sleep(Number(mode.slice(7)));
+// "linger": the result is complete, then the client does not exit until it is let go. The end of
+// the wait is there only so that no client outlives a test that went wrong.
+if (mode === "linger") {
+  const giveUpAt = performance.now() + 30000;
+  while (!existsSync(h + "/let-go") && performance.now() < giveUpAt) await Bun.sleep(5);
+}
 process.exit(mode === "nonzero" ? 3 : 0);
 `;
 
@@ -185,11 +189,71 @@ interface RunOptions {
   usageMs?: number;
   exitGraceMs?: number;
   /**
+   * When the `usageMs` deadline passes: once the checker has taken the client's first output, or
+   * never. Left out, the real clock decides.
+   */
+  usageEnds?: "after-output" | "never";
+  /**
+   * When the `exitGraceMs` deadline passes: as soon as the grace begins, or never, and then the
+   * client is let go as the grace begins. Left out, the real clock decides.
+   */
+  graceEnds?: "at-once" | "never";
+  /**
    * Run as Ops does: from the source file, with the entry point's own default deadlines.
    * Every other run loads the built checker and injects its deadlines.
    */
   productionLimits?: boolean;
   env?: Record<string, string>;
+}
+/**
+ * For a child whose deadlines pass on an event: `armHeld` keeps a timer that is one of them from
+ * running by the clock, and says whether it did. A timer with any other delay stays real.
+ */
+function heldDeadlines(opts: RunOptions): string {
+  return `
+const usageEnds = ${JSON.stringify(opts.usageEnds ?? null)};
+const graceEnds = ${JSON.stringify(opts.graceEnds ?? null)};
+const realClearTimeout = globalThis.clearTimeout;
+const afterOutput = new Map();
+globalThis.clearTimeout = (handle) => {
+  afterOutput.delete(handle);
+  realClearTimeout(handle);
+};
+const placeholder = () => realSetTimeout(() => {}, 60_000);
+function armHeld(fn, ms) {
+  if (usageEnds !== null && ms === ${opts.usageMs}) {
+    const handle = placeholder();
+    if (usageEnds === "after-output") afterOutput.set(handle, fn);
+    return handle;
+  }
+  if (graceEnds !== null && ms === ${opts.exitGraceMs}) {
+    if (graceEnds === "at-once") return realSetTimeout(fn, 0);
+    writeFileSync(process.env.HOME + "/let-go", "");
+    return placeholder();
+  }
+  return null;
+}
+// The code after a yield runs when the checker asks for more, so it has taken the chunk by then.
+const realSpawn = Bun.spawn;
+Bun.spawn = (...args) => {
+  const child = realSpawn(...args);
+  const stdout = (async function* () {
+    for await (const chunk of child.stdout) {
+      yield chunk;
+      for (const [handle, fn] of [...afterOutput]) {
+        clearTimeout(handle);
+        fn();
+      }
+    }
+  })();
+  return new Proxy(child, {
+    get(target, key) {
+      if (key === "stdout") return stdout;
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+};`;
 }
 // The child that runs the imported entry point with an isolated HOME and an
 // injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
@@ -211,13 +275,14 @@ const { runRefresh } = await import(
   // Every timer the helper arms is appended to HOME/timers before it runs as usual:
   // the client deadlines are the only timers it sets, so this observes the deadline
   // the command boundary actually used.
+  const held = opts.usageEnds !== undefined || opts.graceEnds !== undefined;
   const snippet = `
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 ${SHIFT_CLOCK}${load}
-const realSetTimeout = globalThis.setTimeout;
+const realSetTimeout = globalThis.setTimeout;${held ? heldDeadlines(opts) : ""}
 globalThis.setTimeout = ((fn, ms, ...rest) => {
   appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
-  return realSetTimeout(fn, ms, ...rest);
+  return ${held ? "armHeld(fn, ms) ?? " : ""}realSetTimeout(fn, ms, ...rest);
 });
 const args = JSON.parse(process.argv[1]);
 await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});`;
@@ -328,9 +393,9 @@ function enterEnabledHome() {
   }
 }
 
-// Runs whose client waits on real time. Each has a HOME of its own and is started before the
-// first test, so these waits overlap the other tests instead of adding up. The clocks and
-// deadlines are real, and nothing depends on which test runs first.
+// Runs whose client waits. Each has a HOME of its own and is started before the first test, so
+// these waits overlap the other tests instead of adding up, and nothing depends on which test runs
+// first.
 interface Ahead {
   arrange: () => Promise<Run>;
   begun?: { home: string; result: Promise<Run> };
@@ -599,22 +664,16 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
   });
 });
 
-// The usage deadline must leave room for the fake client to start and print while the other
-// early runs start too, under a loaded parallel suite. Measured on 16 cores, that took up to
-// 0.25 s with one copy of this file and 0.87 s with four; CI has four cores. Each linger starts
-// after the output and is still past that deadline, so the exit-grace phase is what decides
-// every case that uses these: the first ends inside the wide grace, the second after the narrow.
-const SLOW_USAGE_MS = 5_000;
-const LINGER_INSIDE_MS = 5_250;
-const WIDE_GRACE_MS = 6_000;
-const LINGER_PAST_MS = 9_000;
-const NARROW_GRACE_MS = 500;
-
-// Scaled stand-ins for the prior first-output cutoff and the derived one: the client's first
-// output arrives after the narrow deadline and inside the wide one.
-const FIRST_OUTPUT_DELAY_MS = 1_500;
-const NARROW_USAGE_MS = 500;
+// The deadlines of the cases below. How long the fake client takes to start and print depends on
+// the machine, so where a case needs the output before a deadline, the deadline passes on an event
+// (`usageEnds`, `graceEnds`) and these numbers only tell the two deadlines apart.
 const WIDE_USAGE_MS = 6_000;
+const EXIT_GRACE_MS = 7_000;
+
+// A stand-in for the prior first-output cutoff: the client's first output arrives after it.
+const FIRST_OUTPUT_DELAY_MS = 1_500;
+// For a client that never prints: any deadline passes before its output, on any machine.
+const NARROW_USAGE_MS = 500;
 
 describe("a client that is slow to produce its first output", () => {
   const outputInsideDeadline = ahead(() => {
@@ -623,7 +682,8 @@ describe("a client that is slow to produce its first output", () => {
     return start(["--tick", ...pinArgs()], {
       ops: true,
       usageMs: WIDE_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
+      usageEnds: "never",
+      exitGraceMs: EXIT_GRACE_MS,
     });
   });
   test("output after a narrow cutoff but inside the usage deadline refreshes", async () => {
@@ -634,14 +694,14 @@ describe("a client that is slow to produce its first output", () => {
 
   const outputPastDeadline = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
-    setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
+    setMode("hang");
     return start(["--tick", ...pinArgs()], {
       ops: true,
       usageMs: NARROW_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
+      exitGraceMs: EXIT_GRACE_MS,
     });
   });
-  test("the same delay past the usage deadline is a failed check, not a stopped checker", async () => {
+  test("no output by the usage deadline is a failed check, not a stopped checker", async () => {
     const tick = await outputPastDeadline();
     expect(tick.code).toBe(0);
     expect(ledger()).toMatchObject({
@@ -664,11 +724,11 @@ describe("a client that is slow to produce its first output", () => {
 
   const thirdSilentTimeout = ahead(() => {
     editLedger({ attempts: [], observedAt: 0, failures: 2, timeouts: 2 });
-    setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
+    setMode("hang");
     return start(["--tick", ...pinArgs()], {
       ops: true,
       usageMs: NARROW_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
+      exitGraceMs: EXIT_GRACE_MS,
     });
   });
   test("the third such timeout in a row stops the checker until a diagnosis", async () => {
@@ -683,9 +743,13 @@ describe("a client that is slow to produce its first output", () => {
 
   const timeoutWithOutput = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
-    // The result is printed at once and the client then outlives the deadline, with no grace.
-    setMode(`linger:${FIRST_OUTPUT_DELAY_MS}`);
-    return start(["--tick", ...pinArgs()], { ops: true, usageMs: NARROW_USAGE_MS });
+    // The deadline passes when the checker has the result; the client still runs, with no grace.
+    setMode("linger");
+    return start(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: WIDE_USAGE_MS,
+      usageEnds: "after-output",
+    });
   });
   test("a timeout after any output stops the checker at once", async () => {
     const tick = await timeoutWithOutput();
@@ -764,7 +828,8 @@ describe("the usage deadline at the command boundary", () => {
     return start(["--tick", ...pinArgs()], {
       ops: true,
       usageMs: WIDE_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
+      usageEnds: "never",
+      exitGraceMs: EXIT_GRACE_MS,
       env: { [REFRESH_USAGE_ENV]: String(REFRESH_DEADLINES.usageMs) },
     });
   });
@@ -942,17 +1007,18 @@ describe("the requirement survives failed, interrupted and foreign diagnoses", (
   });
 });
 
-// Late in the file only so that these overlapped waits are over by now; any order passes.
-// Run alone or early they wait out the whole deadline, past Bun's default 5 s limit, so each
-// case sets its own.
+// In every case the usage deadline passes when the checker has the result, while the client still
+// runs. The first client is let go as the grace begins; the second never, and the grace ends.
 describe("a client that is slow to exit after its result", () => {
   const exitsInsideGrace = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
-    setMode(`linger:${LINGER_INSIDE_MS}`);
+    setMode("linger");
     return start(["--tick", ...pinArgs()], {
       ops: true,
-      usageMs: SLOW_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
+      usageMs: WIDE_USAGE_MS,
+      usageEnds: "after-output",
+      exitGraceMs: EXIT_GRACE_MS,
+      graceEnds: "never",
     });
   });
   test("an exit inside the grace counts: the scheduled check refreshes", async () => {
@@ -963,11 +1029,13 @@ describe("a client that is slow to exit after its result", () => {
 
   const exitsPastGrace = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
-    setMode(`linger:${LINGER_PAST_MS}`);
+    setMode("linger");
     return start(["--tick", ...pinArgs()], {
       ops: true,
-      usageMs: SLOW_USAGE_MS,
-      exitGraceMs: NARROW_GRACE_MS,
+      usageMs: WIDE_USAGE_MS,
+      usageEnds: "after-output",
+      exitGraceMs: EXIT_GRACE_MS,
+      graceEnds: "at-once",
     });
   });
   test("no exit by the end of the grace halts as exit-delay, though the cache advanced", async () => {
@@ -983,8 +1051,13 @@ describe("a client that is slow to exit after its result", () => {
 
   const diagnosedInsideGrace = ahead(() => {
     haltedAfterSuccess();
-    setMode(`linger:${LINGER_INSIDE_MS}`);
-    return start(["--diagnose"], { usageMs: SLOW_USAGE_MS, exitGraceMs: WIDE_GRACE_MS });
+    setMode("linger");
+    return start(["--diagnose"], {
+      usageMs: WIDE_USAGE_MS,
+      usageEnds: "after-output",
+      exitGraceMs: EXIT_GRACE_MS,
+      graceEnds: "never",
+    });
   });
   test("a diagnosis that exits inside the grace is verified", async () => {
     const result = await diagnosedInsideGrace();

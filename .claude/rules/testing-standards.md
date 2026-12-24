@@ -136,6 +136,22 @@ with the clock shifted forward, which DETECTS violations rather than preventing 
 is ever wanted, the tractable slice is the decidable one: a defaulted clock parameter that a public
 entry point in the same file fails to thread (rule 2 above).
 
+### Real time never decides the result
+
+A test that waits 40 ms and then expects three calls fails on a slow machine, in a pull request that
+did not touch it. Wait for the event itself, or let the test move the clock:
+
+- `clock` and `pass()` from `src/mcp/test-support/fake-clock.ts`: Bun's fake timers. Real sockets and
+  imports go on working beside them.
+- `createVirtualTime()` from `src/utils/test-utils/virtual-time.ts`: for code that takes its timers
+  as a parameter.
+- `src/cockpit/web/test-utils/fake-clock.ts`: for components.
+
+Wait for the event the next line needs, not for an earlier one: a page is there before its board has
+drawn the link. A real limit may bound a wait that ends by an event. Raising a limit is no repair.
+`custom/no-real-time-verdict` refuses three of the shapes and cannot see the rest
+(`eslint-custom-rules.mdc`).
+
 ## Test Data
 
 - Use predictable, representative test data. Avoid `new Date()`, `Math.random()`, or anything that makes tests flaky. For dates specifically this is not just a flakiness concern — an absolute fixture compared against a real-clock window fails on a future date rather than intermittently. See §Testable Design → *The clock is injected, never read at the point of use* for the seam shape and the fixture-anchoring rule.

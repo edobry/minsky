@@ -8,6 +8,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import { withDeadline, DeadlineExceededError } from "./deadline";
+import { clock } from "../../../../src/mcp/test-support/fake-clock";
 
 describe("withDeadline (mt#2677)", () => {
   test("rejects with DeadlineExceededError within timeout+1s when the promise never settles", async () => {
@@ -38,9 +39,15 @@ describe("withDeadline (mt#2677)", () => {
 
   test("timeoutMs <= 0 rejects immediately without scheduling a timer", async () => {
     const neverSettles = new Promise<string>(() => {});
-    const start = performance.now();
-    await expect(withDeadline(neverSettles, 0)).rejects.toBeInstanceOf(DeadlineExceededError);
-    expect(performance.now() - start).toBeLessThan(100);
+    clock.useFakeTimers();
+    try {
+      // Nobody moves the clock, so a rejection that needed a timer would not come.
+      const rejected = withDeadline(neverSettles, 0);
+      expect(clock.getTimerCount()).toBe(0);
+      await expect(rejected).rejects.toBeInstanceOf(DeadlineExceededError);
+    } finally {
+      clock.useRealTimers();
+    }
   });
 
   test("a late resolution of an abandoned promise does not surface as an unhandled rejection", async () => {
