@@ -1,6 +1,6 @@
 /**
- * The repository's lint configuration refuses an import, in a module of the compile, of a package
- * that `packages/domain/package.json` does not declare (mt#6358).
+ * The repository's lint configuration refuses an import, in a module of the domain package or one
+ * the compile loads, of a package that its `package.json` does not declare (mt#6358, mt#6369).
  *
  * Runs ESLint with `eslint.config.js` itself on made-up source text, so that dropping or narrowing
  * that block fails here.
@@ -13,6 +13,8 @@ import { dirname, join, relative, resolve } from "path";
 const REPO = join(import.meta.dir, "..");
 const COMPILE_MODULE = "packages/domain/src/compile/made-up-module.ts";
 const RULES_MODULE = "packages/domain/src/rules/made-up-module.ts";
+/** A module of the domain package that loading the compile does not load. */
+const DOMAIN_MODULE = "packages/domain/src/session/made-up-module.ts";
 const EXTRANEOUS = "import/no-extraneous-dependencies";
 const UNRESOLVED = "import/no-unresolved";
 /** A linter start reads the whole configuration and its resolver. */
@@ -55,6 +57,24 @@ describe("the imports of the compile's modules", () => {
     async () => {
       expect(await importRules(importOf("js-yaml"))).toEqual([]);
       expect(await importRules(importOf("gray-matter"))).toEqual([]);
+    },
+    LINT_TIMEOUT_MS
+  );
+});
+
+describe("the imports of the domain package's other modules", () => {
+  test(
+    "a package that is installed but not declared is refused",
+    async () => {
+      expect(await importRules(importOf("commander"), DOMAIN_MODULE)).toEqual([EXTRANEOUS]);
+    },
+    LINT_TIMEOUT_MS
+  );
+
+  test(
+    "a declared package is accepted",
+    async () => {
+      expect(await importRules(importOf("drizzle-orm"), DOMAIN_MODULE)).toEqual([]);
     },
     LINT_TIMEOUT_MS
   );
