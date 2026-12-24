@@ -50,7 +50,12 @@ describe("just after a reset: pace unknown, no 5-hour level", () => {
     expect(view.tone).toBe("calm");
   });
   test("the pace is unknown with its reason", () => {
-    expect(row(view, "Pace").text).toBe(`Unknown: ${TOO_FEW}.`);
+    // Updating test expectation: the text was `Unknown: ${TOO_FEW}.` while the fixture's plan
+    // carried no `pacePerHourNow`. The read sends one for every plan with a line, so the fixture
+    // now does, and the plan's pace stands beside the measured pace, which is unknown here.
+    expect(row(view, "Pace").text).toBe(
+      `Unknown: ${TOO_FEW}. The plan's pace is 7.2% of the week an hour.`
+    );
     expect(row(view, "Pace").detail).toBe(
       `The shared week is 18% used; when it is used up is unknown: ${TOO_FEW}.`
     );

@@ -310,6 +310,8 @@ describe("buildPaceRead when something is missing", () => {
       state: "item",
       item: "choose-plan",
       ask: unknown("no-ask"),
+      // Added with the read's `askLink` (mt#6361): with no ask there is nothing to link.
+      askLink: unknown("no-ask"),
     });
     expect(payload.recentPlans).toEqual([]);
   });
@@ -342,7 +344,13 @@ describe("buildPaceRead when something is missing", () => {
       { level: "fable-week", state: "unknown", reason: HISTORY_UNAVAILABLE },
       { level: "five-hour", state: "unknown", reason: HISTORY_UNAVAILABLE },
     ]);
-    expect(payload.verdict).toEqual({ value: "unknown", reason: HISTORY_UNAVAILABLE });
+    // Updating test expectation (mt#6361): a verdict that cannot be given now carries a code
+    // beside its reason. It was `{ value: "unknown", reason }`.
+    expect(payload.verdict).toEqual({
+      value: "unknown",
+      code: "no-reading",
+      reason: HISTORY_UNAVAILABLE,
+    });
     expect(payload.endsFirst).toEqual(unknown(HISTORY_UNAVAILABLE));
   });
 
@@ -355,6 +363,9 @@ describe("buildPaceRead when something is missing", () => {
     });
   });
 });
+
+/** The fixtures name their ask by a short id, which is only a label: the read links none. */
+const SHORT_ID_NO_LINK = unknown("needs-the-ask-uuid");
 
 describe("buildPaceRead around a reset", () => {
   test("a fall of 49 does not reach the pace, and shows as an event of its own", () => {
@@ -523,6 +534,8 @@ describe("buildPaceRead around a reset", () => {
       state: "item",
       item: "press-reset",
       ask: known("ask#1"),
+      // Added with the read's `askLink` (mt#6361): a short id is a label, so no link is made.
+      askLink: SHORT_ID_NO_LINK,
     });
     expect(payload.verdict).toMatchObject({ value: "stopped-for-today", line: "stop-line" });
     // Used now, the reset gives back 60 x 0.5 = 30: new work stops again 30 points later, at 6
@@ -883,6 +896,8 @@ describe("buildPaceRead with more than one plan", () => {
       state: "item",
       item: "plan-ended",
       ask: known("ask#1"),
+      // Added with the read's `askLink` (mt#6361): a short id is a label, so no link is made.
+      askLink: SHORT_ID_NO_LINK,
     });
   });
 });

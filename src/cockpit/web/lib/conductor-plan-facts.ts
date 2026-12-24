@@ -30,13 +30,15 @@ export function lastReadAt(read: PaceRead): number | null {
   return times.length ? Math.max(...times) : null;
 }
 
-const TOO_OLD = "readings-too-old";
+/** The code of a verdict the read cannot give because the newest reading is too old. */
+const READING_OLD = "reading-old";
 /**
- * The read decides when a reading is too old to judge by: its verdict is then "unknown" for that
- * reason. A verdict that is unknown for another reason leaves fresh readings fresh.
+ * The read decides when a reading is too old to judge by: its verdict is then "unknown" with
+ * that code. The reason is not looked at, and a verdict that is unknown for another cause leaves
+ * fresh readings fresh.
  */
 export const isOld = (read: PaceRead) =>
-  read.verdict.value === "unknown" && read.verdict.reason === TOO_OLD;
+  read.verdict.value === "unknown" && read.verdict.code === READING_OLD;
 
 /** False only when the read says no plan is set. */
 export const planIsSet = (read: PaceRead) =>
