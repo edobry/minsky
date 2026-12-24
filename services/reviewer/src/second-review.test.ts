@@ -54,7 +54,7 @@ describe("decideSecondReview", () => {
     expect(decideSecondReview(question())).toEqual({ run: true, risk: RISK });
   });
 
-  test.each([
+  test.each<[string, "not-approving"]>([
     ["REQUEST_CHANGES", "not-approving"],
     ["COMMENT", "not-approving"],
   ])("a first review that posts %s is not followed by one", (event, why) => {
@@ -160,7 +160,7 @@ describe("what the pull request shows", () => {
     expect(secondReviewAlreadyPassedLine(HEAD)).toContain("already ran and found nothing blocking");
   });
 
-  test.each([
+  test.each<[string, SecondReviewOutcome]>([
     [APPROVE, "approved"],
     ["REQUEST_CHANGES", CHANGES_REQUESTED],
     ["COMMENT", "comment"],
