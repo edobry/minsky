@@ -116,7 +116,13 @@ export function ConductorPlanPicture({
                 width={x(to) - x(from)}
                 height={y(keptAbove) - y(100)}
               />
-              <text className="fill-muted-foreground text-[11px]" x={x(from) + 6} y={y(100) + 13}>
+              {/* Written in the half of the week the "now" line is not in, so the line misses it. */}
+              <text
+                className="fill-muted-foreground text-[11px]"
+                x={now < (from + to) / 2 ? x(to) - 6 : x(from) + 6}
+                y={y(100) + 13}
+                textAnchor={now < (from + to) / 2 ? "end" : "start"}
+              >
                 kept for your own use
               </text>
               <line
