@@ -812,6 +812,42 @@ describe("image names that installations on one Mac share", () => {
     expect(docker.changes).toEqual([]);
   });
 
+  test("a record without marks keeps a name that carries another installation's mark", () => {
+    const docker = new PretendDocker();
+    // Written by the older `install`. The names disappeared, and another installation made them.
+    docker.files.set(`${first.home}/install.json`, JSON.stringify({ profile: first.profile }));
+    docker.files.set(`${first.home}/images`, firstNames.join("\n"));
+    install(docker, second);
+    remove(docker, first, "--execute");
+    expect(names(docker)).toEqual(firstNames);
+    remove(docker, second, "--execute");
+    expect(every(docker)).toEqual([]);
+  });
+
+  test("deletes nothing when Docker does not say which marks there are", () => {
+    const docker = new PretendDocker();
+    install(docker, first);
+    const before = every(docker);
+    const mac = docker.mac();
+    const silent: Mac = {
+      ...mac,
+      read: (argv, input) => {
+        const text = argv.join(" ");
+        const aboutMarks = text.includes("--format={{.Repository}}") || text.includes("-by-");
+        return text.startsWith("docker image ls") && aboutMarks ? undefined : mac.read(argv, input);
+      },
+    };
+    const command = ["remove", ...at(first), "--execute"];
+    expect(() =>
+      main(
+        command,
+        () => {},
+        () => silent
+      )
+    ).toThrow("Docker does not answer");
+    expect(every(docker)).toEqual(before);
+  });
+
   test("a record from before names were marked counts them as its own", () => {
     const docker = new PretendDocker();
     docker.files.set(`${first.home}/install.json`, JSON.stringify({ profile: first.profile }));

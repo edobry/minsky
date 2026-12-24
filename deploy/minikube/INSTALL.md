@@ -145,8 +145,10 @@ marks of that name. An installation whose mark is gone leaves the name. `remove`
 with its names, and the plan lists what goes and what stays.
 
 **How an older record is read:** a record written by an older `install` lists names without a mark.
-`remove` counts such a name as made by that installation, as before, also when somebody else made
-it again. A record from before `install` noted whose a name is counts all its names as its own.
+`remove` counts such a name as made by that installation, as before, unless the name carries a mark:
+then another installation made it anew, and it stays. A name that was made again by hand, or by an
+older `install`, carries no mark and is deleted. A record from before `install` noted whose a name is
+counts all its names as its own, under the same rule.
 
 **After a removal with an older checkout:** it can leave the file `images-found` in the private
 folder. The next `install` into that folder deletes it and says so.

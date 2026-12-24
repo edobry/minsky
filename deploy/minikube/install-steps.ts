@@ -278,30 +278,43 @@ function oldImages(mac: Mac, settings: Settings): Step {
 
 export const listed = (mac: Mac, path: string) => mac.file(path)?.split("\n").filter(Boolean) ?? [];
 
-/** Whether Docker has this name. No answer counts as no. */
-const hasName = (mac: Mac, name: string) =>
-  Boolean(mac.read(["docker", "image", "ls", "--quiet", name]));
+/** A question about images. No answer is not "none": a guess here would decide what is deleted. */
+function imageList(mac: Mac, ...args: string[]): string {
+  const answer = mac.read(["docker", "image", "ls", ...args]);
+  if (answer === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
+  return answer;
+}
+const hasName = (mac: Mac, name: string) => imageList(mac, "--quiet", name) !== "";
+
+/** Every installation's marks on this name. */
+const marksOn = (mac: Mac, name: string) =>
+  imageList(mac, "--format={{.Repository}}:{{.Tag}}")
+    .split("\n")
+    .map((line) => (line.startsWith(LIBRARY) ? line : `${LIBRARY}${line}`))
+    .filter((line) => line.startsWith(`${name}${MARK}`));
 
 /**
  * Whether a name that the record lists as made is still the one that was made then. The content
  * cannot show that, because the name is derived from it. But whoever makes a name that is not
- * there takes the marks of others away. A name noted without a mark counts as made.
+ * there takes the marks of others away and leaves its own. A name noted without a mark therefore
+ * counts as made only while nobody's mark is on it.
  */
 function stillOwn(mac: Mac, noted: string[], name: string) {
-  const marks = noted.filter((line) => line.startsWith(`${name}${MARK}`));
-  return marks.length === 0 || marks.some((mark) => hasName(mac, mark));
+  const there = marksOn(mac, name);
+  const own = noted.filter((line) => line.startsWith(`${name}${MARK}`));
+  return own.length ? own.some((mark) => there.includes(mark)) : there.length === 0;
 }
 
 /** What the record of the names says today: what `remove` deletes and what it keeps. */
 export function notedNames(mac: Mac, { images, foundImages }: ReturnType<typeof paths>) {
   const noted = listed(mac, images);
-  const there = (name: string) => mac.read(["docker", "image", "ls", "--quiet", name]) !== "";
-  const names = noted.filter((line) => !line.includes(MARK) && there(line));
+  const names = noted.filter((line) => !line.includes(MARK) && hasName(mac, line));
+  const made = names.filter((name) => stillOwn(mac, noted, name));
   return {
-    made: names.filter((name) => stillOwn(mac, noted, name)),
-    marks: noted.filter((line) => line.includes(MARK) && there(line)),
-    madeAgain: names.filter((name) => !stillOwn(mac, noted, name)),
-    found: listed(mac, foundImages).filter((name) => !noted.includes(name) && there(name)),
+    made,
+    marks: noted.filter((line) => line.includes(MARK) && hasName(mac, line)),
+    madeAgain: names.filter((name) => !made.includes(name)),
+    found: listed(mac, foundImages).filter((name) => !noted.includes(name) && hasName(mac, name)),
   };
 }
 
@@ -315,10 +328,8 @@ function noteName(
   name: string,
   image: string
 ) {
-  const there = mac.read(["docker", "image", "ls", "--quiet", name]);
-  if (there === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
   const noted = listed(mac, images);
-  if (there) {
+  if (hasName(mac, name)) {
     // A name that is there on a repeated run can be the one that this installation made.
     if (noted.includes(name) && stillOwn(mac, noted, name)) return;
     mac.write(foundImages, [...new Set([...listed(mac, foundImages), name])].join("\n"));
@@ -329,12 +340,7 @@ function noteName(
   mac.write(images, [...others, name, mark].join("\n"));
   // Before the name itself, so that a command that is cut off leaves no name without its mark.
   mac.act(["docker", "tag", image, mark]);
-  const all = mac.read(["docker", "image", "ls", "--format={{.Repository}}:{{.Tag}}"]);
-  if (all === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
-  const stale = all
-    .split("\n")
-    .map((line) => (line.startsWith(LIBRARY) ? line : `${LIBRARY}${line}`))
-    .filter((line) => line.startsWith(`${name}${MARK}`) && line !== mark);
+  const stale = marksOn(mac, name).filter((other) => other !== mark);
   if (stale.length) mac.act(["docker", "image", "rm", ...stale]);
 }
 
