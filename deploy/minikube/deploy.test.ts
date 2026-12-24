@@ -261,26 +261,23 @@ test("the manifest holds one Deployment and nothing of the database", () => {
   expect(imageOf(manifest.spec.template.spec)).toBe("ghcr.io/edobry/minsky:main-1");
 });
 
-test("only the init container of the Reviewer gets the login for migrations", () => {
-  const pod = renderService("reviewer", NEW).spec.template.spec;
-  const [migrate] = pod.initContainers ?? [];
-  expect(JSON.stringify(migrate)).toContain('"name":"migrate-env"');
-  expect(JSON.stringify(pod.containers)).not.toContain("migrate");
-  expect(renderService("ops", NEW).spec.template.spec.initContainers).toBeUndefined();
+test.each(["reviewer", "ops"] as const)("the pod of %s has no login that changes tables", (app) => {
+  expect(JSON.stringify(renderService(app, NEW))).not.toMatch(/migrate-env|migrate-db-tls/);
 });
 
-test("the Reviewer's pod applies the schema first and then fetches claude", () => {
+test("the Reviewer's pod fetches claude first and then only compares its schema", () => {
   const pod = renderService("reviewer", NEW).spec.template.spec;
-  const [first, second, ...more] = pod.initContainers ?? [];
-  expect([first.name, second.name, more.length]).toEqual(["migrate", "prepare", 0]);
+  const [prepare, ...more] = pod.initContainers ?? [];
+  expect([prepare.name, more.length]).toEqual(["prepare", 0]);
   const [reviewer] = pod.containers;
   const volumes = new Set(pod.volumes?.map(({ name }) => name));
-  for (const container of [first, second, reviewer]) {
+  for (const container of [prepare, reviewer]) {
     expect(container).toMatchObject({ image: NEW, securityContext: reviewer.securityContext });
     for (const { name } of container.volumeMounts ?? []) expect(volumes).toContain(name);
   }
-  expect(second.command).toContain("services/reviewer/src/pod-start.ts");
-  expect(JSON.stringify(second)).not.toMatch(/secretKeyRef|migrate-|-state|db-tls/);
+  expect(prepare.command).toContain("services/reviewer/src/pod-start.ts");
+  expect(JSON.stringify(prepare)).not.toMatch(/secretKeyRef|-state|db-tls/);
+  expect(reviewer.env).toContainEqual({ name: "MINSKY_REVIEWER_MIGRATIONS", value: "verify" });
 });
 
 test("the Reviewer goes on hold before it is stopped, and may finish a 30-minute review", () => {

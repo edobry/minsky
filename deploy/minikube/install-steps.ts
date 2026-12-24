@@ -53,7 +53,7 @@ export const LOGINS = [
   "minsky_backup",
 ] as const;
 export type Login = (typeof LOGINS)[number];
-/** `migrate` belongs to the Reviewer's first container, which applies its migrations. */
+/** `migrate` belongs to the Jobs that apply database changes (`migration-job.ts`). */
 const APPS = { reviewer: "minsky_reviewer", ops: "minsky_ops", migrate: "minsky_migrate" } as const;
 const REVIEWER_ENV = "reviewer-env";
 const URL_KEY = "MINSKY_PERSISTENCE_POSTGRES_URL";

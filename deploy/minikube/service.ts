@@ -4,11 +4,13 @@
  * `bun service.ts --service reviewer --image ghcr.io/edobry/minsky-reviewer:main-...`
  *
  * With `--trial` it prints what must succeed first instead: the Job of `trial.ts` and its
- * network rules. A tool that applies manifests from Git applies the two one after the other.
+ * network rules. With `--migrate` it prints what must succeed after that: the Job of
+ * `migration-job.ts`. A tool that applies manifests from Git applies the three in that order.
  * The database is not in them, so nothing that applies them can touch the database's objects.
  */
 import { parseArgs } from "node:util";
 import { migration } from "./migration";
+import { migrationStep } from "./migration-job";
 import { trial } from "./trial";
 
 export type ServiceName = "reviewer" | "ops";
@@ -83,10 +85,13 @@ if (import.meta.main) {
     options: {
       ...{ service: { type: "string" }, image: { type: "string", default: "" } },
       trial: { type: "boolean", default: false },
+      migrate: { type: "boolean", default: false },
     },
   });
   const service = serviceName(values.service);
   const manifest = renderService(service, values.image);
-  const printed = values.trial ? trial(service, manifest) : manifest;
+  if (values.trial && values.migrate) throw new Error("--trial and --migrate are two steps");
+  const step = values.trial ? trial : values.migrate ? migrationStep : undefined;
+  const printed = step ? step(service, manifest) : manifest;
   await Bun.write(Bun.stdout, `${JSON.stringify(printed, null, 2)}\n`);
 }

@@ -22,7 +22,10 @@ export const HEALTH = {
  * Seconds for the network rules to take effect, for a version to answer, and for an image of
  * 800 to 900 MB to arrive. The last two are what `deploy.ts` allows.
  */
-const [RULES, START, PULL] = [60, 180, 1200];
+export const [RULES, START, PULL] = [60, 180, 1200];
+/** Where the database is, for `waitProgram` in a pod without the start guard. */
+export const ADDRESS =
+  "const url=new URL(process.env.MINSKY_PERSISTENCE_POSTGRES_URL),host=url.hostname,port=url.port||5432;";
 const DATABASE = { matchLabels: { app: "postgres" } };
 
 const off = (...names: string[]): Record<string, string> =>
@@ -46,7 +49,7 @@ export const TRIAL_SETTINGS: Record<ServiceName, Record<string, string>> = {
       "REVIEWER_EXCLUSIVE_SUBSCRIPTION",
       "MINSKY_AUTO_MIGRATE"
     ),
-    // The init container of the real pod applies what is pending. Here it is only named.
+    // The Job after the trial applies what is pending (`migration-job.ts`). Here it is only named.
     MINSKY_REVIEWER_MIGRATIONS: "report",
   },
   ops: off(
@@ -79,7 +82,7 @@ const isOptional = (valueFrom: unknown) =>
   true;
 
 export function trialPod(service: ServiceName, manifest: Deployment) {
-  // Without the init containers: they apply migrations and prepare the service's own claims.
+  // Without the init container: it prepares the service's own claims.
   const { initContainers, ...spec } = manifest.spec.template.spec;
   const { startupProbe, readinessProbe, livenessProbe, lifecycle, ...rest } = spec.containers[0];
   const settings = TRIAL_SETTINGS[service];
@@ -112,11 +115,11 @@ export function trialPod(service: ServiceName, manifest: Deployment) {
 }
 
 /**
- * Adds to the namespace's "deny everything": the service's trial pod reaches the database and
- * name lookup. Named per service, so that no two tool steps own the same rule.
+ * Adds to the namespace's "deny everything": the pods with these labels reach the database and
+ * name lookup. Named per service and step, so that no two tool steps own the same rule.
  */
-export function trialPolicies(service: ServiceName) {
-  const trial = { matchLabels: { [TRIAL_LABEL]: service } };
+export function databasePolicies(prefix: string, labels: Record<string, string>) {
+  const pods = { matchLabels: labels };
   const database = [{ port: 5432, protocol: "TCP" }];
   const names = {
     namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kube-system" } },
@@ -129,22 +132,24 @@ export function trialPolicies(service: ServiceName) {
     spec,
   });
   const items = [
-    policy(`${service}-trial`, {
-      podSelector: trial,
+    policy(prefix, {
+      podSelector: pods,
       policyTypes: ["Ingress", "Egress"],
       egress: [
         { to: [{ podSelector: DATABASE }], ports: database },
         { to: [names], ports: ["UDP", "TCP"].map((protocol) => ({ port: 53, protocol })) },
       ],
     }),
-    policy(`${service}-trial-database`, {
+    policy(`${prefix}-database`, {
       podSelector: DATABASE,
       policyTypes: ["Ingress"],
-      ingress: [{ from: [{ podSelector: trial }], ports: database }],
+      ingress: [{ from: [{ podSelector: pods }], ports: database }],
     }),
   ];
   return { apiVersion: "v1", kind: "List", items };
 }
+export const trialPolicies = (service: ServiceName) =>
+  databasePolicies(`${service}-trial`, { [TRIAL_LABEL]: service });
 
 /**
  * What the Job runs instead of the version's command: it waits for the database, which also
@@ -159,11 +164,9 @@ export function trialProgram(
   command: string[],
   [rules, start] = [RULES, START]
 ) {
-  const database =
-    "const url=new URL(process.env.MINSKY_PERSISTENCE_POSTGRES_URL),host=url.hostname,port=url.port||5432;";
   return `
  import {connect} from "node:net";
- {${waitProgram(rules, database, 2)}
+ {${waitProgram(rules, ADDRESS, 2)}
  }
  const version=Bun.spawn(${JSON.stringify(command)},{stdin:"ignore",stdout:"inherit",stderr:"inherit"});
  let over=false;
@@ -219,12 +222,13 @@ export function trialJob(service: ServiceName, manifest: Deployment) {
   };
 }
 
-/** What is applied before a version may replace the running one: the rules, then the Job. */
-export function trial(service: ServiceName, manifest: Deployment) {
+/** The objects of one step as a tool applies them: in the namespace of the service. */
+export function listed<T extends { metadata: object }>(manifest: Deployment, objects: T[]) {
   const { namespace } = manifest.metadata;
-  const items = [...trialPolicies(service).items, trialJob(service, manifest)].map((item) => ({
-    ...item,
-    metadata: { ...item.metadata, namespace },
-  }));
+  const items = objects.map((item) => ({ ...item, metadata: { ...item.metadata, namespace } }));
   return { apiVersion: "v1", kind: "List", items };
 }
+
+/** What is applied before a version may replace the running one: the rules, then the Job. */
+export const trial = (service: ServiceName, manifest: Deployment) =>
+  listed(manifest, [...trialPolicies(service).items, trialJob(service, manifest)]);
