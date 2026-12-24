@@ -578,7 +578,9 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
 - **Forecast times** are ranges. A range whose slow end does not come before
   the level renews is written "not before" its earliest time. The page says
   which week level runs out first only when its range ends before the other's
-  begins.
+  begins. When the plan aims to have that level used up by a time, and the
+  whole range lies before or after it, the verdict says how much earlier or
+  later.
 
 ## Promotions and reset grants
 
