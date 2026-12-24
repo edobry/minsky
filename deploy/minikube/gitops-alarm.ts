@@ -48,6 +48,11 @@ const LONGEST = 600;
 
 const NOT_FOLLOWING = "Minsky: the cluster is not following Minsky-Infra";
 const REFUSED = "Minsky: a new version was refused";
+const UNSIGNED = "Minsky: a commit of Minsky-Infra was refused";
+/** Flux's reason for a commit whose signature it does not accept. */
+const BAD_SIGNATURE = "InvalidCommitSignature";
+/** Flux's reasons for not having verified a commit: its signature, or a key list it cannot read. */
+const UNVERIFIED = [BAD_SIGNATURE, "VerificationError"];
 const BY_HAND = "Minsky: the cluster was changed by hand";
 const AGAIN = "Minsky: the cluster follows Minsky-Infra again";
 
@@ -211,6 +216,44 @@ function refusedVersions(step: string, workloads: Thing[]): string[] {
 }
 
 /**
+ * A newest commit that Flux does not take over because of its signature, or a list of trusted
+ * keys that it cannot read. Flux takes only commits signed with a key in that list, and says
+ * either in the repository's condition SourceVerified.
+ */
+function unverified(source: Thing, applied: string | undefined): Finding | undefined {
+  const verified = condition(source, "SourceVerified");
+  const ready = condition(source, "Ready");
+  // Flux takes its own verdict away while it checks again. Ready carries the reason meanwhile.
+  const fromReady =
+    ready?.status === "False" && UNVERIFIED.includes(ready.reason ?? "") ? ready : undefined;
+  const verdict = verified?.status === "False" ? verified : fromReady;
+  if (!verdict) return undefined;
+  // What the last step applied runs. What was fetched last may never have come up.
+  const runs = `The cluster runs ${short(applied)}.`;
+  if (verdict.reason !== BAD_SIGNATURE)
+    return {
+      key: "trusted-keys",
+      title: NOT_FOLLOWING,
+      afterMs: 0,
+      text: `The cluster cannot check who signed the commits of Minsky-Infra, so it takes none over. Its list of trusted keys, the Secret trusted-keys, may be missing. ${runs} ${said(verdict)}`,
+    };
+  const commit = /commit '([0-9a-f]{7,40})'/.exec(verdict.message ?? "")?.[1];
+  return {
+    // The next refused commit is a new problem.
+    key: `signature:${commit ?? "unknown"}`,
+    title: UNSIGNED,
+    afterMs: 0,
+    text: [
+      `Flux refused ${commit ? `commit ${short(commit)}` : "the newest commit"} of Minsky-Infra because of its signature, so it is not taken over.`,
+      runs,
+      "Only a commit signed on the Mac is taken; a merge or an edit made on GitHub is not.",
+      "A signed commit on top from the Mac brings it back.",
+      said(verdict),
+    ].join(" "),
+  };
+}
+
+/**
  * What one reading says. Nothing here knows the time or what was said before: each finding
  * carries how long it must last. Anything that cannot be read is a finding, never "all fine".
  */
@@ -279,7 +322,10 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
 
   const fetched = source.status?.artifact?.revision;
   const fetching = condition(source, "Ready");
-  if (fetching?.status !== "True")
+  // A refused signature is its own problem and is said at once: one cause, one message.
+  const refusal = unverified(source, limits.at(-1)?.step.status?.lastAppliedRevision);
+  if (refusal) findings.push(refusal);
+  else if (fetching?.status !== "True")
     findings.push({
       key: "source",
       title: NOT_FOLLOWING,
