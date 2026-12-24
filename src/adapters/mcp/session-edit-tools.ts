@@ -10,7 +10,7 @@
  */
 import type { CommandMapper } from "../../mcp/command-mapper";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { ScopedRuleDelivery } from "@minsky/domain/session/scoped-rule-delivery";
 import { scopedRuleMapper } from "./scoped-rule-answer";
 
@@ -79,6 +79,8 @@ Block 3
 // ... existing code ...\`.
 Make sure it is clear what the edit should be, and where it should be applied.
 Make edits to a file in a single edit_file call instead of multiple edit_file calls to the same file. The apply model can handle many distinct edits at once.
+
+PROVIDER UNAVAILABLE: if the model provider refuses or lacks its key the call fails; use session_search_replace or session_write_file instead.
 
 FAIL-CLOSED (mt#2400): editing an EXISTING file with content that has NO '// ... existing code ...' marker is REFUSED, because it would silently overwrite the whole file. For an intentional full rewrite, use session_write_file, or pass fullReplace=true.
 
@@ -186,7 +188,7 @@ CHECK WHERE IT LANDED (mt#3071): the response reports \`changedRange\` ({origina
           log.error("Session file edit failed", {
             session: args.sessionId,
             path: args.path,
-            error: errorMessage,
+            error: getLoggableErrorSummary(error),
           });
 
           return createErrorResponse(errorMessage, undefined, {
