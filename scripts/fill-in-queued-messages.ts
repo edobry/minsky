@@ -3,12 +3,21 @@
  * Fills the messages the principal typed while a chat was working into chats that
  * were stored before the ingest read them (mt#5947).
  *
- * Such a message is an `attachment` line of type `queued_command`. Every line of a
- * chat is kept in `transcript_lines` with its place in the file, so the readable
- * transcript (`agent_transcripts.transcript`) can be given the line at its place:
- * after the nearest stored line that stands before it in the file. The turns are then
- * written again from the transcript. No turn changes its number: a chat where one
- * would is left alone and counted.
+ * Such a message is an `attachment` line of type `queued_command`. The readable
+ * transcript (`agent_transcripts.transcript`) is given the line at its place, and the
+ * turns are written again from the transcript. The place comes from one of two stores:
+ *
+ * - `transcript_lines` keeps every line with its place in the file: the line goes
+ *   after the nearest stored line that stands before it there.
+ * - A chat from before lines were captured has the line only in
+ *   `agent_transcript_attachments`, with the id of the line it follows (`parent_uuid`).
+ *   That chain is followed, through other attachment rows, to a line the transcript
+ *   holds, and the line goes after that one. Measured on 84 such lines in 15 chat
+ *   files: the chain led to the same line as the place in the file, every time.
+ *   A line whose chain reaches no stored line is counted and left out.
+ *
+ * No turn changes its number: a chat where one would is left alone and counted. A
+ * message sent after the chat's last answer becomes a new last turn.
  *
  * A dry run by default: it reads and reports numbers, nothing else. It prints no
  * text of any message and no chat id.
@@ -26,12 +35,8 @@
  * that chat's stored transcript once. Each turn that gains text loses its embedding
  * and is embedded again by the regular pass. Inserting a line in the middle shifts
  * the line numbers the Cockpit's context view uses for that chat.
- *
- * Not filled in: a queued line that is stored only in `agent_transcript_attachments`
- * (a chat whose lines were never captured) has no place among the others. Those are
- * counted.
  */
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
@@ -49,6 +54,7 @@ import { extractTurns } from "@minsky/domain/transcripts/turn-extractor";
 import { classifyWriteOutcome, writeStoredTurns } from "@minsky/domain/transcripts/turn-writer";
 
 const lines = transcriptLinesTable;
+const attachments = agentTranscriptAttachmentsTable;
 const ATTACHMENT = "attachment";
 const isQueuedLine = sql`${lines.line} -> 'attachment' ->> 'type' = ${QUEUED_COMMAND_ATTACHMENT_TYPE}`;
 
@@ -58,11 +64,31 @@ export interface PlacedLine {
   line: RawTurnLine;
 }
 
+/** A queued line as `agent_transcript_attachments` holds it. */
+export interface AttachedLine {
+  lineIndex: number;
+  /** The id of the line it follows in the chat. */
+  parentUuid: string | null;
+  line: RawTurnLine;
+}
+
+/** What `agent_transcript_attachments` holds of a chat, as far as placing needs it. */
+export interface AttachedLines {
+  /** The chat's `queued_command` rows, by anyone. */
+  queued: AttachedLine[];
+  /** For every attachment row of the chat: the line's id to the id of the line it follows. */
+  parents: ReadonlyMap<string, string | null>;
+}
+
 export interface ChatPlan {
   /** The transcript with the missing lines at their places. */
   transcript: RawTurnLine[];
   linesToInsert: number;
-  /** Turns whose user text is another one afterwards. */
+  /** Of those, the lines placed by the line they follow, for want of a place in the file. */
+  linesPlacedByParent: number;
+  /** His queued lines that neither store can place. Left out. */
+  linesWithoutPlace: number;
+  /** Turns whose user text is another one afterwards, a new last turn included. */
   turnsThatChange: number;
   /** False when a turn would change its number or its assistant side. Such a chat is left alone. */
   keepsItsTurns: boolean;
@@ -73,37 +99,79 @@ export interface ChatPlan {
 const uuidOf = (line: RawTurnLine): string | null =>
   typeof line.uuid === "string" ? line.uuid : null;
 
+const isHis = ({ line }: { line: RawTurnLine }): boolean => queuedPrincipalText(line) !== null;
+
+/** The stored line that a chain of parents leads to, as its index in `stored`, or null. */
+function anchorByParent(
+  parentUuid: string | null,
+  indexOf: ReadonlyMap<string, number>,
+  parents: ReadonlyMap<string, string | null>
+): number | null {
+  const visited = new Set<string>();
+  let uuid = parentUuid;
+  while (uuid !== null && !visited.has(uuid)) {
+    const index = indexOf.get(uuid);
+    if (index !== undefined) return index;
+    visited.add(uuid);
+    uuid = parents.get(uuid) ?? null;
+  }
+  return null;
+}
+
 /**
  * Where his queued lines go in a stored transcript.
  *
  * @param stored - `agent_transcripts.transcript` as it is.
- * @param places - For the stored kinds of line: `uuid` to its first place in the file.
+ * @param places - For the kinds of line the transcript holds: `uuid` to its first place in the file.
  * @param queued - The captured `queued_command` lines of the chat, by anyone.
+ * @param attached - What the attachments hold of the chat. A line that is also captured goes by its place.
  */
 export function planChat(
   stored: RawTurnLine[],
   places: ReadonlyMap<string, number>,
-  queued: PlacedLine[]
+  queued: PlacedLine[],
+  attached: AttachedLines = { queued: [], parents: new Map() }
 ): ChatPlan {
-  const held = new Set(stored.map(uuidOf));
-  const his = queued.filter(({ line }) => queuedPrincipalText(line) !== null);
-  const linesWithoutId = his.filter(({ line }) => uuidOf(line) === null).length;
-  const missing = new Map<string, PlacedLine>();
-  for (const entry of [...his].sort((a, b) => a.place - b.place)) {
-    const uuid = uuidOf(entry.line);
-    if (uuid !== null && !held.has(uuid) && !missing.has(uuid)) missing.set(uuid, entry);
-  }
+  const indexOf = new Map<string, number>();
+  stored.forEach((line, i) => {
+    const uuid = uuidOf(line);
+    if (uuid !== null && !indexOf.has(uuid)) indexOf.set(uuid, i);
+  });
+  const captured = queued.filter(isHis);
+  const onlyAttached = attached.queued.filter(isHis);
+  const linesWithoutId = [...captured, ...onlyAttached].filter(
+    ({ line }) => uuidOf(line) === null
+  ).length;
 
-  // Each missing line goes after the last stored line that stands before it in the file.
+  // Lines to insert, by the index of the stored line each one follows (-1: before all).
   const after = new Map<number, RawTurnLine[]>();
-  for (const { place, line } of missing.values()) {
+  const taken = new Set<string>();
+  const insertAfter = (anchor: number, line: RawTurnLine, uuid: string) => {
+    after.set(anchor, [...(after.get(anchor) ?? []), line]);
+    taken.add(uuid);
+  };
+
+  for (const { place, line } of [...captured].sort((a, b) => a.place - b.place)) {
+    const uuid = uuidOf(line);
+    if (uuid === null || indexOf.has(uuid) || taken.has(uuid)) continue;
     let anchor = -1;
     stored.forEach((other, i) => {
       const at = places.get(uuidOf(other) ?? "");
       if (at !== undefined && at < place) anchor = i;
     });
-    after.set(anchor, [...(after.get(anchor) ?? []), line]);
+    insertAfter(anchor, line, uuid);
   }
+  const placedByFile = taken.size;
+
+  let linesWithoutPlace = 0;
+  for (const { parentUuid, line } of [...onlyAttached].sort((a, b) => a.lineIndex - b.lineIndex)) {
+    const uuid = uuidOf(line);
+    if (uuid === null || indexOf.has(uuid) || taken.has(uuid)) continue;
+    const anchor = anchorByParent(parentUuid, indexOf, attached.parents);
+    if (anchor === null) linesWithoutPlace++;
+    else insertAfter(anchor, line, uuid);
+  }
+
   const transcript = [
     ...(after.get(-1) ?? []),
     ...stored.flatMap((line, i) => [line, ...(after.get(i) ?? [])]),
@@ -114,11 +182,18 @@ export function planChat(
   const sameSide = (i: number): boolean =>
     turns[i]?.assistantText === before[i]?.assistantText &&
     Bun.deepEquals(turns[i]?.toolCalls, before[i]?.toolCalls);
+  // A message sent after the last answer is a new last turn: it has no assistant side.
+  const added = turns.slice(before.length);
   return {
     transcript,
-    linesToInsert: missing.size,
+    linesToInsert: taken.size,
+    linesPlacedByParent: taken.size - placedByFile,
+    linesWithoutPlace,
     turnsThatChange: turns.filter((turn, i) => turn.userText !== before[i]?.userText).length,
-    keepsItsTurns: turns.length === before.length && turns.every((_, i) => sameSide(i)),
+    keepsItsTurns:
+      turns.length >= before.length &&
+      before.every((_, i) => sameSide(i)) &&
+      added.every((turn) => turn.assistantText === null && turn.toolCalls === null),
     linesWithoutId,
   };
 }
@@ -135,24 +210,32 @@ export interface FillInOptions {
 }
 
 export interface FillInReport {
-  /** Chats that hold a captured queued message of his. */
+  /** Chats that hold a queued message of his, in either store. */
   chatsWithHisQueuedLines: number;
   chatsToChange: number;
   linesToInsert: number;
+  /** Of `linesToInsert`: placed by the line they follow, in chats whose lines were not captured. */
+  linesPlacedByParent: number;
   turnsThatGainText: number;
   /** Chats left alone because a turn would change its number. */
   chatsLeftAlone: number;
   linesWithoutId: number;
-  /** His queued lines that only `agent_transcript_attachments` holds. Not filled in. */
-  linesOnlyInAttachments: number;
+  /** His queued lines that only the attachments hold and whose parents lead to no stored line. */
+  linesWithoutPlace: number;
   chatsChanged: number;
   chatsFailed: number;
 }
 
+/** What is stored of one chat: its transcript, the places of its lines, and its attachment rows' parents. */
 async function loadChat(
   db: PostgresJsDatabase,
-  chat: string
-): Promise<{ stored: RawTurnLine[]; places: Map<string, number> }> {
+  chat: string,
+  withParents: boolean
+): Promise<{
+  stored: RawTurnLine[];
+  places: Map<string, number>;
+  parents: Map<string, string | null>;
+}> {
   const [row] = await db
     .select({ transcript: agentTranscriptsTable.transcript })
     .from(agentTranscriptsTable)
@@ -164,13 +247,34 @@ async function loadChat(
       place: sql<number>`min(${lines.lineOrdinal})`,
     })
     .from(lines)
-    .where(and(eq(lines.agentSessionId, chat), inArray(lines.lineType, ["user", "assistant"])))
+    .where(
+      and(
+        eq(lines.agentSessionId, chat),
+        or(
+          inArray(lines.lineType, ["user", "assistant"]),
+          and(eq(lines.lineType, ATTACHMENT), isQueuedLine)
+        )
+      )
+    )
     .groupBy(sql`1`);
   const places = new Map<string, number>();
   for (const { uuid, place } of placed) if (uuid !== null) places.set(uuid, Number(place));
+
+  const parents = new Map<string, string | null>();
+  if (withParents) {
+    const rows = await db
+      .select({
+        uuid: sql<string | null>`${attachments.content} ->> 'uuid'`,
+        parentUuid: attachments.parentUuid,
+      })
+      .from(attachments)
+      .where(eq(attachments.agentSessionId, chat as ConversationId));
+    for (const { uuid, parentUuid } of rows) if (uuid !== null) parents.set(uuid, parentUuid);
+  }
   return {
     stored: Array.isArray(row?.transcript) ? (row.transcript as RawTurnLine[]) : [],
     places,
+    parents,
   };
 }
 
@@ -190,49 +294,62 @@ export async function fillInChats(
       )
     )
     .orderBy(asc(lines.agentSessionId), asc(lines.lineOrdinal));
-  const byChat = new Map<string, PlacedLine[]>();
-  const capturedIds = new Set<string>();
-  for (const { chat, place, line } of captured) {
-    const entry = { place, line: line as RawTurnLine };
-    if (queuedPrincipalText(entry.line) === null) continue;
-    byChat.set(chat, [...(byChat.get(chat) ?? []), entry]);
-    capturedIds.add(`${chat}\n${uuidOf(entry.line)}`);
-  }
-
-  const a = agentTranscriptAttachmentsTable;
-  const onlyAttached = await db
-    .select({ chat: a.agentSessionId, content: a.content })
-    .from(a)
+  const attachedRows = await db
+    .select({
+      chat: attachments.agentSessionId,
+      lineIndex: attachments.lineIndex,
+      parentUuid: attachments.parentUuid,
+      content: attachments.content,
+    })
+    .from(attachments)
     .where(
       and(
-        eq(a.attachmentType, QUEUED_COMMAND_ATTACHMENT_TYPE),
-        chats ? inArray(a.agentSessionId, chats as ConversationId[]) : undefined
+        eq(attachments.attachmentType, QUEUED_COMMAND_ATTACHMENT_TYPE),
+        chats ? inArray(attachments.agentSessionId, chats as ConversationId[]) : undefined
       )
     );
+
+  const byChat = new Map<string, { queued: PlacedLine[]; attached: AttachedLine[] }>();
+  const ofChat = (chat: string) => {
+    const entry = byChat.get(chat) ?? { queued: [], attached: [] };
+    byChat.set(chat, entry);
+    return entry;
+  };
+  for (const { chat, place, line } of captured) {
+    const entry = { place, line: line as RawTurnLine };
+    if (isHis(entry)) ofChat(chat).queued.push(entry);
+  }
+  for (const { chat, lineIndex, parentUuid, content } of attachedRows) {
+    const entry = { lineIndex, parentUuid, line: content as RawTurnLine };
+    if (isHis(entry)) ofChat(chat).attached.push(entry);
+  }
 
   const report: FillInReport = {
     chatsWithHisQueuedLines: byChat.size,
     chatsToChange: 0,
     linesToInsert: 0,
+    linesPlacedByParent: 0,
     turnsThatGainText: 0,
     chatsLeftAlone: 0,
     linesWithoutId: 0,
-    linesOnlyInAttachments: onlyAttached.filter(
-      ({ chat, content }) =>
-        queuedPrincipalText(content) !== null &&
-        !capturedIds.has(`${chat}\n${uuidOf(content as RawTurnLine)}`)
-    ).length,
+    linesWithoutPlace: 0,
     chatsChanged: 0,
     chatsFailed: 0,
+  };
+
+  const planOf = async (database: PostgresJsDatabase, chat: string): Promise<ChatPlan> => {
+    const { queued, attached } = ofChat(chat);
+    const { stored, places, parents } = await loadChat(database, chat, attached.length > 0);
+    return planChat(stored, places, queued, { queued: attached, parents });
   };
 
   // One chat at a time, on purpose: a plan needs the chat's whole transcript, and a
   // change holds the chat's lock. Chats that hold no queued message of his are not read.
   const toChange: string[] = [];
-  for (const [chat, queued] of byChat) {
-    const { stored, places } = await loadChat(db, chat);
-    const plan = planChat(stored, places, queued);
+  for (const chat of byChat.keys()) {
+    const plan = await planOf(db, chat);
     report.linesWithoutId += plan.linesWithoutId;
+    report.linesWithoutPlace += plan.linesWithoutPlace;
     if (plan.linesToInsert === 0) continue;
     if (!plan.keepsItsTurns) {
       report.chatsLeftAlone++;
@@ -240,6 +357,7 @@ export async function fillInChats(
     }
     report.chatsToChange++;
     report.linesToInsert += plan.linesToInsert;
+    report.linesPlacedByParent += plan.linesPlacedByParent;
     report.turnsThatGainText += plan.turnsThatChange;
     toChange.push(chat);
   }
@@ -258,8 +376,7 @@ export async function fillInChats(
         await lockChat(tx, chat);
         await appendWaitingLinesLocked(tx, chat);
         // Planned again under the lock: an ingest may have stored lines in the meantime.
-        const { stored, places } = await loadChat(tx, chat);
-        const plan = planChat(stored, places, byChat.get(chat) ?? []);
+        const plan = await planOf(tx, chat);
         if (plan.linesToInsert === 0 || !plan.keepsItsTurns) return;
         await tx
           .update(agentTranscriptsTable)
@@ -273,7 +390,8 @@ export async function fillInChats(
       });
     } catch (err) {
       report.chatsFailed++;
-      // The chat's id stays out of the output: its place in the run is enough to find it.
+      // intentional-swallow: counted and reported by the exit code. The chat's id and the
+      // error's text stay out of the output: a database error carries chat contents.
       console.error(
         `chat ${toChange.indexOf(chat) + 1} of ${toChange.length} was left as it was: ` +
           `${err instanceof Error ? err.name : "error"}`

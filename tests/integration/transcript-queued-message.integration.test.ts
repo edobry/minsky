@@ -15,6 +15,8 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
 import type { ConversationId } from "@minsky/domain/ids";
+import { AgentTranscriptService } from "@minsky/domain/provenance/transcript-service";
+import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
 import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-transcript-turns-schema";
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
@@ -235,6 +237,75 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(uuids(await transcriptOf(piecewise))).toEqual(kept);
     });
 
+    test("waiting lines: his new queued message is appended, one written a second time is not", async () => {
+      const lines = chat();
+      const id = await storedTheOldWay(lines);
+      const storedBefore = uuids(await transcriptOf(id));
+      const [last] = await db
+        .select({ place: sql<number>`max(${transcriptLinesTable.lineOrdinal})` })
+        .from(transcriptLinesTable)
+        .where(eq(transcriptLinesTable.agentSessionId, id));
+      const after = Number(last?.place);
+      // The old queued message once more, as Claude Code has written lines twice, then news.
+      const added = [lines[3], answer("the gate is done", 9), queued("and the shed", 10)];
+      await db.insert(transcriptLinesTable).values(
+        added.map((line, i) => ({
+          agentSessionId: id,
+          lineOrdinal: after + 1 + i,
+          line,
+          lineType: String(line?.type),
+        }))
+      );
+      await db
+        .update(agentTranscriptsTable)
+        .set({
+          ingestedAt: sql`${agentTranscriptsTable.lastIngestedJsonlTimestamp} - interval '1 second'`,
+        })
+        .where(eq(agentTranscriptsTable.agentSessionId, id));
+
+      expect(uuids(await transcriptOf(id))).toEqual([
+        ...storedBefore,
+        added[1]?.uuid,
+        added[2]?.uuid,
+      ]);
+    });
+
+    test("readers of the stored transcript get his queued message as a line he typed", async () => {
+      const lines = chat();
+      const id = newChat();
+      await ingest(id, lines);
+      const service = new AgentTranscriptService(db);
+
+      const messages = (await service.getTranscript(id)) ?? [];
+
+      // The same places as in the stored transcript: other readers address lines by them.
+      expect(messages.map((message) => message.uuid)).toEqual(uuids(await transcriptOf(id)));
+      expect(messages.map((message) => message.type)).toEqual([
+        "user",
+        "assistant",
+        "user",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+      ]);
+      expect(messages[3]).toMatchObject({
+        type: "user",
+        uuid: lines[3]?.uuid,
+        timestamp: at(2),
+        origin: { kind: "human" },
+        message: { role: "user", content: QUEUED_BY_HIM },
+      });
+      expect(await service.computeMessageStats(id)).toMatchObject({
+        // Two prompts, the two result lines that this count has always included, and his
+        // queued message.
+        humanMessages: 5,
+        assistantMessages: 3,
+        totalMessages: 8,
+      });
+    });
+
     test("a chat stored before keeps its turns when it is ingested again", async () => {
       const lines = chat();
       const id = await storedTheOldWay(lines);
@@ -306,6 +377,38 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       // A second run finds nothing left.
       const again = await fillInChats(db, { execute: true, chats: [id] });
       expect(again).toMatchObject({ chatsToChange: 0, linesToInsert: 0, chatsChanged: 0 });
+    });
+
+    test("the fill-in places a message that only the attachments hold by its parent line", async () => {
+      const lines = chat().map((line, i, all) => ({
+        ...line,
+        parentUuid: all[i - 1]?.uuid ?? null,
+      }));
+      const fresh = newChat();
+      await ingest(fresh, lines);
+      // A chat from before every line was captured: its queued lines are attachments only.
+      const id = await storedTheOldWay(lines);
+      await db.delete(transcriptLinesTable).where(eq(transcriptLinesTable.agentSessionId, id));
+      const before = await turnsOf(id);
+
+      const planned = await fillInChats(db, { execute: false, chats: [id] });
+      expect(planned).toMatchObject({
+        chatsToChange: 1,
+        linesToInsert: 1,
+        linesPlacedByParent: 1,
+        linesWithoutPlace: 0,
+        chatsChanged: 0,
+      });
+      expect(await turnsOf(id)).toEqual(before);
+
+      const done = await fillInChats(db, { execute: true, chats: [id], expectLines: 1 });
+      expect(done).toMatchObject({ chatsChanged: 1, chatsFailed: 0 });
+      expect(await turnsOf(id)).toEqual(await turnsOf(fresh));
+      const [row] = await db
+        .select({ transcript: agentTranscriptsTable.transcript })
+        .from(agentTranscriptsTable)
+        .where(eq(agentTranscriptsTable.agentSessionId, id));
+      expect(uuids(row?.transcript as RawTurnLine[])).toEqual(uuids(await transcriptOf(fresh)));
     });
   });
 }

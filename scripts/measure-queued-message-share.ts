@@ -52,6 +52,8 @@ export interface ChatShare {
   queuedAndTypedAgain: number;
   /** Queued messages that more than one turn holds afterwards. */
   inTwoTurnsAfter: number;
+  /** Queued messages whose time no turn shows: joined to an earlier message of his. */
+  queuedWithoutOwnTime: number;
 }
 
 const isTurnKind = (line: RawTurnLine): boolean =>
@@ -95,6 +97,12 @@ export function measureChat(fileLines: RawTurnLine[]): ChatShare & { texts: stri
       .map((turn) => turn.userText);
   const before = heldBy(humanTexts(lines.filter(isTurnKind)));
   const after = heldBy(humanTexts(lines.filter(belongsInTranscript)));
+  const starts = new Set(
+    extractTurns(lines.filter(belongsInTranscript)).map((turn) => turn.startedAt?.getTime())
+  );
+  const queuedWithoutOwnTime = lines.filter(
+    (line) => queuedPrincipalText(line) !== null && !starts.has(Date.parse(String(line.timestamp)))
+  ).length;
   return {
     messages: texts.length,
     typed: typed.length,
@@ -104,6 +112,7 @@ export function measureChat(fileLines: RawTurnLine[]): ChatShare & { texts: stri
     queuedAndTypedAgain: queued.filter((text) => typed.includes(text)).length,
     inTwoTurnsAfter: queued.filter((text) => after.filter((held) => held.includes(text)).length > 1)
       .length,
+    queuedWithoutOwnTime,
     texts,
   };
 }
@@ -153,7 +162,7 @@ async function main(argv: string[]): Promise<number> {
   }
 
   const total = { messages: 0, typed: 0, queued: 0, foundBefore: 0, foundAfter: 0 };
-  let [typedAgain, inTwoTurns] = [0, 0];
+  let [typedAgain, inTwoTurns, withoutOwnTime] = [0, 0, 0];
   chats.forEach((chat, i) => {
     total.messages += chat.messages;
     total.typed += chat.typed;
@@ -162,6 +171,7 @@ async function main(argv: string[]): Promise<number> {
     total.foundAfter += chat.foundAfter;
     typedAgain += chat.queuedAndTypedAgain;
     inTwoTurns += chat.inTwoTurnsAfter;
+    withoutOwnTime += chat.queuedWithoutOwnTime;
     console.log(
       `chat ${i + 1}: ${chat.messages} messages (${chat.typed} typed, ${chat.queued} queued), ` +
         `found before ${chat.foundBefore}, after ${chat.foundAfter}`
@@ -178,6 +188,8 @@ async function main(argv: string[]): Promise<number> {
   console.log(
     `queued and typed again word for word: ${typedAgain}; in two turns after: ${inTwoTurns}`
   );
+
+  console.log(`queued messages whose own time no turn shows: ${withoutOwnTime}`);
 
   if (url) {
     const { hostname, port, pathname } = new URL(url);
