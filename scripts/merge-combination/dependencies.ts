@@ -22,6 +22,71 @@ export const TEST_FILE = /\.test\.(ts|tsx|js)$/;
 /** `"package.json"` or `"run.ts"`: a file named without its folder, in quotes. */
 const BARE_NAME = /["'`]([^"'`\s/]+)["'`]/g;
 
+/** Where a path is put together from parts. */
+const JOINS = /\b(?:join|resolve)\(/g;
+/** `"docs"`, `".."` or `"../../.claude/skills/"`: one part that is text and reads as a path. */
+const PATH_PART = /^["'`]([\w@.-]+(?:\/[\w@.-]+)*\/?)["'`]$/;
+const TEXT_PART = /^(["'`])[^"'`$]*\1$/;
+const STEPS_ONLY = /^(\.{0,2}\/)*\.{0,2}$/;
+/** A call that is longer than this is not read: it is no path. */
+const LONGEST_CALL = 400;
+
+/** The parts of the call whose opening bracket ends at `from`; none when it does not close. */
+function partsOfCall(text: string, from: number): string[] | undefined {
+  const parts: string[] = [];
+  let [depth, start] = [0, from];
+  let quote: string | undefined;
+  for (let at = from; at < Math.min(text.length, from + LONGEST_CALL); at += 1) {
+    const sign = text[at] ?? "";
+    if (quote !== undefined) {
+      if (sign === "\\") at += 1;
+      else if (sign === quote) quote = undefined;
+    } else if (/["'`]/.test(sign)) quote = sign;
+    else if (/[([{]/.test(sign)) depth += 1;
+    else if (/[)\]}]/.test(sign) && depth > 0) depth -= 1;
+    else if (sign === ")" || (sign === "," && depth === 0)) {
+      parts.push(text.slice(start, at).trim());
+      if (sign === ")") return parts;
+      start = at + 1;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The folders that the file reads from under a name which its text does not have: in `join()` or
+ * `resolve()`, the parts in quotes that stand one after the other, taken as one path, when the
+ * part behind them is computed. The path may be one part or one name per part. The fixture of the
+ * behaviour tests reads a skill so: the folder of the skills in quotes, then the name of the
+ * skill, which only the caller knows.
+ *
+ * (No example call here: this reads comments too, and would take the example for a read.)
+ *
+ * Only there. A path in quotes anywhere else is mostly a message or a pattern: with each counted
+ * as a folder that is read, the tests of half the repository depend on every document (measured
+ * in `docs/push-check.md`, "What it cannot see"). And not a path of steps alone, such as `"../"`:
+ * that is where a path begins, not what is read.
+ */
+export function readFolderNames(text: string): string[] {
+  const found = [...text.matchAll(JOINS)].flatMap(({ index = 0, 0: call }) => {
+    const folders: string[] = [];
+    let names: string[] = [];
+    for (const part of partsOfCall(text, index + call.length) ?? []) {
+      const [, name] = PATH_PART.exec(part) ?? [];
+      if (name !== undefined) {
+        names.push(name.replace(/\/+$/, ""));
+        continue;
+      }
+      // The text parts up to here are one path, and what follows it is computed.
+      const path = names.join("/");
+      if (!TEXT_PART.test(part) && !STEPS_ONLY.test(path)) folders.push(path);
+      names = [];
+    }
+    return folders;
+  });
+  return [...new Set(found)];
+}
+
 /** `@/` in the Cockpit web app, see its `tsconfig.json`. */
 const WEB_ALIAS = "@/";
 const WEB_ROOT = "src/cockpit/web/";
@@ -70,6 +135,8 @@ export interface FileFacts {
   lazy: string[];
   /** In a test: the words in quotes that may name a file it reads. Elsewhere: paths in quotes. */
   names: string[];
+  /** The paths in quotes that may name a folder it reads from, see {@link readFolderNames}. */
+  folders: string[];
   computedImport: boolean;
 }
 
@@ -85,6 +152,15 @@ export interface ReadOptions {
    * make everything depend on everything.
    */
   dataPathsInAllCode?: boolean;
+  /**
+   * Also follow the folders that code names in quotes where it puts a path together from parts
+   * ({@link readFolderNames}): it reads a file of that folder under a name that nobody can read
+   * from the text, so it depends on every file there that is no code: the documents and the
+   * data. Code in the folder is reached by imports and by its own path only.
+   *
+   * The check before a merge does not ask for it, and is as it was.
+   */
+  foldersInQuotes?: boolean;
 }
 
 export function readFacts(file: string, text: string): FileFacts {
@@ -94,11 +170,26 @@ export function readFacts(file: string, text: string): FileFacts {
   return {
     ...readImportKinds(file, text),
     names: [...new Set([...extractPathLiterals(text), ...bare])],
+    folders: readFolderNames(text),
     computedImport: hasUnresolvedIdentifierImport(text),
   };
 }
 
 type Edges = Map<string, Set<string>>;
+
+/** For every folder, the files in it and in the folders below it. */
+function filesByFolder(files: Iterable<string>): Map<string, string[]> {
+  const byFolder = new Map<string, string[]>();
+  for (const file of files) {
+    for (let end = file.lastIndexOf("/"); end > 0; end = file.lastIndexOf("/", end - 1)) {
+      const folder = file.slice(0, end);
+      const inIt = byFolder.get(folder);
+      if (inIt === undefined) byFolder.set(folder, [file]);
+      else inIt.push(file);
+    }
+  }
+  return byFolder;
+}
 
 /** `start` and everything that the edges lead to from there, over any number of steps. */
 function follow(edges: Edges, start: Iterable<string>): Set<string> {
@@ -125,9 +216,16 @@ export class Dependencies {
    */
   private readonly usersByImport: Edges = new Map();
 
-  private add(user: string, used: string, kind: "load" | "lazy" | "name"): void {
+  /** The files that another file imports or names by their own path. */
+  private readonly named = new Set<string>();
+
+  private add(user: string, used: string, kind: "load" | "lazy" | "name" | "folder"): void {
     this.users.set(used, (this.users.get(used) ?? new Set()).add(user));
+    // A folder in quotes leads from a changed file to its readers and not back: what a file uses
+    // directly, which decides how near a file is to the preload, stays what its text names.
+    if (kind === "folder") return;
     this.used.set(user, (this.used.get(user) ?? new Set()).add(used));
+    if (user !== used) this.named.add(used);
     if (kind === "load") {
       this.usersAtLoad.set(used, (this.usersAtLoad.get(used) ?? new Set()).add(user));
     }
@@ -148,9 +246,14 @@ export class Dependencies {
     files: readonly string[],
     removed: readonly string[] = [],
     fs: FsLike = realFs,
-    { factsOf = (_file, work) => work(), dataPathsInAllCode = false }: ReadOptions = {}
+    {
+      factsOf = (_file, work) => work(),
+      dataPathsInAllCode = false,
+      foldersInQuotes = false,
+    }: ReadOptions = {}
   ): Dependencies {
     const known = new Set([...files, ...removed]);
+    const inFolder = foldersInQuotes ? filesByFolder(known) : undefined;
     const packages = loadPackageExportsMaps(root, fs);
     const all = new Dependencies();
 
@@ -179,8 +282,30 @@ export class Dependencies {
           if (isTest || !CODE.test(used)) all.add(file, used, "name");
         }
       }
+      if (inFolder === undefined) continue;
+      for (const literal of facts.folders) {
+        for (const path of [literal, `${folder}${literal}`]) {
+          const named = toRepoRelative(path)?.replace(/\/$/, "") ?? "";
+          // Not a folder at the top of the repository, such as `docs` or `services`: too much
+          // lies below one, and the tests of whoever names it would run for all of it.
+          if (!named.includes("/")) continue;
+          for (const used of inFolder.get(named) ?? []) {
+            // Not the code in it, for a test neither: one test that names `"scripts/"` would
+            // reach every script, and with one of them a computed import that nobody described.
+            if (!CODE.test(used)) all.add(file, used, "folder");
+          }
+        }
+      }
     }
     return all;
+  }
+
+  /**
+   * Whether another file imports `file` or names its path. A folder in quotes that holds it does
+   * not count: whoever names the folder may read this file, and may read others only.
+   */
+  isNamed(file: string): boolean {
+    return this.named.has(file);
   }
 
   /** `changed` and everything that depends on it. */

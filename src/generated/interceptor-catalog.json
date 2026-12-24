@@ -363,6 +363,40 @@
       "sourceFile": "block-github-mcp-pr-writes"
     },
     {
+      "guardName": "block-live-cluster-deletion",
+      "description": "Denies a command that would delete the live local cluster or its data: `minikube delete` without another profile named, removing or stopping its containers and volumes, the backup's containers and compose project, the old database containers, and the docker prunes.",
+      "failureClasses": ["corrupt-record"],
+      "provenance": [
+        ".minsky/hooks/block-live-cluster-deletion.ts",
+        ".minsky/rules/hook-files.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "block-live-cluster-deletion"
+    },
+    {
       "guardName": "block-nested-fork-dispatch",
       "description": "Denies an UNDECLARED nested `fork` dispatch — a subagent calling the Agent tool with `subagent_type: \"fork\"` while no live dispatch-intent declaration covers its session. A top-level fork from the main agent is unaffected.",
       "failureClasses": ["wrong-workspace"],
@@ -3015,6 +3049,41 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "negative-existence-claim-detector"
+    },
+    {
+      "guardName": "new-repository-branch-protection",
+      "description": "Tells the agent, in the turn that created a GitHub repository, the command that previews and applies the default-branch standard, with the new repository's name in it. It exists because a repository was created and pushed to for a day with no branch rule: the practice lived only in another repository's settings. Sees a GitHub MCP create call and a gh repo create command; never refuses, and does not see a repository made on the website or by a fork.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/new-repository-branch-protection.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "new-repository-branch-protection"
     },
     {
       "guardName": "new-surface-design-pass",
