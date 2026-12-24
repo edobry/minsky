@@ -50,6 +50,7 @@ import {
   type ApplyResult,
   type ProtectionMutation,
 } from "@minsky/domain/doctor/default-branch-live";
+import { isGitHubOrigin } from "@minsky/domain/doctor/default-branch-check";
 import {
   PLAN_REFUSED_PHRASE,
   PROTECTION_EXIT_CODES,
@@ -315,7 +316,14 @@ export interface ProjectIo {
   readText: (path: string) => string;
 }
 
-const GITHUB_ORIGIN = /(?:^|@|\/\/)github\.com[:/]/i;
+/** `extractOwnerRepo` does not read the `ssh://` form of an address. */
+const SSH_URL_ORIGIN =
+  /^ssh:\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/([^/]+)\/([^/\s]+?)(?:\.git)?\/?$/i;
+
+function ownerRepoOf(origin: string): string | null {
+  const [, owner, name] = SSH_URL_ORIGIN.exec(origin) ?? [];
+  return owner && name ? `${owner}/${name}` : extractOwnerRepo(origin);
+}
 
 /** The top of the checkout that holds `dir`: the nearest directory upwards with a `.git`. */
 function checkoutTop(dir: string, io: ProjectIo): string | null {
@@ -336,8 +344,8 @@ function checkoutTop(dir: string, io: ProjectIo): string | null {
  */
 export function readProjectFrom(cwd: string, io: ProjectIo): ProjectRead {
   const origin = io.origin(cwd);
-  const onGitHub = origin !== null && GITHUB_ORIGIN.test(origin);
-  const ownerRepo = origin && onGitHub ? extractOwnerRepo(origin) : null;
+  const onGitHub = origin !== null && isGitHubOrigin(origin);
+  const ownerRepo = origin && onGitHub ? ownerRepoOf(origin) : null;
   const base = { ownerRepo, otherHost: origin !== null && !onGitHub };
   const top = checkoutTop(cwd, io);
   const configPath = top ? join(top, ".minsky", "config.yaml") : null;
