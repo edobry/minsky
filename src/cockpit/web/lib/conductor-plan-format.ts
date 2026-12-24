@@ -13,8 +13,6 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const FIVE_MINUTES = 5 * MINUTE;
-/** A range wider than this is written as a span, never as "about" its middle. */
-const WIDE_MS = 6 * HOUR;
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
 function part(ms: number, clock: Clock, options: Intl.DateTimeFormatOptions): string {
@@ -93,15 +91,17 @@ export function aboutLong(ms: number, clock: Clock): string {
   return `${weekday(ms, clock, "long")} about ${clockTime(ms, clock)}`;
 }
 
-/** The middle of a range, on a five-minute mark: the one time a verdict or a label names. */
+/** The middle of a range, on a five-minute mark: where the picture puts a label, never a time said. */
 export const midOf = (range: WhenAt) =>
   Math.round((range.earliest + range.latest) / 2 / FIVE_MINUTES) * FIVE_MINUTES;
-export const isWide = (range: WhenAt) => range.latest - range.earliest > WIDE_MS;
+/** Whether both ends of a range are shown as the same minute, so that it is one time. */
+export const isOneTime = (range: WhenAt) =>
+  Math.floor(range.earliest / MINUTE) === Math.floor(range.latest / MINUTE);
 
 /** A forecast time as the range the read gave. */
 export function span(range: WhenAt, clock: Clock): string {
   const { earliest, latest } = range;
-  if (earliest === latest) return moment(earliest, clock);
+  if (isOneTime(range)) return moment(earliest, clock);
   if (dayIndex(earliest, clock) !== dayIndex(latest, clock)) {
     return `between ${moment(earliest, clock)} and ${moment(latest, clock)}`;
   }
@@ -117,18 +117,29 @@ export function span(range: WhenAt, clock: Clock): string {
  */
 export function rangeWords(range: WhenAt, clock: Clock, long = false): string {
   if (range.open) return `not before ${(long ? momentLong : moment)(range.earliest, clock)}`;
-  if (isWide(range)) return span(range, clock);
-  return (long ? aboutLong : about)(midOf(range), clock);
+  const { earliest, latest } = range;
+  if (isOneTime(range)) return (long ? aboutLong : about)(earliest, clock);
+  if (!long || dayIndex(earliest, clock) !== dayIndex(latest, clock)) return span(range, clock);
+  const kind = dayKind(earliest, clock);
+  let day = weekday(earliest, clock, "long");
+  if (kind === "today") day = "today";
+  if (kind === "date") day = dateOnly(earliest, clock);
+  return `${day} between ${clockTime(earliest, clock)} and ${clockTime(latest, clock)}`;
 }
 
-/** A wide range on the picture, where room is short: "Sat 5 AM to Mon 9 PM". */
-export function spanShort(range: WhenAt, clock: Clock): string {
-  const end = (ms: number) => {
-    const onTheHour = ms % HOUR === 0;
-    const time = onTheHour ? part(ms, clock, { hour: "numeric" }) : clockTime(ms, clock);
-    return dayKind(ms, clock) === "today" ? time : `${weekday(ms, clock, "short")} ${time}`;
-  };
-  return `${end(range.earliest)} to ${end(range.latest)}`;
+/**
+ * A forecast time on the picture, where room is short: "Sat 5 AM to Mon 9 PM", or the day once
+ * when both ends are on it. Open ends and single times are worded as in the sentences.
+ */
+export function pictureTime(range: WhenAt, clock: Clock): string {
+  if (range.open || isOneTime(range)) return rangeWords(range, clock);
+  const time = (ms: number) =>
+    ms % HOUR === 0 ? part(ms, clock, { hour: "numeric" }) : clockTime(ms, clock);
+  const end = (ms: number) =>
+    dayKind(ms, clock) === "today" ? time(ms) : `${weekday(ms, clock, "short")} ${time(ms)}`;
+  const { earliest, latest } = range;
+  const sameDay = dayIndex(earliest, clock) === dayIndex(latest, clock);
+  return `${end(earliest)} to ${sameDay ? time(latest) : end(latest)}`;
 }
 
 /** "50 min", "3 h 20 min", "4 d 14 h". */

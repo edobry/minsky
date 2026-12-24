@@ -10,7 +10,7 @@ import {
   type PaceRead,
   type WhenAt,
 } from "./conductor-plan";
-import { isWide, midOf } from "./conductor-plan-format";
+import { midOf } from "./conductor-plan-format";
 
 export { resetPending, scenarioOf } from "./conductor-plan";
 
@@ -51,6 +51,21 @@ export function lastResetUse(read: PaceRead): ResetUse | null {
   return last;
 }
 
+const WEEK_MS = 7 * 24 * 3_600_000;
+/** The week the picture draws: from seven days before the shared week renews to its renewal. */
+export function drawnWeek(read: PaceRead): readonly [from: number, to: number] | null {
+  const renewal = read.forecast.inputs.renewsAt;
+  const to = readLevel(read, "shared-week")?.renewsAt ?? (renewal.known ? renewal.value : null);
+  return to === null ? null : [to - WEEK_MS, to];
+}
+
+/** The newest reset used within the week drawn. One used in an earlier week is not on it. */
+export function resetUseThisWeek(read: PaceRead): ResetUse | null {
+  const used = lastResetUse(read);
+  const week = drawnWeek(read);
+  return used && week && used.at >= week[0] && used.at <= week[1] ? used : null;
+}
+
 /** Where the plan's course ends: the limit of its last day. */
 export function planEndPercent(read: PaceRead): number | null {
   if (read.course.state !== "stated") return null;
@@ -73,20 +88,18 @@ export type VerdictPoint =
       level: LevelId;
       at: number;
       range: WhenAt;
-      wide: boolean;
       /** The range has no real latest time; `at` is then its earliest. */
       open: boolean;
     }
-  | { kind: "renews-with"; at: number; percent: number; planPercent: number; wide: false }
-  | { kind: "paused-until"; at: number; wide: false }
-  | { kind: "last-reading"; at: number; percent: number; wide: false };
+  | { kind: "renews-with"; at: number; percent: number; planPercent: number }
+  | { kind: "paused-until"; at: number }
+  | { kind: "last-reading"; at: number; percent: number };
 
 const runsOut = (level: LevelId, range: WhenAt): VerdictPoint => ({
   kind: "runs-out",
   level,
   at: range.open ? range.earliest : midOf(range),
   range,
-  wide: !range.open && isWide(range),
   open: range.open,
 });
 
@@ -104,12 +117,10 @@ export function verdictPoint(read: PaceRead): VerdictPoint | null {
   const { verdict } = read;
   const shared = readLevel(read, "shared-week");
   if (verdict.value === "unknown") {
-    return shared
-      ? { kind: "last-reading", at: shared.readAt, percent: shared.usedPercent, wide: false }
-      : null;
+    return shared ? { kind: "last-reading", at: shared.readAt, percent: shared.usedPercent } : null;
   }
   if (verdict.value === "paused-by-five-hour-window") {
-    return { kind: "paused-until", at: verdict.until, wide: false };
+    return { kind: "paused-until", at: verdict.until };
   }
   const planEnd = planEndPercent(read);
   if (verdict.value === "behind" && read.behindPlan.known && planEnd !== null && shared) {
@@ -119,7 +130,6 @@ export function verdictPoint(read: PaceRead): VerdictPoint | null {
       at: shared.renewsAt,
       percent: Math.round(planEnd - (leastPoints + mostPoints) / 2),
       planPercent: planEnd,
-      wide: false,
     };
   }
   return firstRunOut(read);
