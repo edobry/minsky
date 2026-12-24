@@ -19,6 +19,7 @@ import { spawnSync } from "child_process";
 import { Command } from "commander";
 import { leaked } from "@minsky/domain/capacity/sign-in-fixtures";
 import {
+  isCapacityPaceInvocation,
   isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
@@ -158,6 +159,13 @@ describe("capacity recommendation startup", () => {
     expect(isCapacityPlansInvocation(command(category, group, "plans"))).toBe(true);
     expect(isCapacityPlansInvocation(command(category, group, leaf))).toBe(false);
     expect(isCapacityPlansInvocation(command(category, "plans"))).toBe(false);
+  });
+
+  test("allows the pace commands without initializing persistence (mt#6285)", () => {
+    expect(isCapacityPaceInvocation(command(category, group, "pace"))).toBe(true);
+    expect(isCapacityPaceInvocation(command(category, group, "pace-plan"))).toBe(true);
+    expect(isCapacityPaceInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityPaceInvocation(command(category, "pace"))).toBe(false);
   });
 
   test("allows the wait command without initializing persistence", () => {

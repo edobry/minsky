@@ -584,6 +584,12 @@ Temporary usage boosts and one-off reset grants are not read from any provider f
 operator-entered and evaluated separately from these readings. See
 [conductor-promotions.md](conductor-promotions.md).
 
+## The pace plan and the run-out forecast
+
+The plan the account owner chose for the week, the measured pace and the forecast of when each
+line is reached are one read, built from these stored readings. See
+[conductor-pace.md](conductor-pace.md).
+
 ## Messages on the phone
 
 The account owner is told without asking when the Claude week renews, when readings stop, and when

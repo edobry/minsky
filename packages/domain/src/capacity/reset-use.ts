@@ -167,16 +167,21 @@ export interface ResetUsesInput {
   readonly readings: readonly WeekReading[];
   /** Shared points one Fable point uses, from a Fable reading. */
   readonly share: number | null;
+  /**
+   * Only falls whose earlier reading was taken before this time are reported; absent = all. For a
+   * grant that has run out since: a fall after its expiry cannot be its use.
+   */
+  readonly fallBefore?: number;
 }
 
 /** The probable uses since each grant's confirmation, oldest first. */
 export function resetUsesSeen(input: ResetUsesInput): ResetUse[] {
-  const { counting, recorded, share } = input;
+  const { counting, recorded, share, fallBefore = Infinity } = input;
   const uses: ResetUse[] = [];
   const steps = completeReadings(input.readings, input.now);
   steps.forEach((b, i) => {
     const a = steps[i - 1];
-    if (a === undefined || !fell(a, b)) return;
+    if (a === undefined || a.at >= fallBefore || !fell(a, b)) return;
     const look = lookOf(a, b, share);
     const confirmedSince = counting.filter((g) => g.confirmedShownAt > a.at);
     // Recording a use makes a new version. One confirmed after a fall that fits both kinds is

@@ -65,6 +65,8 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "capacity.plans",
   "capacity.reset-offers",
   "capacity.wait",
+  "capacity.pace-plan",
+  "capacity.pace",
   "changeset.get",
   "changeset.info",
   "changeset.list",

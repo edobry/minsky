@@ -230,9 +230,22 @@ export function readClaudePlanLive(options: ClaudeStateOptions = {}): Promise<Cl
 export async function signedInClaudeBinding(
   options: ClaudeStateOptions = {}
 ): Promise<string | null> {
+  return (await signedInClaudeAccount(options))?.binding ?? null;
+}
+
+/**
+ * The account signed in to Claude Code, for a read on this machine (mt#6285): its native id, by
+ * which its stored readings are looked up, and its derived binding. Null when no account is named.
+ * The native id is for that lookup only and must never be returned, logged or stored.
+ */
+export async function signedInClaudeAccount(
+  options: ClaudeStateOptions = {}
+): Promise<{ readonly nativeId: string; readonly binding: string } | null> {
   const reader = createClaudeConfigReader(claudeStateSource(options));
   const { accountUuid } = await withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
-  return isIdentity(accountUuid) ? accountBindingFor("anthropic", accountUuid.toLowerCase()) : null;
+  if (!isIdentity(accountUuid)) return null;
+  const nativeId = accountUuid.toLowerCase();
+  return { nativeId, binding: accountBindingFor("anthropic", nativeId) };
 }
 
 export function collectCapacityLive(
