@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { clock, pass } from "../mcp/test-support/fake-clock";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import {
   runPollCycle,
   startPrincipalChannelPoller,

@@ -945,6 +945,12 @@ export default [
     settings: { "import/resolver": { typescript: true, node: true } },
   },
   {
+    // Helpers for tests, which run in Bun's test runner: this tells the resolver that `bun:test` is
+    // built in. It restricts no import; that no module that ships imports these is a convention.
+    files: ["packages/shared/src/test-support/**/*.ts"],
+    settings: { "import/core-modules": ["bun:test"] },
+  },
+  {
     // The domain package's modules may import only what `packages/domain/package.json` declares.
     // `compile-declared-imports.test.js` fails when the compile loads a module that this list and
     // the shared one above leave out.
