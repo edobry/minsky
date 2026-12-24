@@ -4,7 +4,7 @@
  * Console altitude (/product-thinking): every pending ask is answerable FROM
  * THIS SURFACE — inline typed actions (the ask's own options, or
  * Approve/Deny) reuse the same resolve endpoint the
- * detail page drives; row expansion shows the full question + option
+ * detail page drives, and a question answered in words links to its page; row expansion shows the full question + option
  * descriptions so the common decision needs no navigation. The
  * full context lives on /ask/:id (the "open" affordance per row).
  *
@@ -49,6 +49,7 @@ import { useEntityIndex } from "../lib/use-entity-index";
 import { useListControls, type SortDir } from "../lib/useListControls";
 import { formatRequestor, formatRequestorOption } from "../lib/entity-labels";
 import {
+  answerModeFor,
   groupAsks,
   inlineActionsFor,
   consequenceSnippet,
@@ -290,6 +291,7 @@ function InlineActionBar({
   const layout = (group: ReactNode) => (
     <div data-testid="inline-ask-bar" className="flex min-w-0 flex-wrap items-center gap-1">
       {group}
+      {pageLink}
     </div>
   );
 
@@ -303,6 +305,26 @@ function InlineActionBar({
         <AskActionFailure error={failure} className="text-xs" />
       </div>
     ) : null;
+
+  // A question answered in words, or through a panel, is finished on its page.
+  const mode = answerModeFor(ask);
+  const pageLink =
+    mode === "words" || mode === "panel" ? (
+      <Link
+        to={entityToPath("ask", ask.id)}
+        className="inline-flex min-h-11 items-center rounded-md px-1 text-xs font-medium text-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@container_(min-width:56rem)]:min-h-6"
+      >
+        {mode === "words" ? "Answer in words" : "Answer on its page"}
+      </Link>
+    ) : null;
+
+  if (mode === "words") {
+    return (
+      <div data-testid="inline-ask-bar" className="flex min-w-0 flex-wrap items-center gap-1">
+        {pageLink}
+      </div>
+    );
+  }
 
   return (
     <AnswerChoice

@@ -15,7 +15,7 @@
  * Run via: bun run test:components
  */
 import { jsonResponse } from "../test-utils/query-client";
-import { describe, test, expect, afterEach, mock } from "bun:test";
+import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -66,6 +66,7 @@ function renderAsk(
         <AskDetail
           ask={ask}
           onResolve={() => {}}
+          onAnswerInWords={() => {}}
           acting={actionState.acting ?? null}
           actionError={actionState.actionError}
           onClose={() => {}}
@@ -467,7 +468,12 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
     const panel = (acting: AskActionInFlight | null) => (
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <AskDetail ask={ask} onResolve={(_, letter) => sent.push(letter)} acting={acting} />
+          <AskDetail
+            ask={ask}
+            onResolve={(_, letter) => sent.push(letter)}
+            onAnswerInWords={() => {}}
+            acting={acting}
+          />
         </MemoryRouter>
       </QueryClientProvider>
     );
@@ -599,6 +605,7 @@ describe("AskDetail — a failed send keeps the choice (mt#5925)", () => {
           <AskDetail
             ask={ask}
             onResolve={(_, letter) => sent.push(letter)}
+            onAnswerInWords={() => {}}
             acting={acting}
             actionError={actionError}
           />
@@ -744,4 +751,56 @@ describe("AskDetail offers no Defer and no Escalate (mt#6158)", () => {
       expect(screen.queryByTestId("ask-no-options")).toBeNull();
     }
   );
+});
+
+describe("AskDetail takes an answer in words (mt#6344)", () => {
+  const field = () =>
+    screen.queryByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement | null;
+  const send = () => screen.queryByRole("button", { name: "Send: your answer" });
+  const write = (value: string) =>
+    fireEvent.change(field() as HTMLTextAreaElement, { target: { value } });
+
+  beforeEach(() => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+  });
+
+  test("an empty or blank answer has no send control", () => {
+    renderAsk(baseAsk({ state: "routed" }));
+    expect(send()).toBeNull();
+    write("   \n  ");
+    expect(send()).toBeNull();
+    write("Green.");
+    expect(send()).not.toBeNull();
+  });
+
+  test("Cancel puts the send control away and keeps the words", () => {
+    renderAsk(baseAsk({ state: "routed" }));
+    write("Green.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(send()).toBeNull();
+    expect(field()?.value).toBe("Green.");
+    write("Green, please.");
+    expect(send()).not.toBeNull();
+  });
+
+  test.each<AskItem["kind"]>(["authorization.approve", "quality.review"])(
+    "a %s question without options keeps its two answers and has no text field",
+    (kind) => {
+      renderAsk(baseAsk({ state: "routed", kind }));
+      expect(screen.getAllByRole("radio").length).toBe(2);
+      expect(field()).toBeNull();
+    }
+  );
+
+  test("a read-only question has no text field", () => {
+    const client = new QueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AskDetail ask={baseAsk({ state: "closed" })} readOnly />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(field()).toBeNull();
+  });
 });
