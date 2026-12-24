@@ -39,6 +39,19 @@ const HEALTHY_CONFIG: ProjectDoctorConfig = {
   },
 };
 
+/** A default branch that meets the base standard: no force pushes, no deletion. */
+const PROTECTED_RULES = {
+  allowsForcePushes: false,
+  allowsDeletions: false,
+  requiresPullRequest: false,
+  dismissesStaleReviews: false,
+  requiresStatusChecks: false,
+  requiresStrictStatusChecks: false,
+  requiredChecks: [],
+  requiresCommitSignatures: false,
+  isAdminEnforced: false,
+};
+
 /** A settings file that registers the full baseline, as `setup` writes it. */
 function provisionedSettings(): string {
   const merged = mergeHookRegistration({}, buildBaselineRegistration(INSTALL_DIR), INSTALL_DIR);
@@ -67,6 +80,18 @@ function healthyDeps(overrides: Partial<ProjectDoctorDeps> = {}): ProjectDoctorD
     appCoverage: async (repo, roles) =>
       roles.map((r) => ({ ...r, status: { state: "covered" as const, repo } })),
     tokenRepoAccess: async (repo) => ({ state: "push" as const, repo }),
+    readDefaultBranch: async (repo) => ({
+      kind: "read" as const,
+      repo,
+      repositoryId: "R_1",
+      isPrivate: false,
+      defaultBranch: "main",
+      rules: PROTECTED_RULES,
+      ruleId: "BPR_1",
+      checkBindings: [],
+      observedChecks: [],
+      ruleSetCount: 0,
+    }),
     hookInstallDir: INSTALL_DIR,
     pathExists: (p) => files.has(p),
     listDir: () => [],
@@ -99,6 +124,9 @@ describe("runProjectDoctorChecks — a correctly onboarded project", () => {
       // Updating test expectation: nine rows, was eight. The ninth is the
       // `packs` check, which passes for a project without the key.
       "pass",
+      // Updating test expectation: ten rows, was nine (mt#6327). The new row
+      // is the default-branch check, which passes for a protected branch.
+      "pass",
     ]);
     const names = diags.map((d) => d.check);
     expect(names).toEqual([
@@ -110,6 +138,9 @@ describe("runProjectDoctorChecks — a correctly onboarded project", () => {
       PROJECT_CHECKS.hooks,
       PROJECT_CHECKS.ruleChecks,
       PROJECT_CHECKS.token,
+      // Updating test expectation: the default-branch check sits between the
+      // token check and `packs` (mt#6327; was: token, then packs).
+      PROJECT_CHECKS.defaultBranch,
       // Updating test expectation: the doctor now also shows the `packs`
       // setting, as its last project check (was: the list ended at token).
       PROJECT_CHECKS.packs,
