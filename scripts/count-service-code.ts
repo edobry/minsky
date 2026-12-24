@@ -60,7 +60,7 @@ export function isTestFile(path: string): boolean {
 function maskRust(source: string): string {
   // Comments, raw strings, strings and char literals. A lifetime ('a) matches none of these.
   const literal =
-    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[^\n']+|[^\\\n'])'/g;
+    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.[^\n']*|[^\\\n'])'/g;
   return source.replace(literal, (text) => text.replace(/[^\n]/g, " "));
 }
 
@@ -88,14 +88,40 @@ function itemEnd(mask: string, from: number): number {
   return mask.length;
 }
 
+/** The arguments of a cfg predicate list, split at the commas that are not inside parentheses. */
+function topLevelArguments(list: string): string[] {
+  const found: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] === "(") depth++;
+    else if (list[i] === ")") depth--;
+    else if (list[i] === "," && depth === 0) {
+      found.push(list.slice(from, i));
+      from = i + 1;
+    }
+  }
+  return [...found, list.slice(from)];
+}
+
+/** True when the item is compiled for tests only. Nothing under `not` or `any` counts. */
+function requiresTest(predicate: string): boolean {
+  const trimmed = predicate.trim();
+  if (trimmed === "test") return true;
+  const all = /^all\s*\(([\s\S]*)\)$/.exec(trimmed);
+  return all ? topLevelArguments(all[1] ?? "").some(requiresTest) : false;
+}
+
 /** Number of lines that belong to `#[cfg(test)]` items in a Rust file. */
 export function rustTestLines(source: string): number {
   const mask = maskRust(source);
-  if (/#!\[cfg\(\s*test\s*\)\]/.test(mask)) return countLines(source);
-  const attribute = /#\[cfg\(\s*(?:test\s*\)|all\([^\]]*?\btest\b[^\]]*\))\s*\]/g;
+  const attribute = /#(!?)\[cfg\(([^\]]*)\)\s*\]/g;
   const lineAt = (index: number) => mask.slice(0, index).split("\n").length;
   const lines = new Set<number>();
   for (const match of mask.matchAll(attribute)) {
+    if (!requiresTest(match[2] ?? "")) continue;
+    // `#![cfg(test)]` covers the whole file.
+    if (match[1]) return countLines(source);
     const start = match.index ?? 0;
     const end = itemEnd(mask, start + match[0].length);
     for (let line = lineAt(start); line <= lineAt(end - 1); line++) lines.add(line);
@@ -117,9 +143,20 @@ export function countFile(path: string, source: string): FileCount {
   return { path, language, production: total - test, test };
 }
 
-/** A part is a file together with its tests: `backup.ts` and `backup.test.ts` are one. */
-export function partOf(path: string): string {
-  return path.replace(/(\.(test|spec)|_tests?)?\.[a-z]+$/, "").replace(/\/test_([^/]+)$/, "/$1");
+const withoutExtension = (path: string) => path.replace(/\.[a-z]+$/, "");
+
+/**
+ * A part is a file together with its tests: `backup.ts` and `backup.test.ts` are one.
+ * A test file with no such file beside it is a part under its own full name.
+ */
+export function partOf(path: string, paths: string[]): string {
+  const stem = withoutExtension(path)
+    .replace(/(\.(test|spec)|_tests?)$/, "")
+    .replace(/\/test_([^/]+)$/, "/$1");
+  if (stem === withoutExtension(path)) return stem;
+  return paths.some((other) => !isTestFile(other) && withoutExtension(other) === stem)
+    ? stem
+    : path;
 }
 
 export function sumBy(files: FileCount[], key: (file: FileCount) => string): Map<string, Count> {
@@ -158,45 +195,57 @@ export function report(files: FileCount[], label: string, parts: boolean): strin
   out.push(row("total", total));
   if (parts) {
     out.push("", "Parts", header);
-    for (const [name, sum] of sumBy(files, (f) => partOf(f.path))) out.push(row(name, sum));
+    const paths = files.map((f) => f.path);
+    for (const [name, sum] of sumBy(files, (f) => partOf(f.path, paths))) out.push(row(name, sum));
   }
   return out.join("\n");
 }
 
-function git(cwd: string, args: string[]): string {
-  const result = Bun.spawnSync(["git", ...args], {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 30_000,
-  });
-  if (result.exitCode !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${String(result.stderr).trim()}`);
-  }
-  return result.stdout.toString();
+export interface Sources {
+  git(cwd: string, args: string[]): string;
+  /** The text of a working file, or undefined when it does not exist. */
+  readFile(path: string): Promise<string | undefined>;
 }
 
+const sources: Sources = {
+  git(cwd, args) {
+    const result = Bun.spawnSync(["git", ...args], {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30_000,
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(`git ${args.join(" ")} failed: ${String(result.stderr).trim()}`);
+    }
+    return result.stdout.toString();
+  },
+  async readFile(path) {
+    const file = Bun.file(path);
+    return (await file.exists()) ? file.text() : undefined;
+  },
+};
+
 /** Counts a commit, or the working files (tracked and new, ignored ones left out). */
-async function collect(root: string, commit?: string): Promise<FileCount[]> {
+async function collect(root: string, commit: string | undefined, from: Sources) {
   const list = commit
     ? ["ls-tree", "-r", "--name-only", "-z", commit, "--", ...FOLDERS]
     : ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...FOLDERS];
   // Only program files are ever opened.
-  const paths = [...new Set(git(root, list).split("\0"))].filter((p) => p && languageOf(p));
+  const paths = [...new Set(from.git(root, list).split("\0"))].filter((p) => p && languageOf(p));
   const files: FileCount[] = [];
   for (const path of paths.sort()) {
-    if (commit) {
-      files.push(countFile(path, git(root, ["show", `${commit}:${path}`])));
-      continue;
-    }
-    const file = Bun.file(`${root}/${path}`);
+    const text = commit
+      ? from.git(root, ["show", `${commit}:${path}`])
+      : await from.readFile(`${root}/${path}`);
     // A tracked file that was deleted in the working tree has no lines.
-    if (await file.exists()) files.push(countFile(path, await file.text()));
+    if (text !== undefined) files.push(countFile(path, text));
   }
   return files;
 }
 
-async function main(args: string[]): Promise<void> {
+/** The report for the given command-line arguments, for the repository that holds `fromDir`. */
+export async function run(args: string[], fromDir: string, from: Sources = sources) {
   let ref: string | undefined;
   let parts = false;
   for (let i = 0; i < args.length; i++) {
@@ -204,12 +253,14 @@ async function main(args: string[]): Promise<void> {
     else if (args[i] === "--ref" && args[i + 1]) ref = args[++i];
     else throw new Error("usage: count-service-code.ts [--ref <commit>] [--parts]");
   }
-  const root = git(import.meta.dir, ["rev-parse", "--show-toplevel"]).trim();
+  const root = from.git(fromDir, ["rev-parse", "--show-toplevel"]).trim();
   const commit = ref
-    ? git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim()
+    ? from.git(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).trim()
     : undefined;
   const label = commit ? `commit ${commit}` : "working files";
-  process.stdout.write(`${report(await collect(root, commit), label, parts)}\n`);
+  return report(await collect(root, commit, from), label, parts);
 }
 
-if (import.meta.main) await main(process.argv.slice(2));
+if (import.meta.main) {
+  process.stdout.write(`${await run(process.argv.slice(2), import.meta.dir)}\n`);
+}

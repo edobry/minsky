@@ -5,7 +5,9 @@ import {
   languageOf,
   partOf,
   report,
+  run,
   rustTestLines,
+  type Sources,
 } from "./count-service-code";
 
 const lines = (...text: string[]) => `${text.join("\n")}\n`;
@@ -79,13 +81,49 @@ describe("test lines inside a Rust file", () => {
     const source = lines("#[cfg(not(test))]", "fn real() {}", '// #[cfg(test)] "in a comment"');
     expect(rustTestLines(source)).toBe(0);
   });
+
+  test.each([
+    "#[cfg(all(not(test), unix))]",
+    "#[cfg(all(unix, not(test)))]",
+    "#[cfg(all(not(any(test, windows)), unix))]",
+  ])("%s is production code", (attribute) => {
+    expect(rustTestLines(lines(attribute, "fn real() {", "}"))).toBe(0);
+  });
+
+  test("masks an escaped quote, so that the braces after it still match", () => {
+    const source = lines(
+      "#[cfg(test)]",
+      "mod tests {",
+      `    m!['\\''|'"'];`,
+      "    fn a() {}",
+      "}",
+      'const AFTER: &str = "}";'
+    );
+    expect(rustTestLines(source)).toBe(5);
+  });
 });
 
 describe("parts and report", () => {
   test("a file and its tests are one part", () => {
-    expect(partOf("deploy/minikube/backup.test.ts")).toBe("deploy/minikube/backup");
-    expect(partOf("deploy/minikube/backup.ts")).toBe("deploy/minikube/backup");
-    expect(partOf("deploy/minikube/backup-rehearsal.ts")).toBe("deploy/minikube/backup-rehearsal");
+    const paths = [
+      "deploy/minikube/backup.ts",
+      "deploy/minikube/backup.test.ts",
+      "deploy/minikube/test_supervise.py",
+      "deploy/minikube/supervise.py",
+    ];
+    expect(paths.map((path) => partOf(path, paths))).toEqual([
+      "deploy/minikube/backup",
+      "deploy/minikube/backup",
+      "deploy/minikube/supervise",
+      "deploy/minikube/supervise",
+    ]);
+  });
+
+  test.each([
+    "deploy/minikube/install-moves.test.ts",
+    "cockpit-tray/src-tauri/src/supervisor/port_ownership_tests.rs",
+  ])("%s with no file beside it keeps its own name", (path) => {
+    expect(partOf(path, [path, "deploy/minikube/install.ts"])).toBe(path);
   });
 
   test("production and tests are summed apart for each folder", () => {
@@ -99,5 +137,56 @@ describe("parts and report", () => {
     expect(text).toMatch(/^cockpit-tray\/ +1 +0$/m);
     expect(text).toMatch(/^deploy\/minikube\/a +2 +3$/m);
     expect(text).toMatch(/^total +3 +3$/m);
+  });
+});
+
+describe("the files a run reads", () => {
+  const committed: Record<string, string> = {
+    "deploy/minikube/a.ts": lines("1", "2"),
+    "deploy/minikube/a.test.ts": lines("1"),
+    "deploy/minikube/.env": lines("never opened"),
+  };
+  const working: Record<string, string> = {
+    "/repo/deploy/minikube/a.ts": lines("1", "2", "3", "4"),
+  };
+
+  function fake() {
+    const calls: string[] = [];
+    const from: Sources = {
+      git(_cwd, args) {
+        calls.push(args.join(" "));
+        if (args[1] === "--show-toplevel") return "/repo\n";
+        if (args[0] === "rev-parse") return "abc123\n";
+        if (args[0] === "show") return committed[args[1]?.replace("abc123:", "") ?? ""] ?? "";
+        return `${Object.keys(committed).join("\0")}\0`;
+      },
+      async readFile(path) {
+        calls.push(`read ${path}`);
+        return working[path];
+      },
+    };
+    return { calls, from };
+  }
+
+  test("--ref counts the commit and reads no working file", async () => {
+    const { calls, from } = fake();
+    const text = await run(["--ref", "main"], "/repo/scripts", from);
+    expect(text).toContain("commit abc123");
+    expect(text).toMatch(/^total +2 +1$/m);
+    expect(calls).toContain("rev-parse --verify --end-of-options main^{commit}");
+    expect(calls.filter((call) => call.startsWith("read "))).toEqual([]);
+    expect(calls.join("\n")).not.toContain(".env");
+  });
+
+  test("without --ref it counts the working files, and a deleted one has no lines", async () => {
+    const { calls, from } = fake();
+    const text = await run([], "/repo/scripts", from);
+    expect(text).toMatch(/^total +4 +0$/m);
+    expect(calls.filter((call) => call.startsWith("show "))).toEqual([]);
+    expect(calls.join("\n")).not.toContain(".env");
+  });
+
+  test("--ref with no commit is refused", async () => {
+    await expect(run(["--ref"], "/repo/scripts", fake().from)).rejects.toThrow("usage:");
   });
 });
