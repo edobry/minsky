@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import matter from "gray-matter";
+import { parseFrontMatter } from "../text/front-matter";
 import path from "path";
 import { pathToFileURL } from "url";
 
@@ -23,7 +23,7 @@ describe("the shipped skill corpus", () => {
     for (const skill of corpus) {
       const main = skill.files.find((f) => f.path === "SKILL.md");
       expect(main).toBeDefined();
-      const parsed = matter(main?.content ?? "");
+      const parsed = parseFrontMatter(main?.content ?? "", "a skill's main file");
       expect(parsed.data["name"]).toBe(skill.name);
       expect(String(parsed.data["description"] ?? "").length).toBeGreaterThan(0);
     }

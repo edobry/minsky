@@ -16,7 +16,6 @@
  */
 
 import { join } from "path";
-import matter from "gray-matter";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
@@ -25,6 +24,7 @@ import { GENERATE_COMMAND_HINT } from "../rules/rule-bundles";
 import { defaultScopedRuleDelivery } from "./scoped-rule-delivery";
 import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
 import type { DirectionLines } from "../tasks/direction-lines";
+import { parseFrontMatter } from "../text/front-matter";
 
 export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | "audit";
 
@@ -278,10 +278,10 @@ const COMPLETE_HEADER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
  * no complete header block (a write stopped inside it), or its header does not parse. A file cut
  * off after its header, inside the text, is not told apart from a whole one.
  */
-function readGenerated(path: string): ReturnType<typeof matter> | null {
+function readGenerated(path: string): ReturnType<typeof parseFrontMatter> | null {
   try {
     const raw = readTextFileSync(path);
-    return COMPLETE_HEADER.test(raw) ? matter(raw) : null;
+    return COMPLETE_HEADER.test(raw) ? parseFrontMatter(raw, path) : null;
   } catch {
     // intentional-swallow: a missing or unparseable file is the "not read" answer the caller reports
     return null;
