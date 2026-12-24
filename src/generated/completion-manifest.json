@@ -5278,16 +5278,11 @@
           "subcommands": [
             {
               "name": "add",
-              "description": "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) via interactive masked-paste flow",
+              "description": "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) by pasting it at a masked prompt in a terminal. Takes no key parameter; agents use `credentials.request`.",
               "options": [
                 {
                   "flags": ["--json"],
                   "description": "Output in JSON format"
-                },
-                {
-                  "flags": ["--token"],
-                  "description": "Token value (MCP / scripted path). Omit on CLI to get a masked interactive prompt.",
-                  "takesValue": true
                 }
               ],
               "arguments": [

@@ -171,9 +171,9 @@ export class ConfigurationValidator {
     if (github.token && github.tokenFile) {
       issues.push({
         path: "github",
-        message: "Both 'token' and 'tokenFile' are specified. 'token' will take precedence.",
+        message: "'tokenFile' is set, but nothing reads it. Only 'token' is used.",
         severity: ValidationSeverity.WARNING,
-        suggestion: "Use either 'token' OR 'tokenFile', not both",
+        suggestion: "Remove 'tokenFile' from the configuration",
       });
     }
 

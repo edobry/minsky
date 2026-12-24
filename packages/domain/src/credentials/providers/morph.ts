@@ -15,6 +15,13 @@
 import { resolveMorphBaseURL, resolveProviderKey } from "../../ai/provider-connection";
 import type { ProviderKeySettings } from "../../ai/provider-connection";
 import { getConfiguration } from "../../configuration";
+import {
+  CHECK_TIMEOUT_MS,
+  httpFailure,
+  otherAiKeySettings,
+  unanswered,
+  unreadable,
+} from "../check-results";
 import type { CredentialCheckResult, CredentialProvider } from "../types";
 
 const MORPH_KEYS_PAGE = "https://morphllm.com/dashboard/api-keys";
@@ -34,26 +41,25 @@ export async function checkMorphKey(
   try {
     response = await fetchImpl(`${baseURL}/models`, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
     });
   } catch (error) {
-    const timedOut = error instanceof Error && error.name === "TimeoutError";
-    return { ok: false, detail: `network error: ${timedOut ? "timed out" : "request failed"}` };
+    return unanswered(error);
   }
 
   if (response.status === 401) {
     return { ok: false, detail: "401: Morph refused the key", unauthorized: true };
   }
   if (!response.ok) {
-    return { ok: false, detail: `HTTP ${response.status}` };
+    return httpFailure(response.status);
   }
 
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
     // intentional-swallow: the parse error can quote the response, which this never repeats
-    return { ok: false, detail: "response was not valid JSON" };
+    return unreadable(error);
   }
 
   const models = (body as { data?: unknown } | null)?.data;
@@ -90,6 +96,7 @@ export function createMorphProvider(deps: MorphProviderDeps = {}): CredentialPro
     id: "morph",
     displayName: "Morph",
     configPath: "ai.providers.morph.apiKey",
+    otherKeySettings: otherAiKeySettings("morph"),
     acquireUrl: MORPH_KEYS_PAGE,
     scopeGuidance:
       "Create an API key in the Morph dashboard. Minsky uses it for the fast-apply model " +

@@ -8,10 +8,9 @@
  *   config.credentials.list              — list configured providers (no values)
  *   config.credentials.remove <provider> — unset a provider's credential
  *
- * The CLI surface is interactive: when `token` is omitted, the operator is
- * prompted via a masked TTY input. When `token` is passed as a parameter
- * (MCP path), the prompt is skipped — the caller is responsible for
- * handling the secret safely on their side.
+ * No command takes the key as a parameter: a value passed that way lands in
+ * shell history, a process listing or a tool call's input. `add` reads it only
+ * from the masked prompt in a terminal, and refuses outside the CLI.
  */
 
 import { z } from "zod";
@@ -25,6 +24,7 @@ import {
   removeCredential,
   recheckCredential,
   recheckAllCredentials,
+  type RemoveCredentialResult,
 } from "@minsky/domain/credentials";
 import { CredentialEntryAbortedError, promptMaskedLine } from "../../../../utils/masked-prompt";
 
@@ -47,7 +47,8 @@ export const configCredentialsAddRegistration = defineCommand({
   // dotted name adds one more level (`credentials add credentials.add`).
   name: "add",
   description:
-    "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) via interactive masked-paste flow",
+    "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) by pasting it at a masked " +
+    "prompt in a terminal. Takes no key parameter; agents use `credentials.request`.",
   requiresSetup: false,
   parameters: composeParams(sharedParams, {
     provider: {
@@ -55,67 +56,54 @@ export const configCredentialsAddRegistration = defineCommand({
       description: `Credential provider id (${KNOWN_PROVIDER_IDS.join(" | ")})`,
       required: true as const,
     },
-    token: {
-      schema: z.string(),
-      description:
-        "Token value (MCP / scripted path). Omit on CLI to get a masked interactive prompt.",
-      required: false as const,
-    },
   }),
-  execute: async (params, _ctx) => {
+  execute: async (params, ctx) => {
+    /** A failed add must also fail the CLI process, so scripts and `&&` see it. */
+    const failed = <T extends object>(details: T) => {
+      if (ctx.interface === "cli") process.exitCode = 1;
+      return { success: false as const, json: params.json || false, ...details };
+    };
+
     const provider = getCredentialProvider(params.provider);
     if (!provider) {
-      return {
-        success: false,
-        json: params.json || false,
-        error: `Unknown provider: ${params.provider}`,
-      };
+      return failed({ error: `Unknown provider: ${params.provider}` });
+    }
+    if (ctx.interface !== "cli") {
+      // Over MCP, stdin and stdout are the protocol: there is nothing to prompt on.
+      return failed({
+        error:
+          "This command reads the key from a masked prompt, so it works only in a terminal. " +
+          `Call credentials.request for ${provider.id} instead.`,
+      });
     }
 
-    let token = params.token;
-    if (!token) {
-      // Interactive entry path — emit acquire guidance to stdout, then mask the paste.
-      // Note: writing acquire guidance to stdout is intentional. The TOKEN itself is
-      // masked; the URL/scope info is non-sensitive instruction text.
-      process.stdout.write(`\nProvider: ${provider.displayName}\n`);
-      process.stdout.write(`Generate token at: ${provider.acquireUrl}\n`);
-      process.stdout.write(`Scope guidance: ${provider.scopeGuidance}\n\n`);
-      try {
-        token = await promptMaskedLine({ prompt: "Paste token (hidden): " });
-      } catch (error) {
-        if (error instanceof CredentialEntryAbortedError) {
-          return {
-            success: false,
-            json: params.json || false,
-            error: "Credential entry aborted.",
-          };
-        }
-        return {
-          success: false,
-          json: params.json || false,
-          error: error instanceof Error ? error.message : String(error),
-        };
+    // The acquire guidance goes to stdout on purpose: none of it is sensitive,
+    // and the key itself is masked.
+    process.stdout.write(`\nProvider: ${provider.displayName}\n`);
+    process.stdout.write(`Generate token at: ${provider.acquireUrl}\n`);
+    process.stdout.write(`Scope guidance: ${provider.scopeGuidance}\n\n`);
+    let token: string;
+    try {
+      token = await promptMaskedLine({ prompt: "Paste token (hidden): " });
+    } catch (error) {
+      if (error instanceof CredentialEntryAbortedError) {
+        return failed({ error: "Credential entry aborted." });
       }
+      return failed({ error: error instanceof Error ? error.message : String(error) });
     }
 
     if (!token || token.trim().length === 0) {
-      return {
-        success: false,
-        json: params.json || false,
-        error: "No token provided.",
-      };
+      return failed({ error: "No token provided." });
     }
 
     const result = await addCredential(params.provider, token);
 
     if (!result.validate.ok) {
-      return {
-        success: false,
-        json: params.json || false,
+      return failed({
         provider: result.provider,
         validate: result.validate,
         error: `Validation failed: ${result.validate.detail}`,
-      };
+      });
     }
 
     return {
@@ -158,6 +146,16 @@ export const configCredentialsListRegistration = defineCommand({
   },
 });
 
+/** What `remove` did beyond the stored key, and what it left. */
+function removalNote({ alsoUnset, leftSet }: RemoveCredentialResult): string {
+  const sentences: string[] = [];
+  if (alsoUnset) sentences.push(`Also unset ${alsoUnset.join(", ")}. No key file was deleted.`);
+  if (leftSet) {
+    sentences.push(`${leftSet.join(", ")} is still set and was left: nothing reads it.`);
+  }
+  return sentences.join(" ");
+}
+
 /**
  * config.credentials.remove <provider>
  */
@@ -181,6 +179,9 @@ export const configCredentialsRemoveRegistration = defineCommand({
       json: params.json || false,
       provider: params.provider,
       removed: result.removed,
+      ...((result.alsoUnset || result.leftSet) && {
+        note: removalNote(result),
+      }),
     };
   },
 });

@@ -11,6 +11,7 @@ import {
   computeDiffOverlap,
   shouldAttemptAutoMerge,
   MAX_SHARED_FILES_SHOWN,
+  addPushOverlap,
   type OverlapDeps,
   type BranchFreshnessResult,
 } from "./check-branch-fresh";
@@ -309,5 +310,63 @@ describe("formatBlockMessage — budget-exhausted block (mt#3484, PR #2536 R1)",
     expect(msg).toContain("does NOT mean an overlap was found");
     expect(msg).toContain("5 commit(s) ahead of origin/task/mt-3484");
     expect(msg).not.toContain("are also changed by this branch");
+  });
+});
+
+describe("addPushOverlap (mt#6382)", () => {
+  const allowed: BranchFreshnessResult = {
+    blocked: false,
+    aheadCount: 2,
+    aheadSubjects: FIXTURE_COMMITS,
+    reason: "no overlap",
+    mainRef: OVERLAP_MAIN_REF,
+    branchRef: OVERLAP_BRANCH_REF,
+    comparisonRan: true,
+    overlap: { overlaps: false, sharedFiles: [] },
+  };
+  const found: BranchFreshnessResult = {
+    ...allowed,
+    blocked: true,
+    overlap: { overlaps: true, sharedFiles: [SHARED_FILE] },
+  };
+  const failing = async () => {
+    throw new Error("merge-base said no");
+  };
+
+  test("blocks and adds the files the push sends to those already found", async () => {
+    const result = await addPushOverlap(found, OVERLAP_REPO, Date.now(), async () => [
+      BRANCH_ONLY_FILE,
+      SHARED_FILE,
+    ]);
+    expect(result.blocked).toBe(true);
+    expect(result.overlap?.sharedFiles).toEqual([BRANCH_ONLY_FILE, SHARED_FILE]);
+  });
+
+  test("a probe that fails blocks, and says that it could not compare", async () => {
+    const result = await addPushOverlap(allowed, OVERLAP_REPO, Date.now(), failing);
+    expect(result.blocked).toBe(true);
+    expect(result.overlap?.undetermined).toContain("merge-base said no");
+    expect(result.reason).toContain("could not run");
+  });
+
+  test("a probe that fails keeps the files already found", async () => {
+    expect(await addPushOverlap(found, OVERLAP_REPO, Date.now(), failing)).toEqual(found);
+  });
+
+  test("no file from the push leaves the verdict as it was", async () => {
+    expect(await addPushOverlap(allowed, OVERLAP_REPO, Date.now(), async () => [])).toEqual(
+      allowed
+    );
+  });
+
+  test("a result without a comparison is not probed", async () => {
+    const skipped: BranchFreshnessResult = {
+      blocked: false,
+      aheadCount: 0,
+      aheadSubjects: [],
+      reason: "",
+      silent: true,
+    };
+    expect(await addPushOverlap(skipped, OVERLAP_REPO, Date.now(), failing)).toEqual(skipped);
   });
 });
