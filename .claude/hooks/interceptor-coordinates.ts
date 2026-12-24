@@ -929,6 +929,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "ensure-compiled",
+    {
+      interventions: [mutate, injectAgent],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Runs the compile where generated files are missing when a chat starts, then tells the agent and the person what it did or that it failed. The only chat-start entry that is not itself a generated file: it is `scripts/ensure-compiled.ts`, so it starts in a checkout that has no `.claude/hooks/` yet.",
+    },
+  ],
+  [
     "stamp-ask-conversation",
     {
       interventions: [recordFramework],

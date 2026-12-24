@@ -242,6 +242,12 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
     ),
   ],
   ["session-start", pending()],
+  [
+    "ensure-compiled",
+    pending(
+      "Fires on SessionStart, and acts only in a checkout whose generated files are missing."
+    ),
+  ],
   ["stamp-ask-conversation", pending()],
   ["stamp-pr-author-link", pending()],
   ["stamp-session-creator-link", pending()],
