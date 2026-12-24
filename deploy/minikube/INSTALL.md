@@ -159,11 +159,22 @@ The cluster keeps its images on Docker's disk, and every new version of a servic
   neither for their age nor because the disk is full, also when their pod is off. Each one stays
   until the cluster is removed.
 - **Every other image goes when no pod has used it for a day.** Published versions of the Reviewer
-  and Ops are fetched again when a pod needs them. So going back to a version that is older than a
-  day needs the network, and its tag must still be in the registry.
+  and Ops are fetched again when a pod needs them, without a login. `start` and `sign-in` do that
+  first, up to 900 MB.
 
-The day starts again whenever the cluster or its kubelet (the program that runs the pods)
-restarts. On a Mac or a Docker that restarts every day, nothing goes.
+**Why 24 hours:** one version takes about 0.7 GB for the Reviewer and 0.8 GB for Ops on the node
+(measured with six and five versions of 2026-12-22). GitHub published 79 versions in the 24 hours
+before 2026-12-24 04:05 EST. If every one came into the cluster, a day would keep 79 versions or
+about 115 GB, and 7 days about 550 versions or 800 GB. Only chosen versions come in, so it is less:
+with 5 a day, 5 versions or 8 GB against 35 versions or 50 GB. The age is one setting,
+`OLD_IMAGE_HOURS` in `install-steps.ts`. After a change, run the command below again.
+
+**Not handled:**
+
+- Going back to a version whose image has left the node while the registry cannot be reached, or
+  after its tag was deleted there.
+- A Mac or a Docker that restarts every day. The day starts again whenever the cluster or its
+  kubelet (the program that runs the pods) restarts, so nothing goes then.
 
 A new cluster does this from the start. **A cluster that exists is not changed by itself:** a
 repeated `install` marks the images and leaves the kubelet alone. Turn the rule on with:

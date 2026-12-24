@@ -191,7 +191,7 @@ test("the cluster comes back with Docker only if the node can start its pods by 
 describe("images in the node", () => {
   const { settings } = parse(["install", ...options]);
   const KEPT = "marked so that the node keeps them";
-  const RULE = "no pod has used for a day";
+  const RULE = "This restarts the kubelet";
   const CONFIGZ = "proxy/configz";
   const configz = (imageMaximumGCAge: string) =>
     JSON.stringify({ kubeletconfig: { imageMaximumGCAge } });

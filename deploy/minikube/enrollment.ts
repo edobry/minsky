@@ -75,8 +75,7 @@ export function subscriptionTemplate(
           {
             name: "subscription",
             image,
-            // The Reviewer is often off when this runs, and the node drops unused images.
-            imagePullPolicy: "IfNotPresent",
+            imagePullPolicy: "Never",
             workingDir: "/app",
             command: ["bun", "run", "services/reviewer/src/subscription-enrollment.ts", operation],
             env: [

@@ -43,18 +43,24 @@ const OWN_IMAGES = "docker.io/library/minsky-";
 /** The kubelet removes no image with this mark, whatever its age and however full the disk. */
 const PIN = "io.cri-containerd.pinned=pinned";
 /**
+ * How long an image stays that no pod uses. The kubelet has to run that long without a break. The
+ * numbers behind the choice are in INSTALL.md, "Old images in the cluster". After a change, a
+ * cluster that exists takes it over with `install --remove-old-images`.
+ */
+export const OLD_IMAGE_HOURS = 24;
+/**
  * Minikube tells the kubelet never to remove an image, so every version of a service would stay.
- * With this, an image that no pod uses goes after a day. The kubelet forgets the ages when it
- * restarts, so a longer time would hardly ever pass on a Mac. Minikube has no option for it, and
- * the file is Minikube's own, so the line is set again before each start of the kubelet. The `-`
- * lets the kubelet start also when that fails.
+ * With this, an image that no pod uses goes after {@link OLD_IMAGE_HOURS}. The kubelet forgets
+ * the ages when it restarts, so a long time would hardly ever pass on a Mac. Minikube has no
+ * option for it, and the file is Minikube's own, so the line is set again before each start of the
+ * kubelet. The `-` lets the kubelet start also when that fails.
  */
 export const OLD_IMAGES = {
   path: "/etc/systemd/system/kubelet.service.d/30-old-images.conf",
   text: `[Service]
-ExecStartPre=-/bin/sed -i "s/^imageMaximumGCAge: .*/imageMaximumGCAge: 24h/" /var/lib/kubelet/config.yaml`,
+ExecStartPre=-/bin/sed -i "s/^imageMaximumGCAge: .*/imageMaximumGCAge: ${OLD_IMAGE_HOURS}h/" /var/lib/kubelet/config.yaml`,
   /** How the kubelet reports it. */
-  age: "24h0m0s",
+  age: `${OLD_IMAGE_HOURS}h0m0s`,
 };
 /** Nobody watches these certificates, so they must not run out one day and stop everything. */
 const CERTIFICATE_DAYS = 3650;
@@ -254,7 +260,7 @@ function oldImages(mac: Mac, settings: Settings): Step {
     return text ? (JSON.parse(text) as Answer).kubeletconfig?.imageMaximumGCAge : undefined;
   };
   return {
-    name: "Images that no pod has used for a day leave the node. This restarts the kubelet, not the pods",
+    name: `Images that no pod has used for ${OLD_IMAGE_HOURS} hours leave the node. This restarts the kubelet, not the pods`,
     done: () =>
       mac.read(["docker", "exec", profile, "cat", OLD_IMAGES.path]) === OLD_IMAGES.text &&
       live() === OLD_IMAGES.age,
