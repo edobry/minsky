@@ -77,6 +77,8 @@ contaminated it makes zero calls and writes nothing.
   contaminated rows OUT of the statistic.
 - `../../scripts/push-braintrust-gold-set.ts` — pushes the BLIND labeling set.
 - `../../scripts/paired-eval-runner.ts` — replays challenger models over `ground-truth-v1.jsonl`.
+- `../../scripts/replay-missed-faults.ts` — reviews the changes of `missed-faults-v1.jsonl` again
+  and scores the result; `../../scripts/compare-missed-faults.ts` compares two runs.
 
 ## `missed-faults-v1.jsonl`
 
@@ -128,6 +130,54 @@ The `summary` and `details` texts are model output kept as written. A row with t
 - The 100 cases come only from pull requests first reviewed by two models. They say nothing
   about changes first reviewed by another model.
 - It is not a list of all faults in these changes. A change with no row may still have faults.
+
+### How to measure a reviewer with it
+
+`replay-missed-faults.ts` reviews the 83 merged changes again with one configuration, posts
+nothing, and counts how many of the known faults that review reports.
+
+```
+# Calls no model: the reviews it would run, their size, what it would leave out
+bun services/reviewer/scripts/replay-missed-faults.ts
+
+# Runs the reviews. This spends usage of the Claude subscription.
+bun services/reviewer/scripts/replay-missed-faults.ts --label <name> --model <id> --execute
+
+# Scores a run again, or compares two row by row
+bun services/reviewer/scripts/compare-missed-faults.ts <name>
+bun services/reviewer/scripts/compare-missed-faults.ts <name> <other name>
+```
+
+`--limit <n>` runs at most n reviews that are not finished, and `--only <pull request>` one
+change. Each review is written to `../results/missed-faults-replay/<name>/` as soon as it is
+done; git ignores that folder. The same command again goes on where the run stopped and tries
+failed reviews once more. A label belongs to one model, effort, prompt and corpus: after a
+change to any of them the script asks for a new label.
+
+The script reviews only on the Claude subscription and refuses any other provider. An API key
+is never used.
+
+A known fault counts as found by where a finding points, not by what it says:
+
+- **Narrow**: the same file, and at most 5 lines between the nearest ends of the two line
+  ranges. Ranges that overlap are 0 apart. A finding with no line, or with a line of the file
+  before the change, is never narrow.
+- **Wide**: the same file, at any line.
+
+A finding of any severity counts; the summary also says how many were found as blocking. A
+change that was left out and a review that failed are listed and are in no figure. Blocking
+findings that match no row are counted but not judged.
+
+What the figure cannot show:
+
+- The corpus came from fresh reviews by Claude Opus 5.6. That model repeats its own procedure
+  here and is favoured.
+- It compares configurations on these rows only. It is not a share of all faults.
+- The narrow width misses a fault that is reported at another line. The wide width can
+  count another fault in the same file.
+- One review per change: the same configuration can find other faults the next time.
+- A review here has no task spec, and it reads the pull request's title and body as they are
+  today, which may have been edited after the first review.
 
 ### How to rebuild
 
