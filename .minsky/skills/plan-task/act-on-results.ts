@@ -248,15 +248,15 @@ item 6. A LATER list may be appended; do not renumber this one.)
 4. **Choose how to route a principal-owned decision before filing.** For a direct in-chat choice use
    \`AskUserQuestion\` (options inline). For an operator Ask follow
    \`work-completion.mdc §Blocking operator Asks\`. If independent work remains, file asynchronously and
-   retain the receipt. If the decision gates all remaining work, use \`blocking: true\` with a fresh
-   receipt. For an existing Ask, keep its id and original receipt instead of filing again. Use
-   \`mcp__minsky__asks_create\` for a new Ask, packaged per \`humility.mdc §Escalation packaging\`. Do NOT
-   bury the decision as a bullet inside the spec's "Required actions" (mt#3369).
+   retain the receipt. For an existing Ask, keep its id and original receipt instead of filing again.
+   Use \`mcp__minsky__asks_create\` for a new Ask, packaged per \`humility.mdc §Escalation packaging\`.
+   Do NOT bury the decision as a bullet inside the spec's "Required actions" (mt#3369).
 
 5. **Emit a plain-language chat message**: 2-3 sentences naming what the task is trying to do and
    what actually blocks it, with the deeplink to the recorded gap report. If step 4 filed an ask, cite
    the ask id (\`[ask#N](minsky://ask/<uuid>)\`) so the principal knows a decision is queued for them.
-   While work or a supported wait remains, send this as a progress update and keep the turn active.
+   While work or a supported wait remains, send this as a progress update. How to wait meanwhile:
+   \`work-completion.mdc §Blocking operator Asks\`.
 
 6. **Handle each gap in the same turn.** Apply every relevant branch.
 
@@ -276,9 +276,9 @@ item 6. A LATER list may be appended; do not renumber this one.)
      ending on a report about it.
    - **Any gap operator-actionable → pause the gated action** once the citation holds. When only the
      decision remains, adopt the same Ask with its id and receipt per
-     \`work-completion.mdc §Blocking operator Asks\`. Keep the turn active and renew pending waits.
-     After successfully claiming the answer, honor the decision and re-run the gate if authorized. If
-     the wait is unarmed, report the gap and the existing Ask without filing another.
+     \`work-completion.mdc §Blocking operator Asks\`. After successfully claiming the answer, honor the
+     decision and re-run the gate if authorized. If the wait is unarmed, report the gap and the
+     existing Ask without filing another.
 
    **Why this step exists:** mem#641 (the watcher), mt#4694 (the three kinds).
 

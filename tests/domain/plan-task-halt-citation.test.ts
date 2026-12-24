@@ -66,7 +66,7 @@ describe("a principal decision pauses the gated action while the caller waits", 
     [SKILL_SOURCE, planTaskSkill.content as string],
     [PLAN_TASK_GENERATED, read(PLAN_TASK_GENERATED)],
   ] as const) {
-    test(`${surface} classifies mixed gaps before filing and keeps the turn open through adoption`, () => {
+    test(`${surface} classifies mixed gaps before filing and keeps the same Ask through adoption`, () => {
       const failure = between(content, "**One or more gate criteria fail", "**Why this step");
       const filing = "mcp__minsky__asks_create";
       const reporting = "**Emit a plain-language chat message**";
@@ -74,10 +74,13 @@ describe("a principal decision pauses the gated action while the caller waits", 
       expect(beforeFiling).toContain("agent-actionable");
       expect(beforeFiling).toContain("operator-actionable");
       expect(beforeFiling).toContain("file asynchronously");
-      expect(beforeFiling).toContain("blocking: true");
+      // Was toContain("blocking: true"): that fits only one of the two ways to wait, and the
+      // rule says which is whose (mt#6349).
+      expect(beforeFiling).toContain(reference);
       const progress = between(failure, reporting, "**Any gap operator-actionable");
       expect(failure.indexOf(filing)).toBeLessThan(failure.indexOf(reporting));
       expect(progress).toContain("progress update");
+      expect(progress).toContain(reference);
       expect(failure).toContain("adopt the same Ask");
     });
 
@@ -90,7 +93,8 @@ describe("a principal decision pauses the gated action while the caller waits", 
       expect(closeout).toContain(reference);
       const operator = between(content, "**Any gap operator-actionable", "**Why this step");
       expect(operator).toContain(reference);
-      expect(operator).toContain("renew");
+      // Was toContain("renew"): a Claude chat does not renew, it starts a command (mt#6349).
+      expect(operator).not.toContain("Keep the turn active");
       expect(operator).not.toContain("the turn ends on the human");
     });
   }

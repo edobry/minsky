@@ -350,7 +350,8 @@ whatever the reason. So a Claude chat does not hold its turn for an operator's a
 minsky tools asks wait-for-response <id> --waiter-id <receipt> --until-answered
 ```
 
-The chat starts it with `run_in_background: true` and ends its turn. The command looks at
+A chat that will act on the answer starts it once with `run_in_background: true`, whatever
+else it is doing, then goes on with other work, or ends its turn. The command looks at
 the Ask every 30 seconds without a time limit, and costs no model calls. It reads the
 database itself, so a restart of Minsky's server does not concern it. It ends with one of
 these, and never with the answer:
@@ -841,7 +842,7 @@ Is this an external event the agent needs to know about?
 └── Yes:
     │
     ├── Is it an operator's answer to your Ask, and are you a Claude chat?
-    │   ├── Yes → run `waitCommand` in the background and end the turn (§2.13a).
+    │   ├── Yes → run `waitCommand` in the background, then go on or end the turn (§2.13a).
     │   └── No → continue.
     │
     ├── Is the harness a Class A push transport (mesh push or a future Claude Code render path)?
