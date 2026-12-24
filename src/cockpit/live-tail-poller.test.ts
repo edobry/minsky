@@ -9,7 +9,8 @@
  * All filesystem operations are handled through the injectable `fsMod` /
  * `statFn` / `tailer` seams so no real disk I/O occurs in this test suite.
  */
-import { describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, test, expect } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 
 import type { ResolveJsonlFsMod, TailerLike } from "./live-tail-poller";
 import {
@@ -240,6 +241,9 @@ describe("resolveJsonlPath", () => {
 describe("startLiveTail", () => {
   const JSONL_PATH = "/mock/sessions/test-session.jsonl";
 
+  beforeEach(() => clock.useFakeTimers());
+  afterEach(() => clock.useRealTimers());
+
   test("calls onBlock with new turns queued after connection", async () => {
     const tailer = new MockTailer();
     const statFn = async (_path: string) => ({ size: 1000 });
@@ -257,8 +261,9 @@ describe("startLiveTail", () => {
       { pollMs: 20, tailer, statFn }
     );
 
-    // Wait for at least one poll cycle.
-    await new Promise<void>((resolve) => setTimeout(resolve, 80));
+    await pass(19);
+    expect(received).toEqual([]);
+    await pass(1); // the first poll
     stopTail();
 
     expect(received.length).toBe(1);
@@ -297,7 +302,7 @@ describe("startLiveTail", () => {
       { pollMs: 20, tailer, statFn }
     );
 
-    await new Promise<void>((resolve) => setTimeout(resolve, 80));
+    await pass(80);
     stop();
 
     expect(received.length).toBe(0);
@@ -322,7 +327,7 @@ describe("startLiveTail", () => {
     // Queue lines AFTER stop — they should never arrive.
     tailer.queueLines(USER_LINE, ASSISTANT_LINE);
 
-    await new Promise<void>((resolve) => setTimeout(resolve, 80));
+    await pass(80);
 
     expect(received.length).toBe(0);
   });
@@ -382,9 +387,15 @@ describe("startLiveTail", () => {
       statFn,
     });
 
-    // A genuine append arrives only after the file appears and is seeded.
-    setTimeout(() => tailer.queueAppendAfterSeed(ASSISTANT_LINE), 45);
-    await new Promise<void>((resolve) => setTimeout(resolve, 140));
+    // Absent at connect. The first poll finds the file and only notes its size.
+    expect(tailer.lastSetOffset).toBeNull();
+    await pass(15);
+    expect(tailer.lastSetOffset).toBe(5000);
+    expect(received).toEqual([]);
+
+    // A genuine append arrives only after that, and the next poll delivers it.
+    tailer.queueAppendAfterSeed(ASSISTANT_LINE);
+    await pass(15);
     stop();
 
     // Seeded LATE, to the size-at-appearance (no offset-0 history leak).
@@ -397,10 +408,12 @@ describe("startLiveTail", () => {
   test("does not overlap polls when readNew is slower than pollMs (reentrancy guard, R1)", async () => {
     let concurrent = 0;
     let maxConcurrent = 0;
+    let reads = 0;
     const slowTailer: TailerLike = {
       setOffset() {},
       forget() {},
       async readNew<T = unknown>(): Promise<{ lines: T[] }> {
+        reads++;
         concurrent++;
         maxConcurrent = Math.max(maxConcurrent, concurrent);
         await new Promise<void>((resolve) => setTimeout(resolve, 40));
@@ -415,8 +428,9 @@ describe("startLiveTail", () => {
       tailer: slowTailer,
       statFn,
     });
-    await new Promise<void>((resolve) => setTimeout(resolve, 130));
+    await pass(130);
     stop();
+    expect(reads).toBeGreaterThan(1);
 
     // The in-flight guard must prevent two reads running at once despite
     // pollMs (5) being far shorter than the read duration (40).

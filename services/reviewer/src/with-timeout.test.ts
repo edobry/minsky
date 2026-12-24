@@ -1,13 +1,7 @@
-import { describe, expect, jest, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { clock } from "@minsky/shared/test-support/fake-clock";
 import { TimeoutError, withTimeout } from "./with-timeout";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
-
-/** Bun has these, and the installed version of its types does not know them yet. */
-const timers = jest as typeof jest & {
-  useFakeTimers(): void;
-  useRealTimers(): void;
-  getTimerCount(): number;
-};
 
 describe("withTimeout", () => {
   test("returns the inner promise's resolved value when it completes before the timeout", async () => {
@@ -110,19 +104,19 @@ describe("withTimeout", () => {
   test("clears the timer when inner resolves to avoid pending timer leaks", async () => {
     // A timer left behind keeps the process from exiting until it fires. The
     // fake clock counts the timers that are still armed.
-    timers.useFakeTimers();
+    clock.useFakeTimers();
     try {
       let armedDuringCall = 0;
       const result = await withTimeout("test.cleartimer", 10_000, async () => {
         await Promise.resolve();
-        armedDuringCall = timers.getTimerCount();
+        armedDuringCall = clock.getTimerCount();
         return "done";
       });
       expect(result).toBe("done");
       expect(armedDuringCall).toBe(1);
-      expect(timers.getTimerCount()).toBe(0);
+      expect(clock.getTimerCount()).toBe(0);
     } finally {
-      timers.useRealTimers();
+      clock.useRealTimers();
     }
   });
 

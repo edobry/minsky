@@ -1,6 +1,9 @@
 /**
  * Bun's fake timers, for tests that drive the clock themselves instead of waiting on a real one
  * (mt#6027). A test that uses them restores the real ones: `afterEach(() => clock.useRealTimers())`.
+ *
+ * It lives here because `src`, `packages/domain` and `services/reviewer` all depend on this package.
+ * For tests only: nothing that ships imports it.
  */
 
 import { jest } from "bun:test";
@@ -32,5 +35,20 @@ export async function pass(
     everyStep?.();
     clock.advanceTimersByTime(Math.min(left, stepMs));
     await settle();
+  }
+}
+
+/** Ends a wait for something that never comes, a little before the test's own 15 s. */
+const HANG_NS = 12e9;
+
+/**
+ * Lets real I/O and streams run until `condition` holds, without moving the fake clock: turns of the
+ * event loop are not faked, and neither is `Bun.nanoseconds`.
+ */
+export async function untilTrue(condition: () => boolean): Promise<void> {
+  const started = Bun.nanoseconds();
+  while (!condition()) {
+    if (Bun.nanoseconds() - started > HANG_NS) throw new Error(`never true: ${condition}`);
+    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }

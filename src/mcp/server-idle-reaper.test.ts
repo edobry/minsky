@@ -11,6 +11,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import express from "express";
@@ -33,6 +34,7 @@ const ENV_SWEEP = "MINSKY_MCP_SESSION_REAPER_INTERVAL_MS";
 const cleanups: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
+  clock.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -99,6 +101,27 @@ function slowTool(name: string, durationMs: number): ToolDefinition {
       return `${name} finished`;
     },
   };
+}
+
+/** A tool that reports progress when the test says so, and ends when the test says so. */
+function drivenTool(name: string) {
+  const end = Promise.withResolvers<void>();
+  const driven = {
+    /** Set while a call is running. */
+    report: undefined as (() => void) | undefined,
+    finish: () => end.resolve(),
+  };
+  const tool: ToolDefinition = {
+    name,
+    description: "Runs until it is told to end",
+    requiresInit: false,
+    handler: async (_args, progress) => {
+      driven.report = () => progress?.("still working");
+      await end.promise;
+      return `${name} finished`;
+    },
+  };
+  return { driven, tool };
 }
 
 /** A connected shim: what a harness on the local daemon actually talks to. */
@@ -169,19 +192,26 @@ describe("idle reaper and running calls (mt#5879)", () => {
   });
 
   test("progress reaches the client while the call is still running (mt#5880)", async () => {
-    const { url } = await listen([slowTool("slow", LONG_CALL_MS)]);
+    const { driven, tool } = drivenTool("slow");
+    const { url } = await listen([tool]);
     const shim = await connectShim(url);
 
     const call = shim.call(1, "slow");
-    await until(() => shim.progressFor(1) >= 3, LONG_CALL_MS / 2);
+    await until(() => driven.report !== undefined);
+    for (let reports = 1; reports <= 3; reports++) {
+      driven.report?.();
+      await until(() => shim.progressFor(1) === reports);
+    }
     expect(shim.replyTo(1)).toBeUndefined();
 
+    driven.finish();
     await call;
     expect(shim.replyTo(1)?.result?.content[0]?.text).toContain("slow finished");
   });
 
   test("a client that gives up on silence gets the reply of a longer call (mt#5880)", async () => {
-    const { url } = await listen([slowTool("slow", LONG_CALL_MS)]);
+    const { driven, tool } = drivenTool("slow");
+    const { url } = await listen([tool]);
     const client = new Client({ name: "silence-limit-test", version: "1" });
     cleanups.push(() => client.close());
     // The real shim process over real pipes. Its state directory is one it cannot write to.
@@ -194,12 +224,24 @@ describe("idle reaper and running calls (mt#5879)", () => {
       })
     );
 
-    const result = await client.callTool(
+    // The client measures the silence on a clock that the test moves, and only when a report has
+    // arrived, so a slow pipe is no silence.
+    clock.useFakeTimers();
+    const silenceLimitMs = 1_000;
+    let received = 0;
+    const call = client.callTool(
       { name: "slow", arguments: {} },
-      { timeout: LONG_CALL_MS / 2, resetTimeoutOnProgress: true, onprogress: () => {} }
+      { timeout: silenceLimitMs, resetTimeoutOnProgress: true, onprogress: () => received++ }
     );
+    await untilTrue(() => driven.report !== undefined);
+    for (let reports = 1; reports <= 3; reports++) {
+      driven.report?.();
+      await untilTrue(() => received === reports);
+      clock.advanceTimersByTime(silenceLimitMs - 1);
+    }
+    driven.finish();
 
-    expect(JSON.stringify(result.content)).toContain("slow finished");
+    expect(JSON.stringify((await call).content)).toContain("slow finished");
   });
 
   test("a connection is closed as idle once its last call has ended", async () => {

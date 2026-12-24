@@ -146,8 +146,8 @@ entry point in the same file fails to thread (rule 2 above).
 A test that waits 40 ms and then expects three calls fails on a slow machine, in a pull request that
 did not touch it. Wait for the event itself, or let the test move the clock:
 
-- `clock` and `pass()` from `src/mcp/test-support/fake-clock.ts`: Bun's fake timers. Real sockets and
-  imports go on working beside them.
+- `clock` and `pass()` from `@minsky/shared/test-support/fake-clock`: Bun's fake timers. Real sockets
+  and imports go on working beside them, and `untilTrue()` waits for those without moving the clock.
 - `createVirtualTime()` from `src/utils/test-utils/virtual-time.ts`: for code that takes its timers
   as a parameter.
 - `src/cockpit/web/test-utils/fake-clock.ts`: for components.

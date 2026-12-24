@@ -15,7 +15,7 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { createTasksDispatchCommand, getTrackerForDispatch } from "./dispatch-command";
-import { clock, pass } from "../../../../mcp/test-support/fake-clock";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { ValidationError } from "@minsky/domain/errors";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";

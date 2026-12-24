@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { clock, pass } from "../../mcp/test-support/fake-clock";
+import { clock, pass, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import type { spawn } from "child_process";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 
@@ -2041,9 +2041,23 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // Without the R1 BLOCKING #1 guard in buildSubagentDispatchTracker, this
     // would call setInstance again and silently replace the newer,
     // already-wired instance with a redundant one.
-    staleConnection.resolve({} as unknown);
-    clock.useRealTimers();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    //
+    // Nobody waits for that attempt any more, so its last step is the event:
+    // it either looks whether the singleton is wired, or replaces it.
+    const { isWired } = SubagentDispatchTracker;
+    let looked = false;
+    SubagentDispatchTracker.isWired = () => {
+      looked = true;
+      return isWired();
+    };
+    try {
+      staleConnection.resolve({} as unknown);
+      await untilTrue(
+        () => looked || SubagentDispatchTracker.getInstance() !== wiredAfterFreshAttempt
+      );
+    } finally {
+      SubagentDispatchTracker.isWired = isWired;
+    }
 
     expect(SubagentDispatchTracker.isWired()).toBe(true);
     expect(SubagentDispatchTracker.getInstance()).toBe(wiredAfterFreshAttempt);
