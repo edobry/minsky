@@ -1,5 +1,6 @@
 /**
- * What the compile does with a source it cannot read, one test per kind of source (mt#6315).
+ * What the compile does with a source it cannot read, one test per kind of source (mt#6315,
+ * mt#6318).
  *
  * Each test runs the checkout's real command line in its own made-up folder, through the one
  * compile call, and records three things: the exit code, the printed output, and the list the
@@ -8,9 +9,11 @@
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is what a real compile process does with a broken source file and what crosses the process boundary; each test has its own mkdtemp folder. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import realFs from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import {
+  LEFT_OUT_CONSEQUENCE,
   MINSKY_PACKAGE_NAME,
   compileCheckout,
   compileOutputs,
@@ -19,10 +22,13 @@ import {
   type CompileResult,
   type ProcessResult,
 } from "./run-checkout-compile";
+import { loadAdaptedRules } from "./targets/rule-loader";
+import type { MinskyCompileFsDeps } from "./types";
 
 const REPO = join(import.meta.dir, "..", "..", "..", "..");
 const LIMIT_MS = 60_000;
 const TEST_LIMIT_MS = 90_000;
+const CONFIG_PATH = ".minsky/config.yaml";
 const RULE_PATH = ".minsky/rules/made-up-rule.mdc";
 const BROKEN_MODULE = "export default {{{ made-up broken module\n";
 const BROKEN_RULE = "---\ndescription: [unclosed\n---\n\n# Made-up rule\n";
@@ -30,26 +36,42 @@ const GOOD_RULE = "---\ndescription: A made-up rule\nalwaysApply: true\n---\n\n#
 const SCOPED_RULE_PATH = ".minsky/rules/scoped-rule.mdc";
 const SCOPED_RULE =
   '---\ndescription: A scoped made-up rule\nglobs: ["**/*.ts"]\nalwaysApply: false\n---\n\n# Scoped\n';
+const OTHER_RULE_PATH = ".minsky/rules/other-rule.mdc";
 const SKILL_PATH = ".minsky/skills/made-up-skill/skill.ts";
 const AGENT_PATH = ".minsky/agents/made-up-agent/agent.ts";
 const CLAUDE_MD = "CLAUDE.md";
 const AGENTS_MD = "AGENTS.md";
 const SKILL_OUTPUT = ".claude/skills/made-up-skill/SKILL.md";
 const AGENT_OUTPUT = ".claude/agents/made-up-agent.md";
+const OTHER_RULE_OUTPUT = ".cursor/rules/other-rule.mdc";
+const SCOPED_RULE_OUTPUT = ".claude/rules/scoped-rule.md";
+/** Every file the four rule targets generate from the made-up sources. */
 const RULE_OUTPUTS = [
-  ".claude/rules/scoped-rule.md",
+  CLAUDE_MD,
+  AGENTS_MD,
+  SCOPED_RULE_OUTPUT,
   ".cursor/rules/scoped-rule.mdc",
   ".cursor/rules/made-up-rule.mdc",
+  OTHER_RULE_OUTPUT,
 ];
-const OUTPUTS = [CLAUDE_MD, AGENTS_MD, SKILL_OUTPUT, AGENT_OUTPUT, ...RULE_OUTPUTS];
-const ALL_KINDS_TARGETS = [
-  "cursor-rules-ts",
-  "claude-rules",
-  "claude.md",
-  "agents.md",
-  "claude-skills",
-  "claude-agents",
+const OUTPUTS = [SKILL_OUTPUT, AGENT_OUTPUT, ...RULE_OUTPUTS];
+const RULE_TARGETS = ["cursor-rules-ts", "claude-rules", "claude.md", "agents.md"];
+const ALL_KINDS_TARGETS = [...RULE_TARGETS, "claude-skills", "claude-agents"];
+/** The line each rule target prints when it writes nothing, by what it names. */
+const NOT_WRITING = [
+  "not writing CLAUDE.md",
+  "not writing AGENTS.md",
+  "not writing .claude/rules/",
+  "not writing .cursor/rules/",
 ];
+
+function targetsConfig(targets: string[]): string {
+  return `compile:\n  targets:\n${targets.map((name) => `    - ${name}\n`).join("")}`;
+}
+
+function otherRule(body: string): string {
+  return `---\ndescription: Another made-up rule\nalwaysApply: true\n---\n\n# Other\n\n${body}\n`;
+}
 
 describe("a compile with a source it cannot read", () => {
   let root: string;
@@ -82,6 +104,41 @@ describe("a compile with a source it cannot read", () => {
     });
     if (!ended) throw new Error("the compile process was not started");
     return { result, ended };
+  }
+
+  /** The check the commit step runs: `compile --check`, which writes nothing. */
+  function check(): ProcessResult {
+    return runProcess("bun", ["run", "src/cli.ts", "compile", "--check"], {
+      cwd: root,
+      timeout: LIMIT_MS,
+    });
+  }
+
+  /** Good sources of every kind, with every kind's target declared. */
+  function writeGoodSources(): void {
+    const factories = JSON.stringify(
+      join(REPO, "packages", "domain", "src", "definitions", "factories")
+    );
+    const description = "A made-up source for a test of the compile.";
+    write(CONFIG_PATH, targetsConfig(ALL_KINDS_TARGETS));
+    write(RULE_PATH, `${GOOD_RULE}\nALWAYS-BODY\n`);
+    write(SCOPED_RULE_PATH, SCOPED_RULE);
+    write(OTHER_RULE_PATH, otherRule("OTHER-V1"));
+    write(
+      SKILL_PATH,
+      `import { defineSkill } from ${factories};\nexport default defineSkill({ name: ` +
+        `"made-up-skill", description: "${description}", content: "SKILL-BODY" });\n`
+    );
+    write(
+      AGENT_PATH,
+      `import { defineAgent } from ${factories};\nexport default defineAgent({ name: ` +
+        `"made-up-agent", description: "${description}", model: "sonnet", tools: ["Read"], ` +
+        `prompt: "AGENT-BODY" });\n`
+    );
+  }
+
+  function snapshot(): Record<string, string | null> {
+    return Object.fromEntries(OUTPUTS.map((path) => [path, read(path)]));
   }
 
   test.each([
@@ -120,67 +177,140 @@ describe("a compile with a source it cannot read", () => {
     TEST_LIMIT_MS
   );
 
-  test(
-    "the earlier output of a source that broke: a rule's is removed, a skill's and an agent's kept",
-    () => {
-      const factories = JSON.stringify(
-        join(REPO, "packages", "domain", "src", "definitions", "factories")
-      );
-      const description = "A made-up source for a test of the compile.";
-      write(
-        ".minsky/config.yaml",
-        `compile:\n  targets:\n${ALL_KINDS_TARGETS.map((name) => `    - ${name}\n`).join("")}`
-      );
-      write(RULE_PATH, `${GOOD_RULE}\nALWAYS-BODY\n`);
-      write(SCOPED_RULE_PATH, SCOPED_RULE);
-      write(
-        SKILL_PATH,
-        `import { defineSkill } from ${factories};\nexport default defineSkill({ name: ` +
-          `"made-up-skill", description: "${description}", content: "SKILL-BODY" });\n`
-      );
-      write(
-        AGENT_PATH,
-        `import { defineAgent } from ${factories};\nexport default defineAgent({ name: ` +
-          `"made-up-agent", description: "${description}", model: "sonnet", tools: ["Read"], ` +
-          `prompt: "AGENT-BODY" });\n`
-      );
-
+  // mt#6318. Until then a rule that broke was removed: its own files were deleted and CLAUDE.md
+  // and AGENTS.md were written again without it. Now no file generated from rules is written
+  // while a rule source cannot be read, so every one of them stays as the compile before left it.
+  test.each([
+    ["an always-loaded rule", RULE_PATH, "made-up-rule"],
+    ["a path-scoped rule", SCOPED_RULE_PATH, "scoped-rule"],
+  ])(
+    "%s that broke: no file generated from rules is written, and the compile says so",
+    (_label, path, name) => {
+      writeGoodSources();
       const first = compile();
       expect(first.result).toEqual({ ok: true, detail: "" });
-      const before = Object.fromEntries(OUTPUTS.map((path) => [path, read(path)]));
+      const before = snapshot();
       expect(before[CLAUDE_MD]).toContain("ALWAYS-BODY");
       expect(before[AGENTS_MD]).toContain("ALWAYS-BODY");
-      expect(before[SKILL_OUTPUT]).toContain("SKILL-BODY");
-      expect(before[AGENT_OUTPUT]).toContain("AGENT-BODY");
-      for (const path of RULE_OUTPUTS) expect(before[path]).not.toBeNull();
+      expect(before[CLAUDE_MD]).toContain("OTHER-V1");
+      for (const output of OUTPUTS) expect(before[output]).not.toBeNull();
 
-      write(RULE_PATH, BROKEN_RULE);
-      write(SCOPED_RULE_PATH, BROKEN_RULE);
-      write(SKILL_PATH, BROKEN_MODULE);
-      write(AGENT_PATH, BROKEN_MODULE);
+      write(path, BROKEN_RULE);
+      // A good rule that changed in the same run: its new text is not written either.
+      write(OTHER_RULE_PATH, otherRule("OTHER-V2"));
       const second = compile();
 
       expect(second.ended.status).toBe(0);
-      expect(
-        second.result.skipped?.map((source) => `${source.kind} ${source.name}`).sort()
-      ).toEqual([
-        "agent made-up-agent",
-        "rule made-up-rule",
-        "rule scoped-rule",
-        "skill made-up-skill",
+      expect(second.result.skipped?.map((source) => `${source.kind} ${source.name}`)).toEqual([
+        `rule ${name}`,
       ]);
-      // A rule: its own generated files are removed, and the always-loaded text is written
-      // again without it.
-      for (const path of RULE_OUTPUTS) expect(read(path)).toBeNull();
-      expect(read(CLAUDE_MD)).not.toBeNull();
-      expect(read(CLAUDE_MD)).not.toContain("ALWAYS-BODY");
-      expect(read(AGENTS_MD)).not.toContain("ALWAYS-BODY");
-      // A skill and an agent: the earlier generated file is kept, byte for byte.
-      expect(read(SKILL_OUTPUT)).toBe(before[SKILL_OUTPUT] ?? "");
-      expect(read(AGENT_OUTPUT)).toBe(before[AGENT_OUTPUT] ?? "");
+      expect(snapshot()).toEqual(before);
+      for (const line of NOT_WRITING) expect(second.ended.stdout).toContain(line);
+      expect(second.ended.stdout).toContain(`"${name}"`);
+
+      // Repaired: the next compile writes the rule files again, with what changed meanwhile.
+      write(path, path === RULE_PATH ? `${GOOD_RULE}\nALWAYS-BODY\n` : SCOPED_RULE);
+      const third = compile();
+      expect(third.result).toEqual({ ok: true, detail: "" });
+      expect(read(CLAUDE_MD)).toContain("OTHER-V2");
+      expect(read(AGENTS_MD)).toContain("OTHER-V2");
+      expect(read(OTHER_RULE_OUTPUT)).toContain("OTHER-V2");
+    },
+    3 * TEST_LIMIT_MS
+  );
+
+  test.each([
+    ["a skill", SKILL_PATH, "skill made-up-skill", SKILL_OUTPUT],
+    ["an agent", AGENT_PATH, "agent made-up-agent", AGENT_OUTPUT],
+  ])(
+    "%s that broke: its earlier file is kept, and the rule files are written as usual",
+    (_label, path, entry, output) => {
+      writeGoodSources();
+      compile();
+      const before = snapshot();
+      expect(before[output]).not.toBeNull();
+
+      write(path, BROKEN_MODULE);
+      write(OTHER_RULE_PATH, otherRule("OTHER-V2"));
+      const second = compile();
+
+      expect(second.ended.status).toBe(0);
+      expect(second.result.skipped?.map((source) => `${source.kind} ${source.name}`)).toEqual([
+        entry,
+      ]);
+      expect(read(output)).toBe(before[output] ?? "");
+      expect(read(CLAUDE_MD)).toContain("OTHER-V2");
+      expect(read(AGENTS_MD)).toContain("OTHER-V2");
+      expect(read(OTHER_RULE_OUTPUT)).toContain("OTHER-V2");
+      for (const line of NOT_WRITING) expect(second.ended.stdout).not.toContain(line);
     },
     2 * TEST_LIMIT_MS
   );
+
+  test(
+    "a fresh folder with a broken rule: no rule file is made, and the compile says so",
+    () => {
+      write(CONFIG_PATH, targetsConfig(RULE_TARGETS));
+      write(RULE_PATH, BROKEN_RULE);
+      write(SCOPED_RULE_PATH, SCOPED_RULE);
+      write(OTHER_RULE_PATH, otherRule("OTHER-V1"));
+
+      const { result, ended } = compile();
+
+      expect(ended.status).toBe(0);
+      expect(result.skipped?.map((source) => `${source.kind} ${source.name}`)).toEqual([
+        "rule made-up-rule",
+      ]);
+      for (const output of RULE_OUTPUTS) expect(read(output)).toBeNull();
+      for (const line of NOT_WRITING) expect(ended.stdout).toContain(line);
+    },
+    TEST_LIMIT_MS
+  );
+
+  test(
+    "compile --check fails for a rule source that broke after its files were generated",
+    () => {
+      writeGoodSources();
+      compile();
+      expect(check().status).toBe(0);
+
+      write(SCOPED_RULE_PATH, BROKEN_RULE);
+      const ended = check();
+
+      expect(ended.status).toBe(1);
+      expect(ended.stdout).toContain("is STALE");
+      expect(ended.stdout).toContain('rule source "scoped-rule" cannot be read');
+    },
+    2 * TEST_LIMIT_MS
+  );
+
+  test(
+    "compile --check fails for a broken rule source that never had a generated file",
+    () => {
+      // Only the target whose outputs do not show it: a path-scoped rule that was never
+      // compiled has no file under .claude/rules/ to compare with.
+      write(CONFIG_PATH, targetsConfig(["claude-rules"]));
+      write(SCOPED_RULE_PATH, BROKEN_RULE);
+
+      const ended = check();
+
+      expect(ended.status).toBe(1);
+      expect(ended.stdout).toContain('Target "claude-rules" is STALE');
+      expect(ended.stdout).toContain('rule source "scoped-rule" cannot be read');
+      expect(read(SCOPED_RULE_OUTPUT)).toBeNull();
+    },
+    TEST_LIMIT_MS
+  );
+
+  test("every rule source of this repository can be read", async () => {
+    const skips: string[] = [];
+    const rules = await loadAdaptedRules(REPO, realFs as MinskyCompileFsDeps, (message) =>
+      skips.push(message)
+    );
+
+    expect(skips).toEqual([]);
+    expect(rules.length).toBeGreaterThan(0);
+  });
 
   test(
     "a broken hook source is not skipped: it is copied as it is, with exit code 0",
@@ -212,10 +342,10 @@ describe("a compile with a source it cannot read", () => {
   );
 
   test(
-    "the result of a session operation names the source and warns",
+    "the result of a session operation names the source and says the rule files were not written",
     async () => {
       write("package.json", JSON.stringify({ name: MINSKY_PACKAGE_NAME }));
-      write(".minsky/config.yaml", "compile:\n  targets:\n    - claude-rules\n");
+      write(CONFIG_PATH, "compile:\n  targets:\n    - claude-rules\n");
       write(RULE_PATH, BROKEN_RULE);
 
       const outcome = await compileCheckout(root, { limitMs: LIMIT_MS });
@@ -223,6 +353,9 @@ describe("a compile with a source it cannot read", () => {
       expect(outcome.status).toBe("compiled");
       expect(outcome.skippedSources?.map((source) => source.name)).toEqual(["made-up-rule"]);
       expect(outcome.warning).toContain("made-up-rule");
+      expect(outcome.warning).toContain(LEFT_OUT_CONSEQUENCE.rule);
+      expect(outcome.warning).toContain("No file generated from rules was written");
+      expect(outcome.warning).not.toContain("The files generated from the other sources");
       expect(describeCompileOutcome(outcome)[0]).toBe(`Warning: ${outcome.warning}`);
     },
     TEST_LIMIT_MS

@@ -259,7 +259,10 @@ describe("the compile's report of the sources it left out", () => {
       warning: skippedSourcesWarning(SKIPPED),
     });
     expect(outcome.warning).toContain("- rule made-up-rule: made-up reason");
-    expect(outcome.warning).toContain("CLAUDE.md and AGENTS.md are written without it");
+    // Was "CLAUDE.md and AGENTS.md are written without it": since mt#6318 no rule file is
+    // written while a rule source cannot be read, and the warning says that instead.
+    expect(outcome.warning).toContain("No file generated from rules was written");
+    expect(outcome.warning).not.toContain("The files generated from the other sources");
     expect(outcome.warning).toContain(MANUAL_COMPILE_COMMAND);
     expect(describeCompileOutcome(outcome)).toEqual([`Warning: ${outcome.warning}`]);
     expect(describeCompileWarning(outcome)).toEqual([`Warning: ${outcome.warning}`]);

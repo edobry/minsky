@@ -140,20 +140,34 @@ A rule, skill or agent source that cannot be read, imported or validated (broken
 `skill.ts` or `agent.ts` that does not load, a name that does not match its folder, two formats
 for one name) does not stop the compile. The compile leaves that one source out and goes on:
 
-- Its output is not written, and every other output is generated as usual. What happens to an
-  output an earlier compile wrote depends on the kind of source:
+- Its output is not written. What else is written, and what happens to an output an earlier
+  compile wrote, depends on the kind of source:
 
-  | Kind  | The earlier output                                                                                                                            |
-  | ----- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-  | rule  | Removed. Its file under `.claude/rules/` and `.cursor/rules/` is deleted, and `CLAUDE.md` and `AGENTS.md` are written again without the rule. |
-  | skill | Kept as it was (`.claude/skills/<name>/SKILL.md`), so it may be out of date. Where there was none, the skill is missing.                      |
-  | agent | Kept as it was (`.claude/agents/<name>.md`), so it may be out of date. Where there was none, the agent is missing.                            |
+  | Kind  | The earlier output                                                                                                            | The outputs of the other sources of that kind                                                                                         |
+  | ----- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+  | rule  | Kept as it was: `CLAUDE.md`, `AGENTS.md` and the rule's file under `.claude/rules/` and `.cursor/rules/`. Nothing is deleted. | Not written either. While one rule source cannot be read, no file generated from rules is written, so all of them may be out of date. |
+  | skill | Kept as it was (`.claude/skills/<name>/SKILL.md`), so it may be out of date. Where there was none, the skill is missing.      | Written as usual.                                                                                                                     |
+  | agent | Kept as it was (`.claude/agents/<name>.md`), so it may be out of date. Where there was none, the agent is missing.            | Written as usual.                                                                                                                     |
 
-  So a rule that breaks drops out of the text every chat loads, and chats do not get it until its
-  source is repaired and the compile has run again.
+  Rules differ from skills and agents in the second column because many rules share one file:
+  `CLAUDE.md` and `AGENTS.md` hold every always-loaded rule, so writing them without the broken
+  rule would take that rule out of the text every chat loads. An older text that still has the
+  rule is the smaller harm. A rule that is loaded only for matching paths is treated the same
+  way, so that there is one behaviour for all rules. Each of the four rule targets prints
+  `not writing <its file or folder>: rule source "<name>" cannot be read`.
 
+  In a folder that has no generated rule files yet, this means none is made: no `CLAUDE.md`, no
+  `AGENTS.md`, nothing under `.claude/rules/` or `.cursor/rules/`, until the source is repaired.
+  The start of a Claude chat then says that Minsky's rules and guards are not active, which
+  files are missing and which source was left out.
+
+- `minsky compile --check` fails (exit code 1) for every rule target while a rule source cannot
+  be read, with `is STALE` and, as the stale file, `rule source "<name>" cannot be read` and the
+  reason. The commit check runs it, so a commit that breaks a rule source is refused. This holds
+  whether or not the rule had a generated file before. A broken skill or agent source does not
+  fail the check by itself.
 - The compile prints one line per target that met the source, `skipping "<name>": <reason>`.
-- The exit code is 0. A caller that reads only the exit code is not told.
+- The exit code of a compile that writes is 0. A caller that reads only the exit code is not told.
 - The result lists the source in `skippedSources`, each with `kind` (`rule`, `skill`, `agent` or
   `hook`), `name` and `reason`. A source that several targets left out is listed once; a skill and
   a rule of the same name are two entries. The list is empty when nothing was left out. The

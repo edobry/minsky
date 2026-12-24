@@ -14,6 +14,7 @@ import { createMinskyCompileService, type MinskyCompileService } from "./compile
 import type { MinskyCompileServiceResult, MinskyCompileTargetOutcome } from "./compile-service";
 import type { MinskyCompileFsDeps, SkippedSource } from "./types";
 import { mergeSkippedSources } from "./targets/skip-recorder";
+import { unreadableRuleSources } from "./targets/rule-loader";
 import { applyRuleSelection, discoverRuleSourcesUnfiltered } from "./rule-sources";
 import type { SizeBudget } from "./size-budget";
 import type { MemoryLoadingMode } from "../configuration/schemas/memory";
@@ -421,7 +422,7 @@ async function compileSingleMinskyTarget(
     throw new Error(unknownCompileTargetMessage(targetId, compileService.getAvailableTargets()));
   }
 
-  return compileService.compile(
+  const result = await compileService.compile(
     targetId,
     {
       workspacePath,
@@ -434,6 +435,36 @@ async function compileSingleMinskyTarget(
     },
     options.fsDeps
   );
+  return options.check ? staleForUnreadableRuleSources(result) : result;
+}
+
+/**
+ * In `--check`, a target that met a rule source it cannot read is stale, whatever its files
+ * look like (mt#6318). Exported for unit testing.
+ *
+ * Comparing files does not catch every case. A real compile writes no rule file while a rule
+ * source is broken, so the files on disk stay as they were; and the check's own comparison saw
+ * the broken source only through `cursor-rules-ts`, which expects one file per source. A project
+ * without that target, or a broken path-scoped rule that never had a file, passed the check.
+ * This is what keeps the commit step, which runs `compile --check` per target, from letting a
+ * broken rule source through.
+ *
+ * `staleFile` names the source and its reason in place of a file: compiling again does not
+ * make the target current, repairing the source does.
+ */
+export function staleForUnreadableRuleSources(
+  result: MinskyCompileServiceResult
+): MinskyCompileServiceResult {
+  const unreadable = (result.skippedSources ?? []).filter((source) => source.kind === "rule");
+  const [first] = unreadable;
+  if (!first) return result;
+  return {
+    ...result,
+    stale: true,
+    staleFile:
+      `${unreadableRuleSources(unreadable)} (${first.reason}). Repair the source first: ` +
+      `compiling again does not make this target current.`,
+  };
 }
 
 /**

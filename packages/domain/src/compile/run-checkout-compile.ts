@@ -45,9 +45,11 @@ export function isSameSource(a: SkippedSource, b: Pick<SkippedSource, "kind" | "
  */
 export const LEFT_OUT_CONSEQUENCE: Readonly<Record<SourceKind, string>> = {
   rule:
-    "A rule that is left out is in no generated file any more: its own file under " +
-    ".claude/rules/ and .cursor/rules/ is removed, and CLAUDE.md and AGENTS.md are written " +
-    "without it. Chats do not get that rule until its source is repaired.",
+    "While a rule source cannot be read, no file generated from rules is written or removed: " +
+    "CLAUDE.md, AGENTS.md and the files under .claude/rules/ and .cursor/rules/ are kept as an " +
+    "earlier compile wrote them, so they may be out of date for every rule, also the ones that " +
+    "can be read; where there were none, the rules are missing. Chats get the earlier text " +
+    "until the source is repaired.",
   skill:
     "The generated file of a skill that is left out is kept as an earlier compile wrote it, so " +
     "it may be out of date; where there was none, the skill is missing.",
@@ -411,8 +413,9 @@ export function isMinskySourceCheckout(root: string, files: CheckoutFiles = real
  *   discarded. Empty where the committed outputs matched their sources. When git could not say,
  *   `changedFiles` is absent and `changedFilesUnknown` gives the reason: that is "unknown", never
  *   "none". When the compile left out sources it could not read, `skippedSources` lists them
- *   with the reason of each, and `warning` says so: their outputs are missing or out of date,
- *   the other generated files are current.
+ *   with the reason of each, and `warning` says so: their outputs are missing or out of date.
+ *   The other generated files are current, except that one unreadable rule source keeps every
+ *   file generated from rules as it was.
  * - `skipped`: no process was started; `reason` says why. Not a failure.
  * - `failed`: `warning` says that the generated files may be out of date and names the command to
  *   run by hand. The session operation itself still succeeds.
@@ -469,9 +472,15 @@ export function compileWarning(detail: string): string {
 /** The warning a caller's result carries after a compile that left sources out. */
 export function skippedSourcesWarning(skipped: readonly SkippedSource[]): string {
   const kinds = [...new Set(skipped.map((source) => source.kind))];
+  // One unreadable rule stops every rule file, so "the other sources are current" holds only
+  // for the kinds that are written source by source.
+  const current = kinds.includes("rule")
+    ? "No file generated from rules was written. The files generated from the skills, agents " +
+      "and hooks that could be read are current."
+    : "The files generated from the other sources are current.";
   return [
     `Generating the files compiled from .minsky/ left out ${skipped.length} source(s) that ` +
-      "could not be read. The files generated from the other sources are current. Repair each " +
+      `could not be read. ${current} Repair each ` +
       `source, then run in the workspace: ${MANUAL_COMPILE_COMMAND}`,
     ...skipped.map((source) => `- ${describeSkippedSource(source)}`),
     ...kinds.map((kind) => LEFT_OUT_CONSEQUENCE[kind]),

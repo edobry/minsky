@@ -37,7 +37,13 @@ import type {
   MinskyTargetOptions,
   MinskyCompileFsDeps,
 } from "../types";
-import { loadAdaptedRules, type SkipLogFn, type DynamicImportFn } from "./rule-loader";
+import {
+  keepsRuleOutputs,
+  loadAdaptedRules,
+  ruleOutputsKeptMessage,
+  type SkipLogFn,
+  type DynamicImportFn,
+} from "./rule-loader";
 import { createSkipRecorder } from "./skip-recorder";
 import { claudeMdIsOurs } from "../monolithic-ownership";
 import { readDeclaredCompileTargets } from "../declared-targets";
@@ -253,6 +259,21 @@ function makeClaudeRulesTarget(
       const { files, rulesIncluded, rulesSkipped } = buildClaudeRulesContent(rules, outputDir, {
         includeAlwaysApply,
       });
+
+      // mt#6318. A rule source that cannot be read: nothing under `.claude/rules/` is written
+      // and nothing is removed. The removal below would otherwise delete the broken rule's
+      // own earlier file, since it is no longer in the expected set.
+      if (keepsRuleOutputs(options, skippedSources)) {
+        recordSkip(ruleOutputsKeptMessage("claude-rules", ".claude/rules/", skippedSources));
+        return {
+          target: "claude-rules",
+          filesWritten: [],
+          definitionsIncluded: [],
+          definitionsSkipped: [...rulesSkipped, ...rulesIncluded],
+          skipReasons,
+          skippedSources,
+        };
+      }
 
       const filesWritten: string[] = [];
       const contentsByPath = new Map<string, string>();

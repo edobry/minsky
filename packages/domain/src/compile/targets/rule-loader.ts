@@ -56,6 +56,44 @@ export type { DynamicImportFn, SkipLogFn };
 const realDynamicImport: DynamicImportFn = (path: string) => import(path);
 
 /**
+ * Whether a rule target must leave its files as they are (mt#6318): it is about to write, and
+ * at least one rule source could not be read.
+ *
+ * All four rule targets (`claude.md`, `agents.md`, `claude-rules`, `cursor-rules-ts`) ask this
+ * and then write nothing and delete nothing. Writing the readable rules would take the broken
+ * one out of the text every chat loads, with exit code 0; an older text that still has the rule
+ * is the smaller harm. One answer for always-loaded and path-scoped rules alike: a path-scoped
+ * rule that silently disappears is the same loss.
+ *
+ * A dry run and `--check` write nothing anyway, so they still build the text without the
+ * broken rule; `runMinskyCompile` is what makes `--check` fail for it.
+ */
+export function keepsRuleOutputs(
+  options: { dryRun?: boolean },
+  unreadable: ReadonlyArray<{ name: string }>
+): boolean {
+  return !options.dryRun && unreadable.length > 0;
+}
+
+/** `rule source "a", "b" cannot be read`: the sources named, as every message here names them. */
+export function unreadableRuleSources(unreadable: ReadonlyArray<{ name: string }>): string {
+  return `rule source ${unreadable.map((source) => `"${source.name}"`).join(", ")} cannot be read`;
+}
+
+/** The line a rule target prints in place of writing. `output` is the file or folder it owns. */
+export function ruleOutputsKeptMessage(
+  target: string,
+  output: string,
+  unreadable: ReadonlyArray<{ name: string }>
+): string {
+  return (
+    `[compile:${target}] not writing ${output}: ${unreadableRuleSources(unreadable)}. No file ` +
+    `generated from rules is written while a rule source cannot be read, so ${output} is as an ` +
+    `earlier compile left it, or missing where there was none. Repair the source and compile again.`
+  );
+}
+
+/**
  * Adapt a discovered `RuleDefinition` into a legacy-`Rule`-shaped object.
  * `id` and `content`/`description`/`alwaysApply`/`tags` carry real values;
  * `format`/`path` are filled only to satisfy `Rule`'s required fields for
