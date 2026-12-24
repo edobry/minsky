@@ -191,9 +191,10 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
   }
 }
 
+/** An address of a page, in this cockpit or on the web; nothing else is made into a link. */
+const isAddress = (text: string) => /^(https?:\/\/|\/)/.test(text);
 /** An ask as an address in this cockpit, unless the read already gave an address. */
-const askHref = (ask: string) =>
-  /^(https?:\/\/|\/)/.test(ask) ? ask : `/ask/${encodeURIComponent(ask)}`;
+const askHref = (ask: string) => (isAddress(ask) ? ask : `/ask/${encodeURIComponent(ask)}`);
 
 const YOU: Record<string, string> = {
   "press-reset": "Use the reset now.",
@@ -238,13 +239,15 @@ function planLine(read: PaceRead, clock: Clock): Line {
       : null,
   ].filter(Boolean);
   const set = `Set by ${plan.setBy} ${momentLong(plan.chosenAt, clock)}.`;
+  const source = plan.source.known ? plan.source.value : null;
+  const setAt = source?.link.known ? source.link.value : null;
   return {
     text:
       plan.state === "ended"
         ? `None. The last one, ${plan.name}, has ended.`
         : `${plan.name}: ${plan.why}`,
     detail: facts.length ? `${facts.join("; ")}. ${set}` : set,
-    link: plan.ask.known ? { href: askHref(plan.ask.value), label: "Where it was set" } : null,
+    link: setAt && isAddress(setAt) ? { href: setAt, label: "Where it was set" } : null,
     dim: false,
   };
 }

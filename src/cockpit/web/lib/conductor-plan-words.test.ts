@@ -38,7 +38,23 @@ describe("on plan with a planned run-out tonight", () => {
       "Fable first: Fable's week is used up first, then the reset, then the rest of the shared week."
     );
     expect(plan.detail).toBe("Set by you today at 11:23 PM.");
-    expect(plan.link).toEqual({ href: "/ask/ask%23101", label: "Where it was set" });
+    // Updating test expectation: the read contract now gives the plan's own link (`source.link`),
+    // so the page no longer builds "/ask/ask%23101" out of the ask's id.
+    expect(plan.link).toEqual({
+      href: "/ask/00000000-0000-4000-8000-000000000101",
+      label: "Where it was set",
+    });
+  });
+  test("the plan row has no link when the read gives none", () => {
+    expect(row(viewOf("behind"), "Plan").link).toBeNull();
+  });
+  test("a link that is no address of a page is left out", () => {
+    const { now, read } = fixtures.tonight;
+    if (read.plan.state === "none" || !read.plan.source.known) throw new Error("no source");
+    const source = { ...read.plan.source.value, link: { known: true, value: "javascript:void 0" } };
+    const plan = { ...read.plan, source: { known: true, value: source } } as typeof read.plan;
+    const changed = planView({ state: "read", read: { ...read, plan } }, { now, timeZone: UTC });
+    expect(row(changed, "Plan").link).toBeNull();
   });
   test("the pace is a number with its unit and its window", () => {
     const pace = row(view, "Pace");

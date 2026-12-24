@@ -8,9 +8,10 @@ import { ConductorPlanPicture } from "./ConductorPlanPicture";
 
 const eyebrow = "font-mono text-[11px] uppercase tracking-widest text-muted-foreground";
 const columns = "lg:grid lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] lg:gap-12";
-// A link is at least 44 px high, so it can be hit with a thumb.
+// A link is at least 44 px high, so it can be hit with a thumb, and stands on a line of its
+// own: after a sentence that ends the line's text it would otherwise touch the last word.
 const link =
-  "inline-flex min-h-11 items-center rounded-sm text-primary underline underline-offset-4 hover:text-primary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "flex w-fit min-h-11 items-center rounded-sm text-primary underline underline-offset-4 hover:text-primary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function Row({ label, line, need = false }: { label: string; line: Line; need?: boolean }) {
   const you = label === "You";

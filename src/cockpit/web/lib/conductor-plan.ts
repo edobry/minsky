@@ -64,6 +64,8 @@ const planBlock = z.union([
     why: z.string(),
     strategy: z.string(),
     ask: known(z.string()),
+    // Where the plan was set. `link` is the address of that place, when the read can give one.
+    source: known(z.object({ kind: z.string(), id: z.string(), at: ms, link: known(z.string()) })),
     setBy: z.string(),
     chosenAt: ms,
     recordedAt: ms,
