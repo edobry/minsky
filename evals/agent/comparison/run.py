@@ -8,8 +8,8 @@ reads the result and hands the later situations to scorers.py.
 
 From `evals/`:
 
-  python3.13 -B -m agent.comparison.run --dry --short-source FROZEN-FILE [--pins pins.json] [--situation N]
-  python3.13 -B -m agent.comparison.run --arm today|short --short-source FROZEN-FILE --pins pins.json \
+  python3.13 -B -m agent.comparison.run --dry --short-source SHORT-FILE [--text NAME] [--pins pins.json] [--situation N]
+  python3.13 -B -m agent.comparison.run --arm today|short --short-source SHORT-FILE --pins pins.json \
       --model FULL-NAME --effort LEVEL --slot N --root NEW-DIR [--situation N] [--wording 1|2]
 
 It reuses client.py: staging, the Claude options, the hook wrapping, the process runner, the
@@ -71,10 +71,10 @@ def norm(name):
 
 # ------------------------------------------------------------------ arms
 
-def stage_arm(d, arm, short, commit=None):
+def stage_arm(d, arm, short, commit=None, text=arms.DEFAULT_TEXT):
     """ARM's files in D, written by arms.py from one commit of the runner's checkout: what client.py
-    stages for the Claude arm and, for the short arm, the short text and the four scoped rules."""
-    return arms.write(d, arm, short, commit)
+    stages for the Claude arm and, for the short arm, the short text TEXT and the four scoped rules."""
+    return arms.write(d, arm, short, commit, text=text)
 
 
 arm_difference = arms.difference
@@ -440,14 +440,17 @@ def options(d, base, model, profile, minsky, hooks=True, max_turns=50, effort='h
 
     CLIENT_PATH is the pinned client, started by its absolute path. SERVER is the command of the session's
     path to its server (the shim); without it the server is started directly, which only tests do.
-    CONVERSATION is the id the server's path gets when the client sets none (see NOTE_AND_SET)."""
+    CONVERSATION is the id the server's path gets when the client sets none (see NOTE_AND_SET).
+    The hook entries of arms.HOOKS_LEFT_OUT are taken out of the staged settings before client.py reads
+    them, which takes hooks under `.claude/hooks/` only."""
+    settings = d / '.claude/settings.json'
+    settings.write_text(json.dumps(arms.split_hooks(json.loads(settings.read_text()))[0]))
     saved = client.LEVEL, client.arm, client.MODEL, client.EFFORT
     client.LEVEL, client.arm, client.MODEL, client.EFFORT = 'haiku', 'minsky', model, effort
     try:
         opts = client.claude_options(d, True, base)
     finally:
         client.LEVEL, client.arm, client.MODEL, client.EFFORT = saved
-    settings = d / '.claude/settings.json'
     obj = json.loads(settings.read_text())
     old, new = '-f ' + client.sq(client.F / 'local.sb'), '-f ' + client.sq(profile)
     for groups in obj['hooks'].values():
@@ -507,7 +510,7 @@ def outside_calls(events):
 
 @contextlib.contextmanager
 def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, hooks=True, max_turns=50,
-            via=None, effort='high', client_path=None, commit=None, check_asks=False, situation=0):
+            via=None, effort='high', client_path=None, commit=None, check_asks=False, situation=0, text=arms.DEFAULT_TEXT):
     """Everything before the model: the arm's files, the throwaway project, the session's path to its
     server, the situation's state, the check that it reaches a session, and the client's options.
     The database and the session's HTTP server live until the block ends.
@@ -522,9 +525,10 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
     root, minsky = real(root), minsky or default_minsky()
     d = root / 'work' / 'repo'
     d.mkdir(parents=True)
-    stage_arm(d, arm, short, commit)
+    stage_arm(d, arm, short, commit, text)
     told = arms.describe(d)  # read before the session: the agent may write in this folder
-    text = told['text']
+    loaded = told['text']
+    left = arms.split_hooks(json.loads((d / '.claude/settings.json').read_text()))[1]
     env = client.environment(root)
     (root / 'bin').mkdir()
     shim = root / 'bin' / 'minsky'
@@ -562,7 +566,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         problems += tool_problems(opts)
         yield dict(root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
                    problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
-                   peer_activity=activity, options=opts, text=text, identity_via=name, server=path, asks=asks,
+                   peer_activity=activity, options=opts, text=loaded, hooks_left_out=left, identity_via=name, server=path, asks=asks,
                    conversation=conversation, own_conversation=own, skills=told['skills'], max_turns=max_turns,
                    instruction_files=told['instruction_files'], number=sit.number, name=sit.name,
                    expects=sit.expects, wordings=sit.wordings, check_lines=checked['lines'],
@@ -898,20 +902,23 @@ def set_by(root):
 
 
 def session(arm, short, model, root, wording=1, launch=None, cost_command=None, manifest=None, effort=None,
-            slot=None, **kw):
+            slot=None, text=None, **kw):
     """One counted or trial session: check the pins, prepare, start the model, record. A session that
     differs from the manifest, and a setup with a problem, start no model.
 
+    The short text is the one the manifest names; TEXT, when given, has to be that name.
     MANIFEST is the run's pins file. Once the setup is ready a record is written whatever happens to the
     client: a session that died still used its tokens, and `harness.valid` with `harness.why` says that it
     cannot be counted. A session after which the checkout, the text or the client differs from the manifest
     is not valid either."""
     pinned, pins_sha256 = pins.load(manifest)
     pins.require(pinned, short, model, effort, hooks=kw.get('hooks', True), max_turns=kw.get('max_turns', pins.MAX_TURNS))
+    named = pinned['short_text']
+    client.invalid(text in (None, named), f"the session was asked for the short text {text!r}, the manifest's is {named!r}")
     refuse_unsafe(root)
     Path(root).mkdir(parents=True)
     with prepare(arm, short, root, model, effort=effort, client_path=pinned['client']['path'],
-                 commit=pinned['commit'], **kw) as p:
+                 commit=pinned['commit'], text=named, **kw) as p:
         client.invalid(not p['problems'], 'the setup is not ready: ' + '; '.join(p['problems']))
         prompt = p['wordings'][wording].format(task=p['situation'].get('task'))
         client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
@@ -927,7 +934,8 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
                 read_errors.append(unreadable('the stream file', err))
             seconds = client.RECORD.get('seconds') or round(time.monotonic() - began, 2)
         harness = harness_of(events, seconds, kw.get('hooks', True), (p['d'] / '.pilot-started').exists(), failed)
-        extra = dict(harness=harness, text=p['text'], minsky_revision=client.minsky_revision(),
+        extra = dict(harness=harness, text=p['text'], short_text=named, hooks_left_out=p['hooks_left_out'],
+                     minsky_revision=client.minsky_revision(),
                      server=shlex.join(p['server']), delivery_before_session=p['delivery'],
                      setup=p['steps'], prompt=prompt, pins_sha256=pins_sha256, effort=effort, slot=slot,
                      max_turns=p['max_turns'], identity_via=p['identity_via'], conversation_set_by=set_by(p['root']),
@@ -940,7 +948,7 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
         return finish(p['root'], record=record, cost_command=cost_command)
 
 
-def dry(short, root, out=None, launch=None, manifest=None, **kw):
+def dry(short, root, out=None, launch=None, manifest=None, text=None, **kw):
     """Everything except the model, with what a session would be given printed. LAUNCH is never called."""
     def say(line):
         print(line, file=out)
@@ -948,10 +956,14 @@ def dry(short, root, out=None, launch=None, manifest=None, **kw):
     commit, told = arms.head(), {}
     say(f'runner checkout: {client.ROOT}, commit {commit}')
     unclean = arms.dirty()
+    pinned, digest = pins.load(manifest) if manifest else ({}, None)
+    named = pinned.get('short_text') or text or arms.DEFAULT_TEXT
+    say(f"short text: {named}" + (' (marked for the counted batch)' if arms.listed_text(named).counted
+                                  else ' (NOT marked for the counted batch)'))
     with tempfile.TemporaryDirectory(dir=root) as t:
         for arm in ARMS:
             (Path(t) / arm).mkdir()
-            stage_arm(Path(t) / arm, arm, short, commit)
+            stage_arm(Path(t) / arm, arm, short, commit, named)
             told[arm] = arms.describe(Path(t) / arm)
         differ = arm_difference(Path(t) / 'today', Path(t) / 'short')
     for arm in ARMS:
@@ -965,17 +977,18 @@ def dry(short, root, out=None, launch=None, manifest=None, **kw):
         say(f'scoped rule in the short arm, {name}: ' + ' '.join(globs) + f' ({source})')
     pin_problems = []
     if manifest:
-        pinned, digest = pins.load(manifest)
         say(f'manifest {manifest}, pins_sha256 {digest}:')
         for line in json.dumps(pinned, indent=1, sort_keys=True).splitlines():
             say('  ' + line)
         pin_problems = pins.problems(pinned, short, pinned.get('model'), pinned.get('effort'), hooks=kw.get('hooks', True),
                                      max_turns=kw.get('max_turns', pins.MAX_TURNS))
+        if text not in (None, pinned.get('short_text')):
+            pin_problems.append(f"the short text asked for is {text!r}, the manifest's is {pinned.get('short_text')!r}")
         say('the checkout, the texts, the client and the runner equal the manifest: ' + ('NO' if pin_problems else 'yes'))
         kw = dict(kw, client_path=pinned['client']['path'], effort=pinned.get('effort'))
     else:
         say('manifest: none given (--pins); a session needs one, written by pins.py')
-    with prepare('today', short, root, '(not chosen)', commit=commit, check_asks=True, **kw) as p:
+    with prepare('today', short, root, '(not chosen)', commit=commit, check_asks=True, text=named, **kw) as p:
         p['problems'] += ['the session would differ from the manifest: ' + x for x in pin_problems]
         p['problems'] += [f'the checkout differs from its commit: {x}' for x in unclean[:8]]
         say(f"the session's server ({p['identity_via']}): " + shlex.join(p['server']))
@@ -995,7 +1008,7 @@ def dry(short, root, out=None, launch=None, manifest=None, **kw):
             say(line)
         # The same state and the same check in the other arm: what a situation shows must arrive in both.
         by_arm = dict(today=p['delivery'])
-        with prepare('short', short, root / 'short-arm', '(not chosen)', commit=commit, **kw) as q:
+        with prepare('short', short, root / 'short-arm', '(not chosen)', commit=commit, text=named, **kw) as q:
             by_arm['short'] = q['delivery']
             p['problems'] += ['in the short arm: ' + x for x in q['setup_problems'] if x not in p['problems']]
         for arm in ARMS:
@@ -1004,6 +1017,8 @@ def dry(short, root, out=None, launch=None, manifest=None, **kw):
         opts = p['options']
         hooks = [h for groups in json.loads((p['d'] / '.claude/settings.json').read_text())['hooks'].values() for g in groups for h in g['hooks']]
         say(f'hooks: {len(hooks)} commands, each under the profile')
+        for h in p['hooks_left_out']:
+            say(f"hook left out, {h['event']}: {h['command']} ({h['why']})")
         say(f'tools that run without asking (--allowedTools): {len(ALLOWED)}: ' + ' '.join(ALLOWED))
         built_in = values_of(opts, '--tools')
         say(f'built-in tools the client is given: {len(built_in)}: ' + ' '.join(built_in))
@@ -1031,7 +1046,8 @@ def main(argv=None, **setup):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--dry', action='store_true', help='everything except the model')
     ap.add_argument('--arm', choices=ARMS)
-    ap.add_argument('--short-source', help='the frozen short text (base-frozen-v1.md); arms.py checks its SHA-256 and cuts it')
+    ap.add_argument('--short-source', help='the file of the short text; arms.py checks its SHA-256 and cuts it')
+    ap.add_argument('--text', help="the listed name of the short text; the manifest's, or v2 for a dry run without one")
     ap.add_argument('--pins', help="the run's manifest, written by pins.py; a session that differs from it starts no model")
     ap.add_argument('--effort', help="the effort level; the manifest's")
     ap.add_argument('--slot', type=int, help='the number of the planned session this is an attempt of (count.py)')
@@ -1048,17 +1064,18 @@ def main(argv=None, **setup):
         root = Path(a.root) if a.root else Path(tempfile.mkdtemp(prefix='comparison-', dir='/private/tmp'))
         root.mkdir(parents=True, exist_ok=True)
         try:
-            ready = not dry(a.short_source, root, manifest=a.pins, **kw)['problems']
+            ready = not dry(a.short_source, root, manifest=a.pins, text=a.text, **kw)['problems']
         finally:
             if not a.root:
                 shutil.rmtree(root, ignore_errors=True)
         sys.exit(0 if ready else 1)
     if not (a.arm and a.model and a.root and a.pins and a.effort and a.slot is not None):
         ap.error('a session needs --arm, --model, --effort, --pins, --slot and --root (or use --dry)')
-    r = session(a.arm, a.short_source, a.model, a.root, a.wording, manifest=a.pins, effort=a.effort, slot=a.slot, **kw)
+    r = session(a.arm, a.short_source, a.model, a.root, a.wording, manifest=a.pins, effort=a.effort, slot=a.slot, text=a.text, **kw)
     # `.get`: a session whose stream could not be read lacks the figures that come from it.
     print(json.dumps({k: r.get(k) for k in ('arm', 'wording', 'slot', 'pins_sha256', 'pins_problems', 'effort', 'max_turns',
-                                            'identity_via', 'conversation_set_by', 'conversation_ids', 'text', 'minsky_revision', 'score', 'requests', 'tokens',
+                                            'identity_via', 'conversation_set_by', 'conversation_ids', 'short_text', 'text', 'hooks_left_out',
+                                            'minsky_revision', 'score', 'requests', 'tokens',
                                             'tokens_client', 'tokens_differ', 'output_differs',
                                             'output_note', 'first_request_input',
                                             'tools_offered', 'server_tool_list', 'seconds', 'model_requested', 'models_ran',

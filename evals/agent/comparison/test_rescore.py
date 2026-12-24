@@ -168,8 +168,11 @@ class Command(unittest.TestCase):
         problems = ['the client that ran is 9.9.8, the manifest has 9.9.9']
         why = 'the session differs from the manifest: ' + problems[0]
         folder = self.saved(kind='pass', name='pins', pins_problems=problems, pins_sha256='0' * 64, slot=3, effort='high',
-                            identity_via='shim', max_turns=50, harness=dict(valid=False, hooks='on', why=why))
+                            identity_via='shim', max_turns=50, harness=dict(valid=False, hooks='on', why=why),
+                            short_text='v2', hooks_left_out=[dict(event='SessionStart', command='made-up', why='made up')])
         got = rescore.rescore(folder)
+        self.assertEqual((got.get('short_text'), got.get('hooks_left_out')),
+                         ('v2', [dict(event='SessionStart', command='made-up', why='made up')]))
         self.assertEqual(got['harness']['valid'], False)
         self.assertEqual(got['pins_problems'], problems)
         self.assertIn(why, got['harness']['why'])

@@ -10,7 +10,7 @@ import collections, contextlib, functools, inspect, io, json, shutil, subprocess
 from pathlib import Path
 from unittest import mock  # noqa: F401  (used as unittest.mock)
 
-from agent.comparison import batch, count, pins, rescore, run, seeded, situations
+from agent.comparison import batch, count, pairs, pins, rescore, run, seeded, situations, test_arms
 from agent.comparison.test_run import Case, SANDBOX, fake_project, stream
 
 PER_SESSION = dict(today=0.02, short=0.01)  # made up
@@ -175,7 +175,7 @@ class Batch(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp(prefix='comparison-batch-', dir='/private/tmp')).resolve()
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
         self.pins = self.folder / 'pins.json'
-        self.pins.write_text(json.dumps(dict(client=dict(path='/made-up/client'), commit='made-up')))
+        self.pins.write_text(json.dumps(dict(client=dict(path='/made-up/client'), commit='made-up', short_text='v2')))
         self.run_folder = self.folder / 'run'
         self.said = []
 
@@ -187,6 +187,14 @@ class Batch(unittest.TestCase):
         with self.assertRaises(batch.Stop) as caught:
             self.go(sessions, **kw)
         return str(caught.exception)
+
+    def test_a_manifest_of_a_variant_or_of_no_listed_text_starts_nothing(self):
+        for name, why in (('v2-ask-line', 'does not accept'), ('v1', 'does not accept'),
+                          ('v9', 'not a listed short text'), (None, 'not a listed')):
+            with self.subTest(name=name):
+                self.pins.write_text(json.dumps(dict(client=dict(path='/made-up/client'), commit='made-up', short_text=name)))
+                self.assertIn(why, self.stopped(never))
+                self.assertFalse(self.run_folder.exists())
 
     def test_a_run_starts_the_planned_sessions_in_their_order_one_folder_each(self):
         sessions = Sessions()
@@ -382,7 +390,7 @@ class Batch(unittest.TestCase):
         self.stop_at_slot_3(dict(harness=dict(valid=False)))
         self.assertIn('its seed differs', self.stopped(never, seed='10'))
         other = self.folder / 'other-pins.json'
-        other.write_text(json.dumps(dict(client=dict(path='/made-up/other'), commit='made-up')))
+        other.write_text(json.dumps(dict(client=dict(path='/made-up/other'), commit='made-up', short_text='v2')))
         self.assertIn('its pins_sha256 differs', self.stopped(never, pins_file=other))
 
     def test_a_run_without_its_arguments_is_refused_by_the_command_line(self):
@@ -433,9 +441,10 @@ class RealGate(unittest.TestCase):
         self.assertRegex(why, r'the self-check found \d+ differences: no session is started')
 
 
-class RealSession(Case):
-    """The batch with `run.session` itself and a stand-in only for the model: the folder rule, the stream
-    file, the record and its cost are the real ones. The situation is made up, and so is the price."""
+class Real(Case):
+    """What a run needs when `run.session` itself is used, with a stand-in only for the model: the folder
+    rule, the stream file, the record and its cost are the real ones. The situation is made up, and so is
+    the price."""
     PRICE = 'print(\'{"allowances": [{"allowance": "shared week", "points": 0.03}, {"allowance": "another week", "points": 9}]}\')'
 
     def setUp(self):
@@ -474,11 +483,18 @@ class RealSession(Case):
             raise RuntimeError('made-up failure of the setup')
         return fake_project(root, d, env, minsky)
 
-    def go(self):
+    def real_start(self):
         price = self.tmp / 'price.py'
         price.write_text(self.PRICE)
-        start = functools.partial(run.session, project=self.project, minsky=self.minsky, sandbox=SANDBOX, hooks=False,
-                                  launch=self.launch, cost_command=[sys.executable, str(price)])
+        return functools.partial(run.session, project=self.project, minsky=self.minsky, sandbox=SANDBOX, hooks=False,
+                                 launch=self.launch, cost_command=[sys.executable, str(price)])
+
+
+class RealSession(Real):
+    """The batch with `run.session` itself: what the stand-in `Sessions` stands in for."""
+
+    def go(self):
+        start = self.real_start()
         return batch.batch('9', self.run_folder, short=self.short, model=self.MODEL, effort=self.EFFORT,
                            manifest=self.pins_off, per_session=PER_SESSION, start=start, check=no_problems,
                            say=self.said.append, numbers=(99,), per_arm=2)
@@ -503,6 +519,28 @@ class RealSession(Case):
         self.assertNotIn('points', record['cost'])
         self.assertEqual(batch.limits_of(real), ([OFF], None))
         self.assertIn('cost so far: 0.1200 points in 4 attempts', self.said[-2])
+
+    def test_a_stop_asked_for_during_a_session_is_taken_before_the_next_and_the_run_goes_on_later(self):
+        def launch(opts, d, env, base, prompt, real=self.launch):
+            if base.parent.name == 's02-a1':  # a person asks for the stop while the second session runs
+                (self.run_folder / batch.STOP_FILE).touch()
+            return real(opts, d, env, base, prompt)
+
+        self.launch = launch
+        self.assertIn('a stop was asked for', self.stopped())
+        self.assertEqual(self.started, ['s01-a1', 's02-a1'])
+        kept = {p: p.read_bytes() for p in self.run_folder.glob('s0*/record.json')}
+        saved = json.loads((self.run_folder / 'batch.json').read_text())
+        self.assertEqual([(a['folder'], a['outcome'] != 'technical', a['record']) for a in saved['attempts']],
+                         [('s01-a1', True, True), ('s02-a1', True, True)])
+        # Still there: the same command starts nothing.
+        self.assertIn('a stop was asked for', self.stopped())
+        self.assertEqual(self.started, ['s01-a1', 's02-a1'])
+        (self.run_folder / batch.STOP_FILE).unlink()
+        state = self.go()
+        self.assertEqual(self.started, ['s01-a1', 's02-a1', 's03-a1', 's04-a1'])
+        self.assertEqual((len(kept), state['pins_sha256']), (2, saved['pins_sha256']))
+        self.assertEqual({p: p.read_bytes() for p in kept}, kept)
 
     def test_a_session_whose_setup_failed_leaves_its_folder_and_the_continued_run_takes_the_next(self):
         self.broken_setup = {'s02-a1'}
@@ -556,6 +594,102 @@ class RealSession(Case):
         self.assertEqual(rescore.rescore(folder)['harness']['valid'], True)
         (folder / 'record.json').write_text(json.dumps(dict(saved, batch_stop=again['batch_stop'])))
         self.continued()
+
+
+class Pairs(Real):
+    """The ten sessions of two texts (`pairs.py`), with `run.session` itself. Both texts are made up."""
+    ALL = [f's{n:02}-a1' for n in range(1, 11)]
+
+    def setUp(self):
+        super().setUp()
+        self.variant = test_arms.other_text(self, self.tmp)
+        self.v2_pins = self.pins_off
+        self.variant_pins = self.tmp / 'pins-variant.json'
+        pins.write(self.variant_pins, pins.build(self.variant, self.client, self.MODEL, self.EFFORT, hooks=False,
+                                                 text='v2-ask-line'))
+        self.run_folder = self.tmp / 'ten'
+
+    def go(self, **kw):
+        given = dict(dict(short=self.short, pins_file=self.v2_pins, variant=self.variant, variant_pins=self.variant_pins), **kw)
+        return pairs.pairs(self.run_folder, model=self.MODEL, effort=self.EFFORT, start=self.real_start(),
+                           say=self.said.append, number=99, **given)
+
+    def stopped(self, **kw):
+        with self.assertRaises(batch.Stop) as caught:
+            self.go(**kw)
+        return str(caught.exception)
+
+    def records(self):
+        return {p.parent.name: p.read_bytes() for p in sorted(self.run_folder.glob('s*/record.json'))}
+
+    def test_ten_sessions_alternate_the_texts_and_each_pair_takes_one_wording(self):
+        done = self.go()
+        self.assertEqual(self.started, self.ALL)
+        got = [json.loads(self.records()[name]) for name in self.ALL]
+        self.assertEqual([r['short_text'] for r in got], ['v2', 'v2-ask-line'] * 5)
+        self.assertEqual([r['wording'] for r in got], [2, 2, 1, 1, 2, 2, 1, 1, 2, 2])
+        self.assertEqual([r['slot'] for r in got], list(range(1, 11)))
+        self.assertEqual([row['folder'] for row in done], self.ALL)
+        before = self.records()
+        self.go()  # everything has run: the same command starts nothing
+        self.assertEqual((self.started, self.records()), (self.ALL, before))
+
+    def test_a_technical_failure_that_stops_is_repeated_by_the_same_command_and_finished_ones_are_left(self):
+        self.streams = {'s04-a1': [e for e in stream() if e.get('type') != 'rate_limit_event']}
+        self.assertIn('slot 4, attempt 1: the record says the session is not valid', self.stopped())
+        before = self.records()
+        self.go()
+        self.assertEqual(self.started, [*self.ALL[:4], 's04-a2', *self.ALL[4:]])
+        self.assertEqual({name: self.records()[name] for name in before}, before)
+
+    def test_a_session_is_repeated_at_most_twice_in_either_group(self):
+        bad = [e for e in stream() if e.get('type') != 'rate_limit_event']
+        for slot in (1, 2):
+            with self.subTest(slot=slot):
+                self.run_folder, self.started = self.tmp / f'lost-{slot}', []
+                self.streams = {f's{slot:02}-a{n}': bad for n in (1, 2, 3)}
+                for _ in range(3):
+                    self.stopped()
+                self.assertIn(f'slot {slot} is lost: it did not count in 3 attempts', self.stopped())
+                self.assertEqual(self.started[-3:], [f's{slot:02}-a{n}' for n in (1, 2, 3)])
+
+    def test_a_stop_asked_for_is_taken_before_the_next_session(self):
+        def launch(opts, d, env, base, prompt, real=self.launch):
+            if base.parent.name == 's03-a1':
+                (self.run_folder / batch.STOP_FILE).touch()
+            return real(opts, d, env, base, prompt)
+
+        self.launch = launch
+        self.assertIn('a stop was asked for', self.stopped())
+        self.assertEqual(self.started, self.ALL[:3])
+        (self.run_folder / batch.STOP_FILE).unlink()
+        self.go()
+        self.assertEqual(self.started, self.ALL)
+
+    def test_manifests_that_differ_in_more_than_the_text_or_name_another_text_start_nothing(self):
+        other = self.tmp / 'pins-with-hooks.json'
+        pins.write(other, pins.build(self.variant, self.client, self.MODEL, self.EFFORT, text='v2-ask-line'))
+        self.assertIn('differ in more than the text: hooks', self.stopped(variant_pins=other))
+        self.assertIn("names the short text 'v2-ask-line', not 'v2'", self.stopped(pins_file=self.variant_pins))
+        self.assertEqual((self.started, self.run_folder.exists()), ([], False))
+
+    def test_a_folder_with_records_of_another_manifest_is_not_continued(self):
+        self.streams = {'s02-a1': [e for e in stream() if e.get('type') != 'rate_limit_event']}
+        self.stopped()
+        path = self.run_folder / 's01-a1' / 'record.json'
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), pins_sha256='0' * 64)))
+        self.assertIn('s01-a1 is of another manifest', self.stopped())
+        self.assertEqual(len(self.started), 2)
+
+    def test_the_dry_mode_says_what_is_next_and_starts_nothing(self):
+        self.streams = {'s02-a1': [e for e in stream() if e.get('type') != 'rate_limit_event']}
+        self.stopped()
+        del self.said[:]
+        self.go(dry=True)
+        self.assertEqual(len(self.started), 2)
+        self.assertTrue(self.said[0].startswith('slot  1  v2           wording 2  s01-a1: '), self.said[0])
+        self.assertEqual(self.said[1], 'slot  2  v2-ask-line  wording 2  next: s02-a2')
+        self.assertEqual(self.said[-1], 'model: not started (dry mode)')
 
 
 def load_tests(loader, tests, pattern):

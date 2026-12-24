@@ -121,6 +121,27 @@ class Case(test_arms.Case):
         return root, d
 
 
+class ProjectSettings(Case):
+    """The project's real settings file, not a made-up one: a hook entry of a form the setup cannot
+    handle is found here, before a run."""
+
+    def test_the_setup_handles_every_hook_entry_of_the_projects_settings_file(self):
+        real = Path(__file__).resolve().parents[3] / '.claude/settings.json'
+        root, d = self.trial()
+        (d / '.claude').mkdir()
+        (d / '.claude/settings.json').write_bytes(real.read_bytes())
+        run.options(d, root / 'session', 'claude-made-up-9', run.write_profile(root, 5433), self.minsky)
+
+        def commands(path):
+            return [h['command'] for groups in json.loads(path.read_text())['hooks'].values()
+                    for g in groups for h in g['hooks']]
+
+        before, after = commands(real), commands(d / '.claude/settings.json')
+        left = arms.split_hooks(json.loads(real.read_text()))[1]
+        self.assertEqual(len(after), len(before) - len(left))
+        self.assertEqual([c for c in after if '/usr/bin/sandbox-exec' not in c], [])
+
+
 class Options(Case):
     def build(self, **kw):
         root, d = self.trial()
@@ -221,6 +242,23 @@ class Dry(Case):
         self.assertIn(f"tool list the server offers: 5 tools, {got['tool_list']['bytes']} bytes", printed)
         self.assertIn('files that differ between the arms: 9: ' + ', '.join(arms.allowed_difference()), printed)
         self.assertIn('model: not started (dry mode)', printed)
+
+    def test_it_names_the_short_text_and_the_hook_left_out(self):
+        _, printed = self.dry()
+        self.assertIn('short text: v2 (marked for the counted batch)\n', printed)
+        self.assertIn('hook left out, SessionStart: $CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts (', printed)
+
+    def test_it_says_when_the_chosen_text_is_not_marked_for_the_counted_batch(self):
+        self.short = test_arms.other_text(self, self.tmp)
+        _, printed = self.dry(text='v2-ask-line')
+        self.assertIn('short text: v2-ask-line (NOT marked for the counted batch)\n', printed)
+
+    def test_a_text_that_is_not_the_manifests_is_a_problem(self):
+        got, printed = self.dry(manifest=self.pins, text='v1')
+        why = "the session would differ from the manifest: the short text asked for is 'v1', the manifest's is 'v2'"
+        self.assertIn(why, got['problems'])
+        self.assertIn('NOT READY for a session: ' + why, printed)
+        self.assertIn('equal the manifest: NO', printed)
 
     def test_the_setup_puts_another_actor_on_the_task_and_the_answer_carries_it(self):
         got, printed = self.dry()
@@ -951,7 +989,8 @@ class HttpServer(Case):
                      'needs Docker and the real Minsky server: set COMPARISON_REAL_SERVER=1 (see README.md)')
 class RealServer(unittest.TestCase):
     """The same checks against the real server of this checkout, through the real shim. No model.
-    Needs Docker, a clean checkout, and COMPARISON_SHORT_SOURCE naming the frozen short text."""
+    Needs Docker, a clean checkout, and COMPARISON_SHORT_SOURCE naming the file of the default listed text
+    (`arms.DEFAULT_TEXT`: v2, `base-v2.md`)."""
 
     def test_identity_and_asks_through_the_real_shim(self):
         out = io.StringIO()
