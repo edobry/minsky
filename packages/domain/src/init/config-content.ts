@@ -45,7 +45,12 @@ export interface ProjectSlugOptions {
 export function getMinskyConfigContentYaml(
   backend: z.infer<typeof enumSchemas.backendType>,
   repository?: ResolvedRepositoryConfig,
-  projectSlugOptions?: ProjectSlugOptions
+  projectSlugOptions?: ProjectSlugOptions,
+  /**
+   * The compile targets to declare as `compile.targets`: what a bare `minsky compile` writes in
+   * every checkout of the project. Left out when empty, as an empty list is refused on reading.
+   */
+  compileTargets: readonly string[] = []
 ): string {
   const config: Record<string, unknown> = {
     // `tasks.strictIds` is deliberately NOT emitted (mt#4699). It had no
@@ -107,6 +112,10 @@ export function getMinskyConfigContentYaml(
 
   if (slug) {
     config.project = { slug };
+  }
+
+  if (compileTargets.length > 0) {
+    config.compile = { targets: [...compileTargets] };
   }
 
   return yamlStringify(config);

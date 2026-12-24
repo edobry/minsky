@@ -138,6 +138,8 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "capacity.promotions": "reads",
   // Reads the local sign-ins and returns plan names only (mt#5961).
   "capacity.plans": "reads",
+  // Stores a reading of the usage page text in a private local file. Presses nothing.
+  "capacity.reset-offers": "mutates",
   // Reads two local files until capacity is back; writes nothing and refuses over MCP.
   "capacity.wait": "reads",
 
