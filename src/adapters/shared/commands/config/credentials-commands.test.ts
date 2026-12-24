@@ -1,17 +1,19 @@
 /**
  * mt#6379: the documented `config credentials <verb>` forms reach their command.
  *
- * The CLI builds the command path from `id` and appends `name` when its last
- * word differs, so a dotted `name` added a level: only
- * `config credentials add credentials.add <provider>` parsed.
+ * The tree here is the one the CLI builds: the real registrations, parameter
+ * processing and customizations. Only each leaf's action is replaced, so a
+ * documented path, argument or option that does not exist fails the parse and
+ * nothing runs.
  */
-import { describe, test, expect } from "bun:test";
+/* eslint-disable custom/no-real-fs-in-tests -- mt#6379: the shipped guide is the input under test */
+import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { readFileSync } from "fs";
+import { join } from "path";
 import { Command } from "commander";
-import {
-  CategoryCommandHandler,
-  type CategoryCommandHandlerDependencies,
-} from "../../bridges/cli/category-command-handler";
-import type { SharedCommand } from "../../command-registry";
+import { createModularCliBridge } from "../../bridges/cli-bridge-modular";
+import { CommandCategory, sharedCommandRegistry } from "../../command-registry";
+import { getConfigCustomizations } from "../../../cli/customizations/config-customizations";
 import {
   configCredentialsAddRegistration,
   configCredentialsListRegistration,
@@ -23,6 +25,9 @@ import {
   createCredentialRequestStatusRegistration,
 } from "./credential-request-command";
 
+const GUIDE = join(import.meta.dir, "../../../../../docs/configuration-guide.md");
+const COMMAND_PREFIX = "minsky config credentials ";
+
 const registrations = [
   configCredentialsAddRegistration,
   configCredentialsListRegistration,
@@ -30,66 +35,123 @@ const registrations = [
   configCredentialsRecheckRegistration,
   createCredentialRequestRegistration(),
   createCredentialRequestStatusRegistration(),
-] as unknown as SharedCommand[];
+] as Array<{ id: string }>;
 
-/** The `config` tree the real handler builds, each leaf recording what reached it. */
-function buildConfigTree() {
-  const reached: Array<{ id: string; argument: string | undefined }> = [];
-  const handler = new CategoryCommandHandler({
-    customizationManager: {
-      getCategoryOptions: () => ({}),
-      registerCommandCustomization: () => undefined,
-    },
-    commandGenerator: {
-      generateCommand: (id: string) =>
-        new Command("leaf").argument("[provider]").action((argument?: string) => {
-          reached.push({ id, argument });
-        }),
-    },
-  } as unknown as CategoryCommandHandlerDependencies);
-  const config = new Command("config");
-  const groups = new Map<string, Command>();
-  const wiring = handler as unknown as {
-    addCommandWithNesting: (
-      parent: Command,
-      command: SharedCommand,
-      groups: Map<string, Command>
-    ) => void;
-  };
-  for (const command of registrations) wiring.addCommandWithNesting(config, command, groups);
-  throwInsteadOfExiting(config);
-  return { config, reached };
+const added: string[] = [];
+beforeAll(() => {
+  for (const registration of registrations) {
+    if (sharedCommandRegistry.getCommand(registration.id)) continue;
+    sharedCommandRegistry.registerCommand(registration as never);
+    added.push(registration.id);
+  }
+});
+afterAll(() => {
+  for (const id of added) sharedCommandRegistry.unregisterCommand(id);
+});
+
+interface Reached {
+  verb: string;
+  args: string[];
+  options: Record<string, unknown>;
 }
 
-/** A parse error must fail the test, not end the process: the setting is per command. */
-function throwInsteadOfExiting(command: Command): void {
-  command.exitOverride().configureOutput({ writeErr: () => {} });
-  command.commands.forEach(throwInsteadOfExiting);
+function buildCli() {
+  const reached: Reached[] = [];
+  const bridge = createModularCliBridge();
+  const customizations = getConfigCustomizations();
+  bridge.registerCategoryCustomization(CommandCategory.CONFIG, customizations.options);
+  const config = bridge.generateCategoryCommand(CommandCategory.CONFIG, { viaFactory: true });
+  if (!config) throw new Error("the config command was not generated");
+
+  /** A parse error must fail the test, not end the process: the settings are per command. */
+  const prepare = (command: Command): void => {
+    command.exitOverride().configureOutput({ writeErr: () => {} });
+    if (command.commands.length === 0) {
+      command.action((...received: unknown[]) => {
+        const leaf = received[received.length - 1] as Command;
+        reached.push({ verb: leaf.name(), args: leaf.args, options: leaf.opts() });
+      });
+    }
+    command.commands.forEach(prepare);
+  };
+  prepare(config);
+
+  const parse = async (documented: string): Promise<Reached> => {
+    await config.parseAsync(tokens(documented).slice(2), { from: "user" });
+    return reached[reached.length - 1] as Reached;
+  };
+  return { config, parse };
+}
+
+/** Shell-like words of a documented line: brackets dropped, placeholders filled in. */
+function tokens(documented: string): string[] {
+  const filled = documented.replace(/<[^>]*>/g, "made-up").replace(/[[\]]/g, " ");
+  return (filled.match(/"[^"]*"|\S+/g) ?? []).map((word) => word.replace(/^"|"$/g, ""));
+}
+
+/** Every `minsky config credentials …` example: lines of code blocks and inline code. */
+function documentedExamples(markdown: string): string[] {
+  const examples: string[] = [];
+  const parts = markdown.replace(/\\\n\s*/g, "").split(/^```.*$/m);
+  parts.forEach((part, index) => {
+    const found =
+      index % 2 === 1
+        ? part.split("\n").map((line) => line.replace(/\s+#\s.*$/, "").trim())
+        : [...part.matchAll(/`([^`]+)`/g)].map((match) => (match[1] ?? "").replace(/\s+/g, " "));
+    examples.push(...found.filter((line) => line.startsWith(COMMAND_PREFIX)));
+  });
+  return examples;
 }
 
 describe("config credentials command paths", () => {
-  test("the documented add form parses with the provider as its argument", async () => {
-    const { config, reached } = buildConfigTree();
-
-    await config.parseAsync(["credentials", "add", "morph"], { from: "user" });
-
-    expect(reached).toEqual([{ id: "config.credentials.add", argument: "morph" }]);
-  });
-
   test("every credentials verb is a leaf one level under `credentials`", () => {
-    const { config } = buildConfigTree();
-    const credentials = config.commands.find((c) => c.name() === "credentials");
+    const credentials = buildCli().config.commands.find((c) => c.name() === "credentials");
 
-    const verbs = credentials?.commands.map((c) => [c.name(), c.commands.length]);
+    const verbs = credentials?.commands.map((c) => [c.name(), c.commands.length]).sort();
 
     expect(verbs).toEqual([
       ["add", 0],
       ["list", 0],
-      ["remove", 0],
       ["recheck", 0],
+      ["remove", 0],
       ["request", 0],
       ["request-status", 0],
     ]);
+  });
+
+  test("the documented add form parses with the provider as its argument", async () => {
+    const reached = await buildCli().parse(`${COMMAND_PREFIX}add morph`);
+
+    expect(reached).toEqual({ verb: "add", args: ["morph"], options: expect.anything() });
+  });
+});
+
+describe("the examples in the configuration guide", () => {
+  const examples = documentedExamples(String(readFileSync(GUIDE, "utf8")));
+
+  test("are found, the request forms included", () => {
+    const verbs = new Set(examples.map((example) => tokens(example)[3]));
+
+    expect([...verbs].sort()).toEqual(["add", "request", "request-status"]);
+  });
+
+  test("each parses against the real command", async () => {
+    const failures: string[] = [];
+    for (const example of examples) {
+      await buildCli()
+        .parse(example)
+        .catch((error: Error) => failures.push(`${example} -> ${error.message}`));
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  test.each([
+    `${COMMAND_PREFIX}request --provider <id> --reason "<why>"`,
+    `${COMMAND_PREFIX}request-status --request-id <id>`,
+    "minsky config credentials add credentials.add <provider>",
+  ])("a wrong form is refused: %s", async (wrong) => {
+    await expect(buildCli().parse(wrong)).rejects.toThrow(/unknown option|too many arguments/);
   });
 });
 

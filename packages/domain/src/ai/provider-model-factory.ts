@@ -12,6 +12,7 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { AIProviderConfig, AIProviderError } from "./types";
 import type { DefaultAIConfigurationService } from "./config-service";
 import { normalizeAnthropicBaseURL } from "./normalize-anthropic-base-url";
+import { resolveMorphBaseURL } from "./provider-connection";
 
 /**
  * Default model IDs keyed by provider name.
@@ -141,7 +142,7 @@ export function createLanguageModel(
     case "morph": {
       const morphProvider = createOpenAI({
         apiKey: providerConfig.apiKey,
-        baseURL: providerConfig.baseURL || "https://api.morphllm.com/v1",
+        baseURL: resolveMorphBaseURL(providerConfig.baseURL),
       });
       return morphProvider(resolvedModel);
     }
