@@ -106,6 +106,7 @@ class MockTailer implements TailerLike {
   private queue: unknown[] = [];
   public lastSetOffset: number | null = null;
   public forgotPath: string | null = null;
+  public reads = 0;
 
   queueLines(...lines: unknown[]): void {
     this.queue.push(...lines);
@@ -120,6 +121,7 @@ class MockTailer implements TailerLike {
   }
 
   async readNew<T = unknown>(_path: string): Promise<{ lines: T[] }> {
+    this.reads++;
     const lines = this.queue.splice(0) as T[];
     return { lines };
   }
@@ -305,6 +307,8 @@ describe("startLiveTail", () => {
     await pass(80);
     stop();
 
+    // It did poll, and so was handed the line.
+    expect(tailer.reads).toBeGreaterThan(0);
     expect(received.length).toBe(0);
   });
 

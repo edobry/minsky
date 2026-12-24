@@ -152,18 +152,20 @@ export default {
       return null;
     }
 
-    /** A fixed wait, written out, inside `act`, or behind a helper of this file that only waits. */
-    function isFixedWait(node) {
+    /**
+     * A fixed wait, written out, inside `act`, or behind a helper of this file that only waits.
+     * `seen` holds the helpers on the way here, so that one that calls itself ends the search.
+     */
+    function isFixedWait(node, seen = new Set()) {
       if (isPlainWait(node)) return true;
       if (node?.type !== "CallExpression" || node.callee.type !== "Identifier") return false;
       const [body] = node.arguments;
       if (node.callee.name === "act" && body && FUNCTIONS.has(body.type)) {
-        return isFixedWait(unawait(onlyStep(body)));
+        return isFixedWait(unawait(onlyStep(body)), seen);
       }
       const helper = definitionOf(node.callee);
-      return Boolean(
-        helper && FUNCTIONS.has(helper.type) && isPlainWait(unawait(onlyStep(helper)))
-      );
+      if (!helper || !FUNCTIONS.has(helper.type) || seen.has(helper)) return false;
+      return isFixedWait(unawait(onlyStep(helper)), seen.add(helper));
     }
 
     function isElapsed(node) {

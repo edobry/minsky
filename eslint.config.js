@@ -943,7 +943,8 @@ export default [
     settings: { "import/resolver": { typescript: true, node: true } },
   },
   {
-    // Helpers for tests, which run in Bun's test runner. No module that ships may import these.
+    // Helpers for tests, which run in Bun's test runner: this tells the resolver that `bun:test` is
+    // built in. It restricts no import; that no module that ships imports these is a convention.
     files: ["packages/shared/src/test-support/**/*.ts"],
     settings: { "import/core-modules": ["bun:test"] },
   },

@@ -225,14 +225,14 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       const call = await connect(port);
       const stuck = call(2, WAIT_TOOL, { forMs: 60 * MINUTE });
       const internals = server as unknown as Internals;
-      await untilTrue(() => internals.inFlightRequests.size > 0);
+      await untilTrue(() => internals.inFlightRequests.size > 0, { limitMs: 12_000 });
       for (const running of internals.inFlightRequests.values()) running.limitMs = 300;
       becomeStale(server);
       internals.triggerStaleSignal(internals.server);
 
-      const outcome = await Promise.race([stuck, Bun.sleep(3 * SECOND).then(() => "no reply")]);
-      expect(JSON.stringify(outcome)).toContain("may have taken effect");
-      await untilTrue(() => exits.length > 0);
+      // No limit of its own: a server that never answers runs into the test's timeout.
+      expect(JSON.stringify(await stuck)).toContain("may have taken effect");
+      await untilTrue(() => exits.length > 0, { limitMs: 12_000 });
       expect(exits).toEqual([0]);
     } finally {
       stop();

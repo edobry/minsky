@@ -125,14 +125,14 @@ describe("conversation-summary sweeper (mt#3441)", () => {
 
     await waitForTick(intervalMs);
     stop();
-    const beforeStop = calls;
+    const afterStop = calls;
     await waitForTick(intervalMs);
 
     // One at boot, then one for each of the four intervals: it did tick until it was stopped.
-    expect(beforeStop).toBe(5);
+    expect(afterStop).toBe(5);
     // Also guards the duplicate-active-registration invariant: a sweeper that
     // never stopped would make the next registration of this name throw.
-    expect(calls).toBe(beforeStop);
+    expect(calls).toBe(afterStop);
   });
 });
 

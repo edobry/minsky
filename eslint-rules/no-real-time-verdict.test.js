@@ -114,6 +114,20 @@ ruleTester.run("no-real-time-verdict", rule, {
       inTest(`await act(() => reply); expect(calls.length).toBeGreaterThan(0);`)
     ),
     valid(
+      "a helper whose `act` waits for an event",
+      inTest(
+        `await settle(); expect(calls.length).toBeGreaterThan(0);`,
+        `const settle = () => act(() => reply);`
+      )
+    ),
+    valid(
+      "a helper that only calls itself",
+      inTest(
+        `await settle(); expect(calls.length).toBeGreaterThan(0);`,
+        `const settle = () => settle();`
+      )
+    ),
+    valid(
       "a helper that does more than wait",
       inTest(
         `await settle(); expect(calls.length).toBeGreaterThan(0);`,
@@ -160,6 +174,14 @@ ruleTester.run("no-real-time-verdict", rule, {
     invalid(
       "a fixed wait inside an async `act`",
       inTest(`await act(async () => { await Bun.sleep(10); }); expect(fn).toHaveBeenCalled();`),
+      FIXED_WAIT
+    ),
+    invalid(
+      "a helper that only waits inside `act`",
+      inTest(
+        `await settle(); expect(calls.length).toBeGreaterThan(0);`,
+        `const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));`
+      ),
       FIXED_WAIT
     ),
     invalid(
