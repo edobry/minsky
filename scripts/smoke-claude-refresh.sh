@@ -3,6 +3,9 @@
 # Everything runs under a throwaway HOME. A failing run names the step and the check,
 # then prints the helper's last output and the fixture ledger before the folder goes.
 # SMOKE_KEEP_ROOT=1 keeps the folder.
+# Run by .github/workflows/claude-refresh-smoke.yml on a macOS machine when the refresh,
+# the Ops loops or the capacity code change. The polling loops below are bounded for that
+# slower machine: each ends as soon as what it waits for is there.
 set -euo pipefail
 umask 077
 repo=$PWD
@@ -12,14 +15,13 @@ bin="$root/fake"
 state="$root/.local/state/minsky/conductor"
 ledger="$state/claude-refresh.json"
 step="setup"
-last_call="none"
 report() {
   local code=$1
   trap - EXIT
   if [ "$code" -ne 0 ]; then
     {
       echo "FAIL smoke-claude-refresh: exit $code in step: $step"
-      echo "  last --tick or operator command: $last_call"
+      echo "  last helper command: $(cat "$root/last_call" 2>/dev/null || echo none)"
       echo "  last helper output:"
       if [ -s "$root/out" ]; then tail -n 20 "$root/out" | sed 's/^/    /' || true; else echo "    (none)"; fi
       echo "  fixture ledger:"
@@ -50,7 +52,7 @@ const argv=process.argv.slice(2);
 const mode=(await Bun.file(h+"/mode").text()).trim();
 async function hold(){
  await Bun.write(h+"/child",String(process.pid));
- for(let n=0;n<200;n++){
+ for(let n=0;n<600;n++){
    if(await Bun.file(h+"/release").exists())process.exit(0);
    await Bun.sleep(50);
  }
@@ -79,7 +81,7 @@ if(argv[0]==="auth"){
 assert.deepEqual(argv,["-p","--output-format","json","--no-session-persistence","--setting-sources","","--strict-mcp-config","--tools","","--max-turns","0","--model","ai-usage-no-model","--settings",'{"disableAllHooks":true}',"/usage"]);
 appendFileSync(h+"/calls","1\n");
 if(mode==="hold-usage")await hold();
-if(mode==="slow")await Bun.sleep(1400);
+if(mode==="slow")await Bun.sleep(3000);
 if(mode==="hang")await Bun.sleep(30000);
 if(mode==="oversized"){ console.log("x".repeat(160*1024)); process.exit(0); }
 if(mode==="bad"){console.log("fixture-private");process.exit(0);}
@@ -111,7 +113,9 @@ run() {
   local code=0 label
   if [ "$1" = -e ]; then label="inline bun script"; else label="refresh-claude-usage.ts ${*:2}"; fi
   env -i HOME="$root" PATH="$PATH" CAPACITY_OPS=1 ANTHROPIC_API_KEY=fixture-private ${usage_wait:+CAPACITY_REFRESH_USAGE_MS="$usage_wait"} bun --no-env-file "$@" >>"$root/out" 2>&1 || code=$?
-  last_call="$label (exit $code)"
+  # A file, not a variable: a request runs inside a command substitution, and what a
+  # subshell assigns never reaches the exit report.
+  echo "$label (exit $code)" >"$root/last_call"
   return "$code"
 }
 act() { run "$tool" "$@"; }
@@ -226,7 +230,7 @@ reset_fixture slow
 rm "$root/.claude/projects/private/fixture-private.jsonl"
 tick &
 pid=$!
-for i in {1..50};do
+for i in {1..200};do
   if [ "$(wc -l < "$root/calls")" -eq 2 ];then break;fi
   sleep .05
 done
@@ -262,7 +266,7 @@ for mode in hold-auth hold-usage;do
  reset_fixture "$mode"
  env -i HOME="$root" PATH="$PATH" CAPACITY_OPS=1 bun --no-env-file "$tool" --tick "$bin" "$pin" 2.1.353 >>"$root/out" 2>&1 &
  helper=$!
- for i in {1..80};do if test -s "$root/child";then break;fi;sleep .05;done
+ for i in {1..200};do if test -s "$root/child";then break;fi;sleep .05;done
  test -s "$root/child" || fail "the fixture client never started"
  child=$(cat "$root/child")
  kill -0 "$child" || fail "the fixture client is not running"
@@ -276,7 +280,7 @@ for mode in hold-auth hold-usage;do
  kill -0 "$child" || fail "the fixture client did not outlive its helper"
  ledger_is --argjson pid "$child" '.halted=="incomplete" and .clientPid==$pid and (.attempts|length)==1'
  touch "$root/release"
- for i in {1..60};do if ! kill -0 "$child" 2>/dev/null;then break;fi;sleep .05;done
+ for i in {1..200};do if ! kill -0 "$child" 2>/dev/null;then break;fi;sleep .05;done
  rm "$root/child" "$root/release"
  act --disable
  act --rearm
@@ -428,7 +432,19 @@ last_output_is '.result=="binding-mismatch"'
 jq --arg p "$pin" '.pin[1]=$p | .pin[2]="2.1.353"' "$ledger" >"$root/new";mv "$root/new" "$ledger"
 echo "PASS rearm refuses a changed client pin"
 # Explicit local request: same protected path, no CAPACITY_OPS, no caller-supplied identity.
-request() { env -i HOME="$root" PATH="$PATH" ANTHROPIC_API_KEY=fixture-private bun --no-env-file "$tool" --request "$@"; }
+request_raw() { env -i HOME="$root" PATH="$PATH" ANTHROPIC_API_KEY=fixture-private bun --no-env-file "$tool" --request "$@"; }
+# A request whose answer a step captures. The answer and the request's stderr also go to the
+# helper output, and the command is recorded like every other helper call, so a request that
+# exits non-zero is the one the exit report shows. No step here expects that exit.
+request() {
+  local code=0
+  request_raw "$@" >"$root/answer" 2>>"$root/out" || code=$?
+  cat "$root/answer" >>"$root/out"
+  echo "refresh-claude-usage.ts --request${*:+ $*} (exit $code)" >"$root/last_call"
+  if [ "$code" -ne 0 ]; then echo "FAIL request exited $code, answered: $(cat "$root/answer")" >&2; fi
+  cat "$root/answer"
+  return "$code"
+}
 step="explicit request refreshes once"
 reset_fixture normal
 before=$(launches)
@@ -445,7 +461,7 @@ expect_launches "$((before + 2))"
 cmp "$ledger" "$root/ledger-before" || fail "a repeated request edited the ledger"
 # Arguments, caller identity and an extra pin are rejected before any launch.
 step="request with a caller-supplied argument is rejected"
-if request "$bin" >/dev/null 2>&1; then fail "request accepted a caller-supplied client"; fi
+if request_raw "$bin" >/dev/null 2>&1; then fail "request accepted a caller-supplied client"; fi
 expect_launches "$((before + 2))"
 # A disabled ledger refuses truthfully and never launches.
 step="request against a disabled ledger"
@@ -476,9 +492,9 @@ rm -f "$root/child" "$root/release"
 before=$(launches)
 # Once released, the held client exits without an answer. What the held request prints
 # about that goes with the helper output, so a passing run shows only PASS lines.
-request >"$root/held" 2>>"$root/out" &
+request_raw >"$root/held" 2>>"$root/out" &
 holder=$!
-for i in {1..80};do if test -s "$root/child";then break;fi;sleep .05;done
+for i in {1..200};do if test -s "$root/child";then break;fi;sleep .05;done
 test -s "$root/child" || fail "the fixture client never started"
 child=$(cat "$root/child")
 kill -0 "$child" || fail "the fixture client is not running"
