@@ -48,6 +48,9 @@ export default {
     docs: { description: "Require safeShellQuote for every value in a git command line" },
     schema: [],
     messages: {
+      insideQuotes:
+        "`{{value}}` is quoted a second time: it stands inside quotes, where safeShellQuote() does " +
+        "not protect. Remove the quotes around it.",
       unquoted:
         "`{{value}}` goes into a git command unquoted. Wrap the whole argument in safeShellQuote(), " +
         "or disable this line and give the reason.",
@@ -79,8 +82,12 @@ export default {
       switch (node.type) {
         case "Literal":
           return true;
-        case "TemplateLiteral":
-          return node.expressions.every((part) => isQuoted(part, seen));
+        case "TemplateLiteral": {
+          const inside = insideQuotes(node);
+          return node.expressions.every(
+            (part, index) => isQuoted(part, seen) && !(inside[index] && usesQuote(part))
+          );
+        }
         case "ConditionalExpression":
           return isQuoted(node.consequent, seen) && isQuoted(node.alternate, seen);
         case "LogicalExpression":
@@ -94,6 +101,42 @@ export default {
         default:
           return false;
       }
+    }
+
+    /** Whether a value is, or is made with, `safeShellQuote`. */
+    function usesQuote(raw, seen = new Set()) {
+      const node = unwrap(raw);
+      if (!node) return false;
+      switch (node.type) {
+        case "TemplateLiteral":
+          return node.expressions.some((part) => usesQuote(part, seen));
+        case "ConditionalExpression":
+          return usesQuote(node.consequent, seen) || usesQuote(node.alternate, seen);
+        case "LogicalExpression":
+          return usesQuote(node.left, seen) || usesQuote(node.right, seen);
+        case "Identifier":
+          if (seen.has(node.name)) return false;
+          return usesQuote(constValue(node), new Set([...seen, node.name]));
+        case "CallExpression":
+          return calleeName(node.callee) === QUOTE || isQuotedList(node);
+        default:
+          return false;
+      }
+    }
+
+    /** For each value of a template: does it stand inside a quote the written text opened? */
+    function insideQuotes(template) {
+      let open = "";
+      return template.expressions.map((_, index) => {
+        const text = template.quasis[index].value.cooked ?? "";
+        for (let at = 0; at < text.length; at++) {
+          const char = text[at];
+          if (char === "\\" && open !== "'") at++;
+          else if (char === open) open = "";
+          else if (open === "" && (char === "'" || char === '"')) open = char;
+        }
+        return open !== "";
+      });
     }
 
     /** `list.map(safeShellQuote).join(" ")`, or with an arrow that only quotes. */
@@ -132,15 +175,17 @@ export default {
         if (!name || !Object.hasOwn(COMMAND_ARGUMENT, name)) return;
         for (const template of templates(node.arguments[COMMAND_ARGUMENT[name]])) {
           if (!ADDS_GIT_ITSELF.has(name) && !startsWithGit(template)) continue;
-          for (const part of template.expressions) {
-            if (reported.has(part) || isQuoted(part)) continue;
+          const inside = insideQuotes(template);
+          template.expressions.forEach((part, index) => {
+            const doubled = inside[index] && usesQuote(part);
+            if (reported.has(part) || (isQuoted(part) && !doubled)) return;
             reported.add(part);
             context.report({
               node: part,
-              messageId: "unquoted",
+              messageId: doubled ? "insideQuotes" : "unquoted",
               data: { value: sourceCode.getText(part) },
             });
-          }
+          });
         }
       },
     };

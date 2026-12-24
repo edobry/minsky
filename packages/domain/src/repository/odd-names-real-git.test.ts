@@ -3,7 +3,7 @@
  * The GitHub backend's local git calls with a branch and folder named `fix(a)&b` (mt#6348).
  */
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { GitHubBackend } from "./github";
 import { ensureBranchPushedForPr } from "./github-pr-operations";
@@ -11,6 +11,7 @@ import { execGitWithTimeout } from "../utils/git-exec";
 import { RepositoryBackendType } from "./index";
 import { FakeSessionProvider } from "../session/fake-session-provider";
 import { normalizeRepositoryURI } from "../repository-uri";
+import { findFilesToScan } from "../git/find-files-to-scan";
 import { ODD, git, makeRepoWithOrigin, makeRoot } from "../git/test-utils/odd-names-repo";
 
 const SESSION_ID = "aaaaaaaa-bbbb-4ccc-8ddd-634800000002";
@@ -75,5 +76,43 @@ describe("the push before a pull request", () => {
     });
 
     expect(git(origin, "rev-parse", ODD)).toBe(git(repo, "rev-parse", "HEAD"));
+  });
+});
+
+describe("validating the repository", () => {
+  it("asks for the address as written, running nothing in it", async () => {
+    // A stand-in `curl`, so that nothing leaves the machine.
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "curl"), "#!/bin/sh\nprintf 200\n");
+    chmodSync(join(bin, "curl"), 0o755);
+    const mark = join(root, "PWNED");
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      const backend = new GitHubBackend(
+        {
+          type: RepositoryBackendType.GITHUB,
+          repoUrl: REPO_URL,
+          github: { owner: "example", repo: `$(touch ${mark})` },
+        },
+        new FakeSessionProvider()
+      );
+
+      expect((await backend.validate()).valid).toBe(true);
+      expect(existsSync(mark)).toBe(false);
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+});
+
+describe("finding files by pattern", () => {
+  it("takes the pattern as a pattern only", async () => {
+    writeFileSync(join(root, "notes.txt"), "text\n");
+
+    expect(await findFilesToScan(root, "*.txt")).toEqual(["./notes.txt"]);
+    await findFilesToScan(root, "$(touch PWNED)");
+    expect(existsSync(join(root, "PWNED"))).toBe(false);
   });
 });

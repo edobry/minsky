@@ -248,7 +248,7 @@ export function buildPrCreatePushTimeoutMessage(params: {
     "What to check, in order:",
     `  1. Is another operation still running against this workspace? A push left running by`,
     `     an earlier session operation blocks this one (mt#3881).`,
-    `  2. Is the branch already on the remote? 'git ls-remote --heads origin ${params.sourceBranch}'`,
+    `  2. Is the branch already on the remote? \`git ls-remote --heads origin ${safeShellQuote(params.sourceBranch)}\``,
     `     — if it reports the same commit as HEAD, this push had nothing to send and the`,
     `     network is not the problem.`,
     `  3. Retry with a larger bound: pass pushTimeoutMs to session_pr_create, or`,

@@ -7,6 +7,10 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { GitService } from "../git";
+import {
+  createMergeConflictErrorMessage,
+  createSessionPrBranchErrorMessage,
+} from "../errors/enhanced-error-templates";
 import { updateSessionImpl } from "../session/session-update-operations";
 import { FakeSessionProvider } from "../session/fake-session-provider";
 import { analyzeConflictFiles, autoResolveDeleteConflicts } from "./conflict-analysis-operations";
@@ -119,6 +123,25 @@ describe("commands suggested for a person to run", () => {
   });
 });
 
+describe("commands shown in error messages", () => {
+  it("name the branch and the file without running them", () => {
+    const name = "$(touch PWNED)";
+    const messages = [
+      createSessionPrBranchErrorMessage("pr/x", undefined, undefined, name),
+      createMergeConflictErrorMessage("merge", [name], {}),
+    ].join("\n");
+    const shown = messages.match(/(git switch|code) '.*'/g) ?? [];
+
+    expect(shown).toHaveLength(2);
+    // `code` opens an editor; only what the shell makes of its argument matters here.
+    for (const line of shown) {
+      Bun.spawnSync(["sh", "-c", line.replace(/^code /, ": ")], { cwd: root });
+    }
+
+    expect(existsSync(join(root, "PWNED"))).toBe(false);
+  });
+});
+
 describe("updating a session when a conflicting file's name holds a command", () => {
   it("predicts the conflict without running the command", async () => {
     // The name has no slash, so the path to write comes from the environment.
@@ -149,11 +172,16 @@ describe("updating a session when a conflicting file's name holds a command", ()
     });
     sessionDB.getSessionWorkdir = async () => repo;
 
-    await updateSessionImpl(
+    const failure = await updateSessionImpl(
       { sessionId: SESSION_ID, remote: "origin", noStash: true, noPush: true } as never,
       { sessionDB, gitService: new GitService(), getCurrentSession: async () => undefined }
-    ).catch(() => {});
+    ).then(
+      () => undefined,
+      (error: unknown) => String(error)
+    );
 
     expect(existsSync(mark)).toBe(false);
+    expect(failure).toContain("conflicts detected");
+    expect(failure).toContain(name);
   });
 });

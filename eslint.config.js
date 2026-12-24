@@ -1379,7 +1379,6 @@ export default [
       "custom/require-registered-cockpit-loop": "error",
     },
   },
-  // mt#5949 — wasteful database access gives the right result, so nothing else notices it.
   // The domain package's git commands run in a shell, on names that other people chose (mt#6348).
   {
     files: ["packages/domain/src/**/*.ts"],
@@ -1388,6 +1387,7 @@ export default [
       "custom/no-unquoted-git-argument": "error",
     },
   },
+  // mt#5949 — wasteful database access gives the right result, so nothing else notices it.
   // Service code only. A script under `scripts/` is started by hand and may go row by row,
   // and tests seed their data that way.
   {

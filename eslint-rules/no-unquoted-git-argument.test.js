@@ -17,6 +17,8 @@ const reports = (...values) => values.map((value) => ({ messageId: "unquoted", d
 
 tester.run("no-unquoted-git-argument", rule, {
   valid: [
+    // The quotes around the format are closed before the value.
+    { code: inFunction('await exec(`git log --format="%H" ${safeShellQuote(branch)}`);') },
     {
       code: inFunction(
         "await deps.execInRepository(dir, `git checkout ${safeShellQuote(branch)}`);"
@@ -51,6 +53,17 @@ tester.run("no-unquoted-git-argument", rule, {
     { code: inFunction("const match = PATTERN.exec(`${branch}`);") },
   ],
   invalid: [
+    // Inside quotes the value's own quotes are ordinary characters.
+    {
+      code: inFunction('await deps.execAsync(`git checkout "${safeShellQuote(branch)}"`);'),
+      errors: [{ messageId: "insideQuotes" }],
+    },
+    {
+      code: inFunction(
+        "const q = safeShellQuote(branch); await deps.execAsync(`git commit -m 'on ${q}'`);"
+      ),
+      errors: [{ messageId: "insideQuotes" }],
+    },
     {
       code: inFunction("await deps.execGit('push', `push origin ${branch}`, {});"),
       errors: reports("branch"),

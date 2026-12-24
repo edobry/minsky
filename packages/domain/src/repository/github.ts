@@ -460,7 +460,7 @@ Repository: https://github.com/${this.owner}/${this.repo}
 
       // If owner/repo are provided, validate them
       if (this.owner && this.repo) {
-        const _command = `curl -s -o /dev/null -w "%{http_code}" https://api.github.com/repos/${this.owner}/${this.repo}`;
+        const _command = `curl -s -o /dev/null -w "%{http_code}" ${safeShellQuote(`https://api.github.com/repos/${this.owner}/${this.repo}`)}`;
 
         const { stdout } = await execAsync(_command);
         const statusCode = parseInt(stdout.trim(), 10);
