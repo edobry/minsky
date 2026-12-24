@@ -8,7 +8,7 @@
  */
 import { describe, test, expect } from "bun:test";
 import { withDeadline, DeadlineExceededError } from "./deadline";
-import { clock } from "../../../../src/mcp/test-support/fake-clock";
+import { clock } from "@minsky/shared/test-support/fake-clock";
 
 describe("withDeadline (mt#2677)", () => {
   test("rejects with DeadlineExceededError within timeout+1s when the promise never settles", async () => {

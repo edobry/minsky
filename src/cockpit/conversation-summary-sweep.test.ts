@@ -7,7 +7,7 @@
  * throughout. These tests assert the caller exists and is bounded.
  */
 import { afterEach, beforeEach, describe, test, expect } from "bun:test";
-import { clock, pass } from "../mcp/test-support/fake-clock";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { startConversationSummarySweeper, startConversationTitleSweeper } from "./sweepers";
 import {
   SummaryPipeline,
@@ -128,6 +128,8 @@ describe("conversation-summary sweeper (mt#3441)", () => {
     const afterStop = calls;
     await waitForTick(intervalMs);
 
+    // One at boot, then one for each of the four intervals: it did tick until it was stopped.
+    expect(afterStop).toBe(5);
     // Also guards the duplicate-active-registration invariant: a sweeper that
     // never stopped would make the next registration of this name throw.
     expect(calls).toBe(afterStop);

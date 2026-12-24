@@ -18,6 +18,9 @@ Fakes reach the code under test as dependencies. Module mocks (`mock.module()`, 
 | `dependencies.ts` | `createTestDeps`, `createTaskTestDeps`, `createSessionTestDeps`, `createGitTestDeps` |
 | `mock-logger.ts` | `createMockLogger` |
 | `factories.ts` | `createTaskData`, `createSessionData`, `createRepositoryData` |
+| `virtual-time.ts` | `createVirtualTime` (a clock and timers to inject; time moves only when the test moves it) |
+
+For code that takes its timers from the runtime: `clock`, `pass` and `untilTrue` from `@minsky/shared/test-support/fake-clock`, and `src/cockpit/web/test-utils/fake-clock.ts` for components.
 
 `FakeX` classes sit next to the interface they fake, for example `FakeTaskService`, `FakeSessionProvider` and `FakeGitService` under `packages/domain/src/`. The `create*TestDeps` helpers assemble them.
 

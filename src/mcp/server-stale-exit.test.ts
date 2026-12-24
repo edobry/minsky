@@ -14,7 +14,7 @@ import { DaemonClient } from "./shim/client";
 import type { JsonRpcMessage } from "./shim/protocol";
 import { processRestartWait, setProcessStalenessDetector } from "./staleness-detector";
 import { createTestServer } from "./test-support/create-test-server";
-import { clock, pass as passTime } from "./test-support/fake-clock";
+import { clock, pass as passTime, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
 const SECOND = 1_000;
@@ -224,15 +224,15 @@ describe("a server that has to restart for new code (mt#5927)", () => {
     try {
       const call = await connect(port);
       const stuck = call(2, WAIT_TOOL, { forMs: 60 * MINUTE });
-      await Bun.sleep(50);
       const internals = server as unknown as Internals;
+      await untilTrue(() => internals.inFlightRequests.size > 0, { limitMs: 12_000 });
       for (const running of internals.inFlightRequests.values()) running.limitMs = 300;
       becomeStale(server);
       internals.triggerStaleSignal(internals.server);
 
-      const outcome = await Promise.race([stuck, Bun.sleep(3 * SECOND).then(() => "no reply")]);
-      expect(JSON.stringify(outcome)).toContain("may have taken effect");
-      await Bun.sleep(300);
+      // No limit of its own: a server that never answers runs into the test's timeout.
+      expect(JSON.stringify(await stuck)).toContain("may have taken effect");
+      await untilTrue(() => exits.length > 0, { limitMs: 12_000 });
       expect(exits).toEqual([0]);
     } finally {
       stop();

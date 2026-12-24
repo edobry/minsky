@@ -19,7 +19,8 @@
  * @see mt#4936 AT1
  */
 /* eslint-disable custom/no-real-fs-in-tests -- mt#3397: spawn preflights the cwd against the REAL filesystem (probeSpawnCwd), so the test cwd has to be a real directory — there is no fs to inject through the code path under test. Mirrors claude-transport.test.ts's identical constraint. */
-import { describe, test, expect, afterAll } from "bun:test";
+import { describe, test, expect, afterAll, afterEach } from "bun:test";
+import { clock, pass, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
 import { mkdtempSync, rmSync } from "fs";
@@ -587,9 +588,25 @@ describe("AcpTransport — pre-turn failures never escape as an unhandledRejecti
 });
 
 describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #3612 R1)", () => {
-  /** Kept small so these tests run fast; the transport's own default
-   * (`DEFAULT_CLOSED_GRACE_MS`) is production-sized, not test-sized. */
   const GRACE_MS = 30;
+
+  afterEach(() => clock.useRealTimers());
+
+  /**
+   * Ends the agent's output and returns when the grace window has started. From here on only the
+   * test moves the clock, so a slow machine can neither end the window early nor stretch it.
+   */
+  async function closeOutput(proc: FakeAcpAgentProcess): Promise<void> {
+    clock.useFakeTimers();
+    proc.stdout.end();
+    await untilTrue(() => clock.getTimerCount() === 1);
+  }
+
+  /** Lets the window pass, and then a turn of the event loop, in which a rejection would surface. */
+  async function passGraceWindow(ms: number): Promise<void> {
+    await pass(ms);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
 
   test("exit() arriving within the grace window wins — exactly one processExited, zero processError", async () => {
     const { spawnFn, calls } = makeFakeSpawnFn();
@@ -632,13 +649,13 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
       // Ending stdout resolves the SDK's `connection.closed` (the receive
       // loop sees EOF) — a dying child's own `exit` event typically arrives
       // shortly after, well inside the grace window.
-      proc.stdout.end();
-      await new Promise((r) => setTimeout(r, 15));
+      await closeOutput(proc);
+      await pass(GRACE_MS - 1);
       proc.emit("exit", 1, null);
 
-      // Settle past the grace window — if the timer had wrongly fired
-      // anyway, this gives it time to have done so.
-      await new Promise((r) => setTimeout(r, 100));
+      // Past the grace window — if the timer had wrongly fired anyway, it
+      // would have done so by now.
+      await passGraceWindow(GRACE_MS);
 
       expect(events.filter((e) => e.kind === "processExited")).toHaveLength(1);
       expect(events.filter((e) => e.kind === "processError")).toHaveLength(0);
@@ -682,15 +699,15 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
       transport.attach(spawnResult.proc, TEST_CWD, (event) => events.push(event));
       await waitFor(() => events.some((e) => e.kind === HARNESS_SESSION_DISCOVERED));
 
-      proc.stdout.end();
+      await closeOutput(proc);
 
       // Still inside the grace window — nothing should have fired yet.
-      await new Promise((r) => setTimeout(r, 15));
+      await pass(GRACE_MS - 1);
       expect(events.filter((e) => e.kind === "processError")).toHaveLength(0);
 
-      // Past the grace window: exactly one processError, and no exit event
-      // (none was ever emitted).
-      await new Promise((r) => setTimeout(r, 100));
+      // The end of the grace window: exactly one processError, and no exit
+      // event (none was ever emitted).
+      await passGraceWindow(1);
       expect(events.filter((e) => e.kind === "processError")).toHaveLength(1);
       expect(events.filter((e) => e.kind === "processExited")).toHaveLength(0);
       expect(unhandled).toHaveLength(0);
@@ -726,12 +743,11 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
     transport.attach(spawnResult.proc, TEST_CWD, (event) => events.push(event));
     await waitFor(() => events.some((e) => e.kind === HARNESS_SESSION_DISCOVERED));
 
-    proc.stdout.end();
-    await new Promise((r) => setTimeout(r, 15));
+    await closeOutput(proc);
+    await pass(GRACE_MS - 1);
     transport.stop(proc);
 
-    // Settle well past the grace window.
-    await new Promise((r) => setTimeout(r, 100));
+    await passGraceWindow(GRACE_MS);
 
     expect(events.filter((e) => e.kind === "processError")).toHaveLength(0);
   });
