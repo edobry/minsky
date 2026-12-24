@@ -64,14 +64,10 @@ import { ValidationError } from "@minsky/domain/errors/index";
 // ---------------------------------------------------------------------------
 
 /**
- * Workspace root for tests. Points at a non-existent directory so:
- *   - `loadClaudeMd` returns [] (readFile throws ENOENT, swallowed).
- *   - `loadProjectRules` returns [] (glob returns [] on no matches).
- *   - `loadTaskSpec` returns [] when specContent is null/undefined.
- *   - `loadMemories` returns [] (v1 placeholder).
- *
- * Net effect: the policy-coverage check sees no sources, the router
- * falls through to the kind-based binding matrix.
+ * Workspace root for tests. Points at a non-existent directory. The router
+ * no longer reads it (its policy phase is removed, mt#6154) and routes every
+ * ask by the kind-based binding matrix; the value is kept so the fixtures
+ * still state that no file of a real workspace is involved.
  */
 const NONEXISTENT_WORKSPACE_ROOT = "/__nonexistent_test_dir_for_asks_create__";
 
@@ -548,7 +544,7 @@ describe("createAskWithFormLint", () => {
         repo,
         {
           kind: KIND_AUTHORIZATION_APPROVE,
-          title: "Grant a permission",
+          title: "I need a permission granted",
           question,
         },
         { workspaceRoot: NONEXISTENT_WORKSPACE_ROOT }
@@ -579,7 +575,7 @@ describe("createAskWithFormLint", () => {
       repo,
       {
         kind: KIND_AUTHORIZATION_APPROVE,
-        title: "Approve one GitHub App permission",
+        title: "I need one GitHub App permission",
         question,
       },
       { workspaceRoot: NONEXISTENT_WORKSPACE_ROOT }

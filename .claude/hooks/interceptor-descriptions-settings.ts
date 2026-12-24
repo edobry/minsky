@@ -208,7 +208,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "post-merge-pull",
     {
       description:
-        "Fast-forwards the main checkout after a merge, and warns when MCP server code changed. Local edits stay in the files: it updates around them, merges them if the same file changed, and leaves everything as it was if they conflict. It waits for a git lock held by another process. If the checkout could not be updated, it tells the agent and the user. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
+        "Fast-forwards the main checkout after a merge. Local edits stay in the files: it updates around them, merges them if the same file changed, and leaves everything as it was if they conflict. It waits for a git lock held by another process. If the checkout could not be updated, it tells the agent and the user. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
       failureClasses: ["stale-context"],
       provenance: [hook("post-merge-pull")],
       stratum: "standalone",
@@ -277,12 +277,32 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "ensure-compiled",
+    {
+      description:
+        "When a chat starts, generates the files compiled from `.minsky/` where they are missing, in the checkout the hooks come from and in the checkout the chat works in, and says so. A checkout that never compiled has no rules and no guard scripts, and nothing else reports that: every other hook entry points into the generated tree, so there it cannot start.",
+      failureClasses: ["blind-enforcement"],
+      provenance: ["scripts/ensure-compiled.ts", "docs/architecture/hooks/ensure-compiled.md"],
+      stratum: "standalone",
+    },
+  ],
+  [
     "record-agent-launch",
     {
       description:
         "After an `Agent` launch, stores which call launched which worker: the one event that names both, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Closes the dispatch row itself for a foreground launch, which reports only once its worker has stopped.",
       failureClasses: ["blind-enforcement"],
       provenance: [hook("record-agent-launch")],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "compose-step",
+    {
+      description:
+        "Counts the tool calls of a turn the principal started and, at the 15th, tells the agent once to compose its closing message with `principal.compose`. At the end of the turn it logs whether the message was composed, changed, missed or failed.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("compose-step"), HOOK_OBSERVERS_RULE],
       stratum: "standalone",
     },
   ],
@@ -375,6 +395,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
       provenance: [hook("verify-subagent-model")],
       stratum: "standalone",
       subject: "system",
+    },
+  ],
+  [
+    "pr-wait-by-timer",
+    {
+      description:
+        "Records, and tells the agent once per turn, when a pull request is waited for with a timer: a Bash sleep of 60 seconds or more around a pull request step by the conversation or its workers, or a review wait whose timeout under 60 seconds ran out. Never refuses. Does not see a worker that runs as a separate chat.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("pr-wait-by-timer"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
     },
   ],
 ];

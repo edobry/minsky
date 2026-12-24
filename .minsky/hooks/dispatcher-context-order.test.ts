@@ -29,9 +29,10 @@ const ONLY_INFORMS = [
   "inject-memory-capture",
   "context-fill-gauge",
   "memory-search",
+  "calibration-review-cadence-detector",
 ];
 // These contribute no note.
-const NO_NOTE = ["auto-session-title", "retrospective-completeness-detector"];
+const NO_NOTE = ["auto-session-title"];
 const PROMPT_GUARDS = GUARD_REGISTRY.filter((r) => r.event === EVENT);
 const ASKING = PROMPT_GUARDS.map((r) => r.name).filter(
   (name) => !ONLY_INFORMS.includes(name) && !NO_NOTE.includes(name)

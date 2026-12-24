@@ -20,36 +20,42 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-subagent-merge-without-grant.ts",
+            "onFailure": "block",
             "timeout": 10,
             "statusMessage": "Checking subagent merge-capability grant..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-review-before-merge.ts",
+            "onFailure": "block",
             "timeout": 15,
             "statusMessage": "Checking for PR review..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-execution-evidence-before-merge.ts",
+            "onFailure": "block",
             "timeout": 60,
             "statusMessage": "Checking for execution evidence on new test files..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-deploy-verification-before-merge.ts",
+            "onFailure": "block",
             "timeout": 60,
             "statusMessage": "Checking for deploy-verification commitment on deploy/infra PRs..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-growth-justification-before-merge.ts",
+            "onFailure": "block",
             "timeout": 90,
             "statusMessage": "Checking for size-budget justification on rules-touching PRs that grow CLAUDE.md..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts",
+            "onFailure": "block",
             "timeout": 15,
             "statusMessage": "Checking for coupled out-of-band steps in PR body..."
           },
@@ -97,6 +103,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts",
+            "onFailure": "block",
             "timeout": 30,
             "statusMessage": "Checking for subagent bypass-merge..."
           },
@@ -109,6 +116,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-checks-on-bypass-merge.ts",
+            "onFailure": "block",
             "timeout": 30,
             "statusMessage": "Checking required CI status before bypass-merge..."
           },
@@ -122,12 +130,14 @@
             "_comment": "ADR-028 D1 guard-dispatcher pilot (mt#2650): the SOLE settings.json entry for every guard migrated onto .minsky/hooks/dispatch-pretooluse.ts's in-process registry on this matcher (check-guessed-session-path, chained-verification-commands, block-secret-file-read, block-concurrent-bulk-mutation, block-bulk-process-kill). Takes the migrated guard's ORIGINAL slot in this block to preserve first-deny-wins execution order relative to its siblings — do not add new individual hook commands here; register them in .minsky/hooks/registry.ts's GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) — see .minsky/hooks/dispatch-timeout-budget.ts and registry.test.ts's dispatcher-parity block; it moved 20 -> 25 when mt#4055 added the fourth guard to this matcher, and 25 -> 27 when mt#4081 added the fifth (a 2s pure-string decision, no subprocess), and 27 -> 32 when mt#4096 added truncated-outcome-read (a 5s pure-string decision), and 32 -> 37 when mt#4144 added cli-mcp-substitution (a 5s decision: one read of the generated completion manifest plus a transcript tool-name scan, no subprocess and no domain code), and 37 -> 42 when mt#4215 added nonexistent-search-path (a 5s decision: an argument-grammar parse plus a bounded number of stat calls and at most one readdir per missing path, no subprocess and no domain code).",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
+            "onFailure": "block",
             "timeout": 42,
             "statusMessage": "Running guard dispatcher (PreToolUse)..."
           },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts",
+            "onFailure": "block",
             "timeout": 15,
             "statusMessage": "Checking for coupled out-of-band steps in PR body..."
           }
@@ -249,7 +259,7 @@
         ]
       },
       {
-        "matcher": "^Read$",
+        "matcher": "^(?:Read|Grep|mcp__.+__session_read_file|mcp__.+__session_grep_search|mcp__.+__repo_read_file|mcp__.+__repo_search)$",
         "hooks": [
           {
             "type": "command",
@@ -386,11 +396,29 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "_comment": "mt#6182 composing step \u2014 counts the tool calls of a turn and, at the 15th call of a turn the principal started with nothing composed yet, gives the agent one note to compose its closing message with principal.compose. matcher '*' because the count needs EVERY tool call; that is also why it is standalone: the PreToolUse dispatcher starts only for the tools a guard is registered on, and a match-all dispatcher entry would run every guard twice on those. One call appends a character to a small state file and reads it; no transcript read. No statusMessage, same per-call-noise reason as the run-state writer above. Never denies; exits 0 on every path. Off: MINSKY_HOOK_OVERRIDE=compose-step, read by the hook itself.",
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/compose-step.ts",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionStart": [
       {
         "hooks": [
+          {
+            "_comment": "Chat-start repair of the files compiled from .minsky/. The script is tracked and outside every generated tree, so it is there when .claude/hooks/ is not. It generates what is missing in the checkout the hooks come from and in the checkout around the hook input's cwd (a desktop-app worktree), and says so. The timeout is CHAT_START_HOOK_TIMEOUT_SECONDS in the script; scripts/ensure-compiled.test.ts compares the two. Page: docs/architecture/hooks/ensure-compiled.md",
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/scripts/ensure-compiled.ts",
+            "timeout": 135,
+            "statusMessage": "Checking generated files..."
+          },
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.ts"
@@ -422,6 +450,16 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6182 composing step \u2014 logs whether a due closing message was composed, changed, missed or failed. Writes nothing to stdout, so it cannot block or send the agent back. Standalone beside its PreToolUse half (see that entry): the three events share one state file and one off switch.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/compose-step.ts",
             "timeout": 5
           }
         ]
@@ -521,6 +559,17 @@
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/verify-subagent-model.ts",
             "timeout": 10,
             "statusMessage": "Verifying subagent model tier..."
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6293 timer waits on a pull request. Observer, never blocks: a Bash sleep of 60s or more around a pull request step, or a review wait whose timeout under 60s ran out, is recorded and told once per turn. Reads this conversation's transcript and its workers' only. Override: MINSKY_HOOK_OVERRIDE=pr-wait-by-timer.",
+        "matcher": "Bash|mcp__.+__session_pr_drive|mcp__.+__session_pr_wait-for-review|mcp__.+__session_pr_wait_for_review",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/pr-wait-by-timer.ts",
+            "timeout": 10
           }
         ]
       },
@@ -693,6 +742,16 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-conversation-run-state.ts",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6182 composing step \u2014 a new turn: stores who started it and sets the tool-call count to 0. Standalone beside its PreToolUse half (see that entry).",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/compose-step.ts",
             "timeout": 5
           }
         ]

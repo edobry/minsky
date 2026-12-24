@@ -11,7 +11,7 @@
  * Gated like its siblings: RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1.
  */
 
-import { describe, test, expect, afterAll } from "bun:test";
+import { describe, test, expect, afterAll, beforeEach } from "bun:test";
 import { GenericContainer, type WaitStrategy } from "testcontainers";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -143,7 +143,6 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   // A fixed clock; every age is anchored to it, never to the real clock.
   const NOW_MS = Date.UTC(2026, 8, 13, 11, 0, 0);
   const daysAgo = (n: number) => new Date(NOW_MS - n * 86_400_000).toISOString();
-  await sql`insert into projects (id) values (${PROJECT_ID})`;
   const seed = [
     ["mt#1", "TODO", "Fresh", "[]", "implementation", daysAgo(3)],
     ["mt#2", "TODO", "Fresh hooks", '["hooks"]', "implementation", daysAgo(20)],
@@ -172,13 +171,37 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     ],
     ["mt#12", "TODO", "Stale umbrella", "[]", "umbrella", daysAgo(300)],
   ] as const;
-  for (const [id, status, title, tags, kind, updated] of seed) {
-    await sql`insert into tasks (id, status, title, tags, kind, project_id, updated_at)
-      values (${id}, ${status}, ${title}, ${tags}, ${kind}, ${PROJECT_ID}, ${updated})`;
-    await sql`insert into task_specs (task_id, content) values (${id}, ${`## Summary\n\n${title}.`})`;
-  }
-  // mt#4 sits under mt#3 — the parent-subtree pointing reaches it.
-  await sql`insert into task_relationships (from_task_id, to_task_id, type) values ('mt#4', 'mt#3', 'parent')`;
+
+  /** Empty every table, then write the rows each test starts from. No pointing, no event. */
+  const resetAndSeed = async () => {
+    await sql`truncate projects, tasks, task_specs, task_relationships, pointings,
+      system_events cascade`;
+    await sql`insert into projects (id) values (${PROJECT_ID})`;
+    for (const [id, status, title, tags, kind, updated] of seed) {
+      await sql`insert into tasks (id, status, title, tags, kind, project_id, updated_at)
+        values (${id}, ${status}, ${title}, ${tags}, ${kind}, ${PROJECT_ID}, ${updated})`;
+      await sql`insert into task_specs (task_id, content) values (${id}, ${`## Summary\n\n${title}.`})`;
+    }
+    // mt#4 sits under mt#3 — the parent-subtree pointing reaches it.
+    await sql`insert into task_relationships (from_task_id, to_task_id, type) values ('mt#4', 'mt#3', 'parent')`;
+  };
+
+  /** Park the stale unpointed tasks (mt#5, mt#6) through the store, leaving no live pointing. */
+  const parkStaleUnpointed = async () => {
+    const declared = await declarePointing(db, {
+      name: "hooks",
+      query: { tags: ["hooks"], parentIds: ["mt#3"] },
+      projectScope: PROJECT_ID,
+    });
+    if (!declared.ok) throw new Error(declared.message);
+    await runRemainderSweep(db, {
+      projectScope: PROJECT_ID,
+      execute: true,
+      nowMs: NOW_MS,
+      via: "test",
+    });
+    await archivePointing(db, declared.pointing.id, new Date(NOW_MS));
+  };
 
   const tagsOf = async (id: string): Promise<string[]> => {
     const [r] = await sql`select tags from tasks where id = ${id}`;
@@ -204,12 +227,18 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   };
 
   describe("mt#5131 — remainder disposition against a real Postgres", () => {
+    // Tests run in random order, so each one starts from the same rows.
+    beforeEach(resetAndSeed);
+
     afterAll(async () => {
       await sql.end().catch(() => {});
       await container.stop().catch(() => {});
     });
 
-    test("with zero live pointings: the dry-run names what would park, parks nothing, resurrects nothing", async () => {
+    // One sequence over one ledger: the run record of the suspended sweep is the
+    // first entry that the AT1 counts build on.
+    test("with zero live pointings nothing is parked; AT1: once one is declared, dry-run reports park {mt#5, mt#6} and resurrect {mt#7}, execute produces exactly that, a second run is 0 / 0", async () => {
+      // ── With zero live pointings: the sweep names what would park and moves nothing
       const out = await runRemainderSweep(db, {
         projectScope: PROJECT_ID,
         execute: true,
@@ -236,9 +265,8 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
         capped: false,
       });
       expect(await eventsOf(STATUS_EVENT)).toEqual([]);
-    });
 
-    test("AT1: dry-run reports park {mt#5, mt#6} and resurrect {mt#7}; execute produces exactly that; a second run is 0 / 0", async () => {
+      // ── AT1: with a live pointing
       const declared = await declarePointing(db, {
         name: "hooks",
         query: { tags: ["hooks"], parentIds: ["mt#3"] },
@@ -329,12 +357,12 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       expect(afterAgain).toHaveLength(3);
       expect(afterAgain[2]?.payload).toMatchObject({ parkedCount: 0, resurrectedCount: 0 });
       expect(await eventsOf(STATUS_EVENT)).toHaveLength(3);
-
-      await archivePointing(db, declared.pointing.id, new Date(NOW_MS));
     });
 
     test("AT3: pointings.declare with a query matching a parked task resurrects it in the same call", async () => {
-      // mt#5 was parked above with no pointing over it; mt#11 was parked before the fixture.
+      // mt#5 is parked here with no pointing over it; mt#11 is parked in the fixture.
+      await parkStaleUnpointed();
+      expect(await statusOf("mt#5")).toBe("CLOSED");
       const command = createTasksPointingsDeclareCommand(() => ({
         getDatabaseConnection: async () => db,
       }));
@@ -379,7 +407,14 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     });
 
     test("R1: a task with no spec row is annotated anyway — the section becomes its spec", async () => {
-      // Oldest of the remaining candidates, so cap 1 selects it. No task_specs row on purpose.
+      // Parking is suspended without a live pointing.
+      const declared = await declarePointing(db, {
+        name: "hooks",
+        query: { tags: ["hooks"] },
+        projectScope: PROJECT_ID,
+      });
+      if (!declared.ok) throw new Error(declared.message);
+      // Older than every fixture task, so cap 1 selects it. No task_specs row on purpose.
       await sql`insert into tasks (id, status, title, tags, kind, project_id, updated_at)
         values ('mt#22', 'TODO', 'Stale, specless', '[]', 'implementation', ${PROJECT_ID}, ${daysAgo(500)})`;
       const [before] = await sql`select count(*)::int as n from task_specs where task_id = 'mt#22'`;
@@ -400,8 +435,9 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     });
 
     test("R1: a parked row whose tag is removed between plan and apply is not reopened", async () => {
-      // mt#6 was parked in AT1 (CLOSED + auto-expired + misc). A pointing over `misc` plans
+      // mt#6 is parked here (CLOSED + auto-expired + misc). A pointing over `misc` plans
       // its resurrection; a hand-edit drops the tag before apply — the CAS must refuse.
+      await parkStaleUnpointed();
       expect(await tagsOf("mt#6")).toEqual(["misc", AUTO_EXPIRED_TAG]);
       const declared = await declarePointing(db, {
         name: "misc",

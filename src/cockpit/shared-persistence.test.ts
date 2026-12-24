@@ -626,6 +626,35 @@ describe("recycle close outcome counters (mt#4549)", () => {
     expect(r.closesForceTerminated).toBe(0);
   });
 
+  test("a close that ends after a reset is counted nowhere", async () => {
+    // The order that broke CI: an earlier test leaves a close pending, its outcome
+    // (up to the 5s deadline later) arrives in a later test and raises that test's counter.
+    const pending: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+    const factory: PersistenceServiceFactory = async () =>
+      ({
+        initialize: async () => {},
+        close: () =>
+          new Promise<void>((resolve, reject) => {
+            pending.push({ resolve, reject });
+          }),
+        getProvider: () => ({}),
+      }) as unknown as PersistenceService;
+
+    for (const cause of ["ends late", "rejects late"]) {
+      await getSharedPersistenceService(1_000, factory);
+      recycleSharedPersistence(cause);
+    }
+    __resetSharedPersistenceForTests();
+    pending[0]?.resolve();
+    pending[1]?.reject(new Error("teardown blew up"));
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(pending).toHaveLength(2);
+    const r = getDbRecycle();
+    expect(r.closesDrained).toBe(0);
+    expect(r.closesFailed).toBe(0);
+  });
+
   test("counters reset between tests, so a reading never depends on test order", () => {
     // Guards the mt#3575 hazard directly: these are module-level `let`s in a file
     // whose module state is already a known order-dependence cluster. If the reset

@@ -166,6 +166,46 @@ describe("/review when the pull request cannot be read", () => {
   });
 });
 
+/** The `willRetry` of every `comment_command.pr_fetch_failed` that `run` logs. */
+async function willRetryOf(run: () => Promise<void>): Promise<unknown[]> {
+  const written: string[] = [];
+  const write = process.stdout.write;
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    written.push(String(chunk));
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    await run();
+  } finally {
+    process.stdout.write = write;
+  }
+  return written
+    .flatMap((chunk) => chunk.split("\n"))
+    .filter((line) => line.includes("comment_command.pr_fetch_failed"))
+    .map((line) => (JSON.parse(line) as { willRetry?: unknown }).willRetry);
+}
+
+describe("the log of a /review whose read fails (mt#6144)", () => {
+  for (const [name, failures, expected] of [
+    ["is still being tried", [502], [true]],
+    ["is given up", Array.from({ length: 20 }, () => 503), [true, false]],
+    ["asks for a pull request that does not exist", [404], [false]],
+  ] as const) {
+    test(`says whether a request that ${name} will be tried again`, async () => {
+      const app = appWith(failures.map(httpError), async () => REVIEWED);
+      try {
+        const logged = await willRetryOf(async () => {
+          await app.comment("/review");
+          await settle();
+        });
+        expect(logged).toEqual([...expected]);
+      } finally {
+        await app.gracefulShutdown();
+      }
+    });
+  }
+});
+
 describe("the stored request of a /review", () => {
   async function outcomes(
     review: () => Promise<Result> = async () => REVIEWED,

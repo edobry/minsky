@@ -177,6 +177,9 @@ public class CockpitLauncherActivity extends LauncherActivity {
         } else if (outcome == Outcome.SLOW) {
             titleText = R.string.slow_title;
             bodyText = R.string.slow_body;
+        } else if (outcome == Outcome.BAD_ANSWER) {
+            titleText = R.string.bad_answer_title;
+            bodyText = R.string.bad_answer_body;
         }
 
         TextView title = findViewById(R.id.unreachable_title);

@@ -5,8 +5,8 @@ paths: ['.minsky/hooks/**']
 
 # Adding a hook module: the registries it obliges (mt#4508)
 
-This rule loads by itself only on a native read or edit under `.minsky/hooks/` in the checkout the
-session started in. A worker in another workspace gets nothing automatically: read it by path.
+This rule comes by itself with a read or edit under `.minsky/hooks/` (Minsky's file tools, or
+Claude's own in the start checkout); else, and with Codex's own tools, read it by path.
 
 One new `.minsky/hooks/<name>.ts` obliges several registries, and they fail at DIFFERENT gates —
 so an author who fixes them one at a time learns the count by exhausting it. mt#4494 hit four
@@ -19,6 +19,10 @@ across three separate signals; mem#1206 records the full sequence.
 - `interceptor-coordinates.ts` — required for every DESCRIBED interceptor, so describing a module
   CREATES this obligation.
 - `docs/architecture/hook-module-inventory.md` — a classified row. No counts to change.
+- Nothing for Codex: a hook runs there only when it is in
+  `packages/domain/src/compile/targets/codex-hook-policy.ts`. The compile reports it as not turned on.
+  Changing the matcher or timeout of an entry that IS there needs the same change in that file
+  (`docs/architecture/hooks/codex-hook-list.md`).
 
 **The fast gate now selects the tree's census tests for any `.minsky/hooks/` change (mt#4508).**
 `hook-module-inventory.test.ts` fires on the mere ADDITION of a module; `interceptor-coordinates.test.ts`

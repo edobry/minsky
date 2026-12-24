@@ -16,9 +16,9 @@ tags:
 
 ### Pace and Integrity
 
-- Do not relax assertions or delete tests simply to reach a green state. If behavior legitimately changed, document it and get explicit user approval before adjusting tests.
+- Do not relax assertions or delete tests simply to reach a green state. If behavior legitimately changed, correcting an expectation needs no approval: comment the reason and give the old and new value in the commit message. Ask only when the change removes what a test protects (such as a deleted test, or an assertion loosened with nothing in its place).
 - It is acceptable for tests to fail temporarily while restoring full, correct coverage after merges. Prioritize fidelity over speed.
-- Never infer urgency. If you perceive time pressure, assume there is none and ask the user before making trade-offs.
+- Never infer urgency. If you perceive time pressure, assume there is none and ask the user before making trade-offs (a corrected expectation is not one).
 
 1. **When to Run Tests**
    - Run tests after ANY change to:

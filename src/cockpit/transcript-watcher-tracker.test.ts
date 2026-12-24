@@ -2,7 +2,7 @@
  * Tests for {@link TranscriptWatcherTracker} (mt#2320 SC5 observability).
  */
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { LIVE_SESSION_WINDOW_MS, TranscriptWatcherTracker } from "./transcript-watcher-tracker";
 
@@ -11,6 +11,11 @@ describe("TranscriptWatcherTracker", () => {
 
   beforeEach(() => {
     tracker = TranscriptWatcherTracker.resetForTest();
+  });
+
+  // Other test files in this process read the same tracker.
+  afterEach(() => {
+    TranscriptWatcherTracker.resetForTest();
   });
 
   test("starts zero-filled", () => {

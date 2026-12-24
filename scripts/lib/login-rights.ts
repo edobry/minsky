@@ -46,7 +46,15 @@ export const PROGRAMS: Program[] = [
       "scripts/reconcile-capacity-subscriptions.ts",
     ],
   },
-  { login: "minsky_ops", entries: ["src/commands/ops/package-lifecycle-tick.ts"] },
+  {
+    login: "minsky_ops",
+    entries: [
+      "src/commands/ops/package-lifecycle-tick.ts",
+      "src/commands/ops/table-writes-tick.ts",
+      // table-writes files its task through this, which it gets from the container.
+      "packages/domain/src/tasks/minskyTaskBackend.ts",
+    ],
+  },
   { login: "minsky_native_reviewer", entries: ["services/reviewer/src/server.ts"] },
   { login: "minsky_reviewer", entries: ["services/reviewer/src/server.ts"] },
 ];
@@ -80,8 +88,15 @@ export const NOT_RUN: Record<string, Record<string, string>> = {
   minsky_native_reviewer: REVIEWER_NOT_RUN,
   // In Minikube it also keeps the workspace record (REVIEWER_WORKSPACE_CLEANUP=false).
   minsky_reviewer: { ...REVIEWER_NOT_RUN, sessions: "ID", presence_claims: "IUD" },
-  // It only plans (PACKAGE_LIFECYCLE_EXECUTE=false). These belong to carrying the plan out.
-  minsky_ops: { tasks: "U", task_specs: "SIU", work_package_transfers: "SI", system_events: "I" },
+  // package-lifecycle only plans (PACKAGE_LIFECYCLE_EXECUTE=false): the updates, transfers and
+  // events belong to carrying the plan out. table-writes files tasks and deletes none.
+  minsky_ops: {
+    tasks: "UD",
+    task_specs: "D",
+    deleted_task_ids: "I",
+    work_package_transfers: "SI",
+    system_events: "I",
+  },
 };
 
 const read = (path: string): string => readFileSync(path, "utf8") as string;

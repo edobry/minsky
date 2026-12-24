@@ -54,6 +54,11 @@ export interface SessionUpdateResult {
   session: Session;
   /** Present only when a stash was created during this update. */
   stashRestore?: StashRestoreOutcome;
+  /**
+   * Present when the update merged: what generating the files compiled from `.minsky/` did
+   * afterwards (mt#6301). A failed compile is a warning here, never a failed update.
+   */
+  compile?: import("../compile/run-checkout-compile").CheckoutCompileOutcome;
 }
 
 /**

@@ -5,16 +5,16 @@ import { clientCancelSignal } from "./call-signal";
 import { CLOSED_DURING_CALL_MESSAGE, OpenCalls } from "./open-calls";
 import type { ServerNotification } from "@modelcontextprotocol/server";
 import { log } from "@minsky/shared/logger";
-import type { ProjectContext } from "../types/project";
-import { createProjectContextFromCwd } from "../types/project";
+import { createProjectContextFromCwd, type ProjectContext } from "../types/project";
 import {
   getErrorMessage,
   getErrorMessageWithCause,
   getLoggableErrorSummary,
 } from "@minsky/domain/errors/index";
-import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
+import type { StalenessDetector } from "./staleness-detector";
+import { watchHead, type CompileOnHeadMove } from "./compile-on-head-move";
 import { callLimitMs } from "./call-limits";
-import { waitForRunningCalls, type RunningCall } from "./restart-wait";
+import type { RunningCall } from "./restart-wait";
 // mt#4938 PR #3615 R2 (CI): a VALUE import here (`createProdStateTouchRefresherForProvider`)
 // made this a static edge, so loading `server.ts` — deliberately kept SDK-light for cold-start
 // (see the dynamic `await import("../../mcp/server")` in `start-command.ts` and its own
@@ -40,7 +40,12 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
-import { connectorCaller } from "./connector-caller";
+import {
+  connectorCaller,
+  listedSchema,
+  SCOPED_RULE_TOOL_NAMES,
+  type ConnectorListing,
+} from "./connector-caller";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
@@ -275,8 +280,12 @@ const WORK_PACKAGE_SUCCEED_TOOL_NAME = "tasks.package.succeed";
  * `tasks.create` records the caller as `by_conversation` on a work-package's
  * opening transfer entry (ADR-046) — succession provenance, which only the
  * resolved MCP identity can supply on this path. Ignored for every other kind.
+ *
+ * `tasks.get` and `tasks.spec.get` stand beside it since mt#6168: they show a task's
+ * direction lines once per conversation, and the caller's id names the conversation.
+ * One list and not three constants, because this file is at its length limit.
  */
-const TASKS_CREATE_TOOL_NAME = "tasks.create";
+const TASK_TOOLS_NEEDING_CALLER = ["tasks.create", "tasks.get", "tasks.spec.get"] as const;
 
 /**
  * `session.start` stamps the caller as `actor` on the `session.started` event it
@@ -359,12 +368,15 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   WORK_PACKAGE_CLAIM_TOOL_NAME,
   WORK_PACKAGE_RELEASE_TOOL_NAME,
   WORK_PACKAGE_SUCCEED_TOOL_NAME,
-  TASKS_CREATE_TOOL_NAME,
+  ...TASK_TOOLS_NEEDING_CALLER,
   SESSION_START_TOOL_NAME,
+  "session.commit",
+  "session.pr.create",
   ...INIT_AND_SETUP_TOOL_NAMES,
   TASKS_DISPATCH_TOOL_NAME,
   CONFIG_DOCTOR_TOOL_NAME,
   SESSION_GENERATE_PROMPT_TOOL_NAME,
+  ...SCOPED_RULE_TOOL_NAMES, // mt#6159: file tools remember what each chat was shown
 ]);
 
 const DI_FREE_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -395,7 +407,7 @@ type ToolHandler = (
   callSignal?: AbortSignal
 ) => Promise<unknown>;
 
-export interface ToolDefinition {
+export interface ToolDefinition extends ConnectorListing {
   name: string;
   description: string;
   inputSchema?: object;
@@ -530,6 +542,7 @@ export class MinskyMCPServer {
   private resources: Map<string, ResourceDefinition> = new Map();
   private prompts: Map<string, PromptDefinition> = new Map();
   private stalenessDetector: StalenessDetector;
+  private compileOnHeadMove: CompileOnHeadMove;
   private diag: DiagnosticCapture;
   private container: AppContainerInterface | undefined;
   /**
@@ -859,10 +872,11 @@ export class MinskyMCPServer {
     }
 
     // Initialize staleness detector to warn when server code is outdated
-    this.stalenessDetector = new StalenessDetector(
-      this.projectContext.repositoryPath || process.cwd()
-    );
-    setProcessStalenessDetector(this.stalenessDetector);
+    // The detector's look at HEAD also starts the compile of this checkout when a compile input
+    // changed. A restart waits for that compile first: see `scheduleStaleExitAfterDrain`.
+    // `watchHead` also makes the detector the one `/health` reports on.
+    const checkout = this.projectContext.repositoryPath || process.cwd();
+    [this.stalenessDetector, this.compileOnHeadMove] = watchHead(checkout);
 
     // mt#1645: disconnect/reconnect cadence tracker. Server name is the
     // MCP server name as configured (e.g. "Minsky MCP Server", "minsky",
@@ -1535,7 +1549,7 @@ export class MinskyMCPServer {
         tools.push({
           name: emitDesktop ? toClaudeDesktopName(tool.name) : tool.name,
           description: tool.description,
-          inputSchema: (tool.inputSchema as EmittedInputSchema | undefined) ?? { type: "object" },
+          inputSchema: (listedSchema(tool, clientInfo) ?? { type: "object" }) as EmittedInputSchema,
         });
       }
       return { tools };
@@ -1869,6 +1883,10 @@ export class MinskyMCPServer {
               },
               ...(enrichmentBlock ? [enrichmentBlock] : []),
               ...(wakeBlock ? [wakeBlock] : []),
+              // A compile of this checkout that failed after HEAD moved is said once, on the
+              // next response that goes out, with the command to run by hand. Its own block,
+              // so the tool's result stays what the tool returned.
+              ...this.compileOnHeadMove.warningBlocks(),
             ],
           };
         } catch (error) {
@@ -2647,10 +2665,7 @@ export class MinskyMCPServer {
     // hosted-HTTP transport; process.ppid there is not a meaningful "who is
     // attached" signal, but recording it is still harmless (host/ccConversationId
     // remain the primary identifying context for that path).
-    // (Cast mirrors diagnostic-capture.ts's ExtendedProcess — this repo's
-    // legacy ambient `process` shim, src/types/node.d.ts, omits `ppid`.)
-    const ppid = (process as typeof process & { ppid?: number }).ppid;
-    const pid = typeof ppid === "number" ? ppid : undefined;
+    const pid = process.ppid;
 
     try {
       await repo.upsertClaim({
@@ -2743,7 +2758,9 @@ export class MinskyMCPServer {
    */
   private scheduleStaleExitAfterDrain(staleMessage: string): void {
     const FLUSH_BUFFER_MS = 200;
-    waitForRunningCalls(this.inFlightRequests, async (waitedMs) => {
+    // A running compile of the checkout is waited for first; calls are admitted meanwhile, and
+    // each keeps its own limit (`thenWaitForRunningCalls`).
+    this.compileOnHeadMove.thenWaitForRunningCalls(this.inFlightRequests, async (waitedMs) => {
       this.exitCommitted = true;
       try {
         await this.closeForStaleExit(staleMessage, waitedMs);
@@ -2802,18 +2819,7 @@ export class MinskyMCPServer {
     if (MinskyMCPServer.signalHandlersInstalled) return;
     MinskyMCPServer.signalHandlersInstalled = true;
 
-    // The project's narrowed `process` type omits EventEmitter methods.
-    // Cast to a Node-shaped surface for the signal-handling APIs we need —
-    // intentional escape from the narrow type to access on/removeListener/kill.
     type ProcSignal = "SIGTERM" | "SIGINT" | "SIGHUP";
-    // eslint-disable-next-line custom/no-excessive-as-unknown
-    const proc = process as unknown as {
-      pid: number;
-      on(event: ProcSignal, listener: () => void): void;
-      removeListener(event: ProcSignal, listener: () => void): void;
-      listenerCount(event: ProcSignal): number;
-      kill(pid: number, signal: ProcSignal): void;
-    };
 
     const tracker = this.disconnectTracker;
     const listeners: Record<ProcSignal, () => void> = {
@@ -2838,7 +2844,7 @@ export class MinskyMCPServer {
       // Remove our own listener so we don't re-enter on the kernel-default
       // re-emit below, and so the post-removal listenerCount reflects only
       // OTHER registered handlers.
-      proc.removeListener(signal, listeners[signal]);
+      process.removeListener(signal, listeners[signal]);
 
       // mt#1987: only re-emit when there are no other listeners. When
       // `start-command.ts` (or any other module) has registered a graceful-
@@ -2850,13 +2856,13 @@ export class MinskyMCPServer {
       // usages (tests that construct an MCPServer without a cleanup handler)
       // still get the kernel-default termination because the listenerCount
       // is 0 after our removal.
-      if (proc.listenerCount(signal) > 0) return;
-      proc.kill(proc.pid, signal);
+      if (process.listenerCount(signal) > 0) return;
+      process.kill(process.pid, signal);
     };
 
-    proc.on("SIGTERM", listeners.SIGTERM);
-    proc.on("SIGINT", listeners.SIGINT);
-    proc.on("SIGHUP", listeners.SIGHUP);
+    process.on("SIGTERM", listeners.SIGTERM);
+    process.on("SIGINT", listeners.SIGINT);
+    process.on("SIGHUP", listeners.SIGHUP);
   }
 
   /**

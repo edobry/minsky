@@ -32,6 +32,10 @@ mt#1 shipped this hop; mt#2 and mt#3 remain, mt#4 was surfaced by the review.
 
 Kept mt#3 ahead of mt#4 — it unblocks the deploy.
 
+## Tried and rejected
+
+Nothing was tried and rejected.
+
 ## Provenance
 
 Written by this conversation at 12:00Z from PR #3749's review thread.
@@ -53,6 +57,8 @@ const GROOMED_SPEC = `Origin: groomed
 
 Same widget.
 `;
+
+const INVALID_BRIEFING = "invalid-briefing";
 
 describe("parseMemberList", () => {
   test("splits on commas, trims, drops empties, keeps order", () => {
@@ -109,8 +115,36 @@ describe("resolveSuccessionMembers (mt#5133)", () => {
     );
     expect(out.ok).toBe(false);
     if (out.ok) throw new Error("unreachable");
-    expect(out.reason).toBe("invalid-briefing");
+    expect(out.reason).toBe(INVALID_BRIEFING);
     expect(out.message).toContain("Situation");
+  });
+
+  test("spec form: a briefing missing only Tried and rejected is refused at this seam", async () => {
+    const without = SUCCESSION_SPEC.replace(
+      "## Tried and rejected\n\nNothing was tried and rejected.\n\n",
+      ""
+    );
+    expect(without).not.toBe(SUCCESSION_SPEC);
+    const out = await resolveSuccessionMembers(
+      { spec: without },
+      makeResolvers({ "mt#1": "DONE", "mt#2": "READY", "mt#3": "TODO", "mt#4": "TODO" })
+    );
+    if (out.ok) throw new Error("expected a refusal");
+    expect(out.reason).toBe(INVALID_BRIEFING);
+    expect(out.message).toContain("Tried and rejected");
+    expect(out.details).toEqual([expect.objectContaining({ code: "missing-section" })]);
+  });
+
+  test("spec form: an empty Tried and rejected section is refused at this seam", async () => {
+    const empty = SUCCESSION_SPEC.replace("Nothing was tried and rejected.\n\n", "");
+    expect(empty).not.toBe(SUCCESSION_SPEC);
+    const out = await resolveSuccessionMembers(
+      { spec: empty },
+      makeResolvers({ "mt#1": "DONE", "mt#2": "READY", "mt#3": "TODO", "mt#4": "TODO" })
+    );
+    if (out.ok) throw new Error("expected a refusal");
+    expect(out.reason).toBe(INVALID_BRIEFING);
+    expect(out.details).toEqual([expect.objectContaining({ code: "empty-section" })]);
   });
 
   test("members form: each ref resolved, statuses captured, no spec replacement", async () => {

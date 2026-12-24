@@ -26,6 +26,8 @@ When making code changes that will modify behavior and require updating test exp
    - Updates tests that previously expected RED_CIRCLE (🔴) to now expect BLACK_CIRCLE (⚫)
    ```
 
-5. **Review Test Changes First**: When reviewing PRs, always examine test expectation changes before implementation changes to understand the intent.
+5. **No Permission Needed**: Correcting an expectation to match documented or intended behavior does not need the principal's approval. It needs the reason in a comment (item 2) and the old and new value in the commit message (item 4); the reviewer checks both. Ask only when the change removes what a test protects, such as deleting a test or loosening an assertion with nothing put in its place.
+
+6. **Review Test Changes First**: When reviewing PRs, always examine test expectation changes before implementation changes to understand the intent.
 
 This practice ensures test changes are deliberate rather than reflexive adjustments to make failing tests pass, maintaining the tests' value as specifications of intended behavior.

@@ -1,4 +1,7 @@
 import { describe, test, expect } from "bun:test";
+import { PACKS_NOT_APPLIED_NOTE, packsCheck } from "@minsky/domain/doctor/packs-check";
+import { PROJECT_CHECKS } from "@minsky/domain/doctor/types";
+import { PACK } from "@minsky/domain/packs/pack-names";
 import {
   getConfigCustomizations,
   renderConfigDoctorResult,
@@ -171,6 +174,48 @@ describe("config doctor / validate renderers (mt#3478)", () => {
     healthy: true,
     verbose: false,
     ...overrides,
+  });
+
+  describe("renderConfigDoctorResult — the packs row", () => {
+    const WORKSPACE = "/ws/made-up";
+    const PACKS_ROW = PROJECT_CHECKS.packs;
+
+    /** A doctor result whose only row is the real packs check for `packs`. */
+    const resultFor = (packs: unknown, overrides: Record<string, unknown> = {}) => ({
+      success: true,
+      json: false,
+      workspace: WORKSPACE,
+      diagnostics: [
+        packsCheck({ workspacePath: WORKSPACE, config: packs === undefined ? {} : { packs } }),
+      ],
+      healthy: true,
+      verbose: false,
+      ...overrides,
+    });
+
+    test("a set list is printed without --verbose, with the packs and the not-applied sentence", () => {
+      const out = renderConfigDoctorResult(resultFor([PACK.core, PACK.data]));
+
+      expect(out).toContain(PACKS_ROW);
+      expect(out).toContain(`${PACK.core}, ${PACK.data}`);
+      expect(out).toContain(PACKS_NOT_APPLIED_NOTE);
+    });
+
+    test("a value that is not a list is printed without --verbose", () => {
+      const out = renderConfigDoctorResult(resultFor(null));
+
+      expect(out).toContain(PACKS_ROW);
+      expect(out).toContain(PACKS_NOT_APPLIED_NOTE);
+    });
+
+    test("without the key the row is printed only with --verbose", () => {
+      const plain = renderConfigDoctorResult(resultFor(undefined));
+      const verbose = renderConfigDoctorResult(resultFor(undefined, { verbose: true }));
+
+      expect(plain).not.toContain(PACKS_NOT_APPLIED_NOTE);
+      expect(verbose).toContain(PACKS_ROW);
+      expect(verbose).toContain(PACKS_NOT_APPLIED_NOTE);
+    });
   });
 
   describe("renderConfigDoctorResult — scoped groups (mt#5154)", () => {

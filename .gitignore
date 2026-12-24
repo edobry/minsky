@@ -32,6 +32,18 @@ logs
 _.log
 report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
+# One-off investigation debris: probe scripts and scratch files at the repo
+# root, pasted attachments, and ad-hoc run logs. None of it is project source.
+/probe-*.ts
+/.tmp-*
+.codex-attachments/
+/.minsky/*.log
+# A workspace's handoff note is local state. Tracked at the root it is copied
+# into every clone, where the workspace classifier reads it as that clone's own.
+/handoff.md
+# Stray compiled output; real builds go to dist/.
+/build/
+
 # dotenv environment variable files
 .env
 .env.development.local

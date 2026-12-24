@@ -251,6 +251,15 @@ export const sessionCommitCommandParams = composeParams(
     json: CommonParameters.json,
   },
   {
+    // mt#6293: decides whether the result carries `waitCommand`. Server-injected
+    // (`CALLER_ACTOR_ID_TOOL_NAMES` in src/mcp/server.ts), never hand-passable.
+    callerActorId: {
+      schema: z.string(),
+      description: "The caller's resolved agentId, server-injected; not supplied by hand.",
+      required: false,
+      cliHidden: true,
+      mcpHidden: true,
+    },
     message: {
       schema: z.string().min(1),
       description: "Commit message",
@@ -295,7 +304,7 @@ export const sessionCommitCommandParams = composeParams(
     commitTimeoutMs: {
       schema: z.number().int().positive(),
       description:
-        "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 10 minutes.",
+        "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 12 minutes.",
       required: false,
     },
     pushTimeoutMs: {

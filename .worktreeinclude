@@ -1,0 +1,11 @@
+# Files that Claude Code copies from the main checkout into a worktree it creates
+# (claude --worktree, subagent worktrees, parallel chats of the desktop app).
+# .gitignore syntax. Only files that are also ignored by git are copied, so a line
+# here does nothing while its files are still tracked.
+#
+# These are the rules a chat reads when it starts. They are generated from .minsky/
+# and are copied as the main checkout has them, which can differ from the worktree's
+# branch. scripts/ensure-compiled.ts generates them at chat start when they are missing.
+/CLAUDE.md
+/AGENTS.md
+.claude/rules/

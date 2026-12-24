@@ -527,6 +527,15 @@ export const sessionInspectCommandParams = {
  * Replaces the current session PR command
  */
 export const sessionPrCreateCommandParams = {
+  // mt#6293: decides whether the result carries `waitCommand`. Server-injected
+  // (`CALLER_ACTOR_ID_TOOL_NAMES` in src/mcp/server.ts), never hand-passable.
+  callerActorId: {
+    schema: z.string(),
+    description: "The caller's resolved agentId, server-injected; not supplied by hand.",
+    required: false,
+    cliHidden: true,
+    mcpHidden: true,
+  },
   title: {
     schema: z.string().refine((t) => !/^(?:[a-z]+)(?:\([^)]*\))?:\s*/i.test(t), {
       message:

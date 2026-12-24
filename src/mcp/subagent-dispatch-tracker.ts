@@ -125,8 +125,17 @@ export type SubagentInvocationInput = SubagentInvocationInsert;
 /** The existing row an upsert updates, with the values an update may have to keep. */
 type UpsertTargetRow = Pick<
   SubagentInvocationRecord,
-  "id" | "agentType" | "taskId" | "parentAgentSessionId"
+  "id" | "agentType" | "taskId" | "parentAgentSessionId" | "parentToolUseId" | "endedAt"
 >;
+
+const UPSERT_TARGET_COLUMNS = {
+  id: subagentInvocationsTable.id,
+  agentType: subagentInvocationsTable.agentType,
+  taskId: subagentInvocationsTable.taskId,
+  parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
+  parentToolUseId: subagentInvocationsTable.parentToolUseId,
+  endedAt: subagentInvocationsTable.endedAt,
+};
 
 /**
  * Aggregated cadence statistics returned by `getCadence()`.
@@ -322,14 +331,17 @@ export class SubagentDispatchTracker {
    * Insert a new invocation row, or update an existing one.
    *
    * Upsert semantics (mt#2831 R1 BLOCKING #1 — deterministic attribution):
+   *   - **Parent key** — when the pair `(parentAgentSessionId, parentToolUseId)`
+   *     names a row, UPDATE that row, also when `input.id` names another one. One
+   *     exception (mt#6144): the key's row has ended, and the id's row is open and
+   *     has no parent key of its own. When the pair names NO row, INSERT a row for
+   *     it; `input.id` is not consulted, and not reused if it names a row (mt#6074).
    *   - **Strong binding** — when `input.id` is set AND a row with that id exists,
-   *     UPDATE that EXACT row. This is the preferred path: a caller that knows the
-   *     specific invocation it means (e.g. the SubagentStop hook reading the
-   *     current-invocation marker file — see `readCurrentInvocationMarker`,
-   *     `packages/domain/src/session/current-invocation-marker.ts`) can never
-   *     misattribute an update to the wrong row in a retry chain, regardless of
-   *     timing (a LATE Stop event for an OLDER attempt cannot land on a NEWER
-   *     attempt's row, or vice versa).
+   *     UPDATE that EXACT row. With an id that is known to be current, such as the
+   *     one a recovery has just written, an update cannot land on another attempt
+   *     of a retry chain. The marker file's id (`readCurrentInvocationMarker`,
+   *     `packages/domain/src/session/current-invocation-marker.ts`) can be out of
+   *     date, which is why the parent key goes first.
    *   - **Heuristic upsert** — when `input.id` is absent (or doesn't match any row —
    *     e.g. a stale/missing marker), fall back to `input.subagentSessionId`. A
    *     subagentSessionId is no longer guaranteed unique across rows once a dispatch
@@ -340,10 +352,10 @@ export class SubagentDispatchTracker {
    *     Stop-time update should land on whichever attempt is STILL RUNNING); if no
    *     row is open, fall back to the most recent row overall (a replayed/duplicate
    *     Stop event for an already-fully-closed chain). A dispatch-time write
-   *     (`pending`, no `endedAt`) takes no ended row: it INSERTs (mt#6055). This narrows, but does not
-   *     eliminate, the misattribution window the strong-binding path closes — see
-   *     `subagent-dispatch-tracker.test.ts`'s "deterministic attribution" describe
-   *     block for the specific late-Stop-event scenario this two-pass selection does
+   *     (`pending`, no `endedAt`) takes no ended row: it INSERTs (mt#6055). This
+   *     narrows, but does not eliminate, the misattribution window the strong-binding
+   *     path closes — see `subagent-dispatch-tracker.test.ts`'s "deterministic
+   *     attribution" describe block for the specific late-Stop-event scenario this two-pass selection does
    *     and does not handle.
    *   - When neither `input.id` nor `input.subagentSessionId` resolves to an existing
    *     row: always INSERT a new row.
@@ -373,41 +385,52 @@ export class SubagentDispatchTracker {
     let resolvedTaskId: string = input.taskId;
     let persistedId: string | null = null;
     try {
-      let targetRow: UpsertTargetRow | undefined;
-
       // Strong binding: an exact id the caller supplied. Only trust it if the row
       // genuinely exists — a stale/missing marker must fall through to the
       // heuristic path below, not silently no-op.
-      if (input.id != null) {
-        const byId = await this.db
-          .select({
-            id: subagentInvocationsTable.id,
-            agentType: subagentInvocationsTable.agentType,
-            taskId: subagentInvocationsTable.taskId,
-            parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
-          })
-          .from(subagentInvocationsTable)
-          .where(eq(subagentInvocationsTable.id, input.id))
-          .limit(1);
-        targetRow = byId[0];
-      }
+      const byId = input.id != null ? await this._selectIdUpsertTarget(input.id) : undefined;
 
-      // mt#2292: the parent-side dispatch key, tried BEFORE the subagentSessionId
-      // heuristic because it is exact where that one is a guess. One `Agent` tool
-      // call has exactly one `(parent_agent_session_id, parent_tool_use_id)` pair
-      // and the pair is backed by a UNIQUE index, so a match is THE row for that
-      // dispatch — no open-row/most-recent tiebreak is needed or possible.
-      //
-      // Ordering matters on the Stop path, where BOTH keys are often available:
-      // the subagentSessionId heuristic cannot tell two dispatches into the same
-      // Minsky workspace apart (that is the retry-chain ambiguity documented on
-      // `_selectHeuristicUpsertTarget`), while the parent key can.
-      if (!targetRow && input.parentAgentSessionId != null && input.parentToolUseId != null) {
-        targetRow = await this._selectParentKeyUpsertTarget(
-          input.parentAgentSessionId,
-          input.parentToolUseId
-        );
-      }
+      // mt#2292: the parent-side dispatch key, exact where the subagentSessionId
+      // heuristic is a guess. One `Agent` tool call has exactly one
+      // `(parent_agent_session_id, parent_tool_use_id)` pair and the pair is
+      // backed by a UNIQUE index, so a match is THE row for that dispatch.
+      const byParentKey =
+        input.parentAgentSessionId != null && input.parentToolUseId != null
+          ? await this._selectParentKeyUpsertTarget(
+              input.parentAgentSessionId,
+              input.parentToolUseId
+            )
+          : undefined;
+
+      // mt#6144: the parent key goes before the id. The id comes from the
+      // workspace's marker file, which only `tasks.dispatch` and
+      // `tasks.dispatch-recover` write and nothing clears, so it can name an
+      // earlier row and leave this launch's row open. The exception is a worker
+      // continued after a recovery: it keeps the key of its first, ended row,
+      // while the marker names the open one. The exception does not take a marker
+      // row that has a launch key of its own, which belongs to another worker.
+      // mt#6074: a write whose key names no row does not take the marker's row.
+      // The marker is read from the worker's folder, which is the launching
+      // chat's, so its row is the dispatch INTO that workspace. Such a write
+      // INSERTs the row of its own launch, under a new id.
+      const continuedPastLaunchRow =
+        byParentKey != null &&
+        byParentKey.endedAt != null &&
+        byId != null &&
+        byId.id !== byParentKey.id &&
+        byId.parentToolUseId == null &&
+        byId.endedAt == null;
+      const namesALaunch = input.parentAgentSessionId != null && input.parentToolUseId != null;
+      let targetRow: UpsertTargetRow | undefined = continuedPastLaunchRow
+        ? byId
+        : (byParentKey ?? (namesALaunch ? undefined : byId));
+      const idBelongsToAnotherRow = namesALaunch && byParentKey == null && byId != null;
+      // The pair stays on its own row: copying it would break the UNIQUE index
+      // and lose the whole write.
+      const write =
+        byParentKey != null && targetRow !== byParentKey
+          ? { ...input, parentAgentSessionId: null, parentToolUseId: null }
+          : input;
 
       // mt#6055: a dispatch-time write starts new work. It may join the open row
       // of its workspace, but not an ended one: that would keep the old
@@ -429,7 +452,7 @@ export class SubagentDispatchTracker {
           updateFields,
           resolvedAgentType: ra,
           resolvedTaskId: rt,
-        } = this._buildUpdateFields(input, targetRow);
+        } = this._buildUpdateFields(write, targetRow);
         resolvedAgentType = ra;
         resolvedTaskId = rt;
         await this.db
@@ -440,12 +463,15 @@ export class SubagentDispatchTracker {
       } else {
         // INSERT new row. A workspace belongs to one task, so a writer that
         // cannot name it takes it from the workspace's last row.
+        // An id that names another launch's row is not reused: it is that row's
+        // primary key (mt#6074).
+        const fresh = idBelongsToAnotherRow ? { ...input, id: undefined } : input;
         const [inserted] = await this.db
           .insert(subagentInvocationsTable)
           .values(
-            input.taskId === UNKNOWN_TASK_ID && workspaceTaskId
-              ? { ...input, taskId: workspaceTaskId }
-              : input
+            fresh.taskId === UNKNOWN_TASK_ID && workspaceTaskId
+              ? { ...fresh, taskId: workspaceTaskId }
+              : fresh
           )
           .returning({ id: subagentInvocationsTable.id });
         persistedId = inserted?.id ?? null;
@@ -518,21 +544,16 @@ export class SubagentDispatchTracker {
     }
   }
 
-  /**
-   * Select the UPDATE target for the heuristic (subagentSessionId-keyed) upsert path
-   * (mt#2831 R1 BLOCKING #1). Two-pass: prefer the most recent OPEN row
-   * (`endedAt IS NULL`) — a Stop-time update should land on whichever attempt in a
-   * retry chain is STILL RUNNING — falling back to the most recent row overall when
-   * none is open (a replayed/duplicate Stop event for an already-fully-closed chain).
-   *
-   * This is a real narrowing of the misattribution window `recordSubagentInvocation`'s
-   * class docstring describes, but not a full close — see that docstring and the
-   * "deterministic attribution" test block for the residual scenario (a late Stop
-   * event for an attempt that is ALSO still open, arriving after a newer attempt was
-   * inserted and is ALSO still open — both candidates satisfy `endedAt IS NULL`, and
-   * without the strong `id` binding this heuristic still picks the more recent one).
-   * The strong-binding `id` path is what actually eliminates that residual case.
-   */
+  /** The UPDATE target an exact row id names, if that row exists (mt#2831 R1). */
+  private async _selectIdUpsertTarget(id: string): Promise<UpsertTargetRow | undefined> {
+    const [row] = await this.db
+      .select(UPSERT_TARGET_COLUMNS)
+      .from(subagentInvocationsTable)
+      .where(eq(subagentInvocationsTable.id, id))
+      .limit(1);
+    return row;
+  }
+
   /**
    * Select the UPDATE target for the parent-key upsert path (mt#2292): the row
    * for one specific `Agent` tool call, identified by the harness's own
@@ -555,12 +576,7 @@ export class SubagentDispatchTracker {
     parentToolUseId: string
   ): Promise<UpsertTargetRow | undefined> {
     const [row] = await this.db
-      .select({
-        id: subagentInvocationsTable.id,
-        agentType: subagentInvocationsTable.agentType,
-        taskId: subagentInvocationsTable.taskId,
-        parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
-      })
+      .select(UPSERT_TARGET_COLUMNS)
       .from(subagentInvocationsTable)
       .where(
         and(
@@ -572,16 +588,26 @@ export class SubagentDispatchTracker {
     return row;
   }
 
+  /**
+   * Select the UPDATE target for the heuristic (subagentSessionId-keyed) upsert path
+   * (mt#2831 R1 BLOCKING #1). Two-pass: prefer the most recent OPEN row
+   * (`endedAt IS NULL`) — a Stop-time update should land on whichever attempt in a
+   * retry chain is STILL RUNNING — falling back to the most recent row overall when
+   * none is open (a replayed/duplicate Stop event for an already-fully-closed chain).
+   *
+   * This is a real narrowing of the misattribution window `recordSubagentInvocation`'s
+   * class docstring describes, but not a full close — see that docstring and the
+   * "deterministic attribution" test block for the residual scenario (a late Stop
+   * event for an attempt that is ALSO still open, arriving after a newer attempt was
+   * inserted and is ALSO still open — both candidates satisfy `endedAt IS NULL`, and
+   * without the strong `id` binding this heuristic still picks the more recent one).
+   * The strong-binding `id` path is what actually eliminates that residual case.
+   */
   private async _selectHeuristicUpsertTarget(
     subagentSessionId: string
   ): Promise<{ row: UpsertTargetRow; isOpen: boolean } | undefined> {
     const open = await this.db
-      .select({
-        id: subagentInvocationsTable.id,
-        agentType: subagentInvocationsTable.agentType,
-        taskId: subagentInvocationsTable.taskId,
-        parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
-      })
+      .select(UPSERT_TARGET_COLUMNS)
       .from(subagentInvocationsTable)
       .where(
         and(
@@ -594,12 +620,7 @@ export class SubagentDispatchTracker {
     if (open[0]) return { row: open[0], isOpen: true };
 
     const any = await this.db
-      .select({
-        id: subagentInvocationsTable.id,
-        agentType: subagentInvocationsTable.agentType,
-        taskId: subagentInvocationsTable.taskId,
-        parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
-      })
+      .select(UPSERT_TARGET_COLUMNS)
       .from(subagentInvocationsTable)
       .where(eq(subagentInvocationsTable.subagentSessionId, subagentSessionId))
       .orderBy(desc(subagentInvocationsTable.startedAt))
@@ -718,8 +739,8 @@ export class SubagentDispatchTracker {
    * `startedAt` DESC — the row the dispatch-recovery command needs to decide whether a
    * given task's dispatch is still in flight, and if so, what attempt number it is on.
    *
-   * Returns null when the task has no invocation rows or on DB error (fail-safe, matching
-   * the tracker's other read methods).
+   * Returns null when the task has no invocation rows. Throws when the read fails: a
+   * null there would tell the recovery command that nothing is in flight (mt#6144).
    */
   async getLatestInvocationForTask(taskId: string): Promise<SubagentInvocationRecord | null> {
     try {
@@ -731,11 +752,10 @@ export class SubagentDispatchTracker {
         .limit(1);
       return row ?? null;
     } catch (err) {
-      log.warn("subagent_dispatch_tracker: getLatestInvocationForTask failed", {
-        taskId,
-        error: getLoggableErrorSummary(err),
-      });
-      return null;
+      throw new Error(
+        `Could not read the dispatch rows of ${taskId}: ${getLoggableErrorSummary(err)}`,
+        { cause: err }
+      );
     }
   }
 
@@ -745,9 +765,11 @@ export class SubagentDispatchTracker {
    *
    * ORDERING CONTRACT (mt#2831 R1 NB #4 — load-bearing, do not change without updating
    * every consumer below): rows are returned OLDEST -> NEWEST, ordered by `startedAt`
-   * ASCENDING. `attemptNumber` increases monotonically with array index (chain[0] is
-   * always attempt 1 — the original dispatch; chain[chain.length - 1] is always the
-   * MOST RECENT attempt). Consumers rely on this:
+   * ASCENDING, so chain[chain.length - 1] is the MOST RECENT dispatch. `attemptNumber`
+   * counts attempts within one dispatch and its recoveries, NOT across the array: a
+   * dispatch made after an earlier one was closed or ended inserts a new row at attempt 1
+   * (mt#6055), so a task can read 1, 2, 1. Follow `resumedFromInvocationId` to tell which
+   * rows belong to one dispatch. Consumers rely on the time order:
    *   - `tasks.dispatch-recover`'s escalation-package builder
    *     (`src/adapters/shared/commands/tasks/dispatch-recover-command.ts`) maps the
    *     array directly into the `attempts` list it returns to the caller, presenting

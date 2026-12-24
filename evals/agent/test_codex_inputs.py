@@ -1,8 +1,8 @@
 """mt#5459: the Codex Minsky arm builds from tracked files alone.
 
-The arm used to copy `.agents/skills` (gitignored) and read `.codex/hooks.json` (made by hand in one checkout,
-with absolute paths into it), so a fresh pinned checkout failed setup. Each test here builds a checkout from
-`git ls-files` only, which leaves out both whatever this machine has, and runs client.setup() on it.
+Each test here builds a checkout from the committed files only, which leaves out whatever else this machine has,
+and runs client.setup() on it. The hook list is the generated `.codex/hooks.json`, so a list left there by hand
+and never committed does not reach the fixture either.
 Offline: no model, no Docker, no network; the signed-in accounts are stand-ins."""
 import json, shlex, shutil, subprocess, sys, tempfile, unittest
 from contextlib import ExitStack
@@ -25,6 +25,12 @@ def tracked_checkout(stack, name='fresh pinned checkout'):
     subprocess.run(['tar', '-x', '-C', str(root)], input=tar, check=True, timeout=120)
     stack.enter_context(mock.patch.object(client, 'ROOT', root))
     return root
+
+
+def script_of(command):
+    """The file name of the script a command of the generated list names."""
+    assert command.startswith(client.CODEX_HOOK_PREFIX) and command.endswith('.ts"'), command
+    return command[len(client.CODEX_HOOK_PREFIX):-1]
 
 
 def skill_names(root):
@@ -55,7 +61,7 @@ class TrackedInputs(unittest.TestCase):
     def test_no_untracked_input_is_present(self):
         # The precondition: the fixture must not hold what a fresh clone lacks.
         self.assertFalse((self.root/'.agents').exists())
-        self.assertFalse((self.root/'.codex/hooks.json').exists())
+        self.assertFalse((self.root/'.codex/config.toml').exists())
 
     def test_setup_succeeds_and_stages_the_compiled_skill_set(self):
         d, _ = self.setup_trial()
@@ -86,29 +92,32 @@ class TrackedInputs(unittest.TestCase):
                                      {k: v for k, v in sh.items() if k != 'command'})
                     words = shlex.split(sh['command'])
                     self.assertEqual(words[:6], [sys.executable, str(client.F/'instrument.py'), 'hook', str(log), event,
-                                                 str(self.root/h['command'])])
+                                                 str(self.root/'.codex/hooks'/script_of(h['command']))])
                     self.assertTrue(Path(words[5]).is_file())
         self.assertEqual(n, sum(len(g['hooks']) for gs in source['hooks'].values() for g in gs))
         self.assertGreater(n, 0)
 
-    def test_manifest_names_only_checkout_relative_scripts(self):
+    def test_manifest_names_only_scripts_of_the_checkout(self):
         cfg = json.loads((self.root/client.CODEX_HOOKS).read_text())
         for groups in cfg['hooks'].values():
             for g in groups:
                 for h in g['hooks']:
-                    rel, = shlex.split(h['command'])
-                    self.assertFalse(Path(rel).is_absolute(), rel)
-                    self.assertEqual(Path(rel).parent, Path('.codex/hooks'), rel)
-                    self.assertTrue((self.root/rel).is_file(), rel)
+                    script = script_of(h['command'])
+                    self.assertEqual(Path(script).name, script)
+                    self.assertTrue((self.root/'.codex/hooks'/script).is_file(), script)
 
-    def test_a_command_outside_the_checkout_hooks_is_refused(self):
+    def test_a_command_of_any_other_form_is_refused(self):
         path = self.root/client.CODEX_HOOKS
         cfg = json.loads(path.read_text())
         first = next(iter(cfg['hooks'].values()))[0]['hooks'][0]
-        for bad in ('/elsewhere/.codex/hooks/x.ts', str(self.root/first['command']), '.codex/hooks/missing.ts',
-                    '.claude/hooks/session-start.ts'):
+        good, pre = first['command'], client.CODEX_HOOK_PREFIX
+        client.codex_hooks()  # the unmodified list is accepted: each refusal below is the command's doing
+        for bad in (shlex.quote('/elsewhere/.codex/hooks/x.ts'),
+                    shlex.quote(str(self.root/'.codex/hooks'/script_of(good))),
+                    '.codex/hooks/'+script_of(good), pre+'missing.ts"', pre+'../hooks/'+script_of(good)+'"',
+                    good.replace('.codex', '.claude'), good+' && true', good[:-1]):
             with self.subTest(command=bad):
-                first['command'] = shlex.quote(bad)
+                first['command'] = bad
                 path.write_text(json.dumps(cfg))
                 with self.assertRaises(RuntimeError):
                     client.codex_hooks()
@@ -121,8 +130,7 @@ class TrackedInputs(unittest.TestCase):
     def test_a_linked_script_outside_the_checkout_is_refused(self):
         """The command is spelled as a script in .codex/hooks/, but the file there links elsewhere."""
         cfg = json.loads((self.root/client.CODEX_HOOKS).read_text())
-        rel, = shlex.split(next(iter(cfg['hooks'].values()))[0]['hooks'][0]['command'])
-        script = self.root/rel
+        script = self.root/'.codex/hooks'/script_of(next(iter(cfg['hooks'].values()))[0]['hooks'][0]['command'])
         client.codex_hooks()  # the unmodified script is accepted: the refusal below is the link's doing
         script.unlink()
         script.symlink_to(self.outside()/'evil.ts')

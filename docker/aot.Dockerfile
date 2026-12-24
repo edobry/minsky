@@ -7,6 +7,8 @@ EXPOSE 3000
 
 # The Dockerfile-specific ignore file admits the complete workspace manifest set
 # and the source needed by these builders. AOT typechecking needs dev dependencies.
+# With scripts ignored the install does not compile `.minsky/`. The MCP build's asset
+# staging generates the hooks and skills it embeds itself (generateCopySources).
 FROM runtime AS builder
 COPY . .
 RUN bun install --frozen-lockfile --ignore-scripts
@@ -61,6 +63,9 @@ SH
 
 FROM runtime AS reviewer-native
 COPY --from=reviewer-build /app/server ./reviewer
+# Postgres' parser for the migration rule. The compiled executable cannot find the
+# package's own file, so `migration-rule.ts` looks beside the executable.
+COPY --from=reviewer-build /app/node_modules/libpg-query/wasm/libpg-query.wasm ./storage/libpg-query.wasm
 # The Claude provider starts its stdio helper with process.execPath and an
 # import.meta.dir-relative script. AOT makes the former the server executable
 # and the latter a virtual path, neither usable by the separate CLI process.

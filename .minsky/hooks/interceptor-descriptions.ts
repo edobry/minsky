@@ -492,7 +492,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "block-secret-file-read",
     {
       description:
-        "Denies four command shapes that would print a credential into the transcript: a known-secret-bearing file (`config.yaml`, `.env*`, `*.pem`) read through an emitting reader (reader and path together deny; naming the path alone is fine); a direct invocation of a secret-EMITTING script; a process listing requesting the argv column; and a vendor CLI that dumps env-var values (`railway variable list`). The last two are pipeline-scoped — a counting sink or a key-projecting `jq` stage is permitted, because that is the safe form the rule teaches.",
+        "Denies five command shapes that would print a credential into the transcript: a known-secret-bearing file (`config.yaml`, `.env*`, `*.pem`) read through an emitting reader, the `Read` or `Grep` tool, or Minsky's own file readers and searchers (reader and path together deny; naming the path alone is fine); a direct invocation of a secret-EMITTING script; a process listing requesting the argv column; a vendor CLI that dumps env-var values (`railway variable list`); and a dump of the shell's own environment (`env`, `printenv`). The last three are pipeline-scoped — a counting sink or a key-projecting `jq` stage is permitted, because that is the safe form the rule teaches.",
       failureClasses: ["secret-exposure"],
       provenance: [hook("block-secret-file-read"), HOOK_FILES_RULE],
       stratum: "registry",
@@ -625,7 +625,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "retrospective-completeness-detector",
     {
       description:
-        "Records whether a retrospective that FIRED is complete — the sections its declared triage level requires, and in-turn status reads for the fix-tasks it cites. Log-only.",
+        "Tells the agent once when a retrospective that FIRED lacks the parts its triage level requires, counting a file, task or memory the closing message links; records unread fix-task ids without sending them.",
       failureClasses: ["unrecorded-learning"],
       provenance: [hook("retrospective-completeness-detector"), HOOK_OBSERVERS_RULE],
       stratum: "registry",
@@ -863,7 +863,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "turn-end-untaken-action-scan",
     {
       description:
-        "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category.",
+        "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category. Also sends a turn back once when it ends on a permission question with no real downside.",
       failureClasses: ["lost-signal"],
       provenance: [hook("turn-end-untaken-action-scan"), HOOK_OBSERVERS_RULE],
       stratum: "registry",

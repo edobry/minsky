@@ -23,6 +23,11 @@ import { assertSessionMutable } from "./session-mutability";
 import type { PersistenceProvider, SqlCapablePersistenceProvider } from "../persistence/types";
 import { ProvenanceService, computePreliminaryTier } from "../provenance/provenance-service";
 import { emitSystemEventFromProvider } from "../events/emit-best-effort";
+import {
+  addCompileOutcomeToError,
+  describeCompileOutcome,
+  type CheckoutCompileOutcome,
+} from "../compile/run-checkout-compile";
 
 // Re-exported for backward compatibility: external consumers (session/commands/*.ts)
 // import createRepositoryBackendFromSession from this module. The canonical
@@ -228,6 +233,11 @@ export async function sessionPrImpl(
   body?: string;
   url?: string;
   statusTransition: StatusTransitionReceipt;
+  /**
+   * What generating the files compiled from `.minsky/` did inside the update this command runs:
+   * the same field as on the result of `session_update`. Absent when the update merged nothing.
+   */
+  compile?: CheckoutCompileOutcome;
 }> {
   // STEP 0: Validate parameters using schema
   try {
@@ -348,6 +358,10 @@ export async function sessionPrImpl(
   // STEP 6: Enhanced session update with automatic conflict detection
   log.cli("🔍 Checking for conflicts before PR creation...");
 
+  // A failed compile inside the update is a warning on this command's result, as it is on the
+  // result of `session_update`; the pull request is created all the same.
+  let compile: CheckoutCompileOutcome | undefined;
+
   try {
     // Use enhanced update with conflict detection options — pass deps through
     // so updateSessionImpl doesn't try to create its own sessionProvider.
@@ -381,12 +395,14 @@ export async function sessionPrImpl(
       pushTimeoutMs: params.pushTimeoutMs,
     };
     const updateSession = deps.updateSession ?? updateSessionImpl;
-    await updateSession(updateParams, {
+    const updateResult = await updateSession(updateParams, {
       sessionDB: deps.sessionDB,
       gitService: deps.gitService,
       getCurrentSession: async () => undefined,
       callSignal: options?.callSignal,
     });
+    compile = updateResult?.compile;
+    for (const line of describeCompileOutcome(compile)) log.cli(line);
     log.cli("✅ Session updated successfully");
   } catch (error) {
     const errorMessage = getErrorMessage(error);
@@ -545,8 +561,12 @@ export async function sessionPrImpl(
       body: preparedContent.body,
       url: prInfo.url, // Include PR URL from repository backend
       statusTransition,
+      ...(compile ? { compile } : {}),
     };
   } catch (error) {
-    throw new MinskyError(`Failed to create pull request: ${getErrorMessage(error)}`);
+    const failure = new MinskyError(`Failed to create pull request: ${getErrorMessage(error)}`);
+    // The result that would have carried the compile's outcome is not coming: say it here.
+    addCompileOutcomeToError(failure, compile);
+    throw failure;
   }
 }

@@ -10,7 +10,16 @@ tags:
 ---
 # Testing Standards
 
-Declarative "what good tests look like." For boundaries (what to test / what NOT to test), see [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc). For centralized mocking utilities and the `src/utils/test-utils/` module, see [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) and [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
+Read this rule whole before you write or change a test: it says what good tests look like. For boundaries (what to test / what NOT to test), see [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc). For centralized mocking utilities and the `src/utils/test-utils/` module, see [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) and [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
+
+## Random Test Order
+
+Tests outside `services/` run in a random order: each test sets up what it needs and leaves nothing
+behind. When a test your change did not touch is red, repeat it with the seed the run prints: a
+sharded run prints the whole command, and for a single process you add `--seed=<N>` to your own. If
+it fails that way and passes alone, repair its setup. Do not rerun until green, and never set
+`randomize` back to `false`. See `docs/testing-patterns.md`, "Test order is
+randomized".
 
 ## Test Structure
 

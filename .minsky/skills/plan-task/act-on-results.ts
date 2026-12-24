@@ -23,6 +23,47 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
 
 **All gate criteria pass:**
 
+**First, a second reading for a plan that carries a sign.** Whoever wrote a plan cannot see its
+gaps; a model that thinks differently can, and a gap found now costs a spec edit instead of the
+work built on it. A reading costs a model run, so it goes to few plans, chosen by signs and not by
+how hard the work feels. Run \`bun scripts/plan-reading-signs.ts mt#X\`. It reads the spec text and
+prints the signs and \`read: yes\` or \`read: no\`:
+
+- \`several-prs\`: the plan itself (not its Context, its out-of-scope text or a quotation) says the
+  work lands as more than one pull request or phase;
+- \`all-agents-rule\`: In scope changes a rule every agent loads (\`.minsky/rules/\`, \`CLAUDE.md\`,
+  \`AGENTS.md\`);
+- \`live-data\`: In scope changes stored data (a migration, a backfill, an \`--execute\` run).
+
+If the command cannot run, apply the three signs to the spec by hand. A reading the principal asked
+for counts as a sign. **On \`read: no\`, skip the rest of this paragraph and write nothing about it.**
+
+On \`read: yes\`:
+
+- **The reader is a model that did not write the plan:** \`fable\` for a plan by Opus or Sonnet,
+  \`opus\` for a plan by Fable or by any other model.
+- **In Claude Code:** one \`Agent\` call, \`subagent_type: "general-purpose"\`, \`model\` as above. **Elsewhere**
+  (Codex, or no \`Agent\` tool): \`claude -p --model <reader> '<brief>'\` from a shell. Never a metered API
+  key for this.
+- **The brief is fixed, and carries none of your conclusions:** "Read the spec of task mt#X
+  (\`mcp__minsky__tasks_spec_get\`, or \`minsky tasks spec get\`). You did not write it. Find what its
+  author could not see: a premise nobody checked, a simpler way, a case the criteria miss, a step
+  whose failure nobody would notice. At most five findings, the costliest first, each with the spec
+  line it is about. Change nothing. If you find nothing, say so."
+- **Act on each finding:** change the spec, or say in one clause why not. A change to \`## Scope\` or
+  \`## Success Criteria\` re-runs the gates it touches.
+- **Record it in the task**, a few lines, in its own section:
+
+\`\`\`
+## Second reading
+Reader: <model>; plan by <model>. Signs: <signs>.
+- Found: <finding>. Changed: <what changed in the spec | nothing, because ...>
+\`\`\`
+
+**A missing reader never stops the work.** One attempt: if the tool or the model is not there, the
+call errors, or no answer comes, write \`## Second reading\` with \`Not done: <reason>\` and go on to
+item 1. Do not retry in a loop, and do not ask the principal to arrange a reader.
+
 1. Append a \`## Planning Audit (READY)\` section to the spec via \`mcp__minsky__tasks_spec_patch\`,
    with the full premise-audit answers and per-criterion verdicts.
 2. Report in chat: 1-2 sentences on what was checked and why the task is ready, plus the deeplink.
@@ -35,7 +76,9 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
    (i) \`tasks_status_set\` READY → IN-PROGRESS (a legal direct transition for this kind);
    (ii) do the investigation / state operation; (iii) record the deliverable in the spec via
    \`tasks_spec_patch\` under \`## Findings\`, \`## Outcome\`, or \`## Closeout evidence\`;
-   (iv) \`tasks_status_set\` → DONE, which is refused unless that evidence section is populated. Then
+   (iv) \`tasks_status_set\` → DONE, which is refused unless that evidence section is populated. It
+   is also refused while the spec has open boxes: the refusal lists them, and the same call with
+   \`accounting\` (\`{"rest": "delivered: <where>"}\`, dropped or moved boxes by id) passes. Then
    continue the conversation's next step as usual.
 
 4. **Continue the lifecycle: invoke \`/implement-task mt#X\` directly.** Do NOT stop and hand the
@@ -84,7 +127,8 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
    is self-citation (\`claim-confidence.mdc §The corpus is agent-authored\`).
 
    **An open question that itself falls in a category is the principal's even without such an act,
-   unless a wrong answer costs only a quick edit** (\`humility.mdc §Stakes filter\`). File the Ask
+   unless a wrong answer costs only a quick edit** or no downside can be named (\`humility.mdc
+   §Stakes filter\`). File the Ask
    BEFORE anything is built on it; its answer is the act. An agent's note that something is reserved
    counts neither way: judge the question itself.
 

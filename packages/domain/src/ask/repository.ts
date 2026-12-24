@@ -45,7 +45,15 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { asksTable } from "../storage/schemas/ask-schema";
 import { sanitizeForPostgresDeep } from "../storage/postgres-text-safety";
 import type { AskRecord, AskInsert } from "../storage/schemas/ask-schema";
-import type { AnswerPath, Ask, AskState, AskKind, AgentId, AttentionCost } from "./types";
+import type {
+  AnswerPath,
+  Ask,
+  AskState,
+  AskKind,
+  AgentId,
+  AttentionCost,
+  InChatAnswer,
+} from "./types";
 import {
   guardTransition,
   isTerminal,
@@ -923,6 +931,8 @@ export interface RespondAndCloseAskParams {
   responder: string;
   /** Which way the answer came in. */
   answeredVia: AnswerPath;
+  /** For `answeredVia: "chat"`: the proof Minsky found, stored beside the payload. */
+  inChat?: InChatAnswer;
   /**
    * Kind-specific response payload. Deliberately `unknown` — callers own
    * their own payload shape (a plain `{ message }` wrapper for the CLI/MCP
@@ -990,14 +1000,17 @@ export async function respondAndCloseAsk(
 
   // Two-stage response payload, matching the Ask.response contract in
   // types.ts: `attentionCost` is filled on close only.
+  const inChat = params.inChat ? { inChat: params.inChat } : {};
   const respondPayload = {
     responder,
     answeredVia,
+    ...inChat,
     payload: params.payload,
   };
   const closePayload = {
     responder,
     answeredVia,
+    ...inChat,
     payload: params.payload,
     attentionCost: params.attentionCost,
   };

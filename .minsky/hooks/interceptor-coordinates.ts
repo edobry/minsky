@@ -623,7 +623,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["require-duplicate-check-record", structuralGate],
-  ["retrospective-completeness-detector", structuralRecorder],
+  ["retrospective-completeness-detector", lexicalDetector],
   ["retrospective-trigger-scanner", lexicalDetector],
   [
     "silent-stretch-detector",
@@ -760,6 +760,14 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "pr-wait-by-timer",
+    {
+      ...structuralInjector,
+      interventions: [injectAgent, recordReview],
+      note: "Reads tool-call state only (the command's sleep length, the wait's timeout and end state, which pull request tools ran), so it has no paraphrase axis.",
+    },
+  ],
+  [
     "guard-events-ingest-on-session-end",
     {
       interventions: [recordFramework],
@@ -839,6 +847,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "compose-step",
+    {
+      interventions: [injectAgent, recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on a count of tool calls and on who started the turn, never on prose. The end-of-turn half only records: it compares the closing message with the tool's answer and writes one of four outcomes.",
+    },
+  ],
+  [
     "record-connector-call",
     {
       interventions: [recordFramework],
@@ -905,6 +922,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       mechanism: "structural",
       role: "infrastructure",
       note: "Writes the `<harness pid> -> conversation id` mapping the MCP stdio proxy reads to attribute calls to the CURRENT conversation — without it, `/clear`, resume and fork leave the proxy stamping the pre-switch conversation onto every call, so an agent's presence claims land under a stranger's id (ADR-006 Layer 3). Also bootstraps the remote environment, but only in remote/web conversations.",
+    },
+  ],
+  [
+    "ensure-compiled",
+    {
+      interventions: [mutate, injectAgent],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Runs the compile where generated files are missing when a chat starts, then tells the agent and the person what it did or that it failed. The only chat-start entry that is not itself a generated file: it is `scripts/ensure-compiled.ts`, so it starts in a checkout that has no `.claude/hooks/` yet.",
     },
   ],
   [

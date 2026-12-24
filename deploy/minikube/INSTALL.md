@@ -5,8 +5,9 @@ database into it and out again, and removes it. Every command first shows its pl
 nothing until you add `--execute`. A second run finds what is there and does only the rest, so
 a run that was cut off can simply be repeated.
 
-**Nothing is installed yet.** Running it on Eugene's Mac for the live database needs his yes.
-[MOVE.md](MOVE.md) has the exact steps for that evening. This page explains the commands.
+**It is installed on Eugene's Mac since 2026-12-22**, with the live database, the backup and the
+alarm. [MOVE.md](MOVE.md) has the exact steps of that move and the way back. This page explains
+the commands.
 
 ```bash
 cd deploy/minikube

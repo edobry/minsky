@@ -608,22 +608,29 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
 
     test("writes turns that failed once, without a new line and also in the sweep", async () => {
       for (const again of ["the next ingest", "the sweep of the next start"]) {
+        // Files of its own: the sweeps below read every chat of the files they are given, and
+        // the shared `files` hold chats that other tests left with lines still to read.
+        const known = new ChatFiles();
+        const over = (tails?: ChatTails): AgentTranscriptIngestService =>
+          new AgentTranscriptIngestService(db, known, undefined, undefined, undefined, tails);
         const [id, lines] = [newChat(), [...talk(3), user("last", 10), answer("words", 11)]];
-        files.lines.set(id, lines);
+        known.lines.set(id, lines);
         await whileRefusing("INSERT", "agent_transcript_turns", async () => {
-          const { error } = await serviceWith(new ChatTails()).ingestSession(files.discovered(id));
+          const { error } = await over(new ChatTails()).ingestSession(known.discovered(id));
           // The cause has to be there, because it decides whether the watcher tries again.
           expect(String((error?.cause as Error | undefined)?.cause)).toContain("refused");
         });
         expect(await turnsOf(id)).toEqual([]);
         expect(await transcriptOf(id)).toHaveLength(8);
 
-        if (again === "the next ingest") expect(await ingestFile(id, new ChatTails())).toBe(0);
-        else await serviceWith().ingestAll();
+        if (again === "the next ingest") {
+          const next = await over(new ChatTails()).ingestSession(known.discovered(id));
+          expect([next.error, next.ingested]).toEqual([undefined, 0]);
+        } else await over().ingestAll();
         expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
-        files.linesRead = 0;
-        await serviceWith().ingestAll();
-        expect(files.linesRead).toBe(0);
+        known.linesRead = 0;
+        await over().ingestAll();
+        expect(known.linesRead).toBe(0);
       }
     });
 

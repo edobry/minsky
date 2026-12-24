@@ -28,6 +28,11 @@ import { ProjectConfigReader } from "@minsky/domain/project/config-reader";
 // Type-only: the VALUE is loaded lazily in `monolithicOwnershipForCheck` below,
 // so this adds nothing to the hook's runtime import graph.
 import type { MonolithicOwnership } from "@minsky/domain/compile/monolithic-ownership";
+import {
+  readDeclaredCompileTargets,
+  selectDeclaredTargets,
+} from "@minsky/domain/compile/declared-targets";
+import { getErrorMessage } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import {
@@ -97,6 +102,7 @@ import {
   FORMATTER_TIMEOUT_MS,
 } from "./pre-commit-subprocess-failure";
 import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typecheck";
+import { machineTypecheckPlaces, type MachinePlaces } from "../utils/machine-slots";
 import { allTargetsUpToDate, commitCanChangeOutputs } from "./compile-check-scope";
 
 /**
@@ -277,7 +283,15 @@ export class PreCommitHook {
      * repo with no `node_modules` would otherwise short-circuit every subprocess-shape test
      * on that step into "checker missing" and assert nothing about the shape under test.
      */
-    private resolveChecker: typeof resolveTsgoBinary = resolveTsgoBinary
+    private resolveChecker: typeof resolveTsgoBinary = resolveTsgoBinary,
+    /**
+     * The places for type checks that this machine shares over all workspaces. Absent in tests
+     * and on CI, where only the limit within one commit holds; the entry point passes the real
+     * ones.
+     */
+    private typecheckPlaces?: MachinePlaces,
+    /** Test seam: every step of `run()` goes through this, by name, so a test can pick outcomes. */
+    private runStep: typeof runInstrumentedStep = runInstrumentedStep
   ) {}
 
   /**
@@ -292,7 +306,7 @@ export class PreCommitHook {
     fn: () => Promise<HookResult>,
     overrideEnvVar?: string
   ): Promise<HookResult> {
-    return runInstrumentedStep(guardName, fn, overrideEnvVar);
+    return this.runStep(guardName, fn, overrideEnvVar);
   }
 
   /**
@@ -1939,7 +1953,8 @@ export class PreCommitHook {
       targets,
       resolution.binaryPath,
       this.projectRoot,
-      this.exec
+      this.exec,
+      this.typecheckPlaces && { places: this.typecheckPlaces }
     );
 
     for (const { label, output } of failures) {
@@ -2225,40 +2240,52 @@ export class PreCommitHook {
         return false;
       }
     };
-    const { targets: targetsToCheck, gatedOut } = compileCheckTargetsWithGateReport({
-      skills: await dirExists(`${this.projectRoot}/.minsky/skills`),
-      rules: await dirExists(`${this.projectRoot}/.minsky/rules`),
-      agents: await dirExists(`${this.projectRoot}/.minsky/agents`),
-      // claude-hooks is auto-regenerated + re-staged by Step 3f
-      // (runClaudeHooksCompileRegen, mt#2977) when hooks SOURCES are staged;
-      // this block-on-drift check is RETAINED as the safety net for output
-      // drift when sources are NOT staged — e.g. a hand-edited output (PR #2223
-      // review). For a hooks-source commit Step 3f already regenerated the
-      // output, so this check then passes on the fresh output.
-      hooks: await dirExists(`${this.projectRoot}/.minsky/hooks`),
-      // mt#3854: the OUTPUT tree, not a source dir — this asks whether the
-      // workspace has opted in to the Codex harness, so a clone that never
-      // adopted it is never asked to keep a `.codex/` fresh.
-      codex: await dirExists(`${this.projectRoot}/.codex`),
-      // mt#4866 SC3 — mirrors probeMinskyCompileTargets so this check verifies
-      // exactly the targets a bare `minsky compile` would regenerate. In this
-      // repository both outputs exist, so nothing changes here.
-      harness: await readRecordedHarnessForCheck(this.projectRoot),
-      existingOutputs: {
-        cursorRules: await dirExists(`${this.projectRoot}/.cursor/rules`),
-        agentsMd: await dirExists(`${this.projectRoot}/AGENTS.md`),
-      },
-      // mt#4986 SC3 / mt#5003 — mirrors the probe's ownership read for the same
-      // lockstep reason the harness gate above is mirrored: a target the compile
-      // will not write must not be a target this check demands be fresh, or a
-      // project with its own CLAUDE.md is told it is stale forever with no
-      // invocation able to refresh it. No-op in Minsky's own repository, whose
-      // CLAUDE.md and AGENTS.md both carry the banner.
-      ownership: {
-        claudeMd: await monolithicOwnershipForCheck(`${this.projectRoot}/CLAUDE.md`),
-        agentsMd: await monolithicOwnershipForCheck(`${this.projectRoot}/AGENTS.md`),
-      },
-    });
+    const selectTargets = async () =>
+      compileCheckTargetsWithGateReport({
+        declared: await readDeclaredCompileTargets(this.projectRoot),
+        skills: await dirExists(`${this.projectRoot}/.minsky/skills`),
+        rules: await dirExists(`${this.projectRoot}/.minsky/rules`),
+        agents: await dirExists(`${this.projectRoot}/.minsky/agents`),
+        // claude-hooks is auto-regenerated + re-staged by Step 3f
+        // (runClaudeHooksCompileRegen, mt#2977) when hooks SOURCES are staged;
+        // this block-on-drift check is RETAINED as the safety net for output
+        // drift when sources are NOT staged — e.g. a hand-edited output (PR #2223
+        // review). For a hooks-source commit Step 3f already regenerated the
+        // output, so this check then passes on the fresh output.
+        hooks: await dirExists(`${this.projectRoot}/.minsky/hooks`),
+        // mt#3854: the OUTPUT tree, not a source dir — this asks whether the
+        // workspace has opted in to the Codex harness, so a clone that never
+        // adopted it is never asked to keep a `.codex/` fresh.
+        codex: await dirExists(`${this.projectRoot}/.codex`),
+        // mt#4866 SC3 — mirrors probeMinskyCompileTargets so this check verifies
+        // exactly the targets a bare `minsky compile` would regenerate. In this
+        // repository both outputs exist, so nothing changes here.
+        harness: await readRecordedHarnessForCheck(this.projectRoot),
+        existingOutputs: {
+          cursorRules: await dirExists(`${this.projectRoot}/.cursor/rules`),
+          agentsMd: await dirExists(`${this.projectRoot}/AGENTS.md`),
+        },
+        // mt#4986 SC3 / mt#5003 — mirrors the probe's ownership read for the same
+        // lockstep reason the harness gate above is mirrored: a target the compile
+        // will not write must not be a target this check demands be fresh, or a
+        // project with its own CLAUDE.md is told it is stale forever with no
+        // invocation able to refresh it. No-op in Minsky's own repository, whose
+        // CLAUDE.md and AGENTS.md both carry the banner.
+        ownership: {
+          claudeMd: await monolithicOwnershipForCheck(`${this.projectRoot}/CLAUDE.md`),
+          agentsMd: await monolithicOwnershipForCheck(`${this.projectRoot}/AGENTS.md`),
+        },
+      });
+
+    let selection: Awaited<ReturnType<typeof selectTargets>>;
+    try {
+      selection = await selectTargets();
+    } catch (error) {
+      const message = getErrorMessage(error);
+      log.cli(`❌ ${message}`);
+      return { success: false, message, exitCode: 1 };
+    }
+    const { targets: targetsToCheck, gatedOut } = selection;
 
     // PR #3623 R1: say so when the gate narrowed the set. Without this a
     // gated-out target is indistinguishable from one that was never applicable,
@@ -2546,6 +2573,8 @@ export function compileCheckTargets(present: {
   existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
   /** Who owns each monolithic output on disk (mt#4986 SC3, mt#5003). */
   ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
+  /** The project's `compile.targets` list (mt#6290). */
+  declared?: readonly string[];
 }): string[] {
   return compileCheckTargetsWithGateReport(present).targets;
 }
@@ -2598,7 +2627,15 @@ export function compileCheckTargetsWithGateReport(present: {
   existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
   /** Who owns each monolithic output on disk (mt#4986 SC3, mt#5003). */
   ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
+  /** The project's `compile.targets` list (mt#6290). */
+  declared?: readonly string[];
 }): { targets: string[]; gatedOut: string[] } {
+  // Shared with the compile rather than mirrored: the module is light enough to load here.
+  if (present.declared) {
+    const selected = selectDeclaredTargets(present.declared, present, present.ownership);
+    return { targets: selected.targets, gatedOut: selected.foreign.map((f) => f.target) };
+  }
+
   const claudeCodeOnly = present.harness === "claude-code";
   const cursorRulesExists = present.existingOutputs?.cursorRules ?? false;
   const agentsMdExists = present.existingOutputs?.agentsMd ?? false;
@@ -2813,6 +2850,20 @@ export function classifyCompileCheckError(
   const staleLineRe = new RegExp(`\\[${cmd} --check\\] Target "${escapedTarget}" is STALE`, "m");
   const isGenuinelyStale = staleLineRe.test(stdout);
 
+  // mt#6318. A rule source that cannot be read makes the target stale with the source named
+  // in place of a file. Regenerating does not help until the source is repaired, so that line
+  // is shown as it is and the usual hint is not.
+  const unreadableSource = stdout.match(/^\s*Stale file: (rule source .* cannot be read\..*)$/m);
+  if (isGenuinelyStale && unreadableSource?.[1]) {
+    return {
+      logLines: [
+        `❌ Compile output for target "${target}" cannot be generated: ${unreadableSource[1]}`,
+      ],
+      message: `Compile output for target "${target}" is stale`,
+      errorKind: "stale",
+    };
+  }
+
   if (isGenuinelyStale) {
     return {
       logLines: [
@@ -2926,7 +2977,12 @@ export function classifyCompileCheckError(
 
 // CLI entry point
 if (import.meta.main) {
-  const hook = new PreCommitHook();
+  const hook = new PreCommitHook(
+    process.cwd(),
+    execAsync,
+    resolveTsgoBinary,
+    machineTypecheckPlaces()
+  );
   hook
     .run()
     .then((result) => {
