@@ -172,6 +172,20 @@ describe("adding a credential", () => {
     ).rejects.toThrow("unknown option");
   });
 
+  test("a value joined to the removed option is not printed back", async () => {
+    const { config, parse } = buildCli();
+    let printed = "";
+    const credentials = config.commands.find((c) => c.name() === "credentials");
+    credentials?.commands
+      .find((c) => c.name() === "add")
+      ?.configureOutput({ writeErr: (text) => void (printed += text) });
+
+    await parse(`${COMMAND_PREFIX}add morph --token=made-up-value`).catch(() => {});
+
+    expect(printed).toContain("unknown option '--token'");
+    expect(printed).not.toContain("made-up-value");
+  });
+
   test("a prompt that is refused ends the CLI with a non-zero exit code", async () => {
     const before = process.exitCode;
     const terminal = process.stdin.isTTY;
