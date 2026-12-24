@@ -14,7 +14,7 @@ import {
 import type { StalenessDetector } from "./staleness-detector";
 import { watchHead, type CompileOnHeadMove } from "./compile-on-head-move";
 import { callLimitMs } from "./call-limits";
-import { waitForRunningCalls, type RunningCall } from "./restart-wait";
+import type { RunningCall } from "./restart-wait";
 // mt#4938 PR #3615 R2 (CI): a VALUE import here (`createProdStateTouchRefresherForProvider`)
 // made this a static edge, so loading `server.ts` — deliberately kept SDK-light for cold-start
 // (see the dynamic `await import("../../mcp/server")` in `start-command.ts` and its own
@@ -873,10 +873,10 @@ export class MinskyMCPServer {
 
     // Initialize staleness detector to warn when server code is outdated
     // The detector's look at HEAD also starts the compile of this checkout when a compile input
-    // changed. The compile is listed among the running work, so a restart waits for it.
+    // changed. A restart waits for that compile first: see `scheduleStaleExitAfterDrain`.
     // `watchHead` also makes the detector the one `/health` reports on.
     const checkout = this.projectContext.repositoryPath || process.cwd();
-    [this.stalenessDetector, this.compileOnHeadMove] = watchHead(checkout, this.inFlightRequests);
+    [this.stalenessDetector, this.compileOnHeadMove] = watchHead(checkout);
 
     // mt#1645: disconnect/reconnect cadence tracker. Server name is the
     // MCP server name as configured (e.g. "Minsky MCP Server", "minsky",
@@ -2758,7 +2758,9 @@ export class MinskyMCPServer {
    */
   private scheduleStaleExitAfterDrain(staleMessage: string): void {
     const FLUSH_BUFFER_MS = 200;
-    waitForRunningCalls(this.inFlightRequests, async (waitedMs) => {
+    // A running compile of the checkout is waited for first; calls are admitted meanwhile, and
+    // each keeps its own limit (`thenWaitForRunningCalls`).
+    this.compileOnHeadMove.thenWaitForRunningCalls(this.inFlightRequests, async (waitedMs) => {
       this.exitCommitted = true;
       try {
         await this.closeForStaleExit(staleMessage, waitedMs);

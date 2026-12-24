@@ -179,7 +179,8 @@ another command than `session_commit` gets no compile from Minsky.
 `session_pr_create` runs an update inside itself, and the prepared Claude handoff
 (`tasks_prepare-claude-handoff`) starts a workspace inside itself. Their results carry the same
 `compile` field, with the same warning or the same `skipped`. The pull request is created and the
-handoff is prepared also when the compile failed. The handoff repeats a failed compile's warning in
+handoff is prepared also when the compile failed. When creating the pull request itself fails
+after that, the warning is added to the error's message. The handoff repeats a failed compile's warning in
 its `notes`. A handoff that reuses a workspace starts nothing and has no `compile` field.
 
 The local Minsky server also compiles the checkout it runs from, as a second net below the git
@@ -193,9 +194,12 @@ hooks that are not installed) and a move whose hook compile failed.
   cannot be read, it starts the compile. Whether the move also makes the server restart plays no
   part: a change to rules only restarts nothing and is compiled.
 - The server goes on answering while the compile runs. A restart for new code waits for a
-  running compile, for 120 seconds at most. The compile is stopped after 60 seconds by its own
-  limit, so a compile that hangs is stopped, reported as failed, and the restart follows.
-- The same commit is not compiled twice in a row, also not after a failure.
+  running compile first, for 257 seconds at most, and only then for the tool calls that still
+  run, each with its own limit. The compile's wait shortens no tool call's limit.
+- A compile is stopped after 60 seconds by its own limit. A compile that failed is tried once
+  more after 17 seconds, because a pull's own hook may have been installing or compiling in the
+  same checkout at that moment. Only a second failure is reported.
+- The same commit is not compiled again on a later look, also not after a failure.
 - A failed compile is written to the server's log as a warning, and the next tool response has
   one more text block with that warning and the command to run by hand,
   `bun run src/cli.ts compile`. When the server restarts before it answered another call, the

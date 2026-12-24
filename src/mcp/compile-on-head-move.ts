@@ -25,23 +25,40 @@ import {
 } from "@minsky/domain/compile/run-checkout-compile";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { isCompileCheckInput } from "../hooks/compile-check-inputs";
-import type { RunningCall } from "./restart-wait";
-import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
+import { waitForRunningCalls, type RunningCall } from "./restart-wait";
+import {
+  setProcessRestartHold,
+  setProcessStalenessDetector,
+  StalenessDetector,
+} from "./staleness-detector";
 
 /**
- * How long a restart waits for a compile that is running, at most.
+ * How long the step waits after a failed compile before it tries once more.
  *
- * The compile is stopped by its own limit (`SESSION_COMPILE_LIMIT_MS`, 60 seconds). Around it
- * `compileCheckout` reads `git status` twice, each stopped after 10 seconds, and gives each of the
- * three processes 2 seconds to end once stopped: 86 seconds when all of them hang. Those smaller
- * limits are not exported, so the wait is twice the declared compile limit, which is above their
- * sum. A wait below the compile's own limit would let the restart cut a compile that was still
- * inside it.
+ * A pull runs git's post-merge hook, which installs and compiles in the same checkout, and the
+ * server's look can fall into that. A compile that overlaps it can fail without anything being
+ * wrong: the packages are half installed, or both compiles remove the same output. The pull that
+ * runs after a merge stops git, and that hook with it, after 17 seconds (`TIME_LIMIT_MS` in
+ * `.minsky/hooks/post-merge-pull.ts`), so after this pause that hook has ended.
  */
-export const COMPILE_HOLD_LIMIT_MS = 2 * SESSION_COMPILE_LIMIT_MS;
+export const COMPILE_RETRY_PAUSE_MS = 17_000;
 
-/** The name under which a running compile is listed among the server's running work. */
-export const COMPILE_HOLD_NAME = "compile-on-head-move";
+/**
+ * The longest one attempt takes. The compile is stopped by its own limit
+ * (`SESSION_COMPILE_LIMIT_MS`, 60 seconds). Around it `compileCheckout` reads `git status` twice,
+ * each stopped after 10 seconds, and gives each of the three processes 2 seconds to end once
+ * stopped: 86 seconds when all of them hang. Those smaller limits are not exported, so this is
+ * twice the declared compile limit, which is above their sum.
+ */
+const COMPILE_ATTEMPT_LIMIT_MS = 2 * SESSION_COMPILE_LIMIT_MS;
+
+/**
+ * How long a restart waits for a compile that is running, at most: two attempts and the pause
+ * between them. A wait below that would let the restart cut a compile that was still inside its
+ * own limits. Only the restart waits this long. No tool call's own limit is shortened by it: see
+ * `thenWaitForRunningCalls`.
+ */
+export const COMPILE_HOLD_LIMIT_MS = 2 * COMPILE_ATTEMPT_LIMIT_MS + COMPILE_RETRY_PAUSE_MS;
 
 /**
  * Whether a move of HEAD calls for a compile: a compile input changed, or git could not say which
@@ -80,56 +97,31 @@ export function fileCompileWarningStore(
   };
 }
 
-/** The server's running work, as a restart waits for it (`restart-wait.ts`). */
-type RunningWork = Map<number, RunningCall & { toolName: string }>;
-
-let holds = 0;
-
-/**
- * Lists a running compile among the server's running work, under a key no tool call has (theirs
- * count up from zero), with the longest time a restart waits for it.
- */
-export function holdRestartIn(running: RunningWork, nowMs: () => number = Date.now) {
-  return (): (() => void) => {
-    const key = -++holds;
-    running.set(key, {
-      toolName: COMPILE_HOLD_NAME,
-      startedAtMs: nowMs(),
-      limitMs: COMPILE_HOLD_LIMIT_MS,
-    });
-    return () => void running.delete(key);
-  };
-}
-
 /**
  * What the server sets up for the checkout it runs from: the detector that looks at HEAD, made the
  * one `/health` reports on, and the compile step that the detector tells of each move.
  */
-export function watchHead(
-  root: string,
-  running: RunningWork
-): [StalenessDetector, CompileOnHeadMove] {
-  const step = new CompileOnHeadMove(root, { hold: holdRestartIn(running) });
+export function watchHead(root: string): [StalenessDetector, CompileOnHeadMove] {
+  const step = new CompileOnHeadMove(root);
   const detector = step.detector();
   setProcessStalenessDetector(detector);
   return [detector, step];
 }
 
+const pauseFor = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
 export interface CompileOnHeadMoveDeps {
   compile?: CompileCheckout;
   store?: CompileWarningStore;
-  /**
-   * Called as a compile starts; what it returns is called as that compile ends. The server lists
-   * the compile among its running work with it, so that a restart waits.
-   */
-  hold?: () => () => void;
+  /** The pause before the second attempt, so that a test need not sit through it. */
+  pause?: (ms: number) => Promise<void>;
   logger?: Pick<typeof log, "debug" | "info" | "warn">;
 }
 
 export class CompileOnHeadMove {
   private readonly compile: CompileCheckout;
   private readonly store: CompileWarningStore;
-  private readonly hold: () => () => void;
+  private readonly pause: (ms: number) => Promise<void>;
   private readonly logger: Pick<typeof log, "debug" | "info" | "warn">;
   private running: Promise<void> | null = null;
   /** A HEAD seen while a compile ran, to compile once that one has ended. */
@@ -143,7 +135,7 @@ export class CompileOnHeadMove {
   ) {
     this.compile = deps.compile ?? compileCheckout;
     this.store = deps.store ?? fileCompileWarningStore(root);
-    this.hold = deps.hold ?? (() => () => undefined);
+    this.pause = deps.pause ?? pauseFor;
     this.logger = deps.logger ?? log;
     this.warning = this.storedWarning();
   }
@@ -199,10 +191,45 @@ export class CompileOnHeadMove {
     return warning;
   }
 
+  /**
+   * The restart's wait for running tool calls (`waitForRunningCalls`), begun once no compile runs.
+   *
+   * The compile is waited for first and apart, for `COMPILE_HOLD_LIMIT_MS` at most, and is never
+   * listed among the tool calls. The server still admits calls during that time, and the deadline
+   * of the wait that follows is taken from the calls running when it begins. So a call admitted
+   * while only the compile was waited for keeps its whole limit, and the compile's shorter one
+   * is nobody's deadline but its own. With no compile running this is `waitForRunningCalls`, in
+   * the same turn.
+   */
+  thenWaitForRunningCalls(
+    running: ReadonlyMap<unknown, RunningCall>,
+    onOver: (waitedMs: number) => void | Promise<void>
+  ): void {
+    if (!this.running) {
+      waitForRunningCalls(running, onOver);
+      return;
+    }
+    const sinceMs = Date.now();
+    setProcessRestartHold({ sinceMs, latestExitMs: sinceMs + COMPILE_HOLD_LIMIT_MS });
+    let limitTimer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>((done) => {
+      limitTimer = setTimeout(done, COMPILE_HOLD_LIMIT_MS);
+    });
+    void Promise.race([this.settled(), limit]).then(() => {
+      clearTimeout(limitTimer);
+      const compileWaitMs = Date.now() - sinceMs;
+      if (this.running) {
+        this.logger.warn("Restart for new code: a compile still ran when its wait was over", {
+          root: this.root,
+          compileWaitMs,
+        });
+      }
+      waitForRunningCalls(running, (waitedMs) => onOver(compileWaitMs + waitedMs));
+    });
+  }
+
   private start(head: string): void {
-    const release = this.hold();
     this.running = this.run(head).finally(() => {
-      release();
       this.running = null;
       const next = this.queuedHead;
       this.queuedHead = null;
@@ -212,7 +239,17 @@ export class CompileOnHeadMove {
 
   private async run(head: string): Promise<void> {
     const at = head.slice(0, 8);
-    const outcome = await compileWithoutThrowing(this.root, this.compile);
+    let outcome = await compileWithoutThrowing(this.root, this.compile);
+    if (outcome.status === "failed") {
+      // Once more after the pause: see `COMPILE_RETRY_PAUSE_MS`. Only the second failure warns.
+      this.logger.info(`Compile after HEAD moved to ${at} failed; trying once more`, {
+        root: this.root,
+        pauseMs: COMPILE_RETRY_PAUSE_MS,
+        firstFailure: outcome.warning,
+      });
+      await this.pause(COMPILE_RETRY_PAUSE_MS);
+      outcome = await compileWithoutThrowing(this.root, this.compile);
+    }
     if (outcome.status === "skipped") {
       this.logger.debug(`Compile on a moved HEAD (${at}) skipped: ${outcome.reason ?? ""}`);
       return;

@@ -24,6 +24,7 @@ import type { PersistenceProvider, SqlCapablePersistenceProvider } from "../pers
 import { ProvenanceService, computePreliminaryTier } from "../provenance/provenance-service";
 import { emitSystemEventFromProvider } from "../events/emit-best-effort";
 import {
+  addCompileOutcomeToError,
   describeCompileOutcome,
   type CheckoutCompileOutcome,
 } from "../compile/run-checkout-compile";
@@ -563,6 +564,9 @@ export async function sessionPrImpl(
       ...(compile ? { compile } : {}),
     };
   } catch (error) {
-    throw new MinskyError(`Failed to create pull request: ${getErrorMessage(error)}`);
+    const failure = new MinskyError(`Failed to create pull request: ${getErrorMessage(error)}`);
+    // The result that would have carried the compile's outcome is not coming: say it here.
+    addCompileOutcomeToError(failure, compile);
+    throw failure;
   }
 }

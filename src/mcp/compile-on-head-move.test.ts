@@ -5,7 +5,15 @@
  * started and no checkout is read. The commits and paths are made up.
  */
 
+// The file store is tested on the real filesystem, because writing and removing a real file is
+// what it is for. Its folder comes from `mkdtempSync`, which the system makes unique, and is
+// removed again. Every other test in this file keeps its warnings in memory.
+/* eslint-disable custom/no-real-fs-in-tests */
+
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import {
   compileWarning,
   MANUAL_COMPILE_COMMAND,
@@ -15,14 +23,19 @@ import {
 } from "@minsky/domain/compile/run-checkout-compile";
 import {
   COMPILE_HOLD_LIMIT_MS,
-  COMPILE_HOLD_NAME,
+  COMPILE_RETRY_PAUSE_MS,
+  fileCompileWarningStore,
   CompileOnHeadMove,
   moveNeedsCompile,
   type CompileWarningStore,
 } from "./compile-on-head-move";
 import { DisconnectTracker } from "./disconnect-tracker";
 import type { MinskyMCPServer } from "./server";
-import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
+import {
+  processRestartWait,
+  setProcessStalenessDetector,
+  StalenessDetector,
+} from "./staleness-detector";
 import { createTestServer } from "./test-support/create-test-server";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
@@ -34,6 +47,7 @@ const RULE_FILE = ".minsky/rules/example.mdc";
 const README = "README.md";
 const SERVER_FILE = "src/mcp/example.ts";
 const MINUTE = 60_000;
+const noPause = async () => undefined;
 const COMPILED: CheckoutCompileOutcome = { status: "compiled", changedFiles: [] };
 const FAILED: CheckoutCompileOutcome = {
   status: "failed",
@@ -101,6 +115,7 @@ function watchedCheckout(
     compile: outcome ? async (root) => (standIn.roots.push(root), outcome) : standIn.compile,
     store,
     logger,
+    pause: noPause,
   });
   const detector = new StalenessDetector(
     ROOT,
@@ -179,7 +194,7 @@ describe("the detector's look at HEAD starts the compile", () => {
     expect(standIn.roots).toHaveLength(1);
   });
 
-  test("a failed compile is not tried again on the next look at the same HEAD", async () => {
+  test("a compile that failed twice is not tried again on the next look", async () => {
     const { git, standIn, step, detector } = watchedCheckout(
       { [`${HEAD_A}..${HEAD_B}`]: [RULE_FILE] },
       [],
@@ -192,7 +207,8 @@ describe("the detector's look at HEAD starts the compile", () => {
     detector.getStaleWarning(2 * MINUTE);
     await step.settled();
 
-    expect(standIn.roots).toHaveLength(1);
+    // Two attempts for the one move, and none for the second look.
+    expect(standIn.roots).toHaveLength(2);
   });
 
   test("the files are compared with the HEAD before, not with the one at startup", async () => {
@@ -279,6 +295,7 @@ describe("the compile step by itself", () => {
       compile: standIn.compile,
       store: memoryStore(),
       logger: recordingLogger().logger,
+      pause: noPause,
     });
 
     step.headMoved(HEAD_B, [RULE_FILE]);
@@ -298,7 +315,12 @@ describe("the compile step by itself", () => {
   test("a failed compile is logged and handed to one tool response", async () => {
     const store = memoryStore();
     const { lines, logger } = recordingLogger();
-    const step = new CompileOnHeadMove(ROOT, { compile: async () => FAILED, store, logger });
+    const step = new CompileOnHeadMove(ROOT, {
+      compile: async () => FAILED,
+      store,
+      logger,
+      pause: noPause,
+    });
 
     step.headMoved(HEAD_B, [RULE_FILE]);
     await step.settled();
@@ -324,6 +346,7 @@ describe("the compile step by itself", () => {
       },
       store: memoryStore(),
       logger: recordingLogger().logger,
+      pause: noPause,
     });
 
     step.headMoved(HEAD_B, null);
@@ -343,12 +366,13 @@ describe("the compile step by itself", () => {
   });
 
   test("a later compile that works withdraws the warning", async () => {
-    const outcomes = [FAILED, COMPILED];
+    const outcomes = [FAILED, FAILED, COMPILED];
     const store = memoryStore();
     const step = new CompileOnHeadMove(ROOT, {
       compile: async () => outcomes.shift() ?? COMPILED,
       store,
       logger: recordingLogger().logger,
+      pause: noPause,
     });
 
     step.headMoved(HEAD_B, [RULE_FILE]);
@@ -389,6 +413,7 @@ describe("the compile step by itself", () => {
         },
       },
       logger: recordingLogger().logger,
+      pause: noPause,
     });
 
     step.headMoved(HEAD_B, [RULE_FILE]);
@@ -403,8 +428,18 @@ describe("the compile step by itself", () => {
     const first = standInCompile();
     const second = standInCompile();
     const logger = recordingLogger().logger;
-    const one = new CompileOnHeadMove(ROOT, { compile: first.compile, store, logger });
-    const two = new CompileOnHeadMove(ROOT, { compile: second.compile, store, logger });
+    const one = new CompileOnHeadMove(ROOT, {
+      compile: first.compile,
+      store,
+      logger,
+      pause: noPause,
+    });
+    const two = new CompileOnHeadMove(ROOT, {
+      compile: second.compile,
+      store,
+      logger,
+      pause: noPause,
+    });
 
     one.headMoved(HEAD_B, [RULE_FILE]);
     two.headMoved(HEAD_B, [RULE_FILE]);
@@ -412,6 +447,8 @@ describe("the compile step by itself", () => {
     expect(second.roots).toEqual([ROOT]);
 
     // The first to end fails, the other one works: the stored warning goes with the last result.
+    first.end(FAILED);
+    await until(() => first.roots.length === 2);
     first.end(FAILED);
     await one.settled();
     second.end(COMPILED);
@@ -425,9 +462,126 @@ describe("the compile step by itself", () => {
   test("the wait for a compile is above the limit of the compile itself", () => {
     // 60 s for the compile, two reads of git status of 10 s, and 2 s for each of the three
     // processes to end once stopped.
-    const worstCaseMs = SESSION_COMPILE_LIMIT_MS + 2 * 10_000 + 3 * 2_000;
-    expect(COMPILE_HOLD_LIMIT_MS).toBeGreaterThan(worstCaseMs);
+    const attemptMs = SESSION_COMPILE_LIMIT_MS + 2 * 10_000 + 3 * 2_000;
+    // Two attempts and the pause between them.
+    expect(COMPILE_HOLD_LIMIT_MS).toBeGreaterThan(2 * attemptMs + COMPILE_RETRY_PAUSE_MS);
   });
+});
+
+describe("a compile that fails is tried once more", () => {
+  test("a second attempt that works leaves no warning and waits the pause first", async () => {
+    const outcomes = [FAILED, COMPILED];
+    const pauses: number[] = [];
+    const store = memoryStore();
+    const { lines, logger } = recordingLogger();
+    const step = new CompileOnHeadMove(ROOT, {
+      compile: async () => outcomes.shift() ?? COMPILED,
+      store,
+      logger,
+      pause: async (ms) => void pauses.push(ms),
+    });
+
+    step.headMoved(HEAD_B, [RULE_FILE]);
+    await step.settled();
+
+    expect(outcomes).toEqual([]);
+    expect(pauses).toEqual([COMPILE_RETRY_PAUSE_MS]);
+    expect(step.takeWarning()).toBeNull();
+    expect(store.text).toBeNull();
+    expect(lines.filter((line) => line.level === "warn")).toEqual([]);
+  });
+
+  test("a checkout that is not Minsky's source is not tried twice", async () => {
+    let compiles = 0;
+    const step = new CompileOnHeadMove(ROOT, {
+      compile: async () => {
+        compiles++;
+        return { status: "skipped", reason: NOT_A_MINSKY_CHECKOUT };
+      },
+      store: memoryStore(),
+      logger: recordingLogger().logger,
+      pause: noPause,
+    });
+
+    step.headMoved(HEAD_B, [RULE_FILE]);
+    await step.settled();
+
+    expect(compiles).toBe(1);
+  });
+});
+
+describe("the stored warning, in a real folder", () => {
+  function inTemporaryFolder(run: (dir: string) => Promise<void> | void) {
+    return async () => {
+      const dir = mkdtempSync(join(tmpdir(), "compile-warning-store-"));
+      try {
+        await run(dir);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+  }
+
+  const failingStep = (dir: string) =>
+    new CompileOnHeadMove(ROOT, {
+      compile: async () => FAILED,
+      store: fileCompileWarningStore(ROOT, dir),
+      logger: recordingLogger().logger,
+      pause: noPause,
+    });
+
+  test(
+    "is written by the process that failed and read once by the next",
+    inTemporaryFolder(async (dir) => {
+      const store = fileCompileWarningStore(ROOT, join(dir, "not-made-yet"));
+      expect(store.read()).toBeNull();
+
+      const failed = failingStep(join(dir, "not-made-yet"));
+      failed.headMoved(HEAD_B, [RULE_FILE]);
+      await failed.settled();
+      expect(readdirSync(join(dir, "not-made-yet"))).toHaveLength(1);
+      expect(store.read()).toContain(MANUAL_COMPILE_COMMAND);
+
+      // The next server process: it never compiled, and its first response carries the warning.
+      const next = new CompileOnHeadMove(ROOT, { store, logger: recordingLogger().logger });
+      expect(next.warningBlocks()).toEqual([{ type: "text", text: failed.takeWarning() ?? "" }]);
+      expect(next.warningBlocks()).toEqual([]);
+      expect(readdirSync(join(dir, "not-made-yet"))).toEqual([]);
+      expect(store.read()).toBeNull();
+    })
+  );
+
+  test(
+    "keeps the warnings of two checkouts apart",
+    inTemporaryFolder((dir) => {
+      const one = fileCompileWarningStore(ROOT, dir);
+      const other = fileCompileWarningStore("/made-up/other-checkout", dir);
+
+      one.write("a warning for the first checkout");
+
+      expect(other.read()).toBeNull();
+      other.write(null);
+      expect(one.read()).toBe("a warning for the first checkout");
+    })
+  );
+
+  test(
+    "a folder that cannot be made does not stop the step or lose its warning",
+    inTemporaryFolder(async (dir) => {
+      // A file where the folder should be: it can be neither read as a folder nor made.
+      const blocked = join(dir, "a-file");
+      writeFileSync(blocked, "not a folder");
+
+      const step = failingStep(blocked);
+      step.headMoved(HEAD_B, [RULE_FILE]);
+      await step.settled();
+
+      expect(step.takeWarning()).toContain(MANUAL_COMPILE_COMMAND);
+      expect(
+        new CompileOnHeadMove(ROOT, { store: fileCompileWarningStore(ROOT, blocked) }).takeWarning()
+      ).toBeNull();
+    })
+  );
 });
 
 interface ServerInternals {
@@ -437,6 +591,8 @@ interface ServerInternals {
   triggerStaleSignal(sdkServer: unknown): void;
 }
 
+const LONG_TOOL = "long";
+
 function serverWithStandInCompile() {
   DisconnectTracker.resetForTest("compile-on-head-move-test");
   const exits: number[] = [];
@@ -445,22 +601,29 @@ function serverWithStandInCompile() {
     projectContext: { repositoryPath: "/mock/test-repo" },
   });
   server.addTool({ name: "quick", description: "Answers at once", handler: async () => "ok" });
+  let endLong: () => void = () => undefined;
+  server.addTool({
+    name: LONG_TOOL,
+    description: "Runs until the test ends it",
+    handler: () => new Promise<string>((done) => (endLong = () => done("long done"))),
+  });
   const internals = server as unknown as ServerInternals;
   const standIn = standInCompile();
-  // The server's own step, with its hold on the restart, and a compile the test ends.
+  // The server's own step, as its constructor set it up, with a compile the test ends.
   Object.assign(internals.compileOnHeadMove, {
     compile: standIn.compile,
     store: memoryStore(),
     logger: recordingLogger().logger,
+    pause: noPause,
   });
   const handler = getToolsCallHandler(internals.server);
-  const call = async () =>
+  const call = async (name = "quick") =>
     (
-      (await handler({ method: "tools/call", params: { name: "quick", arguments: {} } })) as {
+      (await handler({ method: "tools/call", params: { name, arguments: {} } })) as {
         content: Array<{ text: string }>;
       }
     ).content.map((block) => block.text);
-  return { internals, standIn, exits, call };
+  return { internals, standIn, exits, call, endLong: () => endLong() };
 }
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -475,14 +638,15 @@ describe("the server around the compile", () => {
     const { internals, standIn, exits, call } = serverWithStandInCompile();
 
     internals.compileOnHeadMove.headMoved(HEAD_B, [RULE_FILE]);
-    const held = [...internals.inFlightRequests.values()];
-    expect(held.map((entry) => entry.toolName)).toEqual([COMPILE_HOLD_NAME]);
-    expect(held[0]?.limitMs).toBe(COMPILE_HOLD_LIMIT_MS);
-
+    // The compile is not one of the tool calls.
+    expect(internals.inFlightRequests.size).toBe(0);
     expect(await call()).toEqual(["ok"]);
 
     internals.triggerStaleSignal(internals.server);
-    // Several turns of the restart's 50 ms poll, with no other call running.
+    expect(processRestartWait()).toMatchObject({
+      waitsFor: "running-work",
+      maxWaitSeconds: COMPILE_HOLD_LIMIT_MS / 1000,
+    });
     await sleep(300);
     expect(exits).toEqual([]);
     expect(await call()).toEqual(["ok"]);
@@ -490,7 +654,42 @@ describe("the server around the compile", () => {
     standIn.end(COMPILED);
     await until(() => exits.length > 0);
     expect(exits).toEqual([0]);
-    expect(internals.inFlightRequests.size).toBe(0);
+  });
+
+  test("a tool call admitted while only the compile is waited for keeps its whole limit", async () => {
+    const { internals, standIn, exits, call, endLong } = serverWithStandInCompile();
+
+    internals.compileOnHeadMove.headMoved(HEAD_B, [RULE_FILE]);
+    internals.triggerStaleSignal(internals.server);
+    const long = call(LONG_TOOL);
+    await until(() => internals.inFlightRequests.size === 1);
+    const limitMs = [...internals.inFlightRequests.values()][0]?.limitMs ?? 0;
+    // The call's own limit is far above the compile's wait, which is what makes this a test.
+    expect(limitMs).toBeGreaterThan(5 * COMPILE_HOLD_LIMIT_MS);
+
+    standIn.end(COMPILED);
+    await internals.compileOnHeadMove.settled();
+    await sleep(300);
+
+    // The compile is over and the call still runs: no exit, and the latest moment of the restart
+    // is the end of the call's limit, not of the compile's.
+    expect(exits).toEqual([]);
+    const wait = processRestartWait() as { maxWaitSeconds: number };
+    expect(wait.maxWaitSeconds).toBeGreaterThan((limitMs - MINUTE) / 1000);
+    expect(wait.maxWaitSeconds).toBeLessThanOrEqual(limitMs / 1000);
+
+    endLong();
+    expect(await long).toEqual(["long done"]);
+    await until(() => exits.length > 0);
+    expect(exits).toEqual([0]);
+  });
+
+  test("with no compile running the restart goes on in the same turn", () => {
+    const { internals } = serverWithStandInCompile();
+
+    internals.triggerStaleSignal(internals.server);
+
+    expect((internals as unknown as { exitCommitted: boolean }).exitCommitted).toBe(true);
   });
 
   test("the next tool response carries the warning of a failed compile, once", async () => {
@@ -498,6 +697,8 @@ describe("the server around the compile", () => {
 
     internals.compileOnHeadMove.headMoved(HEAD_B, [RULE_FILE]);
     expect(await call()).toEqual(["ok"]);
+    standIn.end(FAILED);
+    await until(() => standIn.roots.length === 2);
     standIn.end(FAILED);
     await internals.compileOnHeadMove.settled();
 
