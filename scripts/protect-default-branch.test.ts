@@ -339,6 +339,20 @@ describe("readProjectFrom", () => {
     expect(outcome.lines.join("\n")).toContain("`clusterFollow`");
   });
 
+  test("an ssh:// origin names the repository, so its declaration applies", () => {
+    for (const origin of [
+      "ssh://git@github.com/acme/app.git",
+      "ssh://git@github.com:22/acme/app",
+    ]) {
+      const project = readProjectFrom(TOP, io(declaring("    clusterFollows: true\n"), origin));
+      expect(project).toMatchObject({
+        ownerRepo: "acme/app",
+        otherHost: false,
+        profile: { clusterFollows: true },
+      });
+    }
+  });
+
   test("an origin on another host names no GitHub repository", async () => {
     const project = readProjectFrom(TOP, io(null, "git@gitlab.com:acme/app.git"));
     expect(project).toMatchObject({ ownerRepo: null, otherHost: true });
