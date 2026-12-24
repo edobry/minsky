@@ -907,7 +907,7 @@ export function AskDetail(props: AskDetailProps) {
           <>
             <p data-testid="ask-no-options" className="pt-2 text-xs italic text-muted-foreground">
               No response options — answer in words with{" "}
-              <code className="font-mono not-italic">minsky asks respond</code>.
+              <code className="whitespace-nowrap font-mono not-italic">minsky asks respond</code>.
             </p>
             <AskActionStatus acting={actions.acting} error={actions.actionError} />
           </>
