@@ -60,8 +60,11 @@ Then one message says so. The next refused commit is a new problem and gets its 
 **A pause says nothing.** While `infra`, `trial` or `services` has `suspend: true`, the job sends
 no message, whatever else is wrong, and every limit starts again when the pause ends.
 
-A change by hand counts from the moment the job first saw the Deployment. What held fields of it
-then, such as what installed it, is taken as given.
+A change by hand is a followed Deployment with a field that somebody other than Flux holds. It
+counts from the moment the job first saw the Deployment: what held fields of it then, such as what
+installed it, is taken as given. The number of copies is judged by its value instead, because
+`kubectl scale` leaves no trace of who set it: where the repository names no number, anything but
+one copy is a change by hand.
 
 ## What this does not cover
 

@@ -352,15 +352,22 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
     // What was there when the job first saw it is taken as given, such as what installed it.
     if (!known) next[id] = owners.map((owner) => owner.id);
     const fresh = known ? owners.filter((owner) => !known.includes(owner.id)) : [];
-    if (fresh.length)
+    const changes = fresh.map(({ by, paths }) => `${paths.slice(0, 3).join(", ")} by ${by}`);
+    // `kubectl scale` leaves no owner behind (seen in a test cluster), so the count is judged
+    // by its value: when Flux does not hold it, the repository names none, and that means one.
+    const count = deployment.spec?.replicas;
+    const fluxHoldsCount = list(deployment.metadata?.managedFields).some(
+      (owner) => owner?.manager === FLUX && ownedPaths(owner.fieldsV1).includes("spec.replicas")
+    );
+    if (count !== undefined && count !== 1 && !fluxHoldsCount)
+      changes.push(`spec.replicas is ${count}, a count that Minsky-Infra does not name`);
+    if (changes.length)
       findings.push({
         key: `hand:${id}`,
         title: BY_HAND,
         // Flux puts a change back at its next run, and that may start a rollout.
         afterMs: limit.interval + limit.timeout,
-        text: `The Deployment ${name} was changed by hand and Flux has not put it back: ${fresh
-          .map(({ by, paths }) => `${paths.slice(0, 3).join(", ")} by ${by}`)
-          .join("; ")}. It differs from what Minsky-Infra says.`,
+        text: `The Deployment ${name} was changed by hand and Flux has not put it back: ${changes.join("; ")}. It differs from what Minsky-Infra says.`,
       });
   }
   return { seen, paused: false, findings, given: next };

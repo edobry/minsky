@@ -188,7 +188,8 @@ const withReviewer = (owners: Loose[] = [], spec: Loose = {}, status: Loose = {}
       trialOf("ops"),
     ],
   });
-const SWITCHED_OFF = withReviewer([SCALE_OWNER], { replicas: 0 }, { availableReplicas: 0 });
+// As a test cluster showed it: `kubectl scale` leaves no owner of the count behind.
+const SWITCHED_OFF = withReviewer([], { replicas: 0 }, { availableReplicas: 0 });
 
 describe("a cluster that follows", () => {
   test("raises nothing, however long", () => {
@@ -335,7 +336,7 @@ describe("a new version is refused", () => {
     });
     expect(text(looks(FOLLOWING, 0, 5, broken))).toContain(
       "Flux could not carry out the step trial. Minsky-Infra was tried at commit bbbbbbbbb. " +
-        "The cluster runs aaaaaaaaa. Flux says: BuildFailed: kustomization.yaml: no such file"
+        "The cluster runs aaaaaaaaa. Flux says: BuildFailed: kustomization.yaml: no such file."
     );
   });
 });
@@ -346,7 +347,16 @@ describe("a change by hand", () => {
     const state = looks(FOLLOWING, 0, 126, SWITCHED_OFF);
     expect(titles(state)).toEqual([BY_HAND]);
     expect(text(state)).toContain("The Deployment reviewer was changed by hand");
-    expect(text(state)).toContain("spec.replicas by kubectl");
+    expect(text(state)).toContain("spec.replicas is 0, a count that Minsky-Infra does not name");
+    // A count that the repository names is Flux's own, whatever it is.
+    const named = structuredClone(FLUX_OWNER) as { fieldsV1: { "f:spec": Loose } };
+    named.fieldsV1["f:spec"]["f:replicas"] = {};
+    const three = deployment("reviewer", [], { replicas: 3 }, { availableReplicas: 3 });
+    three.metadata.managedFields = [named, STATUS_OWNER];
+    const reading = cluster({
+      workloads: [three, deployment("ops"), trialOf("reviewer"), trialOf("ops")],
+    });
+    expect(judge(reading, FOLLOWING.given).findings).toEqual([]);
     expect(looks(FOLLOWING, 0, 900, SWITCHED_OFF).outbox).toHaveLength(1);
   });
 
@@ -386,9 +396,18 @@ describe("a change by hand", () => {
   });
 
   test("what installed a Deployment before the job first saw it is taken as given", () => {
-    const installer = { ...SCALE_OWNER, manager: "minsky-install", subresource: undefined };
-    const adopted = withReviewer([installer], { replicas: 0 });
+    const installer = {
+      manager: "minsky-install",
+      operation: "Update",
+      time: "2026-12-22T19:00:00Z",
+      fieldsV1: { "f:spec": { "f:revisionHistoryLimit": {} } },
+    };
+    const adopted = withReviewer([installer]);
     expect(looks(FRESH, 0, 500, adopted).outbox).toEqual([]);
+    // The same owner on a Deployment that the job already knew is a change by hand.
+    const state = looks(FOLLOWING, 0, 500, adopted);
+    expect(titles(state)).toEqual([BY_HAND]);
+    expect(text(state)).toContain("spec.revisionHistoryLimit by minsky-install");
   });
 });
 
