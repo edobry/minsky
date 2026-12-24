@@ -97,7 +97,6 @@ export function skillCorpusFolder(names: readonly string[] = shippedSkillNames()
     bundled: `./${NATIVE_CORPUS_DIR}`,
     generated: ".claude/skills",
     authored: ".minsky/skills",
-    sentinel: CORPUS_SENTINEL,
     authoredSentinel: path.dirname(CORPUS_SENTINEL),
     neededSources: names,
     requiredFiles: names.map((name) => path.join(name, SKILL_MAIN_FILE)),
@@ -125,22 +124,24 @@ function overrideOrNativeCorpus(env: NodeJS.ProcessEnv, deps: SourceCheckoutDeps
 /**
  * Locate the shipped skill corpus.
  *
- * Candidates, first existing wins:
+ * Candidates. The override and the native assets are taken as they are; of the two folders the
+ * first that holds `SKILL.md` of every shipped skill wins:
  *   1. `MINSKY_SKILL_CORPUS_DIR` (errors if set but missing).
  *   2. Assets embedded in the native executable.
  *   3. `./skills/corpus` beside the compiled module (the bundled layout).
  *   4. This repository's `.claude/skills` (the dev-checkout layout).
  *
- * A lookup only: nothing is generated. In a source checkout whose `.claude/skills` has not been
- * generated the error names the command; `ensureSkillCorpusDir` runs it.
+ * A lookup only: nothing is generated. In a source checkout whose `.claude/skills` is not there
+ * or lacks a shipped skill the error names the skill and the command; `ensureSkillCorpusDir` runs it.
  */
 export function resolveSkillCorpusDir(
   env: NodeJS.ProcessEnv = process.env,
-  deps: SourceCheckoutDeps = {}
+  deps: SourceCheckoutDeps = {},
+  names: readonly string[] = shippedSkillNames()
 ): string {
   const given = overrideOrNativeCorpus(env, deps);
   if (given) return given;
-  const folder = skillCorpusFolder();
+  const folder = skillCorpusFolder(names);
   const lookup = lookUpGeneratedFolder(folder, import.meta.url, deps);
   if (lookup.found) return lookup.found;
   throw generatedFolderNotFound(folder, lookup);

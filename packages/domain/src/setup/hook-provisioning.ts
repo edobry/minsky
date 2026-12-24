@@ -146,13 +146,11 @@ export interface GeneratedFolder {
   generated: string;
   /** In a source checkout, relative to its root: where the sources are written by hand. */
   authored: string;
-  /** A file, relative to the folder, that must be there for a candidate to count. */
-  sentinel: string;
   /** A path, relative to `authored`, that is there when the sources are. */
   authoredSentinel: string;
   /** The names of the sources the reader needs, as the compile's report names them. */
   neededSources: readonly string[];
-  /** The files, relative to the folder, the reader needs after a compile. */
+  /** The files, relative to the folder, the reader needs: a folder counts when it has all. */
   requiredFiles: readonly string[];
   /** The environment variable that overrides the lookup, and what its folder must hold. */
   overrideEnv: string;
@@ -177,18 +175,37 @@ export interface SourceCheckoutDeps {
  */
 const CHECKOUT_ROOT_FROM_MODULE = "../../../../";
 
+/** One place a generated folder was looked for, and the needed files that are not in it. */
+export interface FolderCandidate {
+  dir: string;
+  /** Whether anything is at `dir`. */
+  present: boolean;
+  /** The files of `requiredFiles` that are not there. Empty: the folder can be read. */
+  lacking: string[];
+}
+
 /** Where a generated folder was looked for, and where it is when it was found. */
 export interface GeneratedFolderLookup {
+  /** The first candidate that holds every file the reader needs. */
   found: string | null;
-  tried: string[];
+  candidates: FolderCandidate[];
   checkoutRoot: string;
-  /** Whether the root is a Minsky source checkout that has the folder's sources. */
+  /** Asked only when nothing was found: whether the root is a Minsky source checkout. */
+  isSourceCheckout: boolean;
+  /** Asked only when nothing was found: whether the sources are in the root. */
+  hasSources: boolean;
+  /** Both of the above: the folder can be generated in the root. */
   canGenerate: boolean;
 }
 
 /**
  * Looks for the folder beside the compiled module first (a bundle, an installed package), then
  * in the source checkout the module is in. Nothing is generated here.
+ *
+ * A folder counts only when it holds every file the reader needs. One that is there and lacks a
+ * file (a compile that was stopped half way, a source the compile left out) is no more usable
+ * than one that is not there, and reading it gives a part of the files and then a bare
+ * "no such file".
  */
 export function lookUpGeneratedFolder(
   folder: GeneratedFolder,
@@ -198,33 +215,54 @@ export function lookUpGeneratedFolder(
   const exists = deps.exists ?? existsSync;
   const from = deps.moduleUrl ?? moduleUrl;
   const checkoutRoot = fileURLToPath(new URL(CHECKOUT_ROOT_FROM_MODULE, from));
-  const tried = [
+  const candidates: FolderCandidate[] = [];
+  for (const dir of [
     fileURLToPath(new URL(folder.bundled, from)),
     path.join(checkoutRoot, folder.generated),
-  ];
-  const found = tried.find((candidate) => exists(path.join(candidate, folder.sentinel))) ?? null;
-  if (found) return { found, tried, checkoutRoot, canGenerate: false };
-  const canGenerate =
-    (deps.isSourceCheckout ?? isMinskySourceCheckout)(checkoutRoot) &&
-    exists(path.join(checkoutRoot, folder.authored, folder.authoredSentinel));
-  return { found: null, tried, checkoutRoot, canGenerate };
+  ]) {
+    const lacking = folder.requiredFiles.filter((file) => !exists(path.join(dir, file)));
+    const present = lacking.length < folder.requiredFiles.length || exists(dir);
+    candidates.push({ dir, present, lacking });
+    if (lacking.length === 0) {
+      const none = { isSourceCheckout: false, hasSources: false, canGenerate: false };
+      return { found: dir, candidates, checkoutRoot, ...none };
+    }
+  }
+  const isSourceCheckout = (deps.isSourceCheckout ?? isMinskySourceCheckout)(checkoutRoot);
+  const hasSources = exists(path.join(checkoutRoot, folder.authored, folder.authoredSentinel));
+  const canGenerate = isSourceCheckout && hasSources;
+  return { found: null, candidates, checkoutRoot, isSourceCheckout, hasSources, canGenerate };
 }
 
-/** The error for a folder that is nowhere: what is missing, and the command that makes it. */
+function describeCandidate(candidate: FolderCandidate): string {
+  return `${candidate.dir} (${candidate.present ? `lacks ${candidate.lacking.join(", ")}` : "not there"})`;
+}
+
+/**
+ * The error for a folder that is nowhere, or nowhere whole: each place looked at with what it
+ * lacks, why the folder cannot be generated where that is so, and the commands that make it.
+ */
 export function generatedFolderNotFound(
   folder: GeneratedFolder,
   lookup: GeneratedFolderLookup
 ): Error {
   const root = lookup.checkoutRoot;
-  const missing = lookup.canGenerate
-    ? `${root} is a Minsky source checkout whose ${folder.generated} has not been generated ` +
-      `from ${folder.authored}. Run in it: ${MANUAL_COMPILE_COMMAND}. `
-    : `Missing: the folder ${folder.bundled} beside the installed bundle, which ` +
-      `\`bun run build\` writes; or, in a source checkout, ${folder.generated}, which ` +
-      `\`${MANUAL_COMPILE_COMMAND}\` generates from ${folder.authored}. Neither ` +
-      `${folder.generated} nor ${folder.authored} is at ${root}. `;
+  const sources = path.join(folder.authored, folder.authoredSentinel);
+  const sourcesAre = `its sources: ${sources} is ${lookup.hasSources ? "there" : "not there"}`;
+  const why = lookup.canGenerate
+    ? `${root} is a Minsky source checkout and has the sources (${folder.authored}): ` +
+      `generate ${folder.generated} there with \`${MANUAL_COMPILE_COMMAND}\`. `
+    : lookup.isSourceCheckout
+      ? `${root} is a Minsky source checkout, but ${folder.generated} cannot be generated ` +
+        `without ${sourcesAre}. `
+      : `${root} is not a Minsky source checkout (that takes src/cli.ts, Minsky's own ` +
+        `package.json and compile.targets in .minsky/config.yaml), so ${folder.generated} is ` +
+        `not generated there; ${sourcesAre}. `;
   return new Error(
-    `Minsky ${folder.what} not found. Tried: ${lookup.tried.join(", ")}. ${missing}` +
+    `Minsky ${folder.what} not found. Looked in: ` +
+      `${lookup.candidates.map(describeCandidate).join("; ")}. ${why}` +
+      `An installed build gets ${folder.bundled} beside the bundle from \`bun run build\`; a ` +
+      `source checkout gets ${folder.generated} from \`${MANUAL_COMPILE_COMMAND}\`. ` +
       `Or set ${folder.overrideEnv} to an absolute path containing ${folder.overrideContents}.`
   );
 }
@@ -271,16 +309,18 @@ export async function generateFolderInCheckout(
   const notWritten = folder.requiredFiles.filter((file) => !exists(path.join(dir, file)));
   if (notWritten.length > 0) {
     throw new Error(
-      `${what} did not write ${notWritten.join(", ")}: the source of each is missing under ` +
-        `${folder.authored}. ${byHand}`
+      `${what} ended without an error and ${dir} still lacks ${notWritten.join(", ")}. ` +
+        `Look at the source of each under ${folder.authored}. ${byHand}`
     );
   }
   return dir;
 }
 
 /**
- * The folder, generated first where it can be: found as `lookUpGeneratedFolder` finds it, and
- * otherwise generated in a source checkout that has its sources.
+ * The folder, generated first where it can be: found as `lookUpGeneratedFolder` finds it (whole),
+ * and otherwise generated in a source checkout that has its sources. A folder of the checkout
+ * that lacks a needed file is generated again on every call until it is whole, so the run after
+ * a compile that failed half way gets the same check and the same error as the first.
  */
 export async function findOrGenerateFolder(
   folder: GeneratedFolder,
@@ -302,7 +342,6 @@ export const BASELINE_HOOKS_FOLDER: GeneratedFolder = {
   bundled: "./hooks",
   generated: ".claude/hooks",
   authored: ".minsky/hooks",
-  sentinel: OBSERVABILITY_BASELINE_HOOKS[0],
   authoredSentinel: OBSERVABILITY_BASELINE_HOOKS[0],
   neededSources: BASELINE_INSTALL_FILES,
   requiredFiles: BASELINE_INSTALL_FILES,
@@ -337,15 +376,16 @@ function overrideOrNativeHooks(env: NodeJS.ProcessEnv, deps: SourceCheckoutDeps)
  * skip. Provisioning that quietly installs nothing would reproduce exactly the
  * invisible-project bug this task exists to fix.
  *
- * Candidates, first existing wins:
+ * Candidates. The override and the native assets are taken as they are; of the two folders the
+ * first that holds every baseline file wins:
  *   1. `MINSKY_HOOK_SOURCE_DIR` override (errors loud if set but missing).
  *   2. Native executable embedded assets (when running the native entry).
  *   3. `./hooks` beside the compiled module — the bundled-install layout.
  *   4. `../../../../.claude/hooks` — the dev/source layout: this file sits at
  *      `packages/domain/src/setup/`, so four levels up is the repo root.
  *
- * A lookup only: nothing is generated. In a source checkout whose `.claude/hooks` has not been
- * generated the error names the command; `ensureHookSourceDir` runs it.
+ * A lookup only: nothing is generated. In a source checkout whose `.claude/hooks` is not there
+ * or lacks a baseline file the error names the file and the command; `ensureHookSourceDir` runs it.
  */
 export function resolveHookSourceDir(
   env: NodeJS.ProcessEnv = process.env,

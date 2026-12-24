@@ -170,19 +170,25 @@ In a checkout of Minsky's own source, a check that reads a generated file genera
 - **`minsky init` run from the source.** `init` installs two hooks and scaffolds the shipped
   skills, and reads both from Minsky's own installation: `hooks/` and `skills/corpus/` beside the
   bundle in a build, the embedded assets in the native executable, and `.claude/hooks/` and
-  `.claude/skills/` in a source checkout. In a source checkout where one of those two folders is
-  not there and its sources under `.minsky/` are, `init` runs the checkout's compile first
+  `.claude/skills/` in a source checkout. A folder counts when it holds
+  every file `init` needs from it: the three hook files, or `SKILL.md` of every shipped skill. In
+  a source checkout where one of those two folders is not there, or lacks one of those files, and
+  its sources under `.minsky/` are there, `init` runs the checkout's compile first
   (`bun run src/cli.ts compile`, stopped after 60 seconds) and reads the result. The compile
   writes every generated file of that checkout, in place. The sources are not read in place of
   the generated files, because the two are not the same bytes: a generated hook has a header its
-  source lacks, and five of the shipped skills are rendered from a `skill.ts`. A folder that is
-  there is read as it is, also when it is older than its sources. The lookup fails, and
-  nothing is read from that folder, when the compile fails, when it left out a hook or skill
-  that `init` needs (the message names it), and when a needed file is still missing afterwards.
-  For the hooks, `init` prints that error as a warning and goes on without installing them.
-  Where neither the folder nor its sources are there, the error names both, the folder a build
-  would have written, and the two commands: `bun run build` for an installation,
-  `bun run src/cli.ts compile` for a checkout. `MINSKY_HOOK_SOURCE_DIR` and
+  source lacks, and five of the shipped skills are rendered from a `skill.ts`. A folder that
+  holds every needed file is read as it is, also when it is older than its sources. On every
+  run, not only the one that compiled, nothing is read from a folder that lacks a needed file:
+  the compile runs again, and the lookup fails when the compile fails, when it left out a hook or
+  skill that `init` needs (the message names it), and when a needed file is still missing
+  afterwards. So the run after a compile that stopped half way compiles again and gives the same
+  error until the folder is whole. For the hooks, `init` prints that error as a warning and goes
+  on without installing any of them. A build whose folder beside the bundle lacks a file gets an
+  error that names the file; nothing is generated for a build. Where the folder cannot be
+  generated, the error lists each place it looked in with what that place lacks, says whether
+  the root is a Minsky source checkout and whether the sources are there, and names the two
+  commands: `bun run build` for an installation, `bun run src/cli.ts compile` for a checkout. `MINSKY_HOOK_SOURCE_DIR` and
   `MINSKY_SKILL_CORPUS_DIR` still override the lookup, and nothing is generated for a folder
   they name.
 

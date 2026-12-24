@@ -176,8 +176,8 @@ describe("the corpus of a source checkout without the generated folder", () => {
 
   test("the lookup alone generates nothing and names the command", () => {
     const fs = createMockFs(AUTHORED);
-    const lookup = () => resolveSkillCorpusDir(NO_ENV, depsOver(fs, CHECKOUT_MODULE_URL));
-    expect(lookup).toThrow(/has not been generated from \.minsky\/skills/);
+    const lookup = () => resolveSkillCorpusDir(NO_ENV, depsOver(fs, CHECKOUT_MODULE_URL), NAMES);
+    expect(lookup).toThrow(/\.claude\/skills \(not there\).*generate \.claude\/skills there with/);
     expect(lookup).toThrow(MANUAL_COMPILE_COMMAND);
   });
 
@@ -200,7 +200,7 @@ describe("the corpus of a source checkout without the generated folder", () => {
     const compile = compileWriting(fs, written);
     await expect(
       ensureSkillCorpusDir(NO_ENV, depsOver(fs, CHECKOUT_MODULE_URL, { compile }), NAMES)
-    ).rejects.toThrow(/did not write made-up-skill\/SKILL\.md/);
+    ).rejects.toThrow(/still lacks made-up-skill\/SKILL\.md/);
   });
 
   test("a compile that fails is an error with its output and the command", async () => {
@@ -213,6 +213,73 @@ describe("the corpus of a source checkout without the generated folder", () => {
     );
     await expect(attempt).rejects.toThrow(/failed: exit code 1\nmade-up failure/);
     await expect(attempt).rejects.toThrow(MANUAL_COMPILE_COMMAND);
+  });
+});
+
+describe("the corpus in a folder that lacks a shipped skill", () => {
+  const LACKING = "made-up-skill";
+
+  /** The generated folder without one shipped skill, as a compile stopped half way leaves it. */
+  function partialFolder(): Record<string, string> {
+    const files = compiledIn(GENERATED_DIR);
+    delete files[path.join(GENERATED_DIR, LACKING, MAIN_FILE)];
+    return files;
+  }
+
+  test("the folder is generated again, and the corpus holds every shipped skill", async () => {
+    const fs = createMockFs({ ...AUTHORED, ...partialFolder() });
+    const ranIn: string[] = [];
+    const compile = compileWriting(fs, compiledIn(GENERATED_DIR), ranIn);
+    const corpus = await loadSkillCorpus(
+      undefined,
+      fs,
+      NAMES,
+      depsOver(fs, CHECKOUT_MODULE_URL, { compile })
+    );
+
+    expect(ranIn).toEqual([CHECKOUT]);
+    expect(corpus.map((skill) => skill.name)).toEqual([...NAMES].sort());
+  });
+
+  test("the run after a compile that left a skill out compiles again", async () => {
+    const fs = createMockFs(AUTHORED);
+    const writePartial = compileWriting(fs, partialFolder());
+    const leavingOut = async (root: string): Promise<CompileResult> => ({
+      ...(await writePartial(root)),
+      skipped: [{ kind: "skill", name: LACKING, reason: "made-up reason" }],
+    });
+    const load = (compile: SourceCheckoutDeps["compile"]) =>
+      loadSkillCorpus(undefined, fs, NAMES, depsOver(fs, CHECKOUT_MODULE_URL, { compile }));
+
+    await expect(load(leavingOut)).rejects.toThrow(/left out 1 source\(s\)/);
+    // The second run, with the source still broken: the same error, which names the skill
+    // and the command, and not the one about a build that did not copy it.
+    await expect(load(leavingOut)).rejects.toThrow(/left out 1 source\(s\).*skill made-up-skill/);
+
+    // The second run after the source was repaired.
+    const ranIn: string[] = [];
+    const corpus = await load(compileWriting(fs, compiledIn(GENERATED_DIR), ranIn));
+    expect(ranIn).toEqual([CHECKOUT]);
+    expect(corpus.map((skill) => skill.name)).toEqual([...NAMES].sort());
+  });
+
+  test("a build whose corpus lacks a shipped skill is an error that names it", async () => {
+    const beside = path.join(PACKAGE_DIR, "skills", "corpus");
+    const files = compiledIn(beside);
+    delete files[path.join(beside, LACKING, MAIN_FILE)];
+    const fs = createMockFs(files);
+    const deps = depsOver(fs, pathToFileURL(path.join(PACKAGE_DIR, BUNDLE_FILE)).href);
+    await expect(loadSkillCorpus(undefined, fs, NAMES, deps)).rejects.toThrow(
+      /skills\/corpus \(lacks made-up-skill\/SKILL\.md\)/
+    );
+  });
+
+  test("sources in a folder that is no Minsky source checkout: the error says so", async () => {
+    const fs = createMockFs(AUTHORED);
+    const deps = depsOver(fs, CHECKOUT_MODULE_URL, { isSourceCheckout: () => false });
+    const attempt = ensureSkillCorpusDir(NO_ENV, deps, NAMES);
+    await expect(attempt).rejects.toThrow(/is not a Minsky source checkout/);
+    await expect(attempt).rejects.toThrow(/\.minsky\/skills\/plan-task is there/);
   });
 });
 
@@ -232,7 +299,7 @@ describe("the corpus of a build", () => {
         },
       });
 
-      expect(resolveSkillCorpusDir(NO_ENV, deps)).toBe(beside);
+      expect(resolveSkillCorpusDir(NO_ENV, deps, NAMES)).toBe(beside);
       expect(await ensureSkillCorpusDir(NO_ENV, deps, NAMES)).toBe(beside);
       const corpus = await loadSkillCorpus(undefined, fs, NAMES, deps);
       expect(corpus.find((skill) => skill.name === "plan-task")?.files).toEqual([
@@ -253,7 +320,7 @@ describe("the corpus of a build", () => {
         throw new Error("the native executable must not look for a folder");
       },
     });
-    expect(resolveSkillCorpusDir(NO_ENV, deps)).toBe("/fake/native-assets/skills/corpus");
+    expect(resolveSkillCorpusDir(NO_ENV, deps, NAMES)).toBe("/fake/native-assets/skills/corpus");
     expect(await ensureSkillCorpusDir(NO_ENV, deps, NAMES)).toBe(
       "/fake/native-assets/skills/corpus"
     );
@@ -273,17 +340,23 @@ describe("a corpus that is nowhere", () => {
       const deps = depsOver(fs, moduleUrl);
       const attempt = ensureSkillCorpusDir(NO_ENV, deps, NAMES);
 
-      await expect(attempt).rejects.toThrow(/Minsky skill corpus not found\. Tried: /);
+      await expect(attempt).rejects.toThrow(/Minsky skill corpus not found\. Looked in: /);
       // What is missing: the build's copy, the generated folder and its sources.
       await expect(attempt).rejects.toThrow(
-        /the folder \.\/skills\/corpus beside the installed bundle/
+        /skills\/corpus \(not there\); .*\.claude\/skills \(not there\)/
       );
-      await expect(attempt).rejects.toThrow(/Neither \.claude\/skills nor \.minsky\/skills is at /);
+      await expect(attempt).rejects.toThrow(
+        /its sources: \.minsky\/skills\/plan-task is not there/
+      );
       // What to run: the build for an installation, the compile for a checkout.
-      await expect(attempt).rejects.toThrow(/`bun run build` writes/);
-      await expect(attempt).rejects.toThrow(`\`${MANUAL_COMPILE_COMMAND}\` generates`);
+      await expect(attempt).rejects.toThrow(
+        /gets \.\/skills\/corpus beside the bundle from `bun run build`/
+      );
+      await expect(attempt).rejects.toThrow(
+        `gets .claude/skills from \`${MANUAL_COMPILE_COMMAND}\``
+      );
       await expect(attempt).rejects.toThrow(new RegExp(`Or set ${SKILL_CORPUS_DIR_ENV}`));
-      expect(() => resolveSkillCorpusDir(NO_ENV, deps)).toThrow(/not found/);
+      expect(() => resolveSkillCorpusDir(NO_ENV, deps, NAMES)).toThrow(/not found/);
     });
   }
 });
