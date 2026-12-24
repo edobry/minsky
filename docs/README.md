@@ -131,6 +131,17 @@ minsky init --backend minsky --disable json-parsing,git-safety
 Optional rules stay installed until you remove them, so a project nobody reviews keeps the full
 set. `minsky rules config` shows what is currently selected.
 
+### Which files to commit
+
+The sources under `.minsky/` (the config, the rules, the skills) are the project's own and are
+committed. The files Minsky generates from them for your harness (in `.claude/rules/`,
+`.claude/skills/`, `.cursor/rules/` and the like) are not: `minsky init` writes one marked block
+into `.gitignore` that names each of them, and they are regenerated on each machine with
+`minsky compile` (after editing a source, after a pull) or `minsky setup` (after a fresh clone).
+A file you wrote yourself in one of those folders is yours and is not ignored.
+`.minsky/config.local.yaml` holds one machine's settings and is not meant to be committed. Both
+commands print the lists; the project README has the details under "What to commit".
+
 ### Backend Types
 
 - **Task Backends**: `minsky`, `github-issues`

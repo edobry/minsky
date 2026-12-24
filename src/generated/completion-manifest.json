@@ -6689,7 +6689,7 @@
                 },
                 {
                   "flags": ["--reset-evidence"],
-                  "description": "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope (\"model:fable\"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live; no supported automatic inventory source is verified.",
+                  "description": "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope (\"model:fable\"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live. The reading of the usage page that capacity reset-offers stored is reported beside it as resetOffers, with its age.",
                   "takesValue": true
                 },
                 {
@@ -6865,6 +6865,33 @@
                 }
               ],
               "commandId": "capacity.plans"
+            },
+            {
+              "name": "reset-offers",
+              "description": "The unused limit resets of the signed-in Claude account: how many, for the whole week or one model, and until when. Pass the text of the usage page, read by a browser tool without pressing anything, to store a new reading; pass nothing to report the stored one with its age. Records a use when the count drops. Uses no reset. Local only.",
+              "options": [
+                {
+                  "flags": ["--page-text"],
+                  "description": "The visible text of https://claude.ai/new#settings/usage, exactly as a browser tool returned it from a signed-in browser: not typed, shortened or summarized. Read the page only; press nothing on it. Only the part under the heading that lists limit resets is used, and none of the text is kept.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--failure"],
+                  "description": "Instead of pageText, when the page could not be read: stores that the offers are unknown and why. The earlier reading stays reported with its age.",
+                  "takesValue": true,
+                  "values": ["unreachable", "signed-out"]
+                },
+                {
+                  "flags": ["--read-at"],
+                  "description": "When the text was read (epoch ms). Default: now. A later time is refused.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--dry-run"],
+                  "description": "Read the text and show what would be stored, without storing it."
+                }
+              ],
+              "commandId": "capacity.reset-offers"
             },
             {
               "name": "wait",
