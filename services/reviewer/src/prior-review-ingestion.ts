@@ -111,8 +111,9 @@ export async function ingestPriorReviews(
       // not a usable compare base — surface it as absent rather than as an empty
       // SHA the caller would have to re-check.
       ...(latest !== undefined && latest.commitId ? { latestCommitId: latest.commitId } : {}),
-      // Read from the bodies as GitHub returned them: the marker is the first line, and the
-      // sanitizer above may take lines off the start of a body.
+      // Read from the bodies as GitHub returned them: the marker is at the start, behind the
+      // reviewed-commit line where the submit wrote one, and the sanitizer above may take
+      // lines off the start of a body.
       secondReviewAtHead: secondReviewOutcomeAt(
         rawPriorReviews.map((r) => r.body),
         headSha

@@ -1,9 +1,11 @@
 import { describe, test, expect } from "bun:test";
+import { reviewerHeadMarker } from "@minsky/domain/repository/review-verdict";
 import { DEFAULT_SECOND_REVIEW, loadConfig, parseSecondReview } from "./config";
 import { assessDiffRisk } from "./diff-risk";
 import {
   SECOND_REVIEW_NOTE_MARKER,
   buildSecondReviewFailureNote,
+  buildSecondReviewSettledNote,
   decideSecondReview,
   outcomeOfEvent,
   secondReviewAlreadyPassedLine,
@@ -105,6 +107,23 @@ describe("the marker that remembers a commit's second review", () => {
     expect(secondReviewOutcomeAt(bodies, HEAD)).toBe(CHANGES_REQUESTED);
   });
 
+  test("is read behind the reviewed-commit line that the submit puts first", () => {
+    const posted = `${reviewerHeadMarker(HEAD)}\n${body("approved")}`;
+    expect(secondReviewOutcomeAt([posted], HEAD)).toBe("approved");
+  });
+
+  test("is read behind that line with Windows line ends too", () => {
+    const posted = `${reviewerHeadMarker(HEAD)}\r\n${body(CHANGES_REQUESTED)}`;
+    expect(secondReviewOutcomeAt([posted], HEAD)).toBe(CHANGES_REQUESTED);
+  });
+
+  test("is not believed behind two such lines, or behind one that names another commit", () => {
+    const twice = `${reviewerHeadMarker(HEAD)}\n${reviewerHeadMarker(HEAD)}\n${body("approved")}`;
+    const other = `${reviewerHeadMarker(OTHER_HEAD)}\n${body("approved")}`;
+    expect(secondReviewOutcomeAt([twice], HEAD)).toBeNull();
+    expect(secondReviewOutcomeAt([other], HEAD)).toBeNull();
+  });
+
   test("of another commit says nothing about this one", () => {
     expect(secondReviewOutcomeAt([body("approved", OTHER_HEAD)], HEAD)).toBeNull();
   });
@@ -175,9 +194,22 @@ describe("a second review that could not run", () => {
     const note = buildSecondReviewFailureNote(HEAD, RISK, "it ran out of time");
     expect(note.startsWith(SECOND_REVIEW_NOTE_MARKER)).toBe(true);
     expect(note).toContain("the second review could not run: it ran out of time.");
-    expect(note).toContain("**The pull request is not approved.**");
-    expect(note).toContain("the reviewer starts again with its next sweep");
+    expect(note).toContain("**Commit `6157abc` is not approved.**");
+    expect(note).toContain("The reviewer starts again with its next sweep");
     expect(note).toContain("`deploy/minikube/install.sh`");
+  });
+
+  test("once a review is posted after all, the comment says so and no longer says pending", () => {
+    const settled = buildSecondReviewSettledNote(HEAD, "approved", true);
+    expect(settled.startsWith(SECOND_REVIEW_NOTE_MARKER)).toBe(true);
+    expect(settled).toContain("## Second review: no longer pending");
+    expect(settled).toContain(
+      "has reviewed commit `6157abc`, after a second, fresh review of that commit and approved it."
+    );
+    expect(settled).not.toContain("not approved");
+    expect(buildSecondReviewSettledNote(HEAD, CHANGES_REQUESTED, false)).toContain(
+      "has reviewed commit `6157abc` and asked for changes."
+    );
   });
 
   test("the reason on the result and the failed check names the commit and the cause", () => {

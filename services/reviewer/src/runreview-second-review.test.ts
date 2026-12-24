@@ -15,6 +15,7 @@
 
 import { describe, test, expect } from "bun:test";
 import type { Octokit } from "@octokit/rest";
+import { reviewerHeadMarker } from "@minsky/domain/repository/review-verdict";
 import { runReview, type ReviewResult, type RunReviewDeps } from "./review-worker";
 import type { ReviewerConfig } from "./config";
 import type { ReviewerDb } from "./db/client";
@@ -24,11 +25,14 @@ import type { PriorReview } from "./prior-review-summary";
 import type { ReviewTimingInput } from "./review-timing";
 import { assessDiffRisk } from "./diff-risk";
 import {
+  SECOND_REVIEW_NOTE_MARKER,
   secondReviewHeader,
   withSecondReviewHeader,
   type SecondReviewOutcome,
 } from "./second-review";
-import { SECOND_REVIEW_EVENT } from "./second-review-run";
+import { SECOND_REVIEW_EVENT, runSecondReview, type SecondReviewPass } from "./second-review-run";
+import type { ReviewRunContext } from "./review-finalize";
+import { updateStatusCommentIfPresent } from "./status-comment";
 import { detectMissingReview, retriggerViaRunReview } from "./sweeper";
 import { TimeoutError } from "./with-timeout";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
@@ -47,6 +51,8 @@ const CHANGES_REQUESTED_OUTCOME = "changes-requested";
 const CHANGES_REQUESTED_STATE = "CHANGES_REQUESTED";
 const REQUEST_CHANGES = "REQUEST_CHANGES";
 const SECOND_REVIEW_WORDS = "**Second review.**";
+const NOT_APPROVED = "**Commit `6157abc` is not approved.**";
+const NO_LONGER_PENDING = "## Second review: no longer pending";
 
 const NAMED_FILE = "deploy/minikube/install.sh";
 const DANGEROUS_LINE = 'rm -rf "$HOME/$name"';
@@ -192,6 +198,8 @@ interface Recorded {
   notices: Array<{ event: string; body: string }>;
   /** The comment that says a second review could not run. */
   notes: string[];
+  /** What that comment is changed to once a review is posted, if the pull request has one. */
+  settled: string[];
   timings: ReviewTimingInput[];
   checks: Array<string | undefined>;
 }
@@ -203,6 +211,7 @@ function scenario({ model, diff = NAMED_DIFF, priorReviews = [], extra }: Scenar
     reviews: [],
     notices: [],
     notes: [],
+    settled: [],
     timings: [],
     checks: [],
   };
@@ -233,6 +242,9 @@ function scenario({ model, diff = NAMED_DIFF, priorReviews = [], extra }: Scenar
     },
     secondReviewNotePoster: async ({ body }) => {
       recorded.notes.push(body);
+    },
+    secondReviewNoteSettler: async ({ body }) => {
+      recorded.settled.push(body);
     },
     checkRunPublisher: async (options) => {
       recorded.checks.push(options.failureSummary);
@@ -420,7 +432,7 @@ describe("runReview: the structured path, which the deployed reviewer takes", ()
     expect(recorded.reviews).toEqual([]);
     expect(recorded.notices).toEqual([]);
     expect(result.status).toBe("error");
-    expect(only(recorded.notes)).toContain("**The pull request is not approved.**");
+    expect(only(recorded.notes)).toContain(NOT_APPROVED);
   });
 });
 
@@ -498,6 +510,188 @@ describe("runReview: a commit is not approved past its second review", () => {
   });
 });
 
+describe("the comment about a second review that did not run, after a review is posted", () => {
+  test("a first review that asks for changes on a named change settles it too", async () => {
+    const { recorded, run } = scenario({ model: [OBJECTING] });
+
+    await run();
+
+    const settled = only(recorded.settled);
+    expect(settled).toContain(NO_LONGER_PENDING);
+    expect(settled).toContain("has reviewed commit `6157abc` and asked for changes.");
+  });
+
+  test("a change the rule does not name never had one, so GitHub is not asked", async () => {
+    const { recorded, run } = scenario({ model: [APPROVING], diff: PLAIN_DIFF });
+
+    await run();
+
+    expect(recorded.settled).toEqual([]);
+  });
+
+  test("a comment that cannot be changed does not cost the review", async () => {
+    const { recorded, run } = scenario({
+      model: [APPROVING, APPROVING],
+      extra: {
+        secondReviewNoteSettler: async () => {
+          throw new Error("GitHub answered 502");
+        },
+      },
+    });
+
+    const { result } = await run();
+
+    expect(only(recorded.reviews).event).toBe(APPROVE);
+    expect(result.status).toBe("reviewed");
+  });
+
+  /** A GitHub with the given comments on the pull request, which keeps what is written to them. */
+  function githubWithComments(comments: Array<{ id: number; login: string; body: string }>) {
+    const updates: Array<{ comment_id: number; body: string }> = [];
+    const created: string[] = [];
+    const github = {
+      rest: {
+        issues: {
+          listComments: async () => ({
+            data: comments.map((c) => ({ id: c.id, user: { login: c.login }, body: c.body })),
+          }),
+          updateComment: async (params: { comment_id: number; body: string }) => {
+            updates.push({ comment_id: params.comment_id, body: params.body });
+            return { data: {} };
+          },
+          createComment: async (params: { body: string }) => {
+            created.push(params.body);
+            return { data: { id: 99 } };
+          },
+        },
+      },
+    } as unknown as Octokit;
+    return { github, updates, created };
+  }
+  const settle = (github: Octokit) =>
+    updateStatusCommentIfPresent(
+      github,
+      OWNER,
+      REPO,
+      PR_NUMBER,
+      NO_LONGER_PENDING,
+      REVIEWER_LOGIN,
+      1_000,
+      SECOND_REVIEW_NOTE_MARKER
+    );
+
+  test("the reviewer's own comment with the marker is changed, and no other", async () => {
+    const { github, updates, created } = githubWithComments([
+      { id: 1, login: PR_AUTHOR, body: `${SECOND_REVIEW_NOTE_MARKER} copied by the author` },
+      { id: 2, login: REVIEWER_LOGIN, body: "<!-- minsky-reviewer-status --> Reviewing." },
+      { id: 3, login: REVIEWER_LOGIN, body: `${SECOND_REVIEW_NOTE_MARKER}\nDid not run.` },
+    ]);
+
+    expect(await settle(github)).toBe(true);
+    expect(updates).toEqual([{ comment_id: 3, body: NO_LONGER_PENDING }]);
+    expect(created).toEqual([]);
+  });
+
+  test("a pull request without such a comment gets none", async () => {
+    const { github, updates, created } = githubWithComments([
+      { id: 2, login: REVIEWER_LOGIN, body: "<!-- minsky-reviewer-status --> Reviewing." },
+    ]);
+
+    expect(await settle(github)).toBe(false);
+    expect(updates).toEqual([]);
+    expect(created).toEqual([]);
+  });
+});
+
+describe("runSecondReview: an error after the verdict is posted", () => {
+  const firstReview = {
+    owner: OWNER,
+    repo: REPO,
+    pr: { number: PR_NUMBER, headSha: HEAD },
+    totalWallClockMs: 5,
+  } as unknown as ReviewRunContext;
+  const newPass = (): SecondReviewPass => ({
+    risk: RISK,
+    priorReviewIngestion: {} as SecondReviewPass["priorReviewIngestion"],
+    threadResolves: [],
+    reviewThreads: [],
+    posted: null,
+  });
+
+  test("goes to the caller, and nothing says the review did not run or the commit is not approved", async () => {
+    const notes: string[] = [];
+    const pass = newPass();
+    const afterPosting = new Error("the review-posted event could not be sent");
+    const captured = captureConsoleLogs();
+    try {
+      const run = runSecondReview({
+        firstReview,
+        pass,
+        review: async () => {
+          pass.posted = "approved";
+          throw afterPosting;
+        },
+        postNote: async (body) => {
+          notes.push(body);
+        },
+      });
+
+      await expect(run).rejects.toBe(afterPosting);
+    } finally {
+      captured.restore();
+    }
+
+    expect(notes).toEqual([]);
+    expect(findLogEvent(captured.logs, SECOND_REVIEW_EVENT)).toMatchObject({
+      outcome: "approved",
+      failed_after_posting: expect.stringContaining("could not be sent"),
+    });
+  });
+});
+
+describe("runReview: the review as the real submit posts it", () => {
+  /** A GitHub that takes a review and keeps its body, for the real `submitReviewWithGuards`. */
+  function githubThatKeepsBodies(bodies: string[]): Octokit {
+    return {
+      rest: {
+        pulls: {
+          createReview: async (params: { body: string }) => {
+            bodies.push(params.body);
+            return { data: { id: bodies.length, html_url: "https://github.com/review" } };
+          },
+        },
+      },
+    } as unknown as Octokit;
+  }
+
+  test("a commit's second review is found again in the posted body, behind the line the submit puts first", async () => {
+    const bodies: string[] = [];
+    const realSubmit: RunReviewDeps = {
+      octokitFactory: async () => githubThatKeepsBodies(bodies),
+      // Not the fake: on this repository the real one puts the reviewed commit in the first line.
+      guardedSubmitter: undefined,
+    };
+    const first = scenario({ model: [APPROVING, APPROVING], extra: realSubmit });
+    await first.run();
+
+    const postedBody = only(bodies);
+    expect(postedBody.startsWith(`${reviewerHeadMarker(HEAD)}\n`)).toBe(true);
+    expect(postedBody).toContain(SECOND_REVIEW_WORDS);
+
+    // The same commit is reviewed again, for example on request. GitHub returns that body.
+    const again = scenario({
+      model: [APPROVING],
+      priorReviews: [priorReview(HEAD, postedBody, "APPROVED")],
+      extra: realSubmit,
+    });
+    await again.run();
+
+    expect(again.recorded.prompts).toHaveLength(1);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain("already ran and found nothing blocking");
+  });
+});
+
 describe("runReview: a second review that cannot run", () => {
   /** The reviews the sweeper would see on GitHub: the ones this scenario posted, all of HEAD. */
   function githubWith(recorded: Recorded): Octokit {
@@ -524,6 +718,7 @@ describe("runReview: a second review that cannot run", () => {
 
     // Not approved: nothing was posted as a review, so the approval of the first review is not on the pull request.
     expect(recorded.reviews).toEqual([]);
+    expect(recorded.settled).toEqual([]);
     expect(recorded.notices).toEqual([]);
     expect(result.status).toBe("error");
     expect(result.reason).toContain(
@@ -532,7 +727,7 @@ describe("runReview: a second review that cannot run", () => {
     // It says why, in a comment and on the failed check.
     const note = only(recorded.notes);
     expect(note).toContain("the second review could not run: it ran out of time.");
-    expect(note).toContain("**The pull request is not approved.**");
+    expect(note).toContain(NOT_APPROVED);
     expect(recorded.checks.at(-1)).toBe(result.reason);
     expect(findLogEvent(logs, SECOND_REVIEW_EVENT)).toMatchObject({
       outcome: "failed",
@@ -571,6 +766,12 @@ describe("runReview: a second review that cannot run", () => {
     // This time both reviews ran, and the one verdict is posted.
     expect(recorded.prompts).toHaveLength(5);
     expect(only(recorded.reviews).event).toBe(APPROVE);
+    // The comment no longer says that the commit is not approved.
+    const settled = only(recorded.settled);
+    expect(settled.startsWith(SECOND_REVIEW_NOTE_MARKER)).toBe(true);
+    expect(settled).toContain(NO_LONGER_PENDING);
+    expect(settled).toContain("after a second, fresh review of that commit and approved it");
+    expect(settled).not.toContain("not approved");
     expect(
       await detectMissingReview(github, OWNER, REPO, PR_NUMBER, HEAD, REVIEWER_LOGIN, PR_AUTHOR)
     ).toBeNull();

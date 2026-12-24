@@ -98,6 +98,42 @@ export async function upsertStatusComment(
   return { commentId: data.id };
 }
 
+/**
+ * Replaces the body of the reviewer's comment that carries `marker`, when there is one.
+ * Never creates a comment. Returns whether one was found.
+ */
+export async function updateStatusCommentIfPresent(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  body: string,
+  botLogin: string,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  marker: string = STATUS_MARKER
+): Promise<boolean> {
+  const existing = await findBotStatusComment(
+    octokit,
+    owner,
+    repo,
+    prNumber,
+    botLogin,
+    timeoutMs,
+    marker
+  );
+  if (existing === null) return false;
+  await withTimeout("github.issues.updateComment", timeoutMs, (signal) =>
+    octokit.rest.issues.updateComment({
+      owner,
+      repo,
+      comment_id: existing.commentId,
+      body,
+      request: { signal },
+    })
+  );
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Body builders
 // ---------------------------------------------------------------------------

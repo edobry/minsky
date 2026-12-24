@@ -168,8 +168,10 @@ import {
 } from "./commit-ingestion";
 import type { ChangedFilesFetcherFn } from "./resolution-classifier";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { assessDiffRisk } from "./diff-risk";
 import {
   SECOND_REVIEW_NOTE_MARKER,
+  buildSecondReviewSettledNote,
   decideSecondReview,
   outcomeOfEvent,
   secondReviewAlreadyPassedLine,
@@ -178,7 +180,7 @@ import {
   type SecondReviewDecision,
 } from "./second-review";
 import { runSecondReview, type SecondReviewPass } from "./second-review-run";
-import { upsertStatusComment } from "./status-comment";
+import { updateStatusCommentIfPresent, upsertStatusComment } from "./status-comment";
 
 export {
   buildEmptyOutputSkipNotice,
@@ -439,6 +441,17 @@ export interface RunReviewDeps {
    * (`second-review-run.ts`). Defaults to an upsert of that one comment on the pull request.
    */
   secondReviewNotePoster?: (note: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    body: string;
+  }) => Promise<void>;
+
+  /**
+   * Test seam for changing that comment once a review has been posted after all. Defaults to
+   * an update of the comment when the pull request has one, and to nothing when it has none.
+   */
+  secondReviewNoteSettler?: (note: {
     owner: string;
     repo: string;
     prNumber: number;
@@ -1276,6 +1289,44 @@ async function runReviewBody(
       ? secondReviewAlreadyPassedLine(pr.headSha)
       : null;
   };
+  // A comment that says a second review did not run must not go on saying so under a review
+  // that was posted after it. Such a comment is only ever written for a change the rule names,
+  // so GitHub is asked for it only then: a later commit that the rule no longer names keeps
+  // the comment, which speaks of its own commit. Failing here costs a stale comment, never
+  // the review that was just posted.
+  const settleSecondReviewNote = async (event: string): Promise<void> => {
+    if (assessDiffRisk(pr.diff).reasons.length === 0) return;
+    const body = buildSecondReviewSettledNote(
+      pr.headSha,
+      outcomeOfEvent(event),
+      secondReview !== null
+    );
+    try {
+      if (deps.secondReviewNoteSettler !== undefined) {
+        await deps.secondReviewNoteSettler({ owner, repo, prNumber, body });
+        return;
+      }
+      await updateStatusCommentIfPresent(
+        octokit,
+        owner,
+        repo,
+        prNumber,
+        body,
+        reviewerIdentity.login,
+        config.githubTimeoutMs,
+        SECOND_REVIEW_NOTE_MARKER
+      );
+    } catch (err: unknown) {
+      log.warn("reviewer.second_review_note_not_settled", {
+        event: "reviewer.second_review_note_not_settled",
+        pr_owner: owner,
+        pr_repo: repo,
+        pr_number: prNumber,
+        head_sha: pr.headSha,
+        error: getLoggableErrorSummary(err),
+      });
+    }
+  };
   const startSecondReview = (
     risk: SecondReviewPass["risk"],
     settled: Pick<SecondReviewPass, "threadResolves" | "reviewThreads">
@@ -1694,6 +1745,7 @@ async function runReviewBody(
     // applyRecoveryAndCompose above); passed through to persistFindings via
     // finalizeReviewSuccess.
     if (secondReview !== null) secondReview.posted = outcomeOfEvent(event);
+    await settleSecondReviewNote(event);
 
     const bypassedFindingLocators = buildBypassedLocatorSet(
       recoveryResult.downgrades,
@@ -1846,6 +1898,7 @@ async function runReviewBody(
   // Enables "prior-blocker count / new-blocker count" convergence metric in logs.
   // Shares countBlockingFindings with the prior-review counts above.
   if (secondReview !== null) secondReview.posted = outcomeOfEvent(outcome.event);
+  await settleSecondReviewNote(outcome.event);
   const blockingCount: number = countBlockingFindings(sanitized.body);
 
   // mt#2731: shared success finalize — no structured tool calls on the prose

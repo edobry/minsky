@@ -8,10 +8,13 @@
  * anything.
  *
  * What a commit's second review found is remembered where the sweeper already looks for "was
- * this commit reviewed": in the reviewer's own posted reviews. The posted body begins with a
- * marker line that names the commit and the outcome.
+ * this commit reviewed": in the reviewer's own posted reviews. The review's own text begins
+ * with a marker line that names the commit and the outcome. On a repository whose merges need
+ * the reviewer's approval, `submitReviewWithGuards` puts one line before it: the commit the
+ * review read.
  */
 
+import { reviewedHeadFromBody } from "@minsky/domain/repository/review-verdict";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { assessDiffRisk, describeDiffRisk, type DiffRisk } from "./diff-risk";
 import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
@@ -36,10 +39,12 @@ export function outcomeOfEvent(event: string): SecondReviewOutcome {
 /**
  * What the last second review of `headSha` found, or null when none is recorded.
  *
- * `bodies` are the reviewer's own posted reviews, oldest first, as GitHub returned them. Only
- * a marker at the very start of a body counts: that position is written by `withSecondReviewHeader`
- * and by nothing else, while the rest of a body holds text the model wrote about the author's
- * change.
+ * `bodies` are the reviewer's own posted reviews, oldest first, as GitHub returned them. A
+ * marker counts in one place only: at the start of the body, or right behind the one line
+ * `submitReviewWithGuards` puts first, which names the reviewed commit. Both are written by
+ * the reviewer's code and by nothing else, while the rest of a body holds text the model wrote
+ * about the author's change. The two lines are written from the same commit, so a marker
+ * behind a line that names another commit is not believed.
  */
 export function secondReviewOutcomeAt(
   bodies: ReadonlyArray<string>,
@@ -47,8 +52,12 @@ export function secondReviewOutcomeAt(
 ): SecondReviewOutcome | null {
   let found: SecondReviewOutcome | null = null;
   for (const body of bodies) {
-    const match = MARKER_AT_BODY_START.exec(body);
-    if (match !== null && match[1] === headSha) found = match[2] as SecondReviewOutcome;
+    const reviewedHead = reviewedHeadFromBody(body);
+    const ownText = reviewedHead === null ? body : body.slice(body.indexOf("\n") + 1);
+    const match = MARKER_AT_BODY_START.exec(ownText);
+    if (match === null || match[1] !== headSha) continue;
+    if (reviewedHead !== null && reviewedHead !== headSha) continue;
+    found = match[2] as SecondReviewOutcome;
   }
   return found;
 }
@@ -155,7 +164,33 @@ export function buildSecondReviewFailureNote(
     "",
     `This change has ${describeDiffRisk(risk)}. Such a change is approved only after a second, fresh review of the same commit. The first review of commit \`${shortSha(headSha)}\` approved it, but the second review could not run: ${failureWords}.`,
     "",
-    "**The pull request is not approved.** No review was posted for this commit, so the reviewer starts again with its next sweep, or when a new commit is pushed.",
+    // Said of the commit, so that it stays true under whatever is posted for a later one.
+    `**Commit \`${shortSha(headSha)}\` is not approved.** No review was posted for it, so the pull request stays without the reviewer's approval until one is. The reviewer starts again with its next sweep, or when a new commit is pushed.`,
+  ].join("\n");
+}
+
+const VERDICT_WORDS: Record<SecondReviewOutcome, string> = {
+  approved: "approved it",
+  "changes-requested": "asked for changes",
+  comment: "commented on it without a verdict",
+};
+
+/**
+ * What the comment of `buildSecondReviewFailureNote` is changed to once a review has been
+ * posted after all. Left as it was, it would go on saying that the pull request is not
+ * approved and that the reviewer will start again, under a review that says otherwise.
+ */
+export function buildSecondReviewSettledNote(
+  headSha: string,
+  outcome: SecondReviewOutcome,
+  afterSecondReview: boolean
+): string {
+  const how = afterSecondReview ? ", after a second, fresh review of that commit" : "";
+  return [
+    SECOND_REVIEW_NOTE_MARKER,
+    "## Second review: no longer pending",
+    "",
+    `Earlier, a second review of this pull request could not run, and this comment said so. Since then the reviewer has reviewed commit \`${shortSha(headSha)}\`${how} and ${VERDICT_WORDS[outcome]}. That posted review is the reviewer's verdict.`,
   ].join("\n");
 }
 

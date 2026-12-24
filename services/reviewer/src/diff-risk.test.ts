@@ -322,3 +322,294 @@ describe("describeDiffRisk", () => {
     expect(text).toBe("a file in a migration folder (`ab/migrations/x`)");
   });
 });
+
+/** One changed file from its hunk lines, each written with its marker: " ", "+" or "-". */
+function hunkDiff(path: string, lines: string[]): string {
+  return [
+    `diff --git a/${path} b/${path}`,
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    "@@ -1 +1 @@",
+    ...lines,
+  ].join("\n");
+}
+
+/** A file that moved, with lines added to it. `renameLines: false` is the form the reviewer rebuilds from GitHub's file list. */
+function movedDiff(from: string, to: string, added: string[], renameLines = true): string {
+  return [
+    `diff --git a/${from} b/${to}`,
+    ...(renameLines ? ["similarity index 90%", `rename from ${from}`, `rename to ${to}`] : []),
+    `--- a/${from}`,
+    `+++ b/${to}`,
+    `@@ -1 +1,${1 + added.length} @@`,
+    " echo start",
+    ...added.map((line) => `+${line}`),
+  ].join("\n");
+}
+
+const CLEANUP_SCRIPT = "scripts/cleanup.sh";
+const CLEANUP_TEST = "tests/cleanup.sh";
+const TOOL_SCRIPT = "scripts/tool.ts";
+const TOOL_SOURCE = "src/tool.ts";
+const PSQL_LINE = "psql -f logins.sql";
+const PSQL_CALL = 'execSync("psql -f logins.sql");';
+
+describe("assessDiffRisk reads a moved file as what it is after the move", () => {
+  test.each([[true], [false]])(
+    "a test moved to scripts/ is a script now (rename lines: %p)",
+    (renameLines) => {
+      const risk = assessDiffRisk(movedDiff(CLEANUP_TEST, CLEANUP_SCRIPT, [RM_HOME], renameLines));
+      expect(risk.reasons).toEqual([{ kind: RECURSIVE, path: CLEANUP_SCRIPT, line: RM_HOME }]);
+    }
+  );
+
+  test.each([[true], [false]])(
+    "service code moved to scripts/ is a script now (rename lines: %p)",
+    (renameLines) => {
+      const risk = assessDiffRisk(movedDiff(TOOL_SOURCE, TOOL_SCRIPT, [PSQL_CALL], renameLines));
+      expect(risk.reasons).toEqual([{ kind: LIVE_DATA, path: TOOL_SCRIPT, line: PSQL_CALL }]);
+    }
+  );
+
+  test("a document moved to deploy/ as a shell script is no longer prose", () => {
+    const risk = assessDiffRisk(movedDiff("docs/reset.md", RESET_SH, [PSQL_LINE]));
+    expect(risk.reasons).toEqual([{ kind: LIVE_DATA, path: RESET_SH, line: PSQL_LINE }]);
+  });
+
+  test("a script moved to tests/ is a test now, and its lines are not read", () => {
+    expect(assessDiffRisk(movedDiff(CLEANUP_SCRIPT, CLEANUP_TEST, [RM_HOME])).reasons).toEqual([]);
+  });
+
+  test("a script moved to service code is no longer a script", () => {
+    expect(assessDiffRisk(movedDiff(TOOL_SCRIPT, TOOL_SOURCE, [PSQL_CALL])).reasons).toEqual([]);
+  });
+
+  test("a file moved into a migration folder is named by its new path", () => {
+    const risk = assessDiffRisk(movedDiff("docs/draft.sql", REVIEWER_MIGRATION, []));
+    expect(risk.reasons).toEqual([{ kind: MIGRATION, path: REVIEWER_MIGRATION }]);
+  });
+
+  test("a file moved from one migration folder to another is named once, by its new path", () => {
+    const risk = assessDiffRisk(movedDiff(REVIEWER_MIGRATION, DOMAIN_MIGRATION, []));
+    expect(risk.reasons).toEqual([{ kind: MIGRATION, path: DOMAIN_MIGRATION }]);
+  });
+});
+
+const EVENTS_SOURCE = "services/reviewer/src/webhook-events.ts";
+const AWAIT_DB = "  const deleted = await db";
+const DELETE_EVENTS = "    .delete(webhookEventsTable)";
+const WHERE_OLD = "    .where(lt(webhookEventsTable.receivedAt, cutoff))";
+const RETURNING = "    .returning({ id: webhookEventsTable.id });";
+const DELETE_EVENTS_SHOWN = ".delete(webhookEventsTable)";
+
+describe("assessDiffRisk names a Drizzle delete that the formatter wrapped", () => {
+  const chain = [AWAIT_DB, DELETE_EVENTS, WHERE_OLD, RETURNING];
+  const named = [{ kind: DESTRUCTIVE_SQL, path: EVENTS_SOURCE, line: DELETE_EVENTS_SHOWN }];
+
+  test("the whole statement is new", () => {
+    const diff = hunkDiff(
+      EVENTS_SOURCE,
+      chain.map((line) => `+${line}`)
+    );
+    expect(assessDiffRisk(diff).reasons).toEqual(named);
+  });
+
+  test("only the .delete( line is new", () => {
+    const diff = hunkDiff(EVENTS_SOURCE, [` ${AWAIT_DB}`, `+${DELETE_EVENTS}`, ` ${WHERE_OLD}`]);
+    expect(assessDiffRisk(diff).reasons).toEqual(named);
+  });
+
+  test("only the receiver is new", () => {
+    const diff = hunkDiff(EVENTS_SOURCE, [
+      "-  const deleted = await tx",
+      `+${AWAIT_DB}`,
+      ` ${DELETE_EVENTS}`,
+      ` ${WHERE_OLD}`,
+      ` ${RETURNING}`,
+    ]);
+    expect(assessDiffRisk(diff).reasons).toEqual(named);
+  });
+
+  test("only its condition is new, which decides what is deleted", () => {
+    const diff = hunkDiff(EVENTS_SOURCE, [
+      ` ${AWAIT_DB}`,
+      ` ${DELETE_EVENTS}`,
+      "-    .where(eq(webhookEventsTable.id, id))",
+      `+${WHERE_OLD}`,
+      ` ${RETURNING}`,
+    ]);
+    expect(assessDiffRisk(diff).reasons).toEqual(named);
+  });
+
+  test("the hunk begins at the .delete( line, so the receiver is not shown", () => {
+    const diff = hunkDiff(EVENTS_SOURCE, [`+    .delete(events)`, `+${WHERE_OLD}`]);
+    expect(kindsOf(diff)).toEqual([DESTRUCTIVE_SQL]);
+  });
+
+  test("the hunk ends at the .delete( line", () => {
+    const diff = hunkDiff(EVENTS_SOURCE, [` ${AWAIT_DB}`, `+${DELETE_EVENTS}`]);
+    expect(assessDiffRisk(diff).reasons).toEqual(named);
+  });
+
+  test.each([
+    ["    const result = await this.db"],
+    ["      const deleted = await executor"],
+    ["      await tx"],
+    ["  return this.deps.db"],
+    ["  await getDatabase()"],
+  ])("after the receiver %p", (receiver) => {
+    const diff = hunkDiff(EVENTS_SOURCE, [
+      `+${receiver}`,
+      "+    .delete(sessions)",
+      "+    .execute();",
+    ]);
+    expect(kindsOf(diff)).toEqual([DESTRUCTIVE_SQL]);
+  });
+
+  test("a receiver it does not know, by the table's name", () => {
+    const diff = hunkDiff(EVENTS_SOURCE, ["+  await connection()", `+${DELETE_EVENTS};`]);
+    expect(kindsOf(diff)).toEqual([DESTRUCTIVE_SQL]);
+  });
+
+  test.each([
+    ["await ndb.delete(agentTranscriptsTable);"],
+    ["await this.deps.db.delete(tasksTable).where(eq(tasksTable.id, id));"],
+    ["await executor.delete(workPackageMembersTable);"],
+  ])("on one line with another handle: %s", (line) => {
+    expect(kindsOf(fileDiff(SOURCE, { added: [line] }))).toEqual([DESTRUCTIVE_SQL]);
+  });
+});
+
+describe("assessDiffRisk does not name a delete that is not a database's", () => {
+  test("a wrapped delete on a set", () => {
+    const diff = hunkDiff(SOURCE, ["+  const removed = seenIds", "+    .delete(key);"]);
+    expect(assessDiffRisk(diff).reasons).toEqual([]);
+  });
+
+  test.each([["ctx.delete(key);"], ["pending.delete(id);"], ["headers.delete(name);"]])(
+    "%s",
+    (line) => {
+      expect(assessDiffRisk(fileDiff(SOURCE, { added: [line] })).reasons).toEqual([]);
+    }
+  );
+
+  test("an unchanged wrapped delete with a new line after the statement's end", () => {
+    const diff = hunkDiff(EVENTS_SOURCE, [
+      ` ${AWAIT_DB}`,
+      ` ${DELETE_EVENTS}`,
+      ` ${WHERE_OLD}`,
+      ` ${RETURNING}`,
+      "+  log.info(`pruned ${deleted.length} rows`);",
+    ]);
+    expect(assessDiffRisk(diff).reasons).toEqual([]);
+  });
+
+  test("an unchanged wrapped delete with a new line before it", () => {
+    const diff = hunkDiff(EVENTS_SOURCE, [
+      "+  const cutoff = daysAgo(30);",
+      ` ${AWAIT_DB}`,
+      ` ${DELETE_EVENTS}`,
+      ` ${WHERE_OLD}`,
+      ` ${RETURNING}`,
+    ]);
+    expect(assessDiffRisk(diff).reasons).toEqual([]);
+  });
+});
+
+const CASE_DEFAULT = '*) rm -rf "$target" ;;';
+
+describe("assessDiffRisk tells a comment from code by the kind of file", () => {
+  test("the default branch of a shell case runs, though it begins with a star", () => {
+    const risk = assessDiffRisk(fileDiff(INSTALL_SH, { added: [`  ${CASE_DEFAULT}`] }));
+    expect(risk.reasons).toEqual([{ kind: RECURSIVE, path: INSTALL_SH, line: CASE_DEFAULT }]);
+  });
+
+  test.each([
+    ["a line inside a block comment", SOURCE, " * rm -rf build before the next run"],
+    ["the end of a block comment", SOURCE, " */ // rm -rf build"],
+    ["a block comment on one line", SOURCE, "/* rm -rf build */"],
+    ["a line comment", SOURCE, "// rm -rf build"],
+    ["a comment in a workflow", ".github/workflows/ci.yml", "# rm -rf build"],
+    ["a comment in a Dockerfile", "services/reviewer/Dockerfile", "# RUN rm -rf /var/cache"],
+  ])("%s is a comment", (_name, path, line) => {
+    expect(assessDiffRisk(fileDiff(path, { added: [line] })).reasons).toEqual([]);
+  });
+
+  test("a line that begins with a star in TypeScript and is not a comment is read", () => {
+    // A generator method. Rare, and no reason to skip the line.
+    const line = "*sweep() { rmSync(dir, { recursive: true }); }";
+    expect(kindsOf(fileDiff(SOURCE, { added: [line] }))).toEqual([RECURSIVE]);
+  });
+});
+
+const QUOTED_MIGRATION = "services/reviewer/migrations/pg/0015_caf\\303\\251.sql";
+const UNQUOTED_MIGRATION = "services/reviewer/migrations/pg/0015_café.sql";
+const SPACED_SCRIPT = "deploy/my script.sh";
+const UNREAD = "(a file whose path could not be read)";
+
+describe("assessDiffRisk reads paths that git writes in quotes", () => {
+  test("a new migration with a letter outside ASCII in its name", () => {
+    const diff = [
+      `diff --git "a/${QUOTED_MIGRATION}" "b/${QUOTED_MIGRATION}"`,
+      "new file mode 100644",
+      "--- /dev/null",
+      `+++ "b/${QUOTED_MIGRATION}"`,
+      "@@ -0,0 +1 @@",
+      '+ALTER TABLE "t" ADD COLUMN "c" text;',
+    ].join("\n");
+    expect(assessDiffRisk(diff).reasons).toEqual([{ kind: MIGRATION, path: UNQUOTED_MIGRATION }]);
+  });
+
+  test("a binary file in a migration folder, which has a header and nothing else", () => {
+    const diff = [
+      `diff --git "a/${QUOTED_MIGRATION}" "b/${QUOTED_MIGRATION}"`,
+      "index 1111111..2222222 100644",
+      `Binary files "a/${QUOTED_MIGRATION}" and "b/${QUOTED_MIGRATION}" differ`,
+    ].join("\n");
+    expect(assessDiffRisk(diff).reasons).toEqual([{ kind: MIGRATION, path: UNQUOTED_MIGRATION }]);
+  });
+
+  test("a moved script whose new name is quoted", () => {
+    const diff = [
+      'diff --git a/tests/reset.sh "b/deploy/r\\303\\251set \\"all\\".sh"',
+      "rename from tests/reset.sh",
+      'rename to "deploy/r\\303\\251set \\"all\\".sh"',
+      "--- a/tests/reset.sh",
+      '+++ "b/deploy/r\\303\\251set \\"all\\".sh"',
+      "@@ -1 +1,2 @@",
+      " echo start",
+      `+${RM_HOME}`,
+    ].join("\n");
+    expect(assessDiffRisk(diff).reasons).toEqual([
+      { kind: RECURSIVE, path: 'deploy/réset "all".sh', line: RM_HOME },
+    ]);
+  });
+
+  test("a path with a space, after which git puts a tab", () => {
+    const diff = [
+      `diff --git a/${SPACED_SCRIPT} b/${SPACED_SCRIPT}`,
+      `--- a/${SPACED_SCRIPT}\t`,
+      `+++ b/${SPACED_SCRIPT}\t`,
+      "@@ -1 +1,2 @@",
+      " echo start",
+      `+${RM_HOME}`,
+    ].join("\n");
+    expect(assessDiffRisk(diff).reasons).toEqual([
+      { kind: RECURSIVE, path: SPACED_SCRIPT, line: RM_HOME },
+    ]);
+  });
+
+  test("a file whose path cannot be read is still read, as a script", () => {
+    const diff = [
+      "diff --git a/one two b/three four",
+      "@@ -1 +1,3 @@",
+      " echo start",
+      `+${RM_HOME}`,
+      `+${PSQL_LINE}`,
+    ].join("\n");
+    expect(assessDiffRisk(diff).reasons).toEqual([
+      { kind: RECURSIVE, path: UNREAD, line: RM_HOME },
+      { kind: LIVE_DATA, path: UNREAD, line: PSQL_LINE },
+    ]);
+  });
+});

@@ -59,6 +59,12 @@ export interface SecondReviewRunInput {
  * A second review that fails is not "nothing to do": the result is an error, the log line is
  * an error, the pull request gets a comment and a failed check that say why, and no review is
  * posted, so the commit stays unreviewed for the sweeper.
+ *
+ * That holds for a failure before the verdict is posted. `pass.posted` tells the two apart:
+ * once it is set, the review is on the pull request and what failed is the bookkeeping after
+ * it. Then nothing here says "did not run" or "not approved", which would both be false, and
+ * which the sweeper would never correct, since it finds a review. The error goes to the
+ * caller, as it does for a review that had no second one.
  */
 export async function runSecondReview(input: SecondReviewRunInput): Promise<ReviewResult> {
   const { firstReview, pass, now = Date.now } = input;
@@ -91,9 +97,29 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
       });
       return result;
     }
+    if (pass.posted !== null) {
+      log.error(SECOND_REVIEW_EVENT, {
+        ...logged,
+        outcome: pass.posted,
+        failed_after_posting: result.reason,
+        duration_ms: now() - started,
+      });
+      return result;
+    }
     failureWords = SECOND_REVIEW_NO_USABLE_OUTPUT;
     detail = result.reason;
   } catch (err: unknown) {
+    if (pass.posted !== null) {
+      // The first review's timing row is not written on this path: one more write that can
+      // fail, in front of an error that must reach the caller. This line holds its duration.
+      log.error(SECOND_REVIEW_EVENT, {
+        ...logged,
+        outcome: pass.posted,
+        failed_after_posting: getLoggableErrorSummary(err),
+        duration_ms: now() - started,
+      });
+      throw err;
+    }
     failureWords = secondReviewFailureWords(err);
     detail = getLoggableErrorSummary(err);
   }

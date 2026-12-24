@@ -10,7 +10,8 @@
  *  - `migration-folder`: any file in a folder named `migrations`. This repository has two,
  *    `packages/domain/src/storage/migrations/` and `services/reviewer/migrations/`.
  *  - `destructive-sql`: an added line with SQL that drops, deletes or truncates, or a Drizzle
- *    `db.delete(` / `tx.delete(`.
+ *    `db.delete(` / `tx.delete(`, also when the formatter put `.delete(` on the line after
+ *    the receiver.
  *  - `recursive-delete`: an added line that deletes a folder with its contents, in shell
  *    (`rm -r`, `find -delete`, `git clean`) or in TypeScript (`rm` / `rmSync` with
  *    `recursive`, `rimraf`).
@@ -29,7 +30,15 @@
  *  - Prose (`.md`, `.mdx`, `.mdc`, `.txt`, `.rst`), except lines that are a command: inside a
  *    code fence the hunk shows, or indented by four spaces, or starting with `$ `. A sentence
  *    that mentions `rm -rf` deletes nothing. A runbook step that someone will paste does.
- *  - Lines that are only a comment (`//`, `*`, `#`, and `--` in SQL), for the same reason.
+ *  - Lines that are only a comment, for the same reason: `//`, `/*` and `* ` in files with
+ *    C-style comments, `--` in SQL, `#` in the rest.
+ *
+ * A renamed file is read as what it is after the change: by its new path. A script that was
+ * a test or a document before is a script now. The old path still counts for one thing, the
+ * migration folder: a file moved out of one changes what a migration run finds.
+ *
+ * A file whose path cannot be read from the diff is read as if it were a script, since
+ * nothing says it is not.
  *
  * A danger this does not recognize gets one review, like any other change. Being named costs
  * one more review, so in doubt a pattern is kept wide.
@@ -60,6 +69,9 @@ const MIGRATION_FOLDER = /(^|\/)migrations\//;
 const PROSE_FILE = /\.(md|mdx|mdc|txt|rst)$/i;
 const SQL_FILE = /\.sql$/i;
 const CODE_FILE = /\.[cm]?[jt]sx?$/i;
+/** Files in which `//` and `/* ... *\/` are comments, and `#` is not. */
+const C_STYLE_COMMENTS =
+  /\.(?:[cm]?[jt]sx?|jsonc?|json5|go|rs|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|css|scss|less|php)$/i;
 const TEST_FILE =
   /\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)(tests?|__tests__|test-helpers|fixtures|__fixtures__)\//i;
 /** Files that are run by hand, by a deploy or by CI, as opposed to code a service imports. */
@@ -72,7 +84,18 @@ const DESTRUCTIVE_SQL_SOURCE = `\\b(?:DROP\\s+(?:${SQL_OBJECT})\\b|ALTER\\s+TABL
 /** Outside `.sql` files SQL keywords are read in capitals only, so that "delete from the list" is not SQL. */
 const DESTRUCTIVE_SQL = new RegExp(DESTRUCTIVE_SQL_SOURCE);
 const DESTRUCTIVE_SQL_ANY_CASE = new RegExp(DESTRUCTIVE_SQL_SOURCE, "i");
-const ORM_DELETE = /\b(?:db|tx|trx)\s*\.\s*delete\s*\(/;
+/**
+ * What a database handle is called where `.delete(` is called on it: `db`, `this.db`, `ndb`,
+ * `tx`, `executor`, `getDb()`. A `Map` or a `Set` has a `delete` too, so the receiver has to say database.
+ */
+const DB_RECEIVER =
+  "(?:\\b\\w*[dD][bB]|\\b(?:tx|trx)|\\b\\w*(?:[dD]atabase|[eE]xecutor|[tT]ransaction))";
+const ORM_DELETE = new RegExp(`${DB_RECEIVER}(?:\\(\\))?\\s*\\.\\s*delete\\s*\\(`);
+/** A line that begins with `.delete(`: the second line of a wrapped chain. Captures the argument. */
+const CHAINED_DELETE = /^\s*\.\s*delete\s*\(\s*([\w.$]*)/;
+const DB_RECEIVER_AT_LINE_END = new RegExp(`${DB_RECEIVER}(?:\\(\\))?\\s*$`);
+/** How many lines after `.delete(` its `.where(...)` may reach. */
+const DELETE_CHAIN_REACH = 4;
 
 const SHELL_RECURSIVE_DELETE: RegExp[] = [
   // rm -r, -rf, -fr, -R, also behind other flags (`rm -f -r`), and --recursive.
@@ -118,18 +141,62 @@ interface HunkLine {
 }
 
 interface ChangedFile {
-  /** New path, and the old one when the file was renamed or deleted. */
-  paths: string[];
+  /** The path after the change. Null for a deleted file, and when the diff did not say. */
+  newPath: string | null;
+  /** The path before the change. Null for a new file. The same as `newPath` unless it moved. */
+  oldPath: string | null;
   /** Each hunk's lines as the new file has them: context and added, no removed lines. */
   hunks: HunkLine[][];
 }
 
-/** `a/P b/P` gives P. A rename has two different halves and is read from its `rename` lines. */
-function pathFromHeader(rest: string): string | null {
+const SIMPLE_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
+
+/**
+ * Git writes a path with a quote, a backslash, a control character or (by default) a
+ * non-ASCII character as a C string in double quotes, the bytes of the latter in octal.
+ */
+function unquoteGitPath(raw: string): string {
+  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  const encoder = new TextEncoder();
+  const bytes: number[] = [];
+  for (const [, escape, plain] of raw.slice(1, -1).matchAll(/\\([0-3][0-7]{2}|.)|([^\\]+)/gsu)) {
+    if (plain !== undefined) bytes.push(...encoder.encode(plain));
+    else if (escape !== undefined && escape.length === 3) bytes.push(Number.parseInt(escape, 8));
+    else if (escape !== undefined)
+      bytes.push(
+        ...(escape in SIMPLE_ESCAPES ? [SIMPLE_ESCAPES[escape] ?? 0] : encoder.encode(escape))
+      );
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/**
+ * The path of a `--- a/P` or `+++ b/P` line without its side. Null for `/dev/null`, undefined
+ * when the line is not in a form this reads.
+ */
+function sidePath(rest: string, side: "a/" | "b/"): string | null | undefined {
+  // After a path with a space git puts a tab. A path with a tab in it would be quoted.
+  const path = rest.startsWith('"') ? unquoteGitPath(rest) : (rest.split("\t", 1)[0] ?? "");
+  if (path === "/dev/null") return null;
+  return path.startsWith(side) ? path.slice(side.length) : undefined;
+}
+
+/**
+ * The paths of `diff --git a/P b/P`, for a file whose change has no `---` / `+++` lines (a
+ * mode change, a binary file, an empty new file). A rename is read from its `rename` lines:
+ * two unquoted paths that differ cannot be told apart here when one holds a space.
+ */
+function pathsFromHeader(rest: string): { oldPath: string; newPath: string } | null {
   const length = (rest.length - 5) / 2;
   if (Number.isInteger(length) && length > 0) {
     const path = rest.slice(2, 2 + length);
-    if (rest === `a/${path} b/${path}`) return path;
+    if (rest === `a/${path} b/${path}`) return { oldPath: path, newPath: path };
+  }
+  const quoted = /^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$/.exec(rest);
+  if (quoted !== null) {
+    const oldPath = sidePath(quoted[1] ?? "", "a/");
+    const newPath = sidePath(quoted[2] ?? "", "b/");
+    if (typeof oldPath === "string" && typeof newPath === "string") return { oldPath, newPath };
   }
   return null;
 }
@@ -138,18 +205,18 @@ function parseDiff(diff: string): ChangedFile[] {
   const files: ChangedFile[] = [];
   let file: ChangedFile | null = null;
   let hunk: HunkLine[] | null = null;
-  const addPath = (path: string) => {
-    if (file !== null && path !== "/dev/null" && !file.paths.includes(path)) file.paths.push(path);
-  };
   for (const raw of diff.split("\n")) {
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     // Inside a hunk every line begins with a space, `+`, `-` or `\`, so this is always a header.
     if (line.startsWith("diff --git ")) {
-      file = { paths: [], hunks: [] };
+      const fromHeader = pathsFromHeader(line.slice("diff --git ".length));
+      file = {
+        newPath: fromHeader?.newPath ?? null,
+        oldPath: fromHeader?.oldPath ?? null,
+        hunks: [],
+      };
       hunk = null;
       files.push(file);
-      const path = pathFromHeader(line.slice("diff --git ".length));
-      if (path !== null) addPath(path);
       continue;
     }
     if (file === null) continue;
@@ -159,10 +226,16 @@ function parseDiff(diff: string): ChangedFile[] {
       continue;
     }
     if (hunk === null) {
-      if (line.startsWith("+++ b/")) addPath(line.slice(6));
-      else if (line.startsWith("--- a/")) addPath(line.slice(6));
-      else if (line.startsWith("rename from ")) addPath(line.slice(12));
-      else if (line.startsWith("rename to ")) addPath(line.slice(10));
+      // These lines say more than the header: which side a path is on, and that a side is absent.
+      if (line.startsWith("+++ ")) {
+        const path = sidePath(line.slice(4), "b/");
+        if (path !== undefined) file.newPath = path;
+      } else if (line.startsWith("--- ")) {
+        const path = sidePath(line.slice(4), "a/");
+        if (path !== undefined) file.oldPath = path;
+      } else if (line.startsWith("rename from ")) file.oldPath = unquoteGitPath(line.slice(12));
+      else if (line.startsWith("rename to ")) file.newPath = unquoteGitPath(line.slice(10));
+      else if (line.startsWith("copy to ")) file.newPath = unquoteGitPath(line.slice(8));
       continue;
     }
     if (line.startsWith("+")) hunk.push({ added: true, text: line.slice(1) });
@@ -187,11 +260,18 @@ function commandLinesOfProse(hunk: HunkLine[]): boolean[] {
   });
 }
 
-/** A line that is only a comment runs nothing. `#!` is a shebang. In SQL a comment begins with `--`. */
-function isCommentLine(text: string, sql: boolean): boolean {
+type CommentStyle = "sql" | "c" | "hash";
+
+/**
+ * A line that is only a comment runs nothing. Which lines those are depends on the file: in
+ * a shell script `*) rm -rf "$dir" ;;` is the default branch of a `case` and runs, while in
+ * TypeScript a line that begins with `* ` is inside a block comment. `#!` is a shebang.
+ */
+function isCommentLine(text: string, style: CommentStyle): boolean {
   const trimmed = text.trim();
-  if (sql) return trimmed.startsWith("--");
-  return /^(?:\/\/|\/\*|\*|#(?!!))/.test(trimmed);
+  if (style === "sql") return trimmed.startsWith("--");
+  if (style === "c") return /^(?:\/\/|\/\*|\*(?:\s|\/|$))/.test(trimmed);
+  return /^#(?!!)/.test(trimmed);
 }
 
 function matchesAny(patterns: RegExp[], text: string): boolean {
@@ -215,6 +295,44 @@ function fsRecursiveRemoveAt(hunk: HunkLine[], at: number): boolean {
 }
 
 /**
+ * A Drizzle delete that the formatter wrapped, with the line at `at` as its `.delete(` line:
+ *
+ *     const deleted = await db
+ *       .delete(webhookEventsTable)
+ *       .where(lt(webhookEventsTable.receivedAt, cutoff));
+ *
+ * No single line of it says "database" and "delete" together. It is a database delete when
+ * the line above ends in a database handle, or the argument is a table by its name, or the
+ * next line is its `.where(`: the last two for a receiver this does not know, and for a
+ * `.delete(` line with nothing above it in the hunk. It is named when one line of the
+ * statement is added, from the receiver to the end of the chain or `DELETE_CHAIN_REACH` lines
+ * on, so that a delete whose condition changed is read as a changed delete, as it would be
+ * on one line. A hunk that ends inside the chain is read as far as it goes.
+ */
+function chainedOrmDeleteAt(hunk: HunkLine[], at: number): boolean {
+  const call = CHAINED_DELETE.exec(hunk[at]?.text ?? "");
+  if (call === null) return false;
+  let above = at - 1;
+  while (above >= 0 && (hunk[above]?.text ?? "").trim() === "") above--;
+  const receiver = above >= 0 ? hunk[above] : undefined;
+  const onDatabase =
+    (receiver !== undefined && DB_RECEIVER_AT_LINE_END.test(receiver.text)) ||
+    /Table$/.test(call[1] ?? "") ||
+    /^\s*\.\s*where\s*\(/.test(hunk[at + 1]?.text ?? "");
+  if (!onDatabase) return false;
+  if (receiver?.added === true) return true;
+  const end = Math.min(hunk.length - 1, at + DELETE_CHAIN_REACH);
+  for (let i = at; i <= end; i++) {
+    if (hunk[i]?.added === true) return true;
+    if (/;\s*$/.test(hunk[i]?.text ?? "")) return false;
+  }
+  return false;
+}
+
+/** Shown as the path of a file whose path the diff did not give in a readable form. */
+const UNREAD_PATH = "(a file whose path could not be read)";
+
+/**
  * The reasons a diff counts as able to delete files or data or to migrate a database.
  * No reasons: the rule does not name it.
  */
@@ -231,23 +349,35 @@ export function assessDiffRisk(diff: string): DiffRisk {
   };
 
   for (const file of parseDiff(diff)) {
-    const path = file.paths[0];
-    if (path === undefined) continue;
-    const inMigrations = file.paths.find((one) => MIGRATION_FOLDER.test(one));
-    if (inMigrations !== undefined) add("migration-folder", inMigrations);
-    if (TEST_FILE.test(path)) continue;
+    // The new path first, so that a file that moved within migration folders is named once.
+    const inMigrations = [file.newPath, file.oldPath].find(
+      (one) => one !== null && MIGRATION_FOLDER.test(one)
+    );
+    if (typeof inMigrations === "string") add("migration-folder", inMigrations);
 
-    const prose = PROSE_FILE.test(path);
-    const sql = SQL_FILE.test(path);
-    const code = CODE_FILE.test(path);
-    const script = SCRIPT_PATH.test(path);
+    // What the file is after the change decides how its lines are read. A deleted file has
+    // only its old path, and no added lines.
+    const known = file.newPath ?? file.oldPath;
+    const path = known ?? UNREAD_PATH;
+    if (known !== null && TEST_FILE.test(known)) continue;
+
+    const prose = known !== null && PROSE_FILE.test(known);
+    const sql = known !== null && SQL_FILE.test(known);
+    const code = known === null || CODE_FILE.test(known);
+    const script = known === null || SCRIPT_PATH.test(known);
+    const comments: CommentStyle = sql
+      ? "sql"
+      : known !== null && C_STYLE_COMMENTS.test(known)
+        ? "c"
+        : "hash";
 
     for (const hunk of file.hunks) {
       const isCommand = prose ? commandLinesOfProse(hunk) : null;
       hunk.forEach(({ added, text }, at) => {
         if (isCommand !== null && isCommand[at] !== true) return;
-        if (isCommentLine(text, sql)) return;
+        if (isCommentLine(text, comments)) return;
         if (code && fsRecursiveRemoveAt(hunk, at)) add("recursive-delete", path, text);
+        if (chainedOrmDeleteAt(hunk, at)) add("destructive-sql", path, text);
         if (!added) return;
         if ((sql ? DESTRUCTIVE_SQL_ANY_CASE : DESTRUCTIVE_SQL).test(text) || ORM_DELETE.test(text))
           add("destructive-sql", path, text);

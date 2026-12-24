@@ -1156,19 +1156,27 @@ has any of these:
 | Kind                                 | What it matches                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A file in a migration folder         | Any file under a folder named `migrations`, for example `packages/domain/src/storage/migrations/` and `services/reviewer/migrations/`, also when it is deleted or moved away                                                                                                                                                                                                                                         |
-| SQL that drops, deletes or truncates | `DROP ...`, `ALTER TABLE ... DROP`, `TRUNCATE`, `DELETE FROM` (in capitals outside `.sql` files), and a Drizzle `db.delete(` or `tx.delete(`                                                                                                                                                                                                                                                                         |
+| SQL that drops, deletes or truncates | `DROP ...`, `ALTER TABLE ... DROP`, `TRUNCATE`, `DELETE FROM` (in capitals outside `.sql` files), and a Drizzle delete on a database handle (`db.delete(`, `tx.delete(`, `this.db.delete(`), also when the formatter put `.delete(table)` on the line after the handle                                                                                                                                               |
 | A recursive deletion of files        | `rm -r` in any spelling, `find -delete`, `find -exec rm`, `xargs rm`, `git clean`, `rimraf`, `rmtree`, and `rm` / `rmSync` / `rmdir` with `recursive`                                                                                                                                                                                                                                                                |
 | A script that changes live data      | In a script (`scripts/`, `deploy/`, a shell file, a workflow, a `Makefile`, `justfile`, `Dockerfile` or `package.json`): `psql`, `pg_restore`, `dropdb`, a migration run (`drizzle-kit`, the Drizzle migrator, `persistence migrate`, `supabase db push`), `UPDATE ... SET`, `INSERT INTO`, `kubectl delete`, `minikube delete`, `helm uninstall`, removing container volumes, and the `--execute` or `--apply` flag |
 
 It does not read removed lines, lines that are only a comment, or test files (a test in a
-migration folder is still named by its path). In a document (`.md`, `.mdx`, `.mdc`, `.txt`,
-`.rst`) it reads only lines that are a command: inside a code fence that the diff shows, indented
-by four spaces, or starting with `$ `. A sentence that mentions a dangerous command is not named.
+migration folder is still named by its path). What a comment is depends on the file: `//`, `/*`
+and `* ` in files with C-style comments, `--` in SQL, `#` elsewhere. So `*) rm -rf "$dir" ;;` in
+a shell script is read: it is the default branch of a `case`. In a document (`.md`, `.mdx`,
+`.mdc`, `.txt`, `.rst`) it reads only lines that are a command: inside a code fence that the diff
+shows, indented by four spaces, or starting with `$ `. A sentence that mentions a dangerous command
+is not named.
+
+A moved file is read as what it is after the move, by its new path: a test or a document that
+became a script is a script. The old path still counts for the migration folder, so a file moved
+out of one is named. A path that git writes in quotes is read, and a file whose path cannot be read
+from the diff has its lines read as a script's.
 
 A dangerous change that the rule does not recognize gets one review, like any other change.
 
 **Once per commit.** The posted review records the commit and the outcome in a marker at the start
-of its body. A later review of the same commit, such as one requested by hand, reads it: if the
+of its text, right behind the line that names the reviewed commit where the submit writes one. A later review of the same commit, such as one requested by hand, reads it: if the
 commit's second review approved, it is not run again, and the review says so. If it asked for
 changes, a later approval of the same commit gets a new second review first. While a review runs,
 the in-flight marker keeps the sweeper and a second delivery from starting another. After a restart
@@ -1178,15 +1186,23 @@ nothing has been posted yet, so the review starts again from the beginning.
 out of time after the usual one retry, the model returns nothing usable, or any other error):
 
 - No review is posted, so the pull request is not approved.
-- The reviewer posts one comment, "Second review did not run", that says why in plain words. A later
-  failure on the same pull request updates that comment. A failed `minsky-reviewer/findings` check
-  carries the same reason.
+- The reviewer posts one comment, "Second review did not run", that says why in plain words and
+  that the commit is not approved. A later failure on the same pull request updates that comment. A
+  failed `minsky-reviewer/findings` check carries the same reason.
+- When a review of a change the rule names is posted after that, whatever its verdict, the comment
+  is changed to "Second review: no longer pending" with the commit and the verdict. A comment about
+  an earlier commit stays as it is when the rule no longer names the change.
 - The sweeper starts the review again. It looks for a posted review of the head commit, finds none,
   and runs the review from the start: `startSweeper` → `runSweep` → `detectMissingReview` →
   `startMissingReviews` → `retriggerViaRunReview` → `runReview`. A new commit starts it as well.
 - A second review that is stopped by a used-up plan does not move to the other plan within the same
   run. On the next sweep the whole review starts again: if the plan is still used up, the first
   review meets the limit, and with `REVIEWER_ROUTE_BY_AUTHOR=true` the review goes to the other plan.
+
+An error after the second review's verdict is posted is a different case: the review is on the pull
+request, so no comment and no failed check say otherwise. The error is logged on the
+`reviewer.second_review` line as `failed_after_posting` and handled like the same error after any
+other review.
 
 **The setting.** `REVIEWER_SECOND_REVIEW` is read once at startup. Unset or `true`: on. `false`: off,
 and every change gets one review. Any other value leaves it on and logs
