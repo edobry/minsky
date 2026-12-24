@@ -188,10 +188,11 @@ describe("the texts a worker reads before calling (mt#6379)", () => {
 
 describe("the edit provider has no masked way in", () => {
   test("the error says so instead of naming a command that would refuse it", () => {
-    const refusal = new AIProviderError("made-up", "openai", "PROVIDER_NOT_CONFIGURED");
-    const message = toEditProviderUnavailableError(refusal, "openai", "file-edit")?.message;
+    // mt#6390: was "openai", which has a credential provider now.
+    const refusal = new AIProviderError("made-up", "voyage", "PROVIDER_NOT_CONFIGURED");
+    const message = toEditProviderUnavailableError(refusal, "voyage", "file-edit")?.message;
 
-    expect(message).toContain("Minsky has no API key for the openai provider");
+    expect(message).toContain("Minsky has no API key for the voyage provider");
     expect(message).not.toContain("credentials add");
     expect(message).not.toMatch(KEY_AS_ARGUMENT);
   });

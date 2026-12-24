@@ -14,6 +14,13 @@ import { describe, it, expect, afterEach, mock } from "bun:test";
 import { supabaseProvider } from "./providers/supabase";
 import { githubProvider } from "./providers/github";
 import { anthropicProvider } from "./providers/anthropic";
+import { getCredentialProvider } from "./providers";
+import { createModelListProvider } from "./providers/model-list-provider";
+import { openaiSpec } from "./providers/openai";
+import { cohereSpec } from "./providers/cohere";
+import { mistralSpec } from "./providers/mistral";
+
+const MODEL_LIST_PROVIDERS = { openai: openaiSpec, cohere: cohereSpec, mistral: mistralSpec };
 
 type FetchHandler = (url: string, init?: RequestInit) => Response | Promise<Response>;
 
@@ -40,6 +47,65 @@ function jsonResponse(body: unknown, status = 200): Response {
 function statusResponse(status: number, statusText = ""): Response {
   return new Response("", { status, statusText });
 }
+
+describe("the providers for OpenAI, Cohere and Mistral (mt#6390)", () => {
+  let stub: { restore: () => void } | null = null;
+  afterEach(() => {
+    stub?.restore();
+    stub = null;
+  });
+
+  const CASES = [
+    ["openai", "https://api.openai.com/v1/models", { data: [{}, {}] }],
+    ["cohere", "https://api.cohere.com/v1/models", { models: [{}, {}] }],
+    ["mistral", "https://api.mistral.ai/v1/models", { data: [{}, {}] }],
+  ] as const;
+
+  it.each(CASES)("%s: lists models with a bearer header", async (id, url, body) => {
+    const sent: Array<[string, string | null]> = [];
+    stub = installFetchStub((address, init) => {
+      sent.push([address, new Headers(init?.headers).get("authorization")]);
+      return jsonResponse(body);
+    });
+
+    const provider = createModelListProvider(MODEL_LIST_PROVIDERS[id], {
+      readBaseURL: () => undefined,
+    });
+    const result = await provider.validate("made-up-key");
+
+    expect(result).toMatchObject({ ok: true, detail: "2 models accessible" });
+    expect(sent).toEqual([[url, "Bearer made-up-key"]]);
+  });
+
+  const IDS: Array<keyof typeof MODEL_LIST_PROVIDERS> = ["openai", "cohere", "mistral"];
+
+  it.each(IDS)("%s: a configured address gets the key, not the vendor", async (id) => {
+    const sent: string[] = [];
+    stub = installFetchStub((address) => {
+      sent.push(address);
+      return jsonResponse({ data: [], models: [] });
+    });
+    const provider = createModelListProvider(MODEL_LIST_PROVIDERS[id], {
+      readBaseURL: () => "https://proxy.example.test/v1/",
+    });
+
+    await provider.validate("made-up-key");
+
+    expect(sent).toEqual(["https://proxy.example.test/v1/models"]);
+  });
+
+  it("cohere: a configured /v2 address lists models under /v1", () => {
+    expect(MODEL_LIST_PROVIDERS.cohere.modelsURL("https://proxy.example.test/v2")).toBe(
+      "https://proxy.example.test/v1/models"
+    );
+  });
+
+  it.each(IDS)("%s: is stored under its own setting, file setting included", (id) => {
+    const provider = getCredentialProvider(id);
+    expect(provider?.configPath).toBe(`ai.providers.${id}.apiKey`);
+    expect(provider?.otherKeySettings).toContain(`ai.providers.${id}.apiKeyFile`);
+  });
+});
 
 describe("supabaseProvider", () => {
   let stub: { restore: () => void } | null = null;

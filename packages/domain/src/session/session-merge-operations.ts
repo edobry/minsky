@@ -13,6 +13,7 @@
 
 import { log } from "@minsky/shared/logger";
 import { ValidationError, getLoggableErrorSummary } from "../errors/index";
+import { readConfiguredAnthropicApiKey } from "../credentials/anthropic-api-key";
 import { type SessionProviderInterface } from "./types";
 import { resolveSessionByIdOrTask } from "./resolve-session-by-id-or-task";
 import {
@@ -735,10 +736,7 @@ export async function mergeSessionPr(
             const transcript = await transcriptService.getTranscript(conversationId);
             if (transcript && transcript.length > 0) {
               const judgingCfg = getConfiguration() as ResolvedConfig;
-              const anthropicKey = (
-                judgingCfg as { ai?: { providers?: { anthropic?: { apiKey?: string } } } }
-              ).ai?.providers?.anthropic?.apiKey;
-              if (anthropicKey) {
+              if (readConfiguredAnthropicApiKey()) {
                 const completionService = createCompletionService(judgingCfg);
                 const judge = new AuthorshipJudge(completionService);
                 const judgment = await judge.evaluateTranscript(transcript, {

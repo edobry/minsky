@@ -519,7 +519,9 @@ terminal, and exits non-zero when the prompt is refused or the key fails its che
 Settings → Credentials page is the same operation with a form.
 
 `config credentials remove <provider>` also unsets the other settings that supply the same key, such
-as `apiKeyFile`, and names them. It does not delete a key file.
+as `apiKeyFile`, and names them. It does not delete a key file. It also does not delete the backups
+of the configuration file (`config.yaml.backup*`, beside it): they hold earlier versions and can
+still hold the removed value, so the command names them for you to delete if no copy should remain.
 
 ### An agent that needs a credential it cannot read
 
