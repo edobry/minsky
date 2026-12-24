@@ -51,6 +51,8 @@ const REFUSED = "Minsky: a new version was refused";
 const UNSIGNED = "Minsky: a commit of Minsky-Infra was refused";
 /** Flux's reason for a commit whose signature it does not accept. */
 const BAD_SIGNATURE = "InvalidCommitSignature";
+/** Flux's reasons for not having verified a commit: its signature, or a key list it cannot read. */
+const UNVERIFIED = [BAD_SIGNATURE, "VerificationError"];
 const BY_HAND = "Minsky: the cluster was changed by hand";
 const AGAIN = "Minsky: the cluster follows Minsky-Infra again";
 
@@ -218,14 +220,16 @@ function refusedVersions(step: string, workloads: Thing[]): string[] {
  * keys that it cannot read. Flux takes only commits signed with a key in that list, and says
  * either in the repository's condition SourceVerified.
  */
-function unverified(source: Thing): Finding | undefined {
+function unverified(source: Thing, applied: string | undefined): Finding | undefined {
   const verified = condition(source, "SourceVerified");
   const ready = condition(source, "Ready");
   // Flux takes its own verdict away while it checks again. Ready carries the reason meanwhile.
-  const fromReady = ready?.status === "False" && ready.reason === BAD_SIGNATURE ? ready : undefined;
+  const fromReady =
+    ready?.status === "False" && UNVERIFIED.includes(ready.reason ?? "") ? ready : undefined;
   const verdict = verified?.status === "False" ? verified : fromReady;
   if (!verdict) return undefined;
-  const runs = `The cluster runs ${short(source.status?.artifact?.revision)}.`;
+  // What the last step applied runs. What was fetched last may never have come up.
+  const runs = `The cluster runs ${short(applied)}.`;
   if (verdict.reason !== BAD_SIGNATURE)
     return {
       key: "trusted-keys",
@@ -319,7 +323,7 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
   const fetched = source.status?.artifact?.revision;
   const fetching = condition(source, "Ready");
   // A refused signature is its own problem and is said at once: one cause, one message.
-  const refusal = unverified(source);
+  const refusal = unverified(source, limits.at(-1)?.step.status?.lastAppliedRevision);
   if (refusal) findings.push(refusal);
   else if (fetching?.status !== "True")
     findings.push({

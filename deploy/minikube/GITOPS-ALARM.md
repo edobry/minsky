@@ -48,7 +48,11 @@ Counted from the moment something breaks, on a Mac that stays awake.
 - A commit that Flux refuses because of its signature is reported the same way: Flux says so at
   its next look at the repository, which is 5 minutes after the push at the latest, and then the
   job wants to see it five times in a row. It does not wait the 95 minutes, because Flux has given
-  its reason and nothing will change by itself.
+  its reason and nothing will change by itself. Measured in a test cluster where Flux looked every
+  30 seconds and the job every 20: the message came 130 seconds after the unsigned push, 46 until
+  the job first saw the refusal and 80 for the four looks after it. With the real times that is
+  10 minutes at most: up to 5 until Flux looks, up to one until the job looks, and four more
+  looks a minute apart. The real times themselves were not run.
 - 30 and 65 minutes are the steps' own limits: a trial ends after 28 minutes at the latest, and
   the Reviewer may take 35 minutes to finish a review before it stops.
 - 95 minutes is both together. Before that no commit could have been taken over anyway.
@@ -62,8 +66,10 @@ Minsky-Infra that was tried and that runs.
 only if it was signed with a key in its own list, the Secret `trusted-keys`; that key is on the
 Mac. A merge or an edit made on GitHub, or a push from a clone without the key, is refused, and
 what runs keeps running. The message is titled "a commit of Minsky-Infra was refused" and names
-the refused commit, the commit that runs, and what Flux said. A signed commit on top from the Mac
-ends it. The job reads this from the condition `SourceVerified` of `infra`. If the list itself is
+the refused commit, the commit that runs (the one the services last took over), and what Flux
+said, for example `InvalidCommitSignature: signature verification of commit '...' failed:
+unsupported signature type: empty` for a commit without any signature. A signed commit on top
+from the Mac ends it. The job reads this from the condition `SourceVerified` of `infra`. If the list itself is
 missing, the message says that instead.
 
 ## Once per problem

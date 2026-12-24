@@ -161,6 +161,8 @@ const KEY_EXPIRED = cluster({
 const UNSIGNED = "Minsky: a commit of Minsky-Infra was refused";
 /** Flux's reason for a commit whose signature it does not accept. */
 const BAD_SIGNATURE = "InvalidCommitSignature";
+/** Flux's reason when it cannot read its list of trusted keys. */
+const KEY_LIST_UNREAD = "VerificationError";
 const commitIn = (revision: string) => revision.split(":").at(-1) ?? revision;
 /** What Flux says about a commit it refuses, as source-controller 1.10.3 words it. */
 const refusalOf = (revision: string) => ({
@@ -181,11 +183,11 @@ const unsigned = (revision: string, verdictOnlyInReady = false) =>
 const KEY_LIST_MISSING = cluster({
   source: source({
     conditions: [
-      { type: "Ready", status: "False", reason: "VerificationError" },
+      { type: "Ready", status: "False", reason: KEY_LIST_UNREAD },
       {
         type: "SourceVerified",
         status: "False",
-        reason: "VerificationError",
+        reason: KEY_LIST_UNREAD,
         message: 'public keys secret error: secrets "trusted-keys" not found',
       },
     ],
@@ -442,6 +444,34 @@ describe("a commit is refused because of its signature", () => {
     expect(text(state)).toContain('secrets "trusted-keys" not found');
     expect(text(state)).not.toContain("cannot fetch");
     expect(looks(FOLLOWING, 0, 900, KEY_LIST_MISSING).outbox).toHaveLength(1);
+  });
+
+  test("it names the commit that runs, not the one fetched last, when that never came up", () => {
+    // B was signed and fetched, and failed behind its trial. Then C arrived without a signature.
+    const stuck = cluster({
+      source: source({
+        artifact: { revision: B },
+        conditions: [{ type: "SourceVerified", ...refusalOf(C) }],
+      }),
+      trial: step("trial", { lastAppliedRevision: B, lastAttemptedRevision: B }),
+      services: step("services", {
+        ...ready("False", UNHEALTHY, "timeout waiting for: [Deployment/reviewer]"),
+        lastAttemptedRevision: B,
+      }),
+    });
+    const said = looks(FOLLOWING, 0, 5, stuck).outbox.find((one) => one.title === UNSIGNED);
+    expect(said?.message).toContain("Flux refused commit ccccccccc");
+    expect(said?.message).toContain("The cluster runs aaaaaaaaa.");
+  });
+
+  test("a key list that cannot be read is told from an expired key when only Ready says so", () => {
+    const inReadyOnly = cluster({
+      source: source(ready("False", KEY_LIST_UNREAD, "public keys secret error: not found")),
+    });
+    const state = looks(FOLLOWING, 0, 5, inReadyOnly);
+    expect(titles(state)).toEqual([NOT_FOLLOWING]);
+    expect(text(state)).toContain("cannot check who signed the commits of Minsky-Infra");
+    expect(text(state)).not.toContain("may have expired");
   });
 
   test("a pause says nothing about it", () => {
