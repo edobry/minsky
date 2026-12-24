@@ -150,6 +150,50 @@ docker image inspect --format='{{.Id}}' minsky-db:TAG minsky-reviewer:TAG minsky
 A missing one can be given again with `docker tag IMAGE NAME`, as long as Docker still has the
 image.
 
+## Old images in the cluster
+
+The cluster keeps its images on Docker's disk, and every new version of a service adds one.
+
+- **Images that `install` brought in stay.** They exist only on this Mac, and their pods cannot
+  fetch them again. `install` marks them in the node as pinned, and then the cluster removes them
+  neither for their age nor because the disk is full, also when their pod is off. Each one stays
+  until the cluster is removed.
+- **Every other image goes when no pod has used it for a day.** Published versions of the Reviewer
+  and Ops are fetched again when a pod needs them. So going back to a version that is older than a
+  day needs the network, and its tag must still be in the registry.
+
+The day starts again whenever the cluster or its kubelet (the program that runs the pods)
+restarts. On a Mac or a Docker that restarts every day, nothing goes.
+
+A new cluster does this from the start. **A cluster that exists is not changed by itself:** a
+repeated `install` marks the images and leaves the kubelet alone. Turn the rule on with:
+
+```bash
+bun install.ts install --remove-old-images             # shows the plan
+bun install.ts install --remove-old-images --execute
+```
+
+Give it the same other options as at the installation, above all the three images. It restarts the
+kubelet, but neither the node nor any pod. In a test the kubelet was away for less than a tenth of
+a second, no container restarted and the database stayed reachable.
+
+What the cluster has, and what is pinned:
+
+```bash
+docker exec local-minsky crictl images -o json | jq -r '.images[] | [.pinned, .repoTags[]] | @tsv'
+```
+
+To turn the rule off again, delete the file and set the age back to `0s`:
+
+```bash
+docker exec local-minsky sh -ec 'rm /etc/systemd/system/kubelet.service.d/30-old-images.conf
+  sed -i "s/^imageMaximumGCAge: .*/imageMaximumGCAge: 0s/" /var/lib/kubelet/config.yaml
+  systemctl daemon-reload; systemctl restart kubelet'
+```
+
+`docker exec local-minsky crictl rmi` and `deploy.ts` also remove pinned images when they are told
+to. The mark binds only the cluster's own cleaning.
+
 ## If the cluster's container is gone
 
 Docker keeps the database in the volume `local-minsky`, also when somebody deletes the container

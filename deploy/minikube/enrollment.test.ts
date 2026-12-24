@@ -51,6 +51,8 @@ for (const operation of ["link", "reconnect", "enroll", "verify", "revoke"]) {
       operation,
     ]);
     expect(c.image).toBe(image);
+    // The node may have dropped the image while the Reviewer was off.
+    expect(c.imagePullPolicy).toBe("IfNotPresent");
     expect(c.volumeMounts).toContainEqual({ name: "state", mountPath: "/state" });
     const references = c.env.filter((entry: { valueFrom?: unknown }) => entry.valueFrom);
     expect(references).toEqual(
