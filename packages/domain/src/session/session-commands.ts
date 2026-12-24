@@ -24,7 +24,8 @@ import {
 } from "../git/push-operations";
 import { checkFreshnessCas, cleanupFreshnessMarker } from "./freshness-marker";
 import {
-  computeCommitDeletionStats,
+  computePushDeletionStats,
+  type DeletingCommit,
   DEFAULT_MASS_DELETION_THRESHOLD,
 } from "../git/commit-deletion-stats";
 import {
@@ -641,11 +642,24 @@ async function hasUnpushedMerge(
   }
 }
 
+const NAMED_COMMITS_LIMIT = 5;
+
+/** Names the unpushed commits behind a refusal: the newest one may not be among them. */
+function describeDeletingCommits(commits: DeletingCommit[]): string {
+  if (commits.length === 0) return "";
+  const named = commits
+    .slice(0, NAMED_COMMITS_LIMIT)
+    .map(({ hash, subject, deletionCount }) => `${hash} "${subject}" (${deletionCount} file(s))`);
+  const more = commits.length - named.length;
+  return `Deleted by unpushed commit(s): ${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}. `;
+}
+
 /**
- * The mass-deletion gate (mt#3021): refuses to push a HEAD commit that deletes more than
- * `DEFAULT_MASS_DELETION_THRESHOLD` files of its first parent, unless an override reason is given,
- * which is then recorded. Asked before every push `sessionCommit` makes, so that a second call
- * cannot push what the first one refused (mt#6360).
+ * The mass-deletion gate (mt#3021): refuses a push that would delete more than
+ * `DEFAULT_MASS_DELETION_THRESHOLD` files, unless an override reason is given, which is then
+ * recorded. Asked before every push `sessionCommit` makes, and about every commit that push would
+ * send, so that a second call cannot push what the first one refused: neither on a clean tree
+ * (mt#6360) nor with one more commit (mt#6371).
  */
 async function assertDeletionAllowedForPush(
   gitService: Pick<GitServiceInterface, "execInRepository">,
@@ -658,15 +672,16 @@ async function assertDeletionAllowedForPush(
     taskId?: string;
   }
 ): Promise<void> {
-  const deletionStats = await computeCommitDeletionStats(gitService, workdir);
-  if (!deletionStats || deletionStats.deletionCount <= DEFAULT_MASS_DELETION_THRESHOLD) return;
+  const deletionStats = await computePushDeletionStats(gitService, workdir);
+  if (deletionStats.deletionCount <= DEFAULT_MASS_DELETION_THRESHOLD) return;
 
   const override = resolveDestructiveOverride(context.overrideReason);
   if (!isValidDestructiveOverride(override)) {
     throw new MassDeletionGuardError(
       `session_commit: staged delta deletes ${deletionStats.deletionCount} tracked file(s), ` +
         `exceeding the mass-deletion sanity threshold (${DEFAULT_MASS_DELETION_THRESHOLD}). ` +
-        `The commit has landed LOCALLY but was NOT pushed. Sample of deleted paths: ` +
+        `The commit has landed LOCALLY but was NOT pushed. ` +
+        `${describeDeletingCommits(deletionStats.deletingCommits)}Sample of deleted paths: ` +
         `${deletionStats.sampleDeletedPaths.slice(0, 10).join(", ")}` +
         `${deletionStats.sampleDeletedPaths.length > 10 ? ", ..." : ""}. ` +
         `If this deletion is intentional, retry with overrideReason set to a ` +
@@ -683,6 +698,7 @@ async function assertDeletionAllowedForPush(
       deletionCount: deletionStats.deletionCount,
       threshold: DEFAULT_MASS_DELETION_THRESHOLD,
       sampleDeletedPaths: deletionStats.sampleDeletedPaths,
+      deletingCommits: deletionStats.deletingCommits.slice(0, NAMED_COMMITS_LIMIT),
       commitHash: context.commitHash,
     },
     persistenceProvider: context.persistenceProvider,
@@ -1059,8 +1075,7 @@ export async function sessionCommit(
       // time" design decision, gating here is what makes push-time placement
       // concrete for `sessionCommit`, which commits and pushes atomically in
       // one call (nothing below this point reaches `git push` unless this
-      // gate passes). See `computeCommitDeletionStats`'s doc comment for why
-      // the diff is against the first parent specifically.
+      // gate passes). `commit-deletion-stats.ts` says what is compared.
       await assertDeletionAllowedForPush(gitService, workdir, {
         overrideReason: params.overrideReason,
         commitHash: commitResult.commitHash,

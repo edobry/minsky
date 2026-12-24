@@ -27,9 +27,9 @@ import "reflect-metadata";
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
-import matter from "gray-matter";
 import { readTextFileSync } from "../src/utils/fs";
 import { checkDerivation } from "@minsky/domain/memory/validation";
+import { FrontMatterRefusedError, parseFrontMatter } from "@minsky/domain/text/front-matter";
 import type { MemoryServiceSurface, MemoryServiceDb } from "@minsky/domain/memory/memory-service";
 import type {
   MemoryType,
@@ -161,11 +161,13 @@ interface ParseError {
   reason: string;
 }
 
-function parseMemoryFile(fileContent: string): ParseResult | ParseError {
-  let parsed: ReturnType<typeof matter>;
+function parseMemoryFile(fileContent: string, filepath: string): ParseResult | ParseError {
+  let parsed: ReturnType<typeof parseFrontMatter>;
   try {
-    parsed = matter(fileContent);
+    parsed = parseFrontMatter(fileContent, filepath);
   } catch (err) {
+    // Not a skip: the run ends with an error that names the file.
+    if (err instanceof FrontMatterRefusedError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, reason: `YAML parse error: ${msg.split("\n")[0] ?? msg}` };
   }
@@ -312,7 +314,13 @@ export async function runImport(
     }
 
     // Parse frontmatter
-    const parseResult = parseMemoryFile(fileContent);
+    let parseResult: ParseResult | ParseError;
+    try {
+      parseResult = parseMemoryFile(fileContent, filepath);
+    } catch (err) {
+      report.errors.push({ file: filename, error: String(err) });
+      continue;
+    }
     if (!parseResult.ok) {
       report.skipped.push({ file: filename, reason: parseResult.reason });
       continue;

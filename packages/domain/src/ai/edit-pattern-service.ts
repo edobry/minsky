@@ -8,7 +8,8 @@
  * Used by both session edit tools and task edit tools (via the MCP adapters).
  */
 import { EnhancedAICompletionService } from "./enhanced-completion-service";
-import { DefaultAICompletionService } from "./completion-service";
+import { DefaultAICompletionService, type AICompletionServiceDeps } from "./completion-service";
+import { toEditProviderUnavailableError, type EditSurface } from "./edit-provider-unavailable";
 import { IntelligentRetryService } from "./intelligent-retry-service";
 import { RateLimitError, AuthenticationError, ServerError } from "./enhanced-error-types";
 import { first } from "@minsky/shared/array-safety";
@@ -36,6 +37,10 @@ export async function applyEditPattern(
   instruction?: string,
   dependencies?: {
     config?: Configuration;
+    /** Which tool is asking: it decides what the no-provider error offers instead. */
+    surface?: EditSurface;
+    /** Stands in for the AI SDK in a test. */
+    completion?: Partial<AICompletionServiceDeps>;
   }
 ): Promise<string> {
   // Get AI configuration (use injected config or fallback to global)
@@ -87,9 +92,10 @@ export async function applyEditPattern(
   }
 
   // Create enhanced AI completion service with retry logic and circuit breaker
-  const defaultCompletionService = new DefaultAICompletionService({
-    loadConfiguration: () => Promise.resolve({ resolved: config }),
-  });
+  const defaultCompletionService = new DefaultAICompletionService(
+    { loadConfiguration: () => Promise.resolve({ resolved: config }) },
+    dependencies?.completion
+  );
   const retryService = new IntelligentRetryService();
   const completionService = new EnhancedAICompletionService(defaultCompletionService, retryService);
 
@@ -173,7 +179,15 @@ Instructions:
     return result;
   } catch (error) {
     const context = getAIErrorLogContext(error, provider);
-    if (error instanceof RateLimitError) {
+    const unavailable = toEditProviderUnavailableError(
+      error,
+      getLoggableProvider(provider),
+      dependencies?.surface ?? "file-edit"
+    );
+    if (unavailable) {
+      log.error("Edit provider unavailable", context);
+      throw unavailable;
+    } else if (error instanceof RateLimitError) {
       log.warn("Rate limit encountered", context);
       // Use the enhanced user-friendly message
       throw new Error(error.getUserFriendlyMessage());

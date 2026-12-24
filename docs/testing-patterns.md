@@ -576,6 +576,41 @@ group kill would signal the runner's own group. The leaf-first budget ordering a
 observed chain instead. A grandchild spawned by something other than these runners is not
 covered.
 
+## A run fails when it leaves too much in the temp folder
+
+`bun run test:hooks`, `bun run test:components`, `bun run test:sharded` and
+`bun scripts/run-tests-gated.ts` fail when their tests leave more than 100 KB or more than 10 folders
+in the temp folder. The message names each folder, its size and the test file that was running when
+the folder was made. The code is `scripts/lib/temp-leftovers.ts`.
+
+**Why these numbers.** In an empty temp folder a clean hook suite left nothing, and a clean full main
+suite left 4 entries with 3 KB in them. The leak that led to this check left about 10 MB per folder,
+and 160 GB in two days, because nothing looked.
+
+**How a run knows its own folders.** Other programs and other runs use the same temp folder, so new
+names there say nothing about who made them. `tests/setup.ts` therefore notes every folder that a
+test process makes with `mkdtemp`, in a file that belongs to the run
+(`MINSKY_TEST_TEMP_LEDGER`, set by the runner). Such a name is random and never one that exists. At
+the end the runner looks which of those folders still exist. So several runs at once do not disturb each
+other, and the check works the same way here and in CI. It is on in both, because a leak that is
+merged reaches every machine.
+
+**To repair a failure**, remove the folder in `afterEach` or `finally`, and first wait for the child
+processes that use it: one that is still running can make the folder again. Give a child with a home
+folder of its own the environment from `src/utils/test-utils/private-home.ts`.
+
+**What the check does not see:**
+
+- A run that is killed, also with Ctrl-C: it never gets to the look. It leaves the runner's own
+  folders (`test-temp-ledger-*`, and `run-tests-sharded-*` or `bun-run-report-*`), one
+  `minsky-test-state-*` for each test process, and the folders of the cases that were running.
+- A folder that a child process made for itself, unless the child loads `tests/setup.ts` too.
+- A file or folder that a test made without `mkdtemp`, under a name of its own choice.
+- What a child writes after the run has ended.
+- A plain `bun test <path>` or `bun run test`, which have no runner that looks.
+
+To see everything a run leaves, give it an empty temp folder: `TMPDIR=$(mktemp -d) <command>`.
+
 ## A path given to `bun test` needs its leading `./`
 
 The runners start `bun test` with `./<path>` for every file. **The leading `./` is not style**, and

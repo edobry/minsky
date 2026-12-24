@@ -2,7 +2,7 @@ import { describe, test, expect, beforeEach } from "bun:test";
 import { RuleService } from "./rules";
 import type { RuleFormat } from "./rules";
 import path from "path";
-import matter from "gray-matter";
+import { stringifyFrontMatter } from "./text/front-matter";
 import { createMockFilesystem } from "../../../src/utils/test-utils/filesystem/mock-filesystem";
 import { RULES_TEST_PATTERNS } from "../../../src/utils/test-utils/test-constants";
 import { first } from "@minsky/shared/array-safety";
@@ -25,7 +25,7 @@ describe("RuleService", () => {
   ): Promise<string> {
     const dir = format === "cursor" ? cursorRulesDir : genericRulesDir;
     const filePath = path.join(dir, `${id}.mdc`);
-    const fileContent = matter.stringify(content, meta);
+    const fileContent = stringifyFrontMatter(content, meta, "a made-up rule");
 
     // Create directory structure in mock filesystem
     mockFs.ensureDirectoryExists(dir);

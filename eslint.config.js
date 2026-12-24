@@ -38,9 +38,11 @@ import noNodeImportInCockpitWeb from "./eslint-rules/no-node-import-in-cockpit-w
 import requireRegisteredCockpitLoop from "./eslint-rules/require-registered-cockpit-loop.js";
 import requireIsolatedServiceStart from "./eslint-rules/require-isolated-service-start.js";
 import noSilentCatch from "./eslint-rules/no-silent-catch.js";
+import noDirectFrontMatterImport from "./eslint-rules/no-direct-front-matter-import.js";
 import preferLoggableErrorSummary from "./eslint-rules/prefer-loggable-error-summary.js";
 import requireSubprocessNetworkTimeout from "./eslint-rules/require-subprocess-network-timeout.js";
 import noSpyPatching from "./eslint-rules/no-spy-patching.js";
+import noRealTimeVerdict from "./eslint-rules/no-real-time-verdict.js";
 import noDbCallInLoop from "./eslint-rules/no-db-call-in-loop.js";
 import noUnguardedBulkUpsert from "./eslint-rules/no-unguarded-bulk-upsert.js";
 
@@ -221,6 +223,8 @@ const TSX_CUSTOM_PLUGIN = {
     "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
     "no-spy-patching": noSpyPatching,
     "no-skipped-tests": noSkippedTests,
+    "no-real-time-verdict": noRealTimeVerdict,
+    "no-direct-front-matter-import": noDirectFrontMatterImport,
   },
 };
 
@@ -365,8 +369,10 @@ export default [
           "prefer-loggable-error-summary": preferLoggableErrorSummary,
           "require-subprocess-network-timeout": requireSubprocessNetworkTimeout,
           "no-spy-patching": noSpyPatching,
+          "no-real-time-verdict": noRealTimeVerdict,
           "no-db-call-in-loop": noDbCallInLoop,
           "no-unguarded-bulk-upsert": noUnguardedBulkUpsert,
+          "no-direct-front-matter-import": noDirectFrontMatterImport,
         },
       },
     },
@@ -385,6 +391,9 @@ export default [
       // === VARIABLE NAMING RULES ===
       "custom/no-non-ascii-identifiers": "error", // Prevents non-ASCII characters in identifier names (enforces ensure-ascii-code-symbols rule)
       "custom/no-underscore-prefix-mismatch": "error", // Prevents underscore prefix declaration/usage mismatches
+
+      // === FRONT MATTER (mt#6372) ===
+      "custom/no-direct-front-matter-import": "error", // gray-matter can run the text it parses
 
       // === LOGGING DISCIPLINE (mt#1960) ===
       // Prevents raw `console.*` calls; route through the structured logger.
@@ -934,35 +943,38 @@ export default [
     settings: { "import/resolver": { typescript: true, node: true } },
   },
   {
-    // The domain modules the compile loads may import only what `packages/domain/package.json`
-    // declares. `compile-declared-imports.test.js` fails when the compile loads a module that
-    // these two lists leave out.
+    // The domain package's modules may import only what `packages/domain/package.json` declares.
+    // `compile-declared-imports.test.js` fails when the compile loads a module that this list and
+    // the shared one above leave out.
     // Without an install, Bun fetches the newest version of an undeclared package instead of the
     // one in `bun.lock`, and an undeclared `js-yaml` rewrote 30 generated files that way
     // (mt#6358).
-    files: [
-      "packages/domain/src/compile/**/*.ts",
-      "packages/domain/src/rules/**/*.ts",
-      "packages/domain/src/definitions/**/*.ts",
-      "packages/domain/src/errors/**/*.ts",
-      "packages/domain/src/schemas/error.ts",
-      "packages/domain/src/configuration/parse-config-text.ts",
-      "packages/domain/src/configuration/sources/local-files.ts",
-      "packages/domain/src/utils/git-exec.ts",
-      "packages/domain/src/utils/logger.ts",
-      "packages/domain/src/workspace.ts",
-    ],
-    ignores: ["**/*.test.ts"],
+    // The rule passes over `import type`, which is erased before anything runs.
+    files: ["packages/domain/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+    ignores: ["**/*.test.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+    // Registered above for `.ts` and `.js` only.
+    plugins: { import: importPlugin },
     rules: {
       "import/no-extraneous-dependencies": [
         "error",
-        // Resolved from this file, so that the folder linted from does not matter.
-        { packageDir: [fileURLToPath(new URL("./packages/domain", import.meta.url))] },
+        {
+          // Resolved from this file, so that the folder linted from does not matter.
+          packageDir: [fileURLToPath(new URL("./packages/domain", import.meta.url))],
+          // A production install leaves devDependencies out, so only `import type` may name one,
+          // except in a test harness. Absolute, so that a dot folder above the checkout matches.
+          devDependencies: [
+            fileURLToPath(new URL("./packages/domain/src/**/*.harness.ts", import.meta.url)),
+          ],
+        },
       ],
       // The rule above passes over a name that resolves to nothing: this one reports it.
       "import/no-unresolved": ["error", { commonjs: true }],
     },
-    settings: { "import/resolver": { typescript: true, node: true } },
+    settings: {
+      "import/resolver": { typescript: true, node: true },
+      // Built into the Bun runtime. ESLint runs under Node, which does not know them.
+      "import/core-modules": ["bun", "bun:sqlite", "bun:test"],
+    },
   },
   {
     files: ["src/utils/logger.ts"],
@@ -1021,6 +1033,7 @@ export default [
       custom: TSX_CUSTOM_PLUGIN,
     },
     rules: {
+      "custom/no-direct-front-matter-import": "error",
       "custom/no-raw-console": [
         "error",
         {
@@ -1190,6 +1203,7 @@ export default [
     files: ["**/*.{test,spec}.{js,jsx,ts,tsx}"],
     rules: {
       "custom/no-skipped-tests": "error", // Prevent .skip() and .todo() in test files (mt#1151)
+      "custom/no-real-time-verdict": "error", // No result that depends on machine speed (mt#6331)
     },
   },
   // === no-spy-patching — TSX/JSX test-file coverage parity (mt#3565 PR #2608 R1) ===

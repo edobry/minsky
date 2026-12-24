@@ -19,8 +19,9 @@
 !.minsky/config.yaml
 # The sources of the hooks and skills the asset staging embeds. The build generates
 # .claude/hooks and .claude/skills from them itself; those folders are not admitted.
-# Of the hooks only the embedded ones (BASELINE_INSTALL_FILES), by name: tests under src/
-# import from .minsky/hooks, and the native compile type-checks every file they reach.
+# Of the hooks only the embedded ones (BASELINE_INSTALL_FILES), by name: the server's source
+# reaches the rest (src/domain/calibration/swept-entries.ts, through scripts/lib/), and the
+# native compile type-checks every hook source it finds there.
 !.minsky/hooks/record-conversation-run-state.ts
 !.minsky/hooks/transcript-ingest-on-session-end.ts
 !.minsky/hooks/types.ts

@@ -91,6 +91,16 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     )
   ),
   entry(
+    "no-real-time-verdict",
+    { rules: ["testing-standards", "eslint-custom-rules"] },
+    custom(
+      "no-real-time-verdict",
+      "error",
+      "In *.test.* and *.spec.* files, errors on a lower bound on a count or an expected call after a fixed real wait, on a connection cut after one, and on real elapsed time limited to under a second",
+      "a short limit handed to the code under test, a wait in another file, and an exact claim after a fixed wait"
+    )
+  ),
+  entry(
     "testing-boundaries",
     { rules: ["testing-boundaries"] },
     custom(
@@ -320,6 +330,16 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
       "prefer-loggable-error-summary",
       "error",
       "Errors on logging a caught error as bare err.message, which drops its cause; tests/fixtures/ and eslint-rules/ are exempt"
+    )
+  ),
+  entry(
+    "direct-front-matter-import",
+    CUSTOM_RULE_DOC,
+    custom(
+      "no-direct-front-matter-import",
+      "error",
+      "Errors on an import of gray-matter outside the front-matter wrapper, which reads YAML only",
+      "a specifier built at run time; .mjs and .cjs files; packages that bring gray-matter in themselves"
     )
   ),
   entry(

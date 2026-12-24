@@ -1,6 +1,8 @@
 /* eslint-disable custom/no-real-fs-in-tests -- real git repos are required to exercise diff/name-status semantics */
 /**
- * Tests for computeCommitDeletionStats (mt#3021 SC3).
+ * Tests for computePushDeletionStats (mt#3021 SC3, mt#6371). The repositories here have no remote,
+ * so every commit is judged; what is compared when there is one is tested through the gate, in
+ * `session-commit-resume-gate.test.ts`.
  *
  * Uses real temp git repos (same idiom as merge-simulation.test.ts /
  * merge-abort.integration.test.ts) since the invariant under test is git's
@@ -12,10 +14,7 @@ import { mkdtemp, rm, writeFile, unlink } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import { execFileSync } from "child_process";
-import {
-  computeCommitDeletionStats,
-  DEFAULT_MASS_DELETION_THRESHOLD,
-} from "./commit-deletion-stats";
+import { computePushDeletionStats, DEFAULT_MASS_DELETION_THRESHOLD } from "./commit-deletion-stats";
 
 const gitEnv = (cwd: string) => ({
   ...process.env,
@@ -27,7 +26,7 @@ function git(cwd: string, ...args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore", env: gitEnv(cwd) });
 }
 
-/** Minimal GitServiceInterface slice computeCommitDeletionStats needs. */
+/** Minimal GitServiceInterface slice computePushDeletionStats needs. */
 function realExecInRepository(repo: string) {
   return {
     execInRepository: async (workdir: string, command: string): Promise<string> => {
@@ -54,17 +53,18 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-describe("computeCommitDeletionStats", () => {
-  it("returns null for a root commit (no parent to diff against)", async () => {
+describe("computePushDeletionStats", () => {
+  it("counts nothing for a root commit", async () => {
     await writeFile(join(dir, "a.txt"), "a");
     git(dir, "add", "a.txt");
     git(dir, "commit", "-m", "root commit");
 
-    const result = await computeCommitDeletionStats(realExecInRepository(dir), dir);
-    expect(result).toBeNull();
+    const result = await computePushDeletionStats(realExecInRepository(dir), dir);
+    // Was null when only the first parent was compared: no parent is no longer a case of its own.
+    expect(result).toEqual({ deletionCount: 0, sampleDeletedPaths: [], deletingCommits: [] });
   });
 
-  it("counts deleted files (D name-status) relative to the first parent", async () => {
+  it("counts deleted files, not modified ones", async () => {
     await writeFile(join(dir, "keep.txt"), "keep");
     await writeFile(join(dir, "del1.txt"), "1");
     await writeFile(join(dir, "del2.txt"), "2");
@@ -77,7 +77,7 @@ describe("computeCommitDeletionStats", () => {
     git(dir, "add", "-A");
     git(dir, "commit", "-m", "delete two files, modify one");
 
-    const result = await computeCommitDeletionStats(realExecInRepository(dir), dir);
+    const result = await computePushDeletionStats(realExecInRepository(dir), dir);
     expect(result).not.toBeNull();
     expect(result?.deletionCount).toBe(2);
     expect(result?.sampleDeletedPaths.sort()).toEqual(["del1.txt", "del2.txt"]);
@@ -97,7 +97,7 @@ describe("computeCommitDeletionStats", () => {
     });
     git(dir, "commit", "-m", "rename file");
 
-    const result = await computeCommitDeletionStats(realExecInRepository(dir), dir);
+    const result = await computePushDeletionStats(realExecInRepository(dir), dir);
     expect(result).not.toBeNull();
     expect(result?.deletionCount).toBe(0);
   });
@@ -115,7 +115,7 @@ describe("computeCommitDeletionStats", () => {
     git(dir, "add", "-A");
     git(dir, "commit", "-m", "delete 5 of 10 files");
 
-    const result = await computeCommitDeletionStats(realExecInRepository(dir), dir);
+    const result = await computePushDeletionStats(realExecInRepository(dir), dir);
     expect(result?.deletionCount).toBe(5);
     expect(result?.deletionCount).toBeLessThan(DEFAULT_MASS_DELETION_THRESHOLD);
   });

@@ -6,7 +6,8 @@
  * summary. A test that only exercised the pipeline would have stayed green
  * throughout. These tests assert the caller exists and is bounded.
  */
-import { describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, test, expect } from "bun:test";
+import { clock, pass } from "../mcp/test-support/fake-clock";
 import { startConversationSummarySweeper, startConversationTitleSweeper } from "./sweepers";
 import {
   SummaryPipeline,
@@ -32,10 +33,13 @@ const EMPTY_RUN = {
   embeddingCallsMade: 0,
 };
 
-/** Wait for at least one interval tick to have fired and settled. */
+/** Let several intervals pass, on the clock the test moves. */
 async function waitForTick(intervalMs: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, intervalMs * 4));
+  await pass(intervalMs * 4);
 }
+
+beforeEach(() => clock.useFakeTimers());
+afterEach(() => clock.useRealTimers());
 
 describe("SummaryPipeline batching contract (mt#3441)", () => {
   test("is bounded by default, so a new caller inherits the safe shape", () => {
