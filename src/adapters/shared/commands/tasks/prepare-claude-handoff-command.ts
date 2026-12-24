@@ -181,8 +181,13 @@ export function createPrepareClaudeHandoffCommand(
             noStatusUpdate: true,
             callerDir: sessionStartCallerDir(context),
           });
-          // Carry the structured install outcome; never discard a failed install.
-          return { sessionId: started.sessionId, dependencies: started.dependencies };
+          // Carry the structured install outcome; never discard a failed install. The same for
+          // the compile of the new workspace: its warning, or its "skipped", is on the result.
+          return {
+            sessionId: started.sessionId,
+            dependencies: started.dependencies,
+            compile: started.compile,
+          };
         },
         workspaceReady: async (dir) => {
           const { existsSync } = await import("fs");

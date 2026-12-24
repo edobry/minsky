@@ -364,6 +364,32 @@ describe("title and task of the session (mt#5897)", () => {
     expect(result["waitNext"]).toContain("run_in_background:true");
   });
 
+  for (const draft of [false, true]) {
+    test(`carries the compile warning of its update on the result (draft: ${draft})`, async () => {
+      const compile = {
+        status: "failed",
+        warning: "Generating the files compiled from .minsky/ failed. made-up detail",
+      };
+      const createPr = (async () => ({
+        prBranch: "task/mt-1",
+        url: "https://example.test/pull/1",
+        compile,
+      })) as unknown as Parameters<typeof executeSessionPrCreate>[3];
+
+      const result = await executeSessionPrCreate(
+        depsWithSession(ofTask1),
+        { ...params("foo"), ...(draft ? { draft, draftReason: "asked for in the test" } : {}) },
+        mcpContext,
+        createPr,
+        recorder().logger
+      );
+
+      expect(result["success"]).toBe(true);
+      expect(result["url"]).toBe("https://example.test/pull/1");
+      expect(result["compile"]).toEqual(compile);
+    });
+  }
+
   test("builds the title without a task and logs why when the session cannot be resolved", async () => {
     const { titles, warnings, createPr, logger } = recorder();
     const deps = depsWithSession(async () => {

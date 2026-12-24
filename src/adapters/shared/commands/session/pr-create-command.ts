@@ -466,6 +466,9 @@ export async function executeSessionPrCreate(
       }
     );
 
+    // `rest` carries `compile` when the update inside the create compiled: what generating the
+    // files from `.minsky/` did, as on the result of `session_update`. A failed compile is a
+    // warning there, and the pull request is created all the same.
     const { prBranch: _prBranch, ...rest } = result as Record<string, unknown>;
     // The reviewer skips drafts, so a draft has nothing to be driven to.
     if (params.draft) return { success: true, ...rest };
