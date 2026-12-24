@@ -1,12 +1,14 @@
 /**
  * AsksPage — the decision inbox (/asks, mt#2882).
  *
- * Console altitude (/product-thinking): every pending ask is answerable FROM
- * THIS SURFACE — inline typed actions (the ask's own options, or
- * Approve/Deny) reuse the same resolve endpoint the
- * detail page drives, and a question answered in words links to its page; row expansion shows the full question + option
- * descriptions so the common decision needs no navigation. The
- * full context lives on /ask/:id (the "open" affordance per row).
+ * Console altitude (/product-thinking): an ask with lettered answers (its own
+ * options, or the two an approval or review has) is answerable FROM THIS
+ * SURFACE, through the same resolve endpoint the detail page drives; row
+ * expansion shows the full question + option descriptions so the common
+ * decision needs no navigation. Two kinds are finished on /ask/:id, which the
+ * row links to: a question answered in words, and a credential or App grant
+ * request (only Decline is offered here). The full context lives there too
+ * (the "open" affordance per row). Which is which: `answerModeFor`.
  *
  * Unit-of-work bundles (agent-inbox pattern, mt#2882): asks sharing kind +
  * work anchor (parentTaskId — mt#N / gh#N) render as ONE decision group with

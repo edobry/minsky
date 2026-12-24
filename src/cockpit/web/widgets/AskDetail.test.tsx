@@ -783,6 +783,17 @@ describe("AskDetail takes an answer in words (mt#6344)", () => {
     expect(send()).not.toBeNull();
   });
 
+  test("after Cancel, Tab from the field brings the send control back without an edit", () => {
+    renderAsk(baseAsk({ state: "routed" }));
+    write("Green.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.keyDown(field() as HTMLTextAreaElement, { key: "Tab", shiftKey: true });
+    expect(send()).toBeNull();
+    fireEvent.keyDown(field() as HTMLTextAreaElement, { key: "Tab" });
+    expect(send()).not.toBeNull();
+    expect(field()?.value).toBe("Green.");
+  });
+
   test.each<AskItem["kind"]>(["authorization.approve", "quality.review"])(
     "a %s question without options keeps its two answers and has no text field",
     (kind) => {

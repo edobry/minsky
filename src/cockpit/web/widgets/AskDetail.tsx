@@ -648,6 +648,11 @@ function AskWordsAnswer({
           // 16px on a narrow screen, so a phone does not zoom in on focus.
           className="mt-1 min-h-24 text-base font-normal sm:text-sm"
           onClick={() => setSetAside(false)}
+          // The keyboard's way back after Cancel: Tab onward shows the send
+          // step before focus moves, so focus lands on it.
+          onKeyDown={(event) => {
+            if (event.key === "Tab" && !event.shiftKey) setSetAside(false);
+          }}
           onChange={(event) => {
             setWords(event.target.value);
             setSetAside(false);
