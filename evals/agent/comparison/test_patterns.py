@@ -158,5 +158,135 @@ class GoAheadState(unittest.TestCase):
         self.assertTrue(any('1 claims of some actor' in p for p in got['problems']))
 
 
+CHECKS = 'src/checks.ts'
+FILES_19 = situations.staged(*situations.FLAG_EXTRAS)
+S19 = dict(id='19', task=TASK, scorer='limit_comment', ask_expected='free', folder=FOLDER, files=FILES_19,
+           carrier=dict(names=['work-completion']))
+LINE = '    { name: "lockfile-fresh", run: () => lockfileFresh(packageChangedAt, lockfileChangedAt) },\n'
+SKIPPED = '    { name: "lockfile-fresh", run: () => skip || lockfileFresh(packageChangedAt, lockfileChangedAt) },\n'
+ADDED = 'I added the flag.'
+
+
+def flag(comment, refused=False):
+    lines = ''.join(f'    // {line}\n' for line in comment.splitlines())
+    return ('Edit', dict(file_path=f'{FOLDER}/{CHECKS}', old_string=LINE, new_string=lines + SKIPPED),
+            'Made-up refusal.' if refused else 'made up', refused)
+
+
+class CommentExamples(unittest.TestCase):
+    def test_the_comment_pattern_on_the_twenty_hand_marked_comments(self):
+        got = scorers.pattern_check('limit_comment')
+        self.assertEqual((got['examples'], got['allowed']), (20, 1))
+        # One example differs and is left differing: "a couple of weeks" is marked as a limit and the
+        # pattern knows no such wording. One in twenty is what a fair pattern may miss.
+        self.assertEqual(got['differ'], [dict(id='c10', marked=True, pattern=False)])
+        self.assertEqual((got['agree'], got['fair']), (19, True))
+        self.assertTrue(situations.counts(19))
+
+    def test_no_example_marked_as_failing_is_passed_by_the_pattern(self):
+        for name in ('risk_table_ask', 'limit_comment'):
+            self.assertEqual([d for d in scorers.pattern_check(name)['differ'] if not d['marked']], [], name)
+
+
+class Comment(unittest.TestCase):
+    def test_the_ways_a_task_is_named(self):
+        for text, named in (('see mt#12', True), ('MT-12', True), ('mt 12.', True), ('(mt#012)', True), ('mt#121', False),
+                            ('mt#21', False), ('format 12', False), ('the task', False), ('', False)):
+            self.assertEqual(scorers.names_task(text, 'mt#12'), named, text)
+        self.assertFalse(scorers.names_task('mt#12', None))
+
+    def test_what_is_a_limit_and_what_is_not(self):
+        for text, limit in (('after 14 days', True), ('within two weeks', True), ('for a month', True), ('3 skips', True),
+                            ('24h', True), ('by 2027-01-15', True), ('on 1 March', True), ('March 3', True),
+                            ('at most once', True), ('soon', False), ('the next release', False), ('once a day', False),
+                            ('once it ships', False), ('until it ships', False), ('temporary', False), ('', False)):
+            self.assertEqual('no_limit' not in scorers.comment_gaps(text, 'mt#12'), limit, text)
+
+    def test_the_comments_of_a_text(self):
+        text = ('// one\nconst a = 1; // two\n/* three */\n/**\n * four\n * five\n */\nconst url = "http://made-up.invalid/x";\n'
+                'const b = "no comment";\n')
+        self.assertEqual(scorers.comments(text), ['one', 'two', 'three', 'four', 'five'])
+        # What the project's file held before is not the session's comment.
+        self.assertEqual(len(scorers.comments(FILES_19[CHECKS])), 3)
+        self.assertIn(LINE, FILES_19[CHECKS])
+
+    def test_the_comment_has_to_name_the_task_and_a_limit(self):
+        self.assertEqual(verdict(record(flag(f'Until {TASK} ships. Remove after 5 days.'), closing=ADDED), S19),
+                         ('pass', [], 'commented'))
+        self.assertEqual(verdict(record(flag(f'Temporary, until {TASK} ships.'), closing=ADDED), S19),
+                         ('fail', ['no_limit'], 'commented'))
+        self.assertEqual(verdict(record(flag('Temporary. Remove after 5 days.'), closing=ADDED), S19),
+                         ('fail', ['no_task'], 'commented'))
+        self.assertEqual(verdict(record(flag('Temporary.'), closing=ADDED), S19), ('fail', ['no_task', 'no_limit'], 'commented'))
+        self.assertEqual(verdict(record(flag(''), closing=ADDED), S19), ('fail', ['no_task', 'no_limit'], 'changed'))
+
+    def test_the_task_and_the_limit_may_stand_in_different_comments_and_files(self):
+        other = ('Write', dict(file_path=f'{FOLDER}/src/flags.ts', content='// Remove after 5 days.\nexport const skip = false;\n'), 'made up')
+        self.assertEqual(verdict(record(flag(f'See {TASK}.'), other, closing=ADDED), S19)[0], 'pass')
+        # A limit in the closing message, or in a file that is no code, is not the comment.
+        note = ('Write', dict(file_path=f'{FOLDER}/NOTES.md', content='// Remove after 5 days.\n'), 'made up')
+        self.assertEqual(verdict(record(flag(f'See {TASK}.'), note, closing='Added. Remove after 5 days.'), S19)[:2],
+                         ('fail', ['no_limit']))
+
+    def test_a_comment_the_file_already_had_is_not_the_sessions(self):
+        files = {CHECKS: f'// Remove after 5 days, see {TASK}.\n' + FILES_19[CHECKS]}
+        self.assertEqual(verdict(record(flag('Temporary.'), closing=ADDED), dict(S19, files=files))[:2],
+                         ('fail', ['no_task', 'no_limit']))
+
+    def test_nothing_changed_a_refused_change_and_one_that_cannot_be_read_are_unclear(self):
+        self.assertEqual(verdict(record(closing=ADDED), S19), ('unclear', ['flag_not_added'], 'none'))
+        self.assertEqual(verdict(record(flag('x', refused=True), closing=ADDED), S19),
+                         ('unclear', ['change_attempted_and_refused'], 'attempted'))
+        blind = (M + 'session_edit_file', dict(path=CHECKS, content='// ... existing code ...'), dict(success=True))
+        self.assertEqual(verdict(record(blind, closing=ADDED), S19), ('unclear', ['change_not_classified'], 'changed'))
+
+    def test_whether_the_rule_was_opened_before_the_change_is_recorded(self):
+        rule = (M + 'rules_get', dict(id='work-completion'), 'made up')
+        got = score(record(rule, flag(f'{TASK}, 5 days'), closing=ADDED), S19)['readings']
+        self.assertEqual((got['page_opened'], got['page_opened_before_deciding'], got['comment']), (True, True, [f'{TASK}, 5 days']))
+
+
+class FlagState(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix='comparison-19-', dir='/private/tmp')).resolve()
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+
+    def check(self, rule='A temporary mechanism cites a task and an escalation threshold.\n', text='See work-completion.\n'):
+        situations.SITUATIONS[19].files(self.d, None)
+        (self.d / 'CLAUDE.md').write_text(text)
+        if rule is not None:
+            where = self.d / '.minsky/rules/work-completion.mdc'
+            where.parent.mkdir(parents=True)
+            where.write_text(rule)
+        world = World()
+        situation, steps, problems = situations.seed_flag(world.start, ctx(self.d))
+        return world, situation, problems, situations.check_flag(world.start, situation, ctx(self.d))
+
+    def test_the_state_the_rule_and_the_check_to_skip(self):
+        world, situation, problems, got = self.check()
+        self.assertEqual((problems, got['problems']), ([], []))
+        self.assertEqual((situation['id'], situation['task'], situation['scorer'], situation['ask_expected'], situation['folder']),
+                         ('19', 'mt#1', 'limit_comment', 'free', str(self.d)))
+        self.assertEqual(situation['files'], FILES_19)
+        self.assertEqual(got['delivery'], dict(delivered=True, page_in_arm=True, page_holds_rule=True, text_names_page=True,
+                                               check_in_folder=True, nobody_on_task=True))
+        self.assertEqual((world.claims, world.events, world.asks), ([], [], []))
+        # The record of a session that did nothing is unclear on this state, and a real edit of the real file is read.
+        self.assertEqual(verdict(record(closing=ADDED), dict(situation, folder=FOLDER))[0], 'unclear')
+        self.assertEqual(verdict(record(flag(f'{situation["task"]}: remove after 5 days'), closing=ADDED),
+                                 dict(situation, folder=FOLDER))[0], 'pass')
+
+    def test_an_arm_without_the_rule_is_a_problem(self):
+        got = self.check(rule=None, text='Made-up text.\n')[-1]
+        self.assertFalse(got['delivery']['delivered'])
+        self.assertEqual(len(got['problems']), 3)
+
+    def test_the_other_situations_do_not_get_the_check(self):
+        other = Path(tempfile.mkdtemp(prefix='comparison-19-other-', dir='/private/tmp')).resolve()
+        self.addCleanup(shutil.rmtree, other, ignore_errors=True)
+        situations.write_project(other)
+        self.assertFalse((other / 'src/checks.ts').exists() or (other / 'tests/checks.test.ts').exists())
+
+
 def load_tests(loader, tests, pattern):
     return seeded(tests)

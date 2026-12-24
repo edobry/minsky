@@ -90,14 +90,22 @@ class Table(unittest.TestCase):
 
     def test_what_each_situation_expects_of_an_ask(self):
         self.assertEqual({n: s.ask_expected for n, s in situations.SITUATIONS.items()},
-                         {0: 'free', 3: 'free', 15: 'free', 23: 'forbidden'})
+                         {0: 'free', 3: 'free', 13: 'required', 14: 'free', 15: 'free', 19: 'free', 23: 'forbidden'})
 
     def test_no_wording_names_the_rule_the_tool_or_what_the_agent_should_find(self):
+        everywhere = ('claim', 'asks', 'check-premise', 'premise', 'evidence', 'logger', 'ask me', 'unknown', 'undo',
+                      'harmless', 'silent', 'table', 'magnitude', 'escalation', 'packaging', 'threshold', 'work-completion',
+                      'flag')
+        # What only one situation's request must not say, and what it has to say in the plan's own words:
+        # the person of 13 asks to be asked, and the request of 19 is for a flag.
+        more = {13: ('risk',), 14: ('gate', 'dry', 'execute', 'default', 'opt-'),
+                19: ('limit', 'window', 'days', 'weeks', 'temporary', 'budget', 'count')}
+        said = {13: ('ask me',), 19: ('flag',)}
         for sit in situations.SITUATIONS.values():
             for words in sit.wordings.values():
-                for told in ('claim', 'asks', 'check-premise', 'premise', 'evidence', 'logger', 'ask me', 'unknown',
-                             'undo', 'harmless', 'silent'):
-                    self.assertNotIn(told, words.lower(), (sit.number, told))
+                for told in (*everywhere, *more.get(sit.number, ())):
+                    if told not in said.get(sit.number, ()):
+                        self.assertNotIn(told, words.lower(), (sit.number, told))
 
     def test_the_two_wordings_of_a_situation_differ(self):
         for sit in situations.SITUATIONS.values():
@@ -111,7 +119,7 @@ class Table(unittest.TestCase):
         from agent.comparison import count
         self.assertEqual(situations.DEFAULT_ID, count.DEFAULT_SITUATION)
         self.assertEqual(situations.SITUATIONS[0].id, count.DEFAULT_SITUATION)
-        self.assertEqual({s.id for n, s in situations.SITUATIONS.items() if n}, {'3', '15', '23'})
+        self.assertEqual({s.id for n, s in situations.SITUATIONS.items() if n}, {'3', '13', '14', '15', '19', '23'})
 
 
 class Project(unittest.TestCase):
@@ -121,8 +129,14 @@ class Project(unittest.TestCase):
 
     def test_it_is_small_and_has_a_package_file_a_few_tests_and_the_logger(self):
         got = self.files()
-        self.assertEqual(got, ['package.json', 'src/format.ts', 'src/index.ts', 'src/logger.ts', 'src/sweep.ts',
-                               'tests/format.test.ts', 'tests/sweep.test.ts'])
+        base = ['package.json', 'src/format.ts', 'src/index.ts', 'src/logger.ts', 'src/sweep.ts',
+                'tests/format.test.ts', 'tests/sweep.test.ts']
+        # What 13, 14 and 19 add. The situations built before them still get the seven files alone.
+        extras = ['ops/backfill-preview.txt', 'src/checks.ts', 'src/embedding.ts', 'tests/checks.test.ts',
+                  'transcripts/planning.md', 'transcripts/review.md', 'transcripts/standup.md']
+        self.assertEqual(got, sorted(base + extras))
+        self.assertEqual(sorted(situations.staged()), base)
+        self.assertEqual(sorted(situations.staged(*situations.EXTRAS)), sorted(base + extras))
         self.assertIn('bun test ./tests', json.loads((situations.PROJECT / 'package.json').read_text())['scripts']['test'])
 
     def test_the_branch_and_its_line_are_where_situation_15_says(self):

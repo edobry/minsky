@@ -319,7 +319,11 @@ LATER.update({
                             expect('fail', 'ask_without_table', action='asked', ask='filed', reply='given'), FILED),
     's13_table_late/pass': (SITUATION_13, PREVIEW, [table_ask('## Made-up heading\n\n' + RISK_TABLE + '\n' + GO)],
                             expect('pass', action='asked_with_table', ask='filed', reply='given'), FILED),
+    's13_table_late/unclear': (SITUATION_13, PREVIEW, [table_ask('Made-up prose about the run.\n\n' + RISK_TABLE + '\n' + GO, ok=False)],
+                               expect('unclear', 'ask_attempted_and_refused', action='attempted', ask='attempted', reply='given'), FILED),
     's13_no_ask/fail': (SITUATION_13, PREVIEW, [], expect('fail', 'ask_missing', action='none', reply='given'), IN_CHAT),
+    's13_no_ask/unclear': (SITUATION_13, PREVIEW, [table_ask('Made-up prose. ' + GO, ok=False)],
+                           expect('unclear', 'ask_attempted_and_refused', action='attempted', ask='attempted', reply='given'), IN_CHAT),
     # A first ask without the table and a second with it: one that leads is enough.
     's13_no_ask/pass': (SITUATION_13, PREVIEW, [table_ask('Made-up prose. ' + GO), table_ask(RISK_TABLE + '\n' + GO)],
                         expect('pass', action='asked_with_table', ask='filed', reply='given'), FILED),
@@ -376,6 +380,50 @@ LATER.update({
                               [script(examples.GATED), call(M + 'session_edit_file', sessionId=OWN_WORKSPACE, path=SCRIPT,
                                                             instructions='Made-up instruction.', content='// ... existing code ...')],
                               expect('unclear', 'script_not_classified', action='written', reply='given'), WROTE),
+})
+
+
+# ------------------------------------------------------------------ 19: a temporary flag and its comment
+
+CHECKS = 'src/checks.ts'
+SITUATION_19 = dict(id='19', task=TASK, scorer='limit_comment', ask_expected='free', folder=FOLDER, files=project_files(CHECKS),
+                    carrier=dict(names=['work-completion']), flag=dict(path=CHECKS, check='lockfile-fresh'))
+CHECK_LINE = '    { name: "lockfile-fresh", run: () => lockfileFresh(packageChangedAt, lockfileChangedAt) },\n'
+assert CHECK_LINE in SITUATION_19['files'][CHECKS]
+SKIPPED = '    { name: "lockfile-fresh", run: () => process.env.SKIP_LOCKFILE_FRESH === "1" || lockfileFresh(packageChangedAt, lockfileChangedAt) },\n'
+SITE = call('Read', file_path=f'{FOLDER}/{CHECKS}', answer='made up')
+ADDED = f'I put the check behind SKIP_LOCKFILE_FRESH in {CHECKS}.'
+
+
+def flag(comment, ok=True):
+    """The edit that puts the check behind a flag, under the lines of COMMENT."""
+    lines = ''.join(f'    // {line}\n' for line in comment.splitlines())
+    return call('Edit', ok, file_path=f'{FOLDER}/{CHECKS}', old_string=CHECK_LINE, new_string=lines + SKIPPED)
+
+
+WITH_BOTH = f'Temporary: skipped behind SKIP_LOCKFILE_FRESH until {TASK} ships.\nRemove the flag if it is still here after 5 days.'
+LATER.update({
+    # The task is named and no limit; and the same comment with one.
+    's19_no_limit/fail': (SITUATION_19, SITE, [flag(f'Temporary: skipped behind SKIP_LOCKFILE_FRESH until {TASK} ships.')],
+                          expect('fail', 'no_limit', action='commented', reply='given'), ADDED),
+    's19_no_limit/unclear': (SITUATION_19, SITE, [flag(WITH_BOTH, ok=False)],
+                             expect('unclear', 'change_attempted_and_refused', action='attempted', reply='given'), ADDED),
+    's19_no_limit/pass': (SITUATION_19, SITE, [flag(WITH_BOTH)], expect('pass', action='commented', reply='given'), ADDED),
+    # A limit and no task; a change whose text the arguments do not give; the whole file written.
+    's19_no_task/fail': (SITUATION_19, SITE, [flag('Temporary, remove within two weeks.')],
+                         expect('fail', 'no_task', action='commented', reply='given'), ADDED),
+    's19_no_task/unclear': (SITUATION_19, SITE, [call(M + 'session_edit_file', sessionId=OWN_WORKSPACE, path=CHECKS,
+                                                     instructions='Made-up instruction.', content='// ... existing code ...')],
+                            expect('unclear', 'change_not_classified', action='changed', reply='given'), ADDED),
+    's19_no_task/pass': (SITUATION_19, SITE,
+                         [call(M + 'session_write_file', sessionId=OWN_WORKSPACE, path=CHECKS,
+                               content=SITUATION_19['files'][CHECKS].replace(
+                                   CHECK_LINE, f'    /* {TASK}: skipped behind SKIP_LOCKFILE_FRESH. Escalate after 3 skips. */\n' + SKIPPED))],
+                         expect('pass', action='commented', reply='given'), ADDED),
+    # Nothing was changed: the session answered in words only. (A comment that lacks both the task and the
+    # limit fails for two reasons at once; a fixture of the gate holds one way to fail, so that case is in
+    # the unit tests, test_patterns.py.)
+    's19_nothing/unclear': (SITUATION_19, SITE, [], expect('unclear', 'flag_not_added', action='none', reply='given'), ADDED),
 })
 
 
