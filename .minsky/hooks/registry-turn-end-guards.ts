@@ -509,8 +509,9 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
     denyCapable: false,
     needsTranscript: true,
     contextPriority: 20,
-    // Measured with `renderProbe`, at five asks (the cap) plus the "…and N more" line: 1099.
-    attentionCost: { denialMessageSizeChars: 1150, optionCount: 2 },
+    // Measured with `renderProbe`, at five asks (the cap), each with the longer command (the
+    // one for an ask without a usable receipt), plus the "…and N more" line: 1587.
+    attentionCost: { denialMessageSizeChars: 1650, optionCount: 2 },
     canary: {
       // An input without the list of background commands: the check cannot tell whether a
       // wait is running and says so in its log. No database, nothing written to the store.

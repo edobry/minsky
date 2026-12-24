@@ -513,7 +513,7 @@ differently".
 
 `scripts/lib/evaluation-log-declarations.ts` is that missing surface.
 
-### Added since (2)
+### Added since (4)
 
 | Stream                     | Writer (guard)                | Family      |
 | -------------------------- | ----------------------------- | ----------- |

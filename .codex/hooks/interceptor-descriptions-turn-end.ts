@@ -34,7 +34,7 @@ export const TURN_END_DESCRIPTIONS: readonly (readonly [string, InterceptorDescr
     "turn-end-unwaited-ask-check",
     {
       description:
-        "Holds the turn once when a chat stops while an ask it filed is open with the operator and no background wait for it runs, and names the command to start. An ask without a usable receipt is recorded only. Keyed on the ask table and the Stop input.",
+        "Holds the turn once when a chat stops while an ask it filed is open with the operator and no background wait for it runs, and names the command to start. For an ask without a usable receipt it names a wait whose answer cannot be claimed. Keyed on the ask table and the Stop input.",
       failureClasses: ["lost-signal"],
       provenance: [hook("turn-end-unwaited-ask-check"), HOOK_OBSERVERS_RULE],
       stratum: "registry",

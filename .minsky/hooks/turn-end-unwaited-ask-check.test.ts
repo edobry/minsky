@@ -36,6 +36,7 @@ const TITLE = "Remove the scratch folders";
 const WAIT = `minsky tools asks wait-for-response ${ASK_ID} --waiter-id ${WAITER} --until-answered`;
 const CREATE_TOOL = "mcp__minsky__asks_create";
 const APPROVE = "authorization.approve";
+const CANNOT_CLAIM = "cannot be claimed";
 
 let useCount = 0;
 
@@ -168,9 +169,32 @@ describe("AT1: one open ask of its own", () => {
       `minsky tools asks wait-for-response '${SHORT_ID}' --waiter-id ${WAITER} --until-answered`,
       `minsky tools asks wait-for-response ${ASK_ID.slice(0, 8)} --timeout-seconds 1800`,
       `cd /repo && until minsky asks wait-for-response ${ASK_ID} --timeout-seconds 1800; do sleep 5; done`,
+      // Options before the id: the id is found wherever it stands among the arguments.
+      `minsky tools asks wait-for-response --waiter-id ${WAITER} ${ASK_ID} --until-answered`,
+      `minsky tools asks wait-for-response --timeout-seconds 1800 "${SHORT_ID}"`,
     ];
     for (const command of forms) {
       const decision = await decide({ input: stopInput({ background_tasks: running(command) }) });
+      expect(decision.outcome).toBe("silent");
+    }
+  });
+
+  test("the receipt of one ask is not taken for the id of another", async () => {
+    // A wait for another ask whose receipt happens to equal this ask's id.
+    const other = "cccccccc-0000-4000-8000-000000000009";
+    const command = `minsky tools asks wait-for-response --waiter-id ${ASK_ID} ${other} --until-answered`;
+    const decision = await decide({ input: stopInput({ background_tasks: running(command) }) });
+    expect(decision.outcome).toBe("hold");
+  });
+
+  test("an entry whose status is not running does not count as a wait", async () => {
+    const entry = (status?: string) => [{ id: "bg-0", type: "shell", status, command: WAIT }];
+    for (const status of ["completed", "failed", "killed"]) {
+      const decision = await decide({ input: stopInput({ background_tasks: entry(status) }) });
+      expect(decision.outcome).toBe("hold");
+    }
+    for (const status of ["running", undefined]) {
+      const decision = await decide({ input: stopInput({ background_tasks: entry(status) }) });
       expect(decision.outcome).toBe("silent");
     }
   });
@@ -290,6 +314,27 @@ describe("AT4: the lookup cannot look", () => {
     expect(decision.outcome).toBe("could-not-look");
   });
 
+  test("no transcript: could not look, and not a statement about the ask's receipt", async () => {
+    const decision = await decide({ lines: [] });
+    expect(decision).toMatchObject({ outcome: "could-not-look", detail: "no transcript" });
+    expect(decision.withoutReceipt).toBeUndefined();
+    const { outcome, logged, store } = runWith({ lines: [] });
+    const result = await outcome;
+    expect(result?.additionalContext).toBeUndefined();
+    expect(logged[0]).toMatchObject({ outcome: "could-not-look", held: false, withoutReceipt: [] });
+    expect((store as ReturnType<typeof memoryStore>).holds).toEqual([]);
+  });
+
+  test("a failed query is logged by its cause, not by the query text", async () => {
+    const request: UnwaitedAskRequest = { conversationId: CHAT, waiterIds: {} };
+    const failed = await lookupUnwaitedAsks(request, async () => {
+      throw new Error("Failed query: select id from asks where state = $1", {
+        cause: new Error("connection terminated"),
+      });
+    });
+    expect(failed).toEqual({ ok: false, error: "connection terminated" });
+  });
+
   test("an unreadable hold store: could not look, never a hold", async () => {
     const store: HoldStore = {
       read: () => {
@@ -327,6 +372,16 @@ describe("several asks, and limits", () => {
     ]);
     expect(decision.more).toBe(2);
     expect(decision.text).toContain("…and 2 more");
+  });
+
+  test("a hold counts for every ask it covers, so seven asks give three holds and not six", async () => {
+    const store = memoryStore();
+    const stop = () => runWith({ lookup: found(...seven), lines: sevenFiled, store }).outcome;
+    for (let n = 0; n < MAX_HOLDS_PER_ASK; n++)
+      expect((await stop())?.additionalContext).toContain("…and 2 more");
+    expect(store.holds).toHaveLength(MAX_HOLDS_PER_ASK);
+    expect(store.holds[0]?.askIds).toHaveLength(seven.length);
+    expect((await stop())?.calibration).toMatchObject({ outcome: "limit" });
   });
 
   test("only the asks without a wait are named", async () => {
@@ -406,37 +461,79 @@ describe("the receipt", () => {
     expect(seen).toEqual({ conversationId: CHAT, waiterIds: { [ASK_ID]: WAITER } });
   });
 
-  test("no usable receipt: not held, and logged with the ask's id", async () => {
+  test("a tasks tool that quotes a wait command is not a source of receipts", () => {
+    const quoted = WAIT.replace(WAITER, "bbbbbbbb-0000-4000-8000-000000000003");
+    const lines = [
+      ...filedWithReceipt(),
+      ...call("mcp__minsky__tasks_spec_get", { taskId: "mt#90001" }, { content: quoted }),
+      ...call("mcp__minsky__tasks_create", { title: "x" }, { spec: quoted }),
+    ];
+    expect(readHandedReceipts(lines)).toEqual({ [ASK_ID]: WAITER });
+    // An asks tool of another server, and the dotted name, are sources.
+    for (const tool of ["mcp__11111111-aaaa__asks_create", "asks.create", "asks_wait-for-response"])
+      expect(readHandedReceipts(call(tool, {}, { waitCommand: WAIT }))).toEqual({
+        [ASK_ID]: WAITER,
+      });
+  });
+
+  // Updating test expectation: an ask without a usable receipt was logged as `no-receipt` and
+  // not held. It is now held like any other, with a wait that cannot be claimed and a sentence
+  // that says so, because the task's criteria ask for a hold in this case too.
+  test("no usable receipt: held with a wait that cannot be claimed, and the text says so", async () => {
+    const loop =
+      `for n in $(seq 96); do minsky tools asks wait-for-response ${ASK_ID} ` +
+      `--timeout-seconds 1800 | grep -Eq '"(resolved|terminal)": *true' && break; sleep 20; done`;
     // Stored receipt differs from the record's, then no receipt in the record at all.
     const cases = [
       { lines: filedWithReceipt(), row: ask({ receiptUsable: false }) },
-      { lines: [], row: ask() },
+      { lines: call("Read", { file_path: "/x" }, { ok: true }), row: ask() },
     ];
     for (const { lines, row } of cases) {
       const decision = await decide({ lines, lookup: found(row) });
       expect(decision).toMatchObject({
-        outcome: "no-receipt",
-        detail: "open-ask-without-receipt",
-        asks: [],
+        outcome: "hold",
+        detail: "open-ask-without-wait",
+        asks: [{ id: ASK_ID, shortId: SHORT_ID, command: loop, claimable: false }],
         withoutReceipt: [SHORT_ID],
       });
-      expect(decision.text).toBeUndefined();
+      expect(decision.text).toContain(`${SHORT_ID} (no receipt): ${loop}`);
+      expect(decision.text).toContain(CANNOT_CLAIM);
+      expect(decision.text).toContain("only after the operator confirms separately");
+      expect(decision.text).not.toContain("--waiter-id");
     }
-    const { outcome, logged, store } = runWith({ lines: [] });
+    const { outcome, logged, store } = runWith({ lines: cases[1]?.lines });
     const result = await outcome;
-    expect(result?.additionalContext).toBeUndefined();
-    expect(result?.calibration).toMatchObject({ outcome: "no-receipt" });
-    expect(logged[0]).toMatchObject({ held: false, withoutReceipt: [SHORT_ID] });
-    expect((store as ReturnType<typeof memoryStore>).holds).toEqual([]);
+    expect(result?.additionalContext).toContain(loop);
+    expect(logged[0]).toMatchObject({ outcome: "hold", held: true, withoutReceipt: [SHORT_ID] });
+    expect((store as ReturnType<typeof memoryStore>).holds).toHaveLength(1);
   });
 
-  test("one ask with a receipt and one without: the first is held, the second logged", async () => {
+  test("the command of such a hold, once running, counts as the wait", async () => {
+    const lines = call("Read", { file_path: "/x" }, { ok: true });
+    const held = await decide({ lines });
+    const command = held.asks[0]?.command ?? "";
+    const decision = await decide({
+      lines,
+      input: stopInput({ background_tasks: running(command) }),
+    });
+    expect(decision).toMatchObject({ outcome: "silent", detail: "all-waited" });
+  });
+
+  test("one ask with a receipt and one without: both are held, each with its own command", async () => {
     const second = ask({ id: "aaaaaaaa-0000-4000-8000-000000000002", shortId: "ask#90002" });
     const decision = await decide({ lookup: found(ask(), second) });
     expect(decision.outcome).toBe("hold");
-    expect(decision.asks.map((named) => named.id)).toEqual([ASK_ID]);
+    expect(decision.asks.map((named) => [named.id, named.claimable])).toEqual([
+      [ASK_ID, true],
+      [second.id, false],
+    ]);
     expect(decision.withoutReceipt).toEqual(["ask#90002"]);
-    expect(decision.text).not.toContain("ask#90002");
+    expect(decision.text).toContain(`${SHORT_ID}: ${WAIT}`);
+    expect(decision.text).toContain("ask#90002 (no receipt): for n in");
+  });
+
+  test("a hold of asks that all have a receipt does not speak of claiming", async () => {
+    expect((await decide()).text).not.toContain(CANNOT_CLAIM);
   });
 
   describe("toAskRow", () => {
@@ -509,7 +606,9 @@ describe("the text", () => {
   test("the longest text stays within the size declared in the registry", () => {
     const worst = renderWorstCase();
     expect(worst).toContain("…and 99 more");
-    expect(worst.length).toBeLessThanOrEqual(1_150);
+    expect(worst).toContain("(no receipt)");
+    expect(worst).toContain(CANNOT_CLAIM);
+    expect(worst.length).toBeLessThanOrEqual(1_650);
   });
 });
 

@@ -19,6 +19,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { getCauseChain } from "@minsky/domain/errors/index";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import type { blockingWaitDigest } from "../../packages/domain/src/ask/blocking-wait";
 import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/persistence/types";
@@ -41,9 +42,15 @@ export const LOOKUP_DEADLINE_MS = 2_500;
 export const MAX_NAMED_ASKS = 5;
 /**
  * Most holds for one ask in one chat within {@link HOLD_WINDOW_MS}. A wait that cannot stay up
- * (the command fails where the chat runs it) would otherwise hold every stop without end.
+ * (the command fails where the chat runs it) would otherwise hold every stop without end. A
+ * hold counts for every ask it covers, the ones it only counts as "more" included, so a chat
+ * with many open asks is held three times and not three times for each five of them.
  */
 export const MAX_HOLDS_PER_ASK = 3;
+/** A wait without a receipt ends by itself after this long (`asks wait-for-response`). */
+const BOUNDED_WAIT_SECONDS = 1_800;
+/** Rounds of such a wait in one background command: two days. */
+const BOUNDED_WAIT_ROUNDS = 96;
 export const HOLD_WINDOW_MS = 12 * 60 * 60_000;
 /** Beyond this the older half of the store is dropped. */
 export const MAX_STORED_HOLDS = 1_000;
@@ -99,13 +106,15 @@ export interface HoldRecord {
   askIds: string[];
 }
 
-export type UnwaitedAskOutcome = "hold" | "silent" | "no-receipt" | "limit" | "could-not-look";
+export type UnwaitedAskOutcome = "hold" | "silent" | "limit" | "could-not-look";
 
 export interface NamedAsk {
   id: string;
   shortId: string;
   /** The command to start in the background. */
   command: string;
+  /** Whether the answer this wait reports can be claimed with the chat's receipt. */
+  claimable: boolean;
 }
 
 export interface UnwaitedAskDecision {
@@ -116,6 +125,8 @@ export interface UnwaitedAskDecision {
   asks: NamedAsk[];
   /** Open asks without a wait beyond those named. */
   more: number;
+  /** Every ask this hold counts for: the named ones and the "more". */
+  coveredIds?: string[];
   /** Open asks without a wait for which this chat's record holds no usable receipt. */
   withoutReceipt?: string[];
   text?: string;
@@ -125,21 +136,51 @@ export interface UnwaitedAskDecision {
 // What is running, and what this chat's record holds
 // ---------------------------------------------------------------------------
 
-const WAIT_TARGET_RE = /\basks wait-for-response\s+["']?([^\s"']+)/g;
+/** One wait and its arguments, up to the end of that command. */
+const WAIT_CALL_RE = /\basks wait-for-response\b([^;|&\n)]*)/g;
+/** Options of the wait whose value is the next word, which is then not the ask. */
+const VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  "--waiter-id",
+  "--timeout-seconds",
+  "--interval-seconds",
+]);
+const RUNNING = "running";
+
+/** The words of one wait that can be its ask: no options and no option values. */
+function askWords(args: string): string[] {
+  const words: string[] = [];
+  let skipNext = false;
+  for (const raw of args.split(/\s+/)) {
+    const word = raw.replace(/^["']|["']$/g, "").toLowerCase();
+    if (word === "") continue;
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (word.startsWith("-")) skipNext = VALUE_OPTIONS.has(word);
+    else words.push(word);
+  }
+  return words;
+}
 
 /**
  * The asks that running background commands wait for, by the id each command names; undefined
  * when the field is not a list. A wait counts wherever it stands in a command, also inside a
- * loop: a wrong "no wait" would hold a chat that is being woken already.
+ * loop, and wherever the id stands among its arguments: a wrong "no wait" would hold a chat
+ * that is being woken already.
+ *
+ * Claude Code documents the list as the tasks in flight, each with a `status`, and does not
+ * list the values of `status`. An entry that carries one counts only when it says `running`;
+ * an entry without one counts.
  */
 export function waitedAskTargets(entries: unknown): string[] | undefined {
   if (!Array.isArray(entries)) return undefined;
   const targets: string[] = [];
   for (const entry of entries) {
-    const command = (entry as { command?: unknown } | null)?.command;
+    const { command, status } = (entry ?? {}) as { command?: unknown; status?: unknown };
     if (typeof command !== "string") continue;
-    for (const match of command.matchAll(WAIT_TARGET_RE))
-      if (match[1]) targets.push(match[1].toLowerCase());
+    if (typeof status === "string" && status.toLowerCase() !== RUNNING) continue;
+    for (const match of command.matchAll(WAIT_CALL_RE)) targets.push(...askWords(match[1] ?? ""));
   }
   return targets;
 }
@@ -160,6 +201,9 @@ const HANDED_WAIT_RE = new RegExp(
   "g"
 );
 
+/** An asks tool of any server (`mcp__minsky__asks_create`, `asks.create`), and no `tasks_*` tool. */
+const ASKS_TOOL_RE = /(?:^|__)asks[_.-]/;
+
 /**
  * Ask id to the receipt of the wait command that an asks tool last handed this chat. Read from
  * the whole record, so it survives a compaction; a later command for the same ask replaces an
@@ -168,7 +212,8 @@ const HANDED_WAIT_RE = new RegExp(
 export function readHandedReceipts(lines: TranscriptLine[]): Record<string, string> {
   const receipts: Record<string, string> = {};
   for (const call of findToolCallsWithResults(lines)) {
-    if (!call.toolName.includes("asks") || !call.resultText.includes("--until-answered")) continue;
+    if (!ASKS_TOOL_RE.test(call.toolName) || !call.resultText.includes("--until-answered"))
+      continue;
     for (const match of call.resultText.matchAll(HANDED_WAIT_RE))
       if (match[1] && match[2]) receipts[match[1]] = match[2];
   }
@@ -178,6 +223,21 @@ export function readHandedReceipts(lines: TranscriptLine[]): Record<string, stri
 /** Built from the two ids and never copied from a tool result. */
 function claimableWait(askId: string, waiterId: string): string {
   return `minsky tools asks wait-for-response ${askId} --waiter-id ${waiterId} --until-answered`;
+}
+
+/**
+ * The wait for an ask whose receipt this chat cannot use. Such a wait ends by itself after
+ * {@link BOUNDED_WAIT_SECONDS} and exits 0 whether or not the answer came, so one background
+ * command repeats it until its output says that the ask was answered or has ended. Claude Code
+ * wakes the chat when the whole command ends, so once. The rounds are counted: a wait that
+ * fails at once ends the command after about half an hour instead of running for ever.
+ */
+function unclaimableWait(askId: string): string {
+  return (
+    `for n in $(seq ${BOUNDED_WAIT_ROUNDS}); do minsky tools asks wait-for-response ${askId} ` +
+    `--timeout-seconds ${BOUNDED_WAIT_SECONDS} | grep -Eq '"(resolved|terminal)": *true' && break; ` +
+    `sleep 20; done`
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -206,6 +266,8 @@ export async function decideUnwaitedAsks(params: DecideParams): Promise<Unwaited
   if (input.stop_hook_active === true) return quiet("silent", "continued-turn");
   const targets = waitedAskTargets(input.background_tasks);
   if (!targets) return quiet("could-not-look", "no background_tasks list in the Stop input");
+  // Without the chat's record nothing says which receipts it was handed.
+  if (lines.length === 0) return quiet("could-not-look", "no transcript");
 
   const conversationId = input.session_id;
   const waiterIds = readHandedReceipts(lines);
@@ -226,36 +288,37 @@ export async function decideUnwaitedAsks(params: DecideParams): Promise<Unwaited
   const unwaited = open.filter((ask) => !isWaited(ask, targets));
   if (unwaited.length === 0) return quiet("silent", "all-waited");
 
-  // Only a wait with a receipt has no time limit. An ask without one is logged and not held:
-  // its only wait ends after 30 minutes and would wake the chat again and again.
-  const withReceipt = unwaited.filter((ask) => ask.receiptUsable && waiterIds[ask.id]);
+  // The receipt this chat's record shows, when the ask still stores the value made from it.
+  const receiptOf = (ask: AskRow): string | undefined =>
+    ask.receiptUsable ? waiterIds[ask.id] : undefined;
   const withoutReceipt = unwaited
-    .filter((ask) => !withReceipt.includes(ask))
+    .filter((ask) => !receiptOf(ask))
     .map((ask) => ask.shortId || ask.id);
-  if (withReceipt.length === 0)
-    return { ...quiet("no-receipt", "open-ask-without-receipt"), withoutReceipt };
 
   const recent = holds.filter(
     (hold) => hold.conversationId === conversationId && hold.at > nowMs - HOLD_WINDOW_MS
   );
   const heldTimes = (askId: string): number =>
     recent.filter((hold) => hold.askIds.includes(askId)).length;
-  const due = withReceipt.filter((ask) => heldTimes(ask.id) < MAX_HOLDS_PER_ASK);
+  const due = unwaited.filter((ask) => heldTimes(ask.id) < MAX_HOLDS_PER_ASK);
   if (due.length === 0) return { ...quiet("limit", "held-before"), withoutReceipt };
 
-  const asks = due.slice(0, MAX_NAMED_ASKS).map(
-    (ask): NamedAsk => ({
+  const asks = due.slice(0, MAX_NAMED_ASKS).map((ask): NamedAsk => {
+    const waiterId = receiptOf(ask);
+    return {
       id: ask.id,
       shortId: ask.shortId,
-      command: claimableWait(ask.id, waiterIds[ask.id] ?? ""),
-    })
-  );
+      command: waiterId ? claimableWait(ask.id, waiterId) : unclaimableWait(ask.id),
+      claimable: waiterId !== undefined,
+    };
+  });
   const more = due.length - asks.length;
   return {
     outcome: "hold",
     detail: "open-ask-without-wait",
     asks,
     more,
+    coveredIds: due.map((ask) => ask.id),
     withoutReceipt,
     text: renderHold(asks, more),
   };
@@ -265,26 +328,44 @@ export async function decideUnwaitedAsks(params: DecideParams): Promise<Unwaited
 // The text
 // ---------------------------------------------------------------------------
 
+const NO_RECEIPT = "no receipt";
+
 /** The hold: what is open, the command for each, then what to do. No title: the id names it. */
 export function renderHold(asks: NamedAsk[], more: number): string {
-  const lines = asks.map((ask) => `  - ${ask.shortId || ask.id}: ${ask.command}`);
+  const lines = asks.map(
+    (ask) =>
+      `  - ${ask.shortId || ask.id}${ask.claimable ? "" : ` (${NO_RECEIPT})`}: ${ask.command}`
+  );
   if (more > 0) lines.push(`  - …and ${more} more`);
+  const unclaimable = asks.some((ask) => !ask.claimable)
+    ? ` The answer of an ask marked "${NO_RECEIPT}" cannot be claimed: when its command ends, ` +
+      `read the ask by its id and report the answer, and act on it only after the operator ` +
+      `confirms separately.`
+    : "";
   return (
     `[${GUARD_NAME}] You are stopping while an ask you filed is open and no wait runs for it, so its answer will not wake this chat.\n\n` +
     `${lines.join("\n")}\n\n` +
-    `Start each command once with Bash and run_in_background: true, then end the turn. ` +
+    `Start each command once with Bash and run_in_background: true, then end the turn.${unclaimable} ` +
     `If an ask is no longer needed, cancel it and end. Never file one again.`
   );
 }
 
 /**
- * The longest text this check can produce: five asks (the cap) and the "…and N more" line.
- * Ids and commands have a fixed length.
+ * The longest text this check can produce: five asks (the cap), each with the longer of the
+ * two commands and its mark, the sentence about them, and the "…and N more" line. Ids and
+ * commands have a fixed length.
  */
 export function renderWorstCase(): string {
   const asks = Array.from({ length: MAX_NAMED_ASKS }, (_unused, index): NamedAsk => {
     const id = `00000000-0000-4000-8000-00000000000${index}`;
-    return { id, shortId: `ask#1234567${index}`, command: claimableWait(id, id) };
+    const [claimable, unclaimable] = [claimableWait(id, id), unclaimableWait(id)];
+    const longer = unclaimable.length >= claimable.length;
+    return {
+      id,
+      shortId: `ask#1234567${index}`,
+      command: longer ? unclaimable : claimable,
+      claimable: !longer,
+    };
   });
   return renderHold(asks, 99);
 }
@@ -365,12 +446,18 @@ async function readOpenAsks(request: UnwaitedAskRequest): Promise<UnwaitedAskLoo
 
   const { sql } = await import("drizzle-orm");
   const { blockingWaitDigest } = await import("../../packages/domain/src/ask/blocking-wait");
+  // The kinds are part of the query, so that the limit counts only asks the chat acts on.
+  const kinds = sql.join(
+    [...ACTED_ON_KINDS].map((kind) => sql`${kind}`),
+    sql`, `
+  );
   const rows = await db.execute(sql`
     select id::text as id, short_id, kind, title, question, state, routing_target,
       filed_by_agent_id, parent_task_id, parent_session_id, options, context_refs,
       metadata->>${RECEIPT_KEY} as receipt, created_at
     from asks
     where state = ${OPEN_STATE} and routing_target = ${OPERATOR}
+      and kind in (${kinds})
       and filed_by_agent_id like ${`%${request.conversationId}%`}
     order by created_at asc
     limit 50
@@ -382,6 +469,10 @@ async function readOpenAsks(request: UnwaitedAskRequest): Promise<UnwaitedAskLoo
   };
 }
 
+function lastCause(err: unknown): string {
+  return getCauseChain(err).at(-1) ?? String(err);
+}
+
 /** {@link readOpenAsks} within {@link LOOKUP_DEADLINE_MS}; every failure becomes a value. */
 export async function lookupUnwaitedAsks(
   request: UnwaitedAskRequest,
@@ -389,10 +480,8 @@ export async function lookupUnwaitedAsks(
   deadlineMs: number = LOOKUP_DEADLINE_MS
 ): Promise<UnwaitedAskLookupResult> {
   const work = read(request).catch(
-    (err): UnwaitedAskLookupResult => ({
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    })
+    // The outer message of a database error is the whole query; the last cause says why.
+    (err): UnwaitedAskLookupResult => ({ ok: false, error: lastCause(err) })
   );
   const raced = await runWithDeadline(work, deadlineMs);
   return raced.timedOut
@@ -509,11 +598,11 @@ export async function run(
       store.add({
         at: nowMs,
         conversationId: input.session_id,
-        askIds: decision.asks.map((ask) => ask.id),
+        askIds: decision.coveredIds ?? decision.asks.map((ask) => ask.id),
       });
     }
   } catch (err) {
-    decision = quiet("could-not-look", err instanceof Error ? err.message : String(err));
+    decision = quiet("could-not-look", lastCause(err));
   }
 
   const held = decision.outcome === "hold" && deps.holdEnabled;

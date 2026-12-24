@@ -11,7 +11,8 @@
 // usable when the transcript up to the stop shows its command; edits are not replayed.
 //
 // In a live chat the first hold starts the wait, so later stops are silent. The replay cannot
-// start a wait, so it also reports the first hold for each ask, which is the nearer figure.
+// start a wait, so it holds the same asks until the limit and names the same five each time;
+// it also reports how many asks a hold covered at least once, which is the nearer figure.
 //
 // Reads the principal's transcripts and the ask table. Stdout gets counts only. The lines
 // written to --out hold ask ids and chat ids, no titles and no message text: keep that file
@@ -171,6 +172,8 @@ async function main(): Promise<void> {
   stops.sort((a, b) => a.at - b.at);
   const holds: HoldRecord[] = [];
   const firstHolds = new Set<string>();
+  const covered = new Set<string>();
+  const namedUnclaimable = new Set<string>();
   const withoutReceipt = new Set<string>();
   const tally = new Map<string, number>();
   const count = (key: string): void => void tally.set(key, (tally.get(key) ?? 0) + 1);
@@ -197,14 +200,14 @@ async function main(): Promise<void> {
     });
     count(`${decision.outcome}\t${decision.detail}`);
     if (decision.outcome === "hold") {
-      holds.push({
-        at: stop.at,
-        conversationId: stop.chat,
-        askIds: decision.asks.map((ask) => ask.id),
-      });
+      const coveredIds = decision.coveredIds ?? decision.asks.map((ask) => ask.id);
+      holds.push({ at: stop.at, conversationId: stop.chat, askIds: coveredIds });
+      for (const id of coveredIds) covered.add(id);
       for (const ask of decision.asks) {
         firstHolds.add(ask.id);
-        if (values.ask && ask.shortId === values.ask) named.push(new Date(stop.at).toISOString());
+        if (!ask.claimable) namedUnclaimable.add(ask.id);
+        if (values.ask && ask.shortId === values.ask)
+          named.push(`${new Date(stop.at).toISOString()}${ask.claimable ? "" : " no receipt"}`);
       }
     }
     for (const id of decision.withoutReceipt ?? []) withoutReceipt.add(id);
@@ -228,7 +231,9 @@ async function main(): Promise<void> {
   console.log(`${stops.length}\tstops looked at`);
   console.log(`${new Set(stops.map((stop) => stop.chat)).size}\tchats`);
   console.log(`${new Set(holds.map((hold) => hold.conversationId)).size}\tchats with a hold`);
-  console.log(`${firstHolds.size}\tasks held at least once`);
+  console.log(`${covered.size}\tasks covered by at least one hold`);
+  console.log(`${firstHolds.size}\tasks named in at least one hold`);
+  console.log(`${namedUnclaimable.size}\tof those named with a wait that cannot be claimed`);
   console.log(`${withoutReceipt.size}\tasks open without a wait and without a usable receipt`);
   for (const [key, number] of [...tally].sort()) console.log(`${number}\t${key}`);
   if (values.ask)

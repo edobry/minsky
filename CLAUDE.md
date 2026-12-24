@@ -1246,9 +1246,9 @@ it and pass it to `asks_create` as `waiterId`. Then:
 
 - **A Claude chat that will act on the answer starts the wait, whatever else it
   is doing.** Leave `blocking` off. Start the returned `waitCommand` once, with
-  Bash and `run_in_background: true`. It wakes you when the wait is over. Read
-  its output. Stopped by a time limit: start it again. Failed: start it once
-  more, then renew as below.
+  Bash and `run_in_background: true`, then go on with other work, or end the
+  turn. It wakes you when the wait is over. Read its output. Stopped by a time
+  limit: start it again. Failed: start it once more, then renew as below.
 - **Codex, or a chat without a `waitCommand`, keeps the turn active.** Create
   with `blocking: true`. While `wait.status` is `pending`, immediately renew via
   `asks_wait-for-response` (Codex `asks_wait_for_response`) with the original
