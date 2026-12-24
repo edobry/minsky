@@ -23,7 +23,9 @@ name: Bundle Boot Smoke
 #     (`scripts/set-branch-protection.ts`), so a small job still reports it.
 #
 # ADDING A CHECK: give the step an `id`, use the same `if:` as its siblings so an
-# earlier failure does not hide it, and add it to RESULTS in the last step.
+# earlier failure does not hide it, start its script with the siblings'
+# `export PATH` line (see "Set up stand-ins for the cluster tools"), and add it
+# to RESULTS in the last step.
 
 on:
   push:
@@ -122,9 +124,12 @@ jobs:
       # kubectl, kind, minikube and Helm installed (mt#6133). Every step below
       # that runs Minsky puts stand-ins first on its own PATH: each records the
       # call and exits 127, and "No cluster tool was called" fails on a record,
-      # also when the caller swallowed the error. Give a new step that runs
-      # Minsky the same `export PATH` line. The Postgres step above needs the
-      # real Docker, so this is never set for the whole job.
+      # also when the caller swallowed the error. A record holds the tool and its
+      # first argument, cut at any `=`, because the log is public and arguments
+      # can carry a password (mt#6399). Every `run` step after this one needs the
+      # same `export PATH` line; "No cluster tool was called" fails on a step
+      # without it. The Postgres step above needs the real Docker, so this is
+      # never set for the whole job.
       # Not seen: a call by absolute path, a call through a library, code that
       # no step runs, and work the server does after it first answers /health.
       - name: Set up stand-ins for the cluster tools
@@ -138,7 +143,7 @@ jobs:
           # The record's path is written into each stand-in: the smoke scripts
           # start Minsky with PATH and few other variables.
           for tool in kubectl docker minikube kind helm flux; do
-            printf '#!/bin/sh\necho "%s $* (in $PWD)" >> "%s/calls"\necho "%s: not available in this step (mt#6133)" >&2\nexit 127\n' \
+            printf '#!/bin/sh\necho "%s ${1%%%%=*} (in $PWD)" >> "%s/calls"\necho "%s: not available in this step (mt#6133)" >&2\nexit 127\n' \
               "$tool" "$dir" "$tool" > "$dir/bin/$tool"
             chmod +x "$dir/bin/$tool"
           done
@@ -377,6 +382,23 @@ jobs:
             cat "$dir/calls"
             exit 1
           fi
+          # A step without the `export PATH` line calls the real tools and leaves
+          # no record, so look for the line in this file: every `run` step after
+          # the stand-ins has it, except the two that only report (mt#6399).
+          bun -e '
+            const line = `export PATH="$RUNNER_TEMP/cluster-tool-stand-ins/bin:$PATH"`;
+            const reporting = ["No cluster tool was called", "Require every check to have run and passed"];
+            const text = await Bun.file(".github/workflows/bundle-boot-smoke.yml").text();
+            const steps = Bun.YAML.parse(text).jobs["bundle-boot-smoke"].steps;
+            const after = steps.slice(steps.findIndex((s) => s.id === "stand-ins") + 1);
+            const missing = after.filter(
+              (s) => s.run && !reporting.includes(s.name) && !s.run.split("\n").includes(line)
+            );
+            for (const s of missing) {
+              console.log(`::error title=step without the stand-ins::"${s.name}" does not have the line: ${line}`);
+            }
+            process.exit(missing.length > 0 ? 1 : 0);
+          '
           echo "No call to kubectl, docker, minikube, kind, helm or flux was recorded."
 
       # Names every result in the job summary, and fails unless each check ran
