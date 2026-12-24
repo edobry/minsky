@@ -22,7 +22,7 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, relative, resolve } from "path";
-import matter from "gray-matter";
+import { parseFrontMatter } from "../text/front-matter";
 import { runMinskyCompile } from "../compile/compile";
 import { mergeHookRegistration } from "../setup/hook-provisioning";
 import { bundleStatus, RULE_BUNDLES } from "./rule-bundles";
@@ -106,7 +106,10 @@ const statusOf = (compiled: Record<string, string>, id: string) => {
     ruleBodies: Object.fromEntries(
       installed.map((rule) => [
         rule,
-        matter(readFileSync(join(REPO_ROOT, ruleSource(rule)), "utf-8").toString()).content,
+        parseFrontMatter(
+          readFileSync(join(REPO_ROOT, ruleSource(rule)), "utf-8").toString(),
+          ruleSource(rule)
+        ).content,
       ])
     ),
     compiled,

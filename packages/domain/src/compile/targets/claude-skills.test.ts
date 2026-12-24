@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from "bun:test";
 import { makeClaudeSkillsTarget, buildSkillMd } from "./claude-skills";
+import { parseFrontMatter } from "../../text/front-matter";
 
 /** Shared across the skip tests so the fixture error text cannot drift between them. */
 const IMPORT_FAILURE_MESSAGE = "module not found: boom";
@@ -135,8 +136,7 @@ describe("buildSkillMd", () => {
   });
 
   it("banner does not break YAML frontmatter parsing (name/description still parse)", async () => {
-    const matter = (await import("gray-matter")).default;
-    const parsed = matter(buildSkillMd(sampleSkill));
+    const parsed = parseFrontMatter(buildSkillMd(sampleSkill), "the built skill");
     expect(parsed.data["name"]).toBe("my-skill");
     expect(parsed.data["description"]).toBe("A sample skill for testing.");
   });
