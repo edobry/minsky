@@ -36,12 +36,24 @@ describe("findShortTextDrift", () => {
     expect(problem).toContain(hashRuleBody("Body."));
   });
 
+  test("is enough for a reader who has never heard of the short text", () => {
+    const [problem] = findShortTextDrift(rules, { "made-up": hashRuleBody("Older body.") });
+
+    expect(problem).toContain("short, hand-written version of the always-loaded rules");
+    expect(problem).toContain("compile.shortText");
+    expect(problem).toContain(".minsky/rules/made-up.mdc");
+    expect(problem).toContain(`"made-up": "${hashRuleBody("Body.")}"`);
+  });
+
   test("names a rule that is not listed", () => {
     expect(findShortTextDrift(rules, {})[0]).toContain('"made-up" is not listed');
   });
 
   test("names a listed rule that is no longer always-loaded", () => {
-    expect(findShortTextDrift([], { gone: "0" })[0]).toContain('"gone" is listed');
+    const [problem] = findShortTextDrift([], { gone: "0" });
+
+    expect(problem).toContain('"gone" is listed');
+    expect(problem).toContain("short, hand-written version of the always-loaded rules");
   });
 });
 

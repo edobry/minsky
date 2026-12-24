@@ -1,7 +1,7 @@
 /**
  * The short always-loaded text: the `compile.shortText` setting that selects it, and the assembly
- * of one platform's text from the marked parts of one committed source. Turning the setting on is
- * refused until the file scopes of the rules that leave the always-loaded text are built.
+ * of one platform's text from the marked parts of one committed source. The rules that leave the
+ * always-loaded text and get file scopes instead are in `short-text-scopes.ts`.
  */
 
 import path from "path";
@@ -44,15 +44,11 @@ export const readShortTextSetting: ReadShortTextSetting = async (workspacePath, 
     return false;
   }
   const value = (parsed as { compile?: { shortText?: unknown } } | null)?.compile?.shortText;
-  if (value === undefined || value === false) return false;
-  if (value !== true) {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") {
     throw new Error("compile.shortText in .minsky/config.yaml must be true or false.");
   }
-  throw new Error(
-    "compile.shortText: true in .minsky/config.yaml is refused: the part that gives rules their " +
-      "file scopes is missing, so the short text cannot be turned on yet. Remove the key or set " +
-      "it to false."
-  );
+  return value;
 };
 
 /** The lines of each part, without the marker lines. Throws on any fault in the markers. */
