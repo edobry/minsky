@@ -152,6 +152,8 @@ const REASONS: Record<string, string> = {
   "renewed-since-last-reading": "it renewed since the last reading",
   "span-too-short": "the readings span too short a time",
   "too-few-readings": "too few readings yet",
+  "readings-unknown": "the stored readings can't be read",
+  "weeks-renew-at-different-times": "the shared week and Fable's week renew at different times",
   "no-plan": "no plan is set",
   "not-signed-in": "Claude Code isn't signed in on the computer running Minsky",
   "untrusted-caller": "this device isn't verified as the owner of this cockpit",

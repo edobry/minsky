@@ -173,7 +173,10 @@ describe("behind plan", () => {
   });
   test("the reset row names the condition and the level it refers to", () => {
     expect(row(view, "Reset").text).toBe(
-      "1 left, valid until Mar 9. Not yet: wait until the shared week reaches the plan's stop line; at this pace that does not come before the week renews."
+      // Updating test expectation: was "wait until the shared week reaches the plan's stop
+      // line". The read's contract of 2026-12-24 says this rule's level is the plan's stop
+      // line or, without one under it, the read's own, so the row names the level.
+      "1 left, valid until Mar 9. Not yet: wait until the shared week is 85% used; at this pace that does not come before the week renews."
     );
   });
   test("the You line stays calm and says how to use more", () => {

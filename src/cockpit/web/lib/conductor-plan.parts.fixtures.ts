@@ -54,3 +54,15 @@ export const partFixtures = {
   "unseen-all-but-levels": answer(parts),
 };
 export type PartFixtureName = keyof typeof partFixtures;
+
+/** Another state's reading as an answer, with its plan or its reset in a state never seen. */
+export const withUnseenState = (
+  name: keyof typeof fixtures,
+  part: "plan" | "reset"
+): { now: number; read: unknown } => {
+  const fixture = fixtures[name];
+  return {
+    now: fixture.now,
+    read: { ...fixture.read, [part]: { ...fixture.read[part], state: UNSEEN } },
+  };
+};

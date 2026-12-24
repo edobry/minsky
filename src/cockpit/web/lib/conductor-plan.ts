@@ -76,9 +76,27 @@ export const NEEDS_WORDS: Record<NeedsItem, { text: string; link: string }> = {
 export const resetPending = (read: PaceRead) =>
   read.reset.state !== "none" && RESET_WORDS[read.reset.state].stillToUse;
 
-/** The forecast at the measured pace: with the reset while one is still to be used. */
-export const scenarioOf = (read: PaceRead): Scenario =>
-  resetPending(read) ? read.forecast.measured.withReset : read.forecast.measured.withoutReset;
+/** Whether the reset came in a shape this page does not know. */
+export const resetUnread = (read: PaceRead) =>
+  read.reset.state === "none" && read.reset.reason === UNREAD;
+
+const WHEN_UNREAD: When = { state: "unknown", reason: UNREAD };
+const SCENARIO_UNREAD: Scenario = {
+  todayLimit: WHEN_UNREAD,
+  newWorkStops: WHEN_UNREAD,
+  empty: WHEN_UNREAD,
+};
+
+/**
+ * The forecast at the measured pace: with the reset while one is still to be used. Which of the
+ * two holds depends on the reset, so with a reset this page does not know neither is taken.
+ */
+export function scenarioOf(read: PaceRead): Scenario {
+  if (resetUnread(read)) return SCENARIO_UNREAD;
+  return resetPending(read)
+    ? read.forecast.measured.withReset
+    : read.forecast.measured.withoutReset;
+}
 
 /** Whether a part of the answer did not check, and is shown as unknown. */
 export const isUnread = (read: PaceRead, part: ReadPart) => read.unread?.includes(part) ?? false;
@@ -114,12 +132,6 @@ const READ_REASONS: ReadonlySet<string> = new Set([
 const UNREAD_PART: Unread = { state: "unread" };
 const NOT_KNOWN = { known: false as const, reason: UNREAD };
 const NONE = { state: "none" as const, reason: UNREAD };
-const WHEN_UNREAD: When = { state: "unknown", reason: UNREAD };
-const SCENARIO_UNREAD: Scenario = {
-  todayLimit: WHEN_UNREAD,
-  newWorkStops: WHEN_UNREAD,
-  empty: WHEN_UNREAD,
-};
 const SIDE_UNREAD = {
   withoutReset: SCENARIO_UNREAD,
   withReset: SCENARIO_UNREAD,

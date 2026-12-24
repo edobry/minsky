@@ -175,7 +175,8 @@ type StatedReset = Exclude<PaceRead["reset"], { state: "none" }>;
 
 const RULES: Record<string, (percent: number) => string> = {
   "fable-reaches-rule-level": (percent) => `Fable is ${pct(percent)} used`,
-  "shared-reaches-stop-line": () => "the shared week reaches the plan's stop line",
+  // The level is the plan's stop line or, where the plan sets none under it, the read's own.
+  "shared-reaches-stop-line": (percent) => `the shared week is ${pct(percent)} used`,
   "before-it-expires": () => "shortly before it expires",
   "plan-moment": () => "the moment the plan sets",
 };
@@ -185,9 +186,9 @@ function resetState(reset: StatedReset, clock: Clock): string {
   const lead = RESET_WORDS[reset.state].row;
   if (reset.state === "now") return `${lead}.`;
   if (reset.state === "used") {
-    return reset.lastUsedAt.known
-      ? `${lead} ${momentLong(reset.lastUsedAt.value, clock)}.`
-      : `${lead}.`;
+    const used = reset.lastUsedAt;
+    if (used.known) return `${lead} ${momentLong(used.value, clock)}.`;
+    return isGap(used.reason) ? `${lead}; when is ${unknownWith(used.reason)}.` : `${lead}.`;
   }
   if (reset.state === "missed") {
     return `${lead}: the moment was ${when.state === "at" ? about(midOf(when), clock) : "earlier"}.`;

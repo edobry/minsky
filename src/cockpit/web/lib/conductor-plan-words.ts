@@ -10,6 +10,7 @@ import {
   RESET_WORDS,
   UNREAD,
   isUnread,
+  resetUnread,
   type LevelId,
   type PaceRead,
   type PlanReading,
@@ -134,7 +135,9 @@ function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
   const planned =
     "targets" in plan &&
     plan.targets.some((target) => target.level === level && target.percent >= 100);
-  const parts = [planned ? "That is planned." : "The plan does not set that."];
+  let intent = planned ? "That is planned." : "The plan does not set that.";
+  if (plan.state === "unread") intent = `Whether the plan sets that is ${unknownWith(UNREAD)}.`;
+  const parts = [intent];
   const shared = readLevel(read, "shared-week");
   const renews = shared ? momentLong(shared.renewsAt, clock) : null;
   if (level === "shared-week") {
@@ -144,6 +147,7 @@ function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
         ? `At the slow pace the week renews first; if it is used up, nothing can work until it renews ${renews}.`
         : `After that nothing can work until the week renews ${renews}.`
     );
+    if (resetUnread(read)) parts.push(`Whether a reset is left is ${unknownWith(UNREAD)}.`);
     return parts;
   }
   if (level === "five-hour") {
@@ -153,6 +157,13 @@ function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
   }
   const next = read.reset.state === "none" ? null : RESET_WORDS[read.reset.state].next;
   parts.push(next ?? "After that only other models can work.");
+  if (resetUnread(read)) {
+    // With the reset unknown, so is which forecast of the week's end holds.
+    parts.push(
+      `Whether a reset comes next and when the week is used up are unknown: ${why(UNREAD)}.`
+    );
+    return parts;
+  }
   const weekEnds = scenarioOf(read).empty;
   if (weekEnds.state === "at" && renews) {
     const when = rangeWords(weekEnds, clock, true);
@@ -192,10 +203,9 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
       return `The 5-hour window is full; work goes on when it renews. The week's plan stays as it is${used}.`;
     }
     case "no-plan": {
-      const last =
-        read.plan.state === "ended"
-          ? `The last plan, ${read.plan.name}, has ended.`
-          : "No plan has been recorded.";
+      let last = "No plan has been recorded.";
+      if (read.plan.state === "ended") last = `The last plan, ${read.plan.name}, has ended.`;
+      if (read.plan.state === "unread") last = `The plan is ${unknownWith(UNREAD)}.`;
       const used = shared ? `: ${pct(shared.usedPercent)} of the week is used` : "";
       const end =
         point?.kind === "runs-out" && point.level === "shared-week"

@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { UNREAD, checkPaceRead, type PaceRead, type ReadPart } from "./conductor-plan";
+import { UNREAD, checkPaceRead, scenarioOf, type PaceRead, type ReadPart } from "./conductor-plan";
 import { pictureOf } from "./conductor-plan-picture";
 import { planView, type PlanView } from "./conductor-plan-words";
-import { partFixtures, type PartFixtureName } from "./conductor-plan.parts.fixtures";
+import {
+  partFixtures,
+  withUnseenState,
+  type PartFixtureName,
+} from "./conductor-plan.parts.fixtures";
 import { fixtures } from "./conductor-plan.states.fixtures";
 
 const UTC = "UTC";
@@ -227,6 +231,52 @@ describe("parts with no unknown of their own in the read", () => {
   test("items that check are kept beside one that does not", () => {
     expect(readOf("unseen-series").read.series).toHaveLength(fixtures.behind.read.series.length);
     expect(readOf("unseen-events").read.events).toEqual([]);
+  });
+});
+
+describe("what follows the verdict states nothing the page could not read", () => {
+  const viewWith = (name: "tonight" | "noplan", part: "plan" | "reset") => {
+    const { now, read: body } = withUnseenState(name, part);
+    const reading = checkPaceRead(overTheWire(body));
+    if (reading.state !== "read") throw new Error("not taken as a reading");
+    const clock = { now, timeZone: UTC };
+    return { read: reading.read, view: planView(reading, clock), clock };
+  };
+  const FABLE_RUNS_OUT = "On plan. Fable runs out Thursday about 12:20 AM.";
+
+  test("an unknown plan: whether the run-out is planned is unknown, not denied", () => {
+    const { view } = viewWith("tonight", "plan");
+    expect(view.verdict).toBe(FABLE_RUNS_OUT);
+    expect(view.sub).toBe(
+      `Whether the plan sets that is unknown: ${NOT_KNOWN}. The reset comes next. The week is used up Thursday about 12:15 PM; after that nothing can work until it renews Tuesday at 2:00 AM.`
+    );
+    expect(view.sub).not.toContain("The plan does not set that");
+  });
+
+  test("an unknown reset: what comes next and when the week ends are unknown", () => {
+    const { read, view, clock } = viewWith("tonight", "reset");
+    expect(view.verdict).toBe(FABLE_RUNS_OUT);
+    expect(view.sub).toBe(
+      `That is planned. After that only other models can work. Whether a reset comes next and when the week is used up are unknown: ${NOT_KNOWN}.`
+    );
+    // Which forecast holds depends on the reset, so neither is taken: no time, no band.
+    expect(scenarioOf(read).empty).toEqual({ state: "unknown", reason: UNREAD });
+    const picture = pictureOf(read, clock);
+    expect(picture.state === "drawn" && picture.band).toBeNull();
+  });
+
+  test("a reset the read says there is none of still takes the forecast without it", () => {
+    const { read } = fixtures.noplan;
+    expect(read.reset.state).toBe("none");
+    expect(scenarioOf(read)).toBe(read.forecast.measured.withoutReset);
+  });
+
+  test("an unknown plan under 'no plan': the page does not say that none was recorded", () => {
+    const { view } = viewWith("noplan", "plan");
+    expect(view.verdict).toBe("No plan set.");
+    expect(view.sub).toBe(
+      `The plan is unknown: ${NOT_KNOWN}. Work goes on without a limit: 6% of the week is used, and at this pace it is used up between Sat 5:00 AM and Mon 9:00 PM.`
+    );
   });
 });
 

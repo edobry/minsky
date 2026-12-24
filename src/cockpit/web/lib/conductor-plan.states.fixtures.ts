@@ -101,7 +101,7 @@ function behind(): Fixture {
   const moment = {
     when: p.renewsFirst(RENEWS),
     rule: K("shared-reaches-stop-line"),
-    ruleLevelPercent: 95,
+    ruleLevelPercent: 85,
   };
   const endOfDay = p.renewsFirst(at(3, 0));
   const read: PaceRead = {
@@ -169,7 +169,7 @@ function paused(): Fixture {
   const moment = {
     when: p.range(at(4, 17), at(4, 21)),
     rule: K("shared-reaches-stop-line"),
-    ruleLevelPercent: 95,
+    ruleLevelPercent: 85,
   };
   const read: PaceRead = {
     ...base,
