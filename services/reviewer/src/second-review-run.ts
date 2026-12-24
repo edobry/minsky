@@ -7,12 +7,12 @@
  * `detectMissingReview` in `sweeper.ts` looks for a posted review of the head commit, finds
  * none, and `retriggerViaRunReview` runs the review from the start. The error result says what
  * the second review failed of (`failedReview`); `runReview` counts it for the commit, and at
- * FAILED_REVIEW_LIMIT the sweeper stops.
+ * FAILED_REVIEW_LIMIT the sweeper stops. It is null when the try does not count here.
  */
 
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { DiffRisk } from "./diff-risk";
-import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
+import { classifyFailedReview } from "./failed-review";
 import type { ReviewThread } from "./github-client";
 import { log } from "./logger";
 import { finalizeReviewError, writeMainPathTiming, type ReviewRunContext } from "./review-finalize";
@@ -40,6 +40,11 @@ export interface SecondReviewPass {
   threadResolves: ReadonlyArray<{ threadId: string; reason: string }>;
   /** The threads the first review read, which `threadResolves` refers to. */
   reviewThreads: ReadonlyArray<ReviewThread>;
+  /**
+   * Set right before the second review's verdict is handed to GitHub. A failure after that is a
+   * failed posting, which `submitReviewWithGuards` counts itself when it is one that counts.
+   */
+  postingStarted: boolean;
   /** Set by the second review once its verdict is posted. */
   posted: SecondReviewOutcome | null;
 }
@@ -85,7 +90,7 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
 
   let failureWords: string;
   let detail: string;
-  let failedReview: FailedReviewClass;
+  let failedReview: NonNullable<ReviewResult["failedReview"]> | null;
   try {
     const result = await input.review();
     if (result.status === "reviewed") {
@@ -112,7 +117,7 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     }
     failureWords = SECOND_REVIEW_NO_USABLE_OUTPUT;
     detail = result.reason;
-    failedReview = "review_no_usable_output";
+    failedReview = { errorClass: "review_no_usable_output", detail };
   } catch (err: unknown) {
     if (pass.posted !== null) {
       // The first review's timing row is not written on this path: one more write that can
@@ -127,7 +132,8 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     }
     failureWords = secondReviewFailureWords(err);
     detail = getLoggableErrorSummary(err);
-    failedReview = classifyFailedReview(err);
+    const errorClass = pass.postingStarted ? null : classifyFailedReview(err);
+    failedReview = errorClass === null ? null : { errorClass, detail };
   }
 
   log.error(SECOND_REVIEW_EVENT, {
@@ -155,5 +161,5 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     firstReview,
     secondReviewFailureReason(pr.headSha, failureWords)
   );
-  return { ...result, failedReview: { errorClass: failedReview, detail } };
+  return { ...result, failedReview };
 }

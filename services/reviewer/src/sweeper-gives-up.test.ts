@@ -32,8 +32,11 @@ import {
 import type { PullRequestContext } from "./github-client";
 import { ReviewDrain } from "./review-drain";
 import { runReview, type RunReviewDeps } from "./review-worker";
-import { recordFailedReview, recordSubmissionFailure } from "./submission-failure-tracker";
-import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
+import {
+  SubscriptionSignInError,
+  SubscriptionTokenError,
+  SubscriptionUsageLimitError,
+} from "./subscription-limit-error";
 import { runSweep, type SweeperConfig, type SweeperDeps } from "./sweeper";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
 import { TimeoutError } from "./with-timeout";
@@ -91,6 +94,10 @@ const NAMED_DIFF = [
 ].join("\n");
 
 const timeout = () => new TimeoutError("anthropic.review", 1_000);
+const usageLimit = () => new SubscriptionUsageLimitError("anthropic", "http_429");
+const signInRefused = () => new SubscriptionSignInError("anthropic", "expired");
+const refusedPosting = () => Object.assign(new Error("Unprocessable Entity"), { status: 422 });
+const failedPosting = () => Object.assign(new Error("Bad gateway"), { status: 502 });
 
 /** `reviewer_submission_failures`, plus an in-flight marker that is always granted. */
 function failureTable() {
@@ -440,60 +447,130 @@ describe("a commit that is not given up", () => {
   });
 });
 
-describe("postings that GitHub refuses keep their own limit", () => {
-  const refused = () => Object.assign(new Error("Unprocessable Entity"), { status: 422 });
+describe("a used-up plan or a refused sign-in is not a failed try", () => {
+  const cases: Array<[string, () => Error]> = [
+    ["usage limit", usageLimit],
+    ["refused sign-in", signInRefused],
+    ["ChatGPT sign-in that cannot be renewed", () => new SubscriptionTokenError("refused")],
+    ["usage limit as the cause of another error", () => new Error("x", { cause: usageLimit() })],
+  ];
+  const reviews: Array<[string, ReviewerConfig, number]> = [
+    ["first review, second review off", SECOND_REVIEW_OFF, 1],
+    ["first review, second review on", SECOND_REVIEW_ON, 1],
+    ["second review", SECOND_REVIEW_ON, 2],
+  ];
+  test.each(
+    cases.flatMap(([name, error]) =>
+      reviews.map(([which, config, failingCall]) => ({ name, error, which, config, failingCall }))
+    )
+  )(
+    "$name, $which: started on every sweep and never given up",
+    async ({ error, config, failingCall }) => {
+      const w = world({
+        config,
+        model: (_attempt, call) => (call === failingCall ? error() : APPROVING),
+      });
 
-  test("two refused postings stop the commit as before, without this comment", async () => {
-    const w = world({ config: SECOND_REVIEW_OFF, model: () => APPROVING });
-    w.state.failPosting = refused();
+      const logs = await w.sweeps(FAILED_REVIEW_LIMIT + 2);
+
+      expect(w.starts).toHaveLength(FAILED_REVIEW_LIMIT + 2);
+      expect(w.table.rowOf(HEAD)).toBeUndefined();
+      expect(w.stoppedComments()).toEqual([]);
+      expect(w.asks).toEqual([]);
+      expect(findLogEvent(logs, GIVEN_UP)).toBeNull();
+      expect(w.state.reviews).toEqual([]);
+    }
+  );
+
+  test("an outage between failed tries leaves the count as it was", async () => {
+    const w = world({
+      config: SECOND_REVIEW_OFF,
+      model: (attempt) => (attempt % 2 === 0 ? usageLimit() : timeout()),
+    });
+    await w.sweeps(4);
+    expect(w.table.rowOf(HEAD)).toMatchObject({ consecutiveCount: 2, errorClass: TIMED_OUT });
+  });
+});
+
+describe.each([
+  ["off", SECOND_REVIEW_OFF],
+  ["on, so that the second review posts", SECOND_REVIEW_ON],
+])("postings that GitHub refuses keep their own limit, second review %s", (_setting, config) => {
+  test("two refused postings stop the commit as before, counted once each, without this comment", async () => {
+    const w = world({ config, model: () => APPROVING });
+    w.state.failPosting = refusedPosting();
     await w.sweeps(4);
     expect(w.starts).toHaveLength(2);
-    expect(w.asks.map((ask) => ask.errorClass)).toEqual([REFUSED_POSTING]);
+    expect(w.asks).toHaveLength(1);
+    expect(w.asks[0]).toMatchObject({ errorClass: REFUSED_POSTING, consecutiveCount: 2 });
     expect(w.stoppedComments()).toEqual([]);
   });
 
   test("a posting that failed for a passing reason is not counted as a failed review", async () => {
-    const w = world({ config: SECOND_REVIEW_OFF, model: () => APPROVING });
-    w.state.failPosting = Object.assign(new Error("Bad gateway"), { status: 502 });
-    await w.sweeps(2);
-    expect(w.starts).toHaveLength(2);
+    const w = world({ config, model: () => APPROVING });
+    w.state.failPosting = failedPosting();
+    await w.sweeps(FAILED_REVIEW_LIMIT + 1);
+    expect(w.starts).toHaveLength(FAILED_REVIEW_LIMIT + 1);
     expect(w.table.rowOf(HEAD)).toBeUndefined();
   });
 
-  test("one refused posting after a failed review does not reach the limit of two; tries that fail of both kinds end too", async () => {
-    const { db, rowOf } = failureTable();
-    const at = { owner: OWNER, repo: REPO, prNumber: PR_NUMBER, headSha: HEAD };
-    const posting = { ...at, errorClass: REFUSED_POSTING, status: 422, message: "refused" };
-    const review = { ...at, errorClass: TIMED_OUT, message: "timed out" } as const;
+  test.each([
+    ["five time-outs and then a refused posting", (attempt: number) => attempt < 6],
+    ["time-outs and refused postings in turn", (attempt: number) => attempt % 2 === 1],
+  ])(
+    "%s: given up at the limit with the comment, the ask and the log line",
+    async (_n, timesOut) => {
+      const w = world({ config, model: (attempt) => (timesOut(attempt) ? timeout() : APPROVING) });
+      w.state.failPosting = refusedPosting();
 
-    await recordFailedReview(db, review);
-    await recordSubmissionFailure(db, posting);
-    expect(rowOf(HEAD)?.circuitOpen).toBe(false);
-    await recordFailedReview(db, review);
-    await recordSubmissionFailure(db, posting);
-    await recordFailedReview(db, review);
-    expect(rowOf(HEAD)?.circuitOpen).toBe(false);
-    await recordSubmissionFailure(db, posting);
-    expect(rowOf(HEAD)).toMatchObject({ circuitOpen: true, consecutiveCount: FAILED_REVIEW_LIMIT });
-  });
+      const logs = await w.sweeps(FAILED_REVIEW_LIMIT + 2);
+
+      expect(w.starts).toHaveLength(FAILED_REVIEW_LIMIT);
+      expect(w.stoppedComments().map((c) => c.body)).toEqual([
+        buildReviewStoppedNote(HEAD, FAILED_REVIEW_LIMIT, REFUSED_POSTING),
+      ]);
+      expect(w.stoppedComments()[0]?.body).toContain("GitHub did not accept the finished review");
+      expect(w.asks).toHaveLength(1);
+      const [ask] = w.asks;
+      if (ask === undefined) throw new Error("no ask was made");
+      expect(circuitBreakerAskText(ask).question).toContain("failed 6 times");
+      expect(logs.filter((line) => line.includes(GIVEN_UP))).toHaveLength(1);
+      expect(findLogEvent(logs, GIVEN_UP)).toMatchObject({
+        tries: FAILED_REVIEW_LIMIT,
+        lastFailureClass: REFUSED_POSTING,
+      });
+    }
+  );
 });
 
 describe("the report", () => {
-  test("a comment that cannot be posted is tried again, and the ask waits for it", async () => {
+  test("a comment that cannot be posted does not hold back the ask, and is made up for later", async () => {
     const w = world(firstReviewTimesOut);
     await w.sweeps(FAILED_REVIEW_LIMIT);
 
     w.state.failComments = true;
-    const failed = await w.sweep();
+    const failed = await w.sweeps(2);
     expect(findLogEvent(failed, "sweeper.review_stopped_comment_failed")).not.toBeNull();
-    expect(findLogEvent(failed, GIVEN_UP)).toBeNull();
-    expect(w.asks).toEqual([]);
+    expect(failed.filter((line) => line.includes(GIVEN_UP))).toHaveLength(1);
+    expect(w.stoppedComments()).toEqual([]);
+    expect(w.asks).toHaveLength(1);
 
     w.state.failComments = false;
     await w.sweeps(2);
     expect(w.stoppedComments()).toHaveLength(1);
     expect(w.asks).toHaveLength(1);
     expect(w.starts).toHaveLength(FAILED_REVIEW_LIMIT);
+  });
+
+  test("a second commit that is given up changes the comment of the first", async () => {
+    const w = world(firstReviewTimesOut);
+    await w.sweeps(FAILED_REVIEW_LIMIT + 1);
+    w.state.head = NEXT_HEAD;
+    await w.sweeps(FAILED_REVIEW_LIMIT + 2);
+    expect(w.stoppedComments().map((c) => c.body)).toEqual([
+      buildReviewStoppedNote(NEXT_HEAD, FAILED_REVIEW_LIMIT, TIMED_OUT),
+    ]);
+    expect(w.asks.map((ask) => ask.headSha)).toEqual([HEAD, NEXT_HEAD]);
   });
 
   test("an ask that cannot be created is tried again, without a second comment", async () => {
@@ -558,11 +635,13 @@ describe("the report", () => {
   test.each([
     [timeout(), TIMED_OUT],
     [new Error("claude CLI review run timed out after 5ms"), TIMED_OUT],
-    [new SubscriptionUsageLimitError("openai", "limit"), "review_usage_limit"],
-    [new SubscriptionSignInError("anthropic", "expired"), "review_sign_in_refused"],
+    [new SubscriptionUsageLimitError("openai", "limit"), null],
+    [new SubscriptionSignInError("anthropic", "expired"), null],
+    [new SubscriptionTokenError("token refresh failed (HTTP 400)"), null],
+    [new Error("chunk 2 failed", { cause: usageLimit() }), null],
     [new Error("ECONNRESET"), "review_error"],
     ["not an error object", "review_error"],
   ])("%p is classified as %p", (failure, expected) => {
-    expect(classifyFailedReview(failure) as string).toBe(expected);
+    expect(classifyFailedReview(failure) as string | null).toBe(expected);
   });
 });

@@ -62,7 +62,7 @@
  * insert, which is the other half the page decision requires.
  */
 
-import { isFailedReviewClass } from "./failed-review";
+import { stoppedByFailedReviews } from "./failed-review";
 import { log } from "./logger";
 import type { AskRepository, CreateAskInput } from "@minsky/domain/ask/repository";
 import type { PrincipalPageDeps } from "@minsky/domain/ask/principal-page";
@@ -141,7 +141,7 @@ export interface CircuitBreakerAlertContext {
   headSha: string;
   errorClass: string;
   lastStatus: number | null;
-  /** The last failure's own text, for a failed review. */
+  /** The last failure's own text, given when the head was stopped by failed tries. */
   lastMessage?: string | null;
   consecutiveCount: number;
   /** The open-circuit row id (for audit cross-reference). */
@@ -541,7 +541,7 @@ export class DomainAskEmitter implements AskEmitter {
 export function circuitBreakerAskText(
   ctx: CircuitBreakerAlertContext
 ): Pick<CreateAskInput, "title" | "question"> {
-  if (isFailedReviewClass(ctx.errorClass)) {
+  if (stoppedByFailedReviews(ctx)) {
     return {
       title: `Reviewer stopped trying to review PR #${ctx.prNumber}`,
       question:

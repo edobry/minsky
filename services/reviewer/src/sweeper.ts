@@ -126,10 +126,10 @@ import {
 import {
   REVIEW_STOPPED_MARKER,
   buildReviewStoppedNote,
-  isFailedReviewClass,
-  type FailedReviewClass,
+  reviewStoppedHeadMarker,
+  stoppedByFailedReviews,
 } from "./failed-review";
-import { upsertStatusComment } from "./status-comment";
+import { findBotStatusComment, upsertStatusComment } from "./status-comment";
 import { log, type ReviewerLogger } from "./logger";
 import { reconcileSweptApprovals } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
@@ -908,10 +908,8 @@ async function startMissingReviews(
           consecutiveCount: open.consecutiveCount,
         });
 
-        if (isFailedReviewClass(open.errorClass)) {
-          if (!open.alerted) {
-            await reportStoppedReview(config, deps, db, m, open, open.errorClass);
-          }
+        if (stoppedByFailedReviews(open)) {
+          await reportStoppedReview(config, deps, db, m, open);
           continue;
         }
 
@@ -1034,32 +1032,45 @@ async function startMissingReviews(
 }
 
 /**
- * Say once that a head is given up: one comment on the pull request, one ask to the operator, one
+ * Say that a head is given up: one comment on the pull request, one ask to the operator and one
  * log line.
  *
- * The comment goes first. When it or the ask fails, the head is not marked as reported, and the
- * next sweep does both again: the comment is found by its marker and updated, not posted twice.
+ * The two reports do not wait for each other. `alerted` in the row remembers the ask. The comment
+ * is looked for on GitHub in every sweep, by a marker that names the commit, and written when it
+ * is not there, so one that failed is made up for later, also by another process.
  */
 async function reportStoppedReview(
   config: ReviewerConfig,
   deps: SweeperDeps,
   db: ReviewerDb,
   pr: MissingReviewPR,
-  open: OpenCircuit,
-  lastFailure: FailedReviewClass
+  open: OpenCircuit
 ): Promise<void> {
   const { owner, repo, number: prNumber, headSha } = pr;
+  const { octokit, botLogin } = deps;
+  const timeoutMs = config.githubTimeoutMs;
   try {
-    await upsertStatusComment(
-      deps.octokit,
+    const told = await findBotStatusComment(
+      octokit,
       owner,
       repo,
       prNumber,
-      buildReviewStoppedNote(headSha, open.consecutiveCount, lastFailure),
-      deps.botLogin,
-      config.githubTimeoutMs,
-      REVIEW_STOPPED_MARKER
+      botLogin,
+      timeoutMs,
+      reviewStoppedHeadMarker(headSha)
     );
+    if (told === null) {
+      await upsertStatusComment(
+        octokit,
+        owner,
+        repo,
+        prNumber,
+        buildReviewStoppedNote(headSha, open.consecutiveCount, open.errorClass),
+        botLogin,
+        timeoutMs,
+        REVIEW_STOPPED_MARKER
+      );
+    }
   } catch (err: unknown) {
     log.warn("sweeper.review_stopped_comment_failed", {
       event: "sweeper.review_stopped_comment_failed",
@@ -1069,8 +1080,8 @@ async function reportStoppedReview(
       headSha,
       error: getLoggableErrorSummary(err),
     });
-    return;
   }
+  if (open.alerted) return;
 
   const alert = {
     owner,

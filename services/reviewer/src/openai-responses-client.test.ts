@@ -14,7 +14,7 @@ import {
   type SubscriptionTokenStore,
 } from "./openai-subscription-auth";
 import { retryDelayMs } from "./openai-retry-policy";
-import { SubscriptionUsageLimitError } from "./subscription-limit-error";
+import { SubscriptionTokenError, SubscriptionUsageLimitError } from "./subscription-limit-error";
 import { callOpenAIWithClient } from "./providers";
 import { timingTokenFields } from "./token-cost";
 
@@ -325,6 +325,19 @@ describe("createResponsesChatClient", () => {
     expect(seen).toEqual(["Bearer token-a", "Bearer token-b"]);
   });
 
+  test("a 401 that a refresh does not cure is a refused sign-in", async () => {
+    const client = createResponsesChatClient(
+      tokens,
+      async () => new Response("{}", { status: 401 })
+    );
+    const call = client.chat.completions.create({
+      model: MODEL,
+      messages: [{ role: "user", content: "x" }],
+    });
+    await expect(call).rejects.toBeInstanceOf(SubscriptionTokenError);
+    await expect(call).rejects.toThrow("HTTP 401");
+  });
+
   test("a usage-limit HTTP error body is the distinct limit error", async () => {
     const client = createResponsesChatClient(
       tokens,
@@ -580,6 +593,7 @@ describe("createSubscriptionTokenSource", () => {
       () => NOW
     );
     await expect(source.getAccessToken()).rejects.toThrow(/invalid_grant/);
+    await expect(source.getAccessToken()).rejects.toBeInstanceOf(SubscriptionTokenError);
     expect(store.writes).toHaveLength(0);
   });
 
@@ -625,6 +639,7 @@ describe("createSubscriptionTokenSource", () => {
   test("with no sign-in on file, it says how to sign in", async () => {
     const source = createSubscriptionTokenSource({ read: () => null, write: () => {} });
     await expect(source.getAccessToken()).rejects.toThrow(/openai-subscription\.ts login/);
+    await expect(source.getAccessToken()).rejects.toBeInstanceOf(SubscriptionTokenError);
   });
 });
 

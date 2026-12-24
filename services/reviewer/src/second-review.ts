@@ -161,7 +161,7 @@ export function buildSecondReviewFailureNote(
     `This change has ${describeDiffRisk(risk)}. Such a change is approved only after a second, fresh review of the same commit. The first review of commit \`${shortSha(headSha)}\` approved it, but the second review could not run: ${failureWords}.`,
     "",
     // Said of the commit, so that it stays true under whatever is posted for a later one.
-    `**Commit \`${shortSha(headSha)}\` is not approved.** No review was posted for it, so the pull request stays without the reviewer's approval until one is. The reviewer starts again with its next sweep, until ${FAILED_REVIEW_LIMIT} tries for this commit have failed, or when a new commit is pushed.`,
+    `**Commit \`${shortSha(headSha)}\` is not approved.** No review was posted for it, so the pull request stays without the reviewer's approval until one is. The reviewer starts again with its next sweep, or when a new commit is pushed. After ${FAILED_REVIEW_LIMIT} failed tries for one commit it stops and says so here. A used-up plan or a refused sign-in does not count as one.`,
   ].join("\n");
 }
 

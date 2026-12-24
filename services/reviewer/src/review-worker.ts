@@ -279,8 +279,11 @@ export interface ReviewResult {
    * null when extraction failed or review was not posted (error/skipped paths).
    */
   blockingCount?: number | null;
-  /** On an error result of a failed second review: what it failed of. */
-  failedReview?: { errorClass: FailedReviewClass; detail: string };
+  /**
+   * On an error result of a failed second review: what it failed of, or null when the try is not
+   * to be counted for the commit. Absent on every other result.
+   */
+  failedReview?: { errorClass: FailedReviewClass; detail: string } | null;
 }
 
 /**
@@ -757,18 +760,19 @@ export async function runReview(
               error: error.message,
             });
           });
-    if (result.status === "error") {
-      await countFailedReview(
-        result.failedReview?.errorClass ?? "review_no_usable_output",
-        result.failedReview?.detail ?? result.reason
-      );
+    if (result.status === "error" && result.failedReview !== null) {
+      const { errorClass, detail } = result.failedReview ?? {
+        errorClass: "review_no_usable_output",
+        detail: result.reason,
+      };
+      await countFailedReview(errorClass, detail);
     }
     return result;
   } catch (err: unknown) {
     // Only what the model call threw. A posting that GitHub refused is counted where it is
     // posted (`submitReviewWithGuards`), and a GitHub read that failed cost no review.
-    if (modelCallFailed)
-      await countFailedReview(classifyFailedReview(err), getLoggableErrorSummary(err));
+    const errorClass = modelCallFailed ? classifyFailedReview(err) : null;
+    if (errorClass !== null) await countFailedReview(errorClass, getLoggableErrorSummary(err));
     throw err;
   } finally {
     // mt#4993: stop the lease BEFORE releasing, not after. A beat landing in
@@ -886,7 +890,10 @@ async function runReviewBody(
     providerReview.run(`${owner}/${repo}#${prNumber} delivery=${deliveryId}`, () =>
       reviewerCaller(...args)
     );
-  const submitGuarded = deps.guardedSubmitter ?? submitReviewWithGuards;
+  const submitGuarded: typeof submitReviewWithGuards = (input) => {
+    if (secondReview !== null) secondReview.postingStarted = true;
+    return (deps.guardedSubmitter ?? submitReviewWithGuards)(input);
+  };
   // Confirm the reviewer identity is distinct from the PR author. If they
   // happen to match (misconfiguration, same App used for both roles), we
   // cannot APPROVE and must fall back to COMMENT — GitHub blocks
@@ -1375,7 +1382,13 @@ async function runReviewBody(
     risk: SecondReviewPass["risk"],
     settled: Pick<SecondReviewPass, "threadResolves" | "reviewThreads">
   ): Promise<ReviewResult> => {
-    const pass: SecondReviewPass = { risk, priorReviewIngestion, posted: null, ...settled };
+    const pass: SecondReviewPass = {
+      risk,
+      priorReviewIngestion,
+      postingStarted: false,
+      posted: null,
+      ...settled,
+    };
     return runSecondReview({
       firstReview: reviewRunContext,
       pass,
