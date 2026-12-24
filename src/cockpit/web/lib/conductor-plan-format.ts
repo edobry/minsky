@@ -34,6 +34,7 @@ export const dateOnly = (ms: number, clock: Clock) =>
   part(ms, clock, { month: "short", day: "numeric" });
 const weekday = (ms: number, clock: Clock, width: "short" | "long") =>
   part(ms, clock, { weekday: width });
+export const weekdayShort = (ms: number, clock: Clock) => weekday(ms, clock, "short");
 
 function dayIndex(ms: number, clock: Clock): number {
   const [month = 1, day = 1, year = 1970] = part(ms, clock, {
