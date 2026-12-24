@@ -224,19 +224,34 @@ export function deriveRepoFromGit(repoDir: string, exec: ExecFn = execWithPath):
 export interface FetchPrFilesResult {
   files: PrFile[];
   warning?: string;
+  /**
+   * Why `files` is not the whole list, when it is not. A gate that must not read "could not
+   * look" as "changes nothing" checks this; an empty `files` alone cannot tell the two apart.
+   */
+  failure?: string;
 }
+
+/** The first line of stderr is where `gh` puts the error; the rest is usage help. */
+function describeFailedCall(result: ExecResult): string {
+  const how = result.timedOut ? "timed out" : `exited ${result.exitCode}`;
+  const [firstLine] = result.stderr.trim().split("\n");
+  return `gh api ${how}: ${firstLine || "(no stderr)"}`;
+}
+
+/** How long one ask for a pull request's file list may take. */
+export const PR_FILES_TIMEOUT_MS = 15000;
 
 /**
  * Fetch PR files from GitHub's paginated files REST endpoint.
- * Returns `{ files: [], warning }` on error (fail-open: if we can't check,
- * allow merge) so that callers can surface the warning in the audit trail.
+ * When the list is not whole the result carries `warning` and `failure`, and `files` holds what
+ * could be read. What that means for the merge is the caller's decision.
  */
 export function fetchPrFiles(
   repo: string,
   prNumber: number,
   opts: FetchOpts = {}
 ): FetchPrFilesResult {
-  const { cwd, exec = execWithPath, timeout = 15000 } = opts;
+  const { cwd, exec = execWithPath, timeout = PR_FILES_TIMEOUT_MS } = opts;
   const result = exec(
     [
       "gh",
@@ -252,8 +267,10 @@ export function fetchPrFiles(
     return {
       files: [],
       warning: `fetchPrFiles: gh api failed (exit ${result.exitCode}) for PR #${prNumber} — test-file detection skipped.`,
+      failure: describeFailedCall(result),
     };
   }
+  const unreadable = "gh api answered with output that is not a whole file list";
   try {
     const raw = result.stdout.trim();
     if (raw.startsWith("[")) {
@@ -267,21 +284,31 @@ export function fetchPrFiles(
         // Fall through to line-by-line parse
       }
     }
-    const pages = raw
-      .split("\n")
-      .filter((l) => l.trim().startsWith("["))
-      .map((l) => {
-        try {
-          return JSON.parse(l) as PrFile[];
-        } catch {
-          return [] as PrFile[];
-        }
-      });
-    return { files: pages.flat() };
+    // Every line of the output is a page. A line that is not one leaves the list not whole.
+    let unreadLines = 0;
+    const pages: PrFile[][] = [];
+    for (const line of raw.split("\n").filter((l) => l.trim() !== "")) {
+      try {
+        const page: unknown = JSON.parse(line);
+        if (Array.isArray(page)) pages.push(page as PrFile[]);
+        else unreadLines++;
+      } catch {
+        // intentional-swallow: counted here and reported as `failure` below
+        unreadLines++;
+      }
+    }
+    // An empty list is printed as `[]`, so no page at all is no answer.
+    if (pages.length > 0 && unreadLines === 0) return { files: pages.flat() };
+    return {
+      files: pages.flat(),
+      warning: `fetchPrFiles: ${unreadable} for PR #${prNumber}.`,
+      failure: unreadable,
+    };
   } catch {
     return {
       files: [],
       warning: `fetchPrFiles: JSON parse failed for PR #${prNumber} — test-file detection skipped.`,
+      failure: unreadable,
     };
   }
 }
@@ -961,6 +988,8 @@ export interface PrContextSuccess {
   title: string;
   body: string;
   files: PrFile[];
+  /** Set when `include.files` was asked for and `files` is not the whole list. */
+  filesFailure?: string;
   warnings: string[];
   /** Number of `gh` subprocess invocations made to build this result. */
   ghCallCount: number;
@@ -984,6 +1013,37 @@ export interface PrContextFailure {
   ghCallCount: number;
 }
 export type PrContextResult = PrContextSuccess | PrContextFailure;
+
+/**
+ * `context` with the file list asked for once more, when the first ask did not give it.
+ * `filesFailure` stays set when the second ask did not either; the caller then decides what an
+ * unread list means for it. The warnings of the list asks are dropped: the caller says its own.
+ */
+export function retryUnreadFiles(
+  repo: string,
+  context: PrContextSuccess,
+  opts: FetchOpts = {}
+): PrContextSuccess {
+  if (!context.filesFailure) return context;
+  const retry = fetchPrFiles(repo, context.prNumber, opts);
+  return {
+    ...context,
+    files: retry.files,
+    filesFailure: retry.failure,
+    warnings: context.warnings.filter((w) => !w.startsWith("fetchPrFiles:")),
+    ghCallCount: context.ghCallCount + 1,
+  };
+}
+
+/**
+ * The limit for a second ask, in a hook that started at `startMs` and is stopped after
+ * `hookLimitMs`. A stopped hook lets the call through, so the ask gets no more than what leaves
+ * time to answer.
+ */
+export function secondAskLimitMs(startMs: number, hookLimitMs: number): number {
+  const left = hookLimitMs - (Date.now() - startMs) - 5000;
+  return Math.max(1000, Math.min(PR_FILES_TIMEOUT_MS, left));
+}
 
 /**
  * Fetch everything a merge gate typically needs about a PR — title, body,
@@ -1030,9 +1090,11 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions): Pr
 
   const warnings: string[] = [];
   let files: PrFile[] = [];
+  let filesFailure: string | undefined;
   if (include.files) {
     const filesResult = fetchPrFiles(repo, meta.number, fetchOpts);
     files = filesResult.files;
+    filesFailure = filesResult.failure;
     if (filesResult.warning) warnings.push(filesResult.warning);
   }
 
@@ -1044,6 +1106,7 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions): Pr
     title: meta.title,
     body: meta.body,
     files,
+    ...(filesFailure ? { filesFailure } : {}),
     warnings,
     ghCallCount: counting.count(),
   };

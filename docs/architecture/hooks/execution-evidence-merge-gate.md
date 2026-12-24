@@ -10,6 +10,15 @@ branch exercised. Hook: `require-execution-evidence-before-merge.ts`. Override:
 `[unverified-tests]` title tag + follow-up task. Fail: open on unresolvable repo/PR or `gh`
 failure. Siblings: `/prepare-pr` §1b, `/implement-task` §7a.
 
+## A file list GitHub did not give
+
+For a PR that was found, "the list could not be read" is not "the PR adds no test". The gate asks
+for the list once more. If the second ask answers, the gate decides on that list. If it does not,
+the merge is refused, unless the body has an `Execution evidence:` block or the title has
+`[unverified-tests]`: then no list could make the gate refuse, and it allows with a warning. The
+fire log records `crashed` in both cases. The second ask gets at most 15s, and less when the hook's
+60s are running out. After a second ask, the warn-only checks are skipped once 20s have passed.
+
 ## AT-cross-reference trigger (calibration-first)
 
 ADDITIVE third path, independent of the file-pattern triggers above (which remain the
