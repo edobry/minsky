@@ -42,7 +42,13 @@ export type MeaningRefusal =
 
 export type Reading =
   | { ok: true; payload: Record<string, string | boolean> }
-  | { ok: false; refusal: MeaningRefusal; why: string };
+  | {
+      ok: false;
+      refusal: MeaningRefusal;
+      why: string;
+      /** The part of his message that kept it from allowing something, when one part did. */
+      blockedBy?: string;
+    };
 
 /** What every refusal of his typed words ends on. */
 export const ASK_AGAIN = "Ask him once more, in one line.";
@@ -193,15 +199,18 @@ function partInTheWay(
   return unknown === undefined ? undefined : { part: unknown, saysNo: false };
 }
 
-const inTheWay = (stop: { part: string; saysNo: boolean }): Reading =>
-  refuse(
-    "words-are-no-clear-yes",
+const inTheWay = (stop: { part: string; saysNo: boolean }): Reading => ({
+  ok: false,
+  refusal: "words-are-no-clear-yes",
+  why: `${
     stop.saysNo
       ? `His message holds "${stop.part}", a word that says no, later or only if, and this ` +
-          "answer would allow something."
+        "answer would allow something."
       : `His message holds "${stop.part}", which is not known to be harmless beside a yes, and ` +
-          "this answer would allow something."
-  );
+        "this answer would allow something."
+  } ${ASK_AGAIN}`,
+  blockedBy: stop.part,
+});
 
 /** Words beside a no that change nothing about it. Short on purpose. */
 const BESIDE_A_NO = set(
@@ -350,7 +359,7 @@ interface Naming {
 }
 
 /** A label without what stands in brackets: "(recommended)" is a remark, not the option's name. */
-const nameOf = (label: string): string => label.replace(/\([^)]*\)/g, " ");
+export const nameOf = (label: string): string => label.replace(/\([^)]*\)/g, " ");
 
 /** What stands for an option in a sentence: its label and its value, as words. */
 function phrasesOf(option: AskOption): string[] {
@@ -368,17 +377,14 @@ function ownWords(options: readonly AskOption[], place: number): Set<string> {
     return [...wordsOf(nameOf(option.label)), ...wordsOf(String(option.value))];
   };
   const others = new Set(options.flatMap((_, at) => (at === place ? [] : wordsAt(at))));
-  const general = [AGREEING, NO_WORDS, IFS, FILLER, COMMON, POINTING];
-  return new Set(
-    wordsAt(place).filter(
-      (word) =>
-        word.length >= 3 &&
-        !/^\d+$/.test(word) &&
-        !others.has(word) &&
-        !general.some((list) => list.has(word))
-    )
-  );
+  return new Set(wordsAt(place).filter((word) => canNameAlone(word) && !others.has(word)));
 }
+
+const GENERAL = [AGREEING, NO_WORDS, IFS, FILLER, COMMON, POINTING];
+
+/** Can this word alone stand for the one thing that has it? Not a short, general or number word. */
+export const canNameAlone = (word: string): boolean =>
+  word.length >= 3 && !/^\d+$/.test(word) && !GENERAL.some((list) => list.has(word));
 
 const TAKEN = "\u0000";
 

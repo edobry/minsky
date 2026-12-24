@@ -263,6 +263,16 @@ once more, in one line.
 | He typed another message between the questions and the reply | `he-wrote-in-between`           |
 | His reply has more parts than there are questions            | `more-parts-than-questions`     |
 
+When one part of his whole message kept it from being recorded, the result names that part in
+`blockedBy`. A message is read as one answer and a sentence is never split between two asks. So a
+sentence that answers two asks ("yes clear them and I will order later") is refused for both. When
+his message holds a word that only the options of another waiting ask filed by the same chat have,
+the result lists that ask in `mayAnswer` and the `notice` says that the part may belong to his
+answer to it. The notice then holds the question to put to him: a numbered list, one line for each
+ask, each naming its ask. His numbered reply is recorded with one call for each ask. The refusal
+itself is the same with or without another ask. When the other asks cannot be read, the plain
+notice is returned.
+
 `option` without `chat` and `quote`, or only one of those two, is an error and nothing is recorded.
 
 Never counted as sent by a person: what the chat wrote, tool results, summaries, hook and skill text,

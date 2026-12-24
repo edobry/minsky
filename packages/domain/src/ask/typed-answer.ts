@@ -70,7 +70,18 @@ export type TypedAnswerRefusal =
 
 export type TypedAnswerVerdict =
   | { accepted: true; payload: Record<string, string | boolean>; inChat: InChatAnswer }
-  | { accepted: false; refusal: TypedAnswerRefusal; why: string; searched?: number };
+  | {
+      accepted: false;
+      refusal: TypedAnswerRefusal;
+      why: string;
+      searched?: number;
+      /**
+       * Set when one part of his whole message kept it from allowing something: the part, the
+       * message and what the notice says was read. The part may belong to his answer to another
+       * ask (`word-of-another-ask`).
+       */
+      blocked?: { by: string; message: string; read: string };
+    };
 
 const MESSAGE_KEPT = 2000;
 const SAID_BEFORE_KEPT = 600;
@@ -314,10 +325,13 @@ export function judgeTypedAnswer(
   }
   const reading = readTheMessage(ask, option, search.message.text);
   if (!reading.ok) {
-    return refuse(
-      reading.refusal,
-      `${reading.why} (Read: his whole message of ${search.message.at}, not only the quoted words.)`
-    );
+    const read = `(Read: his whole message of ${search.message.at}, not only the quoted words.)`;
+    return {
+      ...refuse(reading.refusal, `${reading.why} ${read}`),
+      ...(reading.blockedBy === undefined
+        ? {}
+        : { blocked: { by: reading.blockedBy, message: search.message.text, read } }),
+    };
   }
   // The chat went on before his message was handed over. Only a question he had surely seen
   // can be meant.
