@@ -85,8 +85,8 @@ export type DefaultBranchRead =
       checkBindings: Array<{ context: string; appId: string | null }>;
       /** Check names seen on the newest commit: candidates to declare, not a declaration. */
       observedChecks: string[];
-      /** Repository rule sets; seen, not compared. */
-      ruleSetCount: number;
+      /** Active branch rule sets; seen, not compared. Null when the list could not be read. */
+      ruleSetCount: number | null;
     }
   | { kind: "plan-refused"; repo: string; message: string }
   | { kind: "unreadable"; repo: string; reason: string };
@@ -215,12 +215,15 @@ export function evaluateProtection(
   }
   const differences = compareRules(wantedRules(profile), read.rules);
   if (differences.length === 0) return { kind: "compliant" };
-  if (read.ruleSetCount > 0) {
+  if (read.ruleSetCount !== 0) {
+    const ruleSets =
+      read.ruleSetCount === null
+        ? "the repository's rule sets could not be read"
+        : `the repository has ${read.ruleSetCount} rule set(s), which are not compared`;
+    const lacks = differences.map((d) => d.wanted).join("; ");
     return {
       kind: "undetermined",
-      reason: `the repository has ${read.ruleSetCount} rule set(s), which are not compared; the classic branch rule alone lacks: ${differences
-        .map((d) => d.wanted)
-        .join("; ")}`,
+      reason: `${ruleSets}; the classic branch rule alone would still need to: ${lacks}`,
     };
   }
   return { kind: "drift", unprotected: read.rules === null, differences };
