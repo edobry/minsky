@@ -24,6 +24,11 @@ import {
   type CallerTrust,
 } from "@minsky/domain/capacity/provider-assessment";
 import { resetDemandSchema, resetEvidenceSchema } from "@minsky/domain/capacity/reset-offers";
+import {
+  fileResetOfferLookup,
+  withStoredResetOffers,
+} from "@minsky/domain/capacity/reset-offer-assessment";
+import type { ResetOfferLookup } from "@minsky/domain/capacity/reset-offer-reading";
 import { refreshLedgerSchema } from "@minsky/domain/capacity/refresh-ledger";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
 import { diagnosisOf, parseDiagnosticLog } from "@minsky/domain/capacity/refresh-diagnostic";
@@ -285,8 +290,9 @@ const capacityAssessParams = {
       "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope " +
       '("model:fable"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior ' +
       "assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and " +
-      "optional confirmedUsed. Reported as operator-supplied, never live; " +
-      "no supported automatic inventory source is verified.",
+      "optional confirmedUsed. Reported as operator-supplied, never live. The reading of the " +
+      "usage page that capacity reset-offers stored is reported beside it as resetOffers, " +
+      "with its age.",
     required: false,
   },
   resetDemand: {
@@ -300,7 +306,12 @@ const capacityAssessParams = {
 
 export function registerCapacityCommands(
   registry: SharedCommandRegistry = sharedCommandRegistry,
-  buildDeps: () => CapacityCommandDeps = liveDeps
+  buildDeps: () => CapacityCommandDeps = liveDeps,
+  // This machine's stored reading of unused limit resets is read only beside the live
+  // dependencies: a caller that injects its own gets none unless it passes one.
+  resetOffers: ResetOfferLookup | undefined = buildDeps === liveDeps
+    ? fileResetOfferLookup(defaultCapacityStateDir())
+    : undefined
 ): void {
   registry.registerCommand({
     id: CAPACITY_ASSESS_COMMAND_ID,
@@ -315,7 +326,7 @@ export function registerCapacityCommands(
     async execute(params, context) {
       const deps = buildDeps();
       const caller = resolveCallerTrust(context.interface, deps.transports(), deps.env());
-      return assessProviderCapacity(
+      const assessment = await assessProviderCapacity(
         {
           provider: params.provider,
           ...(params.model === undefined ? {} : { model: params.model }),
@@ -332,6 +343,7 @@ export function registerCapacityCommands(
           ...(deps.resetLedger === undefined ? {} : { resetLedger: deps.resetLedger }),
         }
       );
+      return withStoredResetOffers(assessment, resetOffers, deps.now());
     },
   });
 }

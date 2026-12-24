@@ -283,6 +283,7 @@ export function readDependencies(
   return Dependencies.read(root, tree.files, tree.removed, withRemoved(root, tree.removed, fs), {
     factsOf: cache.factsOf,
     dataPathsInAllCode: true,
+    foldersInQuotes: true,
   });
 }
 
