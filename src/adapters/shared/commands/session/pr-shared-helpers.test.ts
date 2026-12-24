@@ -3,6 +3,10 @@ import { cwd } from "process";
 import type { CommandExecutionContext } from "../../command-registry";
 import type { SessionCommandDependencies } from "./types";
 import { resolveMcpWorkingDirectory } from "./pr-shared-helpers";
+import { executeSessionPrCreate } from "./pr-create-command";
+import { executeSessionPrEdit } from "./pr-edit-command";
+import { ValidationError } from "@minsky/domain/errors/index";
+import { resolveSessionIdForCommand } from "@minsky/domain/session/session-context-resolver";
 
 interface FakeSession {
   sessionId: string;
@@ -46,6 +50,87 @@ const cliContext = { interface: "cli" } as CommandExecutionContext;
 
 const session1: FakeSession = { sessionId: "s1", taskId: "mt#101", repoPath: "/sessions/s1" };
 const session2: FakeSession = { sessionId: "s2", taskId: "mt#202", repoPath: "/sessions/s2" };
+
+describe("a task with several sessions", () => {
+  const TASK = "mt#303";
+  const several = [
+    { sessionId: "first", taskId: TASK, repoPath: "/sessions/first" },
+    { sessionId: "second", taskId: TASK, repoPath: "/sessions/second" },
+  ];
+  const deps = makeDeps({ sessions: several });
+
+  async function errorOf(call: Promise<unknown>): Promise<unknown> {
+    try {
+      await call;
+      return undefined;
+    } catch (error) {
+      return error;
+    }
+  }
+
+  /** What `session_commit` answers: its handler resolves the task with this function. */
+  const commitToolError = () =>
+    errorOf(
+      resolveSessionIdForCommand({ task: TASK, sessionProvider: deps.sessionProvider })
+    ) as Promise<Error>;
+
+  /** Runs a command with a fake for its last step, and says whether that step was reached. */
+  async function create(params: { sessionId?: string; task?: string }, from = deps) {
+    let reached = false;
+    const error = await errorOf(
+      executeSessionPrCreate(
+        from,
+        { type: "fix", title: "Made-up change", body: "Made up", ...params } as never,
+        mcpContext,
+        (async () => {
+          reached = true;
+          return {};
+        }) as never
+      )
+    );
+    return { error, reached };
+  }
+
+  async function edit(params: { sessionId?: string; task?: string }, from = deps) {
+    let reached = false;
+    const error = await errorOf(
+      executeSessionPrEdit(from, { body: "Made up", ...params } as never, mcpContext, {
+        editPr: (async () => {
+          reached = true;
+          return {};
+        }) as never,
+      })
+    );
+    return { error, reached };
+  }
+
+  for (const [name, run] of [
+    ["create", create],
+    ["edit", edit],
+  ] as const) {
+    test(`AT3: ${name} refuses it with the message of the commit tool`, async () => {
+      const { error, reached } = await run({ task: TASK });
+
+      expect({ error, reached }).toEqual({ error: await commitToolError(), reached: false });
+      expect(error).toBeInstanceOf(ValidationError);
+      expect((error as Error).message).toContain("first, second");
+    });
+
+    test(`${name} takes the session that is named beside the task`, async () => {
+      expect(await run({ task: TASK, sessionId: "second" })).toEqual({
+        error: undefined,
+        reached: true,
+      });
+    });
+
+    test(`${name} accepts a task with one session`, async () => {
+      expect(await run({ task: "mt#101" }, makeDeps({ sessions: [session1] }))).toEqual({
+        error: undefined,
+        reached: true,
+      });
+    });
+  }
+});
 
 describe("resolveMcpWorkingDirectory", () => {
   test("returns cwd() for the CLI without touching the session provider", async () => {

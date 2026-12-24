@@ -6,6 +6,9 @@
 import type { CommandExecutionContext } from "../../command-registry";
 import type { SessionCommandDependencies } from "./types";
 import { trySqlDatabase } from "../resolve-sql-database";
+import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { log } from "@minsky/shared/logger";
+import { resolveSessionIdForCommand } from "@minsky/domain/session/session-context-resolver";
 import type { RecordedTaskPullRequest } from "@minsky/domain/session/commands/task-pull-request-lookup";
 
 /** What a PR read prints for the session of a pull request that has none. */
@@ -40,6 +43,33 @@ export function createRecordedPrReader(
     );
     return findRecordedPrForTask(db, taskId);
   };
+}
+
+/**
+ * Refuses a call that names only a `task` with several sessions, with the error `session_commit`
+ * gives (`resolveSessionIdForCommand` makes both). The lookups after this take the first session
+ * of a task without a word, which can open or edit the pull request of the wrong one.
+ *
+ * A task without any session, and a lookup that fails, are left to those lookups: each command
+ * words these cases itself.
+ */
+export async function assertTaskNamesOneSession(
+  deps: SessionCommandDependencies,
+  params: { sessionId?: string; task?: string }
+): Promise<void> {
+  if (params.sessionId || !params.task) return;
+  try {
+    await resolveSessionIdForCommand({
+      task: params.task,
+      sessionProvider: deps.sessionProvider,
+    });
+  } catch (error) {
+    if (error instanceof ValidationError) throw error;
+    log.debug("session pr: could not check how many sessions the task has", {
+      task: params.task,
+      error: getLoggableErrorSummary(error),
+    });
+  }
 }
 
 /**

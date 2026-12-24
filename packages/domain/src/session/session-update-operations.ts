@@ -12,6 +12,7 @@ import { type GitServiceInterface } from "../git";
 import { ConflictDetectionService } from "../git/conflict-detection";
 import type { SessionProviderInterface, SessionRecord, Session } from "../session";
 import { resolveSessionContextWithFeedback } from "./session-context-resolver";
+import { assertDeletionAllowedForPush } from "./session-commands";
 import { gitFetchWithTimeout } from "../utils/git-exec";
 import { assertSessionMutable } from "./session-mutability";
 import { taskIdToBranchName } from "../tasks/task-id";
@@ -828,6 +829,14 @@ export async function updateSessionImpl(
 
       // Push changes if needed
       if (!noPush) {
+        // This push sends every waiting commit, also one that `session_commit` refused to push.
+        const headSha = await deps.gitService.execInRepository(workdir, "git rev-parse HEAD");
+        await assertDeletionAllowedForPush(deps.gitService, workdir, {
+          operation: "session_update",
+          commitHash: headSha.trim(),
+          sessionId,
+          taskId: sessionRecord.taskId,
+        });
         log.debug("Pushing changes to remote", { workdir, remote: remote || "origin" });
         // mt#3205 (Gap 1): `deps.gitService.push()` is now bounded +
         // remote-ref-confirming at its SOURCE — `GitService.push()` (git.ts)

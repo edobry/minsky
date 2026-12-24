@@ -18,6 +18,7 @@ import {
   readFreshnessMarker,
   writeFreshnessMarker,
   type FreshnessMarkerPayload,
+  type FreshnessRefusalStore,
 } from "./freshness-marker";
 
 // Shared fixtures
@@ -300,11 +301,34 @@ describe("write + read freshness marker (round-trip)", () => {
 describe("checkFreshnessCas", () => {
   const FAKE_DIR = "/fake/workdir";
 
+  function refusalInMemory(recorded: FreshnessMarkerPayload | null = null): FreshnessRefusalStore {
+    let current = recorded;
+    return {
+      read: () => current,
+      write: (_workdir, marker) => {
+        current = marker;
+        return { ok: true };
+      },
+      clear: () => {
+        current = null;
+      },
+    };
+  }
+
+  /** For the cases that never get as far as comparing files. */
+  const notCompared = {
+    findSharedFiles: async (): Promise<string[]> => {
+      throw new Error("the files must not be compared here");
+    },
+    refusal: refusalInMemory(),
+  };
+
   test("no marker → ok=true with bypass='no-marker'", async () => {
     const result = await checkFreshnessCas(FAKE_DIR, {
       readMarker: () => null,
       fetchOrigin: async () => true,
       resolveRefSha: async () => FIXTURE_SHA_A,
+      ...notCompared,
     });
     expect(result.ok).toBe(true);
     expect(result.bypass).toBe("no-marker");
@@ -315,6 +339,7 @@ describe("checkFreshnessCas", () => {
       readMarker: () => FIXTURE_PAYLOAD,
       fetchOrigin: async () => false,
       resolveRefSha: async () => FIXTURE_SHA_B,
+      ...notCompared,
     });
     expect(result.ok).toBe(true);
     expect(result.bypass).toBe("fetch-failed");
@@ -326,6 +351,7 @@ describe("checkFreshnessCas", () => {
       readMarker: () => FIXTURE_PAYLOAD,
       fetchOrigin: async () => true,
       resolveRefSha: async () => null,
+      ...notCompared,
     });
     expect(result.ok).toBe(true);
     expect(result.bypass).toBe("ref-unresolvable");
@@ -337,6 +363,7 @@ describe("checkFreshnessCas", () => {
       readMarker: () => FIXTURE_PAYLOAD,
       fetchOrigin: async () => true,
       resolveRefSha: async () => FIXTURE_SHA_A,
+      ...notCompared,
     });
     expect(result.ok).toBe(true);
     expect(result.bypass).toBeUndefined();
@@ -344,20 +371,75 @@ describe("checkFreshnessCas", () => {
     expect(result.currentSha).toBe(FIXTURE_SHA_A);
   });
 
-  test("marker present + SHAs differ → ok=false with named SHAs in reason", async () => {
+  test("SHAs differ + a shared file → ok=false with the SHAs and the file in reason", async () => {
+    const refusal = refusalInMemory();
     const result = await checkFreshnessCas(FAKE_DIR, {
       readMarker: () => FIXTURE_PAYLOAD,
       fetchOrigin: async () => true,
       resolveRefSha: async () => FIXTURE_SHA_B,
+      findSharedFiles: async () => ["shared.txt"],
+      refusal,
     });
     expect(result.ok).toBe(false);
-    expect(result.reason).toBeDefined();
     expect(result.reason).toContain(FIXTURE_MAIN_REF);
     expect(result.reason).toContain(FIXTURE_SHA_A);
     expect(result.reason).toContain(FIXTURE_SHA_B);
-    expect(result.reason).toContain("Re-run session_commit");
+    expect(result.reason).toContain("shared.txt");
+    // Was "Re-run session_commit": a second call now asks the same check, so merging main is what
+    // helps (mt#6363).
+    expect(result.reason).toContain("Run session_update");
     expect(result.capturedSha).toBe(FIXTURE_SHA_A);
     expect(result.currentSha).toBe(FIXTURE_SHA_B);
+    expect(refusal.read(FAKE_DIR)?.sha).toBe(FIXTURE_SHA_A);
+  });
+
+  test("SHAs differ + no shared file → ok=true", async () => {
+    const result = await checkFreshnessCas(FAKE_DIR, {
+      readMarker: () => FIXTURE_PAYLOAD,
+      fetchOrigin: async () => true,
+      resolveRefSha: async () => FIXTURE_SHA_B,
+      findSharedFiles: async () => [],
+      refusal: refusalInMemory(),
+    });
+    expect(result.ok).toBe(true);
+    expect(result.bypass).toBeUndefined();
+  });
+
+  test("the shared files cannot be determined → ok=false, and the reason says why", async () => {
+    const result = await checkFreshnessCas(FAKE_DIR, {
+      readMarker: () => FIXTURE_PAYLOAD,
+      fetchOrigin: async () => true,
+      resolveRefSha: async () => FIXTURE_SHA_B,
+      findSharedFiles: async () => {
+        throw new Error("made-up git failure");
+      },
+      refusal: refusalInMemory(),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain("could not be determined");
+    expect(result.reason).toContain("made-up git failure");
+  });
+
+  test("after a refusal a new marker is compared from the refused SHA, until a check passes", async () => {
+    const refusal = refusalInMemory({ ...FIXTURE_PAYLOAD, sha: FIXTURE_SHA_A });
+    const comparedFrom: string[] = [];
+    const check = (sharedFiles: string[]) =>
+      checkFreshnessCas(FAKE_DIR, {
+        // The hook ran again, so its marker already names the main of now.
+        readMarker: () => ({ ...FIXTURE_PAYLOAD, sha: FIXTURE_SHA_B }),
+        fetchOrigin: async () => true,
+        resolveRefSha: async () => FIXTURE_SHA_B,
+        findSharedFiles: async (_workdir, since) => {
+          comparedFrom.push(since);
+          return sharedFiles;
+        },
+        refusal,
+      });
+
+    expect((await check(["shared.txt"])).ok).toBe(false);
+    expect((await check([])).ok).toBe(true);
+    expect(comparedFrom).toEqual([FIXTURE_SHA_A, FIXTURE_SHA_A]);
+    expect(refusal.read(FAKE_DIR)).toBeNull();
   });
 
   test("acceptance test: hook allows at SHA_A, origin advances to SHA_B → CAS aborts", async () => {
@@ -372,6 +454,8 @@ describe("checkFreshnessCas", () => {
         return true;
       },
       resolveRefSha: async () => FIXTURE_SHA_B, // origin advanced
+      findSharedFiles: async () => ["shared.txt"],
+      refusal: refusalInMemory(),
     });
     expect(fetched).toBe(true); // CAS forced fresh fetch
     expect(result.ok).toBe(false); // CAS aborts the push
@@ -384,6 +468,7 @@ describe("checkFreshnessCas", () => {
       readMarker: () => FIXTURE_PAYLOAD,
       fetchOrigin: async () => true,
       resolveRefSha: async () => FIXTURE_SHA_A,
+      ...notCompared,
     });
     expect(result.ok).toBe(true);
     expect(result.bypass).toBeUndefined(); // ran the full check, didn't bypass
@@ -400,6 +485,7 @@ describe("checkFreshnessCas", () => {
         return true;
       },
       resolveRefSha: async () => FIXTURE_SHA_B,
+      ...notCompared,
     });
     expect(fetched).toBe(false); // bypass short-circuits before fetch
     expect(result.ok).toBe(true);

@@ -21,7 +21,7 @@ import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
 import { mcpStructuredError } from "@minsky/domain/errors/mcp-structured-errors";
 import { log } from "@minsky/shared/logger";
 import { type SessionCommandDependencies, type LazySessionDeps } from "./types";
-import { resolveMcpWorkingDirectory } from "./pr-shared-helpers";
+import { assertTaskNamesOneSession, resolveMcpWorkingDirectory } from "./pr-shared-helpers";
 import { sessionPrCreateCommandParams } from "./session-parameters";
 import { sessionPrCreate } from "@minsky/domain/session/commands/pr-subcommands";
 import type { SessionPrCreateDependencies } from "@minsky/domain/session/commands/pr-create-subcommand";
@@ -406,6 +406,7 @@ export async function executeSessionPrCreate(
     );
   }
 
+  await assertTaskNamesOneSession(deps, params);
   await validateNoPrExists(deps, params);
 
   // Outside the `try` below, so a refused title stays a ValidationError.
