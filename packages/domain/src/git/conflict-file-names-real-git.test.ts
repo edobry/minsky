@@ -1,0 +1,159 @@
+/* eslint-disable custom/no-real-fs-in-tests -- real git repositories in temporary folders: only a real shell shows what it does with a file name (mt#6348) */
+/**
+ * Conflicting files whose names a shell or git's status output would change (mt#6348).
+ */
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { getSessionsDir } from "@minsky/shared/paths";
+import { GitService } from "../git";
+import { updateSessionImpl } from "../session/session-update-operations";
+import { FakeSessionProvider } from "../session/fake-session-provider";
+import { analyzeConflictFiles, autoResolveDeleteConflicts } from "./conflict-analysis-operations";
+import { generateResolutionStrategies } from "./conflict-resolution-strategies";
+import {
+  createFormattingOnlyStrategy,
+  createGeneralStrategy,
+  generateAdvancedResolutionStrategiesImpl,
+} from "./advanced-resolution-strategies";
+import { ConflictType, FileConflictStatus } from "./conflict-detection-types";
+import { commitFile, git, makeRepoWithOrigin, makeRoot } from "./test-utils/odd-names-repo";
+
+// No slash, so each is one file. Git's plain status output puts the spaced ones into quotes.
+const NAMES = ["with space.txt", "$(touch PWNED)", "fix(a)&b"];
+const SESSION_ID = "aaaaaaaa-bbbb-4ccc-8ddd-634800000003";
+
+let root: string;
+let originalXdgStateHome: string | undefined;
+
+beforeEach(() => {
+  root = makeRoot();
+  originalXdgStateHome = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = root;
+});
+
+afterEach(() => {
+  if (originalXdgStateHome === undefined) delete process.env.XDG_STATE_HOME;
+  else process.env.XDG_STATE_HOME = originalXdgStateHome;
+  delete process.env.MT6348_MARK;
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** A repository stopped in a merge: each file deleted on `other` and changed on `main`. */
+function makeDeleteConflicts(): string {
+  const { repo } = makeRepoWithOrigin(root);
+  for (const name of NAMES) commitFile(repo, name, "one\n", "add a file");
+  git(repo, "checkout", "-b", "other");
+  git(repo, "rm", "--", ...NAMES);
+  git(repo, "commit", "-m", "delete them");
+  git(repo, "checkout", "main");
+  for (const name of NAMES) commitFile(repo, name, "two\n", "change a file");
+  Bun.spawnSync(["git", "merge", "other"], { cwd: repo });
+  return repo;
+}
+
+describe("conflicting files with names a shell reads as syntax", () => {
+  it("are read by their own names and resolved, running nothing", async () => {
+    const repo = makeDeleteConflicts();
+
+    const files = await analyzeConflictFiles(repo);
+
+    expect(existsSync(join(repo, "PWNED"))).toBe(false);
+    expect(files.map((file) => file.path).sort()).toEqual([...NAMES].sort());
+    for (const file of files) {
+      expect(file.deletionInfo?.lastCommitHash).toBe(
+        git(repo, "log", "-n", "1", "--format=%H", "--", file.path)
+      );
+    }
+
+    await autoResolveDeleteConflicts(repo, files);
+
+    expect(existsSync(join(repo, "PWNED"))).toBe(false);
+    expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("are compared for a formatting-only conflict", async () => {
+    const { repo } = makeRepoWithOrigin(root);
+    const name = "fix(a)&b";
+    commitFile(repo, name, "x = 1\n", "add");
+    git(repo, "checkout", "-b", "other");
+    commitFile(repo, name, "x =  2\n", "theirs");
+    git(repo, "checkout", "main");
+    commitFile(repo, name, "x=2\n", "ours");
+    Bun.spawnSync(["git", "merge", "other"], { cwd: repo });
+
+    const strategies = await generateAdvancedResolutionStrategiesImpl(repo, [
+      { path: name, status: FileConflictStatus.MODIFIED_BOTH },
+    ]);
+
+    expect(JSON.stringify(strategies)).toContain("formatting");
+  });
+});
+
+describe("commands suggested for a person to run", () => {
+  it("name the file without running it", () => {
+    const { repo } = makeRepoWithOrigin(root);
+    const name = "$(touch PWNED)";
+    commitFile(repo, name, "one\n", "add");
+    const file = {
+      path: name,
+      status: FileConflictStatus.DELETED_BY_US,
+      deletionInfo: { canAutoResolve: true } as never,
+    };
+    const suggested = [
+      ...createGeneralStrategy([file]).commands,
+      ...createFormattingOnlyStrategy([file]).commands,
+      ...generateResolutionStrategies([file], ConflictType.DELETE_MODIFY).flatMap(
+        (strategy) => strategy.commands
+      ),
+    ]
+      .flatMap((command) => command.split("\n"))
+      .filter((line) => /^(git (add|rm|checkout)|bunx prettier) /.test(line) && /PWNED/.test(line));
+
+    expect(suggested.length).toBeGreaterThan(0);
+    for (const line of suggested.filter((l) => l.startsWith("git "))) {
+      Bun.spawnSync(["sh", "-c", line], { cwd: repo });
+    }
+
+    expect(existsSync(join(repo, "PWNED"))).toBe(false);
+  });
+});
+
+describe("updating a session when a conflicting file's name holds a command", () => {
+  it("predicts the conflict without running the command", async () => {
+    // The name has no slash, so the path to write comes from the environment.
+    const mark = join(root, "PWNED");
+    process.env.MT6348_MARK = mark;
+    const name = "$(touch $MT6348_MARK)";
+    const { repo, origin } = makeRepoWithOrigin(root, join(getSessionsDir(), SESSION_ID));
+    expect(repo.startsWith(root)).toBe(true);
+    commitFile(repo, name, "one\n", "add");
+    git(repo, "push", "origin", "main");
+    git(repo, "checkout", "-b", "task/mt-6348");
+    commitFile(repo, name, "two\n", "our change");
+    git(repo, "checkout", "main");
+    git(repo, "rm", "--", name);
+    git(repo, "commit", "-m", "delete it");
+    git(repo, "push", "origin", "main");
+    git(repo, "checkout", "task/mt-6348");
+    const sessionDB = new FakeSessionProvider({
+      initialSessions: [
+        {
+          sessionId: SESSION_ID,
+          repoName: "repo",
+          repoUrl: origin,
+          createdAt: new Date().toISOString(),
+          branch: "task/mt-6348",
+        } as never,
+      ],
+    });
+    sessionDB.getSessionWorkdir = async () => repo;
+
+    await updateSessionImpl(
+      { sessionId: SESSION_ID, remote: "origin", noStash: true, noPush: true } as never,
+      { sessionDB, gitService: new GitService(), getCurrentSession: async () => undefined }
+    ).catch(() => {});
+
+    expect(existsSync(mark)).toBe(false);
+  });
+});
