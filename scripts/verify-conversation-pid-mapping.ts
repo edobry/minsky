@@ -23,6 +23,7 @@ import {
   readConversationMapping,
   resolveHarnessPid,
 } from "../packages/shared/src/conversation-pid-map";
+import { ensureGenerated } from "./lib/ensure-generated";
 
 const HOOK_PATH = new URL("../.claude/hooks/session-start.ts", import.meta.url).pathname;
 
@@ -31,6 +32,9 @@ const HOOK_PATH = new URL("../.claude/hooks/session-start.ts", import.meta.url).
 const PROBE_CONVERSATION_ID = "00000000-dead-4bee-8000-00000000c0de";
 
 async function main(): Promise<void> {
+  // First: this run spawns a generated hook, and without one it would report a broken mapping.
+  ensureGenerated(new URL("..", import.meta.url).pathname, [".claude/hooks/session-start.ts"]);
+
   const harnessPid = resolveHarnessPid();
 
   if (harnessPid === null) {

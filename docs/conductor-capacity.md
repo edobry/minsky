@@ -68,12 +68,111 @@ An assessment carries:
 
 Account identifiers never appear in the output.
 
+## Reset offers read from the usage page
+
+Claude shows the unused limit resets of an account in one place: the part "Limit resets" of its
+signed-in usage page. No file on this Mac holds them. `capacity reset-offers` takes the text of that
+page, reads the part out of it and stores the reading.
+
+```bash
+# Report what is stored, with its age
+minsky observability capacity reset-offers
+
+# Store a new reading from the page text; --dry-run reads it without storing
+minsky observability capacity reset-offers --page-text "$(pbpaste)"
+
+# The page did not load, or asked for a sign-in
+minsky observability capacity reset-offers --failure signed-out
+```
+
+**Who feeds it.** A chat with a browser tool, not a person and not a local job. Three steps:
+
+1. **Read the page.** Open `https://claude.ai/new#settings/usage` in a new background tab of the
+   signed-in browser and take the text of the page (in the Claude app's browser pane: create a tab,
+   navigate, get the page text). Click nothing: a reset is used only by the account's owner. Close
+   the tab. Keep the lines from the heading `Limit resets` up to and including the next heading
+   (`Usage credits`). The rest of the page holds usage figures and is not needed.
+2. **Dry run.** Pass those lines with `--dry-run` and compare the answer with the page:
+
+   ```bash
+   minsky observability capacity reset-offers --page-text "<the lines>" --dry-run
+   ```
+
+   Over MCP: `capacity_reset-offers` with `pageText` and `dryRun: true`. `read.reading` has to say
+   what the page shows: `known` with one offer per unused reset, or `known` with no offers when the
+   page says "No resets right now". `read.stored` is `not-stored`. If the answer is `unknown`, or
+   differs from the page, do not correct it by hand: report the wording of the row, without any
+   amount, so that a rule for it can be added.
+
+3. **Store.** Run the same call without `--dry-run`. For a known reading, `report.status` in the
+   answer is then `current`.
+
+When the page does not load, or asks for a sign-in, there is no text to pass. Store that instead,
+with `--failure unreachable` or `--failure signed-out`.
+
+A local job cannot do this: reading the page without an agent would need the account's cookies, and
+Conductor handles no credential. Nothing runs these steps on a timer. Do them when a report says
+`never-read`, `stale` or `unknown`.
+
+**What a reading is.**
+
+| Reading              | Meaning                                                                                                                                                                                                                   |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `known`, with offers | Each offer has a scope (`week`, or `model` with its name) and the day it expires.                                                                                                                                         |
+| `known`, no offers   | The page said "No resets right now". A known zero.                                                                                                                                                                        |
+| `unknown`            | The page could not be read. `reason` says why: `unreachable`, `signed-out`, `section-missing`, `interaction-required` (part of the list sits behind a control, which is not pressed), `unrecognized-layout`, `too-large`. |
+
+A row counts only when every part of it is understood:
+
+- a title in a known form, such as "Weekly limit reset" or "Fable weekly limit reset", with a count
+  in front ("2 ×", "2") or after ("× 2", "2 available") when there is more than one;
+- on the line above the expiry, or in front of it on the same line, not both;
+- an expiry after a word that calls it one ("Expires", "Use by", "Valid until"), with nothing after
+  the date but a time of day.
+
+A model with no name here, a count in another form, a plural with no count, a second line between
+title and expiry, a date no word calls the expiry, or any other extra word makes the whole reading
+`unrecognized-layout`. The page's empty line counts as zero only when it stands alone. Whatever the
+text does not state plainly is `unknown`, never a count. The text itself is not kept.
+
+**Where it is reported.** The command, `capacity assess` for a scoped model (`--model fable`),
+`capacity recommend` and the read for the Conductor page return `resetOffers`:
+
+- `status`: `current`, `stale` (the reading is older than six hours, the age at which typed reset
+  evidence stops counting), `unknown` (the last read failed), `never-read`, or `unavailable` (the
+  store could not be opened).
+- `reading`: the last known reading with `readAt`, `ageMs`, `stale` and `count`. After a failed read
+  it is the earlier reading, still with its age, and `lastAttempt` gives the reason.
+- `uses`: fewer offers of one scope than in the reading before. `after` and `before` are the times
+  of the two readings. `cause` is `used`, or `expired-or-used` when the last day of a missing offer
+  may have ended between them.
+- `explanation`: the same in one sentence.
+
+`capacity recommend` returns the short form: `status`, `count`, `ageMs`, the offers that have not
+expired, and `explanation`. With `--detail` it returns the whole report. `count` and `ageMs` belong
+to the last known reading, so read them with `status`: only `current` describes the account now.
+
+**Limits.**
+
+- The reading is stored under the account signed in to Claude Code on this Mac. Nothing proves that
+  the browser was signed in to the same account.
+- A row with an offer was not seen when this was built, because the account had none. The first time
+  one appears, run the command with `--dry-run` and compare it with the page. An unfamiliar row
+  gives `unrecognized-layout`.
+- A date without a year is read as the next such day after the reading.
+- The reading is reported beside the typed evidence below. It is not fed into the comparisons, the
+  ranking or the reset strategy of `capacity recommend`.
+
+Readings are kept in `reset-offer-readings.sqlite` in the private Conductor state directory, per
+account, with no page text.
+
 ## Fable reset offers and conditional outcomes
 
 A supervisor can ask whether an unused reset exists and how redeeming it before or after a job
 would change both weekly balances.
 
-**Sourcing.** No supported, read-only source of unused reset inventory is verified. The Claude
+**Sourcing.** The comparisons below use typed evidence only; the reading in the section above is
+reported beside them. No source of unused reset inventory on this Mac is verified. The Claude
 usage cache adapter reads only `utilization.limits` and weekly shares; no adapter or
 `RawResetEvidence` names an unused offer, its expiry or its refund rule. So the inventory is
 **unknown** unless the local operator supplies evidence, and it is always reported as

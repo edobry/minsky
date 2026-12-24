@@ -697,7 +697,9 @@ export async function adoptionSweeperTick(
       event: "adoption_sweeper.list_error",
       error: message,
     });
-    return;
+    // A failed run, not a finished one, under plain `ops start` too. The local daemon
+    // runs it again early when the database was the reason.
+    throw err;
   }
 
   // Post-filter by recency.

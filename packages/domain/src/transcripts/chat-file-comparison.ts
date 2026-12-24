@@ -23,6 +23,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { readJsonlObjects } from "./jsonl-lines";
 import type { ChatFile } from "./save-delay";
 import type { RawTurnLine } from "./transcript-source";
+import { belongsInTranscript } from "./queued-message";
 import { extractTurns } from "./turn-extractor";
 
 const HOUR_MS = 3_600_000;
@@ -117,7 +118,7 @@ export interface ChatSnapshot {
 }
 
 const isTurnLine = (line: RawTurnLine): boolean =>
-  (line.type === "user" || line.type === "assistant") &&
+  belongsInTranscript(line) &&
   typeof line.uuid === "string" &&
   typeof line.timestamp === "string" &&
   !Number.isNaN(Date.parse(line.timestamp));

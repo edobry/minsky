@@ -15,6 +15,8 @@ import { migrationAssetDigest } from "@minsky/shared/native-asset-digest";
 import { skillInstallMismatches } from "./native-skill-check";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 import { loadSkillCorpus } from "../../packages/domain/src/skills/corpus";
+import { claudeSkillsTarget } from "../../packages/domain/src/compile/targets/claude-skills";
+import { ensureGenerated, targetOutputs } from "./ensure-generated";
 import { shippedSkillNames } from "../../packages/domain/src/skills/shipped-skills";
 
 const PROBE_TIMEOUT_MS = 60_000;
@@ -123,6 +125,12 @@ export async function verifyNativeAssets(
   databaseUrl?: string,
   freshDatabaseUrl?: string
 ): Promise<void> {
+  // The installed hooks and skills are compared with these generated files. With no generated
+  // skill to compare with, the comparison below would pass on the vendored ones alone.
+  ensureGenerated(REPO_ROOT, [
+    ...BASELINE_INSTALL_FILES.map((name) => `.claude/hooks/${name}`),
+    ...(await targetOutputs(REPO_ROOT, claudeSkillsTarget)),
+  ]);
   // Compare the relocated binary with the inputs, independently of the staging filter.
   const corpus = join(DOMAIN_ROOT, "rules/corpus");
   const web = join(REPO_ROOT, "src/cockpit/web/dist");

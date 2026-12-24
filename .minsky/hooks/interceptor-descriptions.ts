@@ -247,6 +247,7 @@ import {
   hook,
 } from "./interceptor-provenance-paths";
 import { SETTINGS_REGISTERED_DESCRIPTIONS } from "./interceptor-descriptions-settings";
+import { TURN_END_DESCRIPTIONS } from "./interceptor-descriptions-turn-end";
 
 export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescription> = new Map<
   string,
@@ -876,16 +877,6 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
         "Injects when a turn minted a task id and ended with no status-set, session-start, dispatch, or ask naming it. Keyed on tool-call state, so it sees the SILENT stop.",
       failureClasses: ["lost-signal"],
       provenance: [hook("turn-end-unwalked-task-scan"), HOOK_OBSERVERS_RULE],
-      stratum: "registry",
-    },
-  ],
-  [
-    "turn-end-own-work-check",
-    {
-      description:
-        "Records a chat that stops with nothing running while it owns startable tasks, or that leaves the principal a question with no ask filed. Log-only.",
-      failureClasses: ["lost-signal"],
-      provenance: [hook("turn-end-own-work-check"), HOOK_OBSERVERS_RULE],
       stratum: "registry",
     },
   ],
@@ -1555,6 +1546,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
   // module so this file stays under the `max-lines` ceiling. Spread here so
   // there is still ONE map: every consumer keeps a single lookup.
   ...SETTINGS_REGISTERED_DESCRIPTIONS,
+  ...TURN_END_DESCRIPTIONS,
 ]);
 
 // ---------------------------------------------------------------------------

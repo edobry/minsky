@@ -9,6 +9,16 @@ repository:
   github:
     owner: "edobry"
     repo: "minsky"
+  # What this repository is, for the default-branch standard. The check names
+  # are this repository's own jobs and the reviewer App's check; another
+  # repository declares its own. See docs/pr-workflow.md.
+  defaultBranchProtection:
+    pullRequests: true
+    requiredChecks:
+      - "build"
+      - "Prevent Placeholder Tests"
+      - "cold-start-migrate"
+      - "minsky-reviewer/approval"
 
 # What a bare `minsky compile` writes, whether or not the outputs are there yet.
 compile:

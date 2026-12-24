@@ -77,6 +77,11 @@ export interface ReviewerConfig {
    * `DEFAULT_CHUNK_CONCURRENCY`; 1 reviews them one after another.
    */
   chunkConcurrency?: number;
+  /**
+   * Whether a change that can delete files or data, or migrates a database, gets a second,
+   * fresh review before its approval counts (`second-review.ts`). Absent means off.
+   */
+  secondReviewEnabled?: boolean;
   /** Set by per-PR routing (`reviewer-routing.ts`). Absent when routing is off. */
   route?: ReviewRoute;
 
@@ -239,6 +244,37 @@ export function parseChunkConcurrency(
   return DEFAULT_CHUNK_CONCURRENCY;
 }
 
+const SECOND_REVIEW_ENV_VAR = "REVIEWER_SECOND_REVIEW";
+
+/**
+ * Off: a reviewer that nobody configured reviews every change once, as before. The second
+ * review costs one more full review for each change the rule names, and whether that is
+ * worth it is decided by switching it on, not by deploying this code.
+ */
+export const DEFAULT_SECOND_REVIEW = false;
+
+/**
+ * `"true"` switches the second review on, `"false"` off. Unset or empty is the default, off.
+ * Anything else is not read as on: a misspelt value must not quietly switch on something that
+ * costs a review per change, so the default applies and a warning says so. `loadConfig` runs
+ * once, so the warning is logged once.
+ */
+export function parseSecondReview(
+  raw: string | undefined,
+  logger: Pick<typeof log, "warn"> = log
+): boolean {
+  if (raw === undefined || raw === "") return DEFAULT_SECOND_REVIEW;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  logger.warn("reviewer.second_review_setting_invalid", {
+    event: "reviewer.second_review_setting_invalid",
+    name: SECOND_REVIEW_ENV_VAR,
+    value: raw,
+    used: DEFAULT_SECOND_REVIEW,
+  });
+  return DEFAULT_SECOND_REVIEW;
+}
+
 function requireEnv(name: string): string {
   const value = process.env[name];
   if (!value) {
@@ -319,6 +355,7 @@ export function loadConfig(): ReviewerConfig {
     anthropicAuth,
     claudeEffort,
     chunkConcurrency: parseChunkConcurrency(process.env[CHUNK_CONCURRENCY_ENV_VAR]),
+    secondReviewEnabled: parseSecondReview(process.env[SECOND_REVIEW_ENV_VAR]),
 
     tier2Enabled: optionalEnv("MINSKY_REVIEWER_TIER2_ENABLED", "false") === "true",
 

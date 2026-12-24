@@ -342,6 +342,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "turn-end-retro-scan",
         "turn-end-unescalated-incident-scan",
         "turn-end-untaken-action-scan",
+        "turn-end-unwaited-ask-check",
         "turn-end-unwalked-task-scan",
         "wall-of-text-detector",
         // mt#2264. Present here while `INJECTION_ENABLED` is false, because
@@ -439,6 +440,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "cross-turn-hedge-detector": RENDER_PROBE_SAMPLE,
   "knowledge-acquisition-detector": RENDER_PROBE_SAMPLE, // researchTools joined, uncapped
   "turn-end-own-work-check": "capped", // at most 3 tasks, titles and question clipped
+  "turn-end-unwaited-ask-check": "capped", // at most 5 asks (MAX_NAMED_ASKS), fixed-length commands
   "operator-deferral-detector": "capped", // <=3 matches x 240-char contexts
   "operator-deferral-ask-surface": "capped", // same module, same renderer
   "operator-deferral-artifact-surface-pr": "capped", // same module, same renderer

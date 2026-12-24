@@ -102,6 +102,17 @@ describe("checkTrust", () => {
     expect(render(report)).toContain("bad field");
   });
 
+  test("an absent or empty list is named with the command that writes it", async () => {
+    const absent = () => {
+      throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+    };
+    for (const readList of [absent, () => ""]) {
+      await expect(checkTrust(CHECKOUT, deps([], { readList }))).rejects.toThrow(
+        /absent or empty: .*hooks\.json\. .*bun run src\/cli\.ts compile/
+      );
+    }
+  });
+
   test("an empty list is not a pass", async () => {
     const report = await checkTrust(CHECKOUT, deps([], { readList: () => '{"hooks":{}}' }));
     expect(report.exitCode).toBe(1);

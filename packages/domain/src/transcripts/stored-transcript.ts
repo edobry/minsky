@@ -11,7 +11,7 @@
  * Whoever needs the newest lines from the transcript calls {@link appendWaitingLines}
  * first. Writes for one chat are serialized by {@link lockChat}.
  */
-import { and, asc, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lte, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { log } from "@minsky/shared/logger";
@@ -20,18 +20,31 @@ import { getLoggableErrorSummary } from "../errors/index";
 import type { ConversationId } from "../ids";
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { transcriptLinesTable } from "../storage/schemas/transcript-lines-schema";
+import { QUEUED_COMMAND_ATTACHMENT_TYPE, belongsInTranscript } from "./queued-message";
 import type { RawTurnLine } from "./transcript-source";
 
 const { ingestedAt, lastIngestedJsonlTimestamp, transcript } = agentTranscriptsTable;
 
 const linesWait = sql<boolean>`coalesce(${ingestedAt} < ${lastIngestedJsonlTimestamp}, false)`;
 
-/** The line types that the stored transcript holds. */
+/** The line types of which the stored transcript holds every line. */
 const TURN_LINE_TYPES = ["user", "assistant"];
+
+/**
+ * The captured lines that may belong into the stored transcript. Of the queued messages
+ * only the principal's do (mt#5947): `belongsInTranscript` decides that, line by line.
+ */
+const mayBelongInTranscript = or(
+  inArray(transcriptLinesTable.lineType, TURN_LINE_TYPES),
+  and(
+    eq(transcriptLinesTable.lineType, "attachment"),
+    sql`${transcriptLinesTable.line} -> 'attachment' ->> 'type' = ${QUEUED_COMMAND_ATTACHMENT_TYPE}`
+  )
+);
 
 /** When the line was written, if it is one that the stored transcript holds. Otherwise null. */
 function turnLineTime(line: RawTurnLine): Date | null {
-  if (!TURN_LINE_TYPES.includes(line.type) || typeof line.timestamp !== "string") return null;
+  if (!belongsInTranscript(line) || typeof line.timestamp !== "string") return null;
   const time = new Date(line.timestamp);
   return Number.isNaN(time.getTime()) ? null : time;
 }
@@ -118,10 +131,7 @@ async function loadWaitingLines(
   agentSessionId: string
 ): Promise<RawTurnLine[]> {
   const lines = transcriptLinesTable;
-  const ofChat = and(
-    eq(lines.agentSessionId, agentSessionId),
-    inArray(lines.lineType, TURN_LINE_TYPES)
-  );
+  const ofChat = eq(lines.agentSessionId, agentSessionId);
   const [row] = await tx
     .select({
       uuids: sql<
@@ -137,7 +147,7 @@ async function loadWaitingLines(
       place: sql<number>`min(${lines.lineOrdinal})`,
     })
     .from(lines)
-    .where(ofChat)
+    .where(and(ofChat, inArray(lines.lineType, TURN_LINE_TYPES)))
     .groupBy(sql`1`);
 
   const stored = new Set(row?.uuids);
@@ -151,10 +161,41 @@ async function loadWaitingLines(
   const rows = await tx
     .select({ line: lines.line, place: lines.lineOrdinal })
     .from(lines)
-    .where(and(ofChat, gt(lines.lineOrdinal, lastStored)))
+    // Queued messages are looked for only behind the last stored user or assistant line:
+    // the test reads into each attachment line, and a chat holds many of those.
+    .where(and(ofChat, mayBelongInTranscript, gt(lines.lineOrdinal, lastStored)))
     .orderBy(asc(lines.lineOrdinal));
+  const isQueued = (line: RawTurnLine): boolean => !TURN_LINE_TYPES.includes(line.type);
+  const hisQueued = rows
+    .map(({ line }) => line as RawTurnLine)
+    .filter((line) => isQueued(line) && belongsInTranscript(line))
+    .flatMap(({ uuid }) => (typeof uuid === "string" && !stored.has(uuid) ? [uuid] : []));
+  // A queued message counts at its first place too. An earlier copy is looked for only when
+  // one of his waits, which is seldom: that search reads into the chat's attachment lines.
+  const writtenBefore =
+    hisQueued.length === 0
+      ? []
+      : await tx
+          .select({ uuid: sql<string>`${lines.line} ->> 'uuid'` })
+          .from(lines)
+          .where(
+            and(
+              ofChat,
+              eq(lines.lineType, "attachment"),
+              lte(lines.lineOrdinal, lastStored),
+              inArray(sql`${lines.line} ->> 'uuid'`, hisQueued)
+            )
+          );
+  const queuedTaken = new Set(writtenBefore.map(({ uuid }) => uuid));
   return rows
-    .filter(({ place }) => firstPlaces.has(place))
+    .filter(({ line, place }) => {
+      const { uuid } = line as RawTurnLine;
+      if (!isQueued(line as RawTurnLine)) return firstPlaces.has(place);
+      // A queued message may be stored already although it stands behind that line.
+      if (typeof uuid !== "string" || stored.has(uuid) || queuedTaken.has(uuid)) return false;
+      queuedTaken.add(uuid);
+      return true;
+    })
     .map(({ line }) => line as RawTurnLine)
     .filter((line) => turnLineTime(line) !== null);
 }
