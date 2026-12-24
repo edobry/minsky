@@ -51,6 +51,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Context-fill gauge": ["context-fill-gauge"],
   "Handoff-at-work-boundary": ["handoff-at-work-boundary"],
   "Timer wait on a pull request": ["pr-wait-by-timer"],
+  "New repository without branch protection": ["new-repository-branch-protection"],
   "Chained-verification-commands": ["chained-verification-commands"],
   "Nonexistent-search-path": ["nonexistent-search-path"],
   "Truncated-outcome-read": ["truncated-outcome-read"],
