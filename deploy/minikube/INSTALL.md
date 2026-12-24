@@ -136,12 +136,26 @@ a restore needs all three.
 `install` gives each image a name made from its content, such as `minsky-db:54d3b41c1953`, so two
 installations on one Mac that use the same image share the name. `remove` deletes only the names
 that its own installation made. A name that was there already when `install` wanted to give it
-stays. The plan lists both groups.
+stays.
+
+A name can also disappear and be made again by another installation, and then it stays too. The
+image cannot show that, because the name comes from its content. So whoever makes a name gives the
+image a second one, the mark, such as `minsky-db:54d3b41c1953-by-0f3a9c2b7d1e`, and removes other
+marks of that name. An installation whose mark is gone leaves the name. `remove` deletes its marks
+with its names, and the plan lists what goes and what stays.
+
+**How an older record is read:** a record written by an older `install` lists names without a mark.
+`remove` counts such a name as made by that installation, as before, unless the name carries a mark:
+then another installation made it anew, and it stays. A name that was made again by hand, or by an
+older `install`, carries no mark and is deleted. A record from before `install` noted whose a name is
+counts all its names as its own, under the same rule.
+
+**After a removal with an older checkout:** it can leave the file `images-found` in the private
+folder. The next `install` into that folder deletes it and says so.
 
 **The limitation:** an installation does not know who started to use its names later. If you remove
-the older of two installations, the newer one loses the names they share. A record written before
-`install` noted whose a name is counts all its names as its own. After a removal, check the names
-that the other installation uses:
+the older of two installations, the newer one loses the names they share. After a removal, check the
+names that the other installation uses:
 
 ```bash
 docker image inspect --format='{{.Id}}' minsky-db:TAG minsky-reviewer:TAG minsky-ops:TAG
