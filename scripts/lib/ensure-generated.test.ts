@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { ensureGenerated, missingGenerated, requireGenerated } from "./ensure-generated";
+import { claudeSkillsTarget } from "../../packages/domain/src/compile/targets/claude-skills";
+import {
+  ensureGenerated,
+  missingGenerated,
+  requireGenerated,
+  targetOutputs,
+} from "./ensure-generated";
 
 const OUTPUT = ".claude/hooks/sample.ts";
 const COMMAND = "bun run src/cli.ts compile";
@@ -44,7 +50,7 @@ describe("ensureGenerated", () => {
   test("compiles a checkout that lacks the outputs", () => {
     cli(WRITES);
     ensureGenerated(root, [OUTPUT]);
-    expect(missingGenerated(root, [OUTPUT, ".claude/hooks"])).toEqual([]);
+    expect(missingGenerated(root, [OUTPUT])).toEqual([]);
   });
 
   test("starts no compile when the outputs are there", () => {
@@ -57,8 +63,8 @@ describe("ensureGenerated", () => {
 
   test("fails with the folder, the command and the reason when the compile fails", () => {
     cli(`console.error("made-up failure"); process.exit(3);`);
-    expect(() => ensureGenerated(root, [".claude/hooks"])).toThrow(
-      /\.claude\/hooks.*bun run src\/cli\.ts compile\nThe compile failed: exit code 3\nmade-up failure/
+    expect(() => ensureGenerated(root, [OUTPUT])).toThrow(
+      /\.claude\/hooks\/sample\.ts.*bun run src\/cli\.ts compile\nThe compile failed: exit code 3\nmade-up failure/
     );
   });
 
@@ -74,11 +80,26 @@ describe("ensureGenerated", () => {
 });
 
 describe("requireGenerated", () => {
-  test("counts an empty file and a folder without one as absent", () => {
-    mkdirSync(join(root, ".claude/skills/sample"), { recursive: true });
+  test("counts an empty file, and a folder whatever it holds, as absent", () => {
+    mkdirSync(join(root, ".claude/skills/vendored"), { recursive: true });
     mkdirSync(join(root, ".claude/hooks"), { recursive: true });
+    writeFileSync(join(root, ".claude/skills/vendored/SKILL.md"), "made up");
     writeFileSync(join(root, OUTPUT), "");
     expect(missingGenerated(root, [OUTPUT, ".claude/skills"])).toEqual([OUTPUT, ".claude/skills"]);
     expect(() => requireGenerated(root, [OUTPUT])).toThrow(COMMAND);
+  });
+});
+
+describe("targetOutputs", () => {
+  test("names the generated skill that a vendored one beside it does not stand in for", async () => {
+    mkdirSync(join(root, ".minsky/skills/sample"), { recursive: true });
+    writeFileSync(join(root, ".minsky/skills/sample/SKILL.md"), "made up");
+    mkdirSync(join(root, ".claude/skills/vendored"), { recursive: true });
+    writeFileSync(join(root, ".claude/skills/vendored/SKILL.md"), "made up");
+
+    const outputs = await targetOutputs(root, claudeSkillsTarget);
+
+    expect(outputs).toEqual([".claude/skills/sample/SKILL.md"]);
+    expect(missingGenerated(root, outputs)).toEqual(outputs);
   });
 });

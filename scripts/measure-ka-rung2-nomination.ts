@@ -33,8 +33,11 @@ import {
 } from "../packages/domain/src/detectors/embedding-nomination";
 import { extractFrontmatterDescription } from "../.minsky/hooks/knowledge-acquisition-detector";
 import { calibrationLogPath } from "../.minsky/hooks/dispatcher";
-import { requireGenerated } from "./lib/ensure-generated";
+import { claudeSkillsTarget } from "../packages/domain/src/compile/targets/claude-skills";
+import { generatedMissingMessage, missingGenerated, targetOutputs } from "./lib/ensure-generated";
 import { resolve } from "node:path";
+
+const CHECKOUT = resolve(import.meta.dir, "..");
 
 /**
  * mt#4971: resolved through the WRITER's own function rather than the pre-mt#4748
@@ -43,9 +46,9 @@ import { resolve } from "node:path";
  * the resolver's `CLAUDE_PROJECT_DIR` tier ahead of this checkout.
  */
 const CALIBRATION_LOG = calibrationLogPath("knowledge-acquisition", {
-  fallbackCwd: resolve(import.meta.dir, ".."),
+  fallbackCwd: CHECKOUT,
 });
-const SKILL_ROOT = ".claude/skills";
+const SKILL_ROOT = join(CHECKOUT, ".claude", "skills");
 
 interface Record_ {
   session_id?: string;
@@ -126,10 +129,31 @@ function buildExemplarSets(loadedSkills: string[], skillRoot: string): ExemplarS
   return sets;
 }
 
+/**
+ * Throws when the skill root lacks a skill that a record loaded and this checkout has a source
+ * for. Such a record would be passed over, or scored against fewer skills, and the run would end
+ * as if it had measured. A loaded skill without a source here may no longer exist, and is not
+ * asked for.
+ */
+async function requireLoadedSkills(records: Record_[], skillRoot: string): Promise<void> {
+  const sourced = new Set(await targetOutputs(CHECKOUT, claudeSkillsTarget));
+  const needed = [...new Set(records.flatMap((r) => r.loadedSkills ?? []))]
+    .filter((skill) => sourced.has(join(".claude", "skills", skill, "SKILL.md")))
+    .map((skill) => join(skillRoot, skill, "SKILL.md"));
+  const missing = missingGenerated(process.cwd(), needed);
+  if (missing.length === 0) return;
+  if (skillRoot === SKILL_ROOT) throw new Error(generatedMissingMessage(missing));
+  throw new Error(
+    `The skill root ${skillRoot} lacks skills the records loaded: ${missing.join(", ")}. ` +
+      `Pass --skill-root a folder that holds them; compiling this checkout does not write there.`
+  );
+}
+
 async function main(): Promise<void> {
   const { threshold, limit, log, skillRoot, out, classify } = parseArgs();
-  // Without it every record would be passed over, and the run would end as if it had measured.
-  requireGenerated(process.cwd(), [skillRoot]);
+  if (skillRoot !== SKILL_ROOT && !existsSync(skillRoot)) {
+    throw new Error(`Skill root not found: ${skillRoot}. Check the --skill-root value.`);
+  }
 
   if (!existsSync(log)) {
     process.stderr.write(`SKIP: ${log} not present.\n`);
@@ -165,6 +189,8 @@ async function main(): Promise<void> {
     );
     return;
   }
+
+  await requireLoadedSkills(replayable, skillRoot);
 
   const deps = await buildDeps();
   if (deps === null) return;

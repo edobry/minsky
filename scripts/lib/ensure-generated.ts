@@ -6,12 +6,17 @@
  * Built on `compileOutputs`, so the compile's report of left-out sources is read as every other
  * caller reads it: exit 0 alone does not mean the outputs were written.
  *
- * What it cannot see: a folder that an earlier compile left part-way, with the named files in it.
- * Nothing on disk says so, which is why a caller names the files it reads where it knows them, and
- * why an empty file and a folder with no file count as absent.
+ * A caller names files, never a folder. A generated folder can hold files that no compile writes
+ * (the skills folder holds vendored skills, the agents folder may hold hand-written ones), so a
+ * folder with content does not show that anything was generated. A caller that reads everything a
+ * compile target writes gets the list from the target, with `targetOutputs`.
+ *
+ * What it cannot see: a file an earlier compile wrote from a source that has changed since, or a
+ * file the caller reads but did not name. An empty file counts as absent.
  */
-import { readdirSync, statSync } from "fs";
-import { join, resolve } from "path";
+import { statSync } from "fs";
+import { relative, resolve } from "path";
+import type { MinskyCompileTarget } from "../../packages/domain/src/compile/types";
 import {
   MANUAL_COMPILE_COMMAND,
   SESSION_COMPILE_LIMIT_MS,
@@ -22,15 +27,22 @@ import {
 
 export type CompileRun = (root: string, limitMs: number) => CompileResult;
 
-/** A file with bytes in it, or a folder with such a file anywhere below it. */
-function hasContent(path: string): boolean {
-  const stat = statSync(path, { throwIfNoEntry: false });
-  if (!stat) return false;
-  if (!stat.isDirectory()) return stat.size > 0;
-  return readdirSync(path).some((entry) => hasContent(join(path, entry)));
+/** The files `target` writes for the sources `root` holds, as paths relative to `root`. */
+export async function targetOutputs(
+  root: string,
+  target: Pick<MinskyCompileTarget, "listOutputFiles">
+): Promise<string[]> {
+  if (!target.listOutputFiles) throw new Error("This compile target does not list its outputs");
+  return (await target.listOutputFiles({}, root)).map((path) => relative(root, path));
 }
 
-/** Those of `paths` (relative to `root`, or absolute) that are absent or empty. */
+/** A file with bytes in it. A folder is not one, whatever it holds. */
+function hasContent(path: string): boolean {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  return stat !== undefined && stat.isFile() && stat.size > 0;
+}
+
+/** Those of the files (relative to `root`, or absolute) that are absent or empty. */
 export function missingGenerated(root: string, paths: readonly string[]): string[] {
   return paths.filter((path) => !hasContent(resolve(root, path)));
 }

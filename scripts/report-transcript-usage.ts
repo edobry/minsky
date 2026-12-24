@@ -22,7 +22,8 @@ import {
   nodeTranscriptFs,
   readTranscriptUsage,
 } from "../packages/domain/src/capacity/transcript-usage-files";
-import { generatedMissingMessage, missingGenerated } from "./lib/ensure-generated";
+import { claudeAgentsTarget } from "../packages/domain/src/compile/targets/claude-agents";
+import { generatedMissingMessage, missingGenerated, targetOutputs } from "./lib/ensure-generated";
 
 function fail(message: string): never {
   console.error(message);
@@ -65,7 +66,8 @@ const root = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "
 
 // Said here: the catch below prints only the error's class. Nothing is compiled, because this
 // script writes nothing.
-const missing = missingGenerated(join(import.meta.dir, ".."), [".claude/agents"]);
+const checkout = join(import.meta.dir, "..");
+const missing = missingGenerated(checkout, await targetOutputs(checkout, claudeAgentsTarget));
 if (missing.length > 0) {
   console.error(generatedMissingMessage(missing));
   process.exit(1);

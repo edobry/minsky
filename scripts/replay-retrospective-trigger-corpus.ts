@@ -927,11 +927,9 @@ async function main(): Promise<number> {
   return runReplay(files, projectsDir, json, corpusDir);
 }
 
-// Deliberately NOT a top-level await. `--rung2` is the only async path; the
-// long-standing `--probe` and default replay paths are synchronous, and a
-// top-level await would make the entire module async for every invocation
-// style regardless of which path runs. Keeping the entry point a `.then` leaves
-// those two paths' execution shape exactly as it was before --rung2 existed.
+// Deliberately NOT a top-level await, which would make the module itself async
+// however it is run. Several paths are async (`--probe` and `--rung2` among
+// them); `main` returns their promise and the exit code is taken from it here.
 main().then(
   (code) => process.exit(code),
   (error: unknown) => {
