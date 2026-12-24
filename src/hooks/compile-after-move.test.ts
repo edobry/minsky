@@ -224,6 +224,13 @@ describe("reportCompile", () => {
     expect(text).not.toContain("up to date");
   });
 
+  test("packages that are not installed are a skip, in CI too", () => {
+    const skipped = { ok: false, notInstalled: true, detail: "made-up: run bun install" };
+    const { code, text } = exitCode(skipped, { CI: "true" });
+    expect(code).toBe(0);
+    expect(text).toBe("Minsky: made-up: run bun install");
+  });
+
   test("success and a skipped compile exit 0", () => {
     expect(exitCode(OK, { CI: "true" }).code).toBe(0);
     expect(exitCode(undefined, { CI: "true" })).toEqual({ code: 0, text: "" });
@@ -516,6 +523,26 @@ describe("git firing the hooks", () => {
     expect(merge.status).toBe(0);
     expect(compiledBy()).toEqual([POST_MERGE]);
     expect(merge.output).toContain("generated files are up to date");
+  });
+
+  test("a checkout with no packages installed succeeds, compiles nothing and says to install", () => {
+    const manifest = JSON.parse(String(readFileSync(join(root, "package.json"))));
+    commit(
+      "package.json",
+      JSON.stringify({ ...manifest, dependencies: { "made-up-package": "1.0.0" } })
+    );
+    run("checkout", "--quiet", "-b", "rules");
+    commit(SCOPED_RULE, "changed\n");
+    compiledBy();
+    expect(existsSync(join(root, "node_modules"))).toBe(false);
+
+    const checkout = run("checkout", "main");
+
+    expect(checkout.status).toBe(0);
+    expect(compiledBy()).toEqual([]);
+    expect(checkout.output).toContain("Packages are not installed");
+    expect(checkout.output).toContain("bun install");
+    expect(checkout.output).not.toContain("FAILED");
   });
 
   test("without node_modules a failing compile still installs, retries and says so", () => {

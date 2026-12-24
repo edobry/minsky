@@ -18,7 +18,7 @@ import { spawn, spawnSync } from "child_process";
 import { createHash } from "crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { dirname, join } from "path";
+import { dirname, join, resolve } from "path";
 
 /**
  * A source the compile left out because it could not be read, and why. Defined here and not in
@@ -193,6 +193,8 @@ export interface CompileResult {
   ok: boolean;
   /** Why it failed, for the message. Empty on success. */
   detail: string;
+  /** Set when no compile was started because the packages are not installed. `ok` is then false. */
+  notInstalled?: boolean;
   /**
    * The sources a compile that ended without an error left out, because it could not read them.
    * Absent when there are none, and when the compile failed.
@@ -341,13 +343,80 @@ function compileResultOf(
   return { ok: false, detail: `${how}\n${output}`.trim() };
 }
 
-/** The compile, waited for: `bun run src/cli.ts compile` in `root`, stopped after `limitMs`. */
+export const PACKAGES_NOT_INSTALLED =
+  "Packages are not installed in this checkout, so nothing was compiled, and the rules, skills, " +
+  "agents and hooks in it may be out of date. Run `bun install` there first; it compiles when " +
+  "it is done.";
+
+/** What a session operation adds where the sources themselves carry uncommitted changes. */
+export const UNCOMPILED_SOURCES_CHANGED =
+  "Sources under .minsky/ have uncommitted changes: the generated files do not match them.";
+
+const COMPILE_SOURCE_PATH = /^\.minsky\/(rules|skills|agents|hooks)\//;
+
+/** The checkout that this code runs from, which is not always the project being compiled. */
+export const CODE_ROOT = join(import.meta.dir, "..", "..", "..", "..");
+
+/**
+ * `packagesNotInstalled` for the checkout the running command line is in, for the commands that
+ * compile in their own process. Only for Minsky's own package: a bundled command line runs from a
+ * folder that says nothing about an install.
+ */
+export function codeCheckoutNotInstalled(
+  root: string = CODE_ROOT,
+  files: CheckoutFiles = realFiles
+): boolean {
+  try {
+    const manifest: unknown = JSON.parse(files.read(join(root, "package.json")));
+    if ((manifest as { name?: unknown } | null)?.name !== MINSKY_PACKAGE_NAME) return false;
+  } catch {
+    // intentional-swallow: without a manifest this is not a checkout that lacks an install.
+    return false;
+  }
+  return packagesNotInstalled(root, files);
+}
+
+/**
+ * Whether `root` declares packages and has no `node_modules` folder, in itself or above. That is
+ * the case in which Bun fetches packages from the network while the program runs, at the newest
+ * version for every import that no `package.json` of the importing package declares, so that a
+ * compile can write other text than an installed one (mt#6358). A folder without a readable
+ * `package.json` declares nothing.
+ */
+export function packagesNotInstalled(root: string, files: CheckoutFiles = realFiles): boolean {
+  try {
+    const manifest = JSON.parse(files.read(join(root, "package.json"))) as {
+      dependencies?: object;
+      devDependencies?: object;
+    } | null;
+    const declared = { ...manifest?.dependencies, ...manifest?.devDependencies };
+    if (Object.keys(declared).length === 0) return false;
+  } catch {
+    // intentional-swallow: without a manifest there is nothing that an install would add.
+    return false;
+  }
+  for (let folder = resolve(root); ; folder = dirname(folder)) {
+    if (files.exists(join(folder, "node_modules"))) return false;
+    if (dirname(folder) === folder) return true;
+  }
+}
+
+function notInstalledResult(): CompileResult {
+  return { ok: false, notInstalled: true, detail: PACKAGES_NOT_INSTALLED };
+}
+
+/**
+ * The compile, waited for: `bun run src/cli.ts compile` in `root`, stopped after `limitMs`. No
+ * process is started where the packages are not installed.
+ */
 export function compileOutputs(
   root: string,
   limitMs: number,
   run: RunProcess = runProcess,
-  reports: ReportFiles = realReports
+  reports: ReportFiles = realReports,
+  files: CheckoutFiles = realFiles
 ): CompileResult {
+  if (packagesNotInstalled(root, files)) return notInstalledResult();
   const { command, args } = compileCommand();
   const reportPath = reports.reserve();
   try {
@@ -363,8 +432,10 @@ export async function startCompileOutputs(
   root: string,
   limitMs: number,
   start: StartProcess = startProcess,
-  reports: ReportFiles = realReports
+  reports: ReportFiles = realReports,
+  files: CheckoutFiles = realFiles
 ): Promise<CompileResult> {
+  if (packagesNotInstalled(root, files)) return notInstalledResult();
   const { command, args } = compileCommand();
   const reportPath = reports.reserve();
   try {
@@ -425,7 +496,8 @@ export function isMinskySourceCheckout(root: string, files: CheckoutFiles = real
  *   with the reason of each, and `warning` says so: their outputs are missing or out of date.
  *   The other generated files are current, except that one unreadable rule source keeps every
  *   file generated from rules as it was.
- * - `skipped`: no process was started; `reason` says why. Not a failure.
+ * - `skipped`: no process was started; `reason` says why. Not a failure. Where the reason is that
+ *   the packages are not installed, `warning` carries it too, so that it is shown.
  * - `failed`: `warning` says that the generated files may be out of date and names the command to
  *   run by hand. The session operation itself still succeeds.
  */
@@ -578,7 +650,12 @@ export async function compileCheckout(
         ? options.baseline
         : await snapshotWorktree(root, { start, files });
     const limitMs = options.limitMs ?? SESSION_COMPILE_LIMIT_MS;
-    const result = await startCompileOutputs(root, limitMs, start, options.reports);
+    const result = await startCompileOutputs(root, limitMs, start, options.reports, files);
+    if (result.notInstalled) {
+      const edited = [...(baseline?.keys() ?? [])].some((path) => COMPILE_SOURCE_PATH.test(path));
+      const warning = edited ? `${result.detail}\n${UNCOMPILED_SOURCES_CHANGED}` : result.detail;
+      return { status: "skipped", reason: result.detail, warning };
+    }
     if (!result.ok) return { status: "failed", warning: compileWarning(result.detail) };
     const leftOut = result.skipped
       ? { skippedSources: result.skipped, warning: skippedSourcesWarning(result.skipped) }
