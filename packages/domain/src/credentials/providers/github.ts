@@ -6,8 +6,11 @@
  * the `repo` scope Minsky actually needs for issue/PR operations. A token
  * that passes validate but fails test is reported as `scopeGap: true`.
  */
+import { CHECK_TIMEOUT_MS, accountName, httpFailure, unanswered } from "../check-results";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
+/** A user or app login: letters, digits and hyphens, at most 39, optionally `[bot]`. */
+const GITHUB_LOGIN = /^[A-Za-z0-9-]{1,39}(\[bot\])?$/;
 const GITHUB_USER_URL = "https://api.github.com/user";
 const GITHUB_REPOS_URL = "https://api.github.com/user/repos?per_page=1";
 
@@ -23,32 +26,38 @@ function commonHeaders(token: string): Record<string, string> {
   };
 }
 
+function get(url: string, token: string): Promise<Response> {
+  return fetch(url, {
+    method: "GET",
+    headers: commonHeaders(token),
+    signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+  });
+}
+
 async function validateUser(token: string): Promise<CredentialCheckResult> {
   let response: Response;
   try {
-    response = await fetch(GITHUB_USER_URL, { method: "GET", headers: commonHeaders(token) });
+    response = await get(GITHUB_USER_URL, token);
   } catch (error) {
-    return {
-      ok: false,
-      detail: `network error: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return unanswered(error);
   }
 
   if (response.status === 401) {
     return { ok: false, detail: "401 Unauthorized — token invalid or revoked", unauthorized: true };
   }
   if (!response.ok) {
-    return { ok: false, detail: `HTTP ${response.status} ${response.statusText}` };
+    return httpFailure(response.status);
   }
 
-  let user: GitHubUser;
+  let user: GitHubUser | null;
   try {
-    user = (await response.json()) as GitHubUser;
+    user = (await response.json()) as GitHubUser | null;
   } catch {
+    // intentional-swallow: the parse error can quote the response, which is never repeated
     return { ok: false, detail: "response was not valid JSON" };
   }
-  const login = typeof user.login === "string" ? user.login : "(unknown)";
-  const line = `authenticated as @${login}`;
+  const login = accountName(user?.login, GITHUB_LOGIN, token);
+  const line = login ? `authenticated as @${login}` : "authenticated";
   // Already state-shaped and short — `status` repeats it (mt#5031).
   return { ok: true, detail: line, status: line };
 }
@@ -62,12 +71,9 @@ async function testRepoScope(token: string): Promise<CredentialCheckResult> {
 
   let response: Response;
   try {
-    response = await fetch(GITHUB_REPOS_URL, { method: "GET", headers: commonHeaders(token) });
+    response = await get(GITHUB_REPOS_URL, token);
   } catch (error) {
-    return {
-      ok: false,
-      detail: `network error: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return unanswered(error);
   }
 
   if (response.status === 401) {
@@ -88,7 +94,7 @@ async function testRepoScope(token: string): Promise<CredentialCheckResult> {
     };
   }
   if (!response.ok) {
-    return { ok: false, detail: `HTTP ${response.status} ${response.statusText}` };
+    return httpFailure(response.status);
   }
 
   // `detail` appends the scope confirmation (46 chars — the measured column
@@ -105,6 +111,7 @@ export const githubProvider: CredentialProvider = {
   id: "github",
   displayName: "GitHub",
   configPath: "github.token",
+  otherKeySettings: ["github.tokenFile"],
   acquireUrl: "https://github.com/settings/tokens/new",
   scopeGuidance:
     "Generate a classic Personal Access Token (or fine-grained PAT) with `repo` scope. Optionally add `read:org` if you operate against organization repositories.",

@@ -89,6 +89,11 @@ export interface CredentialProvider {
   readonly displayName: string;
   /** Dotted config-key path where the token persists (e.g., "supabase.accessToken"). */
   readonly configPath: string;
+  /**
+   * Settings besides `configPath` that supply this provider's key, such as a key
+   * file. Removing the credential unsets them too.
+   */
+  readonly otherKeySettings?: readonly string[];
   /** URL the operator should open to generate the token. */
   readonly acquireUrl: string;
   /** Scope / permission guidance shown alongside the acquire URL. */

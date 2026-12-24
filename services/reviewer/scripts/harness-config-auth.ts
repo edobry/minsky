@@ -44,9 +44,8 @@ export function hasMeaningfulValue(v: string | undefined): v is string {
  *
  * Two traps this function exists to avoid, both hit while writing it:
  *
- * 1. `minsky config credentials list` does NOT enumerate openai (or morph) even
- *    when configured — see mt#3569. It is not a presence test. `minsky ai
- *    providers list` is.
+ * 1. `minsky config credentials list` reads Minsky's config file only, so a key
+ *    supplied through the environment shows as not configured there.
  * 2. `getConfiguration()` THROWS until `setupConfiguration()` has run. A
  *    `catch` around it that returns undefined turns "not initialized" into
  *    "no key configured" — the same wrong answer, now with no error to see.
@@ -66,10 +65,9 @@ export async function resolveOpenAIKeyOrSkip(): Promise<string> {
   const key = await resolveOpenAIKey();
   if (!key) {
     console.log(
-      "SKIP: no OpenAI API key. Set OPENAI_API_KEY, or configure it in Minsky\n" +
-        "(`minsky config credentials add openai`, stored at ai.providers.openai.apiKey).\n" +
-        "Check what is actually configured with `minsky ai providers list` —\n" +
-        "`minsky config credentials list` does not enumerate openai (mt#3569)."
+      "SKIP: no OpenAI API key. Set OPENAI_API_KEY, or set ai.providers.openai.apiKey\n" +
+        "by editing Minsky's config file (`minsky config credentials add` has no openai\n" +
+        "provider). `minsky config credentials list` shows whether a key is configured."
     );
     process.exit(0);
   }

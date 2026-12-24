@@ -7,6 +7,7 @@ import { describe, it, expect, afterEach, mock } from "bun:test";
 import {
   readTokenFromPulumi,
   resolveInfraDir,
+  storeTokenInPulumi,
   TELEGRAM_PULUMI_SECRET_KEY,
   telegramProvider,
   type PulumiConfigRun,
@@ -68,7 +69,9 @@ describe("telegramProvider.validate (getMe)", () => {
     });
     const result = await telegramProvider.validate("tok");
     expect(result.ok).toBe(false);
-    expect(result.detail).toContain("dns down");
+    // Was `toContain("dns down")`: an error's text can quote the address, which
+    // holds the token, so the result is now a fixed sentence (mt#6381).
+    expect(result.detail).toBe("network error: request failed");
   });
 });
 
@@ -149,6 +152,24 @@ describe("resolveInfraDir (hermetic — injected exists)", () => {
 
   it("returns null when no Pulumi project exists above cwd (bounded walk)", () => {
     expect(resolveInfraDir("/fake/elsewhere/x/y", () => false)).toBeNull();
+  });
+});
+
+describe("storeTokenInPulumi", () => {
+  it("passes the token on standard input and repeats nothing when pulumi fails", async () => {
+    const token = "made-up-marker-rye-loaf";
+    const seen: { args: readonly string[]; input: string }[] = [];
+    const write = (args: readonly string[], input: Buffer) => {
+      seen.push({ args, input: input.toString() });
+      // What a real failure could print back, which the error must not carry.
+      return { status: 255, stderr: Buffer.from(`error: could not set ${token}`) };
+    };
+
+    const failure = storeTokenInPulumi(token, "/repo/infra", write);
+
+    await expect(failure).rejects.toThrow(/^pulumi config set failed: exit 255$/);
+    expect(seen[0]?.input).toBe(`${token}\n`);
+    expect(seen[0]?.args.join(" ")).not.toContain(token);
   });
 });
 

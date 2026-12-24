@@ -301,25 +301,41 @@ function hasNestedValue(obj: Record<string, unknown>, path: string): boolean {
   return current !== undefined && current !== null && current !== "";
 }
 
-/** Remove a credential — unset the stored value AND its metadata entry. */
-export async function removeCredential(providerId: string): Promise<{ removed: boolean }> {
+/** What `removeCredential` did. */
+export interface RemoveCredentialResult {
+  removed: boolean;
+  /** Settings besides `configPath` that supplied the key and were unset. */
+  alsoUnset?: string[];
+}
+
+/**
+ * Remove a credential: unset the stored value, every other setting that supplies
+ * the same key (a key file left configured would keep it in use), and its
+ * metadata entry. A key file itself is never touched.
+ */
+export async function removeCredential(providerId: string): Promise<RemoveCredentialResult> {
   const provider = getCredentialProvider(providerId);
   if (!provider) {
     throw new Error(`Unknown credential provider: ${providerId}`);
   }
   let removed: boolean;
+  const alsoUnset: string[] = [];
   if (provider.remove) {
     // Provider-owned storage (mt#2419, PR #1672 R1): delegate removal.
     removed = (await provider.remove()).removed;
   } else {
     const writer = createConfigWriter({ createBackup: true, format: "yaml", validate: true });
-    const result = await writer.unsetConfigValue(provider.configPath);
-    removed = result.success;
+    removed = (await writer.unsetConfigValue(provider.configPath)).success;
+    for (const setting of provider.otherKeySettings ?? []) {
+      const result = await writer.unsetConfigValue(setting);
+      if (!result.success) removed = false;
+      else if (result.previousValue !== undefined) alsoUnset.push(setting);
+    }
   }
   await removeMeta(provider.id);
   // Clear any pending invalidation — the credential no longer exists.
   await clearInvalidation(provider.id);
-  return { removed };
+  return alsoUnset.length > 0 ? { removed, alsoUnset } : { removed };
 }
 
 /** Outcome of `recheckCredential` — never includes the token. */
