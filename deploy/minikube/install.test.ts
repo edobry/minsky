@@ -320,7 +320,14 @@ describe("the private folder", () => {
 
   test("every name that any of these commands writes into it is on the list", async () => {
     // From the source itself: a new name that is missing on the list would stay behind.
-    const files = ["install-steps", "install-data", "jobs", "backup-alarm", "deploy"];
+    const files = [
+      "install-steps",
+      "install-data",
+      "jobs",
+      "backup-alarm",
+      "gitops-alarm",
+      "deploy",
+    ];
     const read = (name: string) => Bun.file(`${import.meta.dir}/${name}.ts`).text();
     const source = (await Promise.all(files.map(read))).join("\n");
     const written = [

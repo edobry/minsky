@@ -20,34 +20,37 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { safeTruncate } from "../../packages/shared/src/safe-truncate";
 
-const SECOND = 1000;
-const MINUTE = 60 * SECOND;
+export const SECOND = 1000;
+export const MINUTE = 60 * SECOND;
 
 /** The cluster that holds Minsky's data. Any other is a rehearsal. */
-const PRODUCTION = "local-minsky";
+export const PRODUCTION = "local-minsky";
 /** Seconds between two looks. */
-const INTERVAL = 60;
+export const INTERVAL = 60;
 /** A status older than this means that nobody checks the backup any more (BACKUP.md). */
 const STALE = 2 * MINUTE;
 /**
  * Looks before a message, on top of the backup's own waiting. Five minutes cover a restart of
  * Docker. The same number of good looks in a row ends the episode.
  */
-const LOOKS = 5;
+export const LOOKS = 5;
 /** Until the backup has been fine once. Its first full backup takes a while. */
 const FIRST = 30;
 /** A longer pause between two looks means the Mac slept. */
-const SLEPT = 3 * INTERVAL * SECOND;
+export const SLEPT = 3 * INTERVAL * SECOND;
 /** Longest pause between two attempts to deliver. */
 const RETRY = 10 * MINUTE;
 /** Messages that may wait for the phone: two episodes, each with its end. */
-const WAITING = 4;
+export const WAITING = 4;
 const SEND_TIMEOUT = 60 * SECOND;
 const LONGEST = 600;
 
 export type Message = { title: string; message: string };
 
-export type AlarmState = {
+/** What `deliver` needs of a job's state. */
+export type Outbox = { outbox: Message[]; tries: number; triedAt: number };
+
+export type AlarmState = Outbox & {
   /** Looks with trouble, less the good ones in between. */
   bad: number;
   /** Good looks in a row. */
@@ -59,9 +62,6 @@ export type AlarmState = {
   /** The backup has been fine for a while, not just not yet found at fault. */
   worked: boolean;
   seen: number | null;
-  outbox: Message[];
-  tries: number;
-  triedAt: number;
 };
 
 const BROKEN = "Minsky: the database backup is not working";
@@ -79,7 +79,7 @@ export const FRESH: AlarmState = {
   triedAt: 0,
 };
 
-const clock = (ms: number) =>
+export const clock = (ms: number) =>
   new Date(ms).toLocaleString("en-US", {
     month: "short",
     day: "numeric",
@@ -155,12 +155,12 @@ export function note(before: AlarmState, wrong: string | null, nowMs: number): A
  * that cannot be recorded is not sent, because it would be sent again every minute. A send that
  * is not confirmed is repeated, so a message can arrive twice.
  */
-export async function deliver(
-  state: AlarmState,
+export async function deliver<State extends Outbox>(
+  state: State,
   nowMs: number,
   send: (message: Message) => Promise<boolean>,
-  keep: (state: AlarmState) => Promise<boolean>
-): Promise<AlarmState> {
+  keep: (state: State) => Promise<boolean>
+): Promise<State> {
   const [next, ...rest] = state.outbox;
   const pause = state.tries ? Math.min(MINUTE * 2 ** (state.tries - 1), RETRY) : 0;
   if (!next || nowMs - state.triedAt < pause) return state;
@@ -173,30 +173,81 @@ export async function deliver(
 }
 
 /**
- * The Mac job, in the shape `jobs.ts` installs. Only the production cluster reaches the phone.
- * A rehearsal writes its messages into its log folder.
+ * A Mac job that runs `look` of `script` once a minute, in the shape `jobs.ts` installs. Only
+ * the production cluster reaches the phone. A rehearsal writes its messages into its log folder.
  */
-export const backupAlarmJob = (s: { home: string; profile: string }) => {
-  const tools = [process.execPath, Bun.which("pulumi")].flatMap((tool) =>
-    tool ? [dirname(tool)] : []
-  );
+export const lookJob = (
+  label: string,
+  script: string,
+  s: { home: string; profile: string },
+  args: string[] = [],
+  needs: string[] = []
+) => {
+  const tools = [process.execPath, Bun.which("pulumi"), ...needs.map((tool) => Bun.which(tool))];
+  const folders = tools.flatMap((tool) => (tool ? [dirname(tool)] : []));
   const standIn = join(s.home, "logs", "phone-stand-in.jsonl");
   return {
-    label: "dev.minsky.backup-alarm",
+    label,
     program: [
       process.execPath,
       "--no-env-file",
-      import.meta.path,
+      script,
       "look",
       s.home,
+      ...args,
       ...(s.profile === PRODUCTION ? [] : ["--stand-in", standIn]),
     ],
     everySeconds: INTERVAL,
     environment: {
-      PATH: [...new Set([...tools, "/usr/bin", "/bin"])].join(":"),
+      PATH: [...new Set([...folders, "/usr/bin", "/bin"])].join(":"),
       HOME: homedir(),
     },
   };
+};
+
+export const backupAlarmJob = (s: { home: string; profile: string }) =>
+  lookJob("dev.minsky.backup-alarm", import.meta.path, s);
+
+/** One line into the job's log. */
+export const say = (line: string) => process.stdout.write(`${new Date().toISOString()} ${line}\n`);
+
+export const readJson = (path: string): Promise<unknown> =>
+  Bun.file(path)
+    .json()
+    .catch(() => undefined);
+
+/** Writes a job's state. The new file is written beside the old one first. */
+export const keeper =
+  <State>(stateFile: string) =>
+  async (state: State) => {
+    try {
+      await writeFile(`${stateFile}.new`, JSON.stringify(state));
+      await rename(`${stateFile}.new`, stateFile);
+      return true;
+    } catch (error) {
+      say(`The state could not be written: ${error instanceof Error ? error.message : error}`);
+      return false;
+    }
+  };
+
+/** Sends one message: into the stand-in file, or to the phone in a process of its own. */
+export const sender = (standIn: string | undefined) => async (message: Message) => {
+  let delivered: boolean;
+  if (standIn) {
+    await appendFile(standIn, `${JSON.stringify(message)}\n`);
+    delivered = true;
+  } else {
+    const child = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "send"], {
+      stdin: new Blob([JSON.stringify(message)]),
+      stdout: "inherit",
+      stderr: "ignore",
+      timeout: SEND_TIMEOUT,
+      killSignal: "SIGKILL",
+    });
+    delivered = (await child.exited) === 0;
+  }
+  say(`${delivered ? "Sent" : "Not sent, will try again"}: ${message.title}`);
+  return delivered;
 };
 
 // Everything below only runs as a program.
@@ -236,46 +287,16 @@ async function look(home: string, standIn: string | undefined) {
   const statusFile = join(home, "backup", "state", "status.json");
   const directory = join(home, "alarm");
   const stateFile = join(directory, "state.json");
-  const say = (line: string) => process.stdout.write(`${new Date().toISOString()} ${line}\n`);
-  const read = (path: string): Promise<unknown> =>
-    Bun.file(path)
-      .json()
-      .catch(() => undefined);
-  const keep = async (state: AlarmState) => {
-    try {
-      await writeFile(`${stateFile}.new`, JSON.stringify(state));
-      await rename(`${stateFile}.new`, stateFile);
-      return true;
-    } catch (error) {
-      say(`The state could not be written: ${error instanceof Error ? error.message : error}`);
-      return false;
-    }
-  };
-  const send = async (message: Message) => {
-    let delivered: boolean;
-    if (standIn) {
-      await appendFile(standIn, `${JSON.stringify(message)}\n`);
-      delivered = true;
-    } else {
-      const child = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "send"], {
-        stdin: new Blob([JSON.stringify(message)]),
-        stdout: "inherit",
-        stderr: "ignore",
-        timeout: SEND_TIMEOUT,
-        killSignal: "SIGKILL",
-      });
-      delivered = (await child.exited) === 0;
-    }
-    say(`${delivered ? "Sent" : "Not sent, will try again"}: ${message.title}`);
-    return delivered;
-  };
+  const keep = keeper<AlarmState>(stateFile);
+  const send = sender(standIn);
 
-  const before = { ...FRESH, ...((await read(stateFile)) as Partial<AlarmState> | undefined) };
+  const stored = (await readJson(stateFile)) as Partial<AlarmState> | undefined;
+  const before = { ...FRESH, ...stored };
   // Before the backup has ever run, the job does nothing.
   if (!before.started && !existsSync(statusFile)) return;
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const now = Date.now();
-  const state = note({ ...before, started: true }, trouble(await read(statusFile), now), now);
+  const state = note({ ...before, started: true }, trouble(await readJson(statusFile), now), now);
   await keep(state);
   await deliver(state, now, send, keep);
 }

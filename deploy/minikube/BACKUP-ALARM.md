@@ -6,7 +6,8 @@ phone, and one more when the backup works again. It goes out the way `principal.
 it and needs neither Minsky, nor Cockpit, nor a database.
 
 The job is described by `backupAlarmJob` and installed with the cluster's other Mac jobs. It runs
-since the move to Minikube on 2026-12-22.
+since the move to Minikube on 2026-12-22. A second job sends the same way when the cluster stops
+[following its repository](GITOPS-ALARM.md).
 
 ## When the message arrives
 
