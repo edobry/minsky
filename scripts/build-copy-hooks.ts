@@ -15,7 +15,10 @@
  * source of truth — rather than duplicated here, so adding a hook to the
  * baseline automatically ships it. Sources are copied from `.claude/hooks/`
  * (the COMPILED output of `.minsky/hooks/`, which is what provisioning
- * installs), not from the `.minsky` sources.
+ * installs), not from the `.minsky` sources: the compiled file is the source
+ * under a three-line header, so the two are not the same bytes. That folder is
+ * generated, and `build.ts` generates it before this runs
+ * (`generateCopySources` in `build-copy-skills.ts`).
  *
  * Throws if any baseline file is missing: a silent skip would reproduce the
  * invisible-project bug mt#3499 fixed.
@@ -24,9 +27,10 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync } from "fs";
 import { join } from "path";
 import { BASELINE_INSTALL_FILES } from "../packages/domain/src/setup/hook-provisioning";
+import { HOOK_SOURCE_DIR } from "./build-copy-skills";
 
 export function copyHooks(repoRoot: string, outDir: string): void {
-  const sourceDir = join(repoRoot, ".claude", "hooks");
+  const sourceDir = join(repoRoot, HOOK_SOURCE_DIR);
   mkdirSync(outDir, { recursive: true });
   for (const fileName of BASELINE_INSTALL_FILES) {
     const from = join(sourceDir, fileName);

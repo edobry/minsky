@@ -4,13 +4,17 @@
  *
  * The build can run while Minsky uses the previous one: see `lib/publish-build.ts`. If a
  * step fails, the previous build stays in place.
+ *
+ * The hooks and skills are copied out of `.claude/hooks` and `.claude/skills`, which are
+ * generated. The build generates them itself first (`generateCopySources`), so it does not
+ * depend on a compile that ran before it.
  */
 import { cpSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { buildPage, PAGE_FOLDER } from "./build-cockpit-web";
 import { copyHooks } from "./build-copy-hooks";
-import { copySkills } from "./build-copy-skills";
+import { copySkills, generateCopySources } from "./build-copy-skills";
 import { bunBuildArgs } from "./cli-entry";
 import { createStagingFolder, publishBuild } from "./lib/publish-build";
 import { run } from "./lib/run-build-step";
@@ -28,6 +32,8 @@ export function buildAll(): void {
   const commit = currentCommit();
   const out = createStagingFolder(ROOT);
   try {
+    // First, so that a source that cannot be read stops the build before the long steps.
+    generateCopySources(ROOT);
     run(ROOT, ["bun", "scripts/build-completion-manifest.ts"]);
     run(ROOT, ["bun", "scripts/build-interceptor-catalog.ts"]);
     run(ROOT, ["bun", ...bunBuildArgs({ outDir: out })]);

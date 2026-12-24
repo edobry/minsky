@@ -14,7 +14,7 @@ import { describe, expect, test } from "bun:test";
 import { dirname, join, relative } from "node:path";
 import { parse } from "yaml";
 import { readTextFileSync } from "@minsky/shared/fs";
-import { SKILL_SOURCE_DIR } from "../../scripts/build-copy-skills";
+import { COPY_SOURCE_TARGETS, generateCopySources } from "../../scripts/build-copy-skills";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 import { shippedSkillNames } from "../../packages/domain/src/skills/shipped-skills";
 
@@ -97,23 +97,39 @@ describe("the native image's build context", () => {
     expect(leftOut).toEqual([]);
   });
 
-  test("admits the compiled skills the asset staging copies", () => {
-    const names = shippedSkillNames();
-    expect(names.length).toBeGreaterThan(0);
-    const leftOut = names
-      .flatMap((name) => [
-        `${SKILL_SOURCE_DIR}/${name}/SKILL.md`,
-        `${SKILL_SOURCE_DIR}/${name}/references/example.md`,
-      ])
-      .filter((file) => !admitted(IGNORE_TEXT, file));
+  test("admits the sources of the hooks and skills the build generates", () => {
+    const leftOut = [
+      ...BASELINE_INSTALL_FILES.map((file) => `.minsky/hooks/${file}`),
+      ...shippedSkillNames().flatMap((name) => [
+        `.minsky/skills/${name}/skill.ts`,
+        `.minsky/skills/${name}/SKILL.md`,
+        `.minsky/skills/${name}/references/example.md`,
+      ]),
+    ].filter((file) => !admitted(IGNORE_TEXT, file));
+    expect(shippedSkillNames().length).toBeGreaterThan(0);
     expect(leftOut).toEqual([]);
   });
 
-  test("admits the hook files the asset staging copies", () => {
-    const leftOut = BASELINE_INSTALL_FILES.map((file) => `.claude/hooks/${file}`).filter(
+  test("admits the source folder of every target the build compiles", () => {
+    const leftOut = COPY_SOURCE_TARGETS.map(({ sources }) => `${sources}/example.ts`).filter(
       (file) => !admitted(IGNORE_TEXT, file)
     );
     expect(leftOut).toEqual([]);
+  });
+
+  test("does not admit the generated folders, so the image shows that the build generates", () => {
+    const admittedOutputs = COPY_SOURCE_TARGETS.map(({ output }) => `${output}/example.ts`).filter(
+      (file) => admitted(IGNORE_TEXT, file)
+    );
+    expect(admittedOutputs).toEqual([]);
+  });
+
+  test("the asset staging generates before it copies", () => {
+    const staging = readTextFileSync(join(REPO_ROOT, "scripts/lib/native-distribution-build.ts"));
+    const generates = staging.indexOf(`${generateCopySources.name}(repoRoot`);
+    expect(generates).toBeGreaterThan(-1);
+    expect(generates).toBeLessThan(staging.indexOf("copySkills(repoRoot"));
+    expect(generates).toBeLessThan(staging.indexOf("HOOK_SOURCE_DIR, fileName"));
   });
 });
 

@@ -151,6 +151,15 @@ In a checkout of Minsky's own source, a check that reads a generated file genera
   every check, whether or not it had to install.
 - **The check before a merge** (`scripts/merge-combination`) compiles in the combined tree, and in
   the tree of the base branch after installing there.
+- **The builds.** `bun run build` and the native build (`bun run build:aot`, the release packages
+  and the native server image) copy hooks and skills out of `.claude/hooks/` and
+  `.claude/skills/`. Each generates those two folders first, with `compile --target claude-hooks`
+  and `compile --target claude-skills`, so a build does not depend on a compile that ran before
+  it. The native image installs with `--ignore-scripts` and gets only `.minsky/hooks/` and
+  `.minsky/skills/` of the sources. A build fails when one of the two compiles fails, when it
+  left out a source it could not read (the message names it), and when it wrote no report. A rule
+  or agent source that cannot be read does not stop a build: the builds read no file generated
+  from those.
 
 In the two scripts a compile that fails gives a check without a result, never a pass. So does a
 compile that ends without an error and left out a source it could not read (see the next
