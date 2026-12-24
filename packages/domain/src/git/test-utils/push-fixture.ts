@@ -129,6 +129,24 @@ export function markers(fixture: PushFixture): string[] {
   return readdirSync(directory).map((name) => join(directory, name));
 }
 
+function namesPush(markerPath: string): boolean {
+  try {
+    const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { command?: { pid?: unknown } };
+    return typeof marker.command?.pid === "number";
+  } catch {
+    // intentional-swallow: the lock beside the marker, or a marker that is being replaced, names
+    // no push.
+    return false;
+  }
+}
+
+/**
+ * The starter of the running push has written the push's own process into the marker. A running
+ * hook does not show that: the starter records the push only after it has started it.
+ */
+export const pushRecorded = (fixture: PushFixture) =>
+  until("the marker names the running push", () => markers(fixture).some(namesPush));
+
 /** Lets every hook go, waits for its processes to end, and removes the files. */
 export async function removePushFixtures(): Promise<void> {
   for (const fixture of fixtures.splice(0)) {

@@ -23,6 +23,7 @@ import {
   makePushFixture,
   markers,
   pidsIn,
+  pushRecorded,
   remoteHead,
   removePushFixtures,
   survivors,
@@ -58,6 +59,20 @@ function pushInOtherProcess(fixture: PushFixture, startAtMs = 0) {
     });
   });
   return { child, result };
+}
+
+/**
+ * A push in another process that may be killed now: its hook runs, and the marker names it.
+ *
+ * The hook alone is too early. The starter writes the push into the marker after it has started
+ * it, and killed before that it leaves a marker that names no push. The next push is then not
+ * refused: it starts a second run, whose hook waits for the test that waits for the push.
+ */
+async function runningPushInOtherProcess(fixture: PushFixture) {
+  const other = pushInOtherProcess(fixture);
+  await hookRunning(fixture);
+  await pushRecorded(fixture);
+  return other;
 }
 
 const push = (fixture: PushFixture, config: PushWithConfirmationConfig = {}) =>
@@ -200,8 +215,7 @@ describe("a second push of the same branch", () => {
 describe("a push whose process has ended before it", () => {
   test("goes on and lands, and the next push is told about it", async () => {
     const fixture = await makePushFixture();
-    const other = pushInOtherProcess(fixture);
-    await hookRunning(fixture);
+    const other = await runningPushInOtherProcess(fixture);
 
     other.child.kill("SIGKILL");
     expect(await other.result).toBeNull();
@@ -223,8 +237,7 @@ describe("a push whose process has ended before it", () => {
 
   test("is stopped by the next push when it is past its limit", async () => {
     const fixture = await makePushFixture();
-    const other = pushInOtherProcess(fixture);
-    await hookRunning(fixture);
+    const other = await runningPushInOtherProcess(fixture);
     other.child.kill("SIGKILL");
     await other.result;
     const [marker] = markers(fixture);
