@@ -37,13 +37,20 @@ import {
 export const PROTECT_COMMAND = "bun scripts/protect-default-branch.ts";
 const REASON_KEY = "repository.defaultBranchProtection.notProtectedReason";
 
+const GITHUB_ORIGIN = /(?:^|@|\/\/)github\.com[:/]/i;
+
+/** Is this `origin` address on github.com? */
+export function isGitHubOrigin(origin: string): boolean {
+  return GITHUB_ORIGIN.test(origin);
+}
+
 function remedy(ownerRepo: string): string {
   return `From a Minsky checkout, \`${PROTECT_COMMAND} ${ownerRepo}\` previews and \`--execute\` applies; if this is a decision, record why under \`${REASON_KEY}\` in the project's .minsky/config.yaml.`;
 }
 
 export async function defaultBranchCheck(
   input: ProjectDoctorInput,
-  deps: Pick<Deps, "readDefaultBranch">,
+  deps: Pick<Deps, "readDefaultBranch" | "readOriginUrl">,
   ownerRepo: string | null
 ): Promise<ProjectDoctorDiagnostic> {
   const check = PROJECT_CHECKS.defaultBranch;
@@ -56,6 +63,19 @@ export async function defaultBranchCheck(
   if (!ownerRepo) {
     return warning(
       "No repository identity to read the default branch's rules for (see Repository Identity)."
+    );
+  }
+  // `ownerRepo` can come from an origin on any host: the same name on GitHub is another repository.
+  let origin: string | null;
+  try {
+    origin = deps.readOriginUrl(input.workspacePath);
+  } catch {
+    // intentional-swallow: an unreadable origin is the same as none, as in the identity check.
+    origin = null;
+  }
+  if (origin && !isGitHubOrigin(origin)) {
+    return warning(
+      `The origin of this project is not on github.com; the default branch's rules of ${ownerRepo} were not read.`
     );
   }
   const token = input.config.github?.token?.trim();
