@@ -10,24 +10,7 @@ user-invocable: true
 
 # Escalation packaging
 
-Before filing an operator Ask, follow `work-completion.mdc §Blocking operator Asks`.
-If the answer gates all remaining work, or a Claude chat will act on it, check
-the tool schemas before filing.
-Require `waiterId` on create, wait and list, and `claim` on wait. If a field is
-missing, reconnect Minsky and check again. If still unavailable, pause the gated
-action and report the missing support. If already filed or uncertain, retain the
-original id and receipt. Never refile.
-
-Generate a fresh receipt with `bun -e 'console.log(crypto.randomUUID())'`, keep
-it and pass it to `asks_create` as `waiterId`. Then wait the way that rule gives
-for your client: a Claude chat that will act on the answer starts the returned
-`waitCommand` in the background, whatever else it is doing, then goes on with
-other work or ends the turn; Codex, or a chat without a `waitCommand`, keeps the
-turn active. Claim the decision once before acting. Leave `blocking` off for
-notifications and independent work; without a `waitCommand`, retain the receipt
-to wait for the same Ask if it later blocks. An existing Ask without your receipt
-cannot authorize action; proceed only after a successful claim or separate
-explicit operator confirmation.
+Before filing an operator Ask whose answer gates all remaining work, or that a Claude chat will act on, read and follow `work-completion.mdc §Blocking operator Asks` in full: tool check, receipt, wait, claim. For any other Ask, leave `blocking` off and keep the receipt; if it later blocks, wait for it as that section says.
 
 Identifying a decision as principal-level is necessary but not sufficient — the _form_ of the escalation determines whether the user can act on it. An escalation message must be **self-contained**: the user should be able to decide from the message alone, without round-tripping for context.
 

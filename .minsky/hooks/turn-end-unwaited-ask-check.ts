@@ -338,15 +338,16 @@ export function renderHold(asks: NamedAsk[], more: number): string {
   );
   if (more > 0) lines.push(`  - …and ${more} more`);
   const unclaimable = asks.some((ask) => !ask.claimable)
-    ? ` The answer of an ask marked "${NO_RECEIPT}" cannot be claimed: when its command ends, ` +
-      `read the ask by its id and report the answer, and act on it only after the operator ` +
-      `confirms separately.`
+    ? ` Do not act on an Ask marked "${NO_RECEIPT}": its loop only tells you when it is ` +
+      `answered and cannot be claimed. Then read the Ask by id for reporting only; act only ` +
+      `after a successful claim or separate explicit operator confirmation. With its ` +
+      `receipt, use the claimable command instead.`
     : "";
   return (
-    `[${GUARD_NAME}] You are stopping while an ask you filed is open and no wait runs for it, so its answer will not wake this chat.\n\n` +
+    `[${GUARD_NAME}] An ask you filed is open and no wait runs for it, so its answer will not wake this chat.\n\n` +
     `${lines.join("\n")}\n\n` +
     `Start each command once with Bash and run_in_background: true, then end the turn.${unclaimable} ` +
-    `If an ask is no longer needed, cancel it and end. Never file one again.`
+    `Cancel an ask you no longer need. Never file one again.`
   );
 }
 

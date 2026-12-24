@@ -498,7 +498,14 @@ describe("the receipt", () => {
       });
       expect(decision.text).toContain(`${SHORT_ID} (no receipt): ${loop}`);
       expect(decision.text).toContain(CANNOT_CLAIM);
-      expect(decision.text).toContain("only after the operator confirms separately");
+      // Updating test expectation: the sentence said "act on it only after the operator
+      // confirms separately". It now says first that the chat does not act on this Ask.
+      expect(decision.text).toContain(
+        `Do not act on an Ask marked "no receipt": its loop only tells you when it is answered and ${CANNOT_CLAIM}. ` +
+          "Then read the Ask by id for reporting only; act only after a successful claim or " +
+          "separate explicit operator confirmation. With its receipt, use the claimable command instead."
+      );
+      expect(decision.text).toContain("Never file one again.");
       expect(decision.text).not.toContain("--waiter-id");
     }
     const { outcome, logged, store } = runWith({ lines: cases[1]?.lines });

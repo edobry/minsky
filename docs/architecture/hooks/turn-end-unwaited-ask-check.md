@@ -71,8 +71,9 @@ database cannot be reached) ends the command after about half an hour, with the 
 output, and does not run for ever.
 
 The answer such a wait reports cannot be claimed. The hold marks the ask "no receipt" and says
-what the rule allows then: read the ask by its id, report the answer, and act on it only after the
-operator confirms separately. The ids of these asks are also in the log (`withoutReceipt`). In the
+not to act on it: the loop only tells the chat when the ask is answered. The chat then reads the
+ask by its id for reporting only, and acts only after a successful claim or separate explicit
+operator confirmation. A chat that has the receipt somewhere uses the claimable command instead. The ids of these asks are also in the log (`withoutReceipt`). In the
 replay 60 of 71 open asks without a wait were of this kind. Not handled yet: giving such an ask a
 new receipt. Once that exists, this branch can name the command that returns it.
 

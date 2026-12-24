@@ -514,7 +514,7 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
     needsTranscript: true,
     contextPriority: 20,
     // Measured with `renderProbe`, at five asks (the cap), each with the longer command (the
-    // one for an ask without a usable receipt), plus the "…and N more" line: 1587.
+    // one for an ask without a usable receipt), plus the "…and N more" line: 1644.
     attentionCost: { denialMessageSizeChars: 1650, optionCount: 2 },
     canary: {
       // An input without the list of background commands: the check cannot tell whether a
