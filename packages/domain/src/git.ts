@@ -84,7 +84,6 @@ export {
   pushFromParams,
   mergeFromParams,
   checkoutFromParams,
-  rebaseFromParams,
   pullFromParams,
   statusFromParams,
   stashFromParams,

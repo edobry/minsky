@@ -122,6 +122,40 @@ const PG_HOSTS =
 /** A query directly after the host (no path), which may carry `password=`. */
 const PG_QUERY = String.raw`(?:\?(?:(?!${PG_NEXT})[^\s\/"'\x60\\<>])*)?`;
 
+// ── Where the `sk-` prefix may begin (mt#6224) ─────────────────────────────
+//
+// The shape had nothing in front of `sk-`, so it matched from the middle of any hyphenated word
+// that holds those three characters: `ask-routing-deferral-detector`, `task-status-workflow-…`.
+
+//
+// "No letter or digit in front" alone would lose a key behind an escape, because an escape is
+// written with letters and digits and stands for a quote, a separator or a line break. The
+// families below are the ones whose last character is a letter or digit. `\n`, `\r` and `\t`
+// are AFTER_ESCAPED_BREAK above.
+
+/**
+ * A backslash escape: `\x22`, `\u0022`, `\U00000022`, octal `\042` or `\0`, and `\b` `\f` `\v`.
+ * `\a` is left out on purpose: in a path written with backslashes `\ask-routing-…` is a word,
+ * and that is exactly the fault. A lone `\e` is no separator; it counts only where it starts a
+ * terminal sequence, below.
+ */
+const AFTER_BACKSLASH_ESCAPE = String.raw`(?<=\\(?:[bfv]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[0-7]{1,3}))`;
+/** A percent escape, also encoded twice (`%2522`), and the older `%u0022`. */
+const AFTER_PERCENT_ESCAPE = String.raw`(?<=%(?:(?:25)*[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}))`;
+/** A quoted-printable escape as mail bodies carry it (`=3D`). Its hex digits are upper case. */
+const AFTER_QUOTED_PRINTABLE = String.raw`(?<==[0-9A-F]{2})`;
+/** The ESC character, or one of the ways it is written out. */
+const ESC = String.raw`(?:\x1b|\\u001[bB]|\\x1[bB]|\\033|\\e|\^\[)`;
+/** A terminal control sequence: a colour or cursor code (`ESC[0m`), or a character-set choice (`ESC(B`). */
+const AFTER_TERMINAL_SEQUENCE = String.raw`(?<=${ESC}(?:\[[0-9;?]*[A-Za-z]|[()*+][0-9A-Za-z]))`;
+/**
+ * The start of a word in front of `sk-`: no ASCII letter or digit directly in front, or one of
+ * the escapes above. The lookahead comes first so that the rest is only tried where `sk-` stands.
+ */
+const SK_WORD_START =
+  String.raw`(?=sk-)(?:(?<![A-Za-z0-9])|${AFTER_ESCAPED_BREAK}|${AFTER_BACKSLASH_ESCAPE}` +
+  String.raw`|${AFTER_PERCENT_ESCAPE}|${AFTER_QUOTED_PRINTABLE}|${AFTER_TERMINAL_SEQUENCE})`;
+
 /**
  * Credential shapes, ordered so more-specific patterns are tried before any
  * that might otherwise overlap. Each maps to the spec's (mt#2763 SC 2) enumerated
@@ -138,12 +172,33 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
   },
   {
     name: "openai-style-secret-key",
-    regex: /sk-[A-Za-z0-9_-]{20,}/g,
+    regex: new RegExp(String.raw`${SK_WORD_START}sk-[A-Za-z0-9_-]{20,}`, "g"),
     precisionBasis:
       "OpenAI (`sk-` + 48 chars, or `sk-proj-...`) and Anthropic (`sk-ant-api03-...`) keys " +
       "are both far longer than 20 chars after the `sk-` sigil. A 20-char length floor " +
       "excludes short non-credential identifiers that happen to start with `sk-` while " +
-      "covering every real vendor format sharing this prefix.",
+      "covering every real vendor format sharing this prefix. " +
+      "mt#6224: `sk-` must start a word, that is, have no ASCII letter or digit directly in " +
+      "front. The body admits hyphens, so without that rule every hyphenated word holding " +
+      "`sk-` and 20 more characters matched from its middle (`ask-routing-deferral-detector`, " +
+      "`task-status-workflow-protocol`): 261 of the 285 matches in this repository's own text. " +
+      "mem#634 had measured 60 false matches among 66 distinct values in stored transcripts " +
+      "for the pattern as a whole, without counting this cause separately. " +
+      "`-` and `_` in front do NOT exclude a match, so `my-sk-...` and `KEY_sk-...` are still " +
+      "redacted: both are separators in real text (`${OPENAI_API_KEY:-sk-...}` as a shell " +
+      "default, `_sk-..._` as Markdown emphasis), every observed false match had a letter in " +
+      "front, and a missed key costs more than a redacted slug. For the same reason a key " +
+      "behind an escape that only ends in a letter or digit still matches. Covered: the " +
+      "backslash escapes `\\n` `\\r` `\\t` `\\b` `\\f` `\\v`, `\\xNN`, `\\uXXXX`, `\\UXXXXXXXX` " +
+      "and octal; percent escapes, also encoded twice, and `%uXXXX`; quoted-printable `=XX`; " +
+      "terminal colour, cursor and character-set codes. Not covered, so a key directly behind " +
+      "one is NOT redacted: `\\a` (it would match `\\ask-...` in a path written with " +
+      "backslashes), an HTML entity written without its semicolon, and a short " +
+      "command-line option with the value attached (`-usk-...`). " +
+      "Still matched, and not a key: a slug that begins with `sk-` at the start of a " +
+      "word (mem#634's `sk-string-triage-...`). Masked forms cannot match (the check mem#972 " +
+      "asks for): `sk-***`, `sk-...`, `sk-<redacted>`, `sk-$KEY` and this scrubber's own " +
+      "`[REDACTED:openai-style-secret-key:sk-xxxxx…]` all break the body before 20 characters.",
   },
   {
     name: "github-token",

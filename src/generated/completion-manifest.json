@@ -418,44 +418,6 @@
           "commandId": "git.checkout"
         },
         {
-          "name": "rebase",
-          "description": "Rebase with conflict detection",
-          "options": [
-            {
-              "flags": ["--session"],
-              "description": "Session identifier",
-              "takesValue": true
-            },
-            {
-              "flags": ["--repo"],
-              "description": "Repository path",
-              "takesValue": true
-            },
-            {
-              "flags": ["--preview"],
-              "description": "Preview potential conflicts"
-            },
-            {
-              "flags": ["--auto-resolve"],
-              "description": "Enable automatic conflict resolution"
-            },
-            {
-              "flags": ["--conflict-strategy"],
-              "description": "Choose conflict resolution strategy",
-              "takesValue": true,
-              "values": ["automatic", "guided", "manual"]
-            }
-          ],
-          "arguments": [
-            {
-              "name": "baseBranch",
-              "required": true,
-              "description": "Base branch to rebase onto"
-            }
-          ],
-          "commandId": "git.rebase"
-        },
-        {
           "name": "conflicts",
           "description": "Detect and report merge conflicts in structured format",
           "options": [

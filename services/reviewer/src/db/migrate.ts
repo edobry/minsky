@@ -131,8 +131,12 @@ export function buildExpectedTablesQuery(
  *
  * So is a migration that needs the operator's yes on a live database and has
  * none: the same rule and the same code as for Minsky's own migrations
- * (`docs/local-migration-workflow.md`). A pod that calls this at its start then
- * does not start its new version, and the previous one keeps running.
+ * (`docs/local-migration-workflow.md`). The new version then does not start.
+ *
+ * What keeps serving meanwhile depends on how the service is rolled out. In the
+ * cluster the Reviewer's Deployment has the strategy `Recreate`
+ * (`deploy/minikube/deploy.ts`): its old version has ended by the time the new one
+ * calls this, so a failure here means no Reviewer until the old version is put back.
  *
  * @param db - Drizzle DB instance to run migrations against
  * @param migrationsFolder - Where the migrations are; injected by tests

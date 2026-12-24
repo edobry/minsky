@@ -31,7 +31,7 @@ create, mutate, or run anything inside a local session workspace.
 **Local-only** (require `git` and/or a session workspace — these fail on hosted):
 
 - All `git.*` commands (`git_log`, `git_commit`, `git_push`, `git_clone`,
-  `git_diff`, `git_status`, `git_stash*`, `git_merge`, `git_rebase`,
+  `git_diff`, `git_status`, `git_stash*`, `git_merge`,
   `git_checkout`, `git_pull`, `git_blame`, `git_search`, `git_restore`,
   `git_reset`, `git_conflicts`). Hosted has no `git` binary and no local repo.
 - Session creation / mutation / execution: `session_start`, `session_commit`,
