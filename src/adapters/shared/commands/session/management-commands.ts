@@ -144,6 +144,9 @@ export function createSessionUpdateCommand(getDeps: LazySessionDeps): CommandDef
         // What generating the files compiled from `.minsky/` did after the merge (mt#6301).
         if (updateResult.compile) payload.compile = updateResult.compile;
 
+        // Whether the remote branch holds what the workspace holds (mt#6396).
+        if (updateResult.remoteState) payload.remoteState = updateResult.remoteState;
+
         return payload;
       }
     ),
