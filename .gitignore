@@ -135,6 +135,12 @@ batch-results.json
 *.bak
 *.backup
 
+# Editor temp files: Vim swap files (.swp, .swo, ...) and `~` backups and undo
+# files. A swap file is a binary copy of an editing buffer, so it can hold text
+# that was never committed.
+*.sw[a-p]
+*~
+
 # local configuration overrides (secrets, personal prefs)
 .minsky/config.local.yaml
 config/local.yaml
