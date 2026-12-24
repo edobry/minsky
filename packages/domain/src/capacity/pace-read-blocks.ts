@@ -80,7 +80,7 @@ const {
   noUseSeen: NO_USE_SEEN,
   recordWithdrawn: RECORD_WITHDRAWN,
 } = DOES_NOT_APPLY;
-const LEVELS_UNKNOWN = "levels-or-share-unknown";
+export const LEVELS_UNKNOWN = "levels-or-share-unknown";
 const READINGS_UNKNOWN = "readings-unknown";
 const KIND_UNKNOWN = "kind-unknown";
 const RECENT_PLANS = 5;
@@ -102,7 +102,12 @@ function sourceOf({ source }: PacePlan, linkFor: LinkFor | undefined): Known<Pla
   return known({ kind: source.kind, id: source.id, at: source.at, link: link() });
 }
 
-export function planBlock(inForce: PlanInForce | null, linkFor?: LinkFor): PlanBlock {
+/** `pacePerHourNow` depends on the time of the read, so the read hands it in (`planPaceNow`). */
+export function planBlock(
+  inForce: PlanInForce | null,
+  pacePerHourNow: Known<number>,
+  linkFor?: LinkFor
+): PlanBlock {
   if (inForce === null) return { state: "none" };
   const { plan, recordedAt } = inForce.stored;
   return {
@@ -117,6 +122,7 @@ export function planBlock(inForce: PlanInForce | null, linkFor?: LinkFor): PlanB
     recordedAt,
     validUntil: stated(plan.validUntil),
     dailySharePoints: stated(plan.dailySharePoints),
+    pacePerHourNow,
     stopLinePercent: stated(plan.stopLinePercent),
     reservePoints: stated(plan.reservePoints),
     tolerancePoints: plan.tolerancePoints ?? DEFAULT_TOLERANCE_POINTS,
@@ -182,10 +188,13 @@ export interface ResetFactsInput {
 }
 
 export interface ResetFacts {
-  /** Everything of the reset block but its recommended moment, which the forecast supplies. */
+  /**
+   * Everything of the reset block but its recommended moment, which the forecast supplies, and
+   * what using it now gives up, which the read works out from the levels (`lostIfUsedNow`).
+   */
   readonly block:
     | Extract<ResetBlock, { state: "none" }>
-    | Omit<Exclude<ResetBlock, { state: "none" }>, "moment">;
+    | Omit<Exclude<ResetBlock, { state: "none" }>, "moment" | "lostIfUsedNow">;
   /** The reset to forecast with. */
   readonly reset: Read<ResetInput>;
   /** Whether the reset is due now: the one rule the state and the forecast's moment follow. */

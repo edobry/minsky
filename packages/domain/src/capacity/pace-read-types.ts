@@ -68,6 +68,10 @@ export type PaceMeasure =
     }
   | { readonly known: false; readonly reason: PaceUnknownReason; readonly windowMs: number };
 
+/** The two forecasts of `forecast.measured`, named by whether a reset is used. */
+export const FORECAST_IDS = ["without-reset", "with-reset"] as const;
+export type ForecastId = (typeof FORECAST_IDS)[number];
+
 export type LevelBlock =
   | {
       readonly level: LevelId;
@@ -78,6 +82,12 @@ export type LevelBlock =
       readonly ageMs: number;
       readonly pace: { readonly lastHour: PaceMeasure; readonly today: PaceMeasure };
       readonly emptyAt: When;
+      /**
+       * Which forecast `emptyAt` belongs to. Always `without-reset`: a level runs out at its own
+       * measured pace with no reset used, so for the shared week `emptyAt` equals
+       * `forecast.measured.withoutReset.empty`.
+       */
+      readonly emptyAtForecast: ForecastId;
     }
   | { readonly level: LevelId; readonly state: "unknown"; readonly reason: string };
 
@@ -113,6 +123,13 @@ export type PlanBlock =
       readonly recordedAt: number;
       readonly validUntil: Known<number>;
       readonly dailySharePoints: Known<number>;
+      /**
+       * The plan's pace now, in points of the shared week per hour: the rise of the plan's line
+       * over the stretch that holds now, and 0 from its last point on. A plan with a daily share
+       * and no line: that share over 24 hours. Unknown reasons: `plan-not-begun`, `plan-ended`,
+       * `not-in-plan`.
+       */
+      readonly pacePerHourNow: Known<number>;
       readonly stopLinePercent: Known<number>;
       readonly reservePoints: Known<number>;
       readonly tolerancePoints: number;
@@ -133,6 +150,15 @@ export interface PlanSummary {
   readonly ask: Known<string>;
   readonly state: "active" | "ended" | "replaced";
 }
+
+/**
+ * Why no verdict can be given, as a fixed code to key on; `reason` stays the detail.
+ * `reading-old`: the shared week's newest reading is older than a pace is measured from (the
+ * reason is then `readings-too-old`). `no-reading`: the shared week could not be read.
+ * `no-expected-level`: the plan gives no level to compare with now.
+ */
+export const VERDICT_UNKNOWN_CODES = ["reading-old", "no-reading", "no-expected-level"] as const;
+export type VerdictUnknownCode = (typeof VERDICT_UNKNOWN_CODES)[number];
 
 export type Verdict =
   /** `ahead`: more is used than the plan expects by now. */
@@ -155,7 +181,11 @@ export type Verdict =
       readonly until: number;
     }
   | { readonly value: "no-plan"; readonly planState: "none" | "ended" }
-  | { readonly value: "unknown"; readonly reason: string };
+  | {
+      readonly value: "unknown";
+      readonly code: VerdictUnknownCode;
+      readonly reason: string;
+    };
 
 export type TodayBlock =
   | { readonly state: "unknown"; readonly reason: string }
@@ -285,6 +315,12 @@ export interface RecordedReset {
   readonly givesBackNow: Known<number>;
 }
 
+/** What using a reset now gives up, in points of Fable's week and of the shared week. */
+export interface ResetLoss {
+  readonly fablePoints: Known<number>;
+  readonly sharedPoints: Known<number>;
+}
+
 export type ResetBlock =
   | { readonly state: "none"; readonly reason: string }
   | {
@@ -315,6 +351,13 @@ export type ResetBlock =
       readonly lastUsedAt: Known<number>;
       readonly givesBackNow: Known<number>;
       readonly sharedPercentAfter: Known<number>;
+      /**
+       * What using the reset now gives up: the part of each allowance it clears that is not yet
+       * used. A Fable reset clears Fable's week, whose unused part counts in shared points by
+       * `sharedPointsPerFablePoint`; a whole-week reset clears the shared week as well. Unknown
+       * reasons: `no-reset-left`, `reset-expired`, `record-withdrawn`, `levels-or-share-unknown`.
+       */
+      readonly lostIfUsedNow: ResetLoss;
       readonly moment: ResetMoment;
       /** Every recorded reset that still counts, each with what it would give back now. */
       readonly recorded: readonly RecordedReset[];
@@ -340,6 +383,11 @@ export type NeedsPrincipal =
        */
       readonly item: "press-reset" | "reset-looks-used" | "plan-ended" | "choose-plan";
       readonly ask: Known<string>;
+      /**
+       * The web address of that ask, from the configured link origin. Unknown reasons: `no-ask`,
+       * `needs-the-ask-uuid` (a short id is only a label), `no-link-configured`.
+       */
+      readonly askLink: Known<string>;
     };
 
 export type PaceEvent =

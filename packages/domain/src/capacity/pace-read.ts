@@ -25,6 +25,7 @@ import {
 } from "./pace-forecast";
 import {
   HOUR_MS,
+  PACE_MAX_READING_AGE_MS,
   changePoints,
   measurePace,
   pointsUsed,
@@ -72,12 +73,14 @@ import {
   type TodayBlock,
   type Verdict,
 } from "./pace-read-types";
+import { askLinkOf, lostIfUsedNow, noLoss, planPaceNow } from "./pace-read-values";
 import type { PromotionEvent } from "./promotions";
 import type { RecentReading } from "./recent-history";
 import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES, type WeekFall } from "./reset-use";
 
 const FIVE_HOUR_MINUTES = 300;
 const NO_PLAN = "no-plan";
+const NO_ASK = "no-ask";
 const NOT_IN_PLAN = DOES_NOT_APPLY.notInPlan;
 
 const ALLOWANCES: Readonly<Record<LevelId, { scope: string; durationMinutes: number }>> = {
@@ -185,6 +188,8 @@ function levelBlock(id: LevelId, read: LevelRead, now: number): LevelBlock {
     ageMs: now - readAt,
     pace: { lastHour: read.lastHour, today: read.today },
     emptyAt: reach(now, read.level.value, FULL_PERCENT, read.pace),
+    // The level's own pace and no reset: what `measuredScenario` forecasts the shared week with.
+    emptyAtForecast: "without-reset",
   };
 }
 
@@ -207,7 +212,12 @@ function verdictOf(
   if (inForce === null || inForce.state === "ended") {
     return { value: "no-plan", planState: inForce === null ? "none" : "ended" };
   }
-  if ("reason" in shared) return { value: "unknown", reason: shared.reason };
+  if ("reason" in shared) return { value: "unknown", code: "no-reading", reason: shared.reason };
+  // A level read longer ago than a pace is measured from says nothing of now: a verdict from it
+  // would set an old level against what the plan expects at this moment.
+  if (now - shared.value.readAt > PACE_MAX_READING_AGE_MS) {
+    return { value: "unknown", code: "reading-old", reason: "readings-too-old" };
+  }
   const usedPercent = shared.value.usedPercent;
   const window = valueOf(fiveHour);
   if (window !== null && window.usedPercent >= FULL_PERCENT) {
@@ -233,7 +243,11 @@ function verdictOf(
   }
   const expectedPercent = line === null ? null : expectedPercentAt(line, now);
   if (expectedPercent === null) {
-    return { value: "unknown", reason: line === null ? "plan-states-no-course" : "plan-not-begun" };
+    return {
+      value: "unknown",
+      code: "no-expected-level",
+      reason: line === null ? "plan-states-no-course" : "plan-not-begun",
+    };
   }
   const tolerancePoints = inForce.stored.plan.tolerancePoints ?? DEFAULT_TOLERANCE_POINTS;
   const differencePoints = usedPercent - expectedPercent;
@@ -297,12 +311,17 @@ function courseBlock(
   };
 }
 
-function needsPrincipalOf(inForce: PlanInForce | null, reset: ResetBlock): NeedsPrincipal {
+function needsPrincipalOf(
+  inForce: PlanInForce | null,
+  reset: ResetBlock,
+  linkFor: LinkFor | undefined
+): NeedsPrincipal {
   const ask = inForce?.stored.plan.ask ?? null;
   const item = (name: Extract<NeedsPrincipal, { state: "item" }>["item"]): NeedsPrincipal => ({
     state: "item",
     item: name,
-    ask: ask === null ? unknown("no-ask") : known(ask),
+    ask: ask === null ? unknown(NO_ASK) : known(ask),
+    askLink: ask === null ? unknown(NO_ASK) : askLinkOf(ask, linkFor),
   });
   // Only the account owner can use a reset or say that one was used.
   if (reset.state === "now") return item("press-reset");
@@ -367,11 +386,13 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
   const fable = reads["fable-week"];
   const lines = linesOf(plan, day);
   const line = plan === null ? null : planLine(plan);
+  const sharedNow = valueOf(shared.level);
+  const fableNow = valueOf(fable.level);
   const facts = resetFacts({
     now,
     events: input.promotionEvents,
-    shared: valueOf(shared.level),
-    fable: valueOf(fable.level),
+    shared: sharedNow,
+    fable: fableNow,
     share: input.fableShare,
     stopLinePercent: lines.stopLine.known ? lines.stopLine.value : null,
     weekly: input.weekly,
@@ -390,7 +411,6 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
     reset: facts.reset,
     due: facts.due,
   });
-  const sharedNow = valueOf(shared.level);
   const byPlan = planForecast(plan, line, sharedNow?.renewsAt ?? null, lines, input.fableShare);
   const allowances = LEVEL_IDS.map((id) =>
     allowanceForecast(id, now, reads[id].level, reads[id].pace)
@@ -398,11 +418,21 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
   const levelValue = <T>(read: LevelRead, pick: (level: LevelNow) => T): Known<T> =>
     "reason" in read.level ? unknown(read.level.reason) : known(pick(read.level.value));
   const reset: ResetBlock =
-    facts.block.state === "none" ? facts.block : { ...facts.block, moment: withReset.moment };
+    facts.block.state === "none"
+      ? facts.block
+      : {
+          ...facts.block,
+          moment: withReset.moment,
+          // Of the reset the forecast is made with; with none to use, the reason there is none.
+          lostIfUsedNow:
+            "reason" in facts.reset
+              ? noLoss(facts.reset.reason)
+              : lostIfUsedNow(facts.reset.value.clears, sharedNow, fableNow, input.fableShare),
+        };
   return {
     kind: "pace",
     assembledAt: now,
-    plan: planBlock(inForce, input.linkFor),
+    plan: planBlock(inForce, planPaceNow(inForce, line, now), input.linkFor),
     recentPlans: recentPlans(input.plans, inForce),
     verdict: verdictOf(inForce, line, lines, shared.level, reads["five-hour"].level, now),
     levels: LEVEL_IDS.map((id) => levelBlock(id, reads[id], now)),
@@ -435,7 +465,7 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
     behindPlan: unusedAtRenewal(shared.level, shared.pace),
     reset,
     roster: rosterBlock(inForce),
-    needsPrincipal: needsPrincipalOf(inForce, reset),
+    needsPrincipal: needsPrincipalOf(inForce, reset, input.linkFor),
     series: LEVEL_IDS.map((level) => ({
       level,
       points: changePoints(seriesSamples(level, reads[level])).map(
