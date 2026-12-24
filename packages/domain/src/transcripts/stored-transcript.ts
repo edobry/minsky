@@ -11,7 +11,7 @@
  * Whoever needs the newest lines from the transcript calls {@link appendWaitingLines}
  * first. Writes for one chat are serialized by {@link lockChat}.
  */
-import { and, asc, eq, gt, inArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { log } from "@minsky/shared/logger";
@@ -20,18 +20,31 @@ import { getLoggableErrorSummary } from "../errors/index";
 import type { ConversationId } from "../ids";
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { transcriptLinesTable } from "../storage/schemas/transcript-lines-schema";
+import { QUEUED_COMMAND_ATTACHMENT_TYPE, belongsInTranscript } from "./queued-message";
 import type { RawTurnLine } from "./transcript-source";
 
 const { ingestedAt, lastIngestedJsonlTimestamp, transcript } = agentTranscriptsTable;
 
 const linesWait = sql<boolean>`coalesce(${ingestedAt} < ${lastIngestedJsonlTimestamp}, false)`;
 
-/** The line types that the stored transcript holds. */
+/** The line types of which the stored transcript holds every line. */
 const TURN_LINE_TYPES = ["user", "assistant"];
+
+/**
+ * The captured lines that may belong into the stored transcript. Of the queued messages
+ * only the principal's do (mt#5947): `belongsInTranscript` decides that, line by line.
+ */
+const mayBelongInTranscript = or(
+  inArray(transcriptLinesTable.lineType, TURN_LINE_TYPES),
+  and(
+    eq(transcriptLinesTable.lineType, "attachment"),
+    sql`${transcriptLinesTable.line} -> 'attachment' ->> 'type' = ${QUEUED_COMMAND_ATTACHMENT_TYPE}`
+  )
+);
 
 /** When the line was written, if it is one that the stored transcript holds. Otherwise null. */
 function turnLineTime(line: RawTurnLine): Date | null {
-  if (!TURN_LINE_TYPES.includes(line.type) || typeof line.timestamp !== "string") return null;
+  if (!belongsInTranscript(line) || typeof line.timestamp !== "string") return null;
   const time = new Date(line.timestamp);
   return Number.isNaN(time.getTime()) ? null : time;
 }
@@ -118,10 +131,7 @@ async function loadWaitingLines(
   agentSessionId: string
 ): Promise<RawTurnLine[]> {
   const lines = transcriptLinesTable;
-  const ofChat = and(
-    eq(lines.agentSessionId, agentSessionId),
-    inArray(lines.lineType, TURN_LINE_TYPES)
-  );
+  const ofChat = and(eq(lines.agentSessionId, agentSessionId), mayBelongInTranscript);
   const [row] = await tx
     .select({
       uuids: sql<

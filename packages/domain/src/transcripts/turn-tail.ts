@@ -12,6 +12,7 @@ import {
   extractTurns,
   isSyntheticInterruptLine,
   normalizeContent,
+  queuedMessageAwaited,
   type ExtractedTurn,
 } from "./turn-extractor";
 
@@ -23,15 +24,25 @@ export interface ChatTail {
   lines: RawTurnLine[];
   /** The index of the turn that begins with the first of `lines`. */
   firstTurnIndex: number;
+  /** What `queuedMessageAwaited` gives for the lines before `lines`, unless that is nothing. */
+  queuedBefore?: string;
 }
 
 /**
  * Cuts a chat down to its end. `lines` begins at the start of the chat or at the start
  * of an earlier tail, and `turnCount` is the number of turns up to its last line.
+ *
+ * @param queuedBefore - `queuedBefore` of the earlier tail that `lines` begins with.
  */
-export function keepTail(lines: RawTurnLine[], turnCount: number): ChatTail {
-  const tail = lines.slice(tailStart(lines));
-  return { lines: tail, firstTurnIndex: turnCount - extractTurns(tail).length };
+export function keepTail(lines: RawTurnLine[], turnCount: number, queuedBefore?: string): ChatTail {
+  const start = tailStart(lines);
+  const tail = lines.slice(start);
+  const awaited = queuedMessageAwaited(lines.slice(0, start), queuedBefore ?? null);
+  return {
+    lines: tail,
+    firstTurnIndex: turnCount - extractTurns(tail).length,
+    ...(awaited === null ? {} : { queuedBefore: awaited }),
+  };
 }
 
 export interface TailTurns {
@@ -49,8 +60,8 @@ export function extractTailTurns(tail: ChatTail, newLines: RawTurnLine[]): TailT
     if (!calls.has(answered)) return null;
   }
   return {
-    before: numberFrom(tail.firstTurnIndex, extractTurns(tail.lines)),
-    after: numberFrom(tail.firstTurnIndex, extractTurns(lines)),
+    before: numberFrom(tail.firstTurnIndex, extractTurns(tail.lines, tail.queuedBefore ?? null)),
+    after: numberFrom(tail.firstTurnIndex, extractTurns(lines, tail.queuedBefore ?? null)),
   };
 }
 

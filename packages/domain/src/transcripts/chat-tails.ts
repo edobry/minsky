@@ -66,9 +66,15 @@ export class ChatTails {
     agentSessionId: string,
     { lastOrdinal, launchKnown, reading }: StoredChat,
     lines: RawTurnLine[],
-    turnCount: number
+    turnCount: number,
+    queuedBefore?: string
   ): void {
-    this.put(agentSessionId, { ...keepTail(lines, turnCount), lastOrdinal, launchKnown, reading });
+    this.put(agentSessionId, {
+      ...keepTail(lines, turnCount, queuedBefore),
+      lastOrdinal,
+      launchKnown,
+      reading,
+    });
   }
 
   forget(agentSessionId: string): void {

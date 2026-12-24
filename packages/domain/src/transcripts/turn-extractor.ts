@@ -17,8 +17,10 @@
  * @see mt#1352 — this file
  */
 
+import { principalAuthoredText } from "./principal-authored-text";
+import { queuedPrincipalText } from "./queued-message";
 import type { RawTurnLine } from "./transcript-source";
-import { classifyUserLineOrigin, type UserTextOrigin } from "./user-line-origin";
+import { OPERATOR_ORIGIN, classifyUserLineOrigin, type UserTextOrigin } from "./user-line-origin";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -283,6 +285,49 @@ function continuesPendingModelTurn(pendingId: string | null, incomingId: string 
   return pendingId === incomingId;
 }
 
+// ── Messages typed while the chat worked (mt#5947) ────────────────────────────
+
+/** What the stored transcript calls a line that is neither a `user` nor an `assistant` line. */
+const ATTACHMENT_LINE = "attachment";
+
+/** Between two messages of the principal that share a turn's user slot. */
+const BETWEEN_MESSAGES = "\n\n";
+
+const joined = (first: string | null, second: string): string =>
+  first === null ? second : `${first}${BETWEEN_MESSAGES}${second}`;
+
+function userBlocksOf(line: RawTurnLine): ContentBlock[] {
+  return normalizeContent((line.message as Record<string, unknown> | undefined)?.["content"]);
+}
+
+/**
+ * The queued message of his that a later `user` line may repeat, after one more line:
+ * his last queued message, until another message of his follows it.
+ */
+function awaitedAfter(line: RawTurnLine, awaited: string | null): string | null {
+  if (line.type === ATTACHMENT_LINE) return queuedPrincipalText(line) ?? awaited;
+  if (awaited === null || line.type !== "user") return awaited;
+  const blocks = userBlocksOf(line);
+  if (isSyntheticInterruptLine(blocks) || extractUserText(blocks) === null) return awaited;
+  return classifyUserLineOrigin(line) === OPERATOR_ORIGIN ? null : awaited;
+}
+
+/**
+ * His queued message that a `user` line after `lines` may repeat, or null.
+ *
+ * `extractTurns` leaves the text of such a repeated line out. A caller that extracts only
+ * the end of a chat (`turn-tail.ts`) passes what this gives for the lines before that end,
+ * so that the end is read as it is in a pass over the whole chat.
+ *
+ * @param before - The same for the lines before `lines`.
+ */
+export function queuedMessageAwaited(
+  lines: readonly RawTurnLine[],
+  before: string | null = null
+): string | null {
+  return lines.reduce((awaited, line) => awaitedAfter(line, awaited), before);
+}
+
 // ── Core extraction ───────────────────────────────────────────────────────────
 
 /**
@@ -310,13 +355,33 @@ function continuesPendingModelTurn(pendingId: string | null, incomingId: string 
  *   the other direction.
  * - A trailing user line with no following assistant line is emitted as a
  *   partial turn (assistantText = null).
+ * - A message the principal typed while the chat was working (`queued-message.ts`)
+ *   opens no turn and closes none, so no turn changes its number (mt#5947; later
+ *   tables point at turn numbers). His words go into the user slot of the turn that
+ *   is open when the line is written, with the time he sent them. Measured on 100
+ *   such lines: each stood after a `user` line that held only tool results, so the
+ *   slot was empty. For the other cases: his own words in the slot are joined with
+ *   his new ones, another writer's text gives way to his, and a later `user` line
+ *   without text or by another writer does not erase them. Only at the very start
+ *   of the lines, where no turn is open, does such a message open one.
+ * - A `user` line by him that repeats his last queued message word for word, with
+ *   no other message of his between, is that message delivered a second time. It
+ *   opens its turn as any `user` line does, and adds no text.
  *
  * @param transcript - Array of raw turn lines from agent_transcripts.transcript.
+ * @param queuedBefore - See {@link queuedMessageAwaited}; null for a whole chat.
  * @returns Ordered array of ExtractedTurn rows.
  */
-export function extractTurns(transcript: RawTurnLine[]): ExtractedTurn[] {
+export function extractTurns(
+  transcript: RawTurnLine[],
+  queuedBefore: string | null = null
+): ExtractedTurn[] {
   const turns: ExtractedTurn[] = [];
   let turnIndex = 0;
+  /** His queued message that the next `user` line of his may repeat. */
+  let awaited = queuedBefore;
+  /** Whether the user slot holds a queued message of his that no later line may erase. */
+  let queuedInSlot = false;
 
   // mt#3962: built before the walk because a result arrives on a later line than
   // the call it answers — see collectChildAgentSessionIds for why a single
@@ -377,10 +442,28 @@ export function extractTurns(transcript: RawTurnLine[]): ExtractedTurn[] {
     pendingAssistantMessageId = null;
     hasPendingUser = false;
     hasPendingAssistant = false;
+    queuedInSlot = false;
   }
 
   for (const line of transcript) {
-    if (line.type === "user") {
+    const awaitedHere = awaited;
+    awaited = awaitedAfter(line, awaited);
+
+    if (line.type === ATTACHMENT_LINE) {
+      const text = queuedPrincipalText(line);
+      if (text === null) continue;
+      const sentAt = parseTimestamp(line.timestamp);
+      if (pendingUserText !== null && pendingUserOrigin === OPERATOR_ORIGIN) {
+        pendingUserText = joined(pendingUserText, text);
+        pendingUserStartedAt ??= sentAt;
+      } else {
+        pendingUserText = text;
+        pendingUserOrigin = OPERATOR_ORIGIN;
+        pendingUserStartedAt = sentAt ?? pendingUserStartedAt;
+      }
+      hasPendingUser = true;
+      queuedInSlot = true;
+    } else if (line.type === "user") {
       const msg = line.message as Record<string, unknown> | undefined;
       const content = msg?.["content"];
       const blocks = normalizeContent(content);
@@ -403,8 +486,23 @@ export function extractTurns(transcript: RawTurnLine[]): ExtractedTurn[] {
       // noted in the pairing algorithm above, owned by mt#3975.
 
       const text = extractUserText(blocks);
+      const origin = text === null ? null : classifyUserLineOrigin(line);
+      const isRepeated =
+        text !== null &&
+        origin === OPERATOR_ORIGIN &&
+        awaitedHere !== null &&
+        principalAuthoredText(text) === awaitedHere;
 
-      pendingUserText = text;
+      // A flush above has cleared `queuedInSlot`, so here no assistant line has followed
+      // the queued message: results of parallel calls arrive as several `user` lines.
+      if (queuedInSlot) {
+        if (text !== null && origin === OPERATOR_ORIGIN && !isRepeated) {
+          pendingUserText = joined(pendingUserText, text);
+        }
+        continue;
+      }
+
+      pendingUserText = isRepeated ? null : text;
       // mt#4289: the origin describes the TEXT, so it is null exactly when the
       // text is. A `tool_result`-only user line still opens a pending turn (see
       // the pairing notes above) but contributes no text, and stamping it
@@ -412,7 +510,7 @@ export function extractTurns(transcript: RawTurnLine[]): ExtractedTurn[] {
       // — inverting the very question the column exists to answer. This keeps
       // the invariant `user_origin IS NOT NULL` ⟺ `user_text IS NOT NULL`,
       // which is what lets a consumer filter on one and reason about the other.
-      pendingUserOrigin = text === null ? null : classifyUserLineOrigin(line);
+      pendingUserOrigin = isRepeated ? null : origin;
       pendingUserStartedAt = parseTimestamp(line.timestamp);
       hasPendingUser = true;
     } else if (line.type === "assistant") {

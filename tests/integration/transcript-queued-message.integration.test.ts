@@ -1,0 +1,311 @@
+/**
+ * Messages typed while a chat was working, through a real ingest (mt#5947): where the
+ * line is stored, which turn gains its text, and that a chat stored before keeps the
+ * numbers of its turns. All texts are made up.
+ *
+ * Skips without a database:
+ *
+ *   RUN_INTEGRATION_TESTS=1
+ *   INTEGRATION_POSTGRES_URL=<connection string of a throwaway database with all migrations>
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { basename } from "node:path";
+import { asc, eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+
+import type { ConversationId } from "@minsky/domain/ids";
+import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-transcript-turns-schema";
+import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
+import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
+import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
+import { FilePositionLostError, type FilePosition } from "@minsky/domain/transcripts/jsonl-lines";
+import { belongsInTranscript } from "@minsky/domain/transcripts/queued-message";
+import { appendWaitingLines } from "@minsky/domain/transcripts/stored-transcript";
+import type {
+  DiscoveredSession,
+  RawTurnLine,
+  TranscriptSource,
+} from "@minsky/domain/transcripts/transcript-source";
+import { writeStoredTurns } from "@minsky/domain/transcripts/turn-writer";
+
+import { fillInChats } from "../../scripts/fill-in-queued-messages";
+
+const DATABASE_URL = process.env.INTEGRATION_POSTGRES_URL;
+
+const START = new Date("2026-01-01T00:00:00.000Z");
+const at = (seconds: number): string => new Date(START.getTime() + seconds * 1_000).toISOString();
+
+/** Chats whose "files" the tests hold as arrays. A place in one is a number of lines. */
+class ChatFiles implements TranscriptSource {
+  readonly harness = "claude_code";
+  readonly lines = new Map<ConversationId, RawTurnLine[]>();
+
+  discovered(agentSessionId: ConversationId): DiscoveredSession {
+    const jsonlPath = `/tmp/-tmp-project/${agentSessionId}.jsonl`;
+    return { agentSessionId, jsonlPath, harness: "claude_code", isSubagent: false, mtime: START };
+  }
+  async *discoverSessions(): AsyncIterable<DiscoveredSession> {
+    for (const id of this.lines.keys()) yield this.discovered(id);
+  }
+  readSession(id: ConversationId): AsyncIterable<RawTurnLine> {
+    return this.readSessionRaw(id);
+  }
+  async *readSessionRaw(
+    id: ConversationId,
+    _path?: string,
+    from?: FilePosition
+  ): AsyncGenerator<RawTurnLine, FilePosition> {
+    const lines = structuredClone(this.lines.get(id) ?? []);
+    const before = (count: number) => new TextEncoder().encode(JSON.stringify(lines[count - 1]));
+    const isSame = !from || Bun.deepEquals(from.before, before(from.offset));
+    if (!isSame) throw new FilePositionLostError(id);
+    for (const line of lines.slice(from?.offset ?? 0)) yield line;
+    return { offset: lines.length, ino: 1, before: before(lines.length) };
+  }
+  async readLastLines(path: string): Promise<RawTurnLine[]> {
+    const id = basename(path, ".jsonl") as ConversationId;
+    return structuredClone((this.lines.get(id) ?? []).slice(-20));
+  }
+  isRetainedLine(line: RawTurnLine): boolean {
+    return ["user", "assistant", "attachment", "system"].includes(line.type);
+  }
+  getJsonlTimestamp(line: RawTurnLine): string | undefined {
+    return line.timestamp;
+  }
+}
+
+let ids = 0;
+const nextId = (what: string): string => `mt5947-${process.pid}-${what}-${ids++}`;
+
+const typed = (text: string, seconds: number): RawTurnLine => ({
+  type: "user",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  origin: { kind: "human" },
+  message: { role: "user", content: text },
+});
+const answer = (text: string, seconds: number, callId?: string): RawTurnLine => ({
+  type: "assistant",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  message: {
+    id: nextId("message"),
+    content: [
+      ...(text ? [{ type: "text", text }] : []),
+      ...(callId ? [{ type: "tool_use", id: callId, name: "Read", input: { file: "a.ts" } }] : []),
+    ],
+  },
+});
+const result = (callId: string, seconds: number): RawTurnLine => ({
+  type: "user",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  message: { role: "user", content: [{ type: "tool_result", tool_use_id: callId, content: "ok" }] },
+});
+const queued = (prompt: string, seconds: number, kind = "human"): RawTurnLine => ({
+  type: "attachment",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  attachment: { type: "queued_command", prompt, origin: { kind }, commandMode: "prompt" },
+});
+const note = (seconds: number): RawTurnLine => ({
+  type: "attachment",
+  uuid: nextId("line"),
+  timestamp: at(seconds),
+  attachment: { type: "note", content: "text" },
+});
+
+const QUEUED_BY_HIM = "use the blue one instead";
+
+/** A typed prompt, work during which three things arrive in the queue, and one more exchange. */
+function chat(): RawTurnLine[] {
+  const [first, second] = [nextId("call"), nextId("call")];
+  return [
+    typed("paint the fence", 0),
+    answer("", 1, first),
+    result(first, 3),
+    queued(QUEUED_BY_HIM, 2),
+    queued("the build of the other chat is done", 2, "peer"),
+    note(2),
+    answer("blue it is", 4),
+    typed("now the gate", 5),
+    answer("", 6, second),
+    result(second, 8),
+  ];
+}
+
+if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
+  const client = postgres(DATABASE_URL, { max: 4, onnotice: () => {} });
+  const db = drizzle(client);
+  const files = new ChatFiles();
+
+  async function ingest(id: ConversationId, lines: RawTurnLine[], tails?: ChatTails) {
+    files.lines.set(id, [...(files.lines.get(id) ?? []), ...lines]);
+    const service = new AgentTranscriptIngestService(
+      db,
+      files,
+      undefined,
+      undefined,
+      undefined,
+      tails
+    );
+    const { ingested, error } = await service.ingestSession(files.discovered(id));
+    if (error) throw error;
+    return ingested;
+  }
+  const newChat = (): ConversationId => nextId("chat") as ConversationId;
+
+  const transcriptOf = async (id: ConversationId): Promise<RawTurnLine[]> => {
+    await appendWaitingLines(db, id);
+    const [row] = await db
+      .select({ transcript: agentTranscriptsTable.transcript })
+      .from(agentTranscriptsTable)
+      .where(eq(agentTranscriptsTable.agentSessionId, id));
+    return (row?.transcript ?? []) as RawTurnLine[];
+  };
+  const turnsOf = (id: ConversationId) =>
+    db
+      .select({
+        turnIndex: agentTranscriptTurnsTable.turnIndex,
+        userText: agentTranscriptTurnsTable.userText,
+        userOrigin: agentTranscriptTurnsTable.userOrigin,
+        assistantText: agentTranscriptTurnsTable.assistantText,
+        toolCalls: agentTranscriptTurnsTable.toolCalls,
+        startedAt: agentTranscriptTurnsTable.startedAt,
+        endedAt: agentTranscriptTurnsTable.endedAt,
+      })
+      .from(agentTranscriptTurnsTable)
+      .where(eq(agentTranscriptTurnsTable.agentSessionId, id))
+      .orderBy(asc(agentTranscriptTurnsTable.turnIndex));
+  const uuids = (lines: RawTurnLine[]) => lines.map((line) => line.uuid);
+
+  /**
+   * Stores a chat the way it was stored before queued messages were read: all lines are
+   * captured, the readable transcript and the turns are without the queued ones.
+   */
+  async function storedTheOldWay(lines: RawTurnLine[]): Promise<ConversationId> {
+    const id = newChat();
+    await ingest(id, lines);
+    await appendWaitingLines(db, id);
+    await db
+      .update(agentTranscriptsTable)
+      .set({
+        transcript: sql`(
+          SELECT COALESCE(jsonb_agg(elem ORDER BY ord), '[]'::jsonb)
+          FROM jsonb_array_elements(${agentTranscriptsTable.transcript}) WITH ORDINALITY AS t(elem, ord)
+          WHERE elem->>'type' <> 'attachment')`,
+      })
+      .where(eq(agentTranscriptsTable.agentSessionId, id));
+    await writeStoredTurns(db, id);
+    return id;
+  }
+
+  beforeAll(async () => {
+    const [row] = await client`SELECT current_setting('cluster_name') AS name`;
+    if (row?.["name"] !== "minsky-throwaway") throw new Error("not a throwaway database");
+  });
+  afterAll(async () => {
+    await client.end({ timeout: 5 });
+  });
+
+  describe("messages typed while a chat worked (mt#5947)", () => {
+    test("his queued message is stored with the turn that was open, read whole or line by line", async () => {
+      const lines = chat();
+      const whole = newChat();
+      await ingest(whole, lines);
+      const piecewise = newChat();
+      const tails = new ChatTails();
+
+      for (const line of lines) await ingest(piecewise, [line], tails);
+
+      const turns = await turnsOf(whole);
+      expect(turns.map((turn) => [turn.userText, turn.userOrigin])).toEqual([
+        ["paint the fence", "human"],
+        [QUEUED_BY_HIM, "human"],
+        ["now the gate", "human"],
+        [null, null],
+      ]);
+      expect(turns[1]?.startedAt).toEqual(new Date(at(2)));
+      expect(await turnsOf(piecewise)).toEqual(turns);
+
+      const kept = uuids(lines.filter(belongsInTranscript));
+      expect(kept).toHaveLength(lines.length - 2);
+      expect(uuids(await transcriptOf(whole))).toEqual(kept);
+      expect(uuids(await transcriptOf(piecewise))).toEqual(kept);
+    });
+
+    test("a chat stored before keeps its turns when it is ingested again", async () => {
+      const lines = chat();
+      const id = await storedTheOldWay(lines);
+      const before = await turnsOf(id);
+      const storedLines = uuids(await transcriptOf(id));
+      expect(before.map((turn) => turn.userText)).toEqual([
+        "paint the fence",
+        null,
+        "now the gate",
+        null,
+      ]);
+
+      // Nothing new in the file.
+      await ingest(id, []);
+      expect(await turnsOf(id)).toEqual(before);
+      expect(uuids(await transcriptOf(id))).toEqual(storedLines);
+
+      // New lines: only what stands after the last stored line is added, in the last turn.
+      const tails = new ChatTails();
+      const more = [queued("green, not blue", 7), answer("green then", 9)];
+      await ingest(id, more, tails);
+      const after = await turnsOf(id);
+      expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
+      expect(after.map((turn) => turn.userText)).toEqual([
+        "paint the fence",
+        null,
+        "now the gate",
+        "green, not blue",
+      ]);
+      expect(uuids(await transcriptOf(id))).toEqual([...storedLines, ...uuids(more)]);
+
+      // And once more through the kept end of the chat.
+      const last = [typed("thanks", 10), queued("and the gate too", 11), answer("yes", 12)];
+
+      for (const line of last) await ingest(id, [line], tails);
+      const end = await turnsOf(id);
+      expect(end.slice(0, 4)).toEqual(after);
+      expect(end[4]?.userText).toBe("thanks\n\nand the gate too");
+      expect(uuids(await transcriptOf(id))).toEqual([
+        ...storedLines,
+        ...uuids(more),
+        ...uuids(last),
+      ]);
+    });
+
+    test("the fill-in gives a chat stored before what a fresh ingest stores, and a dry run nothing", async () => {
+      const lines = chat();
+      const fresh = newChat();
+      await ingest(fresh, lines);
+      const id = await storedTheOldWay(lines);
+      const before = await turnsOf(id);
+
+      const planned = await fillInChats(db, { execute: false, chats: [id] });
+      expect(planned).toMatchObject({ chatsToChange: 1, linesToInsert: 1, turnsThatGainText: 1 });
+      expect(planned.chatsChanged).toBe(0);
+      expect(await turnsOf(id)).toEqual(before);
+
+      const done = await fillInChats(db, { execute: true, chats: [id] });
+      expect(done).toMatchObject({ chatsChanged: 1, linesToInsert: 1, turnsThatGainText: 1 });
+      expect(await turnsOf(id)).toEqual(await turnsOf(fresh));
+      expect((await transcriptOf(id)).map((line) => line.type)).toEqual(
+        (await transcriptOf(fresh)).map((line) => line.type)
+      );
+      const filled = await turnsOf(id);
+      expect(filled.map(({ turnIndex, assistantText }) => [turnIndex, assistantText])).toEqual(
+        before.map(({ turnIndex, assistantText }) => [turnIndex, assistantText])
+      );
+
+      // A second run finds nothing left.
+      const again = await fillInChats(db, { execute: true, chats: [id] });
+      expect(again).toMatchObject({ chatsToChange: 0, linesToInsert: 0, chatsChanged: 0 });
+    });
+  });
+}

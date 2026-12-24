@@ -62,5 +62,17 @@ export function queuedPrincipalText(line: unknown): string | null {
   return text.length > 0 ? text : null;
 }
 
+/**
+ * Whether a line is one that turns are made of, and so one that
+ * `agent_transcripts.transcript` holds: a `user` line, an `assistant` line, or a
+ * message he typed while the chat was working. The ingest, the appending of
+ * waiting lines and the comparison with the chat files all ask here, so that
+ * they cannot come to hold different lines.
+ */
+export function belongsInTranscript(line: unknown): boolean {
+  const type = readField(line, "type");
+  return type === "user" || type === "assistant" || queuedPrincipalText(line) !== null;
+}
+
 /** SQL-side twin of the line shape, for a query that narrows before {@link queuedPrincipalText}. */
 export const QUEUED_COMMAND_ATTACHMENT_TYPE = QUEUED_COMMAND;

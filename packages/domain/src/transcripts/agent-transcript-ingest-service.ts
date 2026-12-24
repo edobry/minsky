@@ -90,6 +90,7 @@ import {
 import type { ChatTails, FileReading, KeptChat } from "./chat-tails";
 import { FilePositionLostError, type FilePosition } from "./jsonl-lines";
 import { extractTailTurns } from "./turn-tail";
+import { belongsInTranscript } from "./queued-message";
 import { findWorkerLaunch } from "./worker-launch";
 import { writeCwdMatchLink } from "./session-link-writer";
 import { WriterDivergenceScanner } from "./writer-divergence";
@@ -651,6 +652,9 @@ export class AgentTranscriptIngestService {
           // buildAttachmentRow (attachment-row-builder.ts).
           const row = buildAttachmentRow(agentSessionId, lineIndex, storable(), tsDate);
           if (row !== null) newAttachmentRows.push(row);
+          // A message the principal typed while the chat worked is part of a turn as
+          // well (mt#5947), so it also goes where the turns are read from.
+          if (belongsInTranscript(storable())) newLines.push(storable());
         }
 
         if (latestTs === null || tsDate > latestTs) {
@@ -1176,7 +1180,8 @@ export class AgentTranscriptIngestService {
       agentSessionId,
       { launchKnown: tail.launchKnown, lastOrdinal: tail.lastOrdinal + captured.length, reading },
       [...tail.lines, ...turnLines],
-      tail.firstTurnIndex + turns.after.length
+      tail.firstTurnIndex + turns.after.length,
+      tail.queuedBefore
     );
     return { changedFromTurn: tail.firstTurnIndex, hasNote: hasNewCalls };
   }
