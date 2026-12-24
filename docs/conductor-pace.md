@@ -80,6 +80,14 @@ payload:
   less the level now) and when the limit is reached. `leftPoints` is what can still be used before
   work stops for the day. It is not the share less what was used: the two differ after a used reset,
   or when the day began above the limit of the day before.
+
+  `startsAt` is the one instant the day is counted from: `usedPoints`, `sharePoints` and the pace
+  of today all begin there. It is the end of the course day before, and for the first day 24 hours
+  before its own end. When the plan began inside the day (its `startsAt`, else `chosenAt`), it is
+  the plan's start instead: what was used before the plan began, a used reset included, is not
+  counted, and without a daily share the share is the rise from the plan's start level to the
+  day's limit. A plan whose start is still ahead leaves the day as the course states it.
+
 - **course**: the line the plan itself expects, and when it reaches each line.
 - **forecast**: when today's limit, the stop line and a full week are reached at the measured
   pace and under the plan, each with and without the recorded reset, and for each allowance whether

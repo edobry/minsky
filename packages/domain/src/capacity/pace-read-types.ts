@@ -146,11 +146,21 @@ export type TodayBlock =
   | {
       readonly state: "known";
       readonly date: string;
+      /**
+       * Where the day is counted from, for `usedPoints`, `sharePoints` and the pace of today
+       * alike: the end of the course day before (for the first day, 24 hours before its own
+       * end), or the plan's start when the plan began inside the day.
+       */
       readonly startsAt: number;
       readonly endsAt: number;
       readonly limitPercent: number;
+      /**
+       * The plan's daily share; without one, the rise to `limitPercent` from the limit of the
+       * day before, or from the plan's start level on its first day and when it began inside the
+       * day.
+       */
       readonly sharePoints: Known<number>;
-      /** The rises of the shared week since the day began; a fall is left out. */
+      /** The rises of the shared week since `startsAt`; a fall is left out. */
       readonly usedPoints: Known<number>;
       /**
        * Room up to today's limit: `limitPercent` less the shared week's level, never under 0. It
