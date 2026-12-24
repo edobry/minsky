@@ -90,6 +90,28 @@ function folderOf(...migrations: Migration[]): string {
   return folder;
 }
 
+const LOCK_ASKS = "LOCK TABLE asks IN ACCESS EXCLUSIVE MODE";
+
+/** A lock request that is not granted yet: `advisory` is the run lock, `relation` a table. */
+const WAITER = (locktype: "advisory" | "relation") =>
+  `SELECT pid FROM pg_locks WHERE locktype = '${locktype}' AND NOT granted LIMIT 1`;
+
+/** The pid of the session that waits for such a lock. Polls, and throws when none appears. */
+async function waitingPid(
+  observer: ReturnType<typeof postgres>,
+  locktype: "advisory" | "relation",
+  limitMs = 10_000
+): Promise<number> {
+  const until = performance.now() + limitMs;
+  while (performance.now() < until) {
+    // One query each 50 ms until the waiter shows: polling, not a query for each item.
+    const [row] = await observer.unsafe(WAITER(locktype));
+    if (row) return Number(row.pid);
+    await Bun.sleep(50);
+  }
+  throw new Error(`no session waited for a lock of type ${locktype} within ${limitMs} ms`);
+}
+
 describe.skipIf(!GATED)("migrating a database that counts as live", () => {
   const handle = newHandle("guarded-migrate");
   let admin: ReturnType<typeof postgres>;
@@ -332,17 +354,17 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
         (result) => result.applied,
         (error: unknown) => String(error)
       );
-      // Before the role's limit of 1s could end the wait: what the waiting run holds.
-      await Bun.sleep(500);
+      // Sampled only once the run is seen waiting, so an empty list is an observation.
+      const waitingSince = performance.now();
+      const pid = await waitingPid(holder, "advisory");
       const tableLocks = await holder.unsafe(
-        "SELECT l.relation::regclass::text AS relation, l.mode FROM pg_locks l " +
-          "JOIN pg_locks w ON w.pid = l.pid AND w.locktype = 'advisory' AND NOT w.granted " +
-          "WHERE l.locktype = 'relation'"
+        `SELECT relation::regclass::text AS relation, mode FROM pg_locks ` +
+          `WHERE locktype = 'relation' AND pid = ${pid}`
       );
-      // After it: the run still waits.
-      await Bun.sleep(1500);
+      // Past the role's limit of 1s the run still waits.
+      await Bun.sleep(Math.max(0, 2000 - (performance.now() - waitingSince)));
       const waiters = await holder.unsafe(
-        "SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+        `SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pid = ${pid}`
       );
       await Bun.sleep(1000);
       await holder.unsafe(`SELECT pg_advisory_unlock(${MIGRATION_RUN_LOCK_KEY})`);
@@ -358,6 +380,157 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       expect(await db.columns()).toEqual(["a", "b", "c"]);
     } finally {
       await waiting.end({ timeout: 5 });
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
+  test("a second run goes on waiting while a run holds the run lock and asks for longer than the usual wait, then finishes (mt#6311)", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      const folder = folderOf(BASE, NULLABLE);
+      // The usual wait is 0.5 s. The other run holds both for three times that.
+      const limits = { totalMs: 300, runLockMarginMs: 200, tableWaitMs: 200 };
+      let release = () => {};
+      let holding = () => {};
+      const isHolding = new Promise<void>((resolve) => (holding = resolve));
+      const held = holder.begin(async (tx) => {
+        await tx.unsafe(`SELECT pg_advisory_xact_lock(${MIGRATION_RUN_LOCK_KEY})`);
+        await tx.unsafe(LOCK_ASKS);
+        holding();
+        await new Promise<void>((resolve) => (release = resolve));
+      });
+      await isHolding;
+      const started = performance.now();
+      const second = db.run(folder, { approvalFreeKinds: RECOMMENDED, limits }).then(
+        (result) => result.applied,
+        (error: unknown) => String(error)
+      );
+      await Bun.sleep(1500);
+      release();
+      await held;
+      expect(await second).toEqual([NULLABLE.tag]);
+      expect(performance.now() - started).toBeGreaterThan(1500);
+      expect(
+        db.said.filter((line) => line.includes("holds the run lock and the asks table"))
+      ).toHaveLength(1);
+    } finally {
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
+  test("when asks stays in use and no run holds the run lock, the early read ends after the usual wait and the run goes on (mt#6311)", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      const folder = folderOf(BASE, NULLABLE);
+      const limits = { totalMs: 300, runLockMarginMs: 200, tableWaitMs: 200 };
+      let release = () => {};
+      let holding = () => {};
+      const isHolding = new Promise<void>((resolve) => (holding = resolve));
+      const held = holder.begin(async (tx) => {
+        await tx.unsafe(LOCK_ASKS);
+        holding();
+        await new Promise<void>((resolve) => (release = resolve));
+      });
+      await isHolding;
+      const started = performance.now();
+      // This migration needs no yes, so the run does not read asks again under the run lock.
+      const result = await db.run(folder, { approvalFreeKinds: RECOMMENDED, limits });
+      const took = performance.now() - started;
+      release();
+      await held;
+      expect(result.applied).toEqual([NULLABLE.tag]);
+      expect(took).toBeGreaterThanOrEqual(500);
+      expect(took).toBeLessThan(5000);
+      expect(db.said.filter((line) => line.includes("Going on with the usual wait"))).toHaveLength(
+        1
+      );
+    } finally {
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
+  test("a cancel from outside during either wait is a refusal that says so (mt#6311)", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    const observer = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      const folder = folderOf(BASE, NULLABLE);
+      const refusal = (run: Promise<unknown>) =>
+        run.then(
+          () => "applied",
+          (error: unknown) => `${(error as Error).name}: ${(error as Error).message}`
+        );
+
+      await holder.unsafe(`SELECT pg_advisory_lock(${MIGRATION_RUN_LOCK_KEY})`);
+      const atRunLock = refusal(db.run(folder, { approvalFreeKinds: RECOMMENDED }));
+      await observer.unsafe(`SELECT pg_cancel_backend(${await waitingPid(observer, "advisory")})`);
+      expect(await atRunLock).toContain("MigrationRefusedError: Stopped on the database db_");
+      expect(await atRunLock).toContain("cancelled from outside while it waited for the run lock");
+
+      // The run lock is still held, so the early read is tried again and again: a waiter is there.
+      let release = () => {};
+      const held = holder.begin(async (tx) => {
+        await tx.unsafe(LOCK_ASKS);
+        await new Promise<void>((resolve) => (release = resolve));
+      });
+      const atAsks = refusal(db.run(folder, { approvalFreeKinds: RECOMMENDED }));
+      await observer.unsafe(`SELECT pg_cancel_backend(${await waitingPid(observer, "relation")})`);
+      expect(await atAsks).toContain("MigrationRefusedError: Stopped on the database db_");
+      expect(await atAsks).toContain(
+        "cancelled from outside while it waited to read the asks table"
+      );
+      release();
+      await held;
+      expect(await db.columns()).toEqual(["a", "b"]);
+    } finally {
+      await observer.end({ timeout: 5 });
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
+  test("after the wait the session's own statement_timeout is back, not the role's default (mt#6311)", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    // One connection, so the session-level SET below holds for the whole run.
+    const own = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      await own.unsafe("SET statement_timeout = '1s'");
+      // Needs the operator's yes, so asks is read under the run lock, where the limit counts.
+      const folder = folderOf(BASE, DROP);
+      let release = () => {};
+      let holding = () => {};
+      const isHolding = new Promise<void>((resolve) => (holding = resolve));
+      const held = holder.begin(async (tx) => {
+        await tx.unsafe(LOCK_ASKS);
+        holding();
+        await new Promise<void>((resolve) => (release = resolve));
+      });
+      await isHolding;
+      const refused = applyMigrationsGuarded(own, {
+        migrationsFolder: folder,
+        tree: MINSKY_MIGRATIONS,
+        target: "own",
+        say: () => {},
+        // The early read gives up after 0.5 s. Under the run lock a table is waited for 3 s,
+        // so the session's 1 s ends that read first. With the role's default of 0 it would
+        // end as a busy table instead.
+        limits: { totalMs: 300, runLockMarginMs: 200, tableWaitMs: 3000 },
+      }).then(
+        () => "applied",
+        (error: unknown) => (error as Error).message
+      );
+      expect(await refused).toContain("the run took longer than its limit");
+      release();
+      await held;
+      expect(await db.columns()).toEqual(["a", "b"]);
+    } finally {
+      await own.end({ timeout: 5 });
       await holder.end({ timeout: 5 });
       await db.close();
     }
