@@ -7,13 +7,16 @@ import {
   planReplay,
   refuseConfiguration,
   replayTargets,
+  reviewInputHash,
   runReplay,
   type PlanInput,
   type ReplayTarget,
 } from "./missed-faults-replay";
 import type { MissedFaultRow } from "./missed-faults-corpus";
 import {
+  readReviewResult,
   readReviewResults,
+  reviewFileName,
   scoreReplay,
   tallyRows,
   type ReplayRunInfo,
@@ -89,7 +92,7 @@ function fakeReviewer(...answers: (ReviewOutput | Error)[]) {
 }
 
 const planInput = (prs: number[], over: Partial<PlanInput> = {}): PlanInput => ({
-  targets: prs.map(targetOf),
+  rows: prs.map(rowOf),
   diffOf: () => diffOfFile("src/a.ts"),
   textOf: () => TEXT,
   ...over,
@@ -196,6 +199,14 @@ describe("planReplay", () => {
     expect(formatPlan(plan)).toContain("#3: not reviewed: merge commit is not in this clone");
   });
 
+  test("names the rows whose file no review sees", () => {
+    const row = rowOf(1);
+    const locked = { ...row, id: "in-lock", finding: { ...row.finding, file: "bun.lock" } };
+    const plan = planReplay(planInput([], { rows: [row, locked] }));
+    expect(plan.notReviewable.map((r) => r.id)).toEqual(["in-lock"]);
+    expect(formatPlan(plan)).toContain("not reviewable: 1\n  in-lock: bun.lock");
+  });
+
   test("runs no more than the limit and says how many are kept", () => {
     const plan = planReplay(planInput([1, 2, 3], { limit: 2 }));
     expect(plan.toRun).toHaveLength(2);
@@ -251,6 +262,40 @@ describe("runReplay", () => {
     expect(readReviewResults(store).map((r) => r.status)).toEqual(["reviewed", "reviewed"]);
   });
 
+  test("refuses a label whose finished reviews would get another input today", async () => {
+    const store = memoryStore();
+    const { call } = fakeReviewer(outputWith([conclusion]));
+    await run(planReplay(planInput([1], { store })), call, store);
+
+    const migration = { ...TEXT, body: "The helper was moved verbatim." };
+    const plan = planReplay(planInput([1, 2], { store, textOf: () => migration }));
+
+    expect(plan.changed.map((target) => target.prNumber)).toEqual([1]);
+    const later = fakeReviewer(outputWith([conclusion]));
+    await expect(run(plan, later.call, store)).rejects.toThrow("Use a new label");
+    expect(later.prompts).toHaveLength(0);
+  });
+
+  test("refuses a label when a large change is split another way than before", async () => {
+    const diff = Array.from({ length: 21 }, (_, i) => diffOfFile(`src/f${i}.ts`)).join("");
+    const store = memoryStore();
+    const plan = planReplay(planInput([1], { diffOf: () => diff }));
+    await run(plan, fakeReviewer(outputWith([conclusion])).call, store);
+    expect(planReplay(planInput([1], { diffOf: () => diff, store })).finished).toHaveLength(1);
+
+    // The same review as an earlier version would have sent it: whole, in one prompt.
+    const [review] = plan.toRun;
+    const name = reviewFileName(targetOf(1));
+    const stored = readReviewResult(store, name);
+    if (review === undefined || stored === null) throw new Error("nothing was reviewed");
+    const inputHash = reviewInputHash(review.systemPrompt, [review.userPrompt]);
+    store.write(name, JSON.stringify({ ...stored, inputHash }));
+
+    const again = planReplay(planInput([1], { diffOf: () => diff, store }));
+    expect(again.changed).toHaveLength(1);
+    await expect(run(again, fakeReviewer().call, store)).rejects.toThrow("Use a new label");
+  });
+
   test("stops at a refused plan instead of failing every later review", async () => {
     const { call, prompts } = fakeReviewer(
       new SubscriptionUsageLimitError("anthropic", "http_429")
@@ -289,7 +334,7 @@ describe("openRun", () => {
     model: "model-x",
     effort: "medium",
     corpusHash: "c",
-    promptHash: "p",
+    settingsHash: "s",
     startedAt: AT,
   };
 
@@ -297,8 +342,8 @@ describe("openRun", () => {
     const store = memoryStore();
     openRun(store, info);
     expect(() => openRun(store, { ...info, startedAt: "2026-01-03T00:00:00.000Z" })).not.toThrow();
-    expect(() => openRun(store, { ...info, model: "model-y", promptHash: "q" })).toThrow(
-      "another model, promptHash"
+    expect(() => openRun(store, { ...info, model: "model-y", settingsHash: "t" })).toThrow(
+      "another model, settingsHash"
     );
   });
 });

@@ -20,6 +20,26 @@ import type { MissedFaultRow, MissedFaultVerdict } from "./missed-faults-corpus"
 import { ConcludeReviewArgsSchema, SubmitFindingArgsSchema } from "./output-tools";
 import type { SubmitFindingArgs } from "./output-tools";
 
+/**
+ * Files a replayed review never sees, as patterns that git and `Bun.Glob` read alike: lock
+ * files, test snapshots and the schema snapshots of the migration tool.
+ */
+export const LEFT_OUT_FILES = [
+  "**/*.lock",
+  "**/bun.lockb",
+  "**/package-lock.json",
+  "**/pnpm-lock.yaml",
+  "**/*_snapshot.json",
+  "**/*.snap",
+  "**/__snapshots__/**",
+];
+
+const leftOutGlobs = LEFT_OUT_FILES.map((pattern) => new Bun.Glob(pattern));
+
+export function isLeftOutFile(path: string): boolean {
+  return leftOutGlobs.some((glob) => glob.match(normalizeContentPath(path)));
+}
+
 // ---------------------------------------------------------------------------
 // Files of one run
 // ---------------------------------------------------------------------------
@@ -38,8 +58,8 @@ const runInfoSchema = z.strictObject({
   effort: z.enum(CLAUDE_EFFORTS),
   /** SHA-256 of the corpus file. */
   corpusHash: z.string().min(1),
-  /** SHA-256 over the fixed prompt text, so that one label never mixes two prompts. */
-  promptHash: z.string().min(1),
+  /** SHA-256 over what every review shares outside its prompts: output schema, file tools. */
+  settingsHash: z.string().min(1),
   startedAt: z.iso.datetime(),
 });
 
@@ -57,6 +77,8 @@ const reviewResultSchema = z.discriminatedUnion("status", [
   z.strictObject({
     ...reviewKey,
     status: z.literal("reviewed"),
+    /** SHA-256 over the prompts of all parts: another split or prompt text gives another one. */
+    inputHash: z.string().min(1),
     /** Model calls the change was split into; 1 for a single pass. */
     parts: z.number().int().positive(),
     durationMs: z.number().nonnegative(),
@@ -176,7 +198,7 @@ export interface ScoredRow {
 
 export interface UnscoredRow {
   row: MissedFaultRow;
-  state: "left-out" | "failed" | "not-run";
+  state: "left-out" | "failed" | "not-run" | "not-reviewable";
   reason: string;
 }
 
@@ -197,7 +219,8 @@ function reportedAt(width: Width, row: MissedFaultRow, findings: readonly Submit
 
 /**
  * Score a run. A finding of any severity counts as a report of the fault, and one finding can
- * report several rows that lie close together.
+ * report several rows that lie close together. A row in a left-out file could never be found,
+ * so it is not scored.
  */
 export function scoreReplay(
   rows: readonly MissedFaultRow[],
@@ -206,6 +229,9 @@ export function scoreReplay(
   const byReview = new Map(results.map((result) => [reviewFileName(result), result]));
 
   const outcomes = rows.map((row): RowOutcome => {
+    if (isLeftOutFile(row.finding.file)) {
+      return { row, state: "not-reviewable", reason: "its file is left out of every review" };
+    }
     const result = byReview.get(reviewFileName(row));
     if (result === undefined) return { row, state: "not-run", reason: "not run yet" };
     if (result.status !== "reviewed") return { row, state: result.status, reason: result.reason };
@@ -293,6 +319,30 @@ export function foundByOneOnly(comparison: ReplayComparison, width: Width) {
   const pick = (a: "first" | "second", b: "first" | "second") =>
     comparison.compared.filter((c) => found(c[a]) && !found(c[b])).map((c) => c.row);
   return { onlyFirst: pick("first", "second"), onlySecond: pick("second", "first") };
+}
+
+/** What sets two runs apart, besides what their reviews found. */
+export function runDifferences(
+  first: { info: ReplayRunInfo; results: readonly ReviewResult[] },
+  second: { info: ReplayRunInfo; results: readonly ReviewResult[] }
+): string[] {
+  const differences: string[] = (["provider", "model", "effort"] as const).filter(
+    (field) => first.info[field] !== second.info[field]
+  );
+  if (first.info.settingsHash !== second.info.settingsHash) {
+    differences.push("output schema or file tools");
+  }
+  const secondByName = new Map(second.results.map((result) => [reviewFileName(result), result]));
+  let both = 0;
+  let otherInput = 0;
+  for (const a of first.results) {
+    const b = secondByName.get(reviewFileName(a));
+    if (a.status !== "reviewed" || b?.status !== "reviewed") continue;
+    both++;
+    if (a.inputHash !== b.inputHash) otherInput++;
+  }
+  if (otherInput > 0) differences.push(`prompts of ${otherInput} of ${both} reviews`);
+  return differences;
 }
 
 // ---------------------------------------------------------------------------

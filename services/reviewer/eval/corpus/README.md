@@ -151,8 +151,10 @@ bun services/reviewer/scripts/compare-missed-faults.ts <name> <other name>
 `--limit <n>` runs at most n reviews that are not finished, and `--only <pull request>` one
 change. Each review is written to `../results/missed-faults-replay/<name>/` as soon as it is
 done; git ignores that folder. The same command again goes on where the run stopped and tries
-failed reviews once more. A label belongs to one model, effort, prompt and corpus: after a
-change to any of them the script asks for a new label.
+failed reviews once more. A label belongs to one configuration. The script asks for a new
+label when the model, the effort, the corpus, the output schema or the file tools changed, and
+when a finished review would get other prompts today, for example because large changes are
+split another way. The comparison names what sets the two runs apart.
 
 The script reviews only on the Claude subscription and refuses any other provider. An API key
 is never used.
@@ -176,6 +178,10 @@ What the figure cannot show:
 - The narrow width misses a fault that is reported at another line. The wide width can
   count another fault in the same file.
 - One review per change: the same configuration can find other faults the next time.
+- The corpus's fresh reviews were made in nearly the same way, not exactly: they left out only
+  `*.lock` and `*_snapshot.json` files, where the replay also leaves out other lock files and
+  test snapshots, and they were told an authorship tier, which is "unknown" in the replay. A
+  row in a left-out file would be listed as not reviewable and be in no figure; there is none.
 - A review here has no task spec, and it reads the pull request's title and body as they are
   today, which may have been edited after the first review.
 

@@ -15,6 +15,7 @@ import {
   formatScore,
   readReviewResults,
   readRunInfo,
+  runDifferences,
   scoreReplay,
   type ReplayStore,
 } from "../src/missed-faults-scoring";
@@ -31,18 +32,23 @@ export function describeRuns(
     if (info.corpusHash !== corpus.hash) {
       throw new Error(`The run "${label}" was made with another version of the corpus`);
     }
+    const results = readReviewResults(store);
     return {
       label,
+      info,
+      results,
       heading: `${label}: ${info.provider} ${info.model}, effort ${info.effort}`,
-      score: scoreReplay(corpus.rows, readReviewResults(store)),
+      score: scoreReplay(corpus.rows, results),
     };
   });
   const [first, second] = scored;
   if (first === undefined) throw new Error("No run given");
   if (second === undefined) return `${first.heading}\n${formatScore(first.score)}`;
+  const differences = runDifferences(first, second);
   return [
     first.heading,
     second.heading,
+    `The runs differ in: ${differences.join(", ") || "nothing"}`,
     formatComparison(compareReplays(first.score, second.score), {
       first: first.label,
       second: second.label,

@@ -3,12 +3,7 @@ import { refuseConfiguration } from "../src/missed-faults-replay";
 import { REPLAY_RESULT_VERSION, RUN_FILE } from "../src/missed-faults-scoring";
 import { memoryStore } from "../src/test-helpers/memory-replay-store";
 import { describeRuns } from "./compare-missed-faults";
-import {
-  parseReplayArgs,
-  parseTreeEntries,
-  readPullRequestTexts,
-  replayConfig,
-} from "./replay-missed-faults";
+import { parseReplayArgs, readPullRequestTexts, replayConfig } from "./replay-missed-faults";
 
 const TEXT = { title: "t", body: "b", branchName: "topic", baseBranch: "main" };
 const targets = [1, 2].map((prNumber) => ({ prNumber, mergeCommit: "a".repeat(40) }));
@@ -68,20 +63,6 @@ describe("readPullRequestTexts", () => {
   });
 });
 
-describe("parseTreeEntries", () => {
-  test("names the direct children with their type", () => {
-    const listing =
-      "100644 blob 1\tsrc/a b.ts\x00040000 tree 2\tsrc/lib\x00" +
-      "120000 blob 3\tsrc/link\x00160000 commit 4\tsrc/module\x00";
-    expect(parseTreeEntries(listing)).toEqual([
-      { name: "a b.ts", type: "file" },
-      { name: "lib", type: "dir" },
-      { name: "link", type: "symlink" },
-      { name: "module", type: "submodule" },
-    ]);
-  });
-});
-
 describe("describeRuns", () => {
   const info = {
     version: REPLAY_RESULT_VERSION,
@@ -90,7 +71,7 @@ describe("describeRuns", () => {
     model: "model-x",
     effort: "medium",
     corpusHash: "hash",
-    promptHash: "p",
+    settingsHash: "s",
     startedAt: "2026-01-02T03:04:05.000Z",
   };
   const run = { label: "base", store: memoryStore({ [RUN_FILE]: JSON.stringify(info) }) };
@@ -99,6 +80,14 @@ describe("describeRuns", () => {
     const corpus = { rows: [], hash: "hash" };
     expect(describeRuns([run], corpus)).toContain("base: anthropic model-x, effort medium\nNarrow");
     expect(describeRuns([run, run], corpus)).toContain("Rows scored in both runs: 0");
+  });
+
+  test("says what sets the two runs apart", () => {
+    const store = memoryStore({
+      [RUN_FILE]: JSON.stringify({ ...info, model: "model-y", settingsHash: "t" }),
+    });
+    const text = describeRuns([run, { label: "other", store }], { rows: [], hash: "hash" });
+    expect(text).toContain("The runs differ in: model, output schema or file tools");
   });
 
   test("refuses an unknown label and a run over another corpus", () => {

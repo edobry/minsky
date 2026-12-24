@@ -6,6 +6,7 @@
  * git, GitHub, the disk and the model call.
  */
 
+import { createHash } from "node:crypto";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { parseUnifiedDiff } from "@minsky/domain/utils/parse-diff";
 import {
@@ -18,11 +19,14 @@ import {
   runChunkedReview,
   shouldChunkReview,
 } from "./chunked-review";
-import { structuredOutputInstructions } from "./claude-cli-provider";
+import { buildReviewOutputSchema, structuredOutputInstructions } from "./claude-cli-provider";
+import { DEFAULT_MAX_RELAY_CALLS } from "./claude-tool-relay";
 import type { ReviewerConfig } from "./config";
+import { FILE_TOOL_DEFINITIONS } from "./file-tool-definitions";
 import type { PrFileEntry } from "./github-client";
 import type { MissedFaultRow } from "./missed-faults-corpus";
 import {
+  isLeftOutFile,
   readReviewResult,
   readRunInfo,
   REPLAY_RESULT_VERSION,
@@ -34,7 +38,7 @@ import {
 } from "./missed-faults-scoring";
 import { classifyPRScope, scopeBucketFor } from "./pr-scope";
 import { buildCriticConstitution, buildReviewPrompt, type ReviewPromptInput } from "./prompt";
-import type { ReviewOutput } from "./providers";
+import { MAX_READ_FILE_CHARS, MAX_READ_FILE_LINES, type ReviewOutput } from "./providers";
 import { callReviewerWithRetry, type CallReviewerFn } from "./review-output-validation";
 import { isPlanOrSignInRefusal } from "./subscription-limit-error";
 import type { ReviewerToolContext } from "./tools";
@@ -63,27 +67,29 @@ export function refuseConfiguration(
   return null;
 }
 
-/** The prompt text that does not depend on the change. Its hash marks a run. */
-export function fixedPromptText(): string {
-  const sample: ReviewPromptInput = {
-    prNumber: 1,
-    prTitle: "title",
-    prBody: "body",
-    taskSpec: null,
-    diff: "diff",
-    authorshipTier: null,
-    branchName: "branch",
-    baseBranch: "main",
-  };
-  const chunk = { index: 0, totalChunks: 1, files: [] };
-  return [
-    ...(["normal", "test-only", "trivial-or-docs"] as const).map((scope) =>
-      buildCriticConstitution(true, scope, false)
-    ),
-    structuredOutputInstructions(true),
-    buildReviewPrompt(sample),
-    buildChunkedReviewPrompt(sample, chunk, "diff"),
-  ].join("\n");
+export function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/** Hash of what shapes every review but stands in no prompt. */
+export function settingsHash(): string {
+  return sha256(
+    JSON.stringify([
+      buildReviewOutputSchema(),
+      FILE_TOOL_DEFINITIONS,
+      MAX_READ_FILE_LINES,
+      MAX_READ_FILE_CHARS,
+      DEFAULT_MAX_RELAY_CALLS,
+    ])
+  );
+}
+
+/**
+ * Hash of all text one review sends. It covers the split and the caps of a large change and
+ * the sections that only some pull requests get, because it is taken from the built prompts.
+ */
+export function reviewInputHash(systemPrompt: string, prompts: readonly string[]): string {
+  return sha256(JSON.stringify([systemPrompt, structuredOutputInstructions(true), ...prompts]));
 }
 
 /** Records the configuration of a label, or refuses to add to a run made with another one. */
@@ -93,7 +99,7 @@ export function openRun(store: ReplayStore, info: ReplayRunInfo): void {
     store.write(RUN_FILE, toJson(info));
     return;
   }
-  const fields = ["provider", "model", "effort", "corpusHash", "promptHash"] as const;
+  const fields = ["provider", "model", "effort", "corpusHash", "settingsHash"] as const;
   const changed = fields.filter((field) => existing[field] !== info[field]);
   if (changed.length > 0) {
     throw new Error(
@@ -173,6 +179,7 @@ export interface PlannedReview {
   parts: number;
   /** Files whose patch the split review cuts at its per-file limit. */
   cutFiles: number;
+  inputHash: string;
   /** Estimate over all parts, before anything the model reads with its file tools. */
   promptTokens: number;
 }
@@ -221,6 +228,7 @@ export function planReview(
     cutFiles: split
       ? files.filter((file) => (file.patch?.length ?? 0) > MAX_FILE_PATCH_CHARS).length
       : 0,
+    inputHash: reviewInputHash(systemPrompt, prompts),
     promptTokens: Math.ceil(chars / CHARS_PER_TOKEN),
   };
 }
@@ -236,49 +244,65 @@ export interface ReplayPlan {
   leftOut: LeftOut[];
   /** Pull requests an earlier start of the same label finished. */
   finished: ReplayTarget[];
+  /** Finished under this label, but the review would get another input today. */
+  changed: ReplayTarget[];
+  /** Rows no review can find, because their file is left out of every review. */
+  notReviewable: MissedFaultRow[];
   /** Reviews that `limit` keeps for a later start. */
   beyondLimit: number;
 }
 
 export interface PlanInput {
-  targets: readonly ReplayTarget[];
+  /** One review per pull request in these rows. */
+  rows: readonly MissedFaultRow[];
   /** Null when the merge commit or its first parent is not in the clone. */
   diffOf: (target: ReplayTarget) => string | null;
-  textOf: (target: ReplayTarget) => PullRequestText;
+  /** Null when it could not be read: the plan then goes by the diff alone. */
+  textOf: (target: ReplayTarget) => PullRequestText | null;
   /** Folder of the label, when there is one. */
   store?: ReplayStore;
   limit?: number;
   maxPromptTokens?: number;
 }
 
+const NO_TEXT: PullRequestText = { title: "", body: "", branchName: "", baseBranch: "" };
+
+/** A failed review and one that was left out are planned again; a finished one is not. */
 export function planReplay(input: PlanInput): ReplayPlan {
-  const plan: ReplayPlan = { toRun: [], leftOut: [], finished: [], beyondLimit: 0 };
-  for (const target of input.targets) {
-    if (input.store && isFinished(input.store, target)) {
-      plan.finished.push(target);
+  const { store, limit, maxPromptTokens } = input;
+  const plan: ReplayPlan = {
+    toRun: [],
+    leftOut: [],
+    finished: [],
+    changed: [],
+    notReviewable: input.rows.filter((row) => isLeftOutFile(row.finding.file)),
+    beyondLimit: 0,
+  };
+  for (const target of replayTargets(input.rows)) {
+    const earlier = store ? readReviewResult(store, reviewFileName(target)) : null;
+    const diff = input.diffOf(target);
+    const text = input.textOf(target);
+    const review = diff?.trim() ? planReview(target, diff, text ?? NO_TEXT) : null;
+
+    if (earlier?.status === "reviewed") {
+      const same = review?.inputHash === earlier.inputHash;
+      (same || text === null ? plan.finished : plan.changed).push(target);
       continue;
     }
-    const diff = input.diffOf(target);
-    if (diff === null || diff.trim() === "") {
+    if (review === null) {
       const reason = diff === null ? "merge commit is not in this clone" : "nothing left to review";
       plan.leftOut.push({ target, reason: `not reviewed: ${reason}` });
       continue;
     }
-    const review = planReview(target, diff, input.textOf(target));
-    if (input.maxPromptTokens !== undefined && review.promptTokens > input.maxPromptTokens) {
-      const reason = `about ${review.promptTokens} prompt tokens, limit ${input.maxPromptTokens}`;
+    if (maxPromptTokens !== undefined && review.promptTokens > maxPromptTokens) {
+      const reason = `about ${review.promptTokens} prompt tokens, limit ${maxPromptTokens}`;
       plan.leftOut.push({ target, reason: `not reviewed: too large (${reason})` });
       continue;
     }
-    if (input.limit !== undefined && plan.toRun.length >= input.limit) plan.beyondLimit++;
+    if (limit !== undefined && plan.toRun.length >= limit) plan.beyondLimit++;
     else plan.toRun.push(review);
   }
   return plan;
-}
-
-/** A failed review and one that was left out are tried again by the next start. */
-function isFinished(store: ReplayStore, target: ReplayTarget): boolean {
-  return readReviewResult(store, reviewFileName(target))?.status === "reviewed";
 }
 
 const count = (n: number) => n.toLocaleString("en-US");
@@ -311,6 +335,12 @@ export function formatPlan(plan: ReplayPlan): string {
     );
   }
   lines.push(`Left out: ${plan.leftOut.length}`);
+  lines.push(`Rows in a left-out file, not reviewable: ${plan.notReviewable.length}`);
+  lines.push(...plan.notReviewable.map((row) => `  ${row.id}: ${row.finding.file}`));
+  if (plan.changed.length > 0) {
+    const names = plan.changed.map((target) => `#${target.prNumber}`).join(", ");
+    lines.push(`Finished before with another input than today: ${names}`);
+  }
   if (plan.finished.length > 0) lines.push(`Finished before: ${plan.finished.length}`);
   if (plan.beyondLimit > 0) lines.push(`Kept for a later start: ${plan.beyondLimit}`);
   return lines.join("\n");
@@ -342,6 +372,12 @@ export async function runReplay(input: RunReplayInput): Promise<RunReplayOutcome
   const { plan, config, store, report, now = () => new Date() } = input;
   const refusal = refuseConfiguration(config);
   if (refusal !== null) throw new Error(refusal);
+  if (plan.changed.length > 0) {
+    throw new Error(
+      `This label holds ${plan.changed.length} reviews made with another prompt, or with a large ` +
+        "change handled another way. Use a new label."
+    );
+  }
 
   const save = (result: ReviewResult) => store.write(reviewFileName(result), toJson(result));
   const keyOf = (target: ReplayTarget) => ({
@@ -378,6 +414,7 @@ export async function runReplay(input: RunReplayInput): Promise<RunReplayOutcome
     save({
       ...keyOf(target),
       status: "reviewed",
+      inputHash: review.inputHash,
       parts: review.parts,
       durationMs: now().getTime() - startedAt,
       promptTokens: output.usage?.promptTokens ?? null,

@@ -8,8 +8,10 @@ import {
   matchWidth,
   readReviewResults,
   reviewFileName,
+  runDifferences,
   scoreReplay,
   tallyRows,
+  type ReplayRunInfo,
   type ReviewResult,
 } from "./missed-faults-scoring";
 import type { SubmitFindingArgs } from "./output-tools";
@@ -51,13 +53,18 @@ function findingAt(line: number, over: Partial<SubmitFindingArgs> = {}): SubmitF
   return { severity: "BLOCKING", file: FILE, line, summary: "s", details: "d", ...over };
 }
 
-function reviewed(prNumber: number, findings: SubmitFindingArgs[]): ReviewResult {
+function reviewed(
+  prNumber: number,
+  findings: SubmitFindingArgs[],
+  inputHash = "input"
+): ReviewResult {
   return {
     version: 1,
     prNumber,
     mergeCommit: "a".repeat(40),
     at: AT,
     status: "reviewed",
+    inputHash,
     parts: 1,
     durationMs: 1,
     promptTokens: 1,
@@ -161,6 +168,14 @@ describe("scoreReplay", () => {
     expect(text).toContain("#3 pr-3-mf3-100 (REAL-SERIOUS): left-out, not reviewed: too large");
   });
 
+  test("does not score a row whose file no review sees", () => {
+    const row = rowOf(1);
+    const locked = { ...row, finding: { ...row.finding, file: "deploy/bun.lock" } };
+    const score = scoreReplay([locked], [reviewed(1, [])]);
+    expect(score.rows[0]?.state).toBe("not-reviewable");
+    expect(tallyRows(score.rows, "wide", SERIOUS)).toMatchObject({ scored: 0, inCorpus: 1 });
+  });
+
   test("splits the figures by the model of the first review", () => {
     const rows = [rowOf(1, { model: "model-a" }), rowOf(2, { model: "model-b" })];
     const text = formatScore(scoreReplay(rows, [reviewed(1, [findingAt(100)]), reviewed(2, [])]));
@@ -200,6 +215,29 @@ describe("compareReplays", () => {
     expect(text).toContain("Rows scored in both runs: 3");
     expect(text).toContain("serious faults found: old 2, new 2, of 3");
     expect(text).toContain("pr-4-mf4-100: old failed, new scored");
+  });
+});
+
+describe("runDifferences", () => {
+  const info: ReplayRunInfo = {
+    version: 1,
+    label: "x",
+    provider: "anthropic",
+    model: "m",
+    effort: "medium",
+    corpusHash: "c",
+    settingsHash: "s",
+    startedAt: AT,
+  };
+
+  test("counts the reviews that got other prompts, among those both runs finished", () => {
+    const first = { info, results: [reviewed(1, []), reviewed(2, []), reviewed(3, [])] };
+    const second = {
+      info,
+      results: [reviewed(1, []), reviewed(2, [], "other"), notReviewed(3, "failed", "x")],
+    };
+    expect(runDifferences(first, first)).toEqual([]);
+    expect(runDifferences(first, second)).toEqual(["prompts of 1 of 2 reviews"]);
   });
 });
 

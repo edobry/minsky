@@ -19,16 +19,19 @@
  *   --max-prompt-tokens <n>  Leave out a change whose estimate is above n. Default: no limit.
  *
  * What a review sees: the diff of the merge commit against its first parent, read with git
- * from this clone, without lock and snapshot files, and no task spec. The corpus's own fresh
- * reviews were made the same way. The prompts, the split of a large change and the two file
- * tools are the Reviewer's; the tools read the repository at the merge commit. Title, body
- * and branch come from GitHub, one read per pull request, and are kept beside the runs.
+ * from this clone, without lock and snapshot files, and no task spec. The prompts, the split
+ * of a large change and the two file tools are the Reviewer's; the tools read the repository
+ * at the merge commit. Title, body and branch come from GitHub, one read per pull request,
+ * and are kept beside the runs.
+ *
+ * The corpus's own fresh reviews were made in nearly the same way, with two differences: they
+ * left out only `*.lock` and `*_snapshot.json`, where this also leaves out the files named in
+ * `LEFT_OUT_FILES`, and they were told an authorship tier, which is "unknown" here.
  *
  * `compare-missed-faults.ts` scores a run again or compares two.
  */
 
 import { Octokit } from "@octokit/rest";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -45,16 +48,16 @@ import { z } from "zod";
 import { DEFAULT_CLAUDE_EFFORT } from "../src/claude-cli-provider";
 import { CLAUDE_EFFORTS, type ClaudeEffort } from "../src/claude-effort";
 import { REVIEWER_PROVIDERS, type ReviewerConfig, type ReviewerProvider } from "../src/config";
-import { normalizeContentPath, type DirEntry, type DirEntryType } from "../src/github-client";
 import { loadMissedFaults } from "../src/missed-faults-corpus";
 import {
-  fixedPromptText,
   formatPlan,
   openRun,
   planReplay,
   refuseConfiguration,
   replayTargets,
   runReplay,
+  settingsHash,
+  sha256,
   type PullRequestText,
   type ReplayTarget,
 } from "../src/missed-faults-replay";
@@ -67,8 +70,8 @@ import {
 } from "../src/missed-faults-scoring";
 import { callReviewer } from "../src/providers";
 import type { CallReviewerFn } from "../src/review-output-validation";
-import type { ReviewerToolContext } from "../src/tools";
 import { resolveGitHubTokenWithConfig } from "./harness-config-auth";
+import { mergedChanges } from "./missed-faults-git";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(SCRIPT_DIR, "..", "..", "..");
@@ -79,24 +82,9 @@ const PULL_REQUESTS_DIR = join(EVAL_DIR, "results", "missed-faults-pull-requests
 
 const OWNER = "edobry";
 const REPO = "minsky";
-const GIT_TIMEOUT_MS = 60_000;
 const GITHUB_TIMEOUT_MS = 30_000;
 /** Bound of one file-tool call. A whole review has the Claude path's own limit. */
 const FILE_TOOL_TIMEOUT_MS = 120_000;
-
-/** Lock files, test snapshots and the schema snapshots of the migration tool. */
-const EXCLUDED_FILES = [
-  "**/bun.lock",
-  "**/bun.lockb",
-  "**/uv.lock",
-  "**/Cargo.lock",
-  "**/yarn.lock",
-  "**/package-lock.json",
-  "**/pnpm-lock.yaml",
-  "**/*.snap",
-  "**/__snapshots__/**",
-  "**/migrations/**/meta/*_snapshot.json",
-];
 
 // ---------------------------------------------------------------------------
 // Command line
@@ -188,85 +176,6 @@ export function replayConfig(args: ReplayArgs): ReviewerConfig {
 }
 
 // ---------------------------------------------------------------------------
-// Git
-// ---------------------------------------------------------------------------
-
-/** Output of a git command, or null when git says the object does not exist (exit 128). */
-function git(args: readonly string[]): Buffer | null {
-  const result = Bun.spawnSync(["git", "-c", "core.quotepath=false", ...args], {
-    cwd: REPO_ROOT,
-    timeout: GIT_TIMEOUT_MS,
-  });
-  if (result.success) return result.stdout;
-  if (result.exitCode === 128) return null;
-  throw new Error(`git ${args[0]} failed (exit ${result.exitCode}): ${String(result.stderr)}`);
-}
-
-export function readDiff({ mergeCommit }: ReplayTarget): string | null {
-  const diff = git([
-    "diff-tree",
-    "-p",
-    "-M",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    `${mergeCommit}^1`,
-    mergeCommit,
-    "--",
-    ":(top)",
-    ...EXCLUDED_FILES.map((pattern) => `:(top,exclude,glob)${pattern}`),
-  ]);
-  return diff === null ? null : diff.toString("utf8");
-}
-
-const TREE_ENTRY_TYPES: Record<string, DirEntryType> = {
-  "040000": "dir",
-  "120000": "symlink",
-  "160000": "submodule",
-};
-
-/** Parses `git ls-tree -z`: `<mode> <type> <object>\t<path>`, ended by a null byte. */
-export function parseTreeEntries(listing: string): DirEntry[] {
-  return listing
-    .split("\0")
-    .filter((entry) => entry !== "")
-    .map((entry) => {
-      const path = entry.slice(entry.indexOf("\t") + 1);
-      return {
-        name: path.slice(path.lastIndexOf("/") + 1),
-        type: TREE_ENTRY_TYPES[entry.slice(0, 6)] ?? "file",
-      };
-    });
-}
-
-/** The Reviewer's two file tools, answered from this clone at the merge commit. */
-function toolsFor({ mergeCommit }: ReplayTarget): ReviewerToolContext {
-  return {
-    readFile: async (path) => {
-      const content = git(["cat-file", "blob", `${mergeCommit}:${normalizeContentPath(path)}`]);
-      if (content === null) return null;
-      return content.subarray(0, 8192).includes(0)
-        ? { kind: "binary", size: content.length, truncated: false }
-        : { kind: "text", content: content.toString("utf8"), truncated: false };
-    },
-    listDirectory: async (path) => {
-      const folder = normalizeContentPath(path);
-      const listing = git([
-        "--literal-pathspecs",
-        "ls-tree",
-        "-z",
-        mergeCommit,
-        ...(folder === "" ? [] : ["--", `${folder}/`]),
-      ]);
-      const entries = parseTreeEntries(listing?.toString("utf8") ?? "");
-      return entries.length === 0 ? null : entries;
-    },
-  };
-}
-
-// ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------
 
@@ -295,10 +204,6 @@ export function readCorpus() {
   return { rows: loadMissedFaults(text), hash: sha256(text) };
 }
 
-function sha256(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
-}
-
 // ---------------------------------------------------------------------------
 // Titles, bodies and branches
 // ---------------------------------------------------------------------------
@@ -309,8 +214,6 @@ const pullRequestTextSchema = z.strictObject({
   branchName: z.string(),
   baseBranch: z.string(),
 });
-
-const NO_TEXT: PullRequestText = { title: "", body: "", branchName: "", baseBranch: "" };
 
 export type FetchPullRequestText = (prNumber: number) => Promise<PullRequestText>;
 
@@ -385,7 +288,10 @@ export async function replayMissedFaults(
   const all = replayTargets(corpus.rows);
   const unknown = args.only.filter((pr) => !all.some((target) => target.prNumber === pr));
   if (unknown.length > 0) throw new Error(`Not in the corpus: ${unknown.join(", ")}`);
-  const targets = all.filter((t) => args.only.length === 0 || args.only.includes(t.prNumber));
+  const rows = corpus.rows.filter(
+    (row) => args.only.length === 0 || args.only.includes(row.prNumber)
+  );
+  const targets = replayTargets(rows);
 
   const { texts, problem } = await readPullRequestTexts(
     targets,
@@ -400,10 +306,11 @@ export async function replayMissedFaults(
   }
 
   const store = args.label === undefined ? undefined : runStore(args.label);
+  const { readDiff, toolsFor } = mergedChanges(REPO_ROOT);
   const plan = planReplay({
-    targets,
+    rows,
     diffOf: readDiff,
-    textOf: (target) => texts.get(target.prNumber) ?? NO_TEXT,
+    textOf: (target) => texts.get(target.prNumber) ?? null,
     store,
     limit: args.limit,
     maxPromptTokens: args.maxPromptTokens,
@@ -422,7 +329,7 @@ export async function replayMissedFaults(
     model: config.providerModel,
     effort: args.effort,
     corpusHash: corpus.hash,
-    promptHash: sha256(fixedPromptText()),
+    settingsHash: settingsHash(),
     startedAt: new Date().toISOString(),
   });
   const outcome = await runReplay({
