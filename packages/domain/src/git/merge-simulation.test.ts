@@ -10,10 +10,11 @@
  * is the git working-tree state-machine.
  */
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, rm, writeFile } from "fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import { execFileSync } from "child_process";
+import { execAsync } from "@minsky/shared/exec";
 import { simulateMergeImpl } from "./merge-simulation";
 
 // ---------------------------------------------------------------------------
@@ -247,6 +248,72 @@ async function callerState(repo: string) {
     merging: await Bun.file(join(repo, ".git", "MERGE_HEAD")).exists(),
   };
 }
+
+/**
+ * Gives the caller's repository hooks that write their name to a log outside every worktree. The
+ * post-checkout one also changes a tracked file, as a hook that regenerates committed files does.
+ */
+async function installHooks(repo: string): Promise<string> {
+  const hooks = join(rootDir, "hooks");
+  const fired = join(rootDir, "fired.log");
+  await mkdir(hooks);
+  for (const name of ["post-checkout", "post-index-change", "pre-merge-commit", "post-merge"]) {
+    const change = name === "post-checkout" ? `echo regenerated >> ${SHARED_FILE}\n` : "";
+    await writeFile(join(hooks, name), `#!/bin/sh\necho ${name} >> '${fired}'\n${change}`, {
+      mode: 0o755,
+    });
+  }
+  git(repo, "config", "core.hooksPath", hooks);
+  return fired;
+}
+
+describe("simulateMergeImpl — the caller's git hooks (mt#6353)", () => {
+  // The direction of a real update: the target is the task branch, main is merged into it.
+  it("merges into the committed tree although a post-checkout hook changes a tracked file", async () => {
+    const { session, workspace } = repos;
+    await writeCommit(workspace, SHARED_FILE, "upstream\n", "upstream edit");
+    git(workspace, "push", "origin", "main");
+    git(session, "fetch", "origin");
+    const fired = await installHooks(session);
+
+    expect(await simulateMergeImpl(session, TARGET, TASK_BRANCH)).toEqual([]);
+
+    expect((await Bun.file(fired).exists()) ? await Bun.file(fired).text() : "").toBe("");
+  });
+
+  it("still reports a real conflict as a conflict", async () => {
+    const { session } = repos;
+    await divergeOnReadme(repos);
+    await installHooks(session);
+
+    const conflicts = await simulateMergeImpl(session, TARGET, TASK_BRANCH);
+
+    expect(conflicts.map((file) => file.path)).toEqual([SHARED_FILE]);
+  });
+
+  it("names the changed file when git refuses the trial merge without a conflict", async () => {
+    const { session, workspace } = repos;
+    await writeCommit(workspace, SHARED_FILE, "upstream\n", "upstream edit");
+    git(workspace, "push", "origin", "main");
+    git(session, "fetch", "origin");
+
+    const prediction = simulateMergeImpl(session, TARGET, TASK_BRANCH, {
+      tempRoot: rootDir,
+      exec: async (command, options) => {
+        const result = await execAsync(command, options);
+        if (command.includes("worktree add")) {
+          const [name] = (await readdir(rootDir)).filter((n) => n.startsWith("minsky-merge-"));
+          await writeFile(join(rootDir, name ?? "missing", SHARED_FILE), "changed meanwhile\n");
+        }
+        return result;
+      },
+    });
+
+    await expect(prediction).rejects.toThrow(
+      /local changes to the following files would be overwritten by merge:\s+README\.md/
+    );
+  });
+});
 
 describe("simulateMergeImpl — caller isolation (mt#5740)", () => {
   it("refuses an inherited index that would redirect the merge into the caller", async () => {

@@ -17,6 +17,12 @@ interface MergeSimulationOptions {
 // can write conflict stages into a caller's explicitly selected index.
 const WORKTREE_OVERRIDES = ["GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_DIR", "GIT_COMMON_DIR"];
 
+// `worktree add` runs the caller's post-checkout hook inside the new worktree. A hook that changes
+// tracked files there (one that regenerates committed files, for example) makes git refuse the
+// trial merge. The prediction is about the committed trees, so neither the checkout nor the trial
+// merge (which would still run post-index-change) runs hooks.
+const NO_HOOKS = "-c core.hooksPath=/dev/null";
+
 // Resolve both inputs in the caller. In particular, HEAD in the disposable
 // worktree will refer to the target even when the caller is detached.
 async function resolveCommit(repo: string, ref: string, exec: typeof execAsync): Promise<string> {
@@ -79,10 +85,11 @@ export async function simulateMergeImpl(
   let result: { conflicts: ConflictFile[] } | { error: unknown };
 
   try {
-    await exec(`${repo} worktree add --detach ${worktree} ${safeShellQuote(target)}`);
+    await exec(`${repo} ${NO_HOOKS} worktree add --detach ${worktree} ${safeShellQuote(target)}`);
     added = true;
     try {
-      await exec(`git -C ${worktree} merge --no-commit --no-ff ${safeShellQuote(source)}`);
+      const merge = `merge --no-commit --no-ff ${safeShellQuote(source)}`;
+      await exec(`git -C ${worktree} ${NO_HOOKS} ${merge}`);
       result = { conflicts: [] };
     } catch (error) {
       // Git reports unresolved conflicts with exit 1. An execution error
