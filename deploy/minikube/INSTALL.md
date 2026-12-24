@@ -96,7 +96,9 @@ here. A second copy in the cluster is refused by a lock.
   refused.
 - `start ops` and `stop ops` also write down who runs the job, in `local-service-ownership.json`.
   The menu bar app reads that file when it starts.
-- `start reviewer` needs a `sign-in` and the secrets.
+- `start reviewer` needs a `sign-in` and the secrets. The Reviewer does not start on a database that
+  lacks one of its changes, and its log then says "pending". Apply them with the output of
+  `bun service.ts --service reviewer --image IMAGE --migrate`, given to `kubectl create -f -`.
 - `stop reviewer` lets running reviews finish, for up to 35 minutes.
 - `stop ops --record NEW-FILE` writes the latest schedule for the Mac.
 

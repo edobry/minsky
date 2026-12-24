@@ -191,8 +191,8 @@ export class Deploy {
 
   /**
    * Apply the new version's database changes while the old one runs. Returns what went wrong, or
-   * nothing. A Job that an earlier run left behind is removed first. If it was still at work, its
-   * one transaction is undone, and the new Job waits until the database has let go of it.
+   * nothing. A Job that an earlier run left behind is removed first. Its one transaction has ended
+   * or is undone, and the new Job waits for the run lock until the database has let go of it.
    */
   private async migrate(manifest: Deployment): Promise<string | undefined> {
     const { service } = this.target;
