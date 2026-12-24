@@ -1,4 +1,5 @@
-import { describe, test, expect } from "bun:test";
+import { afterEach, describe, test, expect } from "bun:test";
+import { clock, pass } from "../test-support/fake-clock";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -590,14 +591,21 @@ describe("severed in-flight request (mt#4828)", () => {
   test("death DURING the body read is connection-lost, and is NOT retried", async () => {
     // Headers land, a partial body lands, then the process dies — exactly what
     // a staleness exit does to a call that is open when it fires.
+    let die = () => {};
     const server = await listen((_req, res) => {
       res.writeHead(200, { "content-type": CONTENT_TYPE_JSON });
       res.write('{"jsonrpc":"2.0","id":1,"resu');
-      setTimeout(() => res.socket?.destroy(), 10);
+      die = () => res.socket?.destroy();
     });
+    // `fetch` resolves when the headers are here. Only then does the process die.
+    const fetchImpl = (async (...request: Parameters<typeof fetch>) => {
+      const response = await fetch(...request);
+      die();
+      return response;
+    }) as typeof fetch;
 
     try {
-      const err = await sendAll(clientFor(server.port), CALL).then(
+      const err = await sendAll(clientFor(server.port, { fetchImpl }), CALL).then(
         () => null,
         (e: unknown) => e
       );
@@ -713,24 +721,34 @@ describe("DaemonClient.send — a stream that ends with no reply (mt#5879)", () 
 });
 
 describe("DaemonClient.send — messages as they arrive (mt#5880)", () => {
+  afterEach(() => clock.useRealTimers());
+
   const PROGRESS = { jsonrpc: "2.0", method: PROGRESS_METHOD, params: { message: "\u23f3 half" } };
   const REPLY = { jsonrpc: "2.0", id: 1, result: { ok: true } };
   const event = (message: unknown) => `event: message\ndata: ${JSON.stringify(message)}\n\n`;
 
   /** A server that streams its response with `respond`, and a client with a limit of `limitMs`. */
-  async function connect(respond: (res: ServerResponse) => Promise<void>, limitMs?: number) {
+  async function connect(
+    respond: (res: ServerResponse) => Promise<void> | void,
+    limitMs?: number,
+    fetchImpl?: typeof fetch
+  ) {
     const server = await listen((_req, res) => {
       res.writeHead(200, { "content-type": CONTENT_TYPE_SSE });
       void respond(res);
     });
-    return { ...server, client: clientFor(server.port, { requestTimeoutMs: limitMs }) };
+    const client = clientFor(server.port, { requestTimeoutMs: limitMs, fetchImpl });
+    return { ...server, client };
   }
 
   /** What a caller sees: every message, then the error if there was one. */
-  async function observe(client: DaemonClient) {
+  async function observe(client: DaemonClient, onMessage: (count: number) => void = () => {}) {
     const messages: JsonRpcMessage[] = [];
     try {
-      for await (const message of client.send(CALL)) messages.push(message);
+      for await (const message of client.send(CALL)) {
+        messages.push(message);
+        onMessage(messages.length);
+      }
       return { messages, error: null };
     } catch (error) {
       return { messages, error: error as DaemonRequestError };
@@ -788,14 +806,14 @@ describe("DaemonClient.send — messages as they arrive (mt#5880)", () => {
   });
 
   test("a connection cut inside an event is lost, and the call is not repeated", async () => {
-    const { client, close, connections } = await connect(async (res) => {
+    let cut = () => {};
+    const { client, close, connections } = await connect((res) => {
       res.write(event(PROGRESS) + event(REPLY).slice(0, -20));
-      await Bun.sleep(20);
-      res.socket?.destroy();
+      cut = () => res.socket?.destroy();
     });
 
     try {
-      const { messages, error } = await observe(client);
+      const { messages, error } = await observe(client, () => cut());
       expect(messages).toEqual([PROGRESS]);
       expect(error?.kind).toBe("connection-lost");
       expect(error?.message).toContain("may have taken effect");
@@ -822,30 +840,39 @@ describe("DaemonClient.send — messages as they arrive (mt#5880)", () => {
   });
 
   test("a connection cut after the reply does not turn the answer into an error", async () => {
-    const { client, close } = await connect(async (res) => {
+    let cut = () => {};
+    const { client, close } = await connect((res) => {
       res.write(event(REPLY));
-      await Bun.sleep(20);
-      res.socket?.destroy();
+      cut = () => res.socket?.destroy();
     });
 
     try {
-      expect(await observe(client)).toEqual({ messages: [REPLY], error: null });
+      // The connection is cut when the caller has the reply, not before.
+      expect(await observe(client, () => cut())).toEqual({ messages: [REPLY], error: null });
     } finally {
       close();
     }
   });
 
   test("a call that reports progress may run longer than the limit", async () => {
-    const { client, close } = await connect(async (res) => {
-      for (let i = 0; i < 12; i++) {
-        res.write(event(PROGRESS));
-        await Bun.sleep(100);
-      }
-      res.end(event(REPLY));
-    }, 600);
+    clock.useFakeTimers();
+    const limitMs = 600;
+    let write = (_message: unknown) => {};
+    let end = () => {};
+    const { client, close } = await connect((res) => {
+      write = (message) => void res.write(event(message));
+      end = () => void res.end(event(REPLY));
+      write(PROGRESS);
+    }, limitMs);
 
     try {
-      const { messages, error } = await observe(client);
+      // Each message is sent just inside the limit that the one before it began.
+      const { messages, error } = await observe(client, (count) => {
+        if (count > 12) return;
+        clock.advanceTimersByTime(limitMs - 1);
+        if (count < 12) write(PROGRESS);
+        else end();
+      });
       expect(error).toBeNull();
       expect(messages).toHaveLength(13);
     } finally {
@@ -854,18 +881,46 @@ describe("DaemonClient.send — messages as they arrive (mt#5880)", () => {
   });
 
   test("keepalive comments do not extend the limit, and the call is not repeated", async () => {
-    let open = true;
-    const { client, close, connections } = await connect(async (res) => {
-      res.on("close", () => (open = false));
-      res.write(event(PROGRESS));
-      while (open) {
-        res.write(": keepalive\n\n");
-        await Bun.sleep(20);
-      }
-    }, 200);
+    clock.useFakeTimers();
+    const limitMs = 200;
+    const keepaliveMs = 20;
+    let write = (_text: string) => {};
+    let chunkArrived = () => {};
+    // The real `fetch`, telling the test about every chunk that reaches the client.
+    const fetchImpl = (async (...request: Parameters<typeof fetch>) => {
+      const response = await fetch(...request);
+      const body = response.body?.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            controller.enqueue(chunk);
+            chunkArrived();
+          },
+        })
+      );
+      return new Response(body, { status: response.status, headers: response.headers });
+    }) as typeof fetch;
+    const { client, close, connections } = await connect(
+      (res) => {
+        write = (text) => void res.write(text);
+        write(event(PROGRESS));
+      },
+      limitMs,
+      fetchImpl
+    );
 
     try {
-      const { messages, error } = await observe(client);
+      const begun = Promise.withResolvers<void>();
+      const outcome = observe(client, () => begun.resolve());
+      await begun.promise;
+      for (let passedMs = 0; passedMs < limitMs; passedMs += keepaliveMs) {
+        const arrived = Promise.withResolvers<void>();
+        chunkArrived = arrived.resolve;
+        write(": keepalive\n\n");
+        await arrived.promise;
+        await pass(keepaliveMs);
+      }
+
+      const { messages, error } = await outcome;
       expect(messages).toEqual([PROGRESS]);
       expect(error?.kind).toBe("timeout");
       expect(error?.message).toContain("may have taken effect");

@@ -41,6 +41,7 @@ import noSilentCatch from "./eslint-rules/no-silent-catch.js";
 import preferLoggableErrorSummary from "./eslint-rules/prefer-loggable-error-summary.js";
 import requireSubprocessNetworkTimeout from "./eslint-rules/require-subprocess-network-timeout.js";
 import noSpyPatching from "./eslint-rules/no-spy-patching.js";
+import noRealTimeVerdict from "./eslint-rules/no-real-time-verdict.js";
 import noDbCallInLoop from "./eslint-rules/no-db-call-in-loop.js";
 import noUnguardedBulkUpsert from "./eslint-rules/no-unguarded-bulk-upsert.js";
 
@@ -221,6 +222,7 @@ const TSX_CUSTOM_PLUGIN = {
     "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
     "no-spy-patching": noSpyPatching,
     "no-skipped-tests": noSkippedTests,
+    "no-real-time-verdict": noRealTimeVerdict,
   },
 };
 
@@ -365,6 +367,7 @@ export default [
           "prefer-loggable-error-summary": preferLoggableErrorSummary,
           "require-subprocess-network-timeout": requireSubprocessNetworkTimeout,
           "no-spy-patching": noSpyPatching,
+          "no-real-time-verdict": noRealTimeVerdict,
           "no-db-call-in-loop": noDbCallInLoop,
           "no-unguarded-bulk-upsert": noUnguardedBulkUpsert,
         },
@@ -1193,6 +1196,7 @@ export default [
     files: ["**/*.{test,spec}.{js,jsx,ts,tsx}"],
     rules: {
       "custom/no-skipped-tests": "error", // Prevent .skip() and .todo() in test files (mt#1151)
+      "custom/no-real-time-verdict": "error", // No result that depends on machine speed (mt#6331)
     },
   },
   // === no-spy-patching — TSX/JSX test-file coverage parity (mt#3565 PR #2608 R1) ===

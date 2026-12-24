@@ -91,6 +91,16 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     )
   ),
   entry(
+    "no-real-time-verdict",
+    { rules: ["testing-standards", "eslint-custom-rules"] },
+    custom(
+      "no-real-time-verdict",
+      "error",
+      "In *.test.* and *.spec.* files, errors on a lower bound on a count or an expected call after a fixed real wait, on a connection cut after one, and on real elapsed time limited to under a second",
+      "a short limit handed to the code under test, a wait in another file, and an exact claim after a fixed wait"
+    )
+  ),
+  entry(
     "testing-boundaries",
     { rules: ["testing-boundaries"] },
     custom(

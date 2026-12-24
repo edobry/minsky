@@ -776,10 +776,11 @@ describe("recycleSharedPersistence (mt#3638)", () => {
     const { factory } = makeCloseTrackingFactory(() => new Promise<void>(() => {}));
     await getSharedPersistenceService(1_000, factory);
 
-    const beforeMs = performance.now();
+    const epochBefore = getPersistenceEpoch();
     recycleSharedPersistence("wedged close");
-    // Synchronous state reset — no await on the hung close.
-    expect(performance.now() - beforeMs).toBeLessThan(100);
+    // Synchronous state reset: it is done when the call returns, while the close still hangs.
+    expect(getPersistenceEpoch()).toBe(epochBefore + 1);
+    expect(getDbStatus()).toBe("degraded");
 
     const fresh = await getSharedPersistenceService(1_000, factory);
     expect(fresh).toBeDefined();

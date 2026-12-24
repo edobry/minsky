@@ -10,6 +10,8 @@ export const clock = jest as typeof jest & {
   useFakeTimers(): void;
   useRealTimers(): void;
   advanceTimersByTime(ms: number): void;
+  /** How many timers are armed and have not fired. */
+  getTimerCount(): number;
 };
 
 /** Lets whatever is due now run to its next wait, without moving the clock. */
