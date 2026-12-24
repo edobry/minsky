@@ -15,6 +15,7 @@ import {
   formatAppCoverage,
   type AppRoleCoverage,
 } from "../setup/app-coverage";
+import { isGitHubOrigin } from "./default-branch-check";
 import {
   PROJECT_CHECKS,
   type Deps,
@@ -89,12 +90,41 @@ export function identityCheck(
   }
 }
 
+/**
+ * `ownerRepo` can come from an origin on any host, and the same name on GitHub
+ * is another repository. No origin, or an unreadable one, is not "elsewhere":
+ * the recorded slug is then all there is to ask about.
+ */
+function isHostedElsewhere(input: ProjectDoctorInput, deps: Deps): boolean {
+  let origin: string | null;
+  try {
+    origin = deps.readOriginUrl(input.workspacePath);
+  } catch {
+    // intentional-swallow: an unreadable origin is the same as none, as in the identity check.
+    return false;
+  }
+  return !!origin && !isGitHubOrigin(origin);
+}
+
+const HOSTED_ELSEWHERE =
+  "The origin of this project is not on github.com, so it is hosted elsewhere";
+
 export async function coverageCheck(
   input: ProjectDoctorInput,
   deps: Deps,
   ownerRepo: string | null
 ): Promise<ProjectDoctorDiagnostic[]> {
   const check = PROJECT_CHECKS.coverage;
+  if (isHostedElsewhere(input, deps)) {
+    return [
+      {
+        check,
+        status: "warning",
+        scope: "project",
+        message: `${HOSTED_ELSEWHERE}; GitHub App coverage was not checked.`,
+      },
+    ];
+  }
   if (!ownerRepo) {
     return [
       {
@@ -146,6 +176,14 @@ export async function tokenCheck(
   ownerRepo: string | null
 ): Promise<ProjectDoctorDiagnostic> {
   const check = PROJECT_CHECKS.token;
+  if (isHostedElsewhere(input, deps)) {
+    return {
+      check,
+      status: "warning",
+      scope: "project",
+      message: `${HOSTED_ELSEWHERE}; the GitHub token's access was not checked.`,
+    };
+  }
   const token = input.config.github?.token?.trim();
   if (!token) {
     return {

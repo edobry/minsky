@@ -368,6 +368,53 @@ describe("runProjectDoctorChecks — individual branches", () => {
   });
 });
 
+describe("runProjectDoctorChecks — a project hosted elsewhere (mt#6362)", () => {
+  async function run(origin: string, token = "made-up-token") {
+    const asked = { coverage: [] as string[], token: [] as string[] };
+    const diags = await runProjectDoctorChecks(
+      {
+        workspacePath: WS,
+        config: { ...HEALTHY_CONFIG, github: { ...HEALTHY_CONFIG.github, token } },
+      },
+      healthyDeps({
+        readOriginUrl: () => origin,
+        appCoverage: async (repo, roles) => {
+          asked.coverage.push(repo);
+          return roles.map((r) => ({ ...r, status: { state: "covered" as const, repo } }));
+        },
+        tokenRepoAccess: async (repo) => {
+          asked.token.push(repo);
+          return { state: "push" as const, repo };
+        },
+      })
+    );
+    return { asked, rows: byCheck(diags) };
+  }
+
+  const ELSEWHERE = "git@gitlab.com:edobry/flotato.git";
+
+  test("App coverage is not looked up on GitHub under the same name", async () => {
+    const { asked, rows } = await run(ELSEWHERE);
+    expect(asked.coverage).toEqual([]);
+    expect(rows[PROJECT_CHECKS.coverage]).toMatchObject({ status: "warning" });
+    expect(rows[PROJECT_CHECKS.coverage]?.message).toContain("hosted elsewhere");
+  });
+
+  test("token access is not looked up on GitHub under the same name", async () => {
+    for (const token of ["made-up-token", ""]) {
+      const { asked, rows } = await run(ELSEWHERE, token);
+      expect(asked.token).toEqual([]);
+      expect(rows[PROJECT_CHECKS.token]).toMatchObject({ status: "warning" });
+      expect(rows[PROJECT_CHECKS.token]?.message).toContain("hosted elsewhere");
+    }
+  });
+
+  test("an ssh:// origin on github.com is still checked", async () => {
+    const { asked } = await run("ssh://git@github.com/edobry/flotato.git");
+    expect(asked).toEqual({ coverage: ["edobry/flotato"], token: ["edobry/flotato"] });
+  });
+});
+
 describe("runProjectDoctorChecks — checks behind the installed rules", () => {
   const RULE = "minsky-session-workflow";
   const LINT_ONLY = "constants-management";
