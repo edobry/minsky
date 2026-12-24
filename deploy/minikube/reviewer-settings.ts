@@ -55,6 +55,10 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   ANTHROPIC_AUTH_TOKEN: { unset: "A sign-in for a gateway. It would take the place of the plan." },
   REVIEWER_MODEL_OPENAI: { unset: "REVIEWER_MODEL is ChatGPT's model already." },
   REVIEWER_CLAUDE_EFFORT: { unset: "The built-in value, as in the documented local setup." },
+  REVIEWER_CHUNK_CONCURRENCY: {
+    unset:
+      "The built-in value of 3 parts of one review at the same time: the pod's memory has room for it. Set to 1, the parts are reviewed one after another again.",
+  },
   ...each(
     { unset: "The claude program gets the pod's usual surroundings, in /tmp." },
     "CLAUDE_CONFIG_DIR",

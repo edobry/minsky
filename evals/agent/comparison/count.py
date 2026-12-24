@@ -77,6 +77,8 @@ import argparse, hashlib, json, math, sys
 from fractions import Fraction
 from pathlib import Path
 
+from agent.comparison import score
+
 ARMS = ('today', 'short')
 PER_ARM, MORE = 6, 12
 FULL = PER_ARM + MORE
@@ -281,11 +283,16 @@ def count(records, *, situations, untested_allowed, manifest_sha256=None, set_as
 
 
 def scorer_note(records):
-    """Which scorer gave the verdicts that are counted, and whether it is today's `score.py`."""
+    """Which scorer gave the verdicts that are counted, and whether it is today's: `score.scorer_sha256`,
+    one hash of every file that decides a verdict. A record stamped before that hash covered more than
+    score.py carries the hash of score.py alone. It is read and counted, and never called today's scorer,
+    also when score.py did not change since: what the other files were is not in it."""
     hashes = sorted({r['scorer_sha256'] for r in records if r.get('scorer_sha256')})
     bare = sum(not r.get('scorer_sha256') for r in records)
-    today = hashlib.sha256((Path(__file__).resolve().parent / 'score.py').read_bytes()).hexdigest()
-    parts = [f'{h[:12]} ({"today" if h == today else "NOT today"}\'s score.py)' for h in hashes]
+    today, single = score.scorer_sha256(), score.old_scorer_sha256()
+    said = {today: "today's scorer", single: "NOT today's scorer: the hash of score.py alone, from before it covered "
+            "scorers.py and the end-of-turn check; re-score with rescore.py"}
+    parts = [f'{h[:12]} ({said.get(h, "NOT today" + chr(39) + "s scorer")})' for h in hashes]
     if bare:
         parts.append(f'{bare} records carry no scorer hash: their verdicts are whatever scorer ran the session gave')
     return dict(sha256=hashes, without=bare, current=hashes == [today] and not bare, text='; '.join(parts))

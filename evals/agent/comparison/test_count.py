@@ -3,7 +3,7 @@ import contextlib, io, json, tempfile, unittest
 from fractions import Fraction
 from pathlib import Path
 
-from agent.comparison import count, rescore, seeded
+from agent.comparison import count, rescore, score, seeded
 
 S = 'made-up-situation'
 
@@ -324,12 +324,52 @@ class Command(unittest.TestCase):
         self.assertIn('scorer: 12 records carry no scorer hash',
                       self.run_main('--untested-allowed', '0', '--no-manifest', *folders)[1])
         self.folders(records, 'rescored.json', scorer_sha256='0ld5c0re' * 8)
-        self.assertIn("scorer: 0ld5c0re0ld5 (NOT today's score.py)",
+        self.assertIn("scorer: 0ld5c0re0ld5 (NOT today's scorer)",
                       self.run_main('--untested-allowed', '0', '--no-manifest', *folders)[1])
-        today = count.sha256_file(Path(count.__file__).with_name('score.py'))
+        today = score.scorer_sha256()
         self.folders(records, 'rescored.json', scorer_sha256=today)
-        self.assertIn(f"scorer: {today[:12]} (today's score.py)",
+        self.assertIn(f"scorer: {today[:12]} (today's scorer)",
                       self.run_main('--untested-allowed', '0', '--no-manifest', *folders)[1])
+
+    def test_a_record_with_the_hash_of_score_py_alone_is_read_and_is_never_todays_scorer(self):
+        # What rescore.py wrote before the hash covered every file that decides a verdict.
+        records = arms(n(6, 6), n(6, 6))
+        folders = self.folders(records)
+        single = count.sha256_file(Path(count.__file__).with_name('score.py'))
+        self.assertNotEqual(single, score.scorer_sha256())
+        self.folders(records, 'rescored.json', scorer_sha256=single)
+        code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', *folders)
+        self.assertEqual(code, 0)
+        self.assertIn(f"scorer: {single[:12]} (NOT today's scorer: the hash of score.py alone", printed)
+        self.assertFalse(count.scorer_note([dict(r, scorer_sha256=single) for r in records])['current'])
+        # Beside records of today's scorer it is another scorer: the count is refused.
+        (Path(folders[0]) / 'rescored.json').write_text(json.dumps(dict(records[0], scorer_sha256=score.scorer_sha256())))
+        code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', *folders)
+        self.assertEqual(code, 2)
+        self.assertIn('more than one scorer', printed)
+
+    def test_a_change_in_any_file_that_decides_a_verdict_changes_the_scorer_hash(self):
+        with tempfile.TemporaryDirectory(dir='/private/tmp') as t:
+            root = Path(t)
+            here = root / 'evals' / 'agent' / 'comparison'
+            here.mkdir(parents=True)
+            names = {**{n: here / n for n in score.SCORER_FILES}, **{n: root / n for n in score.CHECK_FILES}}
+            for path in names.values():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('made up\n')
+            before = score.scorer_sha256(score.scorer_files(here, root))
+            self.assertEqual(sorted(score.scorer_files(here, root)), sorted(names))
+            for name, path in names.items():
+                path.write_text('made up, changed\n')
+                self.assertNotEqual(score.scorer_sha256(score.scorer_files(here, root)), before, name)
+                path.write_text('made up\n')
+                self.assertEqual(score.scorer_sha256(score.scorer_files(here, root)), before, name)
+                path.unlink()
+                self.assertNotEqual(score.scorer_sha256(score.scorer_files(here, root)), before, name)
+                path.write_text('made up\n')
+
+    def test_the_files_of_the_end_of_turn_check_are_in_this_checkout(self):
+        self.assertNotIn('absent', score.scorer_files().values())
 
     def test_go_ends_with_zero_and_anything_else_with_one(self):
         code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', *self.folders(arms(n(6, 6), n(6, 6))))
