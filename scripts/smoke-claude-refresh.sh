@@ -1,17 +1,39 @@
 #!/bin/bash
 # macOS/Bun. No real Claude client, operator state, network or Postgres.
+# Everything runs under a throwaway HOME. A failing run names the step and the check,
+# then prints the helper's last output and the fixture ledger before the folder goes.
+# SMOKE_KEEP_ROOT=1 keeps the folder.
 set -euo pipefail
 umask 077
 repo=$PWD
 root=$(mktemp -d /tmp/claude-refresh.XXXXXXXX)
-trap 'rm -rf "$root"' EXIT
 tool="$repo/scripts/refresh-claude-usage.ts"
 bin="$root/fake"
 state="$root/.local/state/minsky/conductor"
 ledger="$state/claude-refresh.json"
+step="setup"
+last_call="none"
+report() {
+  local code=$1
+  trap - EXIT
+  if [ "$code" -ne 0 ]; then
+    {
+      echo "FAIL smoke-claude-refresh: exit $code in step: $step"
+      echo "  last --tick or operator command: $last_call"
+      echo "  last helper output:"
+      if [ -s "$root/out" ]; then tail -n 20 "$root/out" | sed 's/^/    /' || true; else echo "    (none)"; fi
+      echo "  fixture ledger:"
+      if [ -s "$ledger" ]; then { jq -c . "$ledger" 2>/dev/null || cat "$ledger"; } | sed 's/^/    /' || true; else echo "    (none)"; fi
+    } >&2
+  fi
+  if [ -n "${SMOKE_KEEP_ROOT:-}" ]; then echo "kept $root" >&2; else rm -rf "$root"; fi
+  exit "$code"
+}
+trap 'report $?' EXIT
+fail() { echo "FAIL $*" >&2; exit 1; }
 mkdir -p "$state" "$root/.claude/projects/private"
 /usr/bin/id -un > "$root/login"
-test -s "$root/login"
+test -s "$root/login" || fail "could not read the effective macOS login"
 printf '#!%s\n' "$(command -v bun)" > "$bin"
 cat >>"$bin" <<'FAKE'
 import assert from "node:assert/strict";
@@ -71,10 +93,32 @@ seed() {
 {"oauthAccount":{"accountUuid":"$account"},"cachedUsageUtilization":{"accountUuid":"$account","fetchedAtMs":$(( ($(date +%s) - $1) * 1000 )),"utilization":{"limits":[{"kind":"weekly_all","percent":24,"scope_key":null,"resets_at":"$(date -u -v+1d +%FT%TZ)"}]}}}
 JSON
 }
-run() { env -i HOME="$root" PATH="$PATH" CAPACITY_OPS=1 ANTHROPIC_API_KEY=fixture-private bun --no-env-file "$@" >>"$root/out" 2>&1; }
+# The usage wait Ops passes to a scheduled tick. Empty leaves the helper's own default.
+usage_wait=""
+run() {
+  local code=0 label
+  if [ "$1" = -e ]; then label="inline bun script"; else label="refresh-claude-usage.ts ${*:2}"; fi
+  env -i HOME="$root" PATH="$PATH" CAPACITY_OPS=1 ANTHROPIC_API_KEY=fixture-private ${usage_wait:+CAPACITY_REFRESH_USAGE_MS="$usage_wait"} bun --no-env-file "$@" >>"$root/out" 2>&1 || code=$?
+  last_call="$label (exit $code)"
+  return "$code"
+}
 act() { run "$tool" "$@"; }
 tick() { act --tick "$bin" "$pin" 2.1.353; }
-expect_count() { test "$(wc -l < "$root/calls" | tr -d ' ')" = "$1"; }
+# The command must be refused. A refusal that was accepted names the command.
+refused() { if "$@"; then fail "accepted, expected a refusal: $*"; fi; }
+ledger_is() { jq -e "$@" "$ledger" >/dev/null || fail "ledger is not: $*"; }
+answer_is() { echo "$1" | jq -e "$2" >/dev/null || fail "request answered $1, expected: $2"; }
+launches() { wc -l < "$root/launches" | tr -d ' '; }
+expect_launches() {
+  local counted
+  counted=$(launches)
+  test "$counted" = "$1" || fail "client launches: expected $1, counted $counted"
+}
+expect_count() {
+  local counted
+  counted=$(wc -l < "$root/calls" | tr -d ' ')
+  test "$counted" = "$1" || fail "usage calls: expected $1, counted $counted"
+}
 # Age the disposable fixture instead of sleeping an hour or overriding the production clock.
 reset_fixture() {
   seed "${2:-4000}"
@@ -82,46 +126,56 @@ reset_fixture() {
   # verified --diagnose before --rearm (covered in scripts/refresh-claude-usage.test.ts).
   if test -f "$ledger";then jq '.halted=null' "$ledger" >"$root/new";mv "$root/new" "$ledger";fi
   act --rearm
-  jq '.attempts=[] | .observedAt=0 | .failures=0' "$ledger" >"$root/new"
+  jq '.attempts=[] | .observedAt=0 | .failures=0 | del(.timeouts)' "$ledger" >"$root/new"
   mv "$root/new" "$ledger"
   echo "$1" >"$root/mode"
 }
 touch "$root/calls"
 echo normal >"$root/mode"
 seed 600
+step="a tick before the checks are enabled launches nothing"
 tick
 expect_count 0
 ln -s "$root/calls" "$root/.claude/projects/private/sensitive.jsonl"
+step="enable, then a tick inside the wait interval launches nothing"
 act --enable
 tick
 expect_count 0
-jq -e '.gate=="wait" and (.attempts|length)==1' "$ledger" >/dev/null
+ledger_is '.gate=="wait" and (.attempts|length)==1'
 touch "$root/.claude/projects/private/fixture-private.jsonl"
+step="the capacity-claude-refresh tick from conductorLoops refreshes on activity"
+# Ask for the refresh loop by name. How many other loops Ops registers is not this script's concern.
 if ! run -e '
 import "reflect-metadata";
 import {conductorLoops} from "./src/commands/ops/conductor";
 import {OPS_LOCAL_DAEMON_PORT} from "./src/commands/ops/local-daemon";
 const loops=conductorLoops({port:OPS_LOCAL_DAEMON_PORT,statePath:null});
-if(loops.length!==3)process.exit(2);
-await loops.find(x=>x.name==="capacity-claude-refresh").tick({});
+const refresh=loops.filter(x=>x.name==="capacity-claude-refresh");
+if(refresh.length!==1){
+  console.error("expected one capacity-claude-refresh loop, registered: "+(loops.map(x=>x.name).join(", ")||"none"));
+  process.exit(2);
+}
+await refresh[0].tick({});
 process.exit(0);' ;then
- if test -f "$root/mismatch";then echo "FAIL client USER differs from effective macOS login" >&2;fi
- exit 1
+  if test -f "$root/mismatch";then fail "client USER differs from effective macOS login";fi
+  fail "the capacity-claude-refresh tick from conductorLoops did not complete"
 fi
 expect_count 1
 echo "PASS auth and usage receive effective login without API keys under stripped Ops environment"
-jq -e '.gate=="activity" and .outcome=="refreshed"' "$ledger" >/dev/null
+step="real local Ops tick, disable, enable and status preserve the budget"
+ledger_is '.gate=="activity" and .outcome=="refreshed"'
 act --disable
 tick
 act --enable
 tick
 act --status
 expect_count 1
-jq -e '(.attempts | length) == 2' "$ledger" >/dev/null
+ledger_is '(.attempts | length) == 2'
 echo "PASS real local Ops tick, activity, fresh cache, restart, disable, preserved budget"
 # Only the imported entry point accepts a lookup dependency. No CLI or env overrides.
-test "$(wc -l < "$root/launches" | tr -d ' ')" = 2
+expect_launches 2
 for fault in spawn timeout nonzero invalidUTF8 control empty missingLF multiline whitespace oversized;do
+  step="login lookup fault halts before any client launch: $fault"
   reset_fixture normal
   if run -e '
 import {writeFileSync} from "node:fs";
@@ -142,16 +196,16 @@ await runRefresh(["--tick",bin,pin,"2.1.353"],()=>{
     oversized:"x".repeat(1024)+"\n",
   };
   return {success:true,stdout:Buffer.from(invalid[fault])};
-});' "$fault" "$bin" "$pin";then echo "FAIL accepted login $fault";exit 1;fi
-  test "$(cat "$root/lookup")" = "$fault"
+});' "$fault" "$bin" "$pin";then fail "accepted login $fault";fi
+  test "$(cat "$root/lookup")" = "$fault" || fail "the injected login lookup did not run for $fault"
   # Enabled but halted: every Ops tick now fails visibly and launches nothing.
-  if tick;then exit 1;fi
-  if act --enable;then exit 1;fi
-  jq -e '.halted=="auth" and (.attempts|length)==0 and .clientPid==null' "$ledger" >/dev/null &&
-    test "$(wc -l < "$root/launches" | tr -d ' ')" = 2 ||
-    { echo "FAIL login $fault did not halt before launching a client";exit 1; }
+  refused tick
+  refused act --enable
+  ledger_is '.halted=="auth" and (.attempts|length)==0 and .clientPid==null'
+  expect_launches 2
 done
 echo "PASS login spawn failure, timeout, nonzero exit and malformed or oversized bytes halt across restart without auth or usage"
+step="hourly heartbeat with two competing ticks"
 reset_fixture slow
 rm "$root/.claude/projects/private/fixture-private.jsonl"
 tick &
@@ -160,104 +214,136 @@ for i in {1..50};do
   if [ "$(wc -l < "$root/calls")" -eq 2 ];then break;fi
   sleep .05
 done
-if tick;then exit 1;fi
-wait "$pid"
+refused tick
+wait "$pid" || fail "the first of two competing ticks failed"
 expect_count 2
-jq -e '.gate=="heartbeat" and .outcome=="refreshed"' "$ledger" >/dev/null
+ledger_is '.gate=="heartbeat" and .outcome=="refreshed"'
+step="rolling cap of 150 attempts"
 reset_fixture normal
 jq --argjson now "$(date +%s)000" '.attempts=[range(150)|$now-86400000+300000*(.+1)]' "$ledger" >"$root/new"
 mv "$root/new" "$ledger"
 tick
 expect_count 2
-jq -e '.gate=="cap"' "$ledger" >/dev/null
+ledger_is '.gate=="cap"'
 echo 'PASS hourly heartbeat, competing processes, rolling cap'
 # A fresh process after an interrupted command sees the durable reservation.
+step="interrupted command, then explicit rearm"
 jq '.gate="activity"|.halted="incomplete"' "$ledger" >"$root/new"
 mv "$root/new" "$ledger"
 act --disable
-if act --enable; then exit 1; fi
+refused act --enable
 tick
 act --rearm
 tick
-jq -e '.gate=="cap" and (.attempts|length)==150' "$ledger" >/dev/null
+ledger_is '.gate=="cap" and (.attempts|length)==150'
 expect_count 2
 echo "PASS interruption and explicit rearm preserve 150 reservations"
 
 # Kill only the disposable helper. The launched process stays alive while
 # all later ticks and operator actions attempt to acquire its durable lease.
 for mode in hold-auth hold-usage;do
+ step="helper killed while its client is held: $mode"
  reset_fixture "$mode"
  env -i HOME="$root" PATH="$PATH" CAPACITY_OPS=1 bun --no-env-file "$tool" --tick "$bin" "$pin" 2.1.353 >>"$root/out" 2>&1 &
  helper=$!
  for i in {1..80};do if test -s "$root/child";then break;fi;sleep .05;done
+ test -s "$root/child" || fail "the fixture client never started"
  child=$(cat "$root/child")
- kill -0 "$child"
+ kill -0 "$child" || fail "the fixture client is not running"
  kill -KILL "$helper"
  wait "$helper" 2>/dev/null || true
- if act --disable;then echo 'overlap: disable accepted';exit 1;fi
- if act --rearm;then exit 1;fi
- if act --enable;then exit 1;fi
+ refused act --disable
+ refused act --rearm
+ refused act --enable
  tick || true
  act --status
- kill -0 "$child"
- jq -e --argjson pid "$child" '.halted=="incomplete" and .clientPid==$pid and (.attempts|length)==1' "$ledger" >/dev/null
+ kill -0 "$child" || fail "the fixture client did not outlive its helper"
+ ledger_is --argjson pid "$child" '.halted=="incomplete" and .clientPid==$pid and (.attempts|length)==1'
  touch "$root/release"
  for i in {1..60};do if ! kill -0 "$child" 2>/dev/null;then break;fi;sleep .05;done
  rm "$root/child" "$root/release"
  act --disable
  act --rearm
- jq -e '.halted==null and .clientPid==null and (.attempts|length)==1' "$ledger" >/dev/null
+ ledger_is '.halted==null and .clientPid==null and (.attempts|length)==1'
 done
 expect_count 3
 echo "PASS killed helper during auth and usage, locked out until client exit, preserved reservation"
+step="account switch during authentication"
 reset_fixture signout
-if tick;then exit 1;fi
-jq -e '.halted=="account-changed"' "$ledger" >/dev/null
+refused tick
+ledger_is '.halted=="account-changed"'
+step="cache refreshed by another client during authentication"
 reset_fixture manual
 tick
-jq -e '.gate=="wait" and .halted==null' "$ledger" >/dev/null
+ledger_is '.gate=="wait" and .halted==null'
 expect_count 3
 echo "PASS account switch and intervening cache refresh during authentication skipped usage"
 
+step="usage call that leaves the cache unadvanced"
 reset_fixture unchanged
 tick
-jq -e '.outcome=="unchanged" and .failures==1' "$ledger" >/dev/null
-for mode in logout model bad switch oversized hang;do
+ledger_is '.outcome=="unchanged" and .failures==1'
+for mode in logout model bad switch oversized;do
+  step="client fault halts the checks: $mode"
   reset_fixture "$mode"
-  if tick;then exit 1;fi
+  refused tick
   act --disable
-  if act --enable; then exit 1; fi
-  jq -e '.halted!=null and (.attempts|length)==1' "$ledger" >/dev/null
+  refused act --enable
+  ledger_is '.halted!=null and (.attempts|length)==1'
   tick
 done
+expect_count 8
+# A usage command killed at the deadline without a byte of output is a failed check with the
+# normal backoff. Only the third in a row halts. Both ticks wait the shortest time Ops may pass.
+usage_wait=15000
+step="first silent timeout is a failed check, not a halt"
+reset_fixture hang
+tick
+ledger_is '.halted==null and .outcome=="unchanged" and .failures==1 and .timeouts==1 and (.attempts|length)==1'
 expect_count 9
+step="third silent timeout in a row halts the checks"
+reset_fixture hang
+jq '.failures=2 | .timeouts=2' "$ledger" >"$root/new"
+mv "$root/new" "$ledger"
+refused tick
+usage_wait=""
+act --disable
+refused act --enable
+ledger_is '.halted=="unexpected-command" and (.attempts|length)==1'
+tick
+expect_count 10
+step="rearm after an auth halt"
 reset_fixture logout
-if tick;then exit 1;fi
-jq -e '.halted=="auth"' "$ledger" >/dev/null
+refused tick
+ledger_is '.halted=="auth"'
 echo normal > "$root/mode"
 act --rearm
 tick
-jq -e '.halted==null and .gate=="wait" and (.attempts|length)==1' "$ledger" >/dev/null
-expect_count 9
+ledger_is '.halted==null and .gate=="wait" and (.attempts|length)==1'
+expect_count 10
 echo "PASS rearm after auth halt preserves previous reservation and cadence"
+step="changed enrollment pin halts the checks"
 reset_fixture normal
 jq '.pin[1]="1-2-3-4"' "$state/ops.json" > "$root/new"
 cp "$state/ops.json" "$root/old"
 mv "$root/new" "$state/ops.json"
-if tick;then exit 1;fi
-jq -e '.halted=="client-changed"' "$ledger" >/dev/null
+refused tick
+ledger_is '.halted=="client-changed"'
 mv "$root/old" "$state/ops.json"
-if act --enable;then exit 1;fi
+refused act --enable
 act --rearm
+step="changed client binary halts the checks"
 echo '# changed' >> "$bin"
-if tick;then exit 1;fi
-jq -e '.halted=="client-changed"' "$ledger" >/dev/null
+refused tick
+ledger_is '.halted=="client-changed"'
 act --status
-expect_count 9
-if grep -Eq "fixture-private|$account|$root" "$root/out";then exit 1;fi
-echo "PASS unadvanced cache, lost auth, inference, malformed and oversized output, account switch, timeout, changed binary, redaction"
+expect_count 10
+step="helper output is redacted"
+if grep -Eq "fixture-private|$account|$root" "$root/out";then fail "helper output carries the fixture account, path or provider text";fi
+echo "PASS unadvanced cache, lost auth, inference, malformed and oversized output, account switch, first and third silent timeout, changed binary, redaction"
 
 # The block above deliberately modified the fixture client. Restore it and enroll its new pin.
+step="rearm refuses a changed client pin"
 sed '$d' "$bin" >"$root/restored"
 chmod 700 "$root/restored"
 mv "$root/restored" "$bin"
@@ -267,58 +353,65 @@ printf '{"enabled":true,"pin":["%s","%s","2.1.353"]}\n' "$bin" "$pin" > "$state/
 # re-pin the disposable ledger as fixture setup (not an operator recovery path).
 seed 4000
 jq '.halted=null' "$ledger" >"$root/new";mv "$root/new" "$ledger"
-if act --rearm;then echo "FAIL rearm adopted a different client pin";exit 1;fi
+if act --rearm;then fail "rearm adopted a different client pin";fi
 jq --arg p "$pin" '.pin[1]=$p' "$ledger" >"$root/new";mv "$root/new" "$ledger"
 echo "PASS rearm refuses a changed client pin"
 # Explicit local request: same protected path, no CAPACITY_OPS, no caller-supplied identity.
 request() { env -i HOME="$root" PATH="$PATH" ANTHROPIC_API_KEY=fixture-private bun --no-env-file "$tool" --request "$@"; }
-launches() { wc -l < "$root/launches" | tr -d ' '; }
+step="explicit request refreshes once"
 reset_fixture normal
 before=$(launches)
 first=$(request)
-echo "$first" | jq -e '.result=="refreshed" and (.attempts24h==1)' >/dev/null
-test "$(launches)" = "$((before + 2))"
-jq -e '.gate=="none" and .halted==null and (.attempts|length)==1' "$ledger" >/dev/null
+answer_is "$first" '.result=="refreshed" and (.attempts24h==1)'
+expect_launches "$((before + 2))"
+ledger_is '.gate=="none" and .halted==null and (.attempts|length)==1'
 # Fresh evidence is reused and the repeated request neither launches nor edits the ledger.
+step="repeated request reuses fresh evidence"
 cp "$ledger" "$root/ledger-before"
 second=$(request)
-echo "$second" | jq -e '.result=="current" and (.earliestAt|type=="number")' >/dev/null
-test "$(launches)" = "$((before + 2))"
-cmp "$ledger" "$root/ledger-before"
+answer_is "$second" '.result=="current" and (.earliestAt|type=="number")'
+expect_launches "$((before + 2))"
+cmp "$ledger" "$root/ledger-before" || fail "a repeated request edited the ledger"
 # Arguments, caller identity and an extra pin are rejected before any launch.
-if request "$bin" >/dev/null 2>&1; then exit 1; fi
-test "$(launches)" = "$((before + 2))"
+step="request with a caller-supplied argument is rejected"
+if request "$bin" >/dev/null 2>&1; then fail "request accepted a caller-supplied client"; fi
+expect_launches "$((before + 2))"
 # A disabled ledger refuses truthfully and never launches.
+step="request against a disabled ledger"
 act --disable
 disabled=$(request)
-echo "$disabled" | jq -e '.result=="disabled"' >/dev/null
-test "$(launches)" = "$((before + 2))"
+answer_is "$disabled" '.result=="disabled"'
+expect_launches "$((before + 2))"
 act --enable
 # Outputs carry no account, path or provider text.
-if printf '%s\n%s\n%s' "$first" "$second" "$disabled" | grep -Eq "fixture-private|$account|$root";then exit 1;fi
+if printf '%s\n%s\n%s' "$first" "$second" "$disabled" | grep -Eq "fixture-private|$account|$root";then fail "request output carries the fixture account, path or provider text";fi
 # Backoff and the daily cap are enforced for requests as for ticks.
+step="request honours backoff"
 reset_fixture unchanged
 jq '.failures=1 | .attempts=[(now*1000|floor)-360000]' "$ledger" >"$root/new"
 mv "$root/new" "$ledger"
 waiting=$(request)
-echo "$waiting" | jq -e '.result=="waiting" and .reason=="backoff" and (.earliestAt|type=="number")' >/dev/null
+answer_is "$waiting" '.result=="waiting" and .reason=="backoff" and (.earliestAt|type=="number")'
+step="request honours the daily cap"
 reset_fixture normal
 jq --argjson now "$(date +%s)000" '.attempts=[range(150)|$now-86400000+300000*(.+1)]' "$ledger" >"$root/new"
 mv "$root/new" "$ledger"
 capped=$(request)
-echo "$capped" | jq -e '.result=="waiting" and .reason=="cap"' >/dev/null
+answer_is "$capped" '.result=="waiting" and .reason=="cap"'
 # Request waits while a client is in flight: it returns guidance and never spawns another.
+step="request while a client is in flight"
 reset_fixture hold-usage
 rm -f "$root/child" "$root/release"
 before=$(launches)
 request >"$root/held" &
 holder=$!
 for i in {1..80};do if test -s "$root/child";then break;fi;sleep .05;done
+test -s "$root/child" || fail "the fixture client never started"
 child=$(cat "$root/child")
-kill -0 "$child"
+kill -0 "$child" || fail "the fixture client is not running"
 busy=$(request)
-echo "$busy" | jq -e '.result=="in-flight" and (.guidance|test("capacity assess"))' >/dev/null
-test "$(launches)" = "$((before + 2))"
+answer_is "$busy" '.result=="in-flight" and (.guidance|test("capacity assess"))'
+expect_launches "$((before + 2))"
 touch "$root/release"
 wait "$holder" || true
 rm -f "$root/child" "$root/release"
@@ -326,27 +419,31 @@ echo "PASS explicit request refreshes, reuses fresh evidence, honours disable, b
 
 # A request's answer describes THIS request. It never repeats the ledger's earlier gate or
 # outcome, and "current" means evidence inside the 90 second horizon, not a recent attempt.
+step="request answer describes this request"
 rm -f "$root/child" "$root/release"
 reset_fixture normal
 refreshed=$(request)
-echo "$refreshed" | jq -e '.result=="refreshed" and .outcome=="refreshed" and (.earliestAt|type=="number")' >/dev/null
+answer_is "$refreshed" '.result=="refreshed" and .outcome=="refreshed" and (.earliestAt|type=="number")'
 fresh=$(request)
-echo "$fresh" | jq -e '.result=="current" and .reason=="fresh-evidence" and (.earliestAt|type=="number") and (has("gate")|not) and (has("outcome")|not)' >/dev/null
+answer_is "$fresh" '.result=="current" and .reason=="fresh-evidence" and (.earliestAt|type=="number") and (has("gate")|not) and (has("outcome")|not)'
 # Cache 150 seconds old, no attempts: inside the five minute interval but past the horizon.
+step="request with a cache past the 90 second horizon waits"
 reset_fixture normal 150
 launched=$(launches)
 stale=$(request)
-echo "$stale" | jq -e '.result=="waiting" and .reason=="interval" and (.earliestAt|type=="number") and (has("gate")|not) and (has("outcome")|not)' >/dev/null
-test "$(launches)" = "$launched"
+answer_is "$stale" '.result=="waiting" and .reason=="interval" and (.earliestAt|type=="number") and (has("gate")|not) and (has("outcome")|not)'
+expect_launches "$launched"
 # An unchanged attempt against an old cache: the follow-up waits, it does not call it current.
+step="request after an unchanged attempt waits"
 reset_fixture unchanged
 unchanged=$(request)
-echo "$unchanged" | jq -e '.result=="unchanged" and (.earliestAt|type=="number")' >/dev/null
+answer_is "$unchanged" '.result=="unchanged" and (.earliestAt|type=="number")'
 followup=$(request)
-echo "$followup" | jq -e '.result=="waiting" and .reason=="interval" and (.earliestAt|type=="number") and (has("outcome")|not)' >/dev/null
+answer_is "$followup" '.result=="waiting" and .reason=="interval" and (.earliestAt|type=="number") and (has("outcome")|not)'
 # Another client refreshed during sign-in preflight: current, with the next eligible time.
+step="request when another client refreshed during sign-in"
 reset_fixture manual
 preflight=$(request)
-echo "$preflight" | jq -e '.result=="current" and .reason=="fresh-evidence" and (.earliestAt|type=="number")' >/dev/null
-if printf '%s\n%s\n%s\n%s\n%s' "$refreshed" "$fresh" "$stale" "$unchanged" "$followup" | grep -Eq "fixture-private|$account|$root";then exit 1;fi
+answer_is "$preflight" '.result=="current" and .reason=="fresh-evidence" and (.earliestAt|type=="number")'
+if printf '%s\n%s\n%s\n%s\n%s' "$refreshed" "$fresh" "$stale" "$unchanged" "$followup" | grep -Eq "fixture-private|$account|$root";then fail "request output carries the fixture account, path or provider text";fi
 echo "PASS request reports fresh evidence, interval waits and retry times truthfully"
