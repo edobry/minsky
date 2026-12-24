@@ -122,30 +122,44 @@ export function remoteHead(fixture: PushFixture): string | null {
   }
 }
 
+export const markerDirectory = (fixture: PushFixture) =>
+  join(fixture.work, ".git", MARKER_DIRECTORY);
+
 /** The fixture's marker files, which exist only while a push is claimed. */
 export function markers(fixture: PushFixture): string[] {
-  const directory = join(fixture.work, ".git", MARKER_DIRECTORY);
+  const directory = markerDirectory(fixture);
   if (!existsSync(directory)) return [];
   return readdirSync(directory).map((name) => join(directory, name));
 }
+
+/**
+ * The marker itself, `<name>.json`. Its lock (`<name>.json.lock`) and the draft that is written in
+ * full and then put in its place (`<name>.json.<token>`) lie in the same folder.
+ */
+const isMarkerFile = (path: string) => path.endsWith(".json");
 
 function namesPush(markerPath: string): boolean {
   try {
     const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { command?: { pid?: unknown } };
     return typeof marker.command?.pid === "number";
   } catch {
-    // intentional-swallow: the lock beside the marker, or a marker that is being replaced, names
-    // no push.
+    // intentional-swallow: a marker that was removed since the folder was listed names no push.
     return false;
   }
 }
 
 /**
  * The starter of the running push has written the push's own process into the marker. A running
- * hook does not show that: the starter records the push only after it has started it.
+ * hook does not show that: the starter records the push only after it has started it. A draft
+ * does not show it either: a starter killed before the draft took the marker's place leaves a
+ * marker that names no push.
  */
+export function markerNamesPush(fixture: PushFixture): boolean {
+  return markers(fixture).filter(isMarkerFile).some(namesPush);
+}
+
 export const pushRecorded = (fixture: PushFixture) =>
-  until("the marker names the running push", () => markers(fixture).some(namesPush));
+  until("the marker names the running push", () => markerNamesPush(fixture));
 
 /** Lets every hook go, waits for its processes to end, and removes the files. */
 export async function removePushFixtures(): Promise<void> {

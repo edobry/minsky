@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "child_process";
-import { readFileSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { clockShiftSource } from "../../../../tests/clock-shift";
 import {
@@ -21,6 +21,8 @@ import {
   isAlive,
   letHooksGo,
   makePushFixture,
+  markerDirectory,
+  markerNamesPush,
   markers,
   pidsIn,
   pushRecorded,
@@ -280,4 +282,34 @@ describe("a push whose process has ended before it", () => {
     expect(states).toEqual(["in-flight", "in-flight", "landed"]);
     expect(pidsIn(fixture.hookRuns)).toHaveLength(2);
   }, 40_000);
+});
+
+// What the tests above wait for before they kill a push's starter, against files written by hand.
+describe("the check that a marker names its push", () => {
+  const MARKER = "0123456789abcdef.json";
+  const UNRECORDED = { token: "one", startedAt: "2026-01-01T00:00:00.000Z", ownerPid: 4242 };
+  const RECORDED = { ...UNRECORDED, command: { pid: 4343, startedAtMs: 0, ownGroup: true } };
+
+  async function fixtureWith(files: Record<string, object>): Promise<PushFixture> {
+    const fixture = await makePushFixture();
+    mkdirSync(markerDirectory(fixture));
+    for (const [name, content] of Object.entries(files)) {
+      writeFileSync(join(markerDirectory(fixture), name), JSON.stringify(content));
+    }
+    return fixture;
+  }
+
+  test("says no while the starter has not recorded the push", async () => {
+    expect(markerNamesPush(await fixtureWith({ [MARKER]: UNRECORDED }))).toBe(false);
+  });
+
+  test("says yes once the starter has recorded the push", async () => {
+    expect(markerNamesPush(await fixtureWith({ [MARKER]: RECORDED }))).toBe(true);
+  });
+
+  // A starter killed between writing the draft and putting it in the marker's place leaves both.
+  test("does not take a draft of the next marker for the marker", async () => {
+    const fixture = await fixtureWith({ [MARKER]: UNRECORDED, [`${MARKER}.one`]: RECORDED });
+    expect(markerNamesPush(fixture)).toBe(false);
+  });
 });
