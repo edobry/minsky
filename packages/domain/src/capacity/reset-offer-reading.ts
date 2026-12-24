@@ -374,7 +374,7 @@ export function reportResetOffers(
   now: number,
   staleAfterMs: number = RESET_OFFER_STALE_AFTER_MS
 ): ResetOfferReport {
-  const again = `Read ${USAGE_PAGE_URL} again (text only, no clicks) and pass it to capacity reset-offers.`;
+  const again = `Read ${USAGE_PAGE_URL} (text only, no clicks) and pass it to capacity reset-offers.`;
   const empty = { staleAfterMs, reading: null, lastAttempt: null, uses: [] };
   if (view === null) {
     const explanation = "The stored readings could not be opened, so unused resets are not known.";

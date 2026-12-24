@@ -82,12 +82,21 @@ When there is no `notice`, `noticeOmitted` says why:
 - Only Claude boosts are noticed. ChatGPT promotions, and boosts announced only elsewhere, are
   entered by hand as below.
 
-### Unused resets are not detected
+### Unused resets are read from the usage page, not from this Mac
 
 Claude shows the number of unused resets and their expiry only on its signed-in usage page
 (Settings, Usage). The usage figures that Claude Code keeps on this Mac had no field for them on
-2026-12-21, while an unused reset existed. So Conductor treats unused resets as unknown until the
-operator supplies them, and never infers one from a renewal or from the wording of a notice.
+2026-12-21, while an unused reset existed, and had none on 2026-12-24. Conductor never infers one
+from a renewal or from the wording of a notice.
+
+So the usage page is the source. A chat with a browser tool reads the page and passes its text to
+`capacity reset-offers`, which stores how many unused resets there are, whether each is for the
+whole week or one model, and until when. Nobody types a number. Until a reading is stored, and when
+the stored one is older than six hours, unused resets are reported as not known. See
+[Reset offers read from the usage page](conductor-capacity.md#reset-offers-read-from-the-usage-page).
+
+This reading does not record a grant for you. The grants in this file's history are still the ones
+an operator recorded and confirmed, and `capacity recommend` still plans with those.
 
 By the [help page on limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset),
 a used reset cannot be undone, the weekly limit still renews on its usual day, and unused resets are
