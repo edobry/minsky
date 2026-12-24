@@ -201,7 +201,10 @@ const paceEvent = z.union([
   z.object({
     type: z.literal("reset-use"),
     at: ms,
-    clears: resetClears,
+    // Whether a recorded reset matches the fall; its record may have been withdrawn since.
+    attributed: z.boolean(),
+    // Unknown when the fall fits both kinds of reset and no record says which.
+    clears: known(resetClears),
     sharedBefore: percent,
     sharedAfter: percent,
     fableBefore: percent,

@@ -100,7 +100,16 @@ payload:
   five-hour window over the last six hours, across its renewals.
 - **events**: what happened inside the series, oldest first. A `renewal` for each level, at the
   first reading after it, and a `reset-use` for each fall since the shared week began that was not a
-  renewal.
+  renewal. The events are a history: a use stays in them when the reset's record is confirmed
+  again, runs out or is withdrawn. `capacity recommend` names a use only until it is recorded, so
+  the two can differ, and the count in `reset.left` follows the recommendation.
+
+  Each `reset-use` says whether a recorded reset matches it (`attributed`): one of its kind that
+  existed by then, had not run out and had not been withdrawn before the fall, whatever became of
+  its record since. With none it is `false`, and the fall is an event all the same. `clears` is the
+  kind of reset, read from where the shared week ended, else from the record. It is unknown with
+  `kind-unknown` when the fall fits both kinds (Fable did nearly all the work, or its share of the
+  shared week is unknown) and no record says which; `expectedPointsBack` is then unknown as well.
 
 The payload carries numbers, times and state codes. It carries no sentence to show: the words
 belong to the page. It holds no account, subscription or binding identifier.
@@ -185,6 +194,15 @@ week, as in the promotion commands. An advertised factor is never applied to a b
   confirmation could not be read, so a use cannot be ruled out. `needsPrincipal` names a used reset
   only while a recorded reset still counts: for one that has run out there is no record left to
   correct. While the shared week cannot be read, "this week" is the last seven days.
+- A reset whose record was withdrawn is `used` as well, when this week's readings show a fall that
+  is attributed to it. `lastUsedAt` is the last such fall, `left` is 0, `recorded` is empty, and
+  `validUntil` and `confirmedAt` repeat the withdrawn record's own terms (`confirmedAt` is unknown
+  with `never-confirmed` for a record that never was). `givesBackNow` and `sharedPercentAfter` are
+  unknown with `record-withdrawn`, which is how this case is told from a reset that ran out
+  (`reset-expired`). `needsPrincipal` does not name it. With no such fall seen this week, or with
+  the week's readings unread, the state is `none` with `no-reset-recorded`, as before a reset was
+  ever recorded. When one reset ran out this week and another had its record withdrawn after a
+  use, the one that came to its end last is reported: the later of the use and of the running out.
 - `now` and the moment follow one rule, so they cannot disagree: the state is `now` exactly when
   `reset.moment.when` is `reached`, and `needsPrincipal` then names the reset. The reset is due when
   `capacity recommend` says so, or when a plan in force states a stop line under 95 and the shared

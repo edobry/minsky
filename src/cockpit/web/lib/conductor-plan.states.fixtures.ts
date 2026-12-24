@@ -82,7 +82,8 @@ function after(): Fixture {
       {
         type: "reset-use",
         at: usedAt,
-        clears: "fable",
+        attributed: true,
+        clears: K("fable"),
         sharedBefore: 64,
         sharedAfter: 18,
         fableBefore: 100,

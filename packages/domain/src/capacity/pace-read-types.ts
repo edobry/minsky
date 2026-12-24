@@ -280,7 +280,9 @@ export type ResetBlock =
        * `capacity recommend` uses, over the stored readings of the last six hours, not with the
        * paces of `levels`. `used`: the readings show a fall that looks like its use; that holds
        * for a reset that has run out since as well (`validUntil` is then past and `recorded` is
-       * empty). `missed`: it ran out this week and no such fall was seen.
+       * empty), and for one whose record was withdrawn after a use seen this week (`recorded` is
+       * empty, and `givesBackNow` and `sharedPercentAfter` are unknown with `record-withdrawn`).
+       * `missed`: it ran out this week and no such fall was seen.
        */
       readonly state: "not-yet" | "now" | "missed" | "used";
       readonly clears: Known<ResetClears>;
@@ -324,10 +326,23 @@ export type NeedsPrincipal =
     };
 
 export type PaceEvent =
+  /**
+   * A fall of the week before its renewal. It stays an event whatever became of the reset's
+   * record since: confirmed again, run out or withdrawn.
+   */
   | {
       readonly type: "reset-use";
       readonly at: number;
-      readonly clears: ResetClears;
+      /**
+       * True when a recorded reset of its kind existed by then, had not run out and had not been
+       * withdrawn before the fall, whatever its record's status is now. False: no record matches.
+       */
+      readonly attributed: boolean;
+      /**
+       * Which reset it was, by where the shared week ended, else by the record it is attributed
+       * to. Unknown (`kind-unknown`) when the fall fits both kinds and no record says which.
+       */
+      readonly clears: Known<ResetClears>;
       readonly sharedBefore: number;
       readonly sharedAfter: number;
       readonly fableBefore: number;
@@ -368,7 +383,8 @@ export interface PaceRead {
   readonly series: readonly PaceSeries[];
   /**
    * Oldest first, and inside the series: a `renewal` at the first reading after it, for each
-   * level; a `reset-use` since the shared week began.
+   * level; a `reset-use` for every fall since the shared week began that was not a renewal,
+   * whether or not a recorded reset still counts.
    */
   readonly events: readonly PaceEvent[];
 }
