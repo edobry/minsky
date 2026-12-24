@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "child_process";
-import { readFileSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { clockShiftSource } from "../../../../tests/clock-shift";
 import {
@@ -21,8 +21,11 @@ import {
   isAlive,
   letHooksGo,
   makePushFixture,
+  markerDirectory,
+  markerNamesPush,
   markers,
   pidsIn,
+  pushRecorded,
   remoteHead,
   removePushFixtures,
   survivors,
@@ -58,6 +61,20 @@ function pushInOtherProcess(fixture: PushFixture, startAtMs = 0) {
     });
   });
   return { child, result };
+}
+
+/**
+ * A push in another process that may be killed now: its hook runs, and the marker names it.
+ *
+ * The hook alone is too early. The starter writes the push into the marker after it has started
+ * it, and killed before that it leaves a marker that names no push. The next push is then not
+ * refused: it starts a second run, whose hook waits for the test that waits for the push.
+ */
+async function runningPushInOtherProcess(fixture: PushFixture) {
+  const other = pushInOtherProcess(fixture);
+  await hookRunning(fixture);
+  await pushRecorded(fixture);
+  return other;
 }
 
 const push = (fixture: PushFixture, config: PushWithConfirmationConfig = {}) =>
@@ -200,8 +217,7 @@ describe("a second push of the same branch", () => {
 describe("a push whose process has ended before it", () => {
   test("goes on and lands, and the next push is told about it", async () => {
     const fixture = await makePushFixture();
-    const other = pushInOtherProcess(fixture);
-    await hookRunning(fixture);
+    const other = await runningPushInOtherProcess(fixture);
 
     other.child.kill("SIGKILL");
     expect(await other.result).toBeNull();
@@ -223,8 +239,7 @@ describe("a push whose process has ended before it", () => {
 
   test("is stopped by the next push when it is past its limit", async () => {
     const fixture = await makePushFixture();
-    const other = pushInOtherProcess(fixture);
-    await hookRunning(fixture);
+    const other = await runningPushInOtherProcess(fixture);
     other.child.kill("SIGKILL");
     await other.result;
     const [marker] = markers(fixture);
@@ -267,4 +282,34 @@ describe("a push whose process has ended before it", () => {
     expect(states).toEqual(["in-flight", "in-flight", "landed"]);
     expect(pidsIn(fixture.hookRuns)).toHaveLength(2);
   }, 40_000);
+});
+
+// What the tests above wait for before they kill a push's starter, against files written by hand.
+describe("the check that a marker names its push", () => {
+  const MARKER = "0123456789abcdef.json";
+  const UNRECORDED = { token: "one", startedAt: "2026-01-01T00:00:00.000Z", ownerPid: 4242 };
+  const RECORDED = { ...UNRECORDED, command: { pid: 4343, startedAtMs: 0, ownGroup: true } };
+
+  async function fixtureWith(files: Record<string, object>): Promise<PushFixture> {
+    const fixture = await makePushFixture();
+    mkdirSync(markerDirectory(fixture));
+    for (const [name, content] of Object.entries(files)) {
+      writeFileSync(join(markerDirectory(fixture), name), JSON.stringify(content));
+    }
+    return fixture;
+  }
+
+  test("says no while the starter has not recorded the push", async () => {
+    expect(markerNamesPush(await fixtureWith({ [MARKER]: UNRECORDED }))).toBe(false);
+  });
+
+  test("says yes once the starter has recorded the push", async () => {
+    expect(markerNamesPush(await fixtureWith({ [MARKER]: RECORDED }))).toBe(true);
+  });
+
+  // A starter killed between writing the draft and putting it in the marker's place leaves both.
+  test("does not take a draft of the next marker for the marker", async () => {
+    const fixture = await fixtureWith({ [MARKER]: UNRECORDED, [`${MARKER}.one`]: RECORDED });
+    expect(markerNamesPush(fixture)).toBe(false);
+  });
 });
