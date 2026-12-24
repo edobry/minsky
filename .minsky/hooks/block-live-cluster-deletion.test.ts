@@ -121,6 +121,13 @@ const REFUSED: readonly string[] = [
   "find . -maxdepth 0 -exec docker rm -f local-minsky \\;",
   'bash <<< "minikube delete --all"',
   'x="$(docker rm -f local-minsky)"',
+  // second review: a substitution inside double quotes runs
+  'out="$(docker system prune -af)"',
+  'x="$(minikube delete)"',
+  'sh -c "x=\\"$(minikube delete)\\""',
+  'echo "done: `minikube delete --all`"',
+  'gh pr create --body "$(docker rm -f local-minsky)"',
+  'docker rm -f "$(docker ps -aq)"',
 ];
 
 const ALLOWED: readonly string[] = [
@@ -185,6 +192,14 @@ const ALLOWED: readonly string[] = [
   'git commit -m "refuse docker rm local-minsky"',
   'grep -rn "minikube delete --all" docs | head',
   "which minikube docker",
+  // second review: texts for gh and minsky, and an option's value
+  'gh pr create --title "refuse docker rm local-minsky"',
+  'minsky tasks create --title "refuse minikube delete --all"',
+  'bun run src/cli.ts tasks create --title "refuse minikube delete --all"',
+  "echo 'not run: $(minikube delete)'",
+  'x="$(minikube profile list)"',
+  "kubectl --context minikube delete pods --all",
+  "kubectl --context=minikube delete pods --all",
 ];
 
 describe("findLiveClusterDeletion", () => {

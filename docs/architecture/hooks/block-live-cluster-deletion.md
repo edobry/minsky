@@ -24,16 +24,19 @@ calls it an "invalid profile" and prints the command that deletes it. That advic
   or `minsky-backup`), or of `backup.compose.yaml` with no project named.
 
 The command may stand behind a path, `sudo`, `env`, `time`, `timeout`, `nohup`, `nice`, `exec`,
-`command`, an environment assignment, `sh -c`, `eval`, `xargs`, or anywhere in a chain.
+`command`, an environment assignment, `sh -c`, `eval`, `xargs`, inside `$(...)` or backticks (also in double quotes), or anywhere in a
+chain.
 
 Behind that exact reading stands one backstop. A command of the line whose program is neither
 Minikube nor Docker is also refused when it has
 `minikube` with `delete`, or `docker` with `rm`, `remove`, `stop`, `kill`, `down` or `prune`,
-together with a protected name or `--all`, outside single quotes. `echo`, `printf`, `grep`, `rg`
-and `git` are left out of it. This catches, for example, `ssh`, `su -c`, `find -exec` and a wrapper
-the exact reading does not know. It also refuses a double-quoted text that quotes such a
-command under another program (`gh`, the `minsky` command line, `python3 -c`). Put it in single
-quotes or in a file.
+together with a protected name or `--all`, outside single quotes. The word `minikube` or `docker`
+must be one that could be calling the program, not the value of an option such as `--context`.
+`echo`, `printf`, `grep`, `rg`, `git`, `gh` and the `minsky` command line (also
+`bun run src/cli.ts`) are left out, because their arguments are text. This catches, for example,
+`ssh`, `su -c`, `find -exec` and a wrapper the exact reading does not know. It also refuses a
+double-quoted text that quotes such a command under another program (`python3 -c`). Put it in
+single quotes or in a file.
 
 Allowed: `minikube delete -p <another name>`, reading commands, the cluster's name inside a text,
 a search or a commit message, and `bun deploy/minikube/install.ts remove` or `handback`, which are
@@ -52,8 +55,7 @@ It reads the command text only.
   when the text is in single quotes or names nothing protected and no `--all`, as a bare
   `minikube delete` does.
 - A shell text passed on by a pipe (`echo '...' | sh`).
-- A substitution inside the double quotes of `echo`, `printf`, `grep`, `rg` or `git`, or inside an
-  unquoted here-document.
+- A substitution inside an unquoted here-document, or nested more than four deep.
 - A program name held in a variable, or a shell alias.
 - A container or volume given to Docker as a variable, an id, or a list on standard input.
 - Other ways to lose the data: `kubectl delete`, `minikube stop`, `minikube ssh`, `minikube kubectl`,

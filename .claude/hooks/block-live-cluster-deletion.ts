@@ -320,13 +320,88 @@ function payloadOf(program: string, words: readonly string[]): string | null {
 }
 
 /** Programs whose arguments are text: they print it, search for it or commit it. */
-const TEXT_ONLY_PROGRAMS: ReadonlySet<string> = new Set(["echo", "printf", "grep", "rg", "git"]);
+const TEXT_ONLY_PROGRAMS: ReadonlySet<string> = new Set([
+  "echo",
+  "printf",
+  "grep",
+  "rg",
+  "git",
+  "gh",
+  "minsky",
+]);
 
 const PROTECTED_NAME = new RegExp(
   `(?<![\\w.-])(?:${CLUSTER}(?:-backup[\\w.-]*)?|minsky-backup[_-][\\w.-]+|` +
     `${OLD_DATABASES.join("|")})(?![\\w./-])`
 );
 const EVERYTHING = /(?<!\S)--all(?:=true)?(?!\S)/;
+
+/** Whether the arguments of this command are only text. */
+function takesText(program: string, words: readonly string[]): boolean {
+  if (TEXT_ONLY_PROGRAMS.has(program)) return true;
+  // Minsky's command line run from source.
+  const script = words.slice(programAt(words).start + 1).find((w) => w !== "run" && !/^-/.test(w));
+  return program === "bun" && (script ?? "").endsWith("src/cli.ts");
+}
+
+/** Options whose value may be a cluster or a host called `minikube` or `docker`. */
+const NAMING_OPTIONS: ReadonlySet<string> = new Set(
+  (
+    "--context --kube-context --cluster --profile --namespace --name --network --driver " +
+    "--kubeconfig --user -n -p"
+  ).split(" ")
+);
+
+/** Whether a word of the text could be `program` being called, not an option's value. */
+function couldCall(text: string, program: string): boolean {
+  const words = text.split(/\s+/);
+  return words.some(
+    (word, i) =>
+      !word.startsWith("-") &&
+      word.slice(word.lastIndexOf("/") + 1) === program &&
+      !NAMING_OPTIONS.has(words[i - 1] ?? "")
+  );
+}
+
+/**
+ * The commands inside `$(…)` and backticks, which the shell runs also within
+ * double quotes. Only the outermost ones: the caller reads each in turn.
+ */
+function substitutions(text: string): string[] {
+  const found: string[] = [];
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (ch === "\\") i++;
+    else if (ch === '"') quoted = !quoted;
+    else if (ch === "'" && !quoted) {
+      const close = text.indexOf("'", i + 1);
+      i = close === -1 ? text.length : close;
+    } else if (ch === "`" || (ch === "$" && text.charAt(i + 1) === "(")) {
+      const open = ch === "`" ? i + 1 : i + 2;
+      const close = closingAt(text, open, ch === "`" ? "`" : ")");
+      found.push(text.slice(open, close));
+      i = close;
+    }
+  }
+  return found;
+}
+
+/** Where the substitution opened before `from` closes, or the end of the text. */
+function closingAt(text: string, from: number, closer: "`" | ")"): number {
+  let depth = 0;
+  let quote = "";
+  for (let i = from; i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (ch === "\\" && quote !== "'") i++;
+    else if (quote) quote = ch === quote ? "" : quote;
+    else if (ch === closer && depth === 0) return i;
+    else if (closer === ")" && (ch === '"' || ch === "'")) quote = ch;
+    else if (closer === ")" && ch === "(") depth++;
+    else if (closer === ")" && ch === ")") depth--;
+  }
+  return text.length;
+}
 
 /** A segment without what stands in single quotes. Double quotes become blanks. */
 function outsideSingleQuotes(segment: string): string {
@@ -344,11 +419,12 @@ function carriesDeletion(segment: string): boolean {
   const words = shellWords(segment);
   const { program } = programAt(words);
   // A shell's own payload is read by itself.
-  if (TEXT_ONLY_PROGRAMS.has(program) || payloadOf(program, words) !== null) return false;
+  if (takesText(program, words) || payloadOf(program, words) !== null) return false;
   const text = outsideSingleQuotes(segment);
   const has = (word: string) => new RegExp(`(?<![\\w.-])(?:${word})(?![\\w./-])`).test(text);
   const deletes =
-    (has("minikube") && has("delete")) || (has("docker") && has("rm|remove|stop|kill|down|prune"));
+    (couldCall(text, "minikube") && has("delete")) ||
+    (couldCall(text, "docker") && has("rm|remove|stop|kill|down|prune"));
   return deletes && (PROTECTED_NAME.test(text) || EVERYTHING.test(text));
 }
 
@@ -356,7 +432,12 @@ function carriesDeletion(segment: string): boolean {
 export function findLiveClusterDeletion(command: string, depth = 0): ClusterDeletion | null {
   const text = commandText(command);
   const calls = invocations(text);
-  const everyContainerListed = calls.some(listsEveryContainer);
+  const inner = depth < MAX_NESTING ? substitutions(text) : [];
+  const everyContainerListed = [...calls, ...inner.flatMap(invocations)].some(listsEveryContainer);
+  for (const substitution of inner) {
+    const nested = findLiveClusterDeletion(substitution, depth + 1);
+    if (nested) return nested;
+  }
   // What the exact reading has judged, so that the backstop does not judge it again.
   const read = new Set<string>();
   for (const call of calls) {
