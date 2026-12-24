@@ -1,6 +1,6 @@
 name: Bundle Boot Smoke
 
-# Builds the production bundle once and runs five checks against that build,
+# Builds the production bundle once and runs its checks against that build,
 # each as its own named step (mt#5781). Until then each check was a workflow
 # that repeated the same install and build, about 45s of setup for a check of a
 # few seconds, and a push queued behind its own jobs.
@@ -10,6 +10,9 @@ name: Bundle Boot Smoke
 #   cold-start-cockpit-web  can an installed copy serve the cockpit? (mt#3611)
 #   cold-start-migrate      can the bundle migrate an empty database? (mt#2369)
 #   npm-pack-install-smoke  can a user INSTALL and run what we PUBLISH? (mt#3949)
+#   rebuild-keeps-serving   does a rebuild leave what is served complete? (mt#5975)
+#   tasks list              does a command read the migrated database? (mt#6133)
+#   no cluster tool called  does all of it work without Docker or kubectl? (mt#6133)
 #
 # Source-tree tests cannot answer any of these: they need the built artifact.
 #
