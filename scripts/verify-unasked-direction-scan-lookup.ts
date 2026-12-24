@@ -50,8 +50,15 @@ import { mkdtempSync, mkdirSync, existsSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { safeTruncate } from "../src/utils/safe-truncate";
+import { ensureGenerated } from "./lib/ensure-generated";
 
 const RUN_E2E = process.argv.includes("--e2e");
+// Before any database use: the end of this run spawns a generated hook.
+// The hook of the checkout this script is in, wherever it is started from.
+const CHECKOUT = new URL("..", import.meta.url).pathname;
+const HOOK_FILE = ".claude/hooks/post-merge-unasked-direction-scan.ts";
+const HOOK = `${CHECKOUT}${HOOK_FILE}`;
+if (RUN_E2E) ensureGenerated(CHECKOUT, [HOOK_FILE]);
 
 interface Step {
   name: string;
@@ -201,7 +208,7 @@ if (RUN_E2E && !failed) {
   try {
     const e2ePayload = { ...payload, cwd: scratchRoot };
 
-    const proc = Bun.spawn(["bun", ".claude/hooks/post-merge-unasked-direction-scan.ts"], {
+    const proc = Bun.spawn(["bun", HOOK], {
       // Async `spawn` (not `spawnSync`) because this Bun typings version does
       // not allow piping a payload into the sync variant's stdin.
       stdin: new Blob([JSON.stringify(e2ePayload)]),

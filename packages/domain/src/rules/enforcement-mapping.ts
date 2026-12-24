@@ -601,6 +601,24 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
     ],
   },
   {
+    id: "live-cluster-deletion-guard",
+    backs: { rules: ["operational-safety-dry-run-first"] },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[Bash|mcp__minsky__session_exec|mcp__terminal__run_in_terminal|Monitor]: block-live-cluster-deletion (a guard of dispatch-pretooluse.ts)",
+        description:
+          "Denies a command that deletes the cluster local-minsky or all clusters, a minikube delete without a profile, removing or stopping the cluster's, the backup's or the old database containers and volumes, the system, volume and container prunes, and stopping the backup's compose project",
+        enforces: "refuses a command that would delete the live cluster or its data",
+        notCovered:
+          "only the command text is read: a script that calls minikube or docker itself, a name held in a variable given to docker, kubectl commands and a person's own terminal are not checked",
+        configPath: ".claude/hooks/dispatch-pretooluse.ts",
+        dispatcherGuard: "block-live-cluster-deletion",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+  {
     id: "guessed-workspace-path-guard",
     backs: { rules: ["sequence-dependent-tool-calls"] },
     mechanisms: [
@@ -762,6 +780,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
     configPath: ".claude/hooks/pr-wait-by-timer.ts",
     reason:
       "mt#6293 timer-wait observer: a PostToolUse advisory and record when a pull request wait is done with a sleep or a tiny timeout; no permission decision, fail-open (hook-observers.mdc)",
+  },
+  {
+    configPath: ".claude/hooks/new-repository-branch-protection.ts",
+    reason:
+      "mt#6327 new-repository observer: a PostToolUse advisory naming the command that previews and applies the default-branch standard after a repository is created; no permission decision, fail-open (hook-observers.mdc)",
   },
   {
     configPath: ".claude/hooks/verify-subagent-model.ts",

@@ -687,9 +687,16 @@ async function assembleWindowedSessionContextSnapshot(
   // further back to backfill. That is a real difference and an acceptable one —
   // the caller asked for AT MOST `limit`, `oldestTurnIndex` still says exactly
   // where the page ends, and paging is unaffected. It is also rare in practice:
-  // `agent_transcripts.transcript` holds only user/assistant lines (attachments
-  // live in their own table), which is why the ETag's `jsonb_array_length` and
-  // the renderable count agree at 2,236 on this conversation.
+  // `agent_transcripts.transcript` holds user/assistant lines (attachments live
+  // in their own table), which is why the ETag's `jsonb_array_length` and the
+  // renderable count agreed at 2,236 on the conversation this was measured on.
+  // Since mt#5947 it also holds the messages the principal typed while the chat
+  // worked, as `attachment` lines of type `queued_command`. `turnLineToBlock`
+  // renders no block for those: the view shows them, as before, from their rows
+  // in `agent_transcript_attachments`, and a second block would show them twice.
+  // So a page is one shorter per such message in it, and `jsonb_array_length`
+  // exceeds the renderable count by their number. `totalTurns` and the ETag are
+  // both that length and both raw positions, so paging and the two still agree.
   const [rowsWindow, snapshotStructure, spawnChildrenByToolUseId, spawnParent, workerLaunch] =
     await Promise.all([
       db.execute<WindowedQueryRow>(sql`

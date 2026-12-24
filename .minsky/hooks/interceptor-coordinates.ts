@@ -378,6 +378,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ],
   ["block-bulk-process-kill", structuralGate],
   ["block-concurrent-bulk-mutation", structuralGate],
+  ["block-live-cluster-deletion", structuralGate],
   ["block-secret-file-read", structuralGate],
   ["build-claim-injection-detector", lexicalRecorder],
   [
@@ -641,6 +642,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // family's other hybrid.
   ["turn-end-stale-state-assertion-scan", lexicalRecorder],
   ["turn-end-own-work-check", structuralRecorder],
+  [
+    "turn-end-unwaited-ask-check",
+    {
+      interventions: [injectAgent, recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Keyed on the ask table and the Stop input's running commands; the chat's words play no part.",
+    },
+  ],
   ["turn-end-unescalated-incident-scan", lexicalDetector],
   ["turn-end-untaken-action-scan", lexicalDetector],
   [
@@ -765,6 +775,13 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       ...structuralInjector,
       interventions: [injectAgent, recordReview],
       note: "Reads tool-call state only (the command's sleep length, the wait's timeout and end state, which pull request tools ran), so it has no paraphrase axis.",
+    },
+  ],
+  [
+    "new-repository-branch-protection",
+    {
+      ...structuralInjector,
+      note: "Reads tool-call state only (the tool's name, its arguments, and the repository address in its result), so it has no paraphrase axis.",
     },
   ],
   [

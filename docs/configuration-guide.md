@@ -373,6 +373,23 @@ Not handled yet: a move made while no server was running (the next server takes 
 as its start and compiles nothing); a move after which no tool call arrives; a checkout other
 than the one the server runs from; a source file edited without a new commit.
 
+### What reads a generated folder that is not there
+
+These readers start no compile. In a checkout whose generated files are missing, or written in
+part as far as the table below says each can tell, each says so or reads the hand-written sources.
+The command that writes the files is
+`minsky compile` (in a Minsky source checkout: `bun run src/cli.ts compile`).
+
+| Reader                                 | Without the generated files                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `config doctor`, rule checks           | A warning when a guard dispatcher is registered and its table could not be read whole: `.claude/hooks/registry.ts` is missing, or a list it spreads in comes from a file that is missing or does not hold the list. The warning names the file, says the guards were not compared, and does not say that no hook is missing. A guard the table names itself still counts as registered. |
+| `config doctor`, compiled outputs      | A warning for each output folder the compile would write and that is absent, even if the compile check reports no stale target and whether or not a harness is recorded: `.claude/rules`, `.claude/skills` or `.cursor/rules`, when its compile target runs in the project and its source folder holds a rule file or a skill. A folder whose target does not run here is not expected. |
+| A worker prompt that embeds skill text | The prompt and the result's `skillsNotEmbedded` name the agent definition or skill file that was not read: a file that is missing, has no complete header block, or (a skill) has no text after it. The skills are then named only. A file cut off inside its text is not detected.                                                                                                     |
+| `behaviors status`                     | "is not there" for a generated file is followed by the command. For a guard of a registered dispatcher whose table could not be read whole, the client shows `table not found` with the file and the command, and the command exits 1, as it does when it cannot load a behavior file.                                                                                                  |
+| The knowledge-acquisition hook         | Reads a skill's description from `.minsky/skills/<name>/SKILL.md`. A skill written as `skill.ts` has no description until a compile has run: it is matched on its name alone, and the hook's calibration record names it under `unknownSkillDescriptions`.                                                                                                                              |
+| The skill-staleness hook               | Watches `.minsky/skills` and `.minsky/agents` in place of `.claude/skills` and `.claude/agents`. When a generated folder appears or goes away between two turns, that folder alone takes a new baseline; a change in any other watched folder in the same turn is still reported.                                                                                                       |
+| The post-merge pull hook               | Its "run this hook again" instruction names the compile first when `.claude/hooks` lacks the hook or `types.ts`.                                                                                                                                                                                                                                                                        |
+
 ## Task Backend Configuration
 
 ### `tasks.githubBackend.enabled` (default: `false`)

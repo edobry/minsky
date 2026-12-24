@@ -11,7 +11,6 @@
 import { useEffect } from "react";
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
-import { PendingButton } from "../components/PendingButton";
 import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
 import { ErrorState } from "../components/ErrorState";
 import { cn } from "../lib/utils";
@@ -297,17 +296,13 @@ export function composeResolvePayload(
   };
 }
 
-/** The three things an operator can do to an open ask. */
-export type AskActionKind = "resolve" | "defer" | "escalate";
-
 /**
- * An action on an ask that did not succeed (mt#6051). It carries which action it
- * was and the HTTP status the server answered with. No status means no reply
- * came back, so the server may or may not have acted.
+ * An answer to an ask that did not go through (mt#6051). It carries the HTTP
+ * status the server answered with. No status means no reply came back, so the
+ * server may or may not have recorded the answer.
  */
 export class AskActionError extends Error {
   constructor(
-    readonly action: AskActionKind,
     message: string,
     readonly status?: number
   ) {
@@ -330,71 +325,65 @@ export function mayHaveBeenRecorded(error: unknown): boolean {
   return isReplyLost(error) || (error instanceof AskActionError && error.status === 409);
 }
 
-const FAILURE_WORDS: Record<AskActionKind, { refused: string; noReply: string }> = {
-  resolve: {
-    refused: "Your response was not saved",
-    noReply: "It is not known whether your response was saved",
-  },
-  defer: {
-    refused: "The question was not deferred",
-    noReply: "It is not known whether the question was deferred",
-  },
-  escalate: {
-    refused: "The question was not escalated",
-    noReply: "It is not known whether the question was escalated",
-  },
-};
+/** What the status line says while an answer is on the wire. */
+export const SAVING_ANSWER_WORDS = "Saving your response…";
 
-/** A failed action in words, one wording for the detail page and the list. */
+/**
+ * The terminal command that answers an ask in words, with the ask's own id in
+ * it. The id is quoted so that the `#` of a short id is never read by a shell
+ * as the start of a comment.
+ */
+function RespondCommand({ ask }: { ask: Pick<AskItem, "id" | "shortId"> }) {
+  return (
+    <code className="mt-1 block font-mono not-italic [overflow-wrap:anywhere]">
+      minsky tools asks respond &apos;{ask.shortId ?? ask.id}&apos;{" "}
+      {/* Kept in one piece: a line could otherwise break right after the two hyphens. */}
+      <span className="whitespace-nowrap">--message</span> &quot;your answer&quot;
+    </code>
+  );
+}
+
+/** A failed answer in words, one wording for the detail page and the list. */
 export function AskActionFailure({ error, className }: { error: unknown; className?: string }) {
-  const words = FAILURE_WORDS[error instanceof AskActionError ? error.action : "resolve"];
   return (
     <ErrorState
-      prefix={isReplyLost(error) ? words.noReply : words.refused}
+      prefix={
+        isReplyLost(error)
+          ? "It is not known whether your response was saved"
+          : "Your response was not saved"
+      }
       error={error}
       className={cn("[overflow-wrap:anywhere]", className)}
     />
   );
 }
 
-async function postAction(action: AskActionKind, id: string, body: unknown = {}): Promise<void> {
+export async function resolveAsk(id: string, payload: unknown): Promise<void> {
   let res: Response;
   try {
-    res = await fetch(`/api/asks/${id}/${action}`, {
+    res = await fetch(`/api/asks/${id}/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
     });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    throw new AskActionError(action, `no reply from the server (${detail})`);
+    throw new AskActionError(`no reply from the server (${detail})`);
   }
   if (!res.ok) {
     // The connection can drop after the status arrives. The status still counts.
     const detail = await readErrorBody(res).catch(() => "the error text did not arrive");
-    throw new AskActionError(action, `${action} failed (${res.status}): ${detail}`, res.status);
+    throw new AskActionError(`resolve failed (${res.status}): ${detail}`, res.status);
   }
-}
-
-export async function resolveAsk(id: string, payload: unknown): Promise<void> {
-  await postAction("resolve", id, payload);
-}
-
-export async function deferAsk(id: string): Promise<void> {
-  await postAction("defer", id);
-}
-
-export async function escalateAsk(id: string): Promise<void> {
-  await postAction("escalate", id);
 }
 
 /**
  * The operator-readable half of an error response (mt#4503).
  *
- * These three throws used to interpolate `res.text()` directly, which was
- * invisible while nothing rendered them. Now that a failure is shown in the ask
- * panel, the raw body IS the message the principal reads — and every one of
- * these endpoints answers `{"error": "..."}`, so the un-parsed form put
+ * The throw above used to interpolate `res.text()` directly, which was
+ * invisible while nothing rendered it. Now that a failure is shown in the ask
+ * panel, the raw body IS the message the principal reads — and the
+ * endpoint answers `{"error": "..."}`, so the un-parsed form put
  * `{"error":"respondAndCloseAsk: Ask is in \"closed\" state"}`, escaped quotes
  * and all, in front of them. Verified in a real browser against the running
  * daemon before this was added.
@@ -513,7 +502,7 @@ interface AskDetailBaseProps {
 }
 
 /**
- * Which control the operator clicked, for as long as its request is in flight
+ * Which answer the operator sent, for as long as its request is in flight
  * (mt#4503).
  *
  * This replaced a bare `resolving: boolean`, and the reason is the whole point
@@ -523,44 +512,21 @@ interface AskDetailBaseProps {
  * operator is choosing between — "did my click land on the one I meant?" is
  * precisely the question the old shape could not answer.
  */
-export type AskActionInFlight =
-  | { kind: "resolve"; optionLetter: string }
-  | { kind: "defer" }
-  | { kind: "escalate" };
+export type AskActionInFlight = { optionLetter: string };
 
 /** True when `acting` is this specific option's resolve. */
 export function isResolvingOption(
   acting: AskActionInFlight | null | undefined,
   optionLetter: string
 ): boolean {
-  return acting?.kind === "resolve" && acting.optionLetter === optionLetter;
-}
-
-/**
- * Plain words for the `role="status"` line rendered beside an acting control.
- *
- * The spinner carries WHICH; this carries WHAT, and it is what a screen reader
- * actually announces — `PendingButton`'s spinner is `aria-hidden` precisely so
- * this is the single announcement rather than one of three.
- */
-export function describeActionInFlight(acting: AskActionInFlight): string {
-  switch (acting.kind) {
-    case "resolve":
-      return "Saving your response…";
-    case "defer":
-      return "Deferring…";
-    case "escalate":
-      return "Escalating…";
-  }
+  return acting?.optionLetter === optionLetter;
 }
 
 /** Actionable presentation — the ask is still open and the operator can settle it. */
 interface AskDetailActionableProps extends AskDetailBaseProps {
   readOnly?: false;
   onResolve: (ask: AskItem, optionLetter: string) => void;
-  onDefer: (ask: AskItem) => void;
-  onEscalate: (ask: AskItem) => void;
-  /** The control whose request is in flight, or null when idle. */
+  /** The answer whose request is in flight, or null when idle. */
   acting: AskActionInFlight | null;
   /**
    * The last action's failure, when it failed.
@@ -606,13 +572,16 @@ export type AskDetailProps = AskDetailActionableProps | AskDetailReadOnlyProps;
  */
 function AskActionStatus({ acting, error }: { acting: AskActionInFlight | null; error?: unknown }) {
   if (acting !== null) {
+    // The spinner carries WHICH answer; this line carries WHAT is happening, and
+    // it is what a screen reader announces: `PendingButton`'s spinner is
+    // `aria-hidden` so that this is the single announcement.
     return (
       <p
         role="status"
         className="pt-1.5 text-xs text-muted-foreground"
         data-testid="ask-action-status"
       >
-        {describeActionInFlight(acting)}
+        {SAVING_ANSWER_WORDS}
       </p>
     );
   }
@@ -665,10 +634,11 @@ export function AskDetail(props: AskDetailProps) {
    */
   const appGrantRequest = readAppGrantRequest(ask);
 
+  // An empty list of options is the same as none: an approval or a review then
+  // gets the two default answers, as it does in the Asks list.
+  const hasOwnOptions = ask.options !== undefined && ask.options.length > 0;
   const hasOptions =
-    (ask.options && ask.options.length > 0) ||
-    ask.kind === "authorization.approve" ||
-    ask.kind === "quality.review";
+    hasOwnOptions || ask.kind === "authorization.approve" || ask.kind === "quality.review";
 
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const defaultLabels = defaultOptionLabels(ask.kind);
@@ -680,7 +650,7 @@ export function AskDetail(props: AskDetailProps) {
     ? 0
     : appGrantRequest
       ? 0
-      : ask.options
+      : ask.options && hasOwnOptions
         ? Math.min(ask.options.length, letters.length)
         : hasOptions
           ? 2
@@ -862,7 +832,7 @@ export function AskDetail(props: AskDetailProps) {
               </div>
             )}
 
-            {!ask.options && ask.kind === "authorization.approve" && !credentialRequest && (
+            {!hasOwnOptions && ask.kind === "authorization.approve" && !credentialRequest && (
               <div className="text-sm text-muted-foreground">
                 <p>
                   A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
@@ -900,7 +870,7 @@ export function AskDetail(props: AskDetailProps) {
                 onDecline={() => actions.onResolve(ask, "B")}
               />
             )}
-            {!ask.options && ask.kind === "quality.review" && (
+            {!hasOwnOptions && ask.kind === "quality.review" && (
               <div className="text-sm text-muted-foreground">
                 <p>
                   A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
@@ -928,31 +898,18 @@ export function AskDetail(props: AskDetailProps) {
                 busy={actions.acting !== null}
                 sending={pendingChoice !== null && isResolvingOption(actions.acting, pendingChoice)}
                 sendClassName="pt-1"
-                layout={(group) => (
-                  <div className="flex flex-wrap items-center gap-2 pt-2">
-                    {optionCount > 0 && group}
-                    <PendingButton
-                      variant="outline"
-                      size="sm"
-                      pending={actions.acting?.kind === "defer"}
-                      disabled={actions.acting !== null}
-                      onClick={() => actions.onDefer(ask)}
-                      className="text-muted-foreground"
+                // A credential or App-grant request has no lettered answers:
+                // its own panel above is the control, so no row is rendered.
+                layout={(group) =>
+                  optionCount > 0 ? (
+                    <div
+                      data-testid="ask-answer-row"
+                      className="flex flex-wrap items-center gap-2 pt-2"
                     >
-                      Defer
-                    </PendingButton>
-                    <PendingButton
-                      variant="outline"
-                      size="sm"
-                      pending={actions.acting?.kind === "escalate"}
-                      disabled={actions.acting !== null}
-                      onClick={() => actions.onEscalate(ask)}
-                      className="text-muted-foreground"
-                    >
-                      Escalate
-                    </PendingButton>
-                  </div>
-                )}
+                      {group}
+                    </div>
+                  ) : null
+                }
               >
                 {(actions.acting !== null || actions.actionError != null) && (
                   <AskActionStatus acting={actions.acting} error={actions.actionError} />
@@ -964,31 +921,10 @@ export function AskDetail(props: AskDetailProps) {
 
         {!hasOptions && actions && (
           <>
-            <div className="flex flex-wrap gap-2 pt-2">
-              <PendingButton
-                variant="outline"
-                size="sm"
-                pending={actions.acting?.kind === "defer"}
-                disabled={actions.acting !== null}
-                onClick={() => actions.onDefer(ask)}
-                className="text-muted-foreground"
-              >
-                Defer
-              </PendingButton>
-              <PendingButton
-                variant="outline"
-                size="sm"
-                pending={actions.acting?.kind === "escalate"}
-                disabled={actions.acting !== null}
-                onClick={() => actions.onEscalate(ask)}
-                className="text-muted-foreground"
-              >
-                Escalate
-              </PendingButton>
-              <p className="text-xs text-muted-foreground italic self-center">
-                No response options — defer/escalate or resolve via CLI.
-              </p>
-            </div>
+            <p data-testid="ask-no-options" className="pt-2 text-xs italic text-muted-foreground">
+              No response options — answer in words from a terminal:
+              <RespondCommand ask={ask} />
+            </p>
             <AskActionStatus acting={actions.acting} error={actions.actionError} />
           </>
         )}

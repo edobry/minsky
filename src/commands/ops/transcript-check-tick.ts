@@ -95,6 +95,8 @@ export interface TranscriptCheckResult {
   findings: string[];
   /** Parts that could not run. Each is among the findings too. */
   failures: string[];
+  /** The error behind the failed comparison with the database, when that failed. */
+  failureCause?: unknown;
   compared: ChatComparison[];
   /**
    * Sampled chats whose last ingest failed, with the lines that are missing or left out.
@@ -297,6 +299,7 @@ export async function checkTranscripts(
     result.failures.push(
       `The chat files could not be compared with the database: ${getLoggableErrorSummary(err)}.`
     );
+    result.failureCause = err;
   }
 
   if (result.findings.length + result.failures.length > 0) {
@@ -387,6 +390,9 @@ export async function transcriptCheckOpsTick(
   });
   // A check that could not run must not look like one that found nothing.
   if (result.failures.length > 0) {
-    throw new Error(`transcript_check: ${result.failures.join(" ")}`);
+    // The cause lets the host tell a database that was away from a finding of this check.
+    throw new Error(`transcript_check: ${result.failures.join(" ")}`, {
+      cause: result.failureCause,
+    });
   }
 }

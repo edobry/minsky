@@ -101,17 +101,13 @@ export function groupAsks(asks: AskItem[], now: number = Date.now()): AskGroup[]
 /**
  * The default inline action set for an ask, mirroring AskPage's resolve
  * payload contract (mt#1147 / mt#2615): explicit options render as their own
- * buttons (lettered); optionless asks get Approve/Deny. Every set includes
- * Defer. Escalate stays on the detail page — the inline surface carries the
- * COMMON path, not every path.
+ * buttons (lettered); optionless asks get Approve/Deny.
  */
 export interface InlineAction {
-  /** Button label — the option label or Approve/Deny/Defer. */
+  /** Button label — the option label or Approve/Deny. */
   label: string;
-  /** Action discriminator for the mutation dispatch. */
-  action: "resolve" | "defer";
-  /** For resolve: the option letter (A/B/…) driving payload composition. */
-  optionLetter?: string;
+  /** The option letter (A/B/…) driving payload composition. */
+  optionLetter: string;
 }
 
 /**
@@ -203,16 +199,14 @@ export function inlineActionsFor(ask: Pick<AskItem, "options" | "kind">): Inline
     ask.options.forEach((opt, i) => {
       actions.push({
         label: opt.label,
-        action: "resolve",
         optionLetter: String.fromCharCode("A".charCodeAt(0) + i),
       });
     });
   } else {
     // The letter-to-payload mapping is shared; the wording is per kind.
     const [aLabel, bLabel] = defaultOptionLabels(ask.kind);
-    actions.push({ label: aLabel, action: "resolve", optionLetter: "A" });
-    actions.push({ label: bLabel, action: "resolve", optionLetter: "B" });
+    actions.push({ label: aLabel, optionLetter: "A" });
+    actions.push({ label: bLabel, optionLetter: "B" });
   }
-  actions.push({ label: "Defer", action: "defer" });
   return actions;
 }

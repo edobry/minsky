@@ -79,7 +79,7 @@ export interface ResolveProposalCardProps {
    * panel's own option buttons use — one resolve path, not two. That path also
    * drops a repeat tap while an answer is on the wire; the card does not. */
   onConfirm: (optionLetter: string) => void;
-  /** True while a resolve/defer/escalate is already in flight. */
+  /** True while an answer is already in flight. */
   disabled: boolean;
   /**
    * True while THIS card's own confirm is the request in flight (mt#4503).

@@ -8,6 +8,10 @@ import {
   BEHAVIOR_FILE_NAME,
   type BehaviorFiles,
 } from "@minsky/domain/rules/behaviors";
+import { ENFORCEMENT_MAPPINGS } from "@minsky/domain/rules/enforcement-mapping";
+import type { EnforcementMechanism } from "@minsky/domain/rules/enforcement-types";
+import { DISPATCHER_TABLE_FILE, DISPATCHER_TABLE_NAME } from "@minsky/domain/rules/guard-tables";
+import { posix } from "path";
 import { behaviorsReport } from "./report";
 
 const ROOT = "/work/project";
@@ -20,7 +24,18 @@ const QUOTE = "Never switch a test off to get a green run.";
 const LIST = "list";
 const STATUS = "status";
 
-const behaviorText = (kind: string = "eslint"): string =>
+/** An entry of the rule-to-check list with a guard that runs through a dispatcher, and that guard. */
+const dispatched = (c: EnforcementMechanism): boolean =>
+  c.type === "claude-code-hook" && !!c.dispatcherGuard;
+const GUARD_MAPPING = ENFORCEMENT_MAPPINGS.find((m) => m.mechanisms.some(dispatched));
+const GUARD_RULE = GUARD_MAPPING?.id ?? "";
+const GUARD = GUARD_MAPPING?.mechanisms.find(dispatched);
+const GUARD_NAME = GUARD?.type === "claude-code-hook" ? (GUARD.dispatcherGuard ?? "") : "";
+const GUARD_SCRIPT = GUARD?.configPath ?? "";
+const GUARD_EVENTS = ((GUARD?.name ?? "").split(/[[:]/)[0] ?? "").split("/");
+const GUARD_TABLE = posix.join(posix.dirname(GUARD_SCRIPT), DISPATCHER_TABLE_FILE);
+
+const behaviorText = (kind: string = "eslint", entry: string = "sample"): string =>
   [
     "---",
     `name: ${NAME}`,
@@ -30,7 +45,7 @@ const behaviorText = (kind: string = "eslint"): string =>
     "    guidance:",
     `      - { kind: rule, name: sample, file: ${RULE_FILE}, quote: "${QUOTE}" }`,
     "    checks:",
-    `      - { kind: ${kind}, entry: sample, file: ${CHECK_FILE}, run: bun run lint }`,
+    `      - { kind: ${kind}, entry: ${entry}, file: ${CHECK_FILE}, run: bun run lint }`,
     `    tests: [${TEST_FILE}]`,
     "---",
     "",
@@ -80,6 +95,44 @@ describe("behaviorsReport", () => {
     const report = behaviorsReport(STATUS, ROOT, project({ [RULE_FILE]: "Reworded.\n" }), false);
     expect(report).toMatchObject({ exitCode: 1, isError: false });
     expect(report.text).toContain(`${NAME}: guidance NOT FOUND, check found, tests found`);
+  });
+
+  describe("a guard whose dispatcher is registered", () => {
+    const guarded = (over: Record<string, string> = {}): BehaviorFiles =>
+      project({
+        [SOURCE_FILE]: behaviorText("dispatched-guard", GUARD_RULE),
+        ".claude/settings.json": JSON.stringify({
+          hooks: Object.fromEntries(
+            GUARD_EVENTS.map((event) => [
+              event,
+              [{ hooks: [{ type: "command", command: `$DIR/${GUARD_SCRIPT}` }] }],
+            ])
+          ),
+        }),
+        ...over,
+      });
+
+    test("status fails, says the table was not found and names the file and the command", () => {
+      const report = behaviorsReport(STATUS, ROOT, guarded(), false);
+      // Exit 1 and no error flag: the report is printed, as for a part that is not found.
+      expect(report).toMatchObject({ exitCode: 1, isError: false });
+      expect(report.text).toContain("claude: table not found");
+      expect(report.text).toContain(GUARD_TABLE);
+      expect(report.text).toContain("minsky compile");
+      const status: unknown = JSON.parse(behaviorsReport(STATUS, ROOT, guarded(), true).text);
+      expect(status).toMatchObject([{ checks: [{ claude: "table not found" }] }]);
+    });
+
+    test("status succeeds once the table is there and names the guard", () => {
+      const entries = GUARD_EVENTS.map(
+        (event) => `  {\n    name: "${GUARD_NAME}",\n    event: "${event}",\n  },`
+      );
+      const table = `export const ${DISPATCHER_TABLE_NAME} = [\n${entries.join("\n")}\n];\n`;
+      const report = behaviorsReport(STATUS, ROOT, guarded({ [GUARD_TABLE]: table }), false);
+      expect(report).toMatchObject({ exitCode: 0, isError: false });
+      expect(report.text).toContain("claude: registered");
+      expect(report.text).not.toContain("table not found");
+    });
   });
 
   test("prints JSON when asked", () => {

@@ -403,4 +403,14 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
       stratum: "standalone",
     },
   ],
+  [
+    "new-repository-branch-protection",
+    {
+      description:
+        "Tells the agent, in the turn that created a GitHub repository, the command that previews and applies the default-branch standard, with the new repository's name in it. It exists because a repository was created and pushed to for a day with no branch rule: the practice lived only in another repository's settings. Sees a GitHub MCP create call and a gh repo create command; never refuses, and does not see a repository made on the website or by a fork.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("new-repository-branch-protection"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
+    },
+  ],
 ];

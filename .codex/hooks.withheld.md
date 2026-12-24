@@ -2,7 +2,7 @@
 
 # Claude hook entries that Codex does not run
 
-`.claude/settings.json` has 85 hook entries. `.codex/hooks.json` has 33 of them.
+`.claude/settings.json` has 87 hook entries. `.codex/hooks.json` has 33 of them.
 The rest are below. Codex does not read this file.
 
 To turn an entry on for Codex, add it to
@@ -59,6 +59,7 @@ runs on Codex.
 - PreToolUse: `dispatch-pretooluse` on `Agent` (whether its matcher fires on Codex is not known)
 - PreToolUse: `gate-walk-provenance` on `Bash`, `session_exec`
 - PreToolUse: `dispatch-pretooluse` on `Bash`, `session_exec`
+- PreToolUse: `dispatch-pretooluse` on `mcp__terminal__run_in_terminal`, `Monitor`
 - PreToolUse: `ask-permission-bridge` on `Bash`, `session_exec`
 - PreToolUse: `record-connector-call` on `tasks_dispatch`, `tasks_dispatch-recover`, `tasks_dispatch_recover`
 - PreToolUse: `dispatch-pretooluse` on `tasks_create`
@@ -84,6 +85,7 @@ runs on Codex.
 - PostToolUse: `handoff-at-work-boundary` on `session_pr_merge`, `mcp__github__merge_pull_request`, `session_pr_create`, `tasks_status_set`
 - PostToolUse: `verify-subagent-model` on `Agent`, `Task` (whether its matcher fires on Codex is not known)
 - PostToolUse: `pr-wait-by-timer` on `Bash`, `session_pr_drive`, `session_pr_wait-for-review`, `session_pr_wait_for_review`
+- PostToolUse: `new-repository-branch-protection` on `Bash`, `session_exec`, `create_repository`
 - PostToolUse: `record-agent-launch` on `Agent`, `Task` (whether its matcher fires on Codex is not known)
 - PostToolUse: `warn-main-workspace-mutation` on `Bash`
 - PostToolUse: `warn-stale-forward-reference` on `session_pr_merge`, `mcp__github__merge_pull_request`

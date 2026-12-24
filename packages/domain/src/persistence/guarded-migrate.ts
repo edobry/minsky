@@ -12,6 +12,10 @@
  *   5. compares ledger and files
  * Whatever goes wrong, the transaction ends without a change.
  *
+ * Before that transaction, short ones of their own read how long the wait for the
+ * run lock may be (mt#6311). They have ended when the wait begins, so a waiting run
+ * holds no lock on a table and cannot block the run that it waits for.
+ *
  * It does not call drizzle's `migrate()`, because lock, limits and refusal have
  * to be on the connection that applies. The loop in step 4 is drizzle's own
  * (`drizzle-orm/pg-core/dialect.js`): pending means "dated after the newest
@@ -336,6 +340,25 @@ const codeOf = (error: unknown): string | undefined =>
     ? undefined
     : String((error as { code: unknown }).code);
 
+/**
+ * Whether a session holds the run lock, read from pg_locks without touching a table.
+ * A bigint key shows there as its upper half in classid and its lower half in objid.
+ */
+const RUN_LOCK_IS_HELD =
+  `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted ` +
+  `AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) ` +
+  `AND classid = (${MIGRATION_RUN_LOCK_KEY}::bigint >> 32)::oid ` +
+  `AND objid = (${MIGRATION_RUN_LOCK_KEY}::bigint & 4294967295)::oid AND objsubid = 1) AS held`;
+
+/** A cancel that reached this run before it held the run lock. Its own limit had not begun. */
+const cancelledWhileWaiting = (target: string, waitedFor: string, cause: unknown) =>
+  new MigrationRefusedError(
+    `Stopped on the database ${target}: this run was cancelled from outside while it waited ` +
+      `${waitedFor}, which another session holds. Nothing was applied by this run. Start it ` +
+      `again when the other session is done.`,
+    { cause }
+  );
+
 const nameList = (files: MigrationFile[]): string =>
   files.length === 1
     ? `migration ${files[0]?.tag}`
@@ -360,23 +383,83 @@ export async function applyMigrationsGuarded(
   /** When the run first held the run lock. The limit counts from here, across all tries. */
   let startedAt: number | undefined;
 
+  /**
+   * The longest run that an approved ask allows, in milliseconds: another run may hold
+   * the run lock that long. Only the length of the wait comes from here. Whether a
+   * migration may be applied is read again under the run lock.
+   *
+   * In a transaction of its own, so that its lock on `asks` is gone before the wait for
+   * the run lock begins. A waiting run that kept it would block a run that alters `asks`,
+   * and Postgres would end one of the two with "deadlock detected" (mt#6311).
+   *
+   * The run that holds the run lock may hold `asks` too, for as long as its approval
+   * allows, and that length cannot be read while it does. So the read is tried in pieces
+   * of `tableWaitMs`. A piece that fails while another session holds the run lock is
+   * tried again: that wait ends when the other run does, which its own limit sees to.
+   * Pieces that fail while nobody holds the run lock add up to the usual wait at most.
+   * Then the answer is 0, and the run goes on with the usual wait.
+   */
+  const readLongestApprovedMs = async (): Promise<number> => {
+    const usualWaitMs = limits.totalMs + limits.runLockMarginMs;
+    let waitedWithoutRunMs = 0;
+    let toldOfRun = false;
+    while (waitedWithoutRunMs < usualWaitMs) {
+      const pieceMs = Math.min(limits.tableWaitMs, usualWaitMs - waitedWithoutRunMs);
+      try {
+        return (await sql.begin(async (tx) => {
+          await tx.unsafe(`SET LOCAL statement_timeout = 0`);
+          await tx.unsafe(`SET LOCAL lock_timeout = ${pieceMs}`);
+          const { approvals } = await findApprovals(tx);
+          return Math.max(0, ...approvals.map((a) => (a.maxSeconds ?? 0) * 1000));
+        })) as number;
+      } catch (error) {
+        if (codeOf(error) === QUERY_CANCELED) {
+          throw cancelledWhileWaiting(target, "to read the asks table", error);
+        }
+        if (codeOf(error) !== LOCK_NOT_AVAILABLE) throw error;
+      }
+      const [runLock] = (await sql.unsafe(RUN_LOCK_IS_HELD)) as { held: boolean }[];
+      if (!runLock?.held) {
+        waitedWithoutRunMs += pieceMs;
+      } else if (!toldOfRun) {
+        toldOfRun = true;
+        say(
+          `Another migration run holds the run lock and the asks table. ` +
+            `Waiting for it to end before reading how long it may take.`
+        );
+      }
+    }
+    say(
+      `The asks table stayed in use by another session for ${usualWaitMs / 1000} seconds while ` +
+        `no migration run held the run lock, so it is not known whether an approved ask ` +
+        `allows a longer run. Going on with the usual wait for the run lock.`
+    );
+    return 0;
+  };
+
   const attempt = async (): Promise<GuardedMigrateResult> => {
     let waitingFor: "run lock" | "table" = "run lock";
     let totalMs = limits.totalMs;
-    let runLockWaitMs = limits.totalMs + limits.runLockMarginMs;
+    const runLockWaitMs =
+      Math.max(limits.totalMs, await readLongestApprovedMs()) + limits.runLockMarginMs;
     try {
       return (await sql.begin(async (tx) => {
         const readLedger = async () =>
           (await tx.unsafe(`SELECT hash, created_at FROM ${ledgerName}`)) as LedgerRow[];
 
-        // Another run may hold the lock for as long as an approved ask allows it.
-        const longestApproved = Math.max(
-          0,
-          ...(await findApprovals(tx)).approvals.map((a) => (a.maxSeconds ?? 0) * 1000)
-        );
-        runLockWaitMs = Math.max(limits.totalMs, longestApproved) + limits.runLockMarginMs;
+        // Nothing that locks a table may come before the run lock: see readLongestApprovedMs.
+        // lock_timeout alone bounds the wait. A statement_timeout that the role or the server
+        // or the session sets would end it early, so it is off for the wait. Afterwards the
+        // value from before is put back as it was read: TO DEFAULT would lose a session's SET.
+        const [limitBefore] = (await tx.unsafe(
+          `SELECT current_setting('statement_timeout') AS value`
+        )) as { value: string }[];
+        await tx.unsafe(`SET LOCAL statement_timeout = 0`);
         await tx.unsafe(`SET LOCAL lock_timeout = ${runLockWaitMs}`);
         await tx.unsafe(`SELECT pg_advisory_xact_lock(${MIGRATION_RUN_LOCK_KEY})`);
+        await tx.unsafe(
+          `SET LOCAL statement_timeout = '${(limitBefore?.value ?? "0").replaceAll("'", "''")}'`
+        );
         waitingFor = "table";
         startedAt ??= now();
         await tx.unsafe(`SET LOCAL lock_timeout = ${limits.tableWaitMs}`);
@@ -510,6 +593,10 @@ export async function applyMigrationsGuarded(
         );
       }
       if (code === LOCK_NOT_AVAILABLE) throw new TableBusyError({ cause: error });
+      if (code === QUERY_CANCELED && waitingFor === "run lock") {
+        // Not the run's own limit: that counts only from the moment it holds the run lock.
+        throw cancelledWhileWaiting(target, "for the run lock", error);
+      }
       if (code === QUERY_CANCELED) {
         throw new MigrationRefusedError(
           `Stopped on the database ${target}: the run took longer than its limit of ` +
