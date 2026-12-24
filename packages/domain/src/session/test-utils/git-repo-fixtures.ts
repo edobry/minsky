@@ -51,7 +51,9 @@ export async function makeTmpDirtyGitRepo(options: TmpCleanGitRepoOptions): Prom
  */
 export function addLocalRemote(repoDir: string): string {
   const bareDir = `${repoDir}.bare`;
-  execSync(`git clone --bare "${repoDir}" "${bareDir}"`, { stdio: "ignore" });
-  execSync(`git remote add origin "${bareDir}"`, { cwd: repoDir, stdio: "ignore" });
+  execSync(`git clone --bare ${safeShellQuote(repoDir)} ${safeShellQuote(bareDir)}`, {
+    stdio: "ignore",
+  });
+  execSync(`git remote add origin ${safeShellQuote(bareDir)}`, { cwd: repoDir, stdio: "ignore" });
   return bareDir;
 }

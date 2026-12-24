@@ -126,7 +126,7 @@ export async function execGitWithTimeout(
   } = options;
 
   const startTime = Date.now();
-  // `command` is the rest of a command line: whoever builds it quotes its arguments.
+  // eslint-disable-next-line custom/no-unquoted-git-argument -- `command` is the rest of a command line: its arguments are quoted where it is built
   const fullCommand = workdir ? `git -C ${safeShellQuote(workdir)} ${command}` : `git ${command}`;
 
   try {

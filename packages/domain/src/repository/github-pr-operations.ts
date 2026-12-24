@@ -19,7 +19,7 @@ import {
 } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { sleep } from "@minsky/shared/sleep";
-import { execAsync } from "@minsky/shared/exec";
+import { safeShellQuote, execAsync } from "@minsky/shared/exec";
 import { execGitWithTimeout } from "../utils/git-exec";
 import { execInRepositoryImpl } from "../git/git-core-operations";
 import { assertDeletionAllowedForPush } from "../session/mass-deletion-gate";
@@ -305,7 +305,7 @@ export async function ensureBranchPushedForPr(
       : "DEFAULT_PR_CREATE_PUSH_TIMEOUT_MS (no pushTimeoutMs supplied)";
 
   try {
-    await deps.execGit("push", `push origin ${params.sourceBranch}`, {
+    await deps.execGit("push", `push origin ${safeShellQuote(params.sourceBranch)}`, {
       workdir: params.workdir,
       timeout: timeoutMs,
       context: [

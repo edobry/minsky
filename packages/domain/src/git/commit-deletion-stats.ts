@@ -149,6 +149,7 @@ export async function changedPaths(
   return lines(
     await gitService.execInRepository(
       workdir,
+      // eslint-disable-next-line custom/no-unquoted-git-argument -- `options` are flags written by the two callers, several in one string
       `git diff --name-only ${options} ${safeShellQuote(from)} ${safeShellQuote(to)}`
     )
   );

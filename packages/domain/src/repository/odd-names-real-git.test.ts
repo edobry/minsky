@@ -6,6 +6,8 @@ import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { GitHubBackend } from "./github";
+import { ensureBranchPushedForPr } from "./github-pr-operations";
+import { execGitWithTimeout } from "../utils/git-exec";
 import { RepositoryBackendType } from "./index";
 import { FakeSessionProvider } from "../session/fake-session-provider";
 import { normalizeRepositoryURI } from "../repository-uri";
@@ -59,5 +61,19 @@ describe("GitHub backend branches", () => {
 
     const status = await backend.getStatus();
     expect(status.branch).toBe(ODD);
+  });
+});
+
+describe("the push before a pull request", () => {
+  it("pushes the branch it was given", async () => {
+    const { repo, origin } = makeRepoWithOrigin(root);
+    git(repo, "checkout", "-b", ODD);
+
+    await ensureBranchPushedForPr({ workdir: repo, sourceBranch: ODD } as never, {
+      execGit: execGitWithTimeout,
+      assertPushAllowed: async () => {},
+    });
+
+    expect(git(origin, "rev-parse", ODD)).toBe(git(repo, "rev-parse", "HEAD"));
   });
 });
