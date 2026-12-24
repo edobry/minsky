@@ -3,8 +3,8 @@
 //
 // ## The family boundary
 //
-// Every guard here registers on `Bash|mcp__minsky__session_exec` and decides
-// from a STRUCTURED COMMAND STRING — the shell command itself, parsed, with no
+// Every guard here registers on `Bash|mcp__minsky__session_exec`, some on more
+// tools besides (each entry's `matcher` says which), and decides from a STRUCTURED COMMAND STRING — the shell command itself, parsed, with no
 // paraphrase axis. That last property is why ADR-024's calibration ladder does
 // not govern any of them: its rungs scope to `UserPromptSubmit` guidance hooks
 // matching behavioral trigger phrases in the agent's own prose, and there is no
@@ -17,7 +17,9 @@
 //     path that does not exist on disk), `block-secret-file-read` (a reader
 //     aimed at a secret-bearing file, a secret-emitting script, or an argv
 //     column), `block-concurrent-bulk-mutation` (a second copy of a script
-//     already running with an execute flag), `block-bulk-process-kill`.
+//     already running with an execute flag), `block-bulk-process-kill`,
+//     `block-live-cluster-deletion` (the one that also reads the terminal tool
+//     and `Monitor`).
 //   - RECORD only — `chained-verification-commands` (a non-zero exit made
 //     unattributable), `truncated-outcome-read` (an outcome field discarded by
 //     position before anyone read it), `cli-mcp-substitution` (the MCP surface
@@ -28,7 +30,7 @@
 // ## Order
 //
 // The array order below is the dispatch order, and it is load-bearing: every
-// guard here matches the same tool names, so the dispatcher's first-deny-wins
+// guard here matches `Bash`, so the dispatcher's first-deny-wins
 // walk runs them in exactly this sequence. It reproduces the pre-mt#4115
 // `GUARD_REGISTRY` order byte-for-byte — do not reorder to tidy.
 //
@@ -387,6 +389,33 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
       input: {
         tool_name: "Bash",
         tool_input: { command: "kill 111 222 333" },
+      },
+      expects: "deny",
+    },
+  },
+  // -------------------------------------------------------------------------
+  // mt#6354 — the live database, the Reviewer and Ops run in one local cluster
+  // that a single command can delete, and `minikube profile list` suggests it.
+  // -------------------------------------------------------------------------
+  {
+    name: "block-live-cluster-deletion",
+    effects: [enforcementEffect()],
+    // Nothing to tune: the live data is deleted or it is not.
+    tuningOwnership: "invariant",
+    event: "PreToolUse",
+    // Every tool that runs a shell command, the terminal and Monitor included.
+    // A Minsky tool under another server name arrives here as `mcp__minsky__…`.
+    matcher: "Bash|mcp__minsky__session_exec|mcp__terminal__run_in_terminal|Monitor",
+    module: () => import("./block-live-cluster-deletion").then((m) => ({ run: m.run })),
+    // Pure string decision — no subprocess.
+    timeoutMs: 2000,
+    denyCapable: true,
+    // Measured against buildDenialReason() with a 160-char segment.
+    attentionCost: { denialMessageSizeChars: 700, optionCount: 1 },
+    canary: {
+      input: {
+        tool_name: "Bash",
+        tool_input: { command: "minikube delete --all" },
       },
       expects: "deny",
     },
