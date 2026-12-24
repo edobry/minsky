@@ -161,6 +161,18 @@ export interface MinskyCompileTarget {
    */
   sharedOutputDirectory?: boolean;
 
+  /**
+   * Files on disk that a compile would remove, which `--check` therefore reports as stale. For a
+   * target with a shared output directory, where no orphan detection runs. `expected` is what
+   * {@link listOutputFiles} returned.
+   */
+  listLeftoverFiles?(
+    expected: readonly string[],
+    options: MinskyTargetOptions,
+    workspacePath: string,
+    fsDeps: MinskyCompileFsDeps
+  ): Promise<string[]>;
+
   /** Returns the default output directory for this target. */
   defaultOutputPath(workspacePath: string): string;
 
