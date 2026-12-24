@@ -5,11 +5,14 @@
  * has been posted for the commit at that point, and nothing is posted here unless the second
  * review itself posts its verdict. That is what lets the sweeper start again after a failure:
  * `detectMissingReview` in `sweeper.ts` looks for a posted review of the head commit, finds
- * none, and `retriggerViaRunReview` runs the review from the start.
+ * none, and `retriggerViaRunReview` runs the review from the start. The error result says what
+ * the second review failed of (`failedReview`); `runReview` counts it for the commit, and at
+ * FAILED_REVIEW_LIMIT the sweeper stops.
  */
 
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { DiffRisk } from "./diff-risk";
+import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
 import type { ReviewThread } from "./github-client";
 import { log } from "./logger";
 import { finalizeReviewError, writeMainPathTiming, type ReviewRunContext } from "./review-finalize";
@@ -82,6 +85,7 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
 
   let failureWords: string;
   let detail: string;
+  let failedReview: FailedReviewClass;
   try {
     const result = await input.review();
     if (result.status === "reviewed") {
@@ -108,6 +112,7 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     }
     failureWords = SECOND_REVIEW_NO_USABLE_OUTPUT;
     detail = result.reason;
+    failedReview = "review_no_usable_output";
   } catch (err: unknown) {
     if (pass.posted !== null) {
       // The first review's timing row is not written on this path: one more write that can
@@ -122,6 +127,7 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     }
     failureWords = secondReviewFailureWords(err);
     detail = getLoggableErrorSummary(err);
+    failedReview = classifyFailedReview(err);
   }
 
   log.error(SECOND_REVIEW_EVENT, {
@@ -145,5 +151,9 @@ export async function runSecondReview(input: SecondReviewRunInput): Promise<Revi
     });
   }
   // Records the first review's timing and publishes a failed check with the reason.
-  return finalizeReviewError(firstReview, secondReviewFailureReason(pr.headSha, failureWords));
+  const result = await finalizeReviewError(
+    firstReview,
+    secondReviewFailureReason(pr.headSha, failureWords)
+  );
+  return { ...result, failedReview: { errorClass: failedReview, detail } };
 }

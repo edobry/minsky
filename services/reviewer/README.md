@@ -438,7 +438,7 @@ Tier: 2
 Fallback reviewer: the openai plan had no usage left. Same model family as the author (anthropic).
 ```
 
-When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit or a refusal by Claude (HTTP 401 or 403, or no sign-in at all) triggers the fallback; any other error fails the review as before.
+When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default), until 6 tries for that commit have failed ("A review that keeps failing" below). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit or a refusal by Claude (HTTP 401 or 403, or no sign-in at all) triggers the fallback; any other error fails the review as before.
 
 All attempts for one review run under a single in-flight marker and against the same fetched head, so a fallback cannot be overtaken by another review of that head.
 
@@ -924,8 +924,9 @@ The external sink is **disabled by default**. It fails open — a sink error nev
 
 Path A only ever sees a review that reached `submitReview`. A review that dies **earlier** — the
 model provider rejecting the prompt, credit exhaustion, a provider outage, the tool-loop timeout,
-a GitHub diff too large to fetch — writes no circuit-breaker row, so Path A never reports it.
-Path B covers those.
+a GitHub diff too large to fetch — is not a refused posting, so Path A does not report it. Path B
+covers those. When such failures make the sweeper give a commit up, that is reported once more, in
+the same two ways as Path A: see "A review that keeps failing".
 
 `failure-alert.ts` is the seam. Every `failed_at_reviewer` write (both `server.ts` and
 `boot-recovery.ts`, each on its resolve and its throw path) goes through `recordReviewFailure`,
@@ -1198,20 +1199,17 @@ out of time after the usual one retry, the model returns nothing usable, or any 
   is changed to "Second review: no longer pending" with the commit and the verdict. A comment about
   an earlier commit stays as it is when the rule no longer names the change, and so does any such
   comment once the setting is switched off: switched off, the reviewer does not look for it.
-- The sweeper starts the review again. It looks for a posted review of the head commit, finds none,
+- The sweeper starts the review again, up to a limit. It looks for a posted review of the head commit, finds none,
   and runs the review from the start: `startSweeper` → `runSweep` → `detectMissingReview` →
   `startMissingReviews` → `retriggerViaRunReview` → `runReview`. A new commit starts it as well.
 - A second review that is stopped by a used-up plan does not move to the other plan within the same
   run. On the next sweep the whole review starts again: if the plan is still used up, the first
   review meets the limit, and with `REVIEWER_ROUTE_BY_AUTHOR=true` the review goes to the other plan.
 
-Not handled yet: a second review that keeps failing for the same commit is started again by every
-sweep (every 10 minutes by default, `SWEEPER_INTERVAL_MS`), each time together with the first review.
-Nothing counts the tries or stops after a number of them. The sweeper's circuit breaker does not
-apply: it opens on a review that could not be submitted, and here no review is submitted. Until the
-cause is gone, each sweep runs the first review again and, when that approves, tries the second.
-Switching the setting off ends it: the next sweep then posts the first review's verdict. The "did
-not run" comment of that commit stays, under that verdict.
+The sweeper does not go on for ever: see "A review that keeps failing" below. Each of its tries
+runs the first review again and, when that approves, the second. Switching the setting off ends that
+as well: the next sweep then posts the first review's verdict. The "did not run" comment of that
+commit stays, under that verdict.
 
 An error after the second review's verdict is posted is a different case: the review is on the pull
 request, so no comment and no failed check say otherwise. The error is logged on the
@@ -1229,6 +1227,34 @@ approved (the figures for one review are under "Network-call timeouts" below). E
 line `reviewer.second_review` with the pull request, the head commit, the rule's reasons, the outcome
 (`approved`, `changes-requested`, `comment` or `failed`) and the duration. Both reviews write a
 `review_timing` row for the same commit and round.
+
+### A review that keeps failing
+
+The sweeper starts a commit's review again as long as none is posted, but only until 6 tries have
+failed (`FAILED_REVIEW_LIMIT` in `src/failed-review.ts`, where the figures behind the number are).
+With a sweep every 10 minutes that is a little under an hour.
+
+**What counts:** a review whose model call failed or ran out of time, including a plan with no usage
+left, a review that returned nothing usable, and a second review that could not run. Every start
+counts, whether a webhook, a `/review` or the sweeper made it. A review that moves to another
+provider and succeeds there is not a failure.
+
+**What does not:** a pull request whose diff GitHub refuses to serve because it is too large, any
+other GitHub read that fails, a review broken off by a shutdown, and a posting that GitHub refuses.
+The last one has its own limit of 2 (Path A under "Operator alerts").
+
+**What happens then.** The next sweep leaves the commit alone. Once, it writes a comment on the pull
+request that says the reviewer stopped, for which commit and why, creates an ask to the operator (and
+an alert, when the external sink is on), and logs `sweeper.review_given_up` with the pull request, the
+commit, the number of tries and the last failure. If the comment or the ask cannot be written, the
+next sweep tries both again.
+
+**To start it again:** a comment that says only `/review`. That is one more try; if it fails, the
+commit stays given up. When every plan was out of usage for longer than the tries lasted, each waiting
+pull request needs this. A new commit starts from zero, and a posted review clears the count.
+
+The count is in the row of the commit in `reviewer_submission_failures`, so a restart does not lose
+it. `error_class` there says what the last try failed of.
 
 ### Network-call timeouts
 

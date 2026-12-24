@@ -14,6 +14,10 @@
  * sweeper uses to stop retriggering an open-circuit (PR, head_sha) and emit a
  * one-shot operator alert.
  *
+ * The same row also counts the reviews of a head that failed before anything could be posted:
+ * `recordFailedReview`, with its own classes and its own limit (`failed-review.ts`). One row per
+ * head means one count of failed tries, one stop and one report, whatever the tries failed of.
+ *
  * Owned by the reviewer service. No imports from src/.
  */
 
@@ -24,6 +28,7 @@ import {
   submissionFailuresTable,
   type SubmissionFailureRecord,
 } from "./db/schemas/submission-failures-schema";
+import { FAILED_REVIEW_LIMIT, type FailedReviewClass } from "./failed-review";
 import { log } from "./logger";
 
 /**
@@ -159,10 +164,36 @@ export async function recordSubmissionFailure(
   db: ReviewerDb,
   input: RecordSubmissionFailureInput
 ): Promise<void> {
+  await recordFailure(db, input, CIRCUIT_BREAKER_THRESHOLD, "reviewer.submission_failure_recorded");
+}
+
+/**
+ * Count a review of a head that failed before its verdict could be posted: the model call failed
+ * or ran out of time, or the second review did. Best-effort, like `recordSubmissionFailure`.
+ */
+export async function recordFailedReview(
+  db: ReviewerDb,
+  input: SubmissionFailureCoords & { errorClass: FailedReviewClass; message: string }
+): Promise<void> {
+  await recordFailure(db, input, FAILED_REVIEW_LIMIT, "reviewer.failed_review_recorded");
+}
+
+/**
+ * The circuit opens when `sameClassLimit` tries have failed and the last two failed of the same
+ * class, or when FAILED_REVIEW_LIMIT tries have failed of anything. The first keeps the limit for
+ * refused postings what it is without failed reviews before them; the second ends a head whose
+ * tries fail now of one thing, now of another. Once open, only a posted review closes it.
+ */
+async function recordFailure(
+  db: ReviewerDb,
+  input: RecordSubmissionFailureInput,
+  sameClassLimit: number,
+  event: string
+): Promise<void> {
   const { owner, repo, prNumber, headSha, errorClass, status, message } = input;
   const statusValue = status ?? null;
   const messageValue = safeTruncate(message, MAX_MESSAGE_LENGTH, "head");
-  const initialOpen = shouldOpenCircuit(1);
+  const initialOpen = sameClassLimit <= 1;
 
   try {
     await db.execute(
@@ -177,11 +208,14 @@ export async function recordSubmissionFailure(
             last_status = EXCLUDED.last_status,
             last_message = EXCLUDED.last_message,
             consecutive_count = reviewer_submission_failures.consecutive_count + 1,
-            circuit_open = (reviewer_submission_failures.consecutive_count + 1) >= ${CIRCUIT_BREAKER_THRESHOLD},
+            circuit_open = reviewer_submission_failures.circuit_open
+              OR (reviewer_submission_failures.error_class = EXCLUDED.error_class
+                  AND reviewer_submission_failures.consecutive_count + 1 >= ${sameClassLimit})
+              OR reviewer_submission_failures.consecutive_count + 1 >= ${FAILED_REVIEW_LIMIT},
             last_failure_at = now()`
     );
-    log.warn("reviewer.submission_failure_recorded", {
-      event: "reviewer.submission_failure_recorded",
+    log.warn(event, {
+      event,
       owner,
       repo,
       pr: prNumber,
@@ -235,6 +269,7 @@ export interface OpenCircuit {
   headSha: string;
   errorClass: string;
   lastStatus: number | null;
+  lastMessage: string | null;
   consecutiveCount: number;
   alerted: boolean;
 }
@@ -293,6 +328,7 @@ export async function listOpenCircuitsForPRs(
       headSha: row.headSha,
       errorClass: row.errorClass,
       lastStatus: row.lastStatus ?? null,
+      lastMessage: row.lastMessage ?? null,
       consecutiveCount: row.consecutiveCount,
       alerted: row.alerted,
     });

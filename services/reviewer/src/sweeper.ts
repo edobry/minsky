@@ -123,10 +123,22 @@ import {
   submissionFailureKey,
   type OpenCircuit,
 } from "./submission-failure-tracker";
+import {
+  REVIEW_STOPPED_MARKER,
+  buildReviewStoppedNote,
+  isFailedReviewClass,
+  type FailedReviewClass,
+} from "./failed-review";
+import { upsertStatusComment } from "./status-comment";
 import { log, type ReviewerLogger } from "./logger";
 import { reconcileSweptApprovals } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
-import { DomainAskEmitter, makeContainerAskRepoProvider, type AskEmitter } from "./ask-emitter";
+import {
+  DomainAskEmitter,
+  circuitBreakerAskText,
+  makeContainerAskRepoProvider,
+  type AskEmitter,
+} from "./ask-emitter";
 import { buildAlertSink, loadAlertSinkConfig, type AlertSink } from "./alert-sink";
 import {
   buildReviewDomainDeps,
@@ -852,6 +864,8 @@ async function startMissingReviews(
   // pays another OpenAI review cycle to 422 again on submit. Emit a one-shot
   // operator alert per open circuit. Fail-open: a lookup error leaves all PRs
   // eligible (prefer an extra retrigger over blocking the whole sweep).
+  // The same circuit opens for a head whose reviews fail before there is anything to post
+  // (`recordFailedReview`); `reportStoppedReview` tells the pull request and the operator.
   if (db !== undefined && filteredMissing.length > 0) {
     let openCircuits: Map<string, OpenCircuit>;
     try {
@@ -893,6 +907,13 @@ async function startMissingReviews(
           lastStatus: open.lastStatus,
           consecutiveCount: open.consecutiveCount,
         });
+
+        if (isFailedReviewClass(open.errorClass)) {
+          if (!open.alerted) {
+            await reportStoppedReview(config, deps, db, m, open, open.errorClass);
+          }
+          continue;
+        }
 
         // One-shot operator alert (mt#2350 SC-5). Two surfaces, both deduped
         // via the `alerted` column so we alert at most once per open circuit:
@@ -1010,6 +1031,84 @@ async function startMissingReviews(
     blocked,
     retriggeredCount: starts.filter(Boolean).length,
   };
+}
+
+/**
+ * Say once that a head is given up: one comment on the pull request, one ask to the operator, one
+ * log line.
+ *
+ * The comment goes first. When it or the ask fails, the head is not marked as reported, and the
+ * next sweep does both again: the comment is found by its marker and updated, not posted twice.
+ */
+async function reportStoppedReview(
+  config: ReviewerConfig,
+  deps: SweeperDeps,
+  db: ReviewerDb,
+  pr: MissingReviewPR,
+  open: OpenCircuit,
+  lastFailure: FailedReviewClass
+): Promise<void> {
+  const { owner, repo, number: prNumber, headSha } = pr;
+  try {
+    await upsertStatusComment(
+      deps.octokit,
+      owner,
+      repo,
+      prNumber,
+      buildReviewStoppedNote(headSha, open.consecutiveCount, lastFailure),
+      deps.botLogin,
+      config.githubTimeoutMs,
+      REVIEW_STOPPED_MARKER
+    );
+  } catch (err: unknown) {
+    log.warn("sweeper.review_stopped_comment_failed", {
+      event: "sweeper.review_stopped_comment_failed",
+      owner,
+      repo,
+      pr: prNumber,
+      headSha,
+      error: getLoggableErrorSummary(err),
+    });
+    return;
+  }
+
+  const alert = {
+    owner,
+    repo,
+    prNumber,
+    headSha,
+    errorClass: open.errorClass,
+    lastStatus: open.lastStatus,
+    lastMessage: open.lastMessage,
+    consecutiveCount: open.consecutiveCount,
+    circuitId: open.id,
+  };
+  // "failed" is a passing fault of the ask store: leave the head unreported and try again.
+  if ((await deps.askEmitter?.emitCircuitBreakerAlert(alert)) === "failed") return;
+  await (deps.markCircuitAlertedFn ?? markCircuitAlerted)(db, open.id);
+
+  log.error("sweeper.review_given_up", {
+    event: "sweeper.review_given_up",
+    owner,
+    repo,
+    pr: prNumber,
+    headSha,
+    tries: open.consecutiveCount,
+    lastFailureClass: open.errorClass,
+    lastFailure: open.lastMessage,
+  });
+  // Not awaited, as for a refused posting: the sink is an extra channel beside the ask.
+  const { title, question } = circuitBreakerAskText(alert);
+  void Promise.resolve(deps.alertSink?.notify("error", title, question)).catch(
+    (sinkErr: unknown) => {
+      log.warn("sweeper.alert_sink_unhandled", {
+        event: "sweeper.alert_sink_unhandled",
+        pr: prNumber,
+        headSha,
+        error: getLoggableErrorSummary(sinkErr),
+      });
+    }
+  );
 }
 
 /**

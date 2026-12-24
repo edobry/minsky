@@ -112,6 +112,8 @@ import { sanitizeReviewBody, redactForLog } from "./sanitize";
 import { extractFixCommitDiff, type FixCommitLineRangeMap } from "./diff-scoper";
 import { resolveDiffScope } from "./incremental-diff-scope";
 import { submitReviewWithGuards } from "./guarded-submit";
+import { classifyFailedReview, type FailedReviewClass } from "./failed-review";
+import { recordFailedReview } from "./submission-failure-tracker";
 import { fetchAndVerifyDocImpact } from "./doc-impact-verifier";
 import {
   fetchAndApplyStructuralClaimVerification,
@@ -126,7 +128,7 @@ import {
   startMarkerHeartbeat,
 } from "./inflight-marker";
 import { log } from "./logger";
-import { providerReview } from "./review-drain";
+import { providerDeadline, providerReview } from "./review-drain";
 import { reconcileApprovalCheck } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
 import type { PublishCheckRunOptions } from "./check-run-publisher";
@@ -277,6 +279,8 @@ export interface ReviewResult {
    * null when extraction failed or review was not posted (error/skipped paths).
    */
   blockingCount?: number | null;
+  /** On an error result of a failed second review: what it failed of. */
+  failedReview?: { errorClass: FailedReviewClass; detail: string };
 }
 
 /**
@@ -687,8 +691,22 @@ export async function runReview(
   // Wrap the rest of runReview in try/finally to release the marker on completion
   // (success or error). When markerId is null (DB absent or acquire failed),
   // release is a no-op.
+  let modelCallFailed = false;
+  // A review that is broken off by a shutdown says nothing about the commit.
+  const countFailedReview = async (errorClass: FailedReviewClass, message: string) => {
+    if (deps.db === undefined || providerDeadline()?.aborted === true) return;
+    await recordFailedReview(deps.db, {
+      owner,
+      repo,
+      prNumber,
+      headSha: pr.headSha,
+      errorClass,
+      message,
+    });
+  };
   try {
     const runBody = async (bodyConfig: ReviewerConfig) => {
+      modelCallFailed = false;
       const result = await runReviewBody(
         bodyConfig,
         owner,
@@ -702,7 +720,11 @@ export async function runReview(
         tier,
         prScope,
         scopeBucket,
-        routing
+        routing,
+        null,
+        () => {
+          modelCallFailed = true;
+        }
       );
       if (result.status === "reviewed") {
         // Cover webhook delivery loss, including reviews submitted by this
@@ -721,18 +743,33 @@ export async function runReview(
     // pull request context fetched above, so a fallback cannot be overtaken by another
     // review of the same head and cannot land on a different head than the first attempt.
     const route = await resolveReviewRoute(baseConfig, config, octokit, pr, deps);
-    if (route === null) return await runBody(config);
-    return await runWithFallback(route, runBody, ({ from, to, error }) => {
-      log.warn("reviewer_route_fallback", {
-        event: "reviewer_route_fallback",
-        owner,
-        repo,
-        pr: prNumber,
-        exhaustedProvider: from.provider,
-        nextProvider: to?.provider ?? null,
-        error: error.message,
-      });
-    });
+    const result =
+      route === null
+        ? await runBody(config)
+        : await runWithFallback(route, runBody, ({ from, to, error }) => {
+            log.warn("reviewer_route_fallback", {
+              event: "reviewer_route_fallback",
+              owner,
+              repo,
+              pr: prNumber,
+              exhaustedProvider: from.provider,
+              nextProvider: to?.provider ?? null,
+              error: error.message,
+            });
+          });
+    if (result.status === "error") {
+      await countFailedReview(
+        result.failedReview?.errorClass ?? "review_no_usable_output",
+        result.failedReview?.detail ?? result.reason
+      );
+    }
+    return result;
+  } catch (err: unknown) {
+    // Only what the model call threw. A posting that GitHub refused is counted where it is
+    // posted (`submitReviewWithGuards`), and a GitHub read that failed cost no review.
+    if (modelCallFailed)
+      await countFailedReview(classifyFailedReview(err), getLoggableErrorSummary(err));
+    throw err;
   } finally {
     // mt#4993: stop the lease BEFORE releasing, not after. A beat landing in
     // the window between the DELETE and the stop would find no row, report
@@ -837,7 +874,9 @@ async function runReviewBody(
   scopeBucket: ScopeBucket,
   _routing: TierRoutingDecision,
   /** Set when this run is the second review of a commit that the first review approved. */
-  secondReview: SecondReviewPass | null = null
+  secondReview: SecondReviewPass | null = null,
+  /** Called when the review ends because the model call threw, before the error is passed on. */
+  onModelCallFailed: () => void = () => {}
 ): Promise<ReviewResult> {
   const reviewStartTime = Date.now();
   // The model call and the guarded submit each have one boundary, used by every branch
@@ -1207,6 +1246,7 @@ async function runReviewBody(
       retryAttempted = result.retryAttempted;
     }
   } catch (err) {
+    onModelCallFailed();
     // mt#4281: the ONLY place an unrecovered model failure can be recorded.
     // Every `recordReviewTiming` call site sits downstream of this throw — the
     // two skip paths run before the model is reached, and `writeMainPathTiming`
