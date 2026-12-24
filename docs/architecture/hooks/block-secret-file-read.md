@@ -56,7 +56,7 @@ Narrowings:
   - Nothing is edited in place. `sed`'s `-i`, `-I` and `--in-place` in every form (`-i.bak`, `-ni`),
     and `gawk`'s `-i inplace` and `--include=inplace`, are never excused: the allowance is for
     reading source, and an edit goes through the edit tools. `sed -i '' 's/credential/x/' <source>`
-    is refused.
+    is refused. An `awk` or `gawk` program that writes with `>` or `>>` is never excused either.
   - Every word before it reaches the program as one word: no unquoted variable, brace, glob or
     redirect. No argument starts with `{`.
   - For `sed`, every word of the command is plain text or a quoted string without `$`, apart
@@ -71,12 +71,14 @@ Narrowings:
     Apart from the blanks, text inside single quotes does not count.
   - `sed`: the script holds no `[` and no backslash at all, and uses only addresses, braces,
     comments, labels and `s y a i c b t T p P d D g G h H n N x l q Q z =`, with no `w` or `e`
-    flag on `s` and no newline inside an address, `s` or `y`. A script with a character class or
-    an escape is therefore matched like any argument, and refused only if its text looks like a
-    secret name: `sed -n '/[[:space:]]removeCredential/p' <source>` passes,
-    `sed -n '/removeCredential\b/p' <source>` is refused.
+    flag on `s` and no newline inside an address, `s` or `y`. A script with `[` or a backslash is
+    therefore matched like any argument, so the result depends on where the name stands: refused
+    when the word that holds the name comes straight after a `/`.
+    `sed -n '/removeCredential[[:space:]]/p' <source>` is refused and
+    `sed -n '/\bremoveCredential/p' <source>` passes.
   - `awk`: no `getline`, `system`, `ARGV`, `ARGC`, `SYMTAB`, `FUNCTAB`, `ENVIRON`, `@`, single
-    `|`, `<` (other than `<=`, or `<` before a bare number) or backslash at the end of a line.
+    `|`, `<` (other than `<=`, or `<` before a bare number), `>` (other than `>=`, or `>` before a
+    bare number that ends the comparison) or backslash at the end of a line.
 - **Still matched is not the same as refused.** The whole script is judged as ONE path text, so it
   is refused only when that text looks like a secret path. Refused:
   `sed -n '/removeCredential/r x' notes.md`,
@@ -88,7 +90,7 @@ Narrowings:
 - **Refused on a source file?** Use the session read, search and search-and-replace tools, or run
   `sed` as the first word with its script in single quotes, name the files literally, keep the
   script to print, delete and substitute without `[` or a backslash and without `-i`, and drop
-  `getline`, a single `|` and `<` from an `awk` program.
+  `getline`, a single `|`, `<` and `>` from an `awk` program.
 - A command that prints nothing has no allowance of its own, and in-place forms are never
   excused: `sed -i '' '.env'`, `sed -i '' '/srv/app/credentials/p'` and `sed 'config/secrets.yaml'`
   are refused. One class is left that passes although the guard on the main branch refused it: a

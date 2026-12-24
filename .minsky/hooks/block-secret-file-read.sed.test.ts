@@ -224,16 +224,40 @@ describe("mt#6403 — a sed or awk script is not a file path", () => {
     "sed -i '' '.env'",
     "sed 'config/secrets.yaml'",
     "sed -n '/\\.pem/p' notes.md",
+    `sed -n '/removeCredential[[:space:]]/p' ${SOURCE}`,
   ])("the page's refused example: %s", (command) => {
     expect(denied(command)).toBe(true);
   });
 
-  test.each([`sed -n '/removeCredential/,/^}/p' ${LIFECYCLE}`, "sed 'r .env' README.md"])(
-    "the page's allowed example: %s",
-    (command) => {
-      expect(denied(command)).toBe(false);
-    }
-  );
+  test.each([
+    `sed -n '/removeCredential/,/^}/p' ${LIFECYCLE}`,
+    "sed 'r .env' README.md",
+    `sed -n '/\\bremoveCredential/p' ${SOURCE}`,
+  ])("the page's allowed example: %s", (command) => {
+    expect(denied(command)).toBe(false);
+  });
+
+  // `>` in an awk program writes a file, so such a program is not excused.
+  test.each([
+    `awk '{print > "config/credentials.json"}' x`,
+    `awk 'BEGIN{printf "" > "config/credentials.json"}'`,
+    `awk '{print >> "config/credentials.json"}' x`,
+    `awk 'BEGIN{f="config/credentials.json"} {print > f}' x`,
+    `gawk '{print > "config/credentials.json"}' x`,
+    // A number that is only the start of the file name.
+    `awk '{print > 5 "config/credentials.json"}' x`,
+    `awk '{print > 1 ? "config/credentials.json" : "y"}' x`,
+  ])("does not excuse an awk program that writes: %s", (command) => {
+    expect(denied(command)).toBe(true);
+  });
+
+  test.each([
+    `awk '/removeCredential/ && $1 > 5' ${SOURCE}`,
+    `awk '$1 >= 10 && /removeCredential/' ${SOURCE}`,
+    `awk 'NR>10{print} /removeCredential/' ${SOURCE}`,
+  ])("allows an awk comparison with a number: %s", (command) => {
+    expect(denied(command)).toBe(false);
+  });
 
   // Still refused on a source file: a single `|` may be a pipe to a command, and
   // telling it from a regex alternation needs an awk parser.

@@ -91,8 +91,13 @@ function isFileFreeSedScript(script: string): boolean {
  * A backslash before a newline is refused: it may split a word below in two.
  */
 function isFileFreeAwkProgram(program: string): boolean {
-  const rest = program.replace(/\|\||<=|<(?=\s*\d+(?![\w./-]))/g, " ");
-  return !/getline|system|ARGV|ARGC|SYMTAB|FUNCTAB|ENVIRON|[<|@]|\\\n/.test(rest);
+  // `>` writes to the file named after it. It is a comparison when a bare number
+  // follows and ends there: `> 5 "x"` and `> 1 ? "x" : "y"` go on to name a file.
+  const rest = program.replace(
+    /\|\||<=|>=|<(?=\s*\d+(?![\w./-]))|>(?=\s*\d+\s*(?:$|[)};{&|\n#]))/g,
+    " "
+  );
+  return !/getline|system|ARGV|ARGC|SYMTAB|FUNCTAB|ENVIRON|[<>|@]|\\\n/.test(rest);
 }
 
 /** A substitution with nothing in it that could change how the rest is quoted. */
