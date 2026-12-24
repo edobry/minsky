@@ -31,6 +31,7 @@ import { Command } from "commander";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { runMinskyCompile } from "@minsky/domain/compile/compile";
+import { writeCompileReport } from "@minsky/domain/compile/run-checkout-compile";
 import {
   hasSizeBudgetFields,
   reportMonolithicSizeBudget,
@@ -48,9 +49,8 @@ export function createCompileCommand(): Command {
     .option(
       "--target <target>",
       'Compile target to run (e.g. "claude-skills"). When omitted (bare invocation), ' +
-        "compiles every target whose .minsky/ source dir exists (mt#2803) — a partial " +
-        'regen is never silently reported as success. Falls back to "claude-skills" ' +
-        "when no source dir exists yet (fresh repo)."
+        "compiles the targets listed in compile.targets in .minsky/config.yaml, or, without " +
+        'that key, every applicable target; "claude-skills" when no source dir exists yet.'
     )
     .option("--output <path>", "Override the default output directory for the target.")
     .option("--dry-run", "Print compiled content without writing files.", false)
@@ -97,6 +97,9 @@ export function createCompileCommand(): Command {
           memoryLoadingMode,
           overwrite: opts.overwrite as boolean,
         });
+        // A broken source is left out and the exit code stays 0, so the process that started
+        // this compile is told through the file it named. Before any exit below.
+        writeCompileReport({ skippedSources: result.skippedSources ?? [] });
 
         // mt#2803: bare invocation compiled multiple targets — render one
         // line (+ dry-run content, if requested) per target so a partial

@@ -82,6 +82,7 @@ import { toilMinerOpsTick } from "./toil-miner-tick";
 import { remainderExpiryOpsTick } from "./remainder-expiry-tick";
 import { packageLifecycleOpsTick } from "./package-lifecycle-tick";
 import { tableWritesOpsTick } from "./table-writes-tick";
+import { transcriptCheckOpsTick } from "./transcript-check-tick";
 
 // Kept resolvable from here for existing importers; the reader lives in ./env.
 export { parsePositiveIntEnv };
@@ -1024,16 +1025,45 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
     tick: (container, context) =>
       packageLifecycleOpsTick(container, { executeOverride: context?.execute === true }),
   },
-  // Table writes (mt#5950): names tables whose rows are written again and again. Reads
-  // only; live, it files one task for what it finds.
+  tableWritesLoop(null),
+  // Transcript check (mt#6099): whether chats were stored late or with lines missing.
+  // Reads the chat files of this machine and the database; live, it files one task.
   {
+    name: "transcript-check",
+    envPrefix: "TRANSCRIPT_CHECK",
+    defaultIntervalMs: 86_400_000, // 24 hours
+    executeFlag: "TRANSCRIPT_CHECK_EXECUTE",
+    tick: (container, context) => transcriptCheckOpsTick(container, context?.execute === true),
+  },
+];
+
+/**
+ * Table writes (mt#5950): names tables whose rows are written again and again. Reads
+ * only; live, it files one task for what it finds. Its last reading lies beside
+ * `stateFile` (mt#6136).
+ */
+function tableWritesLoop(
+  stateFile: string | null,
+  run: typeof tableWritesOpsTick = tableWritesOpsTick
+): OpsLoopDefinition {
+  return {
     name: "table-writes",
     envPrefix: "TABLE_WRITES",
     defaultIntervalMs: 86_400_000, // 24 hours
     executeFlag: "TABLE_WRITES_EXECUTE",
-    tick: (container, context) => tableWritesOpsTick(container, context?.execute === true),
-  },
-];
+    tick: (container, context) => run(container, context?.execute === true, stateFile),
+  };
+}
+
+/** The table above for a daemon that keeps its record in `stateFile`. */
+export function opsLoopDefinitions(
+  stateFile: string | null,
+  tableWrites: typeof tableWritesOpsTick = tableWritesOpsTick
+): OpsLoopDefinition[] {
+  return OPS_LOOP_DEFINITIONS.map((loop) =>
+    loop.name === "table-writes" ? tableWritesLoop(stateFile, tableWrites) : loop
+  );
+}
 
 // ---------------------------------------------------------------------------
 // HTTP health server
@@ -1247,7 +1277,10 @@ export function createOpsStartCommand(externalContainer?: AppContainerInterface)
         let daemon: ReturnType<typeof startOpsLocalDaemon>;
         try {
           const { conductorLoops } = await import("./conductor");
-          const definitions = [...OPS_LOOP_DEFINITIONS, ...conductorLoops(daemonSettings)];
+          const definitions = [
+            ...opsLoopDefinitions(daemonSettings.statePath),
+            ...conductorLoops(daemonSettings),
+          ];
           daemon = startOpsLocalDaemon({
             definitions,
             localSettings: reportLocalSettings(read, definitions),

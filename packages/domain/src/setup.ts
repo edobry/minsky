@@ -95,6 +95,12 @@ export type LocalDaemonEnsureOutcome =
  */
 export interface PerformSetupDeps {
   ensureLocalDaemon?: (repoPath: string) => Promise<LocalDaemonEnsureOutcome>;
+  /**
+   * Receives the line that says what the run did to `.minsky/config.local.yaml`,
+   * and whether that line says existing sections were kept. Defaults to
+   * `log.cli`, which prints the line only.
+   */
+  reportLocalConfigRefresh?: (message: string, fields: { keptExisting: boolean }) => void;
 }
 
 export interface SetupResult {
@@ -324,12 +330,15 @@ export async function performSetup(
   //
   // `log.cli`, not `log.debug`: the daemon-start message below argues the same
   // case — a side effect the operator did not name has to be audible.
-  log.cli(
-    preservedKeys.length > 0
+  const keptExisting = preservedKeys.length > 0;
+  const report = setupDeps.reportLocalConfigRefresh ?? ((message: string) => log.cli(message));
+  report(
+    keptExisting
       ? `Refreshed the workspace and mcp sections of .minsky/config.local.yaml, and kept your ` +
           `existing ${preservedKeys.join(", ")} ` +
           `${preservedKeys.length === 1 ? "section" : "sections"}.`
-      : `Refreshed the workspace and mcp sections of .minsky/config.local.yaml.`
+      : `Refreshed the workspace and mcp sections of .minsky/config.local.yaml.`,
+    { keptExisting }
   );
 
   // 6. Resolve an already-configured Postgres connection (pure resolve + verify; no writes).

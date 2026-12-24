@@ -3,7 +3,7 @@ uv run --locked --offline python -m unittest feasibility.placement.test_placemen
 
 The live experiment is probe.py; these pin its pieces and the committed summary it produced.
 """
-import asyncio, hashlib, json, sys, tempfile, unittest, urllib.request
+import asyncio, contextlib, hashlib, io, json, os, sys, tempfile, unittest, unittest.mock, urllib.request
 from pathlib import Path
 from feasibility.placement import adapters, clis
 from feasibility.placement.fake_models import AnthropicServer, Script, _output_text
@@ -34,6 +34,58 @@ class Adapter(unittest.TestCase):
 
     def test_shell_adapter_without_a_command_exits_125(self):
         self.assertEqual(adapters.shell([]), 125)
+
+
+class ClientResolution(unittest.TestCase):
+    """The Claude Code client is found by name on PATH. A stand-in plays it: the real client is never started."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir='/private/tmp' if Path('/private/tmp').is_dir() else None)
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name).resolve()
+        only_this_dir = unittest.mock.patch.dict(os.environ, {'PATH': str(self.dir)})
+        only_this_dir.start()
+        self.addCleanup(only_this_dir.stop)
+
+    def stand_in(self) -> str:
+        p = self.dir/'claude'
+        p.write_text('#!/bin/sh\necho "0.0.0 (stand-in)"\n')
+        p.chmod(0o755)
+        return str(p)
+
+    def argv(self) -> list:
+        return clis.claude_argv(clis.Run(self.dir/'run'), 1, 'none')[0]
+
+    def test_the_client_on_the_path_is_the_one_started(self):
+        p = self.stand_in()
+        self.assertEqual(clis.claude_binary(), p)
+        self.assertEqual(self.argv()[0], p)
+        self.assertEqual(clis.CLAUDE, p)
+
+    def test_without_a_client_only_a_run_refuses_and_says_what_to_install(self):
+        self.assertEqual(clis.CLAUDE, clis.NO_CLIENT)
+        self.assertEqual(self.argv()[0], clis.NO_CLIENT)
+        for start in (clis.claude_binary, lambda: asyncio.run(clis.run_cli('claude', clis.Run(self.dir/'run'), 1, None, 'none'))):
+            with self.assertRaisesRegex(RuntimeError, 'Install Claude Code so that `claude` is on PATH'):
+                start()
+
+    @unittest.skipUnless(Path('/usr/bin/sandbox-exec').exists(), 'needs macOS sandbox-exec')
+    def test_the_version_is_asked_once_per_process(self):
+        p, asked = self.stand_in(), self.dir/'asked'
+        Path(p).write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo asked >> "{asked}"\necho stand-in\n')
+        with contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):
+                asyncio.run(clis.run_cli('claude', clis.Run(self.dir/'run'), 1, None, 'none'))
+        self.assertEqual(asked.read_text().splitlines(), ['asked'])
+
+    @unittest.skipUnless(Path('/usr/bin/sandbox-exec').exists(), 'needs macOS sandbox-exec')
+    def test_a_run_prints_the_client_path_and_version(self):
+        p = self.stand_in()
+        printed = io.StringIO()
+        with contextlib.redirect_stderr(printed):
+            result = asyncio.run(clis.run_cli('claude', clis.Run(self.dir/'run'), 1, None, 'none'))
+        self.assertEqual(result['exit_code'], 0, result['stderr_tail'])
+        self.assertIn(f'claude client: {p} (0.0.0 (stand-in))', printed.getvalue())
 
 
 class Sandbox(unittest.TestCase):

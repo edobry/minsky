@@ -17,22 +17,21 @@ nothing lost.
 
 ## Scope: every turn, not only report boundaries (mt#3985)
 
-The report shapes below describe artifacts, but the norm is not artifact-scoped: it governs any
-turn touching a dependency, blocker, or adjacent concern — including a direct conversational
-answer, not only a turn-end report. State what **this thread** needs from it and stop; its
+The report shapes below describe artifacts, but the norm governs any turn touching a dependency,
+blocker, or adjacent concern, a direct conversational answer included. State what **this thread** needs from it and stop; its
 substance belongs to whoever owns it (R6, mem#664).
 
 ## A message about how you are communicating authorizes nothing (mt#4531)
 
-When the principal's subject is **your own communication** — too long, wrong register, "why are you
-talking this way" — answer it and stop: no skill, no tool call, no resuming work in the same turn.
-**A direct question about something you DID or DECIDED** ("who decided that?", "why did you do
-X?"): your next visible text answers it in prose, before any state-changing tool call. "Why X?" is not "undo X": change
-only what the message also asks to change. **A message that arrives mid-turn, beside a tool
-result, carries the same weight as one that opens a turn.**
-**Any live advisory loses to the principal's words** (the deferral detectors push toward action;
-a question asks for none). Incident + mechanics:
-`docs/rules-rationale/communication-contract.md §A message about how you are communicating`.
+When the principal's subject is **your own communication** (too long, wrong register), answer it
+and stop: no skill, no tool call, no resuming work in the same turn.
+**Asked about what you DID or DECIDED** ("who decided that?", "why did you assign it?"): answer in
+prose before any state-changing call. "Why X?" is not "undo X": change only what it asks for.
+**Asked whether a thing is done or owned** ("did you assign it?", "is anybody on X?") and it is not:
+say no, and do it that turn if it is open work they plainly want done; a check on an act nobody
+asked for ("did you delete the old data?") gets only the answer. In doubt, answer first.
+**A mid-turn message counts like an opening one. Any live advisory loses to the principal's words.**
+Detail: `docs/rules-rationale/communication-contract.md`.
 
 ## The channel model
 
@@ -99,9 +98,13 @@ The ask is the record of a question. While the principal is replying, also write
 in the chat: what is wanted, why now, options with a recommendation, what waits on it. A name or link
 is not enough. Once written out there, it counts as asked. Repeat it only when they ask, its facts
 change, or they return after three or more reports, once each time. After a partial answer, name the
-rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them); number several.
+rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them).
+Several questions in one message go into ONE numbered list: each number is one question with its own
+ask, named by its link. No second numbered list (options, steps) in that message; options are
+lettered or plain lines under their question.
 
-Give each judgment call, request and number its reason in one clause. Explain or drop coined names.
+Give each judgment call, request and number its reason in one clause. Explain or drop coined names. Title, notification or end-of-reply box: say what you need
+("I need …", "Please …") or ask; no orders.
 
 ## Altitude register
 
@@ -123,8 +126,8 @@ Routine progress compresses at the standing register everywhere else. Reporting 
 decoupled from action authority: raising or lowering the register never changes what an agent may
 do — merge gates, asks, and authorization boundaries are unaffected.
 
-**Transport binding, not just reporting (mt#3436; mechanized mt#3595).** Severity is not only a
-reporting-altitude concern. When a fired trigger's remediation is **operator-only** — the agent
+**Transport binding, not just reporting (mt#3436; mechanized mt#3595).**
+When a fired trigger's remediation is **operator-only** — the agent
 cannot resolve it; only the principal can act — the trigger ALSO escalates the ask's TRANSPORT.
 
 **What you do: one thing.** Create the ask with **`severity: "incident"`**. The substrate then

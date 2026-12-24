@@ -308,7 +308,7 @@ quality gates in order from fastest to slowest:
    is out of date relative to its source under `.minsky/`, the commit is blocked with a
    message naming the target. Remediation: run `minsky compile --target <target>` and
    stage the regenerated output. Skipped when the commit stages no source, no output and
-   no compiler code (the list is in `src/hooks/compile-check-scope.ts`).
+   no compiler code (the list is in `src/hooks/compile-check-inputs.ts`).
 
 The **commit-msg** hook validates commit message format (Conventional Commits style:
 `type(scope): description`). It runs automatically via `.husky/commit-msg` on every

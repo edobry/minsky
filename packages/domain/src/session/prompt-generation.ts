@@ -21,7 +21,9 @@ import { readTextFileSync } from "@minsky/shared/fs";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
+import { defaultScopedRuleDelivery } from "./scoped-rule-delivery";
 import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
+import type { DirectionLines } from "../tasks/direction-lines";
 
 export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | "audit";
 
@@ -122,6 +124,11 @@ export interface GeneratePromptParams {
    */
   scopedRuleLoader?: ScopedRuleLoader;
   /**
+   * Told that a worker starts in `sessionDir` (mt#6159; test seam). Defaults to
+   * the scoped-rule delivery, which then shows that workspace's rules again.
+   */
+  workerStarting?: (sessionDir: string) => void;
+  /**
    * Dispatch intent (mt#2865). Defaults to `"implementation"` — omitting
    * this param produces byte-identical output to before this field existed.
    * `"read-only"` adds an explicit read-only-bound section to the prompt
@@ -142,6 +149,13 @@ export interface GeneratePromptParams {
    * path, so the returned `suggestedModel` carried no caller intent at all.
    */
   model?: string;
+  /**
+   * The lines of the direction list this task serves (mt#6168), as
+   * `directionLinesFor` returns them. The caller looks them up; this function
+   * only prints them. Omitted, or without a home, the prompt is byte-identical
+   * to one from before this field existed.
+   */
+  directions?: DirectionLines;
 }
 
 export interface GeneratePromptResult {
@@ -356,6 +370,33 @@ ${params.instructions}`;
 }
 
 /**
+ * Section header for the lines of the direction list a task serves (mt#6168).
+ * Its own section, near the top, and not one the cockpit folds away.
+ */
+export const DIRECTION_HEADER = "## Direction this serves";
+
+/** "" when the task serves no recorded direction, so that nothing is added to the brief. */
+function renderDirectionSection(directions: DirectionLines | undefined, taskId: string): string {
+  if (!directions) return "";
+  if (directions.couldNotLook !== undefined) {
+    return `
+${DIRECTION_HEADER}
+
+The list of what the principal wants in this area could not be read (${directions.couldNotLook}). Look before you decide anything that it could bear on: \`minsky tasks direction lines ${normalizeTaskIdForDisplay(taskId)}\`.`;
+  }
+  if (directions.home === null || directions.lines.length === 0) return "";
+  const rest =
+    directions.more > 0
+      ? `\n- and ${directions.more} more: \`minsky tasks direction list ${directions.home}\``
+      : "";
+  return `
+${DIRECTION_HEADER}
+
+What the principal wants in this area, from the list kept in ${directions.home}. The text in quotes is the principal's own wording; where your task and a line disagree, say so instead of choosing.
+${directions.lines.map((line) => `- ${line}`).join("\n")}${rest}`;
+}
+
+/**
  * Section header for the machine-consumed file list. Exported alongside
  * `SCOPE_NOTES_HEADER` because `extractScopeConstraintsFiles`
  * (`.minsky/hooks/parallel-work-guard.ts`) matches this exact text — tests
@@ -453,6 +494,8 @@ When your changes are ready, commit using:
 After committing, create a PR using:
 - Tool: \`mcp__minsky__session_pr_create\`
 - Parameters: \`task: "${displayId}"\`
+
+When a result carries \`waitCommand\`, include it in your report.
 
 Do NOT merge the PR.`;
 }
@@ -604,6 +647,12 @@ function generateSinglePrompt(
     sections.push(header);
   }
 
+  // mt#6168: rendered from `params`, so every batch of a batched brief carries the lines.
+  const directionSection = renderDirectionSection(params.directions, taskId);
+  if (directionSection) {
+    sections.push(directionSection);
+  }
+
   if (readOnlyIntent) {
     sections.push(renderReadOnlyBoundSection());
   }
@@ -719,6 +768,13 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   const workspacePath = params.workspacePath ?? process.cwd();
   const skillLoader = params.skillLoader ?? defaultSkillLoader;
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
+
+  // mt#6159: a prompt is generated to start a worker, which reports its parent's
+  // conversation id. Signalled here so that no command preparing a worker can
+  // leave it out. The default never throws.
+  const workerStarting =
+    params.workerStarting ?? ((dir: string) => defaultScopedRuleDelivery().workerStarting(dir));
+  workerStarting(params.sessionDir);
 
   const { nameSkills } = params;
   const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader, nameSkills);

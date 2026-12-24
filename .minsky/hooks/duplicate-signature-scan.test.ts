@@ -11,10 +11,12 @@ import { describe, test, expect } from "bun:test";
 import {
   excerptAround,
   buildSignatureWarning,
+  collectMatches,
   MAX_REPORTED_MATCHES,
   type ScanResult,
   type SignatureMatch,
 } from "./duplicate-signature-scan";
+import { parseDuplicateCheckRecord } from "./duplicate-signature-tokens";
 
 function match(taskId: string, token = "GET /api/sweeps", excerpt = "a line"): SignatureMatch {
   return {
@@ -64,6 +66,30 @@ describe("excerptAround", () => {
   });
 });
 
+describe("collectMatches against the duplicate-check record", () => {
+  const token = { text: "GET /api/sweeps", rule: "route" as const };
+  const row = { id: "mt#2000", title: "other", status: "TODO", content: "GET /api/sweeps" };
+  const matchesFor = (line: string) =>
+    collectMatches([row], [token], parseDuplicateCheckRecord(line)).map((m) => m.taskId);
+
+  test("a candidate recorded as coordinated gives no match", () => {
+    expect(matchesFor("Duplicate check: mt#2000 (coordinate: independent work).")).toEqual([]);
+    expect(matchesFor("Duplicate check: mt#2000 is coordinated.")).toEqual([]);
+  });
+
+  test("a candidate recorded as confirm-orthogonal still matches", () => {
+    expect(matchesFor("Duplicate check: mt#2000 (confirm-orthogonal: other module).")).toEqual([
+      "mt#2000",
+    ]);
+  });
+
+  test("a reason that only mentions coordination does not concede", () => {
+    const orthogonal = "Duplicate check: mt#2000 (confirm-orthogonal: no need to coordinate).";
+    expect(matchesFor(orthogonal)).toEqual(["mt#2000"]);
+    expect(matchesFor("Duplicate check: mt#2000 (the coordination lock).")).toEqual(["mt#2000"]);
+  });
+});
+
 describe("buildSignatureWarning", () => {
   test("names the matched task, its status, and the token", () => {
     const text = buildSignatureWarning(result([match("mt#3575")]));
@@ -79,6 +105,11 @@ describe("buildSignatureWarning", () => {
     expect(text).toContain("[duplicate-signature-scan]");
     expect(text).toContain("Open each task above and read its spec");
     expect(text).toContain("If it genuinely does not overlap");
+  });
+
+  test("names coordinate beside subsume and supersede", () => {
+    const text = buildSignatureWarning(result([match("mt#3575")]));
+    expect(text).toContain("subsume, coordinate or supersede instead");
   });
 
   test("advertises no override to the agent", () => {

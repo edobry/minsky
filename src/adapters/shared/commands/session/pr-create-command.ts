@@ -2,6 +2,7 @@
  * Session PR Create Command
  */
 
+import { prBackgroundWait } from "@minsky/domain/session/pr-background-wait";
 import {
   CommandCategory,
   type CommandDefinition,
@@ -322,8 +323,9 @@ function assertDraftRequestAllowed(params: SessionPrCreateParams): void {
 }
 
 /**
- * Compose the PR title, scoped to the session's task. Only looking up the session
- * may fail quietly (the title then carries no task). A title the helper refuses,
+ * Compose the PR title, scoped to the session's task. A failed session lookup is
+ * logged and does not stop the command: the title then takes the caller's `task`,
+ * or carries none. A title the helper refuses,
  * such as one prefixed with another task, must reach the caller (mt#5897).
  */
 async function composePrTitle(
@@ -341,7 +343,7 @@ async function composePrTitle(
   // The caller's own `task` needs no lookup to be known, so a failed lookup
   // must not drop it, and with it the check of the title's prefix (mt#6055).
   let resolvedTaskId: string | undefined;
-  let lookupWarning: [string, Record<string, unknown>] | undefined;
+  let sessionWithoutTask: string | undefined;
   try {
     const { resolveSessionContextWithFeedback } = await import(
       "@minsky/domain/session/session-context-resolver"
@@ -354,18 +356,19 @@ async function composePrTitle(
       allowAutoDetection: true,
     });
     resolvedTaskId = resolved.taskId;
-    lookupWarning = [
-      "PR title built without a task: the session has none",
-      { sessionId: resolved.sessionId },
-    ];
+    if (!resolvedTaskId) sessionWithoutTask = resolved.sessionId;
   } catch (error) {
-    lookupWarning = [
-      "PR title built without a task: the session could not be resolved",
-      { error: getLoggableErrorSummary(error) },
-    ];
+    logger.warn("The session could not be resolved for the PR title", {
+      task: params.task,
+      error: getLoggableErrorSummary(error),
+    });
   }
   const taskId = resolvedTaskId || params.task;
-  if (!taskId && lookupWarning) logger.warn(...lookupWarning);
+  if (!taskId && sessionWithoutTask) {
+    logger.warn("PR title built without a task: the session has none", {
+      sessionId: sessionWithoutTask,
+    });
+  }
 
   const { formatTaskIdForDisplay } = await import("@minsky/domain/tasks/task-id-utils");
   return composeConventionalTitle({
@@ -374,6 +377,9 @@ async function composePrTitle(
     taskId: taskId ? formatTaskIdForDisplay(taskId) : undefined,
   });
 }
+
+const DRIVE_TO_APPROVAL =
+  "Next: drive this PR to approval. A subagent reports it and stops instead.";
 
 /**
  * Core execute logic for session.pr.create. Exported for tests that want to
@@ -460,8 +466,20 @@ export async function executeSessionPrCreate(
       }
     );
 
+    // `rest` carries `compile` when the update inside the create compiled: what generating the
+    // files from `.minsky/` did, as on the result of `session_update`. A failed compile is a
+    // warning there, and the pull request is created all the same.
     const { prBranch: _prBranch, ...rest } = result as Record<string, unknown>;
-    return { success: true, ...rest };
+    // The reviewer skips drafts, so a draft has nothing to be driven to.
+    if (params.draft) return { success: true, ...rest };
+    // The session the command resolved, so a call that named neither id still gets the wait.
+    const resolved = rest["session"] as { taskId?: string; sessionId?: string } | undefined;
+    const reviewWait = prBackgroundWait({
+      task: resolved?.taskId ?? params.task,
+      sessionId: resolved?.sessionId ?? params.sessionId,
+      callerActorId: params.callerActorId,
+    });
+    return { success: true, ...rest, next: DRIVE_TO_APPROVAL, ...reviewWait };
   } catch (error) {
     throw handlePrError(error, params);
   }

@@ -22,6 +22,8 @@ import {
   isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCapacityWaitInvocation,
+  isBehaviorsInvocation,
   isCompileInvocation,
   isHostedMcpServer,
   isMcpStartStdio,
@@ -36,6 +38,13 @@ test("only the top-level compile command starts without persistence (mt#5934)", 
   expect(isCompileInvocation(command("compile"))).toBe(true);
   expect(isCompileInvocation(command("rules", "compile"))).toBe(false);
   expect(isCompileInvocation(command("rules"))).toBe(false);
+});
+
+test("the behaviors subcommands start without persistence: they read files only", () => {
+  expect(isBehaviorsInvocation(command("behaviors", "list"))).toBe(true);
+  expect(isBehaviorsInvocation(command("behaviors", "status"))).toBe(true);
+  expect(isBehaviorsInvocation(command("rules", "list"))).toBe(false);
+  expect(isBehaviorsInvocation(command("tasks", "behaviors", "status"))).toBe(false);
 });
 
 describe("capacity recommendation startup", () => {
@@ -149,6 +158,12 @@ describe("capacity recommendation startup", () => {
     expect(isCapacityPlansInvocation(command(category, group, "plans"))).toBe(true);
     expect(isCapacityPlansInvocation(command(category, group, leaf))).toBe(false);
     expect(isCapacityPlansInvocation(command(category, "plans"))).toBe(false);
+  });
+
+  test("allows the wait command without initializing persistence", () => {
+    expect(isCapacityWaitInvocation(command(category, group, "wait"))).toBe(true);
+    expect(isCapacityWaitInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityWaitInvocation(command(category, "wait"))).toBe(false);
   });
 
   describe("plans through the real CLI tree, with debug logging on (mt#5961)", () => {

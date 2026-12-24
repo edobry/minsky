@@ -10,6 +10,8 @@ import { BaseTaskCommand } from "./base-task-command";
 import { tasksSpecParams } from "./task-parameters";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
+import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
+import { directionsField } from "./direction-field";
 
 /**
  * Task specification command implementation
@@ -22,7 +24,8 @@ export class TasksSpecCommand extends BaseTaskCommand<typeof tasksSpecParams, un
 
   constructor(
     private readonly getPersistenceProvider?: () => PersistenceProvider,
-    private readonly getTaskService?: () => TaskServiceInterface
+    private readonly getTaskService?: () => TaskServiceInterface,
+    private readonly getTaskGraphService?: () => TaskGraphService
   ) {
     super();
   }
@@ -46,6 +49,21 @@ export class TasksSpecCommand extends BaseTaskCommand<typeof tasksSpecParams, un
 
     this.debug("Task specification retrieved successfully");
 
+    // mt#6168: the lines of the direction list this task serves, once per conversation.
+    // Only the structured answer carries them, so the plain one does not look them up.
+    const directions = !params.json
+      ? undefined
+      : await directionsField(
+          validatedTaskId,
+          () => {
+            if (!this.getTaskService || !this.getTaskGraphService) {
+              throw new Error("the task services are not available");
+            }
+            return { taskService: this.getTaskService(), graph: this.getTaskGraphService() };
+          },
+          { conversation: params.callerActorId, when: "once" }
+        );
+
     // For spec command, we typically want to return the content directly
     // unless JSON format is explicitly requested
     if (params.json) {
@@ -54,9 +72,11 @@ export class TasksSpecCommand extends BaseTaskCommand<typeof tasksSpecParams, un
 
         content: specResult.content,
         section: params.section,
+        ...(directions && { directions }),
       });
     } else {
-      // Return the specification content directly for easy viewing
+      // Return the specification content directly for easy viewing. The direction lines are
+      // not appended: this text is piped into files and written back as the task's text.
       return specResult.content;
     }
   }
@@ -67,5 +87,7 @@ export class TasksSpecCommand extends BaseTaskCommand<typeof tasksSpecParams, un
  */
 export const createTasksSpecCommand = (
   getPersistenceProvider?: () => PersistenceProvider,
-  getTaskService?: () => TaskServiceInterface
-): TasksSpecCommand => new TasksSpecCommand(getPersistenceProvider, getTaskService);
+  getTaskService?: () => TaskServiceInterface,
+  getTaskGraphService?: () => TaskGraphService
+): TasksSpecCommand =>
+  new TasksSpecCommand(getPersistenceProvider, getTaskService, getTaskGraphService);

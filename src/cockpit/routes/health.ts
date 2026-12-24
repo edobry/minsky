@@ -23,6 +23,7 @@ import { execSync } from "child_process";
 import { cockpitWebDistDir } from "../web-dist";
 import { TranscriptWatcherTracker } from "../transcript-watcher-tracker";
 import { TranscriptSweepTracker } from "../transcript-sweep-tracker";
+import { TranscriptSaveDelayTracker } from "../transcript-save-delay";
 import { getTranscriptBackfillJournalPath, readJournalSummary } from "../transcript-sweep-journal";
 import { DispatchWatchdogSweepTracker } from "../dispatch-watchdog";
 import { ProdStateSweepTracker } from "../prod-state-sweep-tracker";
@@ -423,6 +424,13 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
         activeSessionCount: watcherTracker.trackedSessionCount,
         activeSessions: watcherTracker.getLiveSessions(),
       },
+      // mt#6099: how long chat lines stand in their file before the database has them,
+      // measured every five seconds from the files and the database, not from the
+      // watcher's counters above: a watcher without file events counts nothing and looks
+      // idle. `error` and `stopped` mean that nothing is known, never that all is well.
+      // It does not change `status`: the tray restarts the daemon on an unhealthy one,
+      // and after a restart every chat is gone through once more.
+      transcriptSaving: TranscriptSaveDelayTracker.getInstance().getSummary(),
       // mt#3297: whether the DB has the schema this build expects. The status
       // code cannot carry this — the daemon boots fine and answers 200 whether
       // or not its migrations are applied, which is exactly how a merged

@@ -318,6 +318,14 @@ describe("claudeHooksTarget.compile (normal)", () => {
     const result = await target.compile({}, WORKSPACE, customFs);
 
     expect(result.definitionsSkipped).toContain("bad-hook.ts");
+    // The one way a hook source is left out: it is listed with its kind and the reason.
+    expect(result.skippedSources).toEqual([
+      {
+        kind: "hook",
+        name: "bad-hook.ts",
+        reason: expect.stringContaining("ENOENT: file not found"),
+      },
+    ]);
     expect(result.definitionsIncluded).toEqual([]);
     expect(result.filesWritten).toHaveLength(0);
   });

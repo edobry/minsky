@@ -96,24 +96,65 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     },
   },
   {
-    // mt#3601 — LOG-ONLY. Checks that a retrospective produced the sections its
-    // declared triage level requires, and that every cited structural-fix task
-    // had its status read in-turn. No `additionalContext`, so no canary: this
-    // guard never warns by design until the FP rate is measured.
+    // mt#3601, speaking since mt#6093. Checks that a retrospective produced the
+    // parts its triage level requires — in the chat or in a file, task or memory
+    // the closing message links — and sends ONE note naming what is missing. The
+    // unread-task-id finding stays record-only.
     //
     // `UserPromptSubmit`, not `Stop`, per ADR-031: this detector is
     // tool-inspecting (it reads the turn's `tool_use` blocks for the Skill
     // invocation and for `tasks_status_get` calls), and tool calls are read at
     // the moment of MAXIMUM transcript flush.
     name: "retrospective-completeness-detector",
-    effects: [recorderEffect()],
+    effects: [advisoryEffect(), recorderEffect()],
     tuningOwnership: "preference",
     event: "UserPromptSubmit",
     module: () => import("./retrospective-completeness-detector").then((m) => ({ run: m.run })),
     timeoutMs: 10000,
     calibrationLog: "retrospective-completeness",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
+    // A ceiling, not a sample: the part names are a closed set of nine, and the
+    // one free piece — a file path — is cut to 160 chars and one path. A turn
+    // with several retrospectives gets ONE note that spells out two of them
+    // (510 chars at most for one, 526 for several; both pinned by a test).
+    attentionCost: { denialMessageSizeChars: 560, optionCount: 1 },
+    canary: {
+      input: { transcript_path: "mt6093-canary-transcript" },
+      transcriptLines: [
+        { type: "user", uuid: "mt6093-canary-prompt", message: { role: "user", content: "go" } },
+        {
+          type: "assistant",
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "mt6093-canary-skill",
+                name: "Skill",
+                input: { skill: "retrospective" },
+              },
+              {
+                type: "text",
+                text: "### Triage\nProcess failure — a made-up skipped check.\n\n### Incident\nA made-up count was wrong.",
+              },
+            ],
+          },
+        },
+        { type: "user", message: { role: "user", content: "next" } },
+      ],
+      expects: "warn",
+      // The note is sent once per retrospective and remembered per session, so
+      // each run needs a session of its own, and forgets it afterwards.
+      setup: (_mod, _ctx, tempDir) => ({
+        session_id: `mt6093-canary-${tempDir.replace(/[^A-Za-z0-9]/g, "")}`,
+      }),
+      cleanup: async (input) => {
+        const { clearNoteStore } = await import("./retrospective-completeness-detector");
+        if (input.session_id) clearNoteStore(input.session_id);
+      },
+    },
   },
   {
     name: "retrospective-trigger-scanner",

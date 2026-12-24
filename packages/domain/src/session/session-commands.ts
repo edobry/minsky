@@ -33,6 +33,13 @@ import {
   recordDestructiveOverride,
 } from "../safety/destructive-override";
 import { restoreUpdateStashAfterCommit, type StashRestoreOutcome } from "./session-stash-restore";
+import {
+  addCompileOutcomeToError,
+  compileWithoutThrowing,
+  describeCompileOutcome,
+  type CheckoutCompileOutcome,
+  type CompileCheckout,
+} from "../compile/run-checkout-compile";
 
 /**
  * Error thrown when the branch-freshness CAS check (mt#1522) detects that
@@ -143,8 +150,12 @@ export class MassDeletionGuardError extends MinskyError {
  * sum while still firing an order of magnitude faster than the 1800s (30m)
  * MCP-transport abort this class replaces, so a genuinely stuck commit is
  * diagnosable within the same call instead of only after the client gives up.
+ *
+ * Two more minutes since the type checks of a commit wait for a place among those of the whole
+ * machine: at most 120 s (`TYPECHECK_PLACE_WAIT_MS`, `src/hooks/pre-commit-typecheck.ts`, which
+ * has the sums). The bound grew by exactly that wait, so the other steps have the room they had.
  */
-export const DEFAULT_COMMIT_PHASE_TIMEOUT_MS = 10 * 60 * 1000;
+export const DEFAULT_COMMIT_PHASE_TIMEOUT_MS = 12 * 60 * 1000;
 
 /**
  * Default wall-clock bound for the PUSH phase — mt#3049, raised from 2 to 10
@@ -571,6 +582,28 @@ export interface SessionCommitResult {
    * commit. `commitHash`/metadata describe that pre-existing HEAD commit.
    */
   resumedPush?: boolean;
+  /**
+   * mt#6301: set when this commit finished a merge. What generating the files compiled from
+   * `.minsky/` did afterwards; a failed compile is a warning here, never a failed commit.
+   */
+  compile?: CheckoutCompileOutcome;
+}
+
+/**
+ * Whether a merge is waiting for its commit in `workdir`: git keeps `MERGE_HEAD` from a merge
+ * that stopped (on conflicts, or with `--no-commit`) until the commit that finishes it.
+ */
+export async function isMergeInProgress(
+  workdir: string,
+  gitService: Pick<GitServiceInterface, "execInRepository">
+): Promise<boolean> {
+  try {
+    const head = await gitService.execInRepository(workdir, "git rev-parse -q --verify MERGE_HEAD");
+    return head.trim().length > 0;
+  } catch {
+    // intentional-swallow: git exits non-zero when there is no MERGE_HEAD, which is the answer.
+    return false;
+  }
 }
 
 /** The part of a commit result that a push outcome decides. Only fields that are set. */
@@ -623,6 +656,8 @@ export async function sessionCommit(
      * destructive-override contract (`../safety/destructive-override.ts`).
      */
     overrideReason?: string;
+    /** mt#6301: internal override for tests — the compile after a commit that finishes a merge. */
+    compileCheckout?: CompileCheckout;
   },
   sessionProvider: import("./types").SessionProviderInterface,
   tokenProvider?: TokenProvider,
@@ -719,8 +754,15 @@ export async function sessionCommit(
       });
     }
 
+    // mt#6301: whether this commit finishes a merge, whether it has landed, and what the compile
+    // after it did. Kept outside the block below because its error path needs them.
+    let finishesMerge = false;
+    let commitLanded = false;
+    let compile: CheckoutCompileOutcome | undefined;
     try {
       // Commit changes using session-scoped git command
+      // Read before the commit, which removes the sign of a merge in progress (mt#6301).
+      finishesMerge = await isMergeInProgress(workdir, createGitService());
       let commitResult!: { commitHash: string; message: string };
       const commitTimeoutMs = params.commitTimeoutMs ?? DEFAULT_COMMIT_PHASE_TIMEOUT_MS;
       try {
@@ -771,6 +813,7 @@ export async function sessionCommit(
           );
         }
         commitResult = raced.value;
+        commitLanded = true;
       } catch (commitErr: unknown) {
         // Handle "nothing to commit" gracefully — not an error condition
         if (commitErr instanceof NothingToCommitError) {
@@ -1002,6 +1045,16 @@ export async function sessionCommit(
         });
       }
 
+      // mt#6301: a merge that had conflicts is finished by this commit, and git runs no
+      // post-merge hook for it, so the files compiled from `.minsky/` are generated here. After
+      // the stash restore above, so that the compile cannot make that restore collide; what the
+      // compile changes is left uncommitted and named in the result. An ordinary commit moves the
+      // working tree nowhere and does not compile.
+      compile = finishesMerge
+        ? await compileWithoutThrowing(workdir, params.compileCheckout)
+        : undefined;
+      describeCompileOutcome(compile).forEach((line) => log.cli(line));
+
       // mt#4307 SC2: a failed pop is the PRIMARY outcome of this call, not a
       // secondary field beside a downstream error. The originating incident is
       // exactly this ordering: `pushError` carried twenty cockpit-test failures
@@ -1093,9 +1146,18 @@ export async function sessionCommit(
         ...metadata,
         message: reportedMessage,
         ...(stashRestore ? { stashRestore } : {}),
+        ...(compile ? { compile } : {}),
         ...pushReport(pushOutcome),
       };
     } catch (error) {
+      // mt#6301: an error after the merge commit has landed (the freshness check, the mass-deletion
+      // gate, a push that throws) replaces the result, and a retry finds a clean tree and no
+      // merge in progress, so it would never compile. Compile here if that has not happened yet,
+      // and say in the error what needs saying: a failure, or the files that were changed.
+      if (commitLanded && finishesMerge) {
+        compile ??= await compileWithoutThrowing(workdir, params.compileCheckout);
+        addCompileOutcomeToError(error, compile);
+      }
       log.debug("Session commit failed", {
         error: getLoggableErrorSummary(error),
         session: params.session,

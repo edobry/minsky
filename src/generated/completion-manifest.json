@@ -1241,6 +1241,11 @@
               "description": "Set the status of a task",
               "options": [
                 {
+                  "flags": ["--accounting"],
+                  "description": "Only after a refusal: DONE or CLOSED with open boxes is refused and lists each box with a short id; BLOCKED asks for one line. Repeat the call with {\"rest\": \"delivered: <where>\"} when everything open was delivered, and name dropped or moved boxes by id: {\"a1b2\": \"dropped: <why>\", \"c3d4\": \"moved: <open task id>\"}. An id that names no open box is refused. A duplicate, and nothing else: {\"rest\": \"duplicate: <task id>\"}. BLOCKED, both parts: {\"blocked\": \"<what it waits for>; <who picks it up>\"}.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--repo"],
                   "description": "Repository path",
                   "takesValue": true
@@ -2310,14 +2315,6 @@
               "takesValue": true
             },
             {
-              "flags": ["--show-effort"],
-              "description": "Include effort estimates if available"
-            },
-            {
-              "flags": ["--show-priority"],
-              "description": "Include priority information if available"
-            },
-            {
               "flags": ["--json"],
               "description": "Output in JSON format"
             },
@@ -2369,7 +2366,7 @@
             },
             {
               "flags": ["--instructions"],
-              "description": "Work instructions for the subagent",
+              "description": "Specific work instructions for the subagent. Give every ban in here its basis and an explicit licence to falsify it (\"do not attempt X because <your basis>; if that basis doesn't hold, say so and proceed\"): bare, it strips the worker of standing to correct you. Before you write a negative conclusion in here (blocked, unavailable, not there), run one search for the capability itself, not the mechanism you already ruled out. Name the channel you checked (\"verified unavailable via <channel>\"), never a bare \"blocked\". If this dispatch is an escalation to Opus (you are struggling: the same tool error twice, an architecture question you cannot resolve, multi-file reasoning that is not converging; or it is a deep investigation), name its reporting register here: receipts (narrated checkpoints, verification evidence inline, report before a consequential move), whatever the model tier.",
               "takesValue": true
             },
             {
@@ -2484,7 +2481,7 @@
         },
         {
           "name": "dispatch-recover",
-          "description": "Server-side detect/classify/prepare for a died/stalled subagent dispatch (mt#2831): captures session state, classifies the outcome, and returns a ready-to-dispatch continuation prompt. Does NOT dispatch anything — the caller must redispatch the returned prompt via the Agent tool. A healthy in-flight dispatch is left untouched (returns status: \"healthy\") — as of mt#3086 this check ALSO consults recent presence-claim (session-scoped MCP tool-call) activity, not just commits, so a dispatch that is quietly working (reading code, running tests, no commit yet) is no longer misclassified as dead; see the activitySource field on a healthy result (\"commit\" | \"presence\" | \"dispatch-start\") for which signal decided it. mt#3952: presence alone no longer holds a healthy verdict indefinitely; see progressNote on a recover/escalate result. Refuses a 3rd attempt for the same dispatch chain (returns status: \"escalate\"). mt#5610: a dispatch whose work would not show in its workspace is not called dead and uses up no attempt: status \"finished\" when the handoff note its task spec names outside the workspace was written since it started, \"indeterminate\" for an agent type that never changes files (auditor, reviewer, Explore, Plan). Pass closeReason to close a dispatch you have settled (returns status: \"closed\"); that ends the watchdog's note. mt#3121: if a DIFFERENT actor holds a fresh TASK-grain presence claim (a peer conversation actively working the task), returns status: \"contested\" WITHOUT consuming an attempt, since redispatching would collide with that live actor. If the dispatch tracker itself is unavailable, degrades to actionable manual-recovery guidance instead of a bare error (returns status: \"tracker-unavailable\"). An \"escalate\" result is NOT a finding that the dispatch is dead — it only means the 2-attempt auto-resume bound is reached. Its `escalation.probe` carries the live workspace state (dirtyFileCount, gitStatus, commitsAheadOfBase, handoff, PR) plus `workspaceMtimeAgoMs`; those are the signals that distinguish a dispatch editing uncommitted files from a dead one, whereas push/PR/review activity cannot (mt#3204). CAUTION (mt#3958): `workspaceMtimeAgoMs` only advances on a DIRTY-FILE WRITE — an agent that is reading code, running tests, or otherwise working without touching the working tree produces no write, so this clock reads 'no recent writes,' NOT 'no agent.' Do not treat a large `workspaceMtimeAgoMs` alone as evidence of death; it is silent in exactly the state a live-but-reading agent produces. DOUBLE-DISPATCH RACE WINDOW (mt#3086): calling this on a dispatch that is actually still alive and then redispatching attempt N+1 anyway (e.g. after a false-positive or a hasty manual override) puts TWO agents in the SAME Minsky session workspace at once. Observed symptoms from the originating incident: uncommitted work appearing that the new attempt didn't write, a merge conflict resolving and committing out from under the new attempt between two of its own status checks, a `git push` rejected as \"remote already at a newer commit,\" and a PR already existing with the same diagnosis the new attempt was about to produce. Both attempts CAN converge on a correct end state (idempotent work + luck), but this is not guaranteed — treat any of these symptoms as a signal to stop and check whether another attempt is genuinely still running before continuing.",
+          "description": "Server-side detect/classify/prepare for a died/stalled subagent dispatch (mt#2831): captures session state, classifies the outcome, and returns a ready-to-dispatch continuation prompt. Does NOT dispatch anything — the caller must redispatch the returned prompt via the Agent tool. A healthy in-flight dispatch is left untouched (returns status: \"healthy\") — as of mt#3086 this check ALSO consults recent presence-claim (session-scoped MCP tool-call) activity, not just commits, so a dispatch that is quietly working (reading code, running tests, no commit yet) is no longer misclassified as dead; see the activitySource field on a healthy result (\"commit\" | \"presence\" | \"dispatch-start\") for which signal decided it. mt#3952: presence alone no longer holds a healthy verdict indefinitely; see progressNote on a recover/escalate result. Refuses a 3rd attempt for the same dispatch chain (returns status: \"escalate\"). mt#5610: a dispatch whose work would not show in its workspace is not called dead and uses up no attempt: status \"finished\" when the handoff note its task spec names outside the workspace was written since it started, \"indeterminate\" for an agent type that never changes files (auditor, reviewer, Explore, Plan). Pass closeReason to close a dispatch you have settled (returns status: \"closed\"); that ends the watchdog's note. mt#3121: if a DIFFERENT actor holds a fresh TASK-grain presence claim (a peer conversation actively working the task), returns status: \"contested\" WITHOUT consuming an attempt, since redispatching would collide with that live actor. If the dispatch tracker itself is unavailable, degrades to actionable manual-recovery guidance instead of a bare error (returns status: \"tracker-unavailable\"). An \"escalate\" result is NOT a finding that the dispatch is dead — it only means the 2-attempt auto-resume bound is reached. Its `escalation.probe` carries the live workspace state (dirtyFileCount, gitStatus, commitsAheadOfBase, handoff, PR) plus `workspaceMtimeAgoMs`; those are the signals that distinguish a dispatch editing uncommitted files from a dead one, whereas push/PR/review activity cannot (mt#3204). CAUTION (mt#3958): `workspaceMtimeAgoMs` only advances on a DIRTY-FILE WRITE — an agent that is reading code, running tests, or otherwise working without touching the working tree produces no write, so this clock reads 'no recent writes,' NOT 'no agent.' Do not treat a large `workspaceMtimeAgoMs` alone as evidence of death; it is silent in exactly the state a live-but-reading agent produces. DOUBLE-DISPATCH RACE WINDOW (mt#3086): calling this on a dispatch that is actually still alive and then redispatching attempt N+1 anyway (e.g. after a false-positive or a hasty manual override) puts TWO agents in the SAME Minsky session workspace at once. Observed symptoms from the originating incident: uncommitted work appearing that the new attempt didn't write, a merge conflict resolving and committing out from under the new attempt between two of its own status checks, a `git push` rejected as \"remote already at a newer commit,\" and a PR already existing with the same diagnosis the new attempt was about to produce. Both attempts CAN converge on a correct end state (idempotent work + luck), but this is not guaranteed — treat any of these symptoms as a signal to stop and check whether another attempt is genuinely still running before continuing. To investigate subagent outcomes (outcome classes, escalation thresholds, SQL queries), read the rule `subagent-dispatch-cadence` (with `rules_get`, or at `.minsky/rules/subagent-dispatch-cadence.mdc`).",
           "options": [
             {
               "flags": ["--close-reason"],
@@ -2772,7 +2769,7 @@
           "subcommands": [
             {
               "name": "succeed",
-              "description": "Succeed the work package this conversation holds (ADR-046 mutate-plus-log): replace its member set and briefing, append a `succession` transfer carrying the outcome, render the transfer log into the spec's ## Transfers section, and release the claim so the SAME package returns to READY — no new package is minted. Refuses a package that is not IN-PROGRESS, a member ref that does not exist, and an empty resulting member set (close that package instead; the lifecycle sweep completes it).",
+              "description": "Succeed the work package this conversation holds (ADR-046 mutate-plus-log): replace its member set and briefing, append a `succession` transfer carrying the outcome, render the transfer log into the spec's ## Transfers section, and release the claim so the SAME package returns to READY — no new package is minted. Refuses a package that is not IN-PROGRESS, a member ref that does not exist, an empty resulting member set (close that package instead; the lifecycle sweep completes it), and, in every form, a briefing whose ## Tried and rejected section is missing or empty: without --spec the stored briefing is the one checked.",
               "options": [
                 {
                   "flags": ["--notes"],
@@ -2781,12 +2778,12 @@
                 },
                 {
                   "flags": ["--spec"],
-                  "description": "The full replacement briefing (Origin: succession; ## Situation, ## Decisions, ## Provenance; ## Members as an ordered list of task refs). Validated exactly as a create is; its ## Members becomes the member set. Mutually exclusive with --members.",
+                  "description": "The full replacement briefing (Origin: succession; ## Situation, ## Decisions, ## Tried and rejected with a body, ## Provenance; ## Members as an ordered list of task refs). Validated exactly as a create is; its ## Members becomes the member set. Mutually exclusive with --members.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--members"],
-                  "description": "Comma-separated member task refs in queue order (e.g. \"mt#12,mt#34\"). Each must resolve. Rewrites only the briefing's ## Members section. Mutually exclusive with --spec.",
+                  "description": "Comma-separated member task refs in queue order (e.g. \"mt#12,mt#34\"). Each must resolve. Rewrites only the briefing's ## Members section; refused when the stored briefing does not say what was tried and rejected. Mutually exclusive with --spec.",
                   "takesValue": true
                 },
                 {
@@ -2923,6 +2920,93 @@
             }
           ],
           "commandId": "tasks.expire-remainder"
+        },
+        {
+          "name": "main-goal",
+          "description": "main-goal commands",
+          "subcommands": [
+            {
+              "name": "set",
+              "description": "Mark a task as the main goal of a chat, by the name the chat carries in the app. A chat has one main goal: the task that carried its mark before loses it, and the answer names it.",
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "ID of the task to mark (e.g. mt#123)"
+                },
+                {
+                  "name": "chat",
+                  "required": true,
+                  "description": "Name of the chat whose main goal this is, in quotes"
+                }
+              ],
+              "commandId": "tasks.main-goal.set"
+            },
+            {
+              "name": "clear",
+              "description": "Take the main-goal mark off a task. Its chat then has no main goal.",
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "The task, e.g. \"mt#123\""
+                }
+              ],
+              "commandId": "tasks.main-goal.clear"
+            },
+            {
+              "name": "list",
+              "description": "List the tasks marked as a chat's main goal, each with its chat. Whether a goal moves is shown by `bun scripts/standing-goals.ts`.",
+              "commandId": "tasks.main-goal.list"
+            }
+          ]
+        },
+        {
+          "name": "direction",
+          "description": "direction commands",
+          "subcommands": [
+            {
+              "name": "lines",
+              "description": "Show up to five lines of the direction list that a task serves: the list in the task itself, in its nearest parent that holds one, or in the task named by its tag `serves:<home>#D<n>`. With --json: { home, lines, more, couldNotLook? }.",
+              "options": [
+                {
+                  "flags": ["--max"],
+                  "description": "How many lines to show at most",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "ID of the task (e.g. mt#123)"
+                }
+              ],
+              "commandId": "tasks.direction.lines"
+            },
+            {
+              "name": "list",
+              "description": "Print every line of the direction list that a task holds or serves, one per line, with the principal's words in quotes.",
+              "options": [
+                {
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "ID of the task (e.g. mt#123)"
+                }
+              ],
+              "commandId": "tasks.direction.list"
+            }
+          ]
         }
       ]
     },
@@ -3494,7 +3578,7 @@
             },
             {
               "flags": ["--commit-timeout-ms"],
-              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 10 minutes.",
+              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 12 minutes.",
               "takesValue": true
             },
             {
@@ -4539,7 +4623,7 @@
             },
             {
               "flags": ["--instructions"],
-              "description": "Specific work instructions for the subagent",
+              "description": "Specific work instructions for the subagent. Give every ban in here its basis and an explicit licence to falsify it (\"do not attempt X because <your basis>; if that basis doesn't hold, say so and proceed\"): bare, it strips the worker of standing to correct you. Before you write a negative conclusion in here (blocked, unavailable, not there), run one search for the capability itself, not the mechanism you already ruled out. Name the channel you checked (\"verified unavailable via <channel>\"), never a bare \"blocked\". If this dispatch is an escalation to Opus (you are struggling: the same tool error twice, an architecture question you cannot resolve, multi-file reasoning that is not converging; or it is a deep investigation), name its reporting register here: receipts (narrated checkpoints, verification evidence inline, report before a consequential move), whatever the model tier.",
               "takesValue": true
             },
             {
@@ -5328,7 +5412,7 @@
               "subcommands": [
                 {
                   "name": "credentials.request",
-                  "description": "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; resolves when the credential is present. Never accepts or returns the value.",
+                  "description": "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; resolves when the credential is present. Never accepts or returns the value. Then poll credentials.request-status for the answer.",
                   "options": [
                     {
                       "flags": ["--json"],
@@ -5362,7 +5446,7 @@
               "subcommands": [
                 {
                   "name": "credentials.request-status",
-                  "description": "Check a credential request filed with credentials.request. Returns pending / satisfied / declined / unanswered plus a status line. Never returns the credential.",
+                  "description": "Check a credential request filed with credentials.request. Returns pending / satisfied / declined / unanswered plus a status line. Never returns the credential. On `declined`, do not ask again.",
                   "options": [
                     {
                       "flags": ["--json"],
@@ -5898,11 +5982,26 @@
             },
             {
               "name": "respond",
-              "description": "Respond to any suspended Ask (mt#1458, ADR-008). v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An agent's answer is recorded under the agent's own id, never as the operator's, also when it passes on what the operator said. It opens no guard.",
+              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact words) and, when the ask has options, `option`. Minsky finds the message in the chat's file, among those a person sent after the ask, and reads the whole message. If it clearly answers the ask, the answer is recorded as the operator's, with the question and his message side by side, and he need not answer on the ask again. Otherwise (not found, a question, a no or a condition on an approval, a part of the message that is not known, no option named) nothing is recorded, the ask stays open and the result says why; then ask him once more, in one line. A reply with numbered parts (\"1. Yes. 2. No.\") is split at its numbers: record each ask with a call of its own. Only the part whose number is that of the chat's numbered question naming this ask (by a link, its short number or its exact title) is read, alone and by the same rules. If that tie is not certain, or words before the first number or after the last answer may be meant for every part, nothing is recorded. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard; from the chat that filed the ask for the operator it is refused and nothing is recorded. This refusal works only when Minsky stored which chat filed the ask. An ask without that, as one filed in a terminal, is not protected: a plain answer from the filing chat closes it under the agent's id.",
               "options": [
                 {
                   "flags": ["--message"],
-                  "description": "Operator response message — becomes response.payload.message",
+                  "description": "The answer — becomes response.payload.message. With `chat` and `quote` it is optional and kept as the recorder's note, not as the operator's words.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--chat"],
+                  "description": "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: Minsky then finds his words in that chat's file and records the answer as his.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--quote"],
+                  "description": "Some of the operator's exact words from that chat, in whole words. They only find his message, which must be newer than the ask and its last change. Whether it answers the ask is read from the whole message, not from this part.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--option"],
+                  "description": "With `chat` and `quote`: the value of the option his message picks. Needed when the ask has options, and refused without those two. On an approval, and for any option whose value or label says yes, nothing is left out of his message before it is read: every word must be a word of agreement, one of the option's or the title's own words or a filler, and a question, an emoji, a symbol, quoted text or a code block in it means that nothing is recorded. A declining option takes a bare no when the ask has at most two options and one of them declines; on an approval that message, too, must hold nothing unknown. Any other option must be named by his message (its label, its number or a word only it has).",
                   "takesValue": true
                 },
                 {
@@ -5964,7 +6063,7 @@
                 },
                 {
                   "flags": ["--question"],
-                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
+                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone. Lead with the decision, say what each option does, recommend one and say whose idea it is, link what it rests on, no internal jargon, about 120 words.",
                   "takesValue": true
                 },
                 {
@@ -5975,6 +6074,11 @@
                 {
                   "flags": ["--context-refs"],
                   "description": "Pointers to artifacts the responder may need",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--downside-if-wrong"],
+                  "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. Say it in the question too: it is shown to the person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
                   "takesValue": true
                 },
                 {
@@ -6024,7 +6128,7 @@
                 },
                 {
                   "flags": ["--severity"],
-                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox.",
+                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox. Leave it out while they are actively responding in this chat; say plainly there that this is an operator-only incident. Do not leave it out merely because they spoke recently: 39 minutes ago is the walked-away case.",
                   "takesValue": true,
                   "values": ["incident"]
                 },
@@ -6799,6 +6903,23 @@
                 }
               ],
               "commandId": "capacity.plans"
+            },
+            {
+              "name": "wait",
+              "description": "Command line only. Waits without using Claude until Claude capacity is back (a used reset or the weekly renewal seen in a stored reading), then prints the new levels and ends. It also ends, with its own word and a nonzero exit code, when readings stopped, Conductor's jobs do not run or the time is over. Start it with Bash and run_in_background: true. Reads two local files; opens no database, asks no provider and writes nothing.",
+              "options": [
+                {
+                  "flags": ["--max-minutes"],
+                  "description": "Give up after this many minutes (then 15 more awake minutes, so a Mac that just woke gets its reading first). Default: no limit of its own.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--state-dir"],
+                  "description": "Another folder with copies of Conductor's two files, for a check by hand. Default: the Conductor state folder of this Mac.",
+                  "takesValue": true
+                }
+              ],
+              "commandId": "capacity.wait"
             }
           ]
         }
@@ -6880,7 +7001,7 @@
       "subcommands": [
         {
           "name": "search",
-          "description": "Semantic search over memory records. Returns ranked results with similarity scores.",
+          "description": "Semantic search over memory records. Returns ranked results with similarity scores. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--limit"],
@@ -6929,7 +7050,7 @@
         },
         {
           "name": "get",
-          "description": "Fetch a single memory record by its identifier. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — or a mem#N short id (mt#2966).",
+          "description": "Fetch a single memory record by its identifier. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — or a mem#N short id (mt#2966). For a web `link`, call `refs_status`.",
           "arguments": [
             {
               "name": "id",
@@ -6941,7 +7062,7 @@
         },
         {
           "name": "list",
-          "description": "Browse memory records with optional type/scope/project filters, sorted and paginated in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort (created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, --tags (AND semantics — every listed tag must be present), and --name-contains (case-insensitive substring match).",
+          "description": "Browse memory records with optional type/scope/project filters, sorted and paginated in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort (created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, --tags (AND semantics — every listed tag must be present), and --name-contains (case-insensitive substring match). For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7073,7 +7194,7 @@
         },
         {
           "name": "create",
-          "description": "Create a new memory record. Validates content against the derivation-discipline rubric (mt#960) — use force=true to bypass.",
+          "description": "Create a new memory record. Validates content against the derivation-discipline rubric (mt#960) — use force=true to bypass. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--name"],
@@ -7142,7 +7263,7 @@
         },
         {
           "name": "update",
-          "description": "Update fields on an existing memory record. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Update fields on an existing memory record. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. To change one section use `memory_patch`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7213,7 +7334,7 @@
         },
         {
           "name": "patch",
-          "description": "Append to, prepend to, or replace ONE markdown section of a memory's content, leaving every other byte unchanged (mt#3602). Use this instead of `memory.update` when adding an entry to a long-lived record — appending an R-entry to a family root's `## Recurrences` is the canonical case. Fails loudly when the section is missing or appears more than once; never falls back to a wholesale write. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966).",
+          "description": "Append to, prepend to, or replace ONE markdown section of a memory's content, leaving every other byte unchanged (mt#3602). Use this instead of `memory.update` when adding an entry to a long-lived record — appending an R-entry to a family root's `## Recurrences` is the canonical case. Fails loudly when the section is missing or appears more than once; never falls back to a wholesale write. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966). For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--section"],
@@ -7255,7 +7376,7 @@
         },
         {
           "name": "similar",
-          "description": "Find memory records semantically similar to an existing one. Excludes the source memory from results. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Find memory records semantically similar to an existing one. Excludes the source memory from results. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--limit"],
@@ -7288,7 +7409,7 @@
         },
         {
           "name": "supersede",
-          "description": "Atomically replace an existing memory with a new one. The old memory is retained but marked superseded. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `oldId`.",
+          "description": "Atomically replace an existing memory with a new one. The old memory is retained but marked superseded. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `oldId`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7359,7 +7480,7 @@
         },
         {
           "name": "lineage",
-          "description": "Trace the supersession chain for a memory, from oldest ancestor to newest descendant. Each step carries the supersession_reason in its metadata. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Trace the supersession chain for a memory, from oldest ancestor to newest descendant. Each step carries the supersession_reason in its metadata. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. For a web `link`, call `refs_status`.",
           "arguments": [
             {
               "name": "id",
@@ -8227,6 +8348,59 @@
             }
           ],
           "commandId": "principal.notify"
+        },
+        {
+          "name": "compose",
+          "description": "Write your closing message for the principal after a longer piece of work. You pass a sheet of facts in six parts and the last messages; a writer that did not do the work returns the message. Post `message` unchanged as your closing message. If the result says it was not composed, post your own message. Sends nothing by itself and can take up to 45 seconds. Not for a direct question that needs a direct answer, and not while you go on working in the same turn. A turn that ends while workers or background jobs still run ends with a closing message: compose it.",
+          "options": [
+            {
+              "flags": ["--true-now"],
+              "description": "Sheet part 2: What is true now (facts, with numbers and links that matter). Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--decisions"],
+              "description": "Sheet part 3: Decisions made for Eugene, each with its reason, and what else was possible. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--needed"],
+              "description": "Sheet part 4: What is needed from Eugene, with choices. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--problems"],
+              "description": "Sheet part 5: What went wrong, what is not checked, what is still open. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--words"],
+              "description": "Sheet part 6: Words Eugene may not know, each with a plain explanation. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--last-messages"],
+              "description": "The last messages between the principal and you, word for word, oldest first. Only the last 6000 characters are used.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--conversation-id"],
+              "description": "Id of the chat the message is for. Only written to the log.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            }
+          ],
+          "arguments": [
+            {
+              "name": "asked",
+              "required": true,
+              "description": "Sheet part 1: What Eugene last asked or wanted, in their words. Short lines. Write \"None\" if empty."
+            }
+          ],
+          "commandId": "principal.compose"
         }
       ]
     },
@@ -8877,7 +9051,7 @@
       "options": [
         {
           "flags": ["--target"],
-          "description": "Compile target to run (e.g. \"claude-skills\"). When omitted (bare invocation), compiles every target whose .minsky/ source dir exists (mt#2803) — a partial regen is never silently reported as success. Falls back to \"claude-skills\" when no source dir exists yet (fresh repo).",
+          "description": "Compile target to run (e.g. \"claude-skills\"). When omitted (bare invocation), compiles the targets listed in compile.targets in .minsky/config.yaml, or, without that key, every applicable target; \"claude-skills\" when no source dir exists yet.",
           "takesValue": true
         },
         {
@@ -9077,6 +9251,42 @@
             {
               "flags": ["--state-file"],
               "description": "With --local-daemon: keep the loops' record in this file instead of the machine's own. Required with a --port other than the daemon's, so a hand-run daemon shares no record with the supervised one. For inactive handoff only, compute OPS_REQUIRED_STATE_SHA256 from the exact bytes on every launch. Import only settled loops.json into a fresh directory. Preserve loops.json.handoff on restart, never copy it on transfer. See src/commands/ops/README.md.",
+              "takesValue": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "behaviors",
+      "description": "Behavior files: what an agent should do, with the rule, check and tests behind it",
+      "subcommands": [
+        {
+          "name": "list",
+          "description": "List each behavior file with the rule, check and tests it points to",
+          "options": [
+            {
+              "flags": ["--json"],
+              "description": "Print JSON"
+            },
+            {
+              "flags": ["--repo"],
+              "description": "Project folder (default: the current folder)",
+              "takesValue": true
+            }
+          ]
+        },
+        {
+          "name": "status",
+          "description": "Say per behavior whether its guidance, check and tests are found, and whether the generated hook lists name its hook",
+          "options": [
+            {
+              "flags": ["--json"],
+              "description": "Print JSON"
+            },
+            {
+              "flags": ["--repo"],
+              "description": "Project folder (default: the current folder)",
               "takesValue": true
             }
           ]

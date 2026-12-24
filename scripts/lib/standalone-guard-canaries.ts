@@ -70,6 +70,34 @@ export const STANDALONE_GUARD_CANARIES: StandaloneGuardCanary[] = [
     },
   },
   {
+    guardName: "pr-wait-by-timer",
+    effects: [advisoryEffect(), recorderEffect()],
+    expects: "calibration",
+    calibrationLog: "pr-wait-by-timer",
+    check: async () => {
+      const { run } = await import("../../.minsky/hooks/pr-wait-by-timer");
+      // A drive with a 5 second review timeout that ran out. No fs: every reader is injected.
+      const rows: unknown[] = [];
+      const told = run(
+        {
+          tool_name: "mcp__minsky__session_pr_drive",
+          tool_input: { reviewTimeoutSeconds: 5 },
+          tool_result: { success: true, state: "REVIEW_TIMEOUT" },
+          transcript_path: "/canary.jsonl",
+          session_id: "canary",
+        } as never,
+        {
+          env: {},
+          parseTranscriptFn: () => [],
+          candidatesFn: () => ["/canary.jsonl"],
+          readLogFn: () => undefined,
+          writeRecordFn: (row) => rows.push(row),
+        }
+      );
+      return told !== null && rows.length === 1;
+    },
+  },
+  {
     guardName: "block-git-gh-cli",
     effects: [enforcementEffect()],
     expects: "deny",

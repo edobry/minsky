@@ -49,6 +49,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
   "Silent-stretch": ["silent-stretch-detector"],
   "Context-fill gauge": ["context-fill-gauge"],
   "Handoff-at-work-boundary": ["handoff-at-work-boundary"],
+  "Timer wait on a pull request": ["pr-wait-by-timer"],
   "Chained-verification-commands": ["chained-verification-commands"],
   "Nonexistent-search-path": ["nonexistent-search-path"],
   "Truncated-outcome-read": ["truncated-outcome-read"],
@@ -79,6 +80,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
     "inject-dispatch-watchdog",
   ],
   "Turn-starter notes": ["inject-turn-starter"],
+  "Composing step": ["compose-step"],
   "Memory-capture notice": ["inject-memory-capture"],
   "Answered-ask notice": ["inject-ask-responses"],
   "Ask-conversation stamp": ["stamp-ask-conversation"],
@@ -157,4 +159,6 @@ export const ROSTER_EXEMPT: Record<string, string> = {
   "rationalization-review": "test fixture",
   "second-guard": "test fixture \u2014 dispatcher ordering test",
   "session-start": "lifecycle plumbing, not an observer",
+  "ensure-compiled":
+    "chat-start repair of missing generated files, not an observer; silent unless files were missing",
 };

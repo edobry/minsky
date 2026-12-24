@@ -426,7 +426,7 @@
     },
     {
       "guardName": "block-secret-file-read",
-      "description": "Denies four command shapes that would print a credential into the transcript: a known-secret-bearing file (`config.yaml`, `.env*`, `*.pem`) read through an emitting reader (reader and path together deny; naming the path alone is fine); a direct invocation of a secret-EMITTING script; a process listing requesting the argv column; and a vendor CLI that dumps env-var values (`railway variable list`). The last two are pipeline-scoped — a counting sink or a key-projecting `jq` stage is permitted, because that is the safe form the rule teaches.",
+      "description": "Denies five command shapes that would print a credential into the transcript: a known-secret-bearing file (`config.yaml`, `.env*`, `*.pem`) read through an emitting reader, the `Read` or `Grep` tool, or Minsky's own file readers and searchers (reader and path together deny; naming the path alone is fine); a direct invocation of a secret-EMITTING script; a process listing requesting the argv column; a vendor CLI that dumps env-var values (`railway variable list`); and a dump of the shell's own environment (`env`, `printenv`). The last three are pipeline-scoped — a counting sink or a key-projecting `jq` stage is permitted, because that is the safe form the rule teaches.",
       "failureClasses": ["secret-exposure"],
       "provenance": [".minsky/hooks/block-secret-file-read.ts", ".minsky/rules/hook-files.mdc"],
       "stratum": "registry",
@@ -1120,6 +1120,43 @@
       "familyState": "out-of-model",
       "deliberatelyUnauthored": false,
       "sourceFile": null
+    },
+    {
+      "guardName": "compose-step",
+      "description": "Counts the tool calls of a turn the principal started and, at the 15th, tells the agent once to compose its closing message with `principal.compose`. At the end of the turn it logs whether the message was composed, changed, missed or failed.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/compose-step.ts", ".minsky/rules/hook-observers.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "compose-step"
     },
     {
       "guardName": "conflict-marker-check",
@@ -1858,6 +1895,43 @@
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "duplicate-signature-scan"
+    },
+    {
+      "guardName": "ensure-compiled",
+      "description": "When a chat starts, generates the files compiled from `.minsky/` where they are missing, in the checkout the hooks come from and in the checkout the chat works in, and says so. A checkout that never compiled has no rules and no guard scripts, and nothing else reports that: every other hook entry points into the generated tree, so there it cannot start.",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": ["scripts/ensure-compiled.ts", "docs/architecture/hooks/ensure-compiled.md"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "reason": "Fires on SessionStart, and acts only in a checkout whose generated files are missing.",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "SessionStart",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "mutate"
+        },
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": null
     },
     {
       "guardName": "enumeration-scope-check",
@@ -3311,7 +3385,7 @@
     },
     {
       "guardName": "post-merge-pull",
-      "description": "Fast-forwards the main checkout after a merge, and warns when MCP server code changed. Local edits stay in the files: it updates around them, merges them if the same file changed, and leaves everything as it was if they conflict. It waits for a git lock held by another process. If the checkout could not be updated, it tells the agent and the user. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
+      "description": "Fast-forwards the main checkout after a merge. Local edits stay in the files: it updates around them, merges them if the same file changed, and leaves everything as it was if they conflict. It waits for a git lock held by another process. If the checkout could not be updated, it tells the agent and the user. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
       "failureClasses": ["stale-context"],
       "provenance": [".minsky/hooks/post-merge-pull.ts"],
       "stratum": "standalone",
@@ -3410,6 +3484,42 @@
       "familyState": "out-of-model",
       "deliberatelyUnauthored": false,
       "sourceFile": "post-session-start"
+    },
+    {
+      "guardName": "pr-wait-by-timer",
+      "description": "Records, and tells the agent once per turn, when a pull request is waited for with a timer: a Bash sleep of 60 seconds or more around a pull request step by the conversation or its workers, or a review wait whose timeout under 60 seconds ran out. Never refuses. Does not see a worker that runs as a separate chat.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/pr-wait-by-timer.ts", ".minsky/rules/hook-observers.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "pr-wait-by-timer"
     },
     {
       "guardName": "pre-narration-detector",
@@ -3658,7 +3768,7 @@
       "coverageGaps": ["canary"],
       "canaryDisposition": {
         "disposition": "canary-pending",
-        "reason": "One of the two entities in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a `GuardRegistration` with no `canary`, so the registry canary path applies directly and no extraction is needed.",
+        "reason": "The one entity left in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a `GuardRegistration` with no `canary`, so the registry canary path applies directly and no extraction is needed.",
         "owner": "mt#5080",
         "source": "entity"
       },
@@ -3958,7 +4068,7 @@
     },
     {
       "guardName": "retrospective-completeness-detector",
-      "description": "Records whether a retrospective that FIRED is complete — the sections its declared triage level requires, and in-turn status reads for the fix-tasks it cites. Log-only.",
+      "description": "Tells the agent once when a retrospective that FIRED lacks the parts its triage level requires, counting a file, task or memory the closing message links; records unread fix-task ids without sending them.",
       "failureClasses": ["unrecorded-learning"],
       "provenance": [
         ".minsky/hooks/retrospective-completeness-detector.ts",
@@ -3967,12 +4077,10 @@
       "stratum": "registry",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["attentionCost", "canary"],
+      "coverageGaps": [],
       "canaryDisposition": {
-        "disposition": "canary-pending",
-        "reason": "The other entity in the runner's MISSING set — registered with no `canary`, so the registry canary path applies directly.",
-        "owner": "mt#5080",
-        "source": "entity"
+        "disposition": "canary-declared",
+        "source": "derived"
       },
       "registered": true,
       "undescribed": false,
@@ -3981,14 +4089,18 @@
       "trajectory": null,
       "interventions": [
         {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
           "type": "record",
           "audience": "review"
         }
       ],
-      "mechanism": "structural",
+      "mechanism": "lexical",
       "role": "judge",
       "coordinateGaps": [],
-      "families": ["detector"],
+      "families": ["detector", "injector"],
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "retrospective-completeness-detector"
@@ -4872,7 +4984,7 @@
     },
     {
       "guardName": "turn-end-untaken-action-scan",
-      "description": "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category.",
+      "description": "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category. Also sends a turn back once when it ends on a permission question with no real downside.",
       "failureClasses": ["lost-signal"],
       "provenance": [
         ".minsky/hooks/turn-end-untaken-action-scan.ts",

@@ -208,6 +208,14 @@ export interface GuardOutcome {
    */
   calibration?: Record<string, unknown>;
   /**
+   * More records for the same log, written after `calibration`, each as its own
+   * line. For a guard with more than one side, where each side reached its own
+   * outcome on the same call: one side may have spoken while the other passed,
+   * and one merged record could carry only one of the two outcomes (mt#6190).
+   * Same requirement as `calibration`: silently ignored without a `calibrationLog`.
+   */
+  extraCalibration?: Record<string, unknown>[];
+  /**
    * UserPromptSubmit-only: sets the session's display title. Added for
    * `auto-session-title.ts` (ADR-028 Phase 2b, mt#2687) — the one guard in
    * the family whose output is a scalar session label rather than additive
@@ -698,7 +706,6 @@ import {
   advisoryEffect,
   recorderEffect,
   mutatorEffect,
-  ACTION_REQUEST_PRIORITY,
 } from "./registry-effects";
 
 export {
@@ -831,7 +838,10 @@ export const GUARD_REGISTRY: GuardRegistration[] = [
     module: () => import("./calibration-review-cadence-detector").then((m) => ({ run: m.run })),
     timeoutMs: 10000,
     denyCapable: false,
-    contextPriority: ACTION_REQUEST_PRIORITY,
+    // The note informs: a busy chat need not act. 10 rather than none, because
+    // the guard records a log as named before the block is composed, so a note
+    // dropped for budget stays unsaid for a whole cooldown.
+    contextPriority: 10,
     // 450, unchanged (mt#3824 R2): the OLD 450 was a moving target because the
     // render was uncapped — a due-log count driven by real activity AND by
     // wall-clock (`liveSinceDate + reviewByDays` window closures) scaled the

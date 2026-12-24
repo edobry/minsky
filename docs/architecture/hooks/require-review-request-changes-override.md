@@ -40,9 +40,9 @@ merge).
 - **One-shot consumption** — the grant is spent on first use; a second merge attempt needs a fresh
   operator-approved grant.
 - **TTL** — the grant expires (default 30 min).
-- **Full audit** — the consumed grant record (with `askId`, `reason`, `consumedAt`), a stdout audit
+- **Full audit** — the consumed grant record (with `askId`, `reason`, `consumedAt`), a stderr audit
   line, and a fire-log record (`overrideSource: "grant"`, `overrideGrantAsk: <askId>`) — the Ask id
-  is in the fire-log payload, not only stdout.
+  is in the fire-log payload, not only in that line.
 
 The scope string (`<owner/repo>#<pr>@<sha>`) is normalized identically at issuance and lookup
 (`normalizeScope`: lowercased, `#`/whitespace stripped — `/` and `@` survive), so the `#`-vs-no-`#`

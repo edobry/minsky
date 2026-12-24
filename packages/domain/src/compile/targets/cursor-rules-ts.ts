@@ -36,6 +36,7 @@ import type {
 // `.claude/hooks/check-generated-file-edit.ts`'s detection patterns.
 import { GENERATED_BANNER } from "../../rules/compile/banner-constants";
 import { createSkipRecorder } from "./skip-recorder";
+import { keepsRuleOutputs, ruleOutputsKeptMessage } from "./rule-loader";
 
 const realDynamicImport: DynamicImportFn = (path: string) => import(path);
 
@@ -259,7 +260,7 @@ function makeCursorRulesTsTarget(
       const fs = fsDeps ?? (realFs as MinskyCompileFsDeps);
       const sources = await discoverRuleSources(workspacePath, fs);
 
-      // emit() writes immediately, so reject the whole target before any flat rule is written.
+      // Reject the whole target before any source is read.
       const projectModule = sources.find((source) => source.kind === "ts");
       if (projectModule) assertProjectModuleSupported(projectModule.path);
 
@@ -267,30 +268,36 @@ function makeCursorRulesTsTarget(
       const definitionsIncluded: string[] = [];
       const definitionsSkipped: string[] = [];
       // mt#3119: tee every skip message into the result; `onSkip` still fires unchanged.
-      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder(onSkip);
+      const recorder = createSkipRecorder(onSkip, "rule");
+      const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];
 
-      const emit = async (name: string, rule: RuleDefinition): Promise<void> => {
+      // What a real run will write, held until every source has been read: one that cannot be
+      // read means none of these is written (mt#6318).
+      const pending: Array<{ outputPath: string; content: string }> = [];
+
+      const emit = (name: string, rule: RuleDefinition): void => {
         const outputPath = ruleOutputPath(workspacePath, name);
         const content = buildRuleMdc(rule);
         if (options.dryRun) {
           contentsByPath.set(outputPath, content);
           dryRunParts.push(`// ${outputPath}\n${content}`);
         } else {
-          await fs.mkdir(ruleOutputDir(workspacePath), { recursive: true });
-          await fs.writeFile(outputPath, content, "utf-8");
+          pending.push({ outputPath, content });
         }
         filesWritten.push(outputPath);
         definitionsIncluded.push(name);
       };
 
       for (const source of sources) {
+        // Every skip below leaves this source out because it cannot be read: it is named as such.
+        const skipSource = (message: string) => recordSkip(message, source.name);
         // Ambiguous `both` source (a `<name>/rule.ts` AND a flat `<name>.mdc`
         // for the same name): skip + warn rather than silently preferring one
         // format (the mt#2279-consistent policy).
         if (source.kind === "both") {
-          recordSkip(
+          skipSource(
             `[compile:cursor-rules-ts] skipping "${source.name}": both ${source.tsPath} and ${source.mdcPath} exist — ambiguous canonical source; keep exactly one format`
           );
           definitionsSkipped.push(source.name);
@@ -303,7 +310,7 @@ function makeCursorRulesTsTarget(
             raw = await fs.readFile(source.path, "utf-8");
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
-            recordSkip(
+            skipSource(
               `[compile:cursor-rules-ts] skipping "${source.name}": failed to read ${source.path}: ${reason}`
             );
             definitionsSkipped.push(source.name);
@@ -311,14 +318,14 @@ function makeCursorRulesTsTarget(
           }
           const extracted = extractRuleDefinitionFromMdc(raw, source.path);
           if ("error" in extracted) {
-            recordSkip(`[compile:cursor-rules-ts] skipping "${source.name}": ${extracted.error}`);
+            skipSource(`[compile:cursor-rules-ts] skipping "${source.name}": ${extracted.error}`);
             definitionsSkipped.push(source.name);
             continue;
           }
           // The output filename is the discovered source name (the `.mdc`
           // basename), NOT the optional frontmatter `name` — matching the legacy
           // writer, which keyed `.cursor/rules/<id>.mdc` off the source id.
-          await emit(source.name, extracted.rule);
+          emit(source.name, extracted.rule);
           continue;
         }
 
@@ -331,7 +338,7 @@ function makeCursorRulesTsTarget(
         } catch (error) {
           // Do NOT swallow silently (mt#2182): a broken import is surfaced.
           const reason = error instanceof Error ? error.message : String(error);
-          recordSkip(
+          skipSource(
             `[compile:cursor-rules-ts] skipping "${dirName}": failed to import ${sourcePath}: ${reason}`
           );
           definitionsSkipped.push(dirName);
@@ -340,7 +347,7 @@ function makeCursorRulesTsTarget(
 
         const extracted = extractRuleDefinition(mod, sourcePath);
         if ("error" in extracted) {
-          recordSkip(`[compile:cursor-rules-ts] skipping "${dirName}": ${extracted.error}`);
+          skipSource(`[compile:cursor-rules-ts] skipping "${dirName}": ${extracted.error}`);
           definitionsSkipped.push(dirName);
           continue;
         }
@@ -351,7 +358,7 @@ function makeCursorRulesTsTarget(
         // the one `compile` writes stay in lockstep — otherwise `--check` would
         // always flag the target stale.
         if (rule.name === undefined || dirName !== rule.name) {
-          recordSkip(
+          skipSource(
             `[compile:cursor-rules-ts] skipping "${dirName}": rule name ${
               rule.name === undefined ? "is undefined" : `"${rule.name}"`
             } does not match its directory name`
@@ -360,7 +367,27 @@ function makeCursorRulesTsTarget(
           continue;
         }
 
-        await emit(dirName, rule);
+        emit(dirName, rule);
+      }
+
+      // mt#6318. A rule source that cannot be read: nothing under `.cursor/rules/` is written
+      // and nothing is removed. The removal below would otherwise delete the broken rule's
+      // own earlier file, since this run did not write it.
+      if (keepsRuleOutputs(options, skippedSources)) {
+        recordSkip(ruleOutputsKeptMessage("cursor-rules-ts", ".cursor/rules/", skippedSources));
+        return {
+          target: "cursor-rules-ts",
+          filesWritten: [],
+          definitionsIncluded: [],
+          definitionsSkipped: [...definitionsSkipped, ...definitionsIncluded],
+          skipReasons,
+          skippedSources,
+        };
+      }
+
+      if (pending.length > 0) await fs.mkdir(ruleOutputDir(workspacePath), { recursive: true });
+      for (const { outputPath, content } of pending) {
+        await fs.writeFile(outputPath, content, "utf-8");
       }
 
       // Stale-file removal (SC4). Not reported on the result, matching
@@ -374,6 +401,7 @@ function makeCursorRulesTsTarget(
         definitionsIncluded,
         definitionsSkipped,
         skipReasons,
+        skippedSources,
         content: options.dryRun ? dryRunParts.join("\n\n") : undefined,
         contentsByPath: options.dryRun ? contentsByPath : undefined,
       };

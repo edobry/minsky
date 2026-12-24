@@ -71,6 +71,25 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
       },
     ],
   },
+  // One step of the pre-commit pipeline. `pipelineStep` is the name the pipeline
+  // file gives the step; whether the pipeline still has it is read from that file.
+  {
+    id: "doc-task-id-check",
+    backs: { rules: ["work-completion"] },
+    mechanisms: [
+      {
+        type: "git-hook",
+        name: "pre-commit: doc-task-id-check",
+        description:
+          "Pre-commit step that blocks a commit whose staged diff adds a line with a task ID to a README.md, a DEPLOY.md or a Markdown file under docs/; MINSKY_HOOK_OVERRIDE=doc-task-id-check skips it",
+        notCovered:
+          "only added lines are checked; a task ID already in a file, and one written in another form than the project's own, pass",
+        configPath: "src/hooks/pre-commit.ts",
+        pipelineStep: "doc-task-id-check",
+        portability: "portable",
+      },
+    ],
+  },
   {
     id: "testing-standards",
     backs: { rules: ["testing-standards", "tests"] },
@@ -559,6 +578,47 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
     ],
   },
 
+  // ── Guards that run through the PreToolUse guard dispatcher ────────────────
+  // Their script is not a settings command. `configPath` names the dispatcher and
+  // `dispatcherGuard` the guard's name in the dispatcher's table; whether the table
+  // names the guard is read from the table itself (./guard-tables.ts).
+  {
+    id: "secret-print-guard",
+    backs: { rules: ["terminal-command-best-practices"] },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[Bash|mcp__minsky__session_exec|Read|Grep|mcp__minsky__session_read_file|mcp__minsky__session_grep_search|mcp__minsky__repo_read_file|mcp__minsky__repo_search]: block-secret-file-read (a guard of dispatch-pretooluse.ts)",
+        description:
+          "Denies a shell command that prints a file from its lists of secret-bearing files, runs scripts/drizzle-config-loader.ts directly, lists processes with their arguments, lists Railway variables, or dumps the environment; and a Read of the protected config folder, the key files or a listed file name, a content Grep of those files, and a read or content search of them through Minsky's file tools. MINSKY_ALLOW_SECRET_FILE_READ=1 lets all of it through",
+        enforces: "refuses a command that would print a known secret file or secret listing",
+        notCovered:
+          "only fixed file names, one script, process listings, Railway variables and env/printenv dumps are matched; other output that holds a secret is not checked",
+        configPath: ".claude/hooks/dispatch-pretooluse.ts",
+        dispatcherGuard: "block-secret-file-read",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+  {
+    id: "guessed-workspace-path-guard",
+    backs: { rules: ["sequence-dependent-tool-calls"] },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[Bash|mcp__minsky__session_exec]: check-guessed-session-path (a guard of dispatch-pretooluse.ts)",
+        description:
+          "Denies a shell command that names an absolute path through state/minsky/sessions/<id> whose folder does not exist. MINSKY_SKIP_SESSION_PATH_CHECK=1 lets it through",
+        enforces: "refuses a shell command on a workspace folder that does not exist",
+        notCovered:
+          "only absolute workspace paths in shell commands are checked; a guessed session id given to a tool, a guessed pull request number and a relative path are not",
+        configPath: ".claude/hooks/dispatch-pretooluse.ts",
+        dispatcherGuard: "check-guessed-session-path",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+
   {
     id: "loop-preflight-check",
     backs: { none: "no rule file states anything about /loop on a closed PR or task" },
@@ -699,6 +759,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
       "mt#3161 run-state writer; explicitly an observer per its own settings.json annotations, fail-open on every event",
   },
   {
+    configPath: ".claude/hooks/pr-wait-by-timer.ts",
+    reason:
+      "mt#6293 timer-wait observer: a PostToolUse advisory and record when a pull request wait is done with a sleep or a tiny timeout; no permission decision, fail-open (hook-observers.mdc)",
+  },
+  {
     configPath: ".claude/hooks/verify-subagent-model.ts",
     reason:
       "mt#3257 subagent model-tier verification — PostToolUse observer that warns on requested-vs-resolved mismatch; no permission decision, fail-open (hook-observers.mdc)",
@@ -712,6 +777,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
     configPath: ".claude/hooks/warn-stale-forward-reference.ts",
     reason:
       "mt#4535 stale-forward-reference advisory — on a DONE transition only, scans the ADR and rule corpus for paragraphs that describe this task's deliverable as future work and injects them as reconciliation candidates; never denies, fails open on a degraded DB path or an unreadable corpus. Log-only by design: the description-path match is a title-token heuristic whose false-positive rate against the corpus is unmeasured, so the calibration record ships before any enforcement",
+  },
+  {
+    configPath: ".claude/hooks/compose-step.ts",
+    reason:
+      "mt#6182 — counts a turn's tool calls, gives one note to compose the closing message, and logs at the end of the turn whether it was composed; advisory and recording, denies nothing (hook-observers.mdc)",
   },
   {
     configPath: ".claude/hooks/record-connector-call.ts",

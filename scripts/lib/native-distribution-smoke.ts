@@ -12,7 +12,10 @@ import {
 } from "../../packages/domain/src/persistence/postgres-bootstrap";
 import { embeddedAssetRoot } from "@minsky/shared/native-distribution";
 import { migrationAssetDigest } from "@minsky/shared/native-asset-digest";
+import { skillInstallMismatches } from "./native-skill-check";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
+import { loadSkillCorpus } from "../../packages/domain/src/skills/corpus";
+import { shippedSkillNames } from "../../packages/domain/src/skills/shipped-skills";
 
 const PROBE_TIMEOUT_MS = 60_000;
 const RESPONSE_DEADLINE_MS = 20_000;
@@ -157,8 +160,27 @@ export async function verifyNativeAssets(
       throw new Error(`native init did not install packaged hook ${name}`);
     }
   }
+  // The rules just installed name these skills; an executable without the
+  // embedded skill corpus would install rules that point at nothing.
+  // Every file, by content: the expected files are read from this checkout's
+  // compiled skills with the loader the executable uses, so a reference file
+  // the embedded copy lost, an empty file and a banner that was not taken off
+  // all fail here.
+  const skills = await loadSkillCorpus(join(REPO_ROOT, ".claude/skills"));
+  const mismatches = skillInstallMismatches(
+    skills,
+    (skill, file) => {
+      const installed = join(project, ".minsky", "skills", skill, ...file.split("/"));
+      return existsSync(installed) ? readFileSync(installed, "utf8") : undefined;
+    },
+    shippedSkillNames()
+  );
+  if (mismatches.length) {
+    throw new Error(`native init did not install the packaged skills: ${mismatches.join("; ")}`);
+  }
+  const skillFiles = skills.reduce((count, skill) => count + skill.files.length, 0);
   console.log(
-    `Native init: ${rules.length} corpus rules and ${BASELINE_INSTALL_FILES.length} baseline hook files match their source files`
+    `Native init: ${rules.length} corpus rules, ${BASELINE_INSTALL_FILES.length} baseline hook files and ${skillFiles} files of ${skills.length} skills match their source files`
   );
 
   const cockpitIndex = join(web, "index.html");

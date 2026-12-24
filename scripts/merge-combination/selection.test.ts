@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
 import type { FsLike } from "../find-related-tests";
 import { planTestRuns, readFailingTests } from "./checks";
-import { Dependencies, readImports } from "./dependencies";
+import { Dependencies, readImportKinds, readImports } from "./dependencies";
 import {
   FOLDER_TESTS_BY_HELPER,
   looksAtFolders,
@@ -110,6 +110,17 @@ test("a test with an import that nobody can resolve runs always", () => {
 test("an import of a type alone is none, and a script's first line does not hide the others", () => {
   expect(readImports("a.ts", FILES[A] ?? "")).toEqual([]);
   expect(readImports("b.ts", FILES[B] ?? "")).toEqual(["./a"]);
+});
+
+test("import() and require() are told from an import statement, unless a path has both", () => {
+  const text =
+    'import { a } from "./a";\nexport { b } from "./b";\n' +
+    'export const later = () => [import("./c"), import("./a"), require("./d")];\n' +
+    'const path = "./e";\nexport const named = () => import(path);';
+  expect(readImportKinds("x.ts", text)).toEqual({
+    imports: ["./a", "./b", "./c", "./a", "./d", "./e"],
+    lazy: ["./c", "./d", "./e"],
+  });
 });
 
 describe("tests that look at whole folders", () => {

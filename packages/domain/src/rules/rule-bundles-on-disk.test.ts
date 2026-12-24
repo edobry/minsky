@@ -9,7 +9,7 @@
 
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is what the real code leaves on disk */
 import "reflect-metadata";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -115,7 +115,9 @@ const statusOf = (compiled: Record<string, string>, id: string) => {
   return found;
 };
 
-beforeAll(() => {
+// A project of its own for every test. One project for the whole file made each test start from
+// what the one before it left, and bun runs the tests of a file in a random order (mt#3575).
+beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "minsky-bundles-"));
   workspace = join(root, "project");
   installDir = join(root, "hooks");
@@ -131,15 +133,20 @@ beforeAll(() => {
   }
 });
 
-afterAll(() => {
+afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-// The tests run in order against one project.
+/** The first install into the fresh project: every test but the first starts from its result. */
+async function install() {
+  const result = await compile();
+  registerGuard(true);
+  return result;
+}
+
 describe("installing and removing on disk", () => {
   test("installs the rules and the guard, leaving a file of the same name alone", async () => {
-    const result = await compile();
-    registerGuard(true);
+    const result = await install();
 
     expect(has(`.claude/rules/${EDITED}.md`)).toBe(true);
     expect(has(`.claude/rules/${DESELECTED}.md`)).toBe(true);
@@ -150,13 +157,14 @@ describe("installing and removing on disk", () => {
   });
 
   test("a second install changes nothing", async () => {
+    await install();
     const before = snapshot();
-    await compile();
-    registerGuard(true);
+    await install();
     expect(snapshot()).toEqual(before);
   });
 
   test("replaces an edited generated file, which is intended: edits belong in the source", async () => {
+    await install();
     const output = `.claude/rules/${EDITED}.md`;
     const generated = read(output);
     appendFileSync(join(workspace, output), "\nedited by hand\n");
@@ -164,7 +172,8 @@ describe("installing and removing on disk", () => {
     expect(read(output)).toBe(generated);
   });
 
-  test("never puts evaluator material in what it wrote", () => {
+  test("never puts evaluator material in what it wrote", async () => {
+    await install();
     const strings: string[] = [];
     JSON.stringify([EXPECTATIONS, BEHAVIOR_BUNDLES, BEHAVIOR_EXPECTED], (_key, value) => {
       if (typeof value === "string" && value.length >= 30) strings.push(value);
@@ -177,6 +186,7 @@ describe("installing and removing on disk", () => {
   });
 
   test("removes what it installed, edited or not, and nothing else", async () => {
+    await install();
     appendFileSync(join(workspace, `.claude/rules/${EDITED}.md`), "\nedited by hand\n");
     write(".minsky/config.yaml", `rules:\n  disabled: [${DESELECTED}]\n`);
     for (const id of installed.filter((id) => id !== DESELECTED)) {

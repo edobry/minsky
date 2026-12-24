@@ -93,6 +93,8 @@ import {
   isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
+  isCapacityWaitInvocation,
+  isBehaviorsInvocation,
   isCompileInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
@@ -203,11 +205,22 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
       profileCheckpoint("preaction_skipped_for_capacity_plans");
       return;
     }
+    // Many chats run this at once, for hours, and it must not open a database connection.
+    if (isCapacityWaitInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_wait");
+      return;
+    }
 
     // Compiling reads and writes files only. The commit hook runs it, and a commit must not wait
     // for the database or be refused because it is unreachable.
     if (isCompileInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_compile");
+      return;
+    }
+
+    // The behaviors commands read files of the project only, as compile does.
+    if (isBehaviorsInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_behaviors");
       return;
     }
 
@@ -312,6 +325,10 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     const { createOpsCommand } = await import("./commands/ops/index");
     cli.addCommand(createOpsCommand(container));
   }
+  if (needsAll || requestedCommand === "behaviors") {
+    const { createBehaviorsCommand } = await import("./commands/behaviors/index");
+    cli.addCommand(createBehaviorsCommand());
+  }
 
   // Set error handler
   cli.configureOutput({
@@ -339,8 +356,10 @@ async function main(): Promise<void> {
   await container.close();
 
   // Still need explicit exit until all resource leaks are fixed
-  // The improvements to workspace manager help, but there are other sources
-  exit(0);
+  // The improvements to workspace manager help, but there are other sources.
+  // A command that ended normally may still have set an exit code of its own: `capacity wait`
+  // tells its ends apart by it.
+  exit(typeof process.exitCode === "number" ? process.exitCode : 0);
 }
 
 // Run the CLI.

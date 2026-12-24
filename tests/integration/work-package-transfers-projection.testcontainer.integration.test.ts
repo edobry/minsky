@@ -12,7 +12,7 @@
  * Gated like its siblings: RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1.
  */
 
-import { describe, test, expect, afterAll } from "bun:test";
+import { describe, test, expect, afterAll, beforeEach } from "bun:test";
 import { GenericContainer, type WaitStrategy } from "testcontainers";
 import postgres from "postgres";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -182,7 +182,6 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
 
   // ── Fixture ─────────────────────────────────────────────────────────────────
   const NOW = new Date(Date.UTC(2026, 8, 14, 12, 0, 0));
-  await sql`insert into projects (id) values (${PROJECT_ID})`;
   const task = async (id: string, status: string) => {
     await sql`insert into tasks (id, status, title, kind, project_id) values (${id}, ${status}, ${id}, 'implementation', ${PROJECT_ID})`;
   };
@@ -205,16 +204,24 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     }
   };
 
-  await task("mt#1", "DONE");
-  await task("mt#2", "READY");
-  await task("mt#3", "DONE");
-  await legacyPkg("mt#100", "IN-PROGRESS", ["mt#1", "mt#2"], 1, CONV_A); // AT1: release
-  await legacyPkg("mt#101", "READY", ["mt#1", "mt#3"], 1); // AT1: complete (via the sweep)
-  await legacyPkg("mt#102", "IN-PROGRESS", ["mt#1", "mt#2"], 1, CONV_A); // AT2: failing spec write
-  await legacyPkg("mt#103", "READY", ["mt#2"], 2); // AT3: missing section, 2 transfers
-  await legacyPkg("mt#104", "DONE", ["mt#1"], 3); // AT3: terminal, missing section
-  await legacyPkg("mt#105", "CLOSED", [], 0); // AT3: no log at all → not in the plan
-  await legacyPkg("mt#106", "READY", ["mt#1"], 1); // AT1: complete, called directly
+  /** Empty every table, then write the rows each test starts from. */
+  const resetAndSeed = async () => {
+    // AT2 adds this constraint; drop it here too so a failed run cannot leave it behind.
+    await sql.unsafe(`alter table task_specs drop constraint if exists no_write_mt102`);
+    await sql`truncate projects, tasks, task_specs, work_package_members, work_package_transfers,
+      presence_claims, system_events cascade`;
+    await sql`insert into projects (id) values (${PROJECT_ID})`;
+    await task("mt#1", "DONE");
+    await task("mt#2", "READY");
+    await task("mt#3", "DONE");
+    await legacyPkg("mt#100", "IN-PROGRESS", ["mt#1", "mt#2"], 1, CONV_A); // AT1: release
+    await legacyPkg("mt#101", "READY", ["mt#1", "mt#3"], 1); // AT1: complete (via the sweep)
+    await legacyPkg("mt#102", "IN-PROGRESS", ["mt#1", "mt#2"], 1, CONV_A); // AT2: failing spec write
+    await legacyPkg("mt#103", "READY", ["mt#2"], 2); // AT3: missing section, 2 transfers
+    await legacyPkg("mt#104", "DONE", ["mt#1"], 3); // AT3: terminal, missing section
+    await legacyPkg("mt#105", "CLOSED", [], 0); // AT3: no log at all → not in the plan
+    await legacyPkg("mt#106", "READY", ["mt#1"], 1); // AT1: complete, called directly
+  };
 
   const specOf = async (id: string): Promise<string> => {
     const [r] = await sql`select content from task_specs where task_id = ${id}`;
@@ -233,12 +240,16 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
     (await specOf(id)).slice((await specOf(id)).indexOf(TRANSFERS_HEADING));
 
   describe("mt#5143 — `## Transfers` projection against a real Postgres", () => {
+    // Tests run in random order, so each one starts from the same rows.
+    beforeEach(resetAndSeed);
+
     afterAll(async () => {
       await sql.end().catch(() => {});
       await container.stop().catch(() => {});
     });
 
-    test("AT1: create renders seq 1; release and complete each re-render after their commit", async () => {
+    /** AT1: create renders seq 1; release and complete each re-render after their commit. */
+    const writersReRender = async () => {
       // create — through the real writer, onto a task row the create seam made first.
       await sql`insert into tasks (id, status, title, kind, project_id) values ('mt#110', 'TODO', 'mt#110', ${WORK_PACKAGE}, ${PROJECT_ID})`;
       await sql`insert into task_specs (task_id, content) values ('mt#110', ${BRIEFING})`;
@@ -291,9 +302,10 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       expect(await rowOf("mt#101")).toEqual({ status: "DONE", claimedBy: null });
       expect(countRenderedTransfers(await specOf("mt#101"))).toBe(2);
       expect(await sectionOf("mt#101")).toContain("- #2 completed — ");
-    });
+    };
 
-    test("AT2: a failing spec write leaves the transfer committed and the status changed", async () => {
+    /** AT2: a failing spec write leaves the transfer committed and the status changed. */
+    const failingSpecWriteKeepsTransfer = async () => {
       // Make every task_specs write for mt#102 fail: the projection is a
       // separate statement after the writer's commit, so this is the seam.
       // NOT VALID: the existing row is not checked, every later write to it is.
@@ -317,9 +329,10 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       // The one-shot then repairs exactly that package as `missing`.
       const dry = await runTransfersRefresh(db, { now: NOW });
       expect(dry.plan.refresh.find((e) => e.taskId === "mt#102")?.state).toBe("missing");
-    });
+    };
 
-    test("AT3: the one-shot plans missing/behind/in-sync, --execute renders every logged package, a re-run plans zero", async () => {
+    /** AT3: the one-shot plans missing/behind/in-sync, --execute renders every logged package, a re-run plans zero. */
+    const oneShotPlansAndRepairs = async () => {
       // Put mt#100 one entry behind by hand, so all three states are present.
       await sql`insert into work_package_transfers (package_task_id, seq, origin) values ('mt#100', 3, 'release')`;
 
@@ -365,6 +378,14 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       const again = await runTransfersRefresh(db, { now: NOW });
       expect(again.plan.refresh).toEqual([]);
       expect(again.plan.inSync).toHaveLength(7);
+    };
+
+    // One sequence: the one-shot's plan (AT3) is made of what the writers (AT1)
+    // and the failed render (AT2) leave behind.
+    test("AT1 + AT2 + AT3: writers re-render, a failing spec write keeps the transfer, and the one-shot plans and repairs what is left", async () => {
+      await writersReRender();
+      await failingSpecWriteKeepsTransfer();
+      await oneShotPlansAndRepairs();
     });
 
     test("claim appends nothing, so it renders nothing: the section is unchanged by a claim", async () => {

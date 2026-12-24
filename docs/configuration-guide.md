@@ -106,6 +106,246 @@ minsky init --backend minsky --disable json-parsing,git-safety
 
 Optional rules stay installed until you remove them, so a project nobody reviews keeps the full set.
 
+## Compile Targets (`compile.targets`)
+
+Without this key, a bare `minsky compile` picks its targets partly by what is already on disk:
+`CLAUDE.md` is written only when a generated one is there, and the Codex outputs only when
+`.codex/` is there. A checkout without the outputs therefore gets fewer of them. Declare the list to
+get the same files in every checkout:
+
+```yaml
+compile:
+  targets:
+    - claude.md
+    - claude-rules
+```
+
+- The list is read from the committed `.minsky/config.yaml` only. In any other configuration source
+  (`.minsky/config.local.yaml`, the user configuration file, an environment variable, or another
+  file name for the project configuration) the key is accepted and has no effect.
+- A `.minsky/config.yaml` that cannot be read or parsed stops the compile.
+- A list with `claude-rules` and without `claude.md` puts the always-apply rules in
+  `.claude/rules/`. It is refused while a `CLAUDE.md` that Minsky generated is still there, because
+  nothing would keep that file up to date.
+- It replaces the checks for existing outputs and for the recorded harness. A `CLAUDE.md` or
+  `AGENTS.md` that Minsky did not generate is still left alone.
+- The targets run in a fixed order, whatever order the list has.
+- A name that is not a compile target, or a target with no source folder under `.minsky/`, stops the
+  compile with a message naming it.
+- `minsky compile --check`, the commit check and `config doctor` use the same list.
+
+### Where the compile runs without anybody calling it
+
+In a checkout of Minsky's own source, a check that reads a generated file generates it first:
+
+- **CI.** Every job that runs `bun install` at the repository root compiles through the `prepare`
+  script, also when the installed packages come from a cache. With `CI` set, a compile that fails
+  fails the install step. A job that installs with `--ignore-scripts`, or only in a subfolder, does
+  not compile; a new job that reads a generated file has to install at the root, or run
+  `bun run src/cli.ts compile` itself.
+- **The size budget.** A compile that writes never fails on size: it prints a warning. Only
+  `compile --check` fails when `CLAUDE.md` or `AGENTS.md` is over its budget, or one always-loaded
+  rule is over the per-rule ceiling. The `static-checks` job runs it once, right after its install.
+- **The check of a pushed commit** (`scripts/push-check`) keeps one work tree and its packages
+  between checks, and git leaves ignored files alone on a checkout. It therefore compiles before
+  every check, whether or not it had to install.
+- **The check before a merge** (`scripts/merge-combination`) compiles in the combined tree, and in
+  the tree of the base branch after installing there.
+- **The builds.** `bun run build` and the native build (`bun run build:aot`, the release packages
+  and the native server image) copy hooks and skills out of `.claude/hooks/` and
+  `.claude/skills/`. Each generates those two folders first, with `compile --target claude-hooks`
+  and `compile --target claude-skills`, so a build does not depend on a compile that ran before
+  it. The native image installs with `--ignore-scripts` and gets of the sources only
+  `.minsky/skills/` and the hook files it embeds. A build fails when one of the two compiles fails, when it
+  left out a source it could not read (the message names it), and when it wrote no report. It
+  also fails when a file it would copy was not written by its own compile, which is the case
+  when the source is gone or its folder cannot be listed: the compile reports neither and
+  removes no file, so the file of an earlier compile would otherwise be shipped. A reference file
+  of a skill whose source was removed is left out. The two folders are written in place, in the
+  checkout, not in the build's staging folder: they are the files any compile rewrites, with
+  the same bytes while the sources are the same. A compile that is stopped half way can leave one
+  of them half written; the next compile or build writes it again. A rule
+  or agent source that cannot be read does not stop a build: the builds read no file generated
+  from those.
+- **`minsky init` run from the source.** `init` installs two hooks and scaffolds the shipped
+  skills, and reads both from Minsky's own installation: `hooks/` and `skills/corpus/` beside the
+  bundle in a build, the embedded assets in the native executable, and `.claude/hooks/` and
+  `.claude/skills/` in a source checkout. A folder counts when it holds
+  every file `init` needs from it: the three hook files, or `SKILL.md` of every shipped skill. In
+  a source checkout where one of those two folders is not there, or lacks one of those files, and
+  its sources under `.minsky/` are there, `init` runs the checkout's compile first
+  (`bun run src/cli.ts compile`, stopped after 60 seconds) and reads the result. The compile
+  writes every generated file of that checkout, in place. The sources are not read in place of
+  the generated files, because the two are not the same bytes: a generated hook has a header its
+  source lacks, and five of the shipped skills are rendered from a `skill.ts`. A folder that
+  holds every needed file is read as it is, also when it is older than its sources. On every
+  run, not only the one that compiled, nothing is read from a folder that lacks a needed file:
+  the compile runs again, and the lookup fails when the compile fails, when it left out a hook or
+  skill that `init` needs (the message names it), and when a needed file is still missing
+  afterwards. So the run after a compile that stopped half way compiles again and gives the same
+  error until the folder is whole. For the hooks, `init` prints that error as a warning and goes
+  on without installing any of them. A build whose folder beside the bundle lacks a file gets an
+  error that names the file; nothing is generated for a build. Where the folder cannot be
+  generated, the error lists each place it looked in with what that place lacks, says whether
+  the root is a Minsky source checkout and whether the sources are there, and names the two
+  commands: `bun run build` for an installation, `bun run src/cli.ts compile` for a checkout. `MINSKY_HOOK_SOURCE_DIR` and
+  `MINSKY_SKILL_CORPUS_DIR` still override the lookup, and nothing is generated for a folder
+  they name.
+
+In the two scripts a compile that fails gives a check without a result, never a pass. So does a
+compile that ends without an error and left out a source it could not read (see the next
+section): the scripts read the compile's report, not only its exit code, and name the source.
+
+### A source the compile cannot read
+
+A rule, skill or agent source that cannot be read, imported or validated (broken frontmatter, a
+`skill.ts` or `agent.ts` that does not load, a name that does not match its folder, two formats
+for one name) does not stop the compile. The compile leaves that one source out and goes on:
+
+- Its output is not written. What else is written, and what happens to an output an earlier
+  compile wrote, depends on the kind of source:
+
+  | Kind  | The earlier output                                                                                                            | The outputs of the other sources of that kind                                                                                         |
+  | ----- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+  | rule  | Kept as it was: `CLAUDE.md`, `AGENTS.md` and the rule's file under `.claude/rules/` and `.cursor/rules/`. Nothing is deleted. | Not written either. While one rule source cannot be read, no file generated from rules is written, so all of them may be out of date. |
+  | skill | Kept as it was (`.claude/skills/<name>/SKILL.md`), so it may be out of date. Where there was none, the skill is missing.      | Written as usual.                                                                                                                     |
+  | agent | Kept as it was (`.claude/agents/<name>.md`), so it may be out of date. Where there was none, the agent is missing.            | Written as usual.                                                                                                                     |
+
+  Rules differ from skills and agents in the second column because many rules share one file:
+  `CLAUDE.md` and `AGENTS.md` hold every always-loaded rule, so writing them without the broken
+  rule would take that rule out of the text every chat loads. An older text that still has the
+  rule is the smaller harm. A rule that is loaded only for matching paths is treated the same
+  way, so that there is one behaviour for all rules. Each of the four rule targets prints
+  `not writing <its file or folder>: rule source "<name>" cannot be read`.
+
+  In a folder that has no generated rule files yet, this means none is made: no `CLAUDE.md`, no
+  `AGENTS.md`, nothing under `.claude/rules/` or `.cursor/rules/`, until the source is repaired.
+  The start of a Claude chat then says that Minsky's rules and guards are not active, which
+  files are missing and which source was left out.
+
+- `minsky compile --check` fails (exit code 1) for every rule target while a rule source cannot
+  be read, with `is STALE` and, in place of a stale file,
+  `rule source "<name>" cannot be read. Repair that source, then compile.` and the reason. The
+  commit check runs it and shows that line, so a commit that breaks a rule source is refused.
+  This holds whether or not the rule had a generated file before. A broken skill or agent source
+  does not fail the check by itself. A `CLAUDE.md` or `AGENTS.md` that Minsky did not generate
+  (it does not carry Minsky's generated-file banner, so it is yours and is never written) is not
+  reported stale for it either.
+- `minsky init` in a folder that already holds a rule source it cannot read writes no rule file
+  and warns once: which source, why, that no rule file was written, and to repair it and run
+  `minsky compile`.
+- The compile prints one line per target that met the source, `skipping "<name>": <reason>`.
+- The exit code of a compile that writes is 0. A caller that reads only the exit code is not told.
+- The result lists the source in `skippedSources`, each with `kind` (`rule`, `skill`, `agent` or
+  `hook`), `name` and `reason`. A source that several targets left out is listed once; a skill and
+  a rule of the same name are two entries. The list is empty when nothing was left out. The
+  `compile` tool returns that list. The command line writes it, as JSON
+  (`{"skippedSources": [...]}`), to the file named in the environment variable
+  `COMPILE_REPORT_FILE` when that variable is set, and nowhere otherwise.
+
+A hook source is different: it is copied as it is, so a hook file with a syntax error is copied
+too and nothing is reported. Only a hook file that cannot be read is left out and listed.
+
+Each place where Minsky runs the compile by itself reads that list and says so, without failing:
+
+| Where                                                                    | What it says                                                              |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `bun install`, a pull, a checkout, a rebase                              | the warning below on stderr, in place of "generated files are up to date" |
+| `session_start`, `session_update`, `session_commit`, `session_pr_create` | `compile` is `compiled` with `skippedSources` and a `warning`             |
+| the prepared Claude handoff                                              | the same `compile` field, and the warning in its `notes`                  |
+| the local Minsky server, after its checkout moved                        | the warning in its log and in the next tool response                      |
+| the start of a Claude chat                                               | that the files were generated but not all of them, with each source       |
+
+The warning says how many sources were left out, names each with its kind and reason, gives the
+command to run after repairing them, `bun run src/cli.ts compile`, and says for each kind in the
+list what was done to its generated files, as in the table above.
+
+The local Minsky server compiles once more, 17 seconds later, before it warns: a source can
+fail to load only because a pull is still writing files or installing packages in the same
+checkout.
+
+In a checkout of the Minsky repository itself, the compile also runs without being asked, at four
+moments: after `bun install` (the `prepare` script), after a pull or merge (`.husky/post-merge`),
+after a branch checkout (`.husky/post-checkout`), and after a rebase or an amended commit
+(`.husky/post-rewrite`). The three git hooks compile only when the old and the new commit differ in
+a file the compile reads (the sources under `.minsky/`, the outputs, the compiler's code, the
+package files), or when that difference cannot be read. After a merge the compile runs before the
+dependency install, and once more after it if the first attempt failed or the install ran; the
+install that this hook starts does not compile a third time. A compile that fails is
+reported with the command to run by hand, `bun run src/cli.ts compile`: in CI (`CI` set) it fails the
+step, elsewhere the install or the git operation still finishes. Git operations run with `HUSKY=0`
+skip these hooks. The code is `src/hooks/compile-after-move.ts`.
+
+Minsky also runs the compile itself in a task workspace of the Minsky repository, without relying
+on those hooks:
+
+- `session_start` compiles after it installed the dependencies.
+- `session_update` compiles once after it merged, after a dependency install that the merge made
+  necessary and after it put back the uncommitted changes it had stashed, so that the compile
+  can never keep those changes from coming back. When the merge has conflicts it compiles before
+  it reports them, because git runs no hook after such a merge.
+- `session_commit` compiles after a commit that finishes a merge. An ordinary commit does not
+  compile.
+
+Each of these results has a `compile` field. `compiled` lists in `changedFiles` the files that
+generating changed during the operation, whether this compile changed them or one that the
+install or a git hook ran just before it: nothing where the committed outputs match their sources,
+and otherwise the files, which are left as they are, neither committed nor discarded. When git
+cannot be asked, `changedFiles` is missing and `changedFilesUnknown` says so; that means unknown,
+not none. `skipped` means that the project is not a
+checkout of Minsky's own source (it has no `src/cli.ts`, its package is another one, or its
+`.minsky/config.yaml` declares no `compile.targets`); no process is started there. `failed` never
+fails the session operation: the field carries a warning that the generated files may be out of
+date, with the command to run by hand in the workspace, `bun run src/cli.ts compile`. When the
+operation ends in an error after the workspace has moved (a merge with conflicts, a failed push, a
+check that refuses a merge commit which has already been made), there is no result: the compile
+still runs, and the warning or the changed files are added to that error's message.
+
+It is the same call as in the hooks (`packages/domain/src/compile/run-checkout-compile.ts`): the
+workspace's own command line, as a separate process, here without blocking the server while it
+runs. One compile is stopped after 60 seconds. Not handled yet: a merge that is finished by
+another command than `session_commit` gets no compile from Minsky.
+
+`session_pr_create` runs an update inside itself, and the prepared Claude handoff
+(`tasks_prepare-claude-handoff`) starts a workspace inside itself. Their results carry the same
+`compile` field, with the same warning or the same `skipped`. The pull request is created and the
+handoff is prepared also when the compile failed. When creating the pull request itself fails
+after that, the warning is added to the error's message. The handoff repeats the warning of a failed
+compile, and of one that left a source out, in its `notes`. A handoff that reuses a workspace starts nothing and has no `compile` field.
+
+The local Minsky server also compiles the checkout it runs from, as a second net below the git
+hooks. They stay the first: a pull that merges cleanly runs `post-merge`. The server covers a move
+on which no hook ran (a merge that stopped on a conflict and the commit that finished it, a reset,
+hooks that are not installed) and a move whose hook compile failed.
+
+- What starts it is a tool call. After a tool call the server looks at the commit its checkout is
+  on, at most once a minute. When that commit differs from the one it saw before and the two
+  differ in a file the compile reads (the same list as for the git hooks), or the difference
+  cannot be read, it starts the compile. Whether the move also makes the server restart plays no
+  part: a change to rules only restarts nothing and is compiled.
+- The server goes on answering while the compile runs. A restart for new code waits for a
+  running compile first, for 257 seconds at most, and only then for the tool calls that still
+  run, each with its own limit. The compile's wait shortens no tool call's limit.
+- A compile is stopped after 60 seconds by its own limit. A compile that failed is tried once
+  more after 17 seconds, because a pull's own hook may have been installing or compiling in the
+  same checkout at that moment. Only a second failure is reported.
+- The same commit is not compiled again on a later look, also not after a failure.
+- A failed compile is written to the server's log as a warning, and the next tool response has
+  one more text block with that warning and the command to run by hand,
+  `bun run src/cli.ts compile`. When the server restarts before it answered another call, the
+  next server process hands the warning over: it is kept in a file under
+  `compile-warnings/` in Minsky's state directory until a response carried it or a later compile
+  worked.
+- A checkout that is not Minsky's source is left alone, without a warning. The hosted server has
+  no checkout and compiles nothing.
+- Several server processes can run from one checkout. Each then starts its own compile of the
+  same sources, so the compiles write the same content, and each process warns by itself when
+  its compile failed.
+
+Not handled yet: a move made while no server was running (the next server takes the new commit
+as its start and compiles nothing); a move after which no tool call arrives; a checkout other
+than the one the server runs from; a source file edited without a new commit.
+
 ## Task Backend Configuration
 
 ### `tasks.githubBackend.enabled` (default: `false`)
@@ -325,6 +565,15 @@ the deployed service rather than in `~/.config/minsky/config.yaml`.
 Deliberately a pointer and not a copy: none of those variables are listed here today, so
 adding one would create a second, partial home for the set and leave a reader unable to tell
 whether an absent variable is undocumented or nonexistent.
+
+### The `packs` key (`config doctor`)
+
+A top-level `packs` list names the packs a project wants, for example `packs: [core, data]`. It is
+provisional and not applied yet: no file is installed or left out because of it. When the key is
+set, `minsky config doctor` prints a "Packs" warning that names the listed packs and says so; a
+name that is not a pack, or a value that is not a list, is reported in the same line and does not
+stop the configuration from loading. Without the key the line is a pass, shown with `--verbose` or
+`--json`. See [Packs](./packs.md).
 
 ### Rules without their check (`config doctor`)
 

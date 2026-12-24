@@ -349,6 +349,47 @@ describe("title and task of the session (mt#5897)", () => {
     });
   }
 
+  test("carries the background review wait for a Claude Code caller (mt#6293)", async () => {
+    const { createPr, logger } = recorder();
+
+    const result = await executeSessionPrCreate(
+      depsWithSession(ofTask1),
+      { ...params("foo"), callerActorId: "com.anthropic.claude-code:conv:made-up" },
+      mcpContext,
+      createPr,
+      logger
+    );
+
+    expect(result["waitCommand"]).toContain("minsky session pr drive --");
+    expect(result["waitNext"]).toContain("run_in_background:true");
+  });
+
+  for (const draft of [false, true]) {
+    test(`carries the compile warning of its update on the result (draft: ${draft})`, async () => {
+      const compile = {
+        status: "failed",
+        warning: "Generating the files compiled from .minsky/ failed. made-up detail",
+      };
+      const createPr = (async () => ({
+        prBranch: "task/mt-1",
+        url: "https://example.test/pull/1",
+        compile,
+      })) as unknown as Parameters<typeof executeSessionPrCreate>[3];
+
+      const result = await executeSessionPrCreate(
+        depsWithSession(ofTask1),
+        { ...params("foo"), ...(draft ? { draft, draftReason: "asked for in the test" } : {}) },
+        mcpContext,
+        createPr,
+        recorder().logger
+      );
+
+      expect(result["success"]).toBe(true);
+      expect(result["url"]).toBe("https://example.test/pull/1");
+      expect(result["compile"]).toEqual(compile);
+    });
+  }
+
   test("builds the title without a task and logs why when the session cannot be resolved", async () => {
     const { titles, warnings, createPr, logger } = recorder();
     const deps = depsWithSession(async () => {
@@ -374,6 +415,16 @@ describe("title and task of the session (mt#5897)", () => {
     await executeSessionPrCreate(unreachable(), withTask, cliContext, createPr, logger);
 
     expect(titles).toEqual(["feat(mt#1): foo"]);
+  });
+
+  test("logs a failed lookup also when the caller named the task (mt#6144)", async () => {
+    const { warnings, createPr, logger } = recorder();
+    const withTask = { ...params("foo"), task: "mt#1" };
+
+    await executeSessionPrCreate(unreachable(), withTask, cliContext, createPr, logger);
+
+    expect(warnings).toHaveLength(1);
+    expect(JSON.stringify(warnings[0])).toContain(LOOKUP_FAILURE);
   });
 
   test("still refuses another task's prefix when the lookup fails (mt#6055)", async () => {

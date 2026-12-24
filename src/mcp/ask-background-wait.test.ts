@@ -6,9 +6,11 @@
  * fails here and not in a chat that has already stopped. Storage is in memory and outlives
  * the server, the way the database does.
  *
- * Runs in its own process like every `src/mcp` suite, because it registers commands globally.
+ * It registers commands in the register that the whole process shares, and a suite runs many
+ * files in one process. `useEmptyCommandRegistry` gives each test an empty register and puts back
+ * afterwards what the files before this one had registered.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
@@ -19,6 +21,7 @@ import { CommandCategory, sharedCommandRegistry } from "../adapters/shared/comma
 import { registerAsksCommands } from "../adapters/shared/commands/asks";
 import { CommandMapper } from "./command-mapper";
 import { createTestServer } from "./test-support/create-test-server";
+import { useEmptyCommandRegistry } from "./test-support/empty-command-registry";
 
 const ASKING_CHAT = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-0000000000a1";
 const OTHER_CHAT = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-0000000000b2";
@@ -27,11 +30,7 @@ const WAIT_TOOL = "asks_wait-for-response";
 
 type Filed = { id: string; waiterId: string; waitCommand: string };
 
-afterEach(() => {
-  for (const { id } of sharedCommandRegistry.getAllCommands()) {
-    sharedCommandRegistry.unregisterCommand(id);
-  }
-});
+useEmptyCommandRegistry();
 
 /** The ask commands without the check for a set-up project, which a fresh checkout fails. */
 function registerAsks(workflow: Parameters<typeof registerAsksCommands>[1]) {

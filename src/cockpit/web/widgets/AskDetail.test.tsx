@@ -20,7 +20,13 @@ import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ENTITY_REF_ATTR } from "../lib/peek-dismiss";
-import { AskDetail, type AskItem, type AskActionInFlight } from "./AskDetail";
+import {
+  AskDetail,
+  type AskItem,
+  type AskActionInFlight,
+  AskActionError,
+  deferAsk,
+} from "./AskDetail";
 import { inlineActionsFor } from "../lib/ask-groups";
 
 const originalFetch = global.fetch;
@@ -71,6 +77,28 @@ function renderAsk(
   );
 }
 
+describe("AskDetail — the downside a permission question names (mt#6154)", () => {
+  test("shows the stored downside beside the question", () => {
+    renderAsk(
+      baseAsk({
+        kind: "authorization.approve",
+        state: "routed",
+        metadata: { downsideIfWrong: "The old key stops working and every client is locked out." },
+      })
+    );
+    const block = screen.getByTestId("ask-downside");
+    expect(block.textContent).toContain("If yes turns out to be a mistake");
+    expect(block.textContent).toContain(
+      "The old key stops working and every client is locked out."
+    );
+  });
+
+  test("renders no downside block when the ask stores none", () => {
+    renderAsk(baseAsk({ kind: "authorization.approve", state: "routed", metadata: {} }));
+    expect(screen.queryByTestId("ask-downside")).toBeNull();
+  });
+});
+
 describe("AskDetail — Shape 3: ask.parentTaskId (mt#3175)", () => {
   test("renders through <EntityRef> as a real link, not dead monospace text", async () => {
     global.fetch = mock(async (url: string) => {
@@ -92,6 +120,42 @@ describe("AskDetail — Shape 3: ask.parentTaskId (mt#3175)", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
     const { container } = renderAsk(baseAsk());
     expect(container.querySelector('a[href^="/tasks/"]')).toBeNull();
+  });
+});
+
+describe("AskDetail — an answer he typed in a chat", () => {
+  const closed = (response: AskItem["response"]): AskItem =>
+    baseAsk({
+      state: "closed",
+      title: "Which colour for the door",
+      question: "Paint the door red or keep it green?",
+      response,
+    });
+  const inChat = {
+    chat: "0a1b2c3d-chat",
+    at: "2026-01-05T10:10:00.000Z",
+    lineId: "line-10",
+    quote: "red",
+    message: "Make it red, please.",
+    recordedBy: "com.anthropic.claude-code:conv:recorder",
+    title: "Which colour for the door",
+    question: "Paint the door red or keep it green?",
+    option: "red",
+    questionShownBefore: true,
+    saidBefore: "",
+  };
+
+  test("the ask page shows the question as it stood beside his words", () => {
+    renderAsk(closed({ responder: "operator", payload: { option: "red", chosen: "red" }, inChat }));
+    expect(screen.getByTestId("ask-in-chat-question").textContent).toContain(
+      "Paint the door red or keep it green?"
+    );
+    expect(screen.getByTestId("ask-in-chat-words").textContent).toContain("Make it red, please.");
+  });
+
+  test("an answer given another way shows no such panel", () => {
+    renderAsk(closed({ responder: "operator", payload: { option: "red", chosen: "red" } }));
+    expect(screen.queryByTestId("ask-in-chat-answer")).toBeNull();
   });
 });
 
@@ -575,5 +639,66 @@ describe("AskDetail — a failed send keeps the choice (mt#5925)", () => {
     expect(screen.getByTestId("ask-action-error").textContent).toContain("503");
     fireEvent.click(screen.getByRole("button", { name: "Send: B) Request changes" }));
     expect(sent).toEqual(["B", "B"]);
+  });
+});
+
+describe("AskDetail names the action that failed (mt#6051)", () => {
+  const TWO_OPTIONS = {
+    options: [
+      { label: "Run it", value: "run" },
+      { label: "Hold off", value: "hold" },
+    ],
+  };
+
+  test.each([
+    ["resolve", "Your response was not saved"],
+    ["defer", "The question was not deferred"],
+    ["escalate", "The question was not escalated"],
+  ] as const)("a %s the server refused reads %s", (action, words) => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk(TWO_OPTIONS), {
+      actionError: new AskActionError(action, `${action} failed (503): boom`, 503),
+    });
+    expect(screen.getByTestId("ask-action-error").textContent).toBe(
+      `${words}: ${action} failed (503): boom`
+    );
+  });
+
+  test.each([
+    ["resolve", "It is not known whether your response was saved"],
+    ["defer", "It is not known whether the question was deferred"],
+    ["escalate", "It is not known whether the question was escalated"],
+  ] as const)("a %s that got no reply says it is not known", (action, words) => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk(TWO_OPTIONS), {
+      actionError: new AskActionError(action, "no reply from the server"),
+    });
+    expect(screen.getByTestId("ask-action-error").textContent).toBe(
+      `${words}: no reply from the server`
+    );
+  });
+
+  test("a long word in the error is allowed to wrap", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk(TWO_OPTIONS), { actionError: new Error("x".repeat(60)) });
+    expect(screen.getByRole("alert").className).toContain("[overflow-wrap:anywhere]");
+  });
+});
+
+describe("an error whose text never arrives (mt#6051)", () => {
+  test("still carries the action and the status", async () => {
+    global.fetch = mock(async () => {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError("network error"));
+        },
+      });
+      return new Response(body, { status: 409 });
+    }) as unknown as typeof fetch;
+
+    const error = await deferAsk("ask-1").catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(AskActionError);
+    expect(error).toMatchObject({ action: "defer", status: 409 });
   });
 });

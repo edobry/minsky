@@ -37,6 +37,17 @@
 import { ACTION_REQUEST_PRIORITY, advisoryEffect } from "./registry-effects";
 import type { GuardRegistration } from "./registry";
 
+/**
+ * The skill-staleness guard keeps its baseline in `~/.claude/skill-staleness/<encoded cwd>/`. Its
+ * canary's cwd is new every time, so each run would add a folder there.
+ */
+async function removeSkillBaseline(cwd: string, sessionId: string): Promise<void> {
+  const { rmSync } = await import("node:fs");
+  const { dirname } = await import("node:path");
+  const { resolveBaselinePath } = await import("./skill-staleness-detector");
+  rmSync(dirname(resolveBaselinePath(cwd, sessionId)), { recursive: true, force: true });
+}
+
 export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
   {
     name: "auto-session-title",
@@ -49,23 +60,30 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
     // mt#2889: scalar sessionTitle output — no denial-message concept, no options.
     attentionCost: { denialMessageSizeChars: 0, optionCount: 0 },
     canary: {
-      input: { session_id: "mt2889-canary-autotitle" },
+      input: {}, // session_id populated by setup below
       expects: "sessionTitle",
       // Seed the trigger file this guard's run() consumes+deletes (mirrors
-      // session_start's real write path) — /tmp/claude-session-label-<sid>.json.
-      // Also clear the applied-title marker: the guard titles a conversation
-      // at most once (mt#5289), and this canary reuses a fixed session id.
+      // session_start's real write path). The files carry the process id, so two
+      // processes running this canary do not take each other's (mt#5859). Also
+      // clear the applied-title marker: the guard titles a conversation at most
+      // once (mt#5289), and a canary repeated in one process reuses the id.
       setup: async () => {
         const { rmSync, writeFileSync } = await import("node:fs");
-        rmSync("/tmp/claude-session-title-applied-mt2889-canary-autotitle", { force: true });
+        const { sessionLabelPath, titleAppliedMarkerPath } = await import("./auto-session-title");
+        const sessionId = `mt2889-canary-autotitle-${process.pid}`;
+        rmSync(titleAppliedMarkerPath(sessionId), { force: true });
         writeFileSync(
-          "/tmp/claude-session-label-mt2889-canary-autotitle.json",
+          sessionLabelPath(sessionId),
           JSON.stringify({ taskId: "mt#123", title: "Test task" })
         );
+        return { session_id: sessionId };
       },
-      cleanup: async () => {
+      // The label is still there if the guard did not take it.
+      cleanup: async ({ session_id }) => {
         const { rmSync } = await import("node:fs");
-        rmSync("/tmp/claude-session-title-applied-mt2889-canary-autotitle", { force: true });
+        const { sessionLabelPath, titleAppliedMarkerPath } = await import("./auto-session-title");
+        rmSync(sessionLabelPath(session_id), { force: true });
+        rmSync(titleAppliedMarkerPath(session_id), { force: true });
       },
     },
   },
@@ -453,19 +471,18 @@ export const PROMPT_INJECTION_GUARDS: readonly GuardRegistration[] = [
           tool_name: "",
           tool_input: {},
         };
-        await mod.run(primeInput, ctx); // baseline established; no warning expected yet
-        const future = new Date(Date.now() + 5000);
-        utimesSync(skillFile, future, future);
+        try {
+          await mod.run(primeInput, ctx); // baseline established; no warning expected yet
+          const future = new Date(Date.now() + 5000);
+          utimesSync(skillFile, future, future);
+        } catch (err) {
+          // `cleanup` does not run for a setup that threw, and the baseline may be there already.
+          await removeSkillBaseline(cwd, sessionId);
+          throw err;
+        }
         return { session_id: sessionId, cwd };
       },
-      // The guard keeps its baseline in `~/.claude/skill-staleness/<encoded cwd>/`.
-      // This canary's cwd is new every time, so each run added a folder there.
-      cleanup: async ({ cwd, session_id }) => {
-        const { rmSync } = await import("node:fs");
-        const { dirname } = await import("node:path");
-        const { resolveBaselinePath } = await import("./skill-staleness-detector");
-        rmSync(dirname(resolveBaselinePath(cwd, session_id)), { recursive: true, force: true });
-      },
+      cleanup: async ({ cwd, session_id }) => removeSkillBaseline(cwd, session_id),
     },
   },
   {

@@ -38,6 +38,8 @@ mod child_exit;
 /// core directly rather than going through this file.
 pub(crate) mod daemon_core;
 mod native_drain;
+#[cfg(all(test, unix))]
+mod port_ownership_tests;
 mod service_db;
 pub(crate) mod source_change;
 
@@ -749,7 +751,7 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
     // launch, decided before any preflight work or child exists.
     if let Some(reason) = sup.db.refusal() {
         tray_error!("{} not launched: {reason}", sup.daemon.labels.display_name);
-        let label = failure_label(sup, "database config refused (see tray log)");
+        let label = failure_label(sup, daemon_core::DB_CONFIG_REFUSED);
         set_status(app, sup, &label);
         clear_uptime(app, sup);
         return;
@@ -761,7 +763,7 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
                 "bun not found on PATH — cannot spawn the {}",
                 sup.daemon.labels.display_name
             );
-            let label = failure_label(sup, "bun not found");
+            let label = failure_label(sup, daemon_core::BUN_NOT_FOUND);
             set_status(app, sup, &label);
             // No running child results from this path — don't leave a prior
             // daemon's uptime line visible (mt#2299, reviewer R1 B2).
@@ -775,7 +777,7 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
             tray_error!(
                 "could not resolve Minsky repo root with src/cli.ts — refusing to spawn into a crash cwd (run `minsky cockpit install` or link the minsky bin)"
             );
-            let label = failure_label(sup, "repo not found");
+            let label = failure_label(sup, daemon_core::REPO_NOT_FOUND);
             set_status(app, sup, &label);
             clear_uptime(app, sup);
             return;
@@ -788,7 +790,7 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
     // bundle (mt#3815).
     if sup.cockpit_mut().is_some() && cockpit_web_src(&repo_root).is_dir() {
         if let PreflightResult::Refuse = preflight_rebuild(app, sup, &bun, &repo_root, path) {
-            let label = failure_label(sup, "start failed (see logs)");
+            let label = failure_label(sup, daemon_core::START_FAILED_SEE_LOGS);
             set_status(app, sup, &label);
             clear_uptime(app, sup);
             return;
@@ -824,7 +826,7 @@ fn do_spawn(app: &AppHandle, sup: &mut Sup, spawned: &SpawnedPgids, path: &str) 
         }
         Err(e) => {
             tray_error!("{} spawn failed: {e}", sup.daemon.labels.display_name);
-            let label = failure_label(sup, "start failed (see logs)");
+            let label = failure_label(sup, daemon_core::START_FAILED_SEE_LOGS);
             set_status(app, sup, &label);
             clear_uptime(app, sup);
         }
@@ -1556,7 +1558,7 @@ fn handle_child_exit(
                 // "stopped" (mt#2299 #5).
                 let label = match daemon_error_tail(sup) {
                     Some(e) => failure_label(sup, &format!("start failed: {e} (see logs)")),
-                    None => sup.daemon.labels.stopped.to_string(),
+                    None => failure_label(sup, daemon_core::START_FAILED_SEE_LOGS),
                 };
                 effect(sup, ChildExitEffect::SetStatus(label));
             }
@@ -2083,6 +2085,7 @@ async fn poll_entry(
                     }
                     NoChildEffect::Spawn => do_spawn(app, sup, spawned, path),
                     NoChildEffect::SetStatus(label) => set_status(app, sup, label),
+                    NoChildEffect::PortHeld => report_conflict(app, sup, path),
                     NoChildEffect::ClearUptime => clear_uptime(app, sup),
                 },
             );

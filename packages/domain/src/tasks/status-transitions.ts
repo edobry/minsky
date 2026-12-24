@@ -25,6 +25,12 @@
 import { ValidationError } from "../errors/index";
 import { getWorkflow, DEFAULT_KIND } from "./workflows";
 
+/** `task-lifecycle.mdc`. True of the default kind only (`docs/task-kinds.md`). */
+const PHASE_OWNERS =
+  "/plan-task owns planning and the READY gate, /implement-task the workspace, coding and PR " +
+  "creation, /verify-task the post-merge closeout. Also: BLOCKED (from PLANNING, READY, " +
+  "IN-PROGRESS, or IN-REVIEW), CLOSED (from any state).";
+
 /**
  * Validate that a status transition is allowed for the given task kind.
  *
@@ -61,9 +67,11 @@ export function validateStatusTransition(from: string, to: string, kind?: string
 
   if (!allowed.includes(to)) {
     const validList = allowed.join(", ");
-    const kindLabel = resolvedKind !== DEFAULT_KIND ? ` (kind: ${resolvedKind})` : "";
+    const isDefaultKind = resolvedKind === DEFAULT_KIND;
+    const kindLabel = isDefaultKind ? "" : ` (kind: ${resolvedKind})`;
+    const owners = isDefaultKind ? `. ${PHASE_OWNERS}` : "";
     throw new ValidationError(
-      `Cannot transition from ${from} to ${to}${kindLabel}. Valid transitions from ${from}: ${validList || "none"}`,
+      `Cannot transition from ${from} to ${to}${kindLabel}. Valid transitions from ${from}: ${validList || "none"}${owners}`,
       undefined,
       undefined
     );

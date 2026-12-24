@@ -544,6 +544,16 @@ describe("classifyUserLineOrigin — the marker is not a prefix heuristic (mt#44
     expect(classifyUserLineOrigin(sidechainOnly)).toBe(OPERATOR_ORIGIN);
   });
 
+  test("outside a sidechain, only a nonblank agentId corroborates the marker", () => {
+    const withAgentId = (agentId: string) => ({
+      type: "user",
+      agentId,
+      message: { role: "user", content: "do the work\n<!-- minsky:prompt:v1 -->" },
+    });
+    expect(classifyUserLineOrigin(withAgentId(" "))).toBe(OPERATOR_ORIGIN);
+    expect(classifyUserLineOrigin(withAgentId("a"))).toBe(DISPATCH_BRIEF_ORIGIN);
+  });
+
   test("TASK_PROMPT_WATERMARK is NOT a dispatch marker", () => {
     // `<!-- minsky:task-prompt:v1 -->` marks prompts `tasks decompose|estimate|
     // analyze` generate FOR A HUMAN TO PASTE. A turn carrying it is the operator

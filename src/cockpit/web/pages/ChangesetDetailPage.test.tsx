@@ -608,8 +608,9 @@ describe("ChangesetDetailPage — needs-you strip and CI (mt#3097)", () => {
     mockChangesetFetch("1234", { status: 200, body: unread });
     renderChangesetPage("1234");
     await waitFor(() => {
-      expect(screen.getByText(/CI not confirmed/)).toBeDefined();
+      expect(screen.getByText(/^CI not confirmed — Could not read/)).toBeDefined();
     });
     expect(screen.getByText("CI state unknown")).toBeDefined();
+    expect(screen.getByText("Approved — CI not confirmed")).toBeDefined();
   });
 });

@@ -113,7 +113,7 @@ In this order:
 2. All tests in the same category pass
 3. The fixes don't break other categories
 4. No infinite loops (execution under 30 seconds)
-5. `MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts` passes (the whole main list; other suites have their own scripts). Never a bare `bun test`
+5. `MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts` passes. It runs the whole main list, as CI does; still not `test:components`, `test:hooks`, `test:integration`, `test:reviewer` or other suites. Never a bare `bun test`, and do not hand-type `bun test <directories>` for a broad run: one that ends early with exit 0 and no `Ran N tests across M files` line looks like a pass. The gated runner fails it.
 
 Report progress in numbers, per category and overall ("42/45 passing"), and execution time where it was the problem.
 

@@ -5,6 +5,7 @@
  */
 import { homedir, userInfo } from "node:os";
 import { backupAlarmJob } from "./backup-alarm";
+import { gitopsAlarmJob } from "./gitops-alarm";
 import type { Settings, Step } from "./install-steps";
 import type { Mac } from "./mac";
 
@@ -21,7 +22,7 @@ export interface Job {
 }
 export type Describe = (settings: Settings) => Job;
 
-export const JOBS: Describe[] = [backupAlarmJob];
+export const JOBS: Describe[] = [backupAlarmJob, gitopsAlarmJob];
 
 const FOLDER = `${homedir()}/Library/LaunchAgents`;
 const domain = `gui/${userInfo().uid}`;

@@ -6,6 +6,13 @@ import { CommandCategory } from "../../shared/command-registry";
 import type { CategoryCommandOptions } from "../../shared/bridges/cli-bridge";
 import { log } from "@minsky/shared/logger";
 
+/** The text `tasks available` and `tasks route` print for a command result. */
+export function renderRoutingResult(result: Record<string, unknown>, empty: string): string {
+  // `--json` answers with `data` and no `output` (mt#5824).
+  if (result.data) return JSON.stringify(result, null, 2);
+  return String(result.output || result.error || empty);
+}
+
 /**
  * Get task command customizations configuration
  * @returns Task category customization options
@@ -131,6 +138,30 @@ export function getTasksCustomizations(): {
               asArgument: true,
               description: "New status for the task (optional, will prompt if omitted)",
             },
+          },
+        },
+        // `minsky tasks main-goal set <task> "<chat name>"`: both by position, as documented.
+        "tasks.main-goal.set": {
+          parameters: {
+            taskId: {
+              asArgument: true,
+              description: "ID of the task to mark (e.g. mt#123)",
+            },
+            chat: {
+              asArgument: true,
+              description: "Name of the chat whose main goal this is, in quotes",
+            },
+          },
+        },
+        // `minsky tasks direction lines <task>` and `... list <task>`: the task by position.
+        "tasks.direction.lines": {
+          parameters: {
+            taskId: { asArgument: true, description: "ID of the task (e.g. mt#123)" },
+          },
+        },
+        "tasks.direction.list": {
+          parameters: {
+            taskId: { asArgument: true, description: "ID of the task (e.g. mt#123)" },
           },
         },
         "tasks.reparent": {
@@ -333,12 +364,6 @@ export function getTasksCustomizations(): {
         limit: {
           description: "Maximum number of tasks to show",
         },
-        showEffort: {
-          description: "Include effort estimates if available",
-        },
-        showPriority: {
-          description: "Include priority information if available",
-        },
         json: {
           description: "Output in JSON format",
         },
@@ -347,17 +372,7 @@ export function getTasksCustomizations(): {
         },
       },
       outputFormatter: (result: Record<string, unknown>) => {
-        if (result.json) {
-          log.cli(JSON.stringify(result, null, 2));
-          return;
-        }
-        if (result.output) {
-          log.cli(result.output);
-        } else if (result.error) {
-          log.cli(result.error);
-        } else {
-          log.cli("❌ No available tasks found");
-        }
+        log.cli(renderRoutingResult(result, "❌ No available tasks found"));
       },
     },
     route: {
@@ -377,17 +392,7 @@ export function getTasksCustomizations(): {
         },
       },
       outputFormatter: (result: Record<string, unknown>) => {
-        if (result.json) {
-          log.cli(JSON.stringify(result, null, 2));
-          return;
-        }
-        if (result.output) {
-          log.cli(result.output);
-        } else if (result.error) {
-          log.cli(result.error);
-        } else {
-          log.cli("❌ No route available");
-        }
+        log.cli(renderRoutingResult(result, "❌ No route available"));
       },
     },
   };

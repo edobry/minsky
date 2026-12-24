@@ -163,6 +163,17 @@ never reached the operator and is NOT a fire for cadence purposes),
 unreviewed matches), and `openAskId` (mt#2659 — set when a prior pass filed a
 disposition Ask for this log that hasn't been resolved yet).
 
+**`permissionQuestionsSinceLastReview` splits the permission questions at a turn end (mt#6201).**
+`untaken-action`'s log also holds the records of that guard's permission-question arm. Each is
+marked with `permissionQuestionArm`: the question, its `passReasons` and what the arm decided.
+The command counts them apart: `sentBack` (the agent was told to check its question against the
+rule), `passed` (a real question; `passReasons` say why) and `other` (a `Stop` hook had already
+continued the turn, or the arm was not allowed to speak). The field is absent for a log with no
+such record. Rate the two groups separately, never as one rate: a wrong send-back told an agent
+to act, a wrong pass cost one question. The same records are in the general columns too, a
+question sent back among `injectedFiresSinceLastReview` and one that passed among
+`suppressedSinceLastReview`, so do not add the two views together.
+
 **`distinctFiresSinceLastReview` and `ungroupableSinceLastReview` bound the fire
 count to a RANGE — read them as a pair, never singly (mt#3866).** `firesSinceLastReview`
 is a RECORD count, and a record is not a fire: one message re-scanned across

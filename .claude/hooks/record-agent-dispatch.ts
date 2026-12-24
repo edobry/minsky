@@ -104,9 +104,9 @@ export type DispatchWriteResult =
  *
  * So the ownership split is: **`session_generate_prompt` owns the row's
  * existence and its dispatch metadata; this guard owns the parent keys.** The
- * guard only INSERTs when no prior writer claimed the dispatch — a bare
- * `Explore`/`general-purpose` call with no Minsky workspace, which is precisely
- * the traffic that produced no row at all before this shipped.
+ * guard INSERTs when no prior writer claimed the dispatch: a bare
+ * `Explore`/`general-purpose` call with no Minsky workspace, or a workspace
+ * whose rows have all ended (mt#6055).
  *
  * `agentType` and `taskId` are deliberately NOT forced on that update path: the
  * tracker preserves an existing value when it sees the sentinel, so a

@@ -15,8 +15,12 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { mergeChildEnv, spawnWithWatchdog } from "./spawn-with-watchdog";
 import { GIT_REPO_LOCAL_ENV_VARS, relatedTestEnv, runBunTest } from "./run-related-tests";
+import { stripAnsi } from "./run-tests-main-sharded";
+import { reportsSeed } from "./test-order-seed";
 
 const LEAK = "/nonexistent/hook-temporary-index";
+/** The test order of the real test file that the gate's runner is started on below. */
+const NESTED_SEED = 31;
 const saved = process.env.GIT_INDEX_FILE;
 
 afterEach(() => {
@@ -93,10 +97,16 @@ describe("related-test child environment (mt#5381)", () => {
         "./tests/setup.ts",
         undefined,
         undefined,
-        120000
+        120000,
+        NESTED_SEED
       );
 
-      expect(result.exitCode).toBe(0);
+      // The order of this nested run is the seed's, not one that bun draws anew each time: the
+      // seed of the run around it would otherwise not repeat this test.
+      expect({
+        exitCode: result.exitCode,
+        shuffledWithItsSeed: reportsSeed(stripAnsi(result.combined), NESTED_SEED),
+      }).toEqual({ exitCode: 0, shuffledWithItsSeed: true });
       expect(readFileSync(indexFile).equals(before)).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });

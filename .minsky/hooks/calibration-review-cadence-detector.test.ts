@@ -30,6 +30,7 @@ import {
 import {
   buildPendingAskRecord,
   formatCadenceWarning,
+  planCadence,
   formatPendingAskLines,
   parseAskStateCache,
   resolveAskStates,
@@ -64,6 +65,9 @@ const POLICY_COVERAGE = "policy-coverage";
 const POLICY_COVERAGE_PATH = ".minsky/policy-coverage-calibration.jsonl";
 const TEST_ASK_ID = "483dbcb0-788a-4159-9d8a-ba718ba1f2b0";
 const TEST_NOT_A_DATE = "not-a-date";
+const STRANDED_REASON = "watermark-stranded";
+const PARITY_LOG_PATH = ".minsky/causal-premise-calibration.jsonl";
+const PROMPT_EVENT = "UserPromptSubmit";
 /** `checkedAt` for ask-state snapshot fixtures (mt#3744); equals NOW so they read as fresh. */
 const CHECKED_AT_FIXTURE = "2026-07-06T00:00:00.000Z";
 const TEST_SESSION_A = "session-aaaa";
@@ -254,11 +258,11 @@ describe("shouldReWarn", () => {
     expect(shouldReWarn(due, lastWarned, NOW)).toBe(false);
   });
 
-  test("re-warns when the fire count has grown since last warned", () => {
+  test("does not re-warn within the cooldown when the log has grown", () => {
     const lastWarned: LastWarnedStore = {
       [due.path]: { lastWarnedAt: new Date(NOW - 60_000).toISOString(), lastWarnedFireCount: 30 },
     };
-    expect(shouldReWarn(due, lastWarned, NOW)).toBe(true);
+    expect(shouldReWarn(due, lastWarned, NOW)).toBe(false);
   });
 
   test("re-warns once the cooldown has elapsed even with an unchanged fire count", () => {
@@ -279,11 +283,169 @@ describe("shouldReWarn", () => {
   });
 });
 
+describe("planCadence", () => {
+  const dueLog = (name: string): ReviewDueLog => ({
+    name,
+    path: `.minsky/${name}-calibration.jsonl`,
+    kind: ASK_ROUTING_DEFERRAL,
+    firesSinceLastReview: 43,
+    injectedFiresSinceLastReview: 43,
+    suppressedSinceLastReview: 0,
+    logOnlyFamilySinceLastReview: 0,
+    undeterminedSinceLastReview: 0,
+    totalFires: 43,
+    distinctPhrases: 31,
+    reason: "past-threshold",
+    watermarkCount: 0,
+  });
+  const many = Array.from({ length: 12 }, (_, i) => dueLog(`busy-detector-${i}`));
+  const warnedNow = (logs: ReviewDueLog[]): LastWarnedStore =>
+    Object.fromEntries(
+      logs.map((d) => [d.path, { lastWarnedAt: NOW_ISO, lastWarnedFireCount: 1 }])
+    );
+  const namesIn = (note: string) => note.match(/busy-detector-\d+/g) ?? [];
+
+  test("names each of many due logs once, then goes quiet", () => {
+    let store: LastWarnedStore = {};
+    const named: string[] = [];
+    let notes = 0;
+    for (; notes < many.length + 1; notes++) {
+      const plan = planCadence(many, store, TEST_SESSION_A, NOW);
+      if (plan.warning === null) break;
+      named.push(...namesIn(plan.warning));
+      store = plan.updated;
+    }
+    expect(notes).toBeLessThanOrEqual(many.length);
+    expect(named.sort()).toEqual(many.map((d) => d.name).sort());
+  });
+
+  test("names a log that newly passes its threshold, once, ahead of expired ones", () => {
+    const expired = new Date(NOW - COOLDOWN_MS - 60_000).toISOString();
+    const store: LastWarnedStore = Object.fromEntries(
+      many.map((d) => [d.path, { lastWarnedAt: expired, lastWarnedFireCount: 1 }])
+    );
+    const due = [...many, dueLog("newcomer")];
+
+    const first = planCadence(due, store, TEST_SESSION_A, NOW);
+    expect(first.warning).toContain("newcomer");
+    // The expired logs the note had no room for follow; the newcomer does not repeat.
+    const second = planCadence(due, first.updated, TEST_SESSION_B, NOW);
+    expect(second.warning).not.toBeNull();
+    expect(second.warning).not.toContain("newcomer");
+  });
+
+  /** Plans until quiet; returns every name the notes listed and how many notes it took. */
+  const drain = (due: ReviewDueLog[], start: LastWarnedStore) => {
+    let store = start;
+    const named: string[] = [];
+    let notes = 0;
+    for (; notes <= due.length; notes++) {
+      const plan = planCadence(due, store, TEST_SESSION_A, NOW);
+      if (plan.warning === null) break;
+      named.push(...namesIn(plan.warning));
+      store = plan.updated;
+    }
+    return { named, notes };
+  };
+  const warnedAt = (logs: ReviewDueLog[], ms: number): LastWarnedStore =>
+    Object.fromEntries(
+      logs.map((d) => [
+        d.path,
+        { lastWarnedAt: new Date(ms).toISOString(), lastWarnedFireCount: 1 },
+      ])
+    );
+  const EXPIRED = NOW - COOLDOWN_MS - 60_000;
+
+  test("names every log of an expired backlog larger than one note holds", () => {
+    const { named, notes } = drain(many, warnedAt(many, EXPIRED));
+
+    expect(notes).toBeLessThanOrEqual(many.length);
+    expect(named.sort()).toEqual(many.map((d) => d.name).sort());
+  });
+
+  test("names the log that has waited longest first", () => {
+    const oldest = many[many.length - 1] as ReviewDueLog;
+    const store = { ...warnedAt(many, EXPIRED), ...warnedAt([oldest], EXPIRED - COOLDOWN_MS) };
+
+    const plan = planCadence(many, store, TEST_SESSION_A, NOW);
+
+    expect(namesIn(plan.warning ?? "")[0]).toBe(oldest.name);
+  });
+
+  test("names a log again when it passes its threshold after a review", () => {
+    const [log] = many as [ReviewDueLog];
+    const namedMonthsAgo = NOW - 90 * 24 * 60 * 60 * 1000;
+    for (const namedMs of [namedMonthsAgo, NOW - 60_000]) {
+      const watermarks = {
+        [log.path]: {
+          lastReviewedCount: 10,
+          lastReviewedAt: new Date(namedMs + 30_000).toISOString(),
+        },
+      };
+      const store = warnedAt([log], namedMs);
+
+      const plan = planCadence([log], store, TEST_SESSION_A, NOW, watermarks);
+
+      expect(plan.warning).toContain(log.name);
+      const next = planCadence([log], plan.updated, TEST_SESSION_A, NOW, watermarks);
+      expect(next.warning).toBeNull();
+    }
+  });
+
+  test("a review before the last note does not restart the cooldown", () => {
+    const [log] = many as [ReviewDueLog];
+    const watermarks = {
+      [log.path]: { lastReviewedCount: 10, lastReviewedAt: new Date(EXPIRED).toISOString() },
+    };
+
+    const plan = planCadence([log], warnedNow([log]), TEST_SESSION_A, NOW, watermarks);
+
+    expect(plan.warning).toBeNull();
+  });
+
+  test("the pending-ask line alone does not count as naming the log", () => {
+    const [log] = many as [ReviewDueLog];
+    const asked = planCadence([{ ...log, openAskId: TEST_ASK_ID }], {}, TEST_SESSION_A, NOW);
+
+    const resolved = planCadence([log], asked.updated, TEST_SESSION_A, NOW);
+
+    expect(resolved.warning).toContain(log.name);
+  });
+
+  test("tells a chat once about a later ask on the same log", () => {
+    const [log] = many as [ReviewDueLog];
+    const first = { ...log, openAskId: TEST_ASK_ID };
+    const later = { ...log, openAskId: "a-later-ask" };
+    const afterFirst = planCadence([first], {}, TEST_SESSION_A, NOW);
+
+    const afterLater = planCadence([later], afterFirst.updated, TEST_SESSION_A, NOW);
+    const again = planCadence([later], afterLater.updated, TEST_SESSION_A, NOW);
+
+    expect(afterLater.pending).toEqual([later]);
+    expect(again.pending).toEqual([]);
+  });
+
+  test("a grown log adds no note inside the cooldown", () => {
+    expect(planCadence(many, warnedNow(many), TEST_SESSION_A, NOW).warning).toBeNull();
+  });
+
+  test("a line too long for the budget still names its log", () => {
+    const stranded: ReviewDueLog = {
+      ...dueLog("a-detector-with-a-rather-long-name-for-its-log"),
+      reason: STRANDED_REASON,
+      watermarkCount: 424,
+    };
+    const plan = planCadence([stranded], {}, TEST_SESSION_A, NOW);
+    expect(plan.warning).toContain(stranded.name);
+    expect(planCadence([stranded], plan.updated, TEST_SESSION_A, NOW).warning).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------------------
-// shouldReWarn — policy-coverage kind (mt#2659, per-tool-call-volume logs)
+// shouldReWarn — a per-tool-call-volume log (mt#2659)
 // ---------------------------------------------------------------------------
 
-describe("shouldReWarn — policy-coverage kind (mt#2659)", () => {
+describe("shouldReWarn — a per-tool-call-volume log (mt#2659)", () => {
   const due: ReviewDueLog = {
     name: POLICY_COVERAGE,
     path: POLICY_COVERAGE_PATH,
@@ -303,10 +465,9 @@ describe("shouldReWarn — policy-coverage kind (mt#2659)", () => {
     expect(shouldReWarn(due, {}, NOW)).toBe(true);
   });
 
-  test("does NOT re-warn on fire-count growth alone within the cooldown (the bug this fixes)", () => {
+  test("does NOT re-warn on fire-count growth alone within the cooldown", () => {
     // Fires grew from 1000 -> 1457 (a single active session's own tool calls)
-    // but the cooldown window hasn't elapsed — for policy-coverage this must
-    // NOT re-trigger, unlike an ordinary detector-log kind.
+    // but the cooldown window hasn't elapsed, so this must not re-trigger.
     const lastWarned: LastWarnedStore = {
       [due.path]: { lastWarnedAt: new Date(NOW - 60_000).toISOString(), lastWarnedFireCount: 1000 },
     };
@@ -643,7 +804,7 @@ describe("formatCadenceWarning", () => {
         undeterminedSinceLastReview: 0,
         totalFires: 121,
         distinctPhrases: 0,
-        reason: "watermark-stranded",
+        reason: STRANDED_REASON,
         watermarkCount: 424,
       },
     ];
@@ -665,7 +826,7 @@ describe("formatCadenceWarning", () => {
     const due: ReviewDueLog[] = [
       {
         name: "causal-premise",
-        path: ".minsky/causal-premise-calibration.jsonl",
+        path: PARITY_LOG_PATH,
         kind: "causal-premise",
         firesSinceLastReview: 1,
         injectedFiresSinceLastReview: 1,
@@ -894,6 +1055,32 @@ describe("selectPendingAskLogs", () => {
 // formatPendingAskLines (mt#2659)
 // ---------------------------------------------------------------------------
 
+describe("pending-ask line with two chats taking turns", () => {
+  test("a chat that already saw the line does not see it again after another chat did", () => {
+    const due: ReviewDueLog = {
+      name: POLICY_COVERAGE,
+      path: POLICY_COVERAGE_PATH,
+      kind: POLICY_COVERAGE,
+      firesSinceLastReview: 20,
+      injectedFiresSinceLastReview: 20,
+      suppressedSinceLastReview: 0,
+      logOnlyFamilySinceLastReview: 0,
+      undeterminedSinceLastReview: 0,
+      totalFires: 1457,
+      distinctPhrases: 5,
+      reason: "past-threshold",
+      watermarkCount: 1437,
+      openAskId: TEST_ASK_ID,
+    };
+    const afterA = buildPendingAskRecord(undefined, TEST_SESSION_A, TEST_ASK_ID);
+    const afterB = buildPendingAskRecord(afterA, TEST_SESSION_B, TEST_ASK_ID);
+    const store: LastWarnedStore = { [due.path]: afterB };
+
+    expect(selectPendingAskLogs([due], store, TEST_SESSION_A)).toEqual([]);
+    expect(selectPendingAskLogs([due], store, TEST_SESSION_B)).toEqual([]);
+  });
+});
+
 describe("formatPendingAskLines", () => {
   const pendingLog = (askId: string = TEST_ASK_ID): ReviewDueLog => ({
     name: POLICY_COVERAGE,
@@ -1072,19 +1259,20 @@ describe("buildPendingAskRecord", () => {
       lastWarnedAt: new Date(NOW - 5 * 24 * 60 * 60 * 1000).toISOString(),
       lastWarnedFireCount: 1000,
     };
-    const record = buildPendingAskRecord(priorRecord, TEST_SESSION_A, NOW_ISO);
+    const record = buildPendingAskRecord(priorRecord, TEST_SESSION_A, TEST_ASK_ID);
     expect(record.lastWarnedFireCount).toBe(1000);
-    expect(record.lastWarnedAt).toBe(NOW_ISO);
+    // Only the note that names a log moves its cooldown.
+    expect(record.lastWarnedAt).toBe(priorRecord.lastWarnedAt);
     expect(record.pendingAskWarnedSessionId).toBe(TEST_SESSION_A);
   });
 
   test("defaults lastWarnedFireCount to 0 when the log has never been warned about before", () => {
-    const record = buildPendingAskRecord(undefined, TEST_SESSION_A, NOW_ISO);
+    const record = buildPendingAskRecord(undefined, TEST_SESSION_A, TEST_ASK_ID);
     expect(record.lastWarnedFireCount).toBe(0);
   });
 
   test("stamps the given session id, enabling the once-per-session gate", () => {
-    const record = buildPendingAskRecord(undefined, TEST_SESSION_B, NOW_ISO);
+    const record = buildPendingAskRecord(undefined, TEST_SESSION_B, TEST_ASK_ID);
     expect(record.pendingAskWarnedSessionId).toBe(TEST_SESSION_B);
   });
 });
@@ -1149,7 +1337,7 @@ describe("acceptance: ask-aware suppression end-to-end (mt#2659)", () => {
     const pending = selectPendingAskLogs(due, {}, TEST_SESSION_A);
     expect(pending).toHaveLength(0);
 
-    // ...instead normal shouldReWarn cadence applies (policy-coverage kind:
+    // ...instead normal shouldReWarn cadence applies (cooldown only:
     // time-only re-warn, so a never-warned log still warns).
     expect(shouldReWarn(due[0] as ReviewDueLog, {}, NOW)).toBe(true);
   });
@@ -1347,7 +1535,7 @@ describe("per-turn path cannot perform a live database read (mt#3744)", () => {
     // Without this, deleting the whole detector would satisfy every assertion above.
     const entry = GUARD_REGISTRY.find((g) => g.name === "calibration-review-cadence-detector");
     expect(entry).toBeDefined();
-    expect(entry?.event).toBe("UserPromptSubmit");
+    expect(entry?.event).toBe(PROMPT_EVENT);
   });
 });
 
@@ -1370,7 +1558,7 @@ import { join } from "node:path";
 describe("mt#4748 R1 — write/read parity (dispatcher write, cadence-detector read)", () => {
   test("a never-reviewed causal-premise record written via logCalibrationRecord is surfaced as review-due by run()", async () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "mt4748-parity-cadence-"));
-    const statePath = cadenceResolveStatePath(repoRoot, ".minsky/causal-premise-calibration.jsonl");
+    const statePath = cadenceResolveStatePath(repoRoot, PARITY_LOG_PATH);
     try {
       mkdirSync(join(repoRoot, ".git"));
 
@@ -1394,7 +1582,7 @@ describe("mt#4748 R1 — write/read parity (dispatcher write, cadence-detector r
       const input: ClaudeHookInput = {
         session_id: "mt4748-parity-session",
         cwd: repoRoot,
-        hook_event_name: "UserPromptSubmit",
+        hook_event_name: PROMPT_EVENT,
       };
       const outcome = await run(input, stubContext() as unknown as Parameters<typeof run>[1]);
 
@@ -1406,6 +1594,53 @@ describe("mt#4748 R1 — write/read parity (dispatcher write, cadence-detector r
       // assertion is the one the reviewer-caught omission would have failed.
       expect(outcome).not.toBeNull();
       expect(outcome?.additionalContext ?? "").toContain("causal-premise");
+    } finally {
+      rmSync(statePath, { force: true });
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+});
+describe("cooldown end-to-end through run()", () => {
+  test("every due log is named once, and growth inside the cooldown adds no note", async () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "cadence-cooldown-"));
+    const statePath = cadenceResolveStatePath(repoRoot, PARITY_LOG_PATH);
+    const oldTimestamp = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+    const fire = () =>
+      logCalibrationRecord(
+        "causal-premise",
+        {
+          timestamp: oldTimestamp,
+          session_id: "cadence-cooldown",
+          matchedPhrases: ["because"],
+          hadSameTurnVerification: false,
+        },
+        { projectDir: repoRoot }
+      );
+    const prompt = async () => {
+      const outcome = await run(
+        { session_id: "cadence-chat", cwd: repoRoot, hook_event_name: PROMPT_EVENT },
+        stubContext() as unknown as Parameters<typeof run>[1]
+      );
+      return outcome?.additionalContext;
+    };
+    try {
+      mkdirSync(join(repoRoot, ".git"));
+      fire();
+      // Clear the backlog: a note holds only a few names, so the rest follow on
+      // later prompts. Bounded, so a note that repeats forever fails here.
+      const notes: string[] = [];
+      for (let i = 0; i < 100; i++) {
+        const note = await prompt();
+        if (note === undefined) break;
+        notes.push(note);
+      }
+      expect(notes.length).toBeLessThan(100);
+      const named = notes.flatMap((n) => n.match(/^ {2}- [^:\n]+/gm) ?? []);
+      expect(new Set(named).size).toBe(named.length);
+      expect(named).toContain("  - causal-premise");
+
+      fire();
+      expect(await prompt()).toBeUndefined();
     } finally {
       rmSync(statePath, { force: true });
       rmSync(repoRoot, { recursive: true, force: true });

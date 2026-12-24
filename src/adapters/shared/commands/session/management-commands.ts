@@ -136,6 +136,9 @@ export function createSessionUpdateCommand(getDeps: LazySessionDeps): CommandDef
           }
         }
 
+        // What generating the files compiled from `.minsky/` did after the merge (mt#6301).
+        if (updateResult.compile) payload.compile = updateResult.compile;
+
         return payload;
       }
     ),
