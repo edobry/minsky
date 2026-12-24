@@ -112,7 +112,6 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "git.merge",
   "git.pull",
   "git.push",
-  "git.rebase",
   "git.repair_lock",
   "git.repair_refs",
   "git.reset",

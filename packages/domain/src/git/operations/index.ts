@@ -24,11 +24,7 @@ import {
   createCommitOperation,
 } from "./basic-operations";
 import { createCreatePullRequestOperation, createMergePrOperation } from "./pr-operations";
-import {
-  createMergeOperation,
-  createCheckoutOperation,
-  createRebaseOperation,
-} from "./advanced-operations";
+import { createMergeOperation, createCheckoutOperation } from "./advanced-operations";
 // Duplicate imports removed - already imported below
 
 export {
@@ -43,10 +39,8 @@ export {
 export {
   MergeOperation,
   CheckoutOperation,
-  RebaseOperation,
   createMergeOperation,
   createCheckoutOperation,
-  createRebaseOperation,
 } from "./advanced-operations";
 
 // Factory for creating all operations
@@ -65,7 +59,6 @@ export function createAllGitOperations(deps?: GitOperationDependencies) {
     // Advanced operations
     merge: createMergeOperation(deps),
     checkout: createCheckoutOperation(deps),
-    rebase: createRebaseOperation(deps),
   };
 }
 
@@ -83,7 +76,6 @@ export function setupGitOperationRegistry(deps?: GitOperationDependencies): GitO
   registry.register("mergePr", operations.mergePr);
   registry.register("merge", operations.merge);
   registry.register("checkout", operations.checkout);
-  registry.register("rebase", operations.rebase);
 
   return registry;
 }

@@ -1480,12 +1480,17 @@ export class PreCommitHook {
    * sibling targets (SC#4).
    */
   private async runClaudeHooksCompileRegen(): Promise<HookResult> {
-    return regenerateStagedClaudeHooks({
+    const regenerated = await regenerateStagedClaudeHooks({
       projectRoot: this.projectRoot,
       runGit: (args) => this.runGitArgv(args),
       logLine: (line) => log.cli(line),
       exec: execAsync,
     });
+    if (!regenerated.success) return regenerated;
+    // The generated hooks of this commit's sources exist only now. Where `.claude/hooks/` is not
+    // tracked they are never staged, so the check of staged files at the start cannot see them.
+    const permission = await this.runHookPermissionCheck("generated");
+    return permission.success ? regenerated : permission;
   }
 
   private async runMigrationJournalCheck(): Promise<HookResult> {
@@ -1986,9 +1991,16 @@ export class PreCommitHook {
   /**
    * Check that all shebang-bearing entry points staged for commit have execute permission.
    * Covers .claude/hooks/*.ts (hook files) and scripts/cli-entry.ts (CLI binary entry).
+   *
+   * `generated` looks instead at the generated file of every staged hook source, on disk. It runs
+   * after the step that regenerates those files, so it sees what this commit generated; it says
+   * nothing unless it refuses.
    */
-  private async runHookPermissionCheck(): Promise<HookResult> {
-    log.cli("🔐 Checking hook file permissions...");
+  private async runHookPermissionCheck(
+    scope: "staged" | "generated" = "staged"
+  ): Promise<HookResult> {
+    const say = (line: string) => (scope === "staged" ? log.cli(line) : undefined);
+    say("🔐 Checking hook file permissions...");
 
     try {
       const result = await execGitWithTimeout(
@@ -1998,44 +2010,38 @@ export class PreCommitHook {
       );
 
       const stagedFiles = result.stdout.toString().trim().split("\n").filter(Boolean);
-      const executableEntryPoints = stagedFiles.filter(
-        (f) => (f.startsWith(".claude/hooks/") && f.endsWith(".ts")) || f === "scripts/cli-entry.ts"
-      );
+      const executableEntryPoints =
+        scope === "staged"
+          ? stagedEntryPointsOf(stagedFiles)
+          : generatedHooksOfStagedSources(stagedFiles);
 
       if (executableEntryPoints.length === 0) {
-        log.cli("✅ No executable entry points staged.");
+        say("✅ No executable entry points staged.");
         return { success: true, message: "No executable entry points to check", exitCode: 0 };
       }
 
-      const nonExecutable: string[] = [];
-      for (const file of executableEntryPoints) {
-        // Use fs.stat programmatically instead of `execAsync("test -x \"${file}\" ...")`
-        // (mt#1829): file paths from `git diff --cached --name-only` are
-        // git-controlled and may contain shell metacharacters. Programmatic
-        // stat avoids /bin/sh entirely. mode & 0o100 checks the owner-execute
-        // bit, which matches `test -x` for files the developer owns.
-        //
-        // PR #1122 R1: paths from `git diff` are repository-relative, so resolve
-        // them against projectRoot before stat. The prior execAsync call used
-        // `cwd: this.projectRoot` which made the shell resolve relative paths;
-        // fs.stat resolves against process.cwd() so we must join explicitly.
-        let mode: number | undefined;
+      // Use fs.stat programmatically instead of `execAsync("test -x \"${file}\" ...")`
+      // (mt#1829): file paths from `git diff --cached --name-only` are
+      // git-controlled and may contain shell metacharacters. Programmatic
+      // stat avoids /bin/sh entirely. mode & 0o100 checks the owner-execute
+      // bit, which matches `test -x` for files the developer owns.
+      //
+      // PR #1122 R1: paths from `git diff` are repository-relative, so resolve
+      // them against projectRoot before stat. The prior execAsync call used
+      // `cwd: this.projectRoot` which made the shell resolve relative paths;
+      // fs.stat resolves against process.cwd() so we must join explicitly.
+      const nonExecutable = await findNonExecutable(executableEntryPoints, async (file) => {
         try {
-          const st = await stat(join(this.projectRoot, file));
-          mode = st.mode;
+          return (await stat(join(this.projectRoot, file))).mode;
         } catch (err) {
           // ENOENT = file staged-then-deleted in the working tree between
-          // diff and stat. Treat as "no check needed"; the git index will
-          // commit whatever permission is recorded there.
-          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-            continue;
-          }
+          // diff and stat, or a hook source whose generated file is not there.
+          // Treat as "no check needed"; the git index will commit whatever
+          // permission is recorded there.
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
           throw err;
         }
-        if ((mode & 0o100) === 0) {
-          nonExecutable.push(file);
-        }
-      }
+      });
 
       if (nonExecutable.length > 0) {
         log.cli("❌ Executable entry points missing execute permission! Commit blocked.");
@@ -2047,7 +2053,7 @@ export class PreCommitHook {
         };
       }
 
-      log.cli("✅ All executable entry points have execute permission.");
+      say("✅ All executable entry points have execute permission.");
       return { success: true, message: "Execute permission check passed", exitCode: 0 };
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error);
@@ -2973,6 +2979,53 @@ export function classifyCompileCheckError(
     message: `Compile check for target "${target}" failed: ${errorDetail.split("\n")[0]}`,
     errorKind: "other",
   };
+}
+
+const GENERATED_HOOKS_DIR = ".claude/hooks/";
+const HOOK_SOURCES_DIR = ".minsky/hooks/";
+const CLI_ENTRY_POINT = "scripts/cli-entry.ts";
+
+/**
+ * The staged files whose execute permission is checked: a generated hook and the CLI entry.
+ */
+export function stagedEntryPointsOf(stagedFiles: readonly string[]): string[] {
+  return stagedFiles.filter(
+    (file) =>
+      file === CLI_ENTRY_POINT || (file.startsWith(GENERATED_HOOKS_DIR) && file.endsWith(".ts"))
+  );
+}
+
+/**
+ * The generated file of every staged hook source. This is what keeps the check when
+ * `.claude/hooks/` is not tracked: a generated hook is then never staged, so the file on disk is
+ * looked at for the source that is, after the step that regenerates it. The compile copies each
+ * `.minsky/hooks/<name>.ts` that is no test to `.claude/hooks/<name>.ts`.
+ */
+export function generatedHooksOfStagedSources(stagedFiles: readonly string[]): string[] {
+  const files = new Set<string>();
+  for (const file of stagedFiles) {
+    const name = file.startsWith(HOOK_SOURCES_DIR) ? file.slice(HOOK_SOURCES_DIR.length) : "";
+    if (name.endsWith(".ts") && !name.endsWith(".test.ts") && !name.includes("/")) {
+      files.add(`${GENERATED_HOOKS_DIR}${name}`);
+    }
+  }
+  return [...files];
+}
+
+/**
+ * The files that are there without the owner's execute permission. `modeOf` gives a file's mode,
+ * or `undefined` for a file that is not there, which is not checked.
+ */
+export async function findNonExecutable(
+  files: readonly string[],
+  modeOf: (file: string) => Promise<number | undefined>
+): Promise<string[]> {
+  const nonExecutable: string[] = [];
+  for (const file of files) {
+    const mode = await modeOf(file);
+    if (mode !== undefined && (mode & 0o100) === 0) nonExecutable.push(file);
+  }
+  return nonExecutable;
 }
 
 // CLI entry point
