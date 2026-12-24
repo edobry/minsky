@@ -4,6 +4,7 @@
  */
 import type { FilePosition } from "./jsonl-lines";
 import type { RawTurnLine } from "./transcript-source";
+import type { QueuedCarry } from "./turn-extractor";
 import { keepTail, type ChatTail } from "./turn-tail";
 import type { WriterDivergenceScanner } from "./writer-divergence";
 
@@ -67,7 +68,7 @@ export class ChatTails {
     { lastOrdinal, launchKnown, reading }: StoredChat,
     lines: RawTurnLine[],
     turnCount: number,
-    queuedBefore?: string
+    queuedBefore?: QueuedCarry
   ): void {
     this.put(agentSessionId, {
       ...keepTail(lines, turnCount, queuedBefore),

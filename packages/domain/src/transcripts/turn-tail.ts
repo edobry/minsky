@@ -12,7 +12,8 @@ import {
   extractTurns,
   isSyntheticInterruptLine,
   normalizeContent,
-  queuedMessageAwaited,
+  queuedCarryAfter,
+  type QueuedCarry,
   type ExtractedTurn,
 } from "./turn-extractor";
 
@@ -20,12 +21,15 @@ import {
 const MAX_TAIL_LINES = 400;
 
 export interface ChatTail {
-  /** User and assistant lines, beginning where a turn certainly begins. */
+  /**
+   * The lines turns are made of: user and assistant lines and the principal's queued
+   * messages (`belongsInTranscript`), beginning where a turn certainly begins.
+   */
   lines: RawTurnLine[];
   /** The index of the turn that begins with the first of `lines`. */
   firstTurnIndex: number;
-  /** What `queuedMessageAwaited` gives for the lines before `lines`, unless that is nothing. */
-  queuedBefore?: string;
+  /** What the lines before `lines` leave behind for them, unless that is nothing. */
+  queuedBefore?: QueuedCarry;
 }
 
 /**
@@ -34,14 +38,19 @@ export interface ChatTail {
  *
  * @param queuedBefore - `queuedBefore` of the earlier tail that `lines` begins with.
  */
-export function keepTail(lines: RawTurnLine[], turnCount: number, queuedBefore?: string): ChatTail {
+export function keepTail(
+  lines: RawTurnLine[],
+  turnCount: number,
+  queuedBefore?: QueuedCarry
+): ChatTail {
   const start = tailStart(lines);
   const tail = lines.slice(start);
-  const awaited = queuedMessageAwaited(lines.slice(0, start), queuedBefore ?? null);
+  const carry = queuedCarryAfter(lines.slice(0, start), queuedBefore);
+  const isCarried = carry.awaited !== null || carry.held !== null;
   return {
     lines: tail,
-    firstTurnIndex: turnCount - extractTurns(tail).length,
-    ...(awaited === null ? {} : { queuedBefore: awaited }),
+    firstTurnIndex: turnCount - extractTurns(tail, carry).length,
+    ...(isCarried ? { queuedBefore: carry } : {}),
   };
 }
 
@@ -60,8 +69,8 @@ export function extractTailTurns(tail: ChatTail, newLines: RawTurnLine[]): TailT
     if (!calls.has(answered)) return null;
   }
   return {
-    before: numberFrom(tail.firstTurnIndex, extractTurns(tail.lines, tail.queuedBefore ?? null)),
-    after: numberFrom(tail.firstTurnIndex, extractTurns(lines, tail.queuedBefore ?? null)),
+    before: numberFrom(tail.firstTurnIndex, extractTurns(tail.lines, tail.queuedBefore)),
+    after: numberFrom(tail.firstTurnIndex, extractTurns(lines, tail.queuedBefore)),
   };
 }
 

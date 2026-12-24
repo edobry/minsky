@@ -20,7 +20,12 @@
 import { principalAuthoredText } from "./principal-authored-text";
 import { queuedPrincipalText } from "./queued-message";
 import type { RawTurnLine } from "./transcript-source";
-import { OPERATOR_ORIGIN, classifyUserLineOrigin, type UserTextOrigin } from "./user-line-origin";
+import {
+  DISPATCH_BRIEF_ORIGIN,
+  OPERATOR_ORIGIN,
+  classifyUserLineOrigin,
+  type UserTextOrigin,
+} from "./user-line-origin";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -312,21 +317,24 @@ function awaitedAfter(line: RawTurnLine, awaited: string | null): string | null 
   return classifyUserLineOrigin(line) === OPERATOR_ORIGIN ? null : awaited;
 }
 
-/**
- * His queued message that a `user` line after `lines` may repeat, or null.
- *
- * `extractTurns` leaves the text of such a repeated line out. A caller that extracts only
- * the end of a chat (`turn-tail.ts`) passes what this gives for the lines before that end,
- * so that the end is read as it is in a pass over the whole chat.
- *
- * @param before - The same for the lines before `lines`.
- */
-export function queuedMessageAwaited(
-  lines: readonly RawTurnLine[],
-  before: string | null = null
-): string | null {
-  return lines.reduce((awaited, line) => awaitedAfter(line, awaited), before);
+/** His words that wait for the next turn to open, and when he sent the first of them. */
+interface HeldMessage {
+  text: string;
+  sentAt: Date | null;
 }
+
+/**
+ * What a pass over the end of a chat has to know of the lines before it (`turn-tail.ts`),
+ * so that it reads the end as a pass over the whole chat does.
+ */
+export interface QueuedCarry {
+  /** His last queued message, until another message of his follows: a `user` line may repeat it. */
+  awaited: string | null;
+  /** His queued message that came after output of the turn before, and waits for the next turn. */
+  held: HeldMessage | null;
+}
+
+const NOTHING_CARRIED: QueuedCarry = { awaited: null, held: null };
 
 // ── Core extraction ───────────────────────────────────────────────────────────
 
@@ -361,25 +369,62 @@ export function queuedMessageAwaited(
  *   is open when the line is written, with the time he sent them. Measured on 100
  *   such lines: each stood after a `user` line that held only tool results, so the
  *   slot was empty. For the other cases: his own words in the slot are joined with
- *   his new ones, another writer's text gives way to his, and a later `user` line
- *   without text or by another writer does not erase them. Only at the very start
- *   of the lines, where no turn is open, does such a message open one.
+ *   his new ones and the slot keeps the first one's time; a worker's launch brief
+ *   stays, with his words after it and the brief's origin; any other writer's text
+ *   gives way to his; and a later `user` line without text or by another writer does
+ *   not erase them.
+ * - If the open turn has output already, his words came after that output. They wait
+ *   for the next turn, whichever line opens it, so that no turn starts after it ends
+ *   and none shows his words in front of what they answer. If the lines end first,
+ *   they are a last turn of their own: the one the next opening line will fill.
  * - A `user` line by him that repeats his last queued message word for word, with
  *   no other message of his between, is that message delivered a second time. It
  *   opens its turn as any `user` line does, and adds no text.
  *
  * @param transcript - Array of raw turn lines from agent_transcripts.transcript.
- * @param queuedBefore - See {@link queuedMessageAwaited}; null for a whole chat.
+ * @param before - What the lines before `transcript` leave behind; nothing for a whole chat.
  * @returns Ordered array of ExtractedTurn rows.
  */
 export function extractTurns(
   transcript: RawTurnLine[],
-  queuedBefore: string | null = null
+  before: QueuedCarry = NOTHING_CARRIED
 ): ExtractedTurn[] {
+  const { turns, carry } = walkTurns(transcript, before);
+  if (carry.held === null) return turns;
+  return [
+    ...turns,
+    {
+      turnIndex: turns.length,
+      userText: carry.held.text,
+      userOrigin: OPERATOR_ORIGIN,
+      assistantText: null,
+      toolCalls: null,
+      startedAt: carry.held.sentAt,
+      endedAt: carry.held.sentAt,
+      isSpawnBoundary: false,
+    },
+  ];
+}
+
+/** What `lines` leave behind for the lines after them. See {@link QueuedCarry}. */
+export function queuedCarryAfter(
+  lines: RawTurnLine[],
+  before: QueuedCarry = NOTHING_CARRIED
+): QueuedCarry {
+  return walkTurns(lines, before).carry;
+}
+
+/** The turns that are closed or open at the end of `transcript`, and what waits beyond them. */
+function walkTurns(
+  transcript: RawTurnLine[],
+  before: QueuedCarry
+): { turns: ExtractedTurn[]; carry: QueuedCarry } {
   const turns: ExtractedTurn[] = [];
   let turnIndex = 0;
   /** His queued message that the next `user` line of his may repeat. */
-  let awaited = queuedBefore;
+  let awaited = before.awaited;
+  /** His words that wait for the next turn to open. */
+  let held: HeldMessage | null = before.held;
   /** Whether the user slot holds a queued message of his that no later line may erase. */
   let queuedInSlot = false;
 
@@ -445,6 +490,17 @@ export function extractTurns(
     queuedInSlot = false;
   }
 
+  /** Puts the words that waited for the next turn into the user slot of the turn that opens. */
+  function openWithHeld(openedAt: Date | null): void {
+    if (held === null) return;
+    pendingUserText = held.text;
+    pendingUserOrigin = OPERATOR_ORIGIN;
+    pendingUserStartedAt = held.sentAt ?? openedAt;
+    hasPendingUser = true;
+    queuedInSlot = true;
+    held = null;
+  }
+
   for (const line of transcript) {
     const awaitedHere = awaited;
     awaited = awaitedAfter(line, awaited);
@@ -453,7 +509,14 @@ export function extractTurns(
       const text = queuedPrincipalText(line);
       if (text === null) continue;
       const sentAt = parseTimestamp(line.timestamp);
-      if (pendingUserText !== null && pendingUserOrigin === OPERATOR_ORIGIN) {
+      if (hasPendingAssistant) {
+        const waiting: HeldMessage | null = held;
+        held = { text: joined(waiting?.text ?? null, text), sentAt: waiting?.sentAt ?? sentAt };
+        continue;
+      }
+      if (pendingUserText !== null && pendingUserOrigin === DISPATCH_BRIEF_ORIGIN) {
+        pendingUserText = joined(pendingUserText, text);
+      } else if (pendingUserText !== null && pendingUserOrigin === OPERATOR_ORIGIN) {
         pendingUserText = joined(pendingUserText, text);
         pendingUserStartedAt ??= sentAt;
       } else {
@@ -484,6 +547,9 @@ export function extractTurns(
       // A pending user with NO assistant is overwritten by this user line
       // (back-to-back user lines; the last one wins) — the supersession behavior
       // noted in the pairing algorithm above, owned by mt#3975.
+
+      // His words that came after the output of the turn before go into this one's slot.
+      openWithHeld(parseTimestamp(line.timestamp));
 
       const text = extractUserText(blocks);
       const origin = text === null ? null : classifyUserLineOrigin(line);
@@ -526,6 +592,8 @@ export function extractTurns(
       if (hasPendingAssistant && !continuesPendingModelTurn(pendingAssistantMessageId, messageId)) {
         flushTurn();
       }
+      // A new answer opens a turn as a `user` line does.
+      if (!hasPendingAssistant) openWithHeld(parseTimestamp(line.timestamp));
 
       pendingAssistantBlocks.push(...blocks);
       // Keep the FIRST id seen for this turn: a continuation line that omits its
@@ -541,5 +609,5 @@ export function extractTurns(
     flushTurn();
   }
 
-  return turns;
+  return { turns, carry: { awaited, held } };
 }
