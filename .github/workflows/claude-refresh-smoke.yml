@@ -1,0 +1,82 @@
+name: Claude Refresh Smoke
+
+# Runs scripts/smoke-claude-refresh.sh, the end-to-end check of the local Claude usage
+# refresh. Until this workflow nothing ran that script, and it stayed broken across three
+# changes to the code it checks: each change was correct, and the script was behind it.
+#
+# The script starts a fake client under a throwaway HOME. It uses no real Claude client, no
+# sign-in, no network and no database, and this workflow passes it no secret.
+#
+# macOS, because the refresh and the script are macOS-only (`stat -f`, `date -v`, the
+# effective macOS login). An Intel machine for the reason given in cockpit-tray-ci.yml:
+# GitHub is short of Apple-chip ones.
+#
+# Path-filtered, so the macOS job runs only when the refresh, the Ops loops that start it or
+# the capacity code it reads change. Tests alone do not start it: they cannot break the script.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/smoke-claude-refresh.sh"
+      - "scripts/refresh-claude-usage.ts"
+      - "src/commands/ops/conductor*.ts"
+      - "src/commands/ops/local-daemon.ts"
+      - "packages/domain/src/capacity/**"
+      - "!packages/domain/src/capacity/**/*.test.ts"
+      - "!src/commands/ops/conductor*.test.ts"
+      - ".github/workflows/claude-refresh-smoke.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/smoke-claude-refresh.sh"
+      - "scripts/refresh-claude-usage.ts"
+      - "src/commands/ops/conductor*.ts"
+      - "src/commands/ops/local-daemon.ts"
+      - "packages/domain/src/capacity/**"
+      - "!packages/domain/src/capacity/**/*.test.ts"
+      - "!src/commands/ops/conductor*.test.ts"
+      - ".github/workflows/claude-refresh-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same PR cancels this run. On `main`, only a run that still waits gives
+# way to a newer one. Same block as bundle-boot-smoke.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  claude-refresh-smoke:
+    name: claude-refresh-smoke
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Cache Bun install
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --no-progress
+
+      # The script reads its fixture ledger with jq. A failing run prints the step, the check,
+      # the helper's last output and the fixture ledger, all from the throwaway HOME.
+      - name: Run the smoke script
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          command -v jq >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install jq
+          bash scripts/smoke-claude-refresh.sh

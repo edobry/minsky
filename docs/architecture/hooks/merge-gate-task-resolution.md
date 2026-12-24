@@ -124,7 +124,8 @@ The other four gates do not refuse for this reason. One refusal is enough.
 - With `task` alone, a pull request from a branch other than `task/mt-<id>` is not found. Name the
   workspace as well.
 - With `task` alone, the repository still comes from `cwd`, because no folder is known for a task. The
-  per-rule ceiling of the growth gate is then measured only if `cwd` is on that task's branch.
+  growth gate measures the pull request's commits, not a folder, so it does not depend on the branch
+  `cwd` is on.
 - `sessionId` alone whose workspace cannot be read only warns, in all five gates. No target is known
   there, so there is nothing to look up.
 

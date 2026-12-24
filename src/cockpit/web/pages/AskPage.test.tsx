@@ -85,6 +85,35 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
+describe("AskPage offers no Defer and no Escalate (mt#6158)", () => {
+  const OPTIONS = [
+    { label: "Paint it green", value: "green" },
+    { label: "Leave it grey", value: "grey" },
+  ];
+
+  const QUESTIONS: [string, Partial<AskItem>][] = [
+    ["with options", { options: OPTIONS }],
+    ["without options", {}],
+    ["of kind quality.review", { kind: "quality.review" }],
+  ];
+
+  test.each(QUESTIONS)("an open question %s has neither button", async (_, overrides) => {
+    const ask = makeAsk({ state: "routed", ...overrides });
+    globalThis.fetch = mock(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(`/api/asks/${ask.id}`)) return jsonResponse({ ask });
+      if (url.endsWith("/api/asks")) return jsonResponse({ asks: [], total: 0 });
+      return jsonResponse({ state: "degraded" });
+    }) as unknown as typeof globalThis.fetch;
+
+    renderAskPage(ask.id);
+
+    await screen.findByRole("heading", { name: "Calibration-review disposition" });
+    expect(screen.queryByRole("button", { name: /defer/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /escalate/i })).toBeNull();
+  });
+});
+
 describe("AskPage deeplink resolution (mt#2669)", () => {
   test("live ask absent from the list cache renders detail via per-id fetch", async () => {
     const ask = makeAsk();
@@ -821,28 +850,31 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     await sentCount(3);
   });
 
-  /** Every request that acts on the ask is slow, and fails while `failing` is set. */
+  /** Every answer is slow, and fails while `failing` is set. */
   function slowActions(failing = false): string[] {
     const sent: string[] = [];
     stub("B", []);
     const answered = globalThis.fetch;
     globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const action = /\/(resolve|defer|escalate)$/.exec(String(input))?.[1];
-      if (!action) return answered(input, init);
-      const from = action === "resolve" ? JSON.parse(String(init?.body)).attentionCost : null;
-      sent.push(from ? `resolve:${from.resolvedIn}` : action);
+      if (!/\/resolve$/.test(String(input))) return answered(input, init);
+      const from = JSON.parse(String(init?.body)).attentionCost;
+      sent.push(`resolve:${from.resolvedIn}`);
       await new Promise((r) => setTimeout(r, 100));
       return jsonResponse({ ok: !failing }, failing ? 503 : 200);
     }) as unknown as typeof globalThis.fetch;
     return sent;
   }
 
-  const button = (name: string | RegExp) => screen.getByRole("button", { name });
+  // Updating test expectations (mt#6158): Defer and Escalate are gone, so the
+  // controls that can send are Send and Confirm. Before, all four were paired.
+  const confirmIsIdle = () =>
+    waitFor(() => {
+      const confirm = screen.getByRole("button", { name: /confirm and answer/i });
+      expect((confirm as HTMLButtonElement).disabled).toBe(false);
+    });
   const CONTROLS = {
     Send: { tap: tapSend, request: "resolve:inbox" },
     Confirm: { tap: tapConfirm, request: `resolve:${RESOLVE_PROPOSAL_SURFACE}` },
-    Defer: { tap: () => fireEvent.click(button("Defer")), request: "defer" },
-    Escalate: { tap: () => fireEvent.click(button("Escalate")), request: "escalate" },
   };
   type Control = keyof typeof CONTROLS;
   const NAMES = Object.keys(CONTROLS) as Control[];
@@ -872,50 +904,50 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
 
     CONTROLS[name].tap();
     await screen.findByTestId("ask-action-error");
-    await waitFor(() => expect((button("Defer") as HTMLButtonElement).disabled).toBe(false));
+    await confirmIsIdle();
     CONTROLS[name].tap();
 
     await waitFor(() => expect(sent).toEqual(Array(2).fill(CONTROLS[name].request)));
     await new Promise((r) => setTimeout(r, 150));
   });
 
-  /** Every action fails after a delay, each with an error that names it. */
+  /** Answers fail after a delay, each with its own numbered error. */
   function failEach(): void {
     stub("B", []);
     const answered = globalThis.fetch;
+    let failures = 0;
     globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const action = /\/(resolve|defer|escalate)$/.exec(String(input))?.[1];
-      if (!action) return answered(input, init);
+      if (!/\/resolve$/.test(String(input))) return answered(input, init);
+      failures += 1;
+      const number = failures;
       await new Promise((r) => setTimeout(r, 100));
-      return jsonResponse({ error: `invented ${action} failure` }, 503);
+      return jsonResponse({ error: `invented failure ${number}` }, 503);
     }) as unknown as typeof globalThis.fetch;
   }
 
   const shownErrors = () => screen.queryAllByRole("alert").map((alert) => alert.textContent);
-  const actionOf = (name: Control) => CONTROLS[name].request.split(":")[0];
 
-  // Send and Confirm share one request, so only pairs of different actions can tell apart.
-  test.each(PAIRS.filter(([first, second]) => actionOf(first) !== actionOf(second)))(
+  // Updating test expectation (mt#6158): this compared the errors of two
+  // different actions (an answer against Defer or Escalate). Only answers are
+  // left, so each failure is numbered to tell the first from the second.
+  test.each(PAIRS)(
     "when %s fails and then %s fails, only the second error shows (mt#6032)",
     async (first, second) => {
       failEach();
       renderAskPage(ID);
       await readyBoth();
-      const own = (name: Control) => `invented ${actionOf(name)} failure`;
-      const idle = () =>
-        waitFor(() => expect((button("Defer") as HTMLButtonElement).disabled).toBe(false));
 
       CONTROLS[first].tap();
-      await waitFor(() => expect(shownErrors().join()).toContain(own(first)));
-      await idle();
+      await waitFor(() => expect(shownErrors().join()).toContain("invented failure 1"));
+      await confirmIsIdle();
 
       CONTROLS[second].tap();
-      // Starting the next action clears the old error before the new answer.
+      // Starting the next answer clears the old error before the new one.
       await waitFor(() => expect(shownErrors()).toEqual([]));
 
-      await waitFor(() => expect(shownErrors().join()).toContain(own(second)));
-      expect(shownErrors().join()).not.toContain(own(first));
-      await idle();
+      await waitFor(() => expect(shownErrors().join()).toContain("invented failure 2"));
+      expect(shownErrors().join()).not.toContain("invented failure 1");
+      await confirmIsIdle();
     }
   );
 });
@@ -1201,7 +1233,7 @@ describe("AskPage says what failed, or that it is not known (mt#6051)", () => {
       });
     globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      const action = /\/(resolve|defer|escalate)$/.exec(url)?.[1];
+      const action = /\/(resolve)$/.exec(url)?.[1];
       if (action && init?.method === "POST") {
         sent.push(action);
         return act(action, record);
@@ -1241,22 +1273,6 @@ describe("AskPage says what failed, or that it is not known (mt#6051)", () => {
     screen.getByRole("button", { name }) as HTMLButtonElement;
   const confirmButton = () => screen.findByRole("button", { name: /confirm and answer/i });
   const shownError = async () => (await screen.findByTestId("ask-action-error")).textContent;
-
-  test.each([
-    ["Defer", "The question was not deferred"],
-    ["Escalate", "The question was not escalated"],
-  ])("a failed %s names itself, and shows no error on the confirm card", async (name, words) => {
-    standIn(() => jsonResponse({ error: "boom" }, 503));
-    renderAskPage(ID);
-    await confirmButton();
-
-    fireEvent.click(button(name));
-
-    expect(await shownError()).toContain(words);
-    // One alert: the panel's own. The card shows nothing.
-    expect(screen.getAllByRole("alert").length).toBe(1);
-    expect(screen.queryByText(/response was not saved/)).toBeNull();
-  });
 
   test("a recorded answer whose reply was lost is read back and shown", async () => {
     standIn((_, record) => {
@@ -1321,7 +1337,6 @@ describe("AskPage says what failed, or that it is not known (mt#6051)", () => {
   });
 
   const quick = () => createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
-  const pause = () => new Promise((r) => setTimeout(r, 250));
 
   test.each([
     ["no reply", drop],
@@ -1339,20 +1354,6 @@ describe("AskPage says what failed, or that it is not known (mt#6051)", () => {
     reads.failing = false;
 
     await waitFor(() => expect(screen.getByText(/This ask was resolved/)).toBeDefined());
-  });
-
-  test("after a lost Defer the ask is read once, not over and over", async () => {
-    const reads = { failing: false, count: 0 };
-    standIn(drop, reads);
-    renderAskPage(ID, quick(), 40);
-    await confirmButton();
-    const before = reads.count;
-
-    fireEvent.click(button("Defer"));
-    await shownError();
-    await pause();
-
-    expect(reads.count).toBe(before + 1);
   });
 
   test("a lost reply on one ask does not follow to the next (mt#6051)", async () => {
