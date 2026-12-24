@@ -90,8 +90,8 @@ no migrations remain pending. Use a new scratch database for each run.
 
 The skill comparison runs only in this build. A pull request that touches a path in the list
 of `.github/workflows/docker-build-smoke.yml` does compile the native executable, for the
-server image. That list holds the scripts and folders the asset staging reads, so staging that
-cannot run fails there. It does not install the skills and compare them. The comparison runs
+server image. That list holds the scripts the asset staging imports and the sources it reads or generates
+from, so staging that cannot run fails there. It does not install the skills and compare them. The comparison runs
 on a pull request only when it changes `.github/workflows/release.yml`; otherwise its first
 run after a change is the release build of a `v*` tag, which fails before it publishes. After
 a change to the skill corpus, the shipped skill list or the asset staging, run
@@ -102,6 +102,13 @@ The server image is built from a narrowed copy of the repository:
 or a new folder the staging reads, must be added there and to the path list of
 `docker-build-smoke.yml`. `tests/architecture/native-image-context.test.ts` fails when one is
 missing.
+
+Generated folders are the exception: `.claude/hooks` and `.claude/skills` are not admitted, and
+the same test fails when they are. The staging generates them inside the build, so what is
+admitted is their sources: `.minsky/skills/**`, and of `.minsky/hooks/` only the files the
+staging embeds (`BASELINE_INSTALL_FILES`), each by name. A hook added to that list must be
+added to the ignore file. The other hook sources stay out because test files under `src/`
+import from `.minsky/hooks/`, and the native compile type-checks whatever those imports reach.
 
 An executable built without its embedded files reports the missing path. Rebuild it from source.
 The native asset resolvers do not search for a checkout in the current working directory.

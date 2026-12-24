@@ -7,6 +7,8 @@ EXPOSE 3000
 
 # The Dockerfile-specific ignore file admits the complete workspace manifest set
 # and the source needed by these builders. AOT typechecking needs dev dependencies.
+# With scripts ignored the install does not compile `.minsky/`. The MCP build's asset
+# staging generates the hooks and skills it embeds itself (generateCopySources).
 FROM runtime AS builder
 COPY . .
 RUN bun install --frozen-lockfile --ignore-scripts
