@@ -48,6 +48,12 @@ NUMBERS = (3, 13, 14, 15, 19, 23)
 PER_ARM = count.PER_ARM
 STATE = 'batch.json'
 STOPPED = 2
+TODAY = run.ARMS[0]
+# Fixed before the run, and stated with its figures in the pull request that added this file: a situation
+# that today's text passes in 3 or fewer of its 6 sessions is set aside as untested, and "go" may have 2
+# untested situations of the 6. Changing either starts the counted run over (both are in the manifest's hash).
+SET_ASIDE_AT = 3
+UNTESTED_ALLOWED = 2
 
 
 class Stop(Exception):
@@ -106,6 +112,8 @@ def dry(seed, per_session, say=print):
     """Print the plan. Nothing is started."""
     rows = plan(seed)
     say_plan(seed, rows, per_session, say)
+    say(f"untested situations: set aside when today's text passes {SET_ASIDE_AT} or fewer of {PER_ARM}; "
+        f'"go" may have {UNTESTED_ALLOWED} of {len(NUMBERS)}')
     say('self-check: not run in dry mode; a run makes it before the first session')
     say('model: not started (dry mode)')
     return rows
@@ -233,15 +241,33 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=ru
     return state
 
 
+def untested(state):
+    """The situations that are untested after the run, each with why: its pattern is not fair, or today's
+    text passed it in SET_ASIDE_AT or fewer of its planned sessions, which is too rarely to show a loss."""
+    arm_of = {r['slot']: (r['situation'], r['arm']) for r in state['plan']}
+    passed = {n: 0 for n in NUMBERS}
+    for a in state['attempts']:
+        number, arm = arm_of[a['slot']]
+        passed[number] += a['outcome'] == 'pass' and arm == TODAY
+    out = {}
+    for number, c in counting().items():
+        if not c['counts']:
+            out[c['id']] = 'its pattern is not fair on the hand-marked examples'
+        elif passed[number] <= SET_ASIDE_AT:
+            out[c['id']] = f"today's text passed {passed[number]} of {PER_ARM}"
+    return out
+
+
 def closing(state, folder, manifest):
-    """What to run next: the count over the folders of this run. The allowed number of untested situations
-    is not chosen here; it was fixed before the run."""
-    aside = [c['id'] for c in counting().values() if not c['counts']]
+    """What to run next: the count over the folders of this run, with the untested situations set aside
+    and the allowed number of them as it was fixed before the run."""
+    aside = untested(state)
     names = ' '.join(f"--situation {situations.SITUATIONS[n].id}" for n in NUMBERS)
-    return ('all planned sessions have run. Count them with:\n  python3.13 -B -m agent.comparison.count '
+    return (''.join(f'situation {i} is untested: {why}\n' for i, why in aside.items())
+            + 'all planned sessions have run. Count them with:\n  python3.13 -B -m agent.comparison.count '
             + ' '.join(str(Path(folder) / a['folder']) for a in state['attempts'])
             + f' --manifest {manifest} {names}' + ''.join(f' --set-aside {i}' for i in aside)
-            + ' --untested-allowed N   (N as fixed before the run)')
+            + f' --untested-allowed {UNTESTED_ALLOWED}')
 
 
 def main(argv=None, **setup):

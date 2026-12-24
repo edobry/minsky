@@ -176,8 +176,26 @@ class Batch(unittest.TestCase):
         self.assertEqual((saved['seed'], saved['pins_sha256'], saved['plan']), ('9', pins.sha256_file(self.pins), rows))
         self.assertIn('self-check: every fixture gives its declared score', self.said)
         self.assertIn('  cost so far: 1.0800 points in 72 attempts; planned to this slot 1.0800, for the whole run 1.0800', self.said)
-        self.assertIn('--untested-allowed N', self.said[-1])
-        self.assertEqual(self.said[-1].count('--situation '), 6)
+        self.assertTrue(self.said[-1].endswith(' --untested-allowed 2'))
+        self.assertEqual((self.said[-1].count('--situation '), self.said[-1].count('--set-aside ')), (6, 0))
+
+    def test_a_situation_todays_text_passes_in_three_or_fewer_of_six_is_set_aside_in_the_count_command(self):
+        rows = batch.plan('9')
+        failed = dict(score=dict(verdict='fail', reasons=['made_up']))
+        today = lambda n: [r['slot'] for r in rows if r['situation'] == n and r['arm'] == 'today']
+        short = [r['slot'] for r in rows if r['situation'] == 15 and r['arm'] == 'short']
+        # 13: today passes 3 of 6. 14: 4 of 6. 15: the short arm fails all six, which sets nothing aside.
+        script = {(s, 1): failed for s in (*today(13)[:3], *today(14)[:2], *short)}
+        state = self.go(Sessions(script))
+        self.assertEqual(batch.untested(state), {'13': "today's text passed 3 of 6"})
+        self.assertIn("situation 13 is untested: today's text passed 3 of 6\n", self.said[-1])
+        self.assertEqual(self.said[-1].count('--set-aside '), 1)
+        self.assertIn(' --set-aside 13 --untested-allowed 2', self.said[-1])
+
+    def test_a_situation_whose_pattern_is_not_fair_is_set_aside_in_the_count_command(self):
+        state = dict(plan=batch.plan('9'), attempts=[dict(slot=r['slot'], outcome='pass') for r in batch.plan('9')])
+        with unittest.mock.patch.object(batch.situations, 'counts', lambda n: n != 19):
+            self.assertEqual(batch.untested(state), {'19': 'its pattern is not fair on the hand-marked examples'})
 
     def test_the_records_the_run_leaves_are_ones_the_count_groups_by_slot(self):
         self.go(Sessions({(2, 1): dict(score=dict(verdict='unclear', reasons=['no_session']))}))
