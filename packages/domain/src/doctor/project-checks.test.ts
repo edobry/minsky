@@ -409,9 +409,51 @@ describe("runProjectDoctorChecks — a project hosted elsewhere (mt#6362)", () =
     }
   });
 
+  const CHECKED = { coverage: ["edobry/flotato"], token: ["edobry/flotato"] };
+
   test("an ssh:// origin on github.com is still checked", async () => {
     const { asked } = await run("ssh://git@github.com/edobry/flotato.git");
-    expect(asked).toEqual({ coverage: ["edobry/flotato"], token: ["edobry/flotato"] });
+    expect(asked).toEqual(CHECKED);
+  });
+
+  test("ssh.github.com is GitHub", async () => {
+    const { asked } = await run("ssh://git@ssh.github.com:443/edobry/flotato.git");
+    expect(asked).toEqual(CHECKED);
+  });
+
+  test("an SSH host alias is not taken for another host", async () => {
+    for (const origin of [
+      "git@github-work:edobry/flotato.git",
+      "git@github.com-work:edobry/flotato.git",
+      "ssh://git@github-work/edobry/flotato.git",
+    ]) {
+      const { asked } = await run(origin);
+      expect(asked).toEqual(CHECKED);
+    }
+  });
+
+  test("a local-path origin is not taken for another host: the recorded slug is looked up", async () => {
+    for (const origin of ["/srv/git/flotato.git", "../flotato", "file:///srv/git/flotato.git"]) {
+      const { asked } = await run(origin);
+      expect(asked).toEqual(CHECKED);
+    }
+  });
+
+  test("with no origin, the recorded slug is looked up", async () => {
+    const { asked } = await run("");
+    expect(asked).toEqual(CHECKED);
+  });
+
+  test("another real host is elsewhere, whatever the address form", async () => {
+    for (const origin of [
+      "https://gitlab.com/edobry/flotato.git",
+      "ssh://git@192.168.1.5:2222/edobry/flotato.git",
+      "http://gitea/edobry/flotato.git",
+      "git@notgithub.com:edobry/flotato.git",
+    ]) {
+      const { asked } = await run(origin);
+      expect(asked).toEqual({ coverage: [], token: [] });
+    }
   });
 });
 
