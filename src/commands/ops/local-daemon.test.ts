@@ -409,7 +409,11 @@ describe("the ops daemon and a database that answers late (mt#6042)", () => {
       const away = await readHealth(daemon.port);
       expect(away.status).toBe(200);
       expect(away.body.status).toBe("ok");
-      expect(away.body.database).toEqual({ reachable: false, waitingJobs: [LIFECYCLE] });
+      expect(away.body.database).toEqual({
+        reachable: false,
+        reason: "not-set-up",
+        waitingJobs: [LIFECYCLE],
+      });
       expect(away.body.loops[0]?.waitsForDatabase).toBe(true);
 
       // The container has the real provider again and says so. No scheduler check

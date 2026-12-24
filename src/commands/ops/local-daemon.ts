@@ -42,7 +42,7 @@ import {
   type OpsLoopHostOptions,
 } from "./loop-host";
 import { createIntervalSweeper } from "../../cockpit/sweepers";
-import { createOpsDatabase } from "./database-wait";
+import { createOpsDatabase, type OpsDatabaseAwayReason } from "./database-wait";
 import {
   OpsStalenessExit,
   readGitHead,
@@ -148,8 +148,11 @@ export interface OpsDaemonHealthBody extends OpsDaemonIdentity {
   localSettings: Pick<OpsLocalSettings, "file" | "problems">;
   /** Present while running loops hold a pending restart (mt#5830). */
   restartWait?: RestartWait;
-  /** Present only while the database cannot be used (mt#6042). */
-  database?: { reachable: false; waitingJobs: string[] };
+  /**
+   * Present only while the database cannot be used (mt#6042). `reachable: false` also
+   * stands for a database that answers but cannot be used: `reason` tells them apart.
+   */
+  database?: { reachable: false; reason: OpsDatabaseAwayReason; waitingJobs: string[] };
   loops: OpsLoopHealth[];
 }
 
@@ -160,7 +163,7 @@ export function buildOpsDaemonHealthBody(
   nowMs: number,
   restartWait: RestartWait | null = null,
   local: OpsLocalSettings = NO_LOCAL_SETTINGS,
-  databaseAway = false
+  databaseAway: OpsDatabaseAwayReason | null = null
 ): OpsDaemonHealthBody {
   return {
     service: OPS_SERVICE_NAME,
@@ -175,6 +178,7 @@ export function buildOpsDaemonHealthBody(
       ? {
           database: {
             reachable: false as const,
+            reason: databaseAway,
             waitingJobs: loops.filter((loop) => loop.waitsForDatabase).map((loop) => loop.name),
           },
         }
@@ -276,7 +280,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
               now(),
               staleness?.restartWait() ?? null,
               options.localSettings,
-              database.away()
+              database.awayBecause()
             )
           );
         }

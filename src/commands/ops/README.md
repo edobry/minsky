@@ -64,8 +64,18 @@ Under `--local-daemon` a job that needs the database is not started while the da
 cannot be used. It starts as soon as the database answers again, without a restart of
 Ops. `GET /health` then has two more fields, and only then:
 
-- `database: { "reachable": false, "waitingJobs": [...] }` at the top, with the names of
-  the jobs that are due and held back, or owed a turn.
+- `database: { "reachable": false, "reason": ..., "waitingJobs": [...] }` at the top,
+  with the names of the jobs that are due and held back, or owed a turn. `reachable:
+false` stands for every database that cannot be used, also one that answers. `reason`
+  tells them apart:
+  - `not-set-up`: Ops has not been able to set up its database since it started. Either
+    nothing accepts the connection, which ends by itself when the database is up, or the
+    database answers but cannot be used as it is, for example because the `vector`
+    extension is missing. That does not end by itself: the jobs wait until somebody
+    repairs the database, and the start of the Ops log says what was wrong. Ops tries
+    again at each check either way.
+  - `no-answer`: the database was set up, and a test query now fails or takes more than
+    five seconds.
 - `waitsForDatabase: true` on each of those jobs. A job that is owed a turn keeps it
   until it has started again, also when the database is back, and its `dueAt` is then
   the time of the failed attempt.

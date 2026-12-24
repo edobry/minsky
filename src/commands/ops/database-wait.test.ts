@@ -335,6 +335,7 @@ describe("what Ops knows about the database", () => {
     database.onReturned(() => returned++);
 
     expect(database.away()).toBe(true);
+    expect(database.awayBecause()).toBe("not-set-up");
     expect(await database.answers()).toBe(false);
 
     state.provider = provider(async () => []);
@@ -359,6 +360,7 @@ describe("what Ops knows about the database", () => {
     up = false;
     expect(await database.answers()).toBe(false);
     expect(database.away()).toBe(true);
+    expect(database.awayBecause()).toBe("no-answer");
 
     up = true;
     expect(await database.answers()).toBe(true);

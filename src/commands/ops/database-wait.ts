@@ -51,12 +51,22 @@ export function databaseWasTheReason(error: unknown): boolean {
   return kind !== "unknown" || (code !== null && SERVER_GOING_OR_COMING.test(code));
 }
 
+/**
+ * Why the database cannot be used. `not-set-up`: Ops has not been able to set up its
+ * database since it started, because nothing accepts the connection or because the
+ * database answers but cannot be used as it is (the `vector` extension is missing, for
+ * example). `no-answer`: it was set up, and a test query now fails or takes too long.
+ */
+export type OpsDatabaseAwayReason = "not-set-up" | "no-answer";
+
 export interface OpsDatabase {
   /**
    * True while the database cannot be used, from what is known now. It never waits: it
    * starts a question whose answer the next call sees.
    */
   away(): boolean;
+  /** As `away()`, with the reason: null while the database can be used. */
+  awayBecause(): OpsDatabaseAwayReason | null;
   /** Ask the database now. False when it does not answer. */
   answers(): Promise<boolean>;
   /** Call `listener` each time the database is usable again after it was not. */
@@ -117,17 +127,20 @@ export function createOpsDatabase(
     note(true);
   });
 
+  const awayBecause = (): OpsDatabaseAwayReason | null => {
+    if (substituted(persistence())) {
+      note(false);
+      return "not-set-up";
+    }
+    void answers().catch((error) => {
+      log.warn("ops_database.question_failed", { error: getLoggableErrorSummary(error) });
+    });
+    return lastAnswered ? null : "no-answer";
+  };
+
   return {
-    away() {
-      if (substituted(persistence())) {
-        note(false);
-        return true;
-      }
-      void answers().catch((error) => {
-        log.warn("ops_database.question_failed", { error: getLoggableErrorSummary(error) });
-      });
-      return !lastAnswered;
-    },
+    away: () => awayBecause() !== null,
+    awayBecause,
     answers,
     onReturned: (listener) => void listeners.push(listener),
   };
