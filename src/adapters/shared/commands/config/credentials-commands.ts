@@ -24,6 +24,7 @@ import {
   removeCredential,
   recheckCredential,
   recheckAllCredentials,
+  type RemoveCredentialResult,
 } from "@minsky/domain/credentials";
 import { CredentialEntryAbortedError, promptMaskedLine } from "../../../../utils/masked-prompt";
 
@@ -145,6 +146,16 @@ export const configCredentialsListRegistration = defineCommand({
   },
 });
 
+/** What `remove` did beyond the stored key, and what it left. */
+function removalNote({ alsoUnset, leftSet }: RemoveCredentialResult): string {
+  const sentences: string[] = [];
+  if (alsoUnset) sentences.push(`Also unset ${alsoUnset.join(", ")}. No key file was deleted.`);
+  if (leftSet) {
+    sentences.push(`${leftSet.join(", ")} is still set and was left: nothing reads it.`);
+  }
+  return sentences.join(" ");
+}
+
 /**
  * config.credentials.remove <provider>
  */
@@ -168,8 +179,8 @@ export const configCredentialsRemoveRegistration = defineCommand({
       json: params.json || false,
       provider: params.provider,
       removed: result.removed,
-      ...(result.alsoUnset && {
-        note: `Also unset ${result.alsoUnset.join(", ")}. No key file was deleted.`,
+      ...((result.alsoUnset || result.leftSet) && {
+        note: removalNote(result),
       }),
     };
   },

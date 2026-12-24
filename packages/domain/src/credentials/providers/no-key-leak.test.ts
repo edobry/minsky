@@ -26,7 +26,8 @@ const CONSOLE_METHODS = ["log", "info", "warn", "error", "debug"] as const;
 type Mode =
   | { kind: "object" | "name-is-key" | "list" | "refusal-in-body" | "not-json"; status: 200 }
   | { kind: "status"; status: number }
-  | { kind: "unreachable" | "timeout"; status: 0 };
+  | { kind: "unreachable" | "timeout"; status: 0 }
+  | { kind: "body-stalls"; status: 200 };
 
 const MODES: Array<[string, Mode]> = [
   ["success with an object", { kind: "object", status: 200 }],
@@ -37,6 +38,7 @@ const MODES: Array<[string, Mode]> = [
   ...STATUSES.map((status): [string, Mode] => [`HTTP ${status}`, { kind: "status", status }]),
   ["a network failure", { kind: "unreachable", status: 0 }],
   ["a timeout", { kind: "timeout", status: 0 }],
+  ["a timeout while the body is read", { kind: "body-stalls", status: 200 }],
 ];
 
 let mode: Mode = { kind: "object", status: 200 };
@@ -67,6 +69,13 @@ async function answer(request: Request): Promise<Response> {
   );
 }
 
+/** Headers arrive; reading the body then runs into the check's deadline. */
+function stalledBody(echo: string): Response {
+  const error = new Error(`body of ${echo} did not finish`);
+  error.name = "TimeoutError";
+  return new Response(new ReadableStream({ start: (stream) => stream.error(error) }));
+}
+
 const realFetch = globalThis.fetch;
 const realConsole = CONSOLE_METHODS.map((name) => [name, console[name]] as const);
 const realWrites = [process.stdout, process.stderr].map((s) => [s, s.write] as const);
@@ -93,6 +102,7 @@ beforeAll(async () => {
       if (mode.kind === "timeout") error.name = "TimeoutError";
       throw error;
     }
+    if (mode.kind === "body-stalls") return stalledBody(await quoteRequest(request));
     if (request.url.startsWith(local)) {
       const reply = await realFetch(request);
       // The reason phrase does not survive the wire, so put it back.
@@ -169,4 +179,14 @@ describe.each([...KNOWN_PROVIDER_IDS])("%s", (id) => {
       expect(faults).toEqual([]);
     });
   }
+});
+
+describe.each(KNOWN_PROVIDER_IDS.filter((id) => !SENDS_NOTHING.has(id)))("%s", (id) => {
+  test("a stalled body is reported as a timeout", async () => {
+    mode = { kind: "body-stalls", status: 200 };
+
+    const result = await recordingLogs(async () => getCredentialProvider(id)?.validate(MARKER));
+
+    expect(result).toEqual({ ok: false, detail: "network error: timed out" });
+  });
 });

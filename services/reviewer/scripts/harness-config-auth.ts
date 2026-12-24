@@ -14,6 +14,7 @@
  */
 
 import "reflect-metadata";
+import { resolveProviderKey } from "@minsky/domain/ai/provider-connection";
 import { setupConfiguration } from "@minsky/domain/config-setup";
 import { getConfiguration, isConfigurationInitialized } from "@minsky/domain/configuration/index";
 
@@ -33,8 +34,10 @@ export function hasMeaningfulValue(v: string | undefined): v is string {
  * `requireEnv("OPENAI_API_KEY")` on Railway), so honoring it keeps a run
  * overridable and matches production. But a harness runs on a developer
  * machine, where the key normally lives in Minsky's own configuration
- * (`ai.providers.openai.apiKey`), not in the shell — so fall back to the
- * configuration system rather than declaring the key absent.
+ * (`ai.providers.openai.apiKey`, or a file named by `apiKeyFile`), not in the
+ * shell — so fall back to the configuration system rather than declaring the key
+ * absent. The settings are read with `resolveProviderKey`, as the AI service and
+ * the credential listing read them.
  *
  * Reading env alone is what made an earlier mt#3547 run conclude "no OpenAI
  * credential exists" and escalate to the operator for a decision, while
@@ -58,7 +61,7 @@ export async function resolveOpenAIKey(): Promise<string | undefined> {
   if (!isConfigurationInitialized()) {
     await setupConfiguration();
   }
-  return getConfiguration().ai?.providers?.openai?.apiKey || undefined;
+  return resolveProviderKey(getConfiguration().ai?.providers?.openai);
 }
 
 export async function resolveOpenAIKeyOrSkip(): Promise<string> {
@@ -66,8 +69,8 @@ export async function resolveOpenAIKeyOrSkip(): Promise<string> {
   if (!key) {
     console.log(
       "SKIP: no OpenAI API key. Set OPENAI_API_KEY, or set ai.providers.openai.apiKey\n" +
-        "by editing Minsky's config file (`minsky config credentials add` has no openai\n" +
-        "provider). `minsky config credentials list` shows whether a key is configured."
+        "or apiKeyFile by editing Minsky's config file (`minsky config credentials add`\n" +
+        "has no openai provider)."
     );
     process.exit(0);
   }
@@ -89,9 +92,9 @@ export async function getOpenAIKeySource(): Promise<"OPENAI_API_KEY" | "minsky-c
  * what makes a session with no raw `GOOGLE_AI_API_KEY`/`ANTHROPIC_API_KEY` in
  * its shell conclude "no credential exists" while Minsky's own config (and
  * therefore `ai_complete`/`ai_validate`) has one. Same two traps
- * `resolveOpenAIKey` documents: `minsky config credentials list` is not a
- * presence test, and `getConfiguration()` throws until `setupConfiguration()`
- * has run — swallow neither.
+ * `resolveOpenAIKey` documents: `minsky config credentials list` does not see a
+ * key supplied through the environment, and `getConfiguration()` throws until
+ * `setupConfiguration()` has run — swallow neither.
  */
 export async function resolveProviderApiKeyWithConfig(
   provider: "openai" | "google" | "anthropic",
@@ -103,7 +106,7 @@ export async function resolveProviderApiKeyWithConfig(
   if (!isConfigurationInitialized()) {
     await setupConfiguration();
   }
-  return getConfiguration().ai?.providers?.[provider]?.apiKey || undefined;
+  return resolveProviderKey(getConfiguration().ai?.providers?.[provider]);
 }
 
 /**

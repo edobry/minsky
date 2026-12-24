@@ -11,6 +11,7 @@ import {
   accountName,
   httpFailure,
   unanswered,
+  unreadable,
 } from "../check-results";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
@@ -43,9 +44,9 @@ async function callMe(token: string): Promise<CredentialCheckResult> {
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
     // intentional-swallow: the parse error can quote the response, which is never repeated
-    return { ok: false, detail: "response was not valid JSON" };
+    return unreadable(error);
   }
 
   const data = body as {

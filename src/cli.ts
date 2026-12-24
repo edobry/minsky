@@ -81,6 +81,7 @@ import { log } from "@minsky/shared/logger";
 import { exit } from "@minsky/shared/process";
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { setupCommonCommandCustomizations, cliFactory } from "./adapters/cli/cli-command-factory";
+import { redactParserErrors } from "./adapters/shared/bridges/cli/parser-error-redaction";
 import { validateError } from "@minsky/domain/schemas/error";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import {
@@ -335,10 +336,8 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     cli.addCommand(createBehaviorsCommand());
   }
 
-  // Set error handler
-  cli.configureOutput({
-    outputError: (str, write) => write(str),
-  });
+  // Set error handler: after every command is attached, so it reaches them all.
+  redactParserErrors(cli);
 
   // This allows this file to be imported without immediately running the CLI
   return cli;

@@ -22,7 +22,7 @@
  * actually uses this key for.
  */
 import { getConfiguration } from "../../configuration";
-import { CHECK_TIMEOUT_MS, httpFailure, unanswered } from "../check-results";
+import { CHECK_TIMEOUT_MS, httpFailure, unanswered, unreadable } from "../check-results";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
 /** Dashboard page holding the project's API keys. `_` resolves to the current project. */
@@ -97,8 +97,8 @@ export async function checkServiceRoleKey(
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    return { ok: false, detail: "response was not valid JSON" };
+  } catch (error) {
+    return unreadable(error);
   }
   if (!Array.isArray(body)) {
     return { ok: false, detail: "unexpected response shape — expected a bucket list" };

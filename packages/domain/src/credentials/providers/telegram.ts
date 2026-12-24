@@ -21,7 +21,13 @@ import { existsSync } from "fs";
 import { join, resolve } from "path";
 import { spawnSync as nodeSpawnSync } from "child_process";
 import { runBounded, type FinishedRun } from "../bounded-run";
-import { CHECK_TIMEOUT_MS, DISPLAY_NAME, accountName, unanswered } from "../check-results";
+import {
+  CHECK_TIMEOUT_MS,
+  DISPLAY_NAME,
+  accountName,
+  unanswered,
+  unreadable,
+} from "../check-results";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
 export const TELEGRAM_PULUMI_SECRET_KEY = "secrets:minsky-reviewer-telegram-bot-token";
@@ -91,8 +97,8 @@ async function callGetMe(token: string): Promise<CredentialCheckResult> {
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    return { ok: false, detail: `non-JSON response (HTTP ${response.status})` };
+  } catch (error) {
+    return unreadable(error, `non-JSON response (HTTP ${response.status})`);
   }
   const data = body as { ok?: boolean; result?: { username?: unknown; first_name?: unknown } };
   if (!response.ok || data?.ok !== true) {
@@ -138,8 +144,8 @@ async function callGetUpdatesSummary(token: string): Promise<CredentialCheckResu
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    return { ok: false, detail: `non-JSON response (HTTP ${response.status})` };
+  } catch (error) {
+    return unreadable(error, `non-JSON response (HTTP ${response.status})`);
   }
   const data = body as { ok?: boolean; result?: Array<{ message?: { chat?: { id?: unknown } } }> };
   if (!response.ok || data?.ok !== true) {
@@ -178,7 +184,18 @@ async function callGetUpdatesSummary(token: string): Promise<CredentialCheckResu
 }
 
 /** Run `pulumi` with `input` on its standard input. */
-export type PulumiWrite = (args: readonly string[], input: Buffer) => { status: number | null };
+export type PulumiWrite = (
+  args: readonly string[],
+  input: Buffer
+) => { status: number | null; signal?: string | null; error?: NodeJS.ErrnoException };
+
+/** Why the write failed, from how the process ended and never from what it printed. */
+function pulumiFailure({ status, signal, error }: ReturnType<PulumiWrite>): string {
+  if (error?.code === "ENOENT") return "pulumi was not found on PATH";
+  if (error?.code === "EACCES") return "pulumi is not executable";
+  if (error) return `pulumi could not be run (${error.code ?? "unknown error"})`;
+  return signal ? `stopped by ${signal}` : `exit ${status}`;
+}
 
 const spawnPulumiWrite: PulumiWrite = (args, input) =>
   nodeSpawnSync("pulumi", [...args], {
@@ -223,7 +240,7 @@ export async function storeTokenInPulumi(
   );
   if (proc.status !== 0) {
     // What `pulumi` printed is not repeated: it was handed the token.
-    throw new Error(`pulumi config set failed: exit ${proc.status}`);
+    throw new Error(`pulumi config set failed: ${pulumiFailure(proc)}`);
   }
   return { location: `pulumi stack config (${TELEGRAM_PULUMI_SECRET_KEY})` };
 }
@@ -259,7 +276,7 @@ async function removeFromPulumi(): Promise<{ removed: boolean }> {
   const infraDir = resolveInfraDir();
   if (!infraDir) return { removed: false };
   // NOTE (mt#2729): shares the same un-timeout-bounded-subprocess gap as
-  // storeInPulumi above — out of scope for this task, follow-up note only.
+  // storeTokenInPulumi above — out of scope for this task, follow-up note only.
   const proc = Bun.spawnSync(
     ["pulumi", "-C", infraDir, "config", "rm", TELEGRAM_PULUMI_SECRET_KEY],
     { stdout: "pipe", stderr: "pipe", env: pulumiEnv() }

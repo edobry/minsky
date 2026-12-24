@@ -4,6 +4,7 @@
  * A request, a response body, a reason phrase and an error message can each
  * carry the key or the address it was sent to, so no result quotes any of them.
  */
+import { PROVIDER_KEY_SETTING_NAMES } from "../ai/provider-connection";
 import type { CredentialCheckResult } from "./types";
 
 /** How long a key check waits for the provider to answer. */
@@ -29,10 +30,23 @@ export function accountName(value: unknown, shape: RegExp, key: string): string 
   return value.includes(key.trim()) ? undefined : value;
 }
 
-/** The other settings `resolveProviderKey` takes an AI provider's key from. */
+/**
+ * An answer whose body could not be read. The check's deadline covers the body
+ * too, so a stalled one is a timeout, not a malformed answer. `malformed` is the
+ * provider's sentence for the latter; the parse error is never quoted.
+ */
+export function unreadable(
+  error: unknown,
+  malformed = "response was not valid JSON"
+): CredentialCheckResult {
+  const timedOut = error instanceof Error && error.name === "TimeoutError";
+  return timedOut ? unanswered(error) : { ok: false, detail: malformed };
+}
+
+/** The settings besides `apiKey` that `resolveProviderKey` takes an AI key from. */
 export function otherAiKeySettings(providerId: string): string[] {
-  return ["apiKeyFile", "api_key", "api_key_file"].map(
-    (key) => `ai.providers.${providerId}.${key}`
+  return PROVIDER_KEY_SETTING_NAMES.filter((name) => name !== "apiKey").map(
+    (name) => `ai.providers.${providerId}.${name}`
   );
 }
 

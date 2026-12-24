@@ -15,7 +15,13 @@
 import { resolveMorphBaseURL, resolveProviderKey } from "../../ai/provider-connection";
 import type { ProviderKeySettings } from "../../ai/provider-connection";
 import { getConfiguration } from "../../configuration";
-import { CHECK_TIMEOUT_MS, httpFailure, otherAiKeySettings, unanswered } from "../check-results";
+import {
+  CHECK_TIMEOUT_MS,
+  httpFailure,
+  otherAiKeySettings,
+  unanswered,
+  unreadable,
+} from "../check-results";
 import type { CredentialCheckResult, CredentialProvider } from "../types";
 
 const MORPH_KEYS_PAGE = "https://morphllm.com/dashboard/api-keys";
@@ -51,9 +57,9 @@ export async function checkMorphKey(
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
     // intentional-swallow: the parse error can quote the response, which this never repeats
-    return { ok: false, detail: "response was not valid JSON" };
+    return unreadable(error);
   }
 
   const models = (body as { data?: unknown } | null)?.data;

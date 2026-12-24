@@ -19,6 +19,7 @@ import {
   type CommandCustomizationManager,
 } from "./command-customization-manager";
 import { type ParameterProcessor } from "./parameter-processor";
+import { redactParserErrors } from "./parser-error-redaction";
 import { type CommandResultFormatter, type ResultRenderOptions } from "./result-formatter";
 import { guardProjectSetup } from "@minsky/domain/configuration/guard";
 
@@ -75,12 +76,7 @@ export class CommandGeneratorCore {
     // Create the basic command
     const command = new Command(commandDef.name).description(commandDef.description);
     log.debug(`command created: ${command.name()}`);
-    // The parser quotes an unknown `--name=value` argument whole. The value can
-    // be a secret, so only the name is printed.
-    command.configureOutput({
-      outputError: (text, write) =>
-        write(text.replace(/(unknown option '--[^=']*)=[^\n]*'/, "$1'")),
-    });
+    redactParserErrors(command);
 
     // Configure command based on options
     this.configureCommand(command, options);

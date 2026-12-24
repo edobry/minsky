@@ -6,7 +6,13 @@
  * the `repo` scope Minsky actually needs for issue/PR operations. A token
  * that passes validate but fails test is reported as `scopeGap: true`.
  */
-import { CHECK_TIMEOUT_MS, accountName, httpFailure, unanswered } from "../check-results";
+import {
+  CHECK_TIMEOUT_MS,
+  accountName,
+  httpFailure,
+  unanswered,
+  unreadable,
+} from "../check-results";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
 /** A user or app login: letters, digits and hyphens, at most 39, optionally `[bot]`. */
@@ -52,9 +58,9 @@ async function validateUser(token: string): Promise<CredentialCheckResult> {
   let user: GitHubUser | null;
   try {
     user = (await response.json()) as GitHubUser | null;
-  } catch {
+  } catch (error) {
     // intentional-swallow: the parse error can quote the response, which is never repeated
-    return { ok: false, detail: "response was not valid JSON" };
+    return unreadable(error);
   }
   const login = accountName(user?.login, GITHUB_LOGIN, token);
   const line = login ? `authenticated as @${login}` : "authenticated";
@@ -111,7 +117,8 @@ export const githubProvider: CredentialProvider = {
   id: "github",
   displayName: "GitHub",
   configPath: "github.token",
-  otherKeySettings: ["github.tokenFile"],
+  // Nothing authenticates from `tokenFile`, so it supplies no key.
+  unreadKeySettings: ["github.tokenFile"],
   acquireUrl: "https://github.com/settings/tokens/new",
   scopeGuidance:
     "Generate a classic Personal Access Token (or fine-grained PAT) with `repo` scope. Optionally add `read:org` if you operate against organization repositories.",

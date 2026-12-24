@@ -306,6 +306,8 @@ export interface RemoveCredentialResult {
   removed: boolean;
   /** Settings besides `configPath` that supplied the key and were unset. */
   alsoUnset?: string[];
+  /** Settings that are set, that nothing reads, and that were left as they are. */
+  leftSet?: string[];
 }
 
 /**
@@ -335,7 +337,15 @@ export async function removeCredential(providerId: string): Promise<RemoveCreden
   await removeMeta(provider.id);
   // Clear any pending invalidation — the credential no longer exists.
   await clearInvalidation(provider.id);
-  return alsoUnset.length > 0 ? { removed, alsoUnset } : { removed };
+  const userConfig = await readUserConfigFile();
+  const leftSet = (provider.unreadKeySettings ?? []).filter((setting) =>
+    hasNestedValue(userConfig, setting)
+  );
+  return {
+    removed,
+    ...(alsoUnset.length > 0 && { alsoUnset }),
+    ...(leftSet.length > 0 && { leftSet }),
+  };
 }
 
 /** Outcome of `recheckCredential` — never includes the token. */

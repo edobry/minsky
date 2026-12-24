@@ -301,6 +301,30 @@ describe("a key supplied through a key file", () => {
   });
 });
 
+describe("a GitHub token file, which nothing reads", () => {
+  it("is not listed or rechecked as a key, and remove leaves it and says so", async () => {
+    const tokenFile = join(tempHome, "bakery.txt");
+    const dir = join(tempHome, ".config", "minsky");
+    await mkdir(dir, { recursive: true });
+    await writeFile(tokenFile, "made-up-token-in-a-file\n");
+    await writeFile(join(dir, "config.yaml"), `github:\n  tokenFile: ${tokenFile}\n`);
+    const calls = setFetchSequence([]);
+    const listed = async () =>
+      (await listCredentials(await hermeticProviders())).find((c) => c.provider === "github")
+        ?.configured;
+
+    expect(await listed()).toBe(false);
+    expect((await recheckCredential("github")).configured).toBe(false);
+    expect(calls.calls).toBe(0);
+
+    const result = await removeCredential("github");
+
+    expect(result).toEqual({ removed: true, leftSet: ["github.tokenFile"] });
+    expect(readFileSync(join(dir, "config.yaml"), "utf8")).toContain("tokenFile");
+    expect(readFileSync(tokenFile, "utf8")).toBe("made-up-token-in-a-file\n");
+  });
+});
+
 describe("recheckCredential", () => {
   it("returns configured=false when no credential is stored", async () => {
     const result = await recheckCredential("supabase");

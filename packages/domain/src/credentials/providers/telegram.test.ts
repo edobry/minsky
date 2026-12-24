@@ -11,6 +11,7 @@ import {
   TELEGRAM_PULUMI_SECRET_KEY,
   telegramProvider,
   type PulumiConfigRun,
+  type PulumiWrite,
 } from "./telegram";
 import { join } from "path";
 
@@ -170,6 +171,18 @@ describe("storeTokenInPulumi", () => {
     await expect(failure).rejects.toThrow(/^pulumi config set failed: exit 255$/);
     expect(seen[0]?.input).toBe(`${token}\n`);
     expect(seen[0]?.args.join(" ")).not.toContain(token);
+  });
+
+  it.each([
+    [{ status: null, error: { code: "ENOENT" } }, "pulumi was not found on PATH"],
+    [{ status: null, error: { code: "EACCES" } }, "pulumi is not executable"],
+    [{ status: null, signal: "SIGTERM" }, "stopped by SIGTERM"],
+  ])("names why pulumi did not run: %o", async (ended, cause) => {
+    const write = () => ended as ReturnType<PulumiWrite>;
+
+    const failure = storeTokenInPulumi("made-up-marker-rye-loaf", "/repo/infra", write);
+
+    await expect(failure).rejects.toThrow(new Error(`pulumi config set failed: ${cause}`));
   });
 });
 

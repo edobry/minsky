@@ -94,6 +94,11 @@ export interface CredentialProvider {
    * file. Removing the credential unsets them too.
    */
   readonly otherKeySettings?: readonly string[];
+  /**
+   * Settings that look like a key source and that nothing reads. They supply no
+   * key; removing the credential leaves them as they are and says so.
+   */
+  readonly unreadKeySettings?: readonly string[];
   /** URL the operator should open to generate the token. */
   readonly acquireUrl: string;
   /** Scope / permission guidance shown alongside the acquire URL. */

@@ -1,6 +1,12 @@
 import { resolveProviderKey } from "../../ai/provider-connection";
 import type { ProviderKeySettings } from "../../ai/provider-connection";
-import { CHECK_TIMEOUT_MS, httpFailure, otherAiKeySettings, unanswered } from "../check-results";
+import {
+  CHECK_TIMEOUT_MS,
+  httpFailure,
+  otherAiKeySettings,
+  unanswered,
+  unreadable,
+} from "../check-results";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
 const GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -32,9 +38,9 @@ async function callModels(token: string): Promise<CredentialCheckResult> {
   let body: { models?: unknown[] } | null;
   try {
     body = (await response.json()) as { models?: unknown[] } | null;
-  } catch {
+  } catch (error) {
     // intentional-swallow: the parse error can quote the response, which is never repeated
-    return { ok: false, detail: "response was not valid JSON" };
+    return unreadable(error);
   }
   const count = Array.isArray(body?.models) ? body.models.length : 0;
   const line = `${count} model${count === 1 ? "" : "s"} accessible`;
