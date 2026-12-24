@@ -1998,8 +1998,10 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
 
     // The memo is freed even though the hung attempt is still silently
     // running in the background — the NEXT call starts a fresh attempt
-    // instead of rejoining the permanently-stuck promise.
-    const retryResult = await wireSubagentDispatchTrackerWithRetry(container, 20);
+    // instead of rejoining the permanently-stuck promise. No short bound here:
+    // this attempt is expected to succeed, and against a 20 ms timer it can
+    // lose on a slow machine. The default bound is cleared as soon as it wins.
+    const retryResult = await wireSubagentDispatchTrackerWithRetry(container);
     expect(retryResult).toBe(true);
     expect(SubagentDispatchTracker.isWired()).toBe(true);
   });
