@@ -132,12 +132,13 @@ function bandOf(read: PaceRead, to: number): Drawn["band"] {
     const flat: Pt = [verdict.until, shared.usedPercent];
     const limit = todayLimit(read);
     const reached = scenario.todayLimit;
-    return reached.state === "at" && limit !== null
-      ? {
-          fast: [start, flat, [reached.earliest, limit]],
-          slow: [start, flat, [reached.latest, limit]],
-        }
-      : { fast: [start, flat], slow: [start, flat] };
+    if (reached.state !== "at" || limit === null)
+      return { fast: [start, flat], slow: [start, flat] };
+    return {
+      fast: [start, flat, [reached.earliest, limit]],
+      // An open range has no real latest time: the slow edge ends with the pause.
+      slow: reached.open ? [start, flat] : [start, flat, [reached.latest, limit]],
+    };
   }
   const empty = scenario.empty;
   if (empty.state === "at") {
@@ -261,8 +262,10 @@ function labelsOf(read: PaceRead, clock: Clock, band: Drawn["band"], week: Week)
     const reached = scenario.todayLimit;
     const limit = todayLimit(read);
     if (reached.state === "at" && limit !== null) {
-      const at = midOf(reached);
-      labels.push({ at, percent: limit, lines: ["today's limit", about(at, clock)] });
+      // An open range is labelled at its earliest time, as "not before": it has no middle.
+      const at = reached.open ? reached.earliest : midOf(reached);
+      const words = reached.open ? rangeWords(reached, clock) : about(at, clock);
+      labels.push({ at, percent: limit, lines: ["today's limit", words] });
     }
   } else if (point?.kind === "runs-out" && point.level !== "shared-week") {
     const week = weekLabel();

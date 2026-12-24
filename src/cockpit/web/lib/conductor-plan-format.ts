@@ -5,7 +5,7 @@
  * its weekday; further away it is a date. `timeZone` is the reader's zone (the browser's when
  * left out); tests pass one so that their sentences do not depend on the machine.
  */
-import type { WhenAt } from "./conductor-plan";
+import { UNREAD, type WhenAt } from "./conductor-plan-schema";
 
 export type Clock = { now: number; timeZone?: string };
 
@@ -162,6 +162,7 @@ const REASONS: Record<string, string> = {
   "http-error": "the cockpit answered with an error",
   "empty-answer": "the cockpit's answer was empty or not JSON",
   "unknown-shape": "the answer has a shape this page doesn't know",
+  [UNREAD]: "this page does not know this part of the read",
 };
 
 /** A reason code in words. A code this page has never seen is shown as it came. */

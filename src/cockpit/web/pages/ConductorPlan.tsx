@@ -125,9 +125,7 @@ export function ConductorPlan({
               ))}
             </ul>
           ) : (
-            <p className="mt-1 py-2 text-sm text-muted-foreground">
-              {reading?.state === "read" ? "None recorded." : "Unknown: the plan can't be read."}
-            </p>
+            <p className="mt-1 py-2 text-sm text-muted-foreground">{view.plansNote}</p>
           )}
         </section>
       </div>

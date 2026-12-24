@@ -19,6 +19,7 @@ const TOO_FEW = "too few readings yet";
 const RUN_OUT_UNKNOWN = `run-out unknown: ${TOO_FEW}`;
 const NAMES = Object.keys(edgeFixtures) as EdgeName[];
 const OPEN_RESET: EdgeName = "open-range-reset";
+const PAUSED_OPEN: EdgeName = "paused-open-limit";
 const viewOf = (name: EdgeName): PlanView => {
   const { now, read } = edgeFixtures[name];
   return planView({ state: "read", read }, { now, timeZone: UTC });
@@ -144,6 +145,40 @@ describe("an open end while a reset is still to use", () => {
       { at: at(5, 20), percent: 100, lines: ["week used up", "not before Sun 8:00 PM"] },
       { at: at(4, 15), percent: 10.5, lines: ["reset", RESET_NOT_BEFORE] },
     ]);
+  });
+});
+
+describe("paused, and today's limit has an open end", () => {
+  const picture = drawn(PAUSED_OPEN);
+  const { now, read } = edgeFixtures[PAUSED_OPEN];
+  const until = read.verdict.value === "paused-by-five-hour-window" ? read.verdict.until : 0;
+  test("the fast edge reaches the limit; the slow one ends with the pause", () => {
+    expect(picture.band?.fast).toEqual([
+      [now, 39],
+      [until, 39],
+      [at(2, 22, 30), 45],
+    ]);
+    expect(picture.band?.slow).toEqual([
+      [now, 39],
+      [until, 39],
+    ]);
+  });
+  test("the limit is labelled at its earliest time as not before, never at a middle", () => {
+    const label = picture.labels.find((item) => item.lines[0] === "today's limit");
+    expect(label).toEqual({
+      at: at(2, 22, 30),
+      percent: 45,
+      lines: ["today's limit", "not before 10:30 PM"],
+    });
+    expect(row(viewOf(PAUSED_OPEN), "Pace").detail).toContain(
+      "today's limit is reached not before 10:30 PM."
+    );
+  });
+  test("a closed range keeps its middle and both edges", () => {
+    const closed = pictureOf(fixtures.paused.read, { now: fixtures.paused.now, timeZone: UTC });
+    if (closed.state !== "drawn") throw new Error("no picture");
+    expect(closed.band?.slow.at(-1)).toEqual([at(2, 23, 30), 45]);
+    expect(closed.labels.find((item) => item.lines[0] === "today's limit")?.at).toBe(at(2, 23));
   });
 });
 

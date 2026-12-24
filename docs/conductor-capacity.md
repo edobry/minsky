@@ -560,6 +560,15 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   working.
 - **A cockpit without the route** answers 404, and the view says that this
   cockpit does not offer the plan read yet.
+- **A part the page does not know.** The page checks each part of the answer
+  on its own (the plan, the verdict, each level, today, the plan's course, the
+  forecast, the reset, who works, what needs you, the plans so far, the
+  readings and the events). A part with a value this version of the page has
+  never seen reads "unknown: this page does not know this part of the read" in
+  its own row or line, and the other parts show as they came. When that part
+  is the verdict, the verdict is "Can't tell". Only an answer that is not a
+  pace read at all, or one in which no part is known, is "Can't tell" as a
+  whole.
 - **Unknown values** are shown as "unknown" with the read's reason, never as
   0 or as a calm line. Just after a reset, for example, the pace and every
   forecast time are unknown until enough new readings exist.

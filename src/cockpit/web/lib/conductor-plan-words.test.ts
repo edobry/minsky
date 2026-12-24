@@ -50,7 +50,7 @@ describe("on plan with a planned run-out tonight", () => {
   });
   test("a link that is no address of a page is left out", () => {
     const { now, read } = fixtures.tonight;
-    if (read.plan.state === "none" || !read.plan.source.known) throw new Error("no source");
+    if (!("source" in read.plan) || !read.plan.source.known) throw new Error("no source");
     const source = { ...read.plan.source.value, link: { known: true, value: "javascript:void 0" } };
     const plan = { ...read.plan, source: { known: true, value: source } } as typeof read.plan;
     const changed = planView({ state: "read", read: { ...read, plan } }, { now, timeZone: UTC });

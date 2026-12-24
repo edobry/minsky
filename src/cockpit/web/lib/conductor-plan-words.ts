@@ -8,6 +8,8 @@
 import {
   NEEDS_WORDS,
   RESET_WORDS,
+  UNREAD,
+  isUnread,
   type LevelId,
   type PaceRead,
   type PlanReading,
@@ -36,6 +38,7 @@ import {
 } from "./conductor-plan-format";
 import { FULL, LEVEL_NAMES, LEVEL_ORDER, levelText } from "./conductor-plan-levels";
 import { line, paceLine, resetLine, type Line } from "./conductor-plan-rows";
+import { NEED_UNKNOWN, UNKNOWN_PART, withUnread } from "./conductor-plan-unread";
 
 export { LEVEL_NAMES };
 export type { Line };
@@ -49,6 +52,8 @@ export type PlanView = {
   rows: { label: "Plan" | "Pace" | "Reset" | "Working"; line: Line }[];
   levels: { name: string; text: string }[];
   plans: { name: string; text: string }[];
+  /** What stands in the place of the plans so far when there are none to list. */
+  plansNote: string;
   /** False only when the read says no plan is set. */
   planIsSet: boolean;
   point: VerdictPoint | null;
@@ -127,7 +132,7 @@ function afterRunOut(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
   if (level === null) return [];
   const { plan } = read;
   const planned =
-    plan.state !== "none" &&
+    "targets" in plan &&
     plan.targets.some((target) => target.level === level && target.percent >= 100);
   const parts = [planned ? "That is planned." : "The plan does not set that."];
   const shared = readLevel(read, "shared-week");
@@ -170,6 +175,10 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
     case "unknown": {
       const last = lastReadAt(read);
       const reason = why(verdict.reason);
+      if (verdict.reason === UNREAD) {
+        const lastRead = last === null ? "" : ` Usage was last read ${moment(last, clock)}.`;
+        return `The verdict can't be read: ${reason}.${lastRead}`;
+      }
       if (last === null) return `Usage could not be read: ${reason}.`;
       return isOld(read)
         ? `No reading for ${duration(clock.now - last)}: ${reason}. Everything below is from ${moment(last, clock)}.`
@@ -228,6 +237,8 @@ const askHref = (ask: string) => (isAddress(ask) ? ask : `/ask/${encodeURICompon
 
 function youLine(read: PaceRead): PlanView["you"] {
   const needs = read.needsPrincipal;
+  // Not in the colour of a need: the page does not know that there is one.
+  if (needs.state === "unread") return { ...line(NEED_UNKNOWN), need: false };
   if (needs.state === "nothing") {
     const more =
       read.verdict.value === "behind"
@@ -243,8 +254,15 @@ function youLine(read: PaceRead): PlanView["you"] {
   };
 }
 
+/** The Plan row; the plan's course has no row of its own, so its gap is said here. */
 function planLine(read: PaceRead, clock: Clock): Line {
+  const own = planOnly(read, clock);
+  return { ...own, detail: withUnread(own.detail, read, ["course"]) };
+}
+
+function planOnly(read: PaceRead, clock: Clock): Line {
   const { plan } = read;
+  if (plan.state === "unread") return line(UNKNOWN_PART);
   if (plan.state === "none") {
     const [last] = read.recentPlans;
     return line(
@@ -277,7 +295,9 @@ function planLine(read: PaceRead, clock: Clock): Line {
 
 function workingLine(read: PaceRead, clock: Clock): Line {
   const { roster } = read;
-  if (roster.state === "none") return line("No plan says who works.", NO_CHECK);
+  if (roster.state === "none") {
+    return line(roster.reason === UNREAD ? UNKNOWN_PART : "No plan says who works.", NO_CHECK);
+  }
   const resting = roster.resting.length ? ` Resting: ${roster.resting.join(", ")}.` : "";
   const { decidedBy, decidedAt } = roster;
   let by = "";
@@ -325,6 +345,7 @@ function viewOfRead(read: PaceRead, clock: Clock): PlanView {
       name: plan.name,
       text: `${plan.setBy}, ${momentLong(plan.chosenAt, clock)}${PLAN_STATES[plan.state]}`,
     })),
+    plansNote: isUnread(read, "recentPlans") ? UNKNOWN_PART : "None recorded.",
     planIsSet: planIsSet(read),
     point,
   };
@@ -351,6 +372,7 @@ export function planView(reading: PlanReading, clock: Clock): PlanView {
     rows: (["Plan", "Pace", "Reset", "Working"] as const).map((label) => ({ label, line: unread })),
     levels: LEVEL_ORDER.map((id) => ({ name: LEVEL_NAMES[id], text: "unknown" })),
     plans: [],
+    plansNote: unread.text,
     planIsSet: true,
     point: null,
   };

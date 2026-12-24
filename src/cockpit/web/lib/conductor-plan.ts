@@ -1,246 +1,44 @@
 /**
- * The page's side of the one pace read: its type, the function that checks an answer against it,
- * and the request.
+ * The page's side of the one pace read: the function that checks an answer, what three of its
+ * fields mean, and the request. The shapes are in `conductor-plan-schema.ts`.
  *
- * The type follows the read contract of the pace read (`PaceReadResult` in the domain package's
- * `capacity/pace-read-types.ts`): times are epoch milliseconds, levels and limits are percent of
- * an allowance, "points" are percent points, and a value that cannot be known is
- * `{ known: false, reason }`, never zero or null. Reasons and the strategy are taken as any
- * string, so a reason code this page has never seen is shown as it is and not refused.
- *
- * Everything the page shows comes through `checkPaceRead`. An answer of another shape, a failed
- * request or a missing route is the "can't tell" state with its reason; nothing here throws.
+ * Everything the page shows comes through `checkPaceRead`. The answer's kind is checked strictly;
+ * after that each part is checked on its own, because the read's side may add a value to one part
+ * while this page still knows the old ones. A part that does not check is shown as unknown, with
+ * the reason `UNREAD`, and the other parts show as they came. An answer that is not a pace read,
+ * a failed request or a missing route is the "can't tell" state with its reason; nothing here
+ * throws.
  */
-import { z } from "zod";
+import type { z } from "zod";
+import {
+  LEVEL_IDS,
+  READ_PARTS,
+  UNREAD,
+  itemSchemas,
+  levelIdSchema,
+  partSchemas,
+  type LevelBlock,
+  type PaceRead,
+  type ReadPart,
+  type Scenario,
+  type Unread,
+  type When,
+} from "./conductor-plan-schema";
 
-const ms = z.number();
-const percent = z.number();
-const reason = z.string();
-const unknown = z.object({ known: z.literal(false), reason });
-const known = <T extends z.ZodType>(value: T) =>
-  z.union([z.object({ known: z.literal(true), value }), unknown]);
-
-const when = z.union([
-  z.object({ state: z.literal("at"), earliest: ms, latest: ms, open: z.boolean() }),
-  z.object({ state: z.literal("reached") }),
-  z.object({ state: z.literal("renews-first"), renewsAt: ms }),
-  z.object({ state: z.literal("unknown"), reason }),
-]);
-
-export const LEVEL_IDS = ["shared-week", "fable-week", "five-hour"] as const;
-const levelId = z.enum(LEVEL_IDS);
-
-const paceMeasure = z.union([
-  z.object({
-    known: z.literal(true),
-    perHour: z.number(),
-    windowMs: ms,
-    from: ms,
-    to: ms,
-    readings: z.number(),
-  }),
-  z.object({ known: z.literal(false), reason, windowMs: ms }),
-]);
-
-const levelBlock = z.union([
-  z.object({
-    level: levelId,
-    state: z.literal("read"),
-    usedPercent: percent,
-    renewsAt: ms,
-    readAt: ms,
-    ageMs: ms,
-    pace: z.object({ lastHour: paceMeasure, today: paceMeasure }),
-    emptyAt: when,
-  }),
-  z.object({ level: levelId, state: z.literal("unknown"), reason }),
-]);
-
-const planBlock = z.union([
-  z.object({ state: z.literal("none") }),
-  z.object({
-    state: z.enum(["active", "ended"]),
-    name: z.string(),
-    why: z.string(),
-    strategy: z.string(),
-    ask: known(z.string()),
-    // Where the plan was set. `link` is the address of that place, when the read can give one.
-    source: known(z.object({ kind: z.string(), id: z.string(), at: ms, link: known(z.string()) })),
-    setBy: z.string(),
-    chosenAt: ms,
-    recordedAt: ms,
-    validUntil: known(ms),
-    dailySharePoints: known(z.number()),
-    stopLinePercent: known(percent),
-    reservePoints: known(z.number()),
-    tolerancePoints: z.number(),
-    priority: z.array(z.string()),
-    targets: z.array(z.object({ level: levelId, percent, at: ms })),
-  }),
-]);
-
-const planSummary = z.object({
-  name: z.string(),
-  strategy: z.string(),
-  setBy: z.string(),
-  chosenAt: ms,
-  recordedAt: ms,
-  ask: known(z.string()),
-  state: z.enum(["active", "ended", "replaced"]),
-});
-
-const verdict = z.union([
-  z.object({
-    value: z.enum(["on-plan", "ahead", "behind"]),
-    usedPercent: percent,
-    expectedPercent: percent,
-    differencePoints: z.number(),
-    tolerancePoints: z.number(),
-  }),
-  z.object({
-    value: z.literal("stopped-for-today"),
-    usedPercent: percent,
-    linePercent: percent,
-    line: z.enum(["today-limit", "stop-line"]),
-  }),
-  z.object({ value: z.literal("paused-by-five-hour-window"), usedPercent: percent, until: ms }),
-  z.object({ value: z.literal("no-plan"), planState: z.enum(["none", "ended"]) }),
-  z.object({ value: z.literal("unknown"), reason }),
-]);
-
-const todayBlock = z.union([
-  z.object({ state: z.literal("unknown"), reason }),
-  z.object({
-    state: z.literal("known"),
-    date: z.string(),
-    startsAt: ms,
-    endsAt: ms,
-    limitPercent: percent,
-    sharePoints: known(z.number()),
-    usedPoints: known(z.number()),
-    leftPoints: known(z.number()),
-    shareEnds: when,
-  }),
-]);
-
-const courseBlock = z.union([
-  z.object({ state: z.literal("none"), reason }),
-  z.object({
-    state: z.literal("stated"),
-    startsAt: ms,
-    startPercent: known(percent),
-    days: z.array(z.object({ date: z.string(), endsAt: ms, limitPercent: percent })),
-    resetPlannedAt: known(ms),
-    stopLinePercent: known(percent),
-    expectedPercentNow: known(percent),
-    newWorkStopsAt: when,
-  }),
-]);
-
-const scenario = z.object({ todayLimit: when, newWorkStops: when, empty: when });
-const resetMoment = z.object({ when, rule: known(z.string()), ruleLevelPercent: percent });
-const forecastSide = z.object({
-  withoutReset: scenario,
-  withReset: scenario,
-  resetMoment,
-});
-const forecastBlock = z.object({
-  level: z.literal("shared-week"),
-  inputs: z.object({
-    usedPercent: known(percent),
-    readAt: known(ms),
-    renewsAt: known(ms),
-    todayLimitPercent: known(percent),
-    stopLinePercent: known(percent),
-    paces: z.array(paceMeasure),
-    fablePaces: z.array(paceMeasure),
-    fableUsedPercent: known(percent),
-    sharedPointsPerFablePoint: known(z.number()),
-  }),
-  measured: forecastSide,
-  plan: forecastSide,
-});
-
-const resetClears = z.enum(["fable", "whole-week"]);
-const resetBlock = z.union([
-  z.object({ state: z.literal("none"), reason }),
-  z.object({
-    state: z.enum(["not-yet", "now", "missed", "used"]),
-    clears: known(resetClears),
-    left: known(z.number()),
-    leftIsMinimum: z.boolean(),
-    validUntil: known(ms),
-    confirmedAt: known(ms),
-    lastUsedAt: known(ms),
-    givesBackNow: known(z.number()),
-    sharedPercentAfter: known(percent),
-    moment: resetMoment,
-  }),
-]);
-
-const rosterBlock = z.union([
-  z.object({ state: z.literal("none"), reason }),
-  z.object({
-    state: z.literal("stated"),
-    working: z.array(z.string()),
-    resting: z.array(z.string()),
-    decidedBy: known(z.string()),
-    decidedAt: known(ms),
-  }),
-]);
-
-const needsPrincipal = z.union([
-  z.object({ state: z.literal("nothing") }),
-  z.object({
-    state: z.literal("item"),
-    item: z.enum(["press-reset", "reset-looks-used", "plan-ended", "choose-plan"]),
-    ask: known(z.string()),
-  }),
-]);
-
-const paceEvent = z.union([
-  z.object({
-    type: z.literal("reset-use"),
-    at: ms,
-    clears: resetClears,
-    sharedBefore: percent,
-    sharedAfter: percent,
-    fableBefore: percent,
-    fableAfter: percent,
-    expectedPointsBack: known(z.number()),
-    observedPointsBack: z.number(),
-  }),
-  z.object({ type: z.literal("renewal"), at: ms, level: levelId }),
-]);
-
-const paceRead = z.object({
-  kind: z.literal("pace"),
-  assembledAt: ms,
-  plan: planBlock,
-  recentPlans: z.array(planSummary),
-  verdict,
-  levels: z.array(levelBlock),
-  endsFirst: known(levelId),
-  today: todayBlock,
-  course: courseBlock,
-  forecast: forecastBlock,
-  behindPlan: known(z.object({ leastPoints: z.number(), mostPoints: z.number() })),
-  reset: resetBlock,
-  roster: rosterBlock,
-  needsPrincipal,
-  series: z.array(z.object({ level: levelId, points: z.array(z.tuple([ms, percent])) })),
-  events: z.array(paceEvent),
-});
-
-export type PaceRead = z.infer<typeof paceRead>;
-export type LevelId = z.infer<typeof levelId>;
-export type Known<T> = { known: true; value: T } | { known: false; reason: string };
-export type When = z.infer<typeof when>;
-export type WhenAt = Extract<When, { state: "at" }>;
-export type PaceMeasure = z.infer<typeof paceMeasure>;
-export type LevelBlock = z.infer<typeof levelBlock>;
-export type Scenario = z.infer<typeof scenario>;
-export type ResetMoment = z.infer<typeof resetMoment>;
+export { LEVEL_IDS, READ_PARTS, UNREAD };
+export type {
+  Known,
+  LevelBlock,
+  LevelId,
+  PaceMeasure,
+  PaceRead,
+  ReadPart,
+  ResetMoment,
+  Scenario,
+  Unread,
+  When,
+  WhenAt,
+} from "./conductor-plan-schema";
 
 /*
  * What three fields of the read mean. The read's side may still change what `reset.state`,
@@ -282,6 +80,9 @@ export const resetPending = (read: PaceRead) =>
 export const scenarioOf = (read: PaceRead): Scenario =>
   resetPending(read) ? read.forecast.measured.withReset : read.forecast.measured.withoutReset;
 
+/** Whether a part of the answer did not check, and is shown as unknown. */
+export const isUnread = (read: PaceRead, part: ReadPart) => read.unread?.includes(part) ?? false;
+
 /** Why the page has no reading. The read's own three reasons, and the ways a request can fail. */
 export type CantTellReason =
   | "untrusted-caller"
@@ -310,23 +111,126 @@ const READ_REASONS: ReadonlySet<string> = new Set([
   "store-unavailable",
 ]);
 
+const UNREAD_PART: Unread = { state: "unread" };
+const NOT_KNOWN = { known: false as const, reason: UNREAD };
+const NONE = { state: "none" as const, reason: UNREAD };
+const WHEN_UNREAD: When = { state: "unknown", reason: UNREAD };
+const SCENARIO_UNREAD: Scenario = {
+  todayLimit: WHEN_UNREAD,
+  newWorkStops: WHEN_UNREAD,
+  empty: WHEN_UNREAD,
+};
+const SIDE_UNREAD = {
+  withoutReset: SCENARIO_UNREAD,
+  withReset: SCENARIO_UNREAD,
+  // The level of an unknown rule is never shown: the page writes it only beside a known rule.
+  resetMoment: { when: WHEN_UNREAD, rule: NOT_KNOWN, ruleLevelPercent: 0 },
+};
+/** A forecast in which every time and every input is unknown, and no pace is measured. */
+const FORECAST_UNREAD: PaceRead["forecast"] = {
+  level: "shared-week",
+  inputs: {
+    usedPercent: NOT_KNOWN,
+    readAt: NOT_KNOWN,
+    renewsAt: NOT_KNOWN,
+    todayLimitPercent: NOT_KNOWN,
+    stopLinePercent: NOT_KNOWN,
+    paces: [],
+    fablePaces: [],
+    fableUsedPercent: NOT_KNOWN,
+    sharedPointsPerFablePoint: NOT_KNOWN,
+  },
+  measured: SIDE_UNREAD,
+  plan: SIDE_UNREAD,
+};
+
+/**
+ * The levels, one by one. A level that does not check keeps its name and is unknown; an item
+ * with no name of a level is left out, and the view then says that level is not in the read.
+ */
+function levelsOf(value: unknown, unread: ReadPart[]): LevelBlock[] {
+  const unknown = (level: LevelBlock["level"]): LevelBlock => ({
+    level,
+    state: "unknown",
+    reason: UNREAD,
+  });
+  if (!Array.isArray(value)) {
+    unread.push("levels");
+    return LEVEL_IDS.map(unknown);
+  }
+  let allChecked = true;
+  const levels = value.flatMap((item: unknown): LevelBlock[] => {
+    const parsed = itemSchemas.levels.safeParse(item);
+    if (parsed.success) return [parsed.data];
+    allChecked = false;
+    const named = typeof item === "object" && item !== null ? (item as { level?: unknown }) : {};
+    const id = levelIdSchema.safeParse(named.level);
+    return id.success ? [unknown(id.data)] : [];
+  });
+  if (!allChecked) unread.push("levels");
+  return levels;
+}
+
+/** Each part of a pace read, checked on its own. Null when no part checks. */
+function partsOf(body: Record<string, unknown>): PaceRead | null {
+  const unread: ReadPart[] = [];
+  const whole = <T extends z.ZodType, F>(part: ReadPart, schema: T, fallback: F) => {
+    const parsed = schema.safeParse(body[part]);
+    if (parsed.success) return parsed.data as z.infer<T>;
+    unread.push(part);
+    return fallback;
+  };
+  const items = <T extends z.ZodType>(part: ReadPart, schema: T): z.infer<T>[] => {
+    const value: unknown = body[part];
+    const list: unknown[] = Array.isArray(value) ? value : [];
+    const kept = list.flatMap((item) => {
+      const parsed = schema.safeParse(item);
+      return parsed.success ? [parsed.data as z.infer<T>] : [];
+    });
+    if (!Array.isArray(value) || kept.length < list.length) unread.push(part);
+    return kept;
+  };
+  const read: PaceRead = {
+    kind: "pace",
+    assembledAt: typeof body.assembledAt === "number" ? body.assembledAt : null,
+    plan: whole("plan", partSchemas.plan, UNREAD_PART),
+    recentPlans: whole("recentPlans", partSchemas.recentPlans, []),
+    // An unknown verdict is the read's own "can't tell", here with this page's reason.
+    verdict: whole("verdict", partSchemas.verdict, { value: "unknown" as const, reason: UNREAD }),
+    levels: levelsOf(body.levels, unread),
+    endsFirst: whole("endsFirst", partSchemas.endsFirst, NOT_KNOWN),
+    today: whole("today", partSchemas.today, { state: "unknown" as const, reason: UNREAD }),
+    course: whole("course", partSchemas.course, NONE),
+    forecast: whole("forecast", partSchemas.forecast, FORECAST_UNREAD),
+    behindPlan: whole("behindPlan", partSchemas.behindPlan, NOT_KNOWN),
+    reset: whole("reset", partSchemas.reset, NONE),
+    roster: whole("roster", partSchemas.roster, NONE),
+    needsPrincipal: whole("needsPrincipal", partSchemas.needsPrincipal, UNREAD_PART),
+    series: items("series", itemSchemas.series),
+    events: items("events", itemSchemas.events),
+    unread,
+  };
+  return unread.length < READ_PARTS.length ? read : null;
+}
+
 /** The one way an answer of the pace read reaches the page. Never throws. */
 export function checkPaceRead(body: unknown): PlanReading {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     return cantTell("unknown-shape", "the answer is not an object");
   }
-  const { kind, reason: why, status } = body as Record<string, unknown>;
+  const answer = body as Record<string, unknown>;
+  const { kind, reason: why, status } = answer;
   if (kind === "unknown") {
     return typeof why === "string" && READ_REASONS.has(why)
       ? cantTell(why as CantTellReason)
       : cantTell("unknown-shape", "an unknown answer without a reason this page knows");
   }
   if (status === "denied") return cantTell("denied");
-  const parsed = paceRead.safeParse(body);
-  if (parsed.success) return { state: "read", read: parsed.data };
-  const [first] = parsed.error.issues;
-  const place = first?.path.join(".") ?? "";
-  return cantTell("unknown-shape", place === "" ? "the answer is not a pace read" : `at ${place}`);
+  if (kind !== "pace") return cantTell("unknown-shape", "the answer is not a pace read");
+  const read = partsOf(answer);
+  return read
+    ? { state: "read", read }
+    : cantTell("unknown-shape", "no part of the answer is known to this page");
 }
 
 export const PACE_ROUTE = "/api/conductor/pace";

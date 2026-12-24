@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkPaceRead, fetchPaceRead, PACE_ROUTE } from "./conductor-plan";
+import { checkPaceRead, fetchPaceRead, PACE_ROUTE, UNREAD } from "./conductor-plan";
 import { fixtures, unknownFieldsFixture } from "./conductor-plan.states.fixtures";
 
 const overTheWire = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
@@ -16,21 +16,47 @@ describe("checkPaceRead", () => {
     expect(checkPaceRead(overTheWire(unknownFieldsFixture.read)).state).toBe("read");
   });
 
-  test("a payload of another shape is can't tell, and names the place that differs", () => {
-    const other = { ...fixtures.behind.read, levels: "three" };
-    const result = checkPaceRead(overTheWire(other));
-    expect(result).toMatchObject({ state: "cant-tell", reason: "unknown-shape" });
-    expect(result.state === "cant-tell" && result.detail).toContain("levels");
+  // Updating test expectation: one part of another shape was "can't tell" for the whole view
+  // (reason "unknown-shape", detail naming the place). The parts are now checked one by one, so
+  // only an answer that is not a pace read at all is refused as a whole.
+  test("an answer that is not a pace read is can't tell", () => {
+    const other = { ...fixtures.behind.read, kind: "pace-v2" };
+    expect(checkPaceRead(overTheWire(other))).toEqual({
+      state: "cant-tell",
+      reason: "unknown-shape",
+      detail: "the answer is not a pace read",
+    });
   });
 
-  test("a level that is zero where a number is missing is not accepted as a reading", () => {
+  test("a pace read in which no part is known is can't tell", () => {
+    expect(checkPaceRead({ kind: "pace", plan: 1, verdict: "good", levels: "three" })).toEqual({
+      state: "cant-tell",
+      reason: "unknown-shape",
+      detail: "no part of the answer is known to this page",
+    });
+  });
+
+  // Updating test expectation: this was "can't tell" for the whole view. The level is now
+  // unknown by itself; what the test protects stays: a missing number is never read as a level.
+  test("a level with a missing number is unknown, not a reading and not zero", () => {
     const { levels, ...rest } = fixtures.behind.read;
     const [shared, ...others] = levels;
     const broken = { ...rest, levels: [{ ...shared, usedPercent: null }, ...others] };
-    expect(checkPaceRead(overTheWire(broken))).toMatchObject({
-      state: "cant-tell",
-      reason: "unknown-shape",
+    const result = checkPaceRead(overTheWire(broken));
+    expect(result.state).toBe("read");
+    if (result.state !== "read") return;
+    expect(result.read.levels[0]).toEqual({
+      level: "shared-week",
+      state: "unknown",
+      reason: UNREAD,
     });
+    expect(result.read.levels.slice(1)).toEqual(others);
+    expect(result.read.unread).toEqual(["levels"]);
+  });
+
+  test("a reading in which every part checks names no unknown part", () => {
+    const result = checkPaceRead(overTheWire(fixtures.behind.read));
+    expect(result.state === "read" && result.read.unread).toEqual([]);
   });
 
   test("the read's own unknown answer keeps its reason", () => {

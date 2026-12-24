@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ConductorPage } from "./ConductorPage";
 import { checkPaceRead, type PlanReading } from "../lib/conductor-plan";
+import { partFixtures } from "../lib/conductor-plan.parts.fixtures";
 import { fixtures } from "../lib/conductor-plan.states.fixtures";
 import { createTestQueryClient } from "../test-utils/query-client";
 
@@ -67,10 +68,25 @@ test("a failed request is can't tell with the reason, and the calculators still 
   expect(screen.getByRole("status").textContent).toContain("2 runs fit");
 });
 
+// Updating test expectation: the answer here was `{ kind: "pace", levels: [] }`. With the parts
+// checked one by one that answer is a reading whose other parts are unknown (the next test), so
+// the whole-view case now takes an answer that is not a pace read.
 test("an answer of a shape the page does not know is can't tell, and nothing throws", async () => {
-  show(async () => checkPaceRead({ kind: "pace", levels: [] }));
+  show(async () => checkPaceRead({ kind: "pace-v2", levels: [] }));
   expect(await screen.findByRole("heading", { level: 1, name: "Can't tell." })).toBeDefined();
   expect(screen.getByText(/the answer has a shape this page doesn't know/)).toBeDefined();
+  expect(screen.getByRole("region", { name: "Subscription capacity" })).toBeDefined();
+});
+
+test("a verdict the page does not know is can't tell, and the rows and calculators still show", async () => {
+  show(async () => checkPaceRead(partFixtures["unseen-verdict"].read));
+  expect(await screen.findByRole("heading", { level: 1, name: "Can't tell." })).toBeDefined();
+  expect(
+    screen.getByText(/The verdict can't be read: this page does not know this part of the read\./)
+  ).toBeDefined();
+  expect(screen.getByText(/North, East\. Resting: South, West\./)).toBeDefined();
+  expect(screen.getByText(/Even days: The same share of the week every day/)).toBeDefined();
+  expect(screen.getByRole("heading", { level: 2, name: "Work out another plan" })).toBeDefined();
   expect(screen.getByRole("region", { name: "Subscription capacity" })).toBeDefined();
 });
 

@@ -178,7 +178,31 @@ function unknownNotOld(): Fixture {
   return { now, read: { ...read, verdict: { value: "unknown", reason: "history-unavailable" } } };
 }
 
+/** Paused, and the slow pace does not reach today's limit before the week renews. */
+function pausedOpenLimit(): Fixture {
+  const { now, read } = fixtures.paused;
+  const limit: When = { state: "at", earliest: at(2, 22, 30), latest: RENEWS, open: true };
+  const { measured } = read.forecast;
+  const open = (scenario: typeof measured.withReset) => ({ ...scenario, todayLimit: limit });
+  return {
+    now,
+    read: {
+      ...read,
+      today: read.today.state === "known" ? { ...read.today, shareEnds: limit } : read.today,
+      forecast: {
+        ...read.forecast,
+        measured: {
+          ...measured,
+          withoutReset: open(measured.withoutReset),
+          withReset: open(measured.withReset),
+        },
+      },
+    },
+  };
+}
+
 export const edgeFixtures = {
+  "paused-open-limit": pausedOpenLimit(),
   "after-reset": afterReset(),
   "unknown-forecast": unknownForecast(),
   "open-range": openRange(),

@@ -3,7 +3,14 @@
  * its unit ("of the week", "of its week", "of today's share"); a value the read could not give is
  * written "unknown" with its reason.
  */
-import { RESET_WORDS, type PaceMeasure, type PaceRead, type When } from "./conductor-plan";
+import {
+  RESET_WORDS,
+  UNREAD,
+  type PaceMeasure,
+  type PaceRead,
+  type ReadPart,
+  type When,
+} from "./conductor-plan";
 import {
   isOld,
   lastReadAt,
@@ -29,6 +36,7 @@ import {
   why,
   type Clock,
 } from "./conductor-plan-format";
+import { UNKNOWN_PART, withUnread } from "./conductor-plan-unread";
 
 export type Line = {
   text: string;
@@ -105,6 +113,9 @@ function emptyWords(empty: When | undefined, word: string, clock: Clock): string
   return "";
 }
 
+/** The parts with no row of their own whose "unknown" is said in the Pace row. */
+const PACE_PARTS: ReadPart[] = ["today", "forecast", "behindPlan", "endsFirst", "series"];
+
 export function paceLine(read: PaceRead, clock: Clock): Line {
   const old = isOld(read);
   const shared = readLevel(read, "shared-week");
@@ -113,7 +124,10 @@ export function paceLine(read: PaceRead, clock: Clock): Line {
   const primary = fableFirst ? fable : shared;
   if (!primary) {
     const level = levelOf(read, "shared-week");
-    return line(`Unknown: ${why(level?.state === "unknown" ? level.reason : "not-in-the-read")}.`);
+    return line(
+      `Unknown: ${why(level?.state === "unknown" ? level.reason : "not-in-the-read")}.`,
+      withUnread(null, read, PACE_PARTS)
+    );
   }
   const { lastHour, today } = primary.pace;
   const words = paceWords(lastHour, today, fableFirst ? "of its week" : "of the week");
@@ -154,7 +168,7 @@ export function paceLine(read: PaceRead, clock: Clock): Line {
     const ends = forecast.state === "at" ? forecast : shared.emptyAt;
     detail = `The shared week is ${pct(shared.usedPercent)} used${emptyWords(ends, "used up", clock)}.`;
   }
-  return { text, detail, link: null, dim: old };
+  return { text, detail: withUnread(detail, read, PACE_PARTS), link: null, dim: old };
 }
 
 type StatedReset = Exclude<PaceRead["reset"], { state: "none" }>;
@@ -217,9 +231,17 @@ function resetChanges(read: PaceRead, reset: StatedReset): string | null {
   return `${changes} Used now, the ${pct(unused)} of Fable's week not yet used is lost${inShared}.`;
 }
 
+/** The Reset row; the uses of a reset are among the week's events, so their gap is said here. */
 export function resetLine(read: PaceRead, clock: Clock): Line {
+  const own = resetOnly(read, clock);
+  return { ...own, detail: withUnread(own.detail, read, ["events"]) };
+}
+
+function resetOnly(read: PaceRead, clock: Clock): Line {
   const { reset } = read;
-  if (reset.state === "none") return line(`No reset: ${why(reset.reason)}.`);
+  if (reset.state === "none") {
+    return line(reset.reason === UNREAD ? UNKNOWN_PART : `No reset: ${why(reset.reason)}.`);
+  }
   let valid: string | null = null;
   if (reset.validUntil.known) {
     valid = `valid until ${dateOnly(reset.validUntil.value, clock)}`;
