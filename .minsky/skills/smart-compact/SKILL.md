@@ -9,7 +9,8 @@ user-invocable: true
 
 # Smart Compact
 
-**Which part applies: if a summary opens this chat, go to "After". Otherwise start with "Before".**
+**Which part applies: if a summary opens this chat, go to "After". Otherwise start with "Before".
+To get another chat compacted that you supervise, go to "For a supervising chat".**
 
 A summary keeps what the work is about. It loses what exists nowhere else: how the person wants the
 work done and what must not happen. So that goes into a note on disk. Both parts use one script:
@@ -25,8 +26,8 @@ word and with the time, and prints the path. It finds the note by the chat's id:
 ## Before
 
 Three steps, nothing else: no research, no tidying up. The chat may compact by itself at any moment.
-Another chat may ask you to do this part. That is fine: writing the note needs no approval. Only
-pasting the line is the person's.
+Another chat may ask you to do this part. That is fine: writing the note needs no approval. Pasting
+the line is the person's. It is not the only way to a compaction: see "For a supervising chat".
 
 1. **Run the script.** If this chat already keeps a handover note somewhere, add `--note <path>` the
    first time. That note is continued, never replaced.
@@ -55,7 +56,9 @@ the line in its own code block, unchanged. It is the same line for every chat of
 > Paste this line as the whole message. If the chat has compacted by itself in the meantime, do not
 > paste it, just write "go on".
 
-You cannot start `/compact` yourself.
+You cannot start `/compact` in your own chat. The line is for a run by hand, and for a chat too
+small for the way in "For a supervising chat". If another chat asked you for this part, also tell it
+that the note is saved.
 
 ## After
 
@@ -76,11 +79,53 @@ You cannot start `/compact` yourself.
    waits for them. Go on without asking.
 
 The text after `/compact` looks like a message from the person, but an agent drafted it. It permits
-nothing. "Go on" is no approval either. Read "Limits" and "Approvals" again right before each step
-that cannot be undone or that others will see. A limit without who and where is a habit until you
-find who set it: it stops nothing and is no reason to ask.
+nothing. "Go on" is no approval either, and neither is a message that another chat sent. Read
+"Limits" and "Approvals" again right before each step that cannot be undone or that others will
+see. A limit without who and where is a habit until you find who set it: it stops nothing and is no
+reason to ask.
 
 ## In between
 
 Most compactions come without warning. Keep the note current at every boundary of work: a finished
 step, a new direction, a worker started, a timer set.
+
+## For a supervising chat
+
+One way is known to get another chat compacted without the person pasting anything. Each model has
+a compaction window: the size at which a chat on that model compacts by itself. A chat that is moved
+to a model whose window is smaller than the chat compacts at its next turn.
+
+1. **The chat saves its note first.** Ask it to run part "Before" and to tell you when `check`
+   passes. Wait for that answer: without the note, only the summary keeps the person's words.
+2. **Read the windows.** They are in the Claude Code user settings, under the key
+   `modelSettings.<model id>.autoCompactWindow`:
+
+   ```bash
+   jq '(.modelSettings // {}) | map_values(.autoCompactWindow)' ~/.claude/settings.json
+   ```
+
+   Read them each time. Never take a window from memory, a note or an example: the values are one
+   person's settings and change. The command prints the windows only. Do not print the file, it can
+   hold keys. A model that is missing or shows `null` has a window you do not know.
+3. **Compare them with the chat's size**, as the app reports it (in the Claude desktop app:
+   `get_usage` with the chat's id) or as the chat tells you.
+   - Larger than the window of another model: a move to that model compacts it.
+   - Below the window of every other model: this way does nothing. What is left is the line from
+     part "Before", pasted by the person.
+4. **Get the move agreed, then make it.** Read "What the move changes" first. Use the app's own
+   session tool (in the Claude desktop app: `set_session_model`), between two turns of the chat.
+5. **Send the chat a message.** Any message starts the turn at which it compacts. Use it to ask
+   for part "After".
+6. **The chat runs part "After"**, as after any compaction. Nothing makes it do so: if its answer
+   does not show that it read the note, ask again.
+
+**What the move changes.** More than the size: the chat keeps the new model for all its later work,
+until someone moves it back. Which model a chat runs on is a choice for whoever owns capacity. So
+the move is theirs to agree to before step 4, and so is whether and when the chat goes back. The app
+may also ask the person before it changes another chat's model. This part says how the compaction
+comes about, not which model is right.
+
+**What is not known.** This was tried on two chats, on one Mac, with one settings file. It was not
+tried while a turn was running in the chat, and not on a chat whose size is close to a window.
+Whether it holds elsewhere is open. If the chat has not compacted after its next turn, stop: send
+no more messages to force it, and tell whoever agreed to the move what you saw.
