@@ -563,7 +563,11 @@ describe("mt#5981 — neighbouring values of every other shape", () => {
     ...[
       ["github-fine-grained-token", "github_pat_", "A".repeat(82), "B".repeat(82)],
       ["google-api-key", "AIza", "A".repeat(35), "B".repeat(35)],
-      ["google-auth-key", "AQ.Ab", "A".repeat(40), "B".repeat(40)],
+      ["google-auth-key", "AQ.Ab8R", "A".repeat(46), "B".repeat(46)],
+      ["google-oauth-access-token", "ya29.", "A".repeat(60), "B".repeat(60)],
+      ["atlassian-api-token", "ATATT3", "A".repeat(186), "B".repeat(186)],
+      ["gitlab-token", "glpat-", "A".repeat(20), "B".repeat(20)],
+      ["bitbucket-app-password", "ATBB", "A".repeat(32), "B".repeat(32)],
       ["supabase-access-token", "sbp_", "a".repeat(40), "b".repeat(40)],
       ["supabase-secret-key", "sb_secret_", "A".repeat(31), "B".repeat(31)],
       ["notion-token", "ntn_", "1".repeat(46), "2".repeat(46)],
@@ -770,10 +774,17 @@ describe("mt#6406 — provider key shapes", () => {
   const uuid = ["0a1b2c3d", "4e5f", "4a6b", "8c7d", "9e0f1a2b3c4d"].join("-");
 
   const SUPABASE_PAT = "supabase-access-token";
+  const TELEGRAM = "telegram-bot-token";
 
   const KEYS: [string, string][] = [
     ["google-api-key", ["AI", "za", body(35)].join("")],
-    ["google-auth-key", ["AQ", ".Ab", body(48)].join("")],
+    ["google-auth-key", ["AQ", ".Ab8R", body(46)].join("")],
+    ["google-oauth-access-token", ["ya29", body(60)].join(".")],
+    ["atlassian-api-token", ["ATA", "TT3", body(186)].join("")],
+    ["gitlab-token", ["glpat", body(20)].join("-")],
+    ["gitlab-token", `${["glpat", body(40)].join("-")}.01${"a1b2c3d"}`],
+    ["bitbucket-app-password", ["AT", "BB", body(32)].join("")],
+    [SUPABASE_PAT, ["sbp", "v0", "a1b2".repeat(10)].join("_")],
     ["github-fine-grained-token", ["github", "pat", body(22), body(59)].join("_")],
     [SUPABASE_PAT, ["sbp", "a1b2".repeat(10)].join("_")],
     [SUPABASE_PAT, ["sbp", "oauth", "a1b2".repeat(10)].join("_")],
@@ -782,7 +793,7 @@ describe("mt#6406 — provider key shapes", () => {
     ["notion-token", ["ntn", `${"1".repeat(11)}${body(35)}`].join("_")],
     ["notion-token", ["secret", body(43)].join("_")],
     ["braintrust-service-token", ["bt", "st", body(40)].join("-")],
-    ["telegram-bot-token", ["123456789", `AA${body(33)}`].join(":")],
+    [TELEGRAM, ["123456789", `AA${body(33)}`].join(":")],
   ];
 
   test.each(KEYS)("%s is redacted and reported", (shape, key) => {
@@ -832,6 +843,38 @@ describe("mt#6406 — provider key shapes", () => {
     expect(scrubText(text).text).toBe(text);
   });
 
+  const telegram = ["123456789", `AA${body(33)}`].join(":");
+  const oldNotion = ["secret", body(43)].join("_");
+
+  test.each([
+    [TELEGRAM, telegram, `_${telegram}_`],
+    [TELEGRAM, telegram, `${telegram}-next`],
+    [TELEGRAM, telegram, `${telegram}next`],
+    ["notion-token", oldNotion, `_${oldNotion}_`],
+    ["notion-token", oldNotion, `${oldNotion}next`],
+  ])("%s is redacted with text glued to it", (shape, key, text) => {
+    const scrubbed = scrubText(text);
+
+    expect(scrubbed.text).not.toContain(key);
+    expect(scrubbed.redactions.map((hit) => hit.shape)).toEqual([shape]);
+  });
+
+  test.each([
+    "1700000000:Archived_the_old_rows",
+    `localhost:8080:A${"b".repeat(20)}`,
+    "issue 123456:Add-the-follow-up-work",
+    "the prefixes AQ.Ab8R, ya29., ATATT3, ATBB and glpat- named in prose",
+    "glpat-<your-token> and ya29.... are placeholders",
+  ])("ordinary text stays as it is: %s", (text) => {
+    expect(checkForUnmaskedCredentials(text).matchedShapes).toEqual([]);
+  });
+
+  test("a Railway account token in an Authorization header is caught as a bearer token", () => {
+    const found = checkForUnmaskedCredentials(`Authorization: Bearer ${uuid}`);
+
+    expect(found.matchedShapes).toEqual(["bearer-token"]);
+  });
+
   describe("Railway tokens, which are bare UUIDs", () => {
     test.each([
       `RAILWAY_TOKEN=${uuid}`,
@@ -840,11 +883,12 @@ describe("mt#6406 — provider key shapes", () => {
       `{"RAILWAY_TOKEN": "${uuid}"}`,
       `{\\"RAILWAY_TOKEN\\":\\"${uuid}\\"}`,
       `RAILWAY_TOKEN: ${uuid}`,
-    ])("the value after the variable name is redacted: %s", (text) => {
+      `Project-Access-Token: ${uuid}`,
+      `{"project-access-token": "${uuid}"}`,
+      `-H 'PROJECT-ACCESS-TOKEN: ${uuid}'`,
+    ])("the value after the variable or header name is redacted: %s", (text) => {
       expect(checkForUnmaskedCredentials(text).matchedShapes).toEqual(["railway-token"]);
-      const scrubbed = scrubText(text).text;
-      expect(scrubbed).not.toContain(uuid);
-      expect(scrubbed).toContain("RAILWAY_");
+      expect(scrubText(text).text).not.toContain(uuid);
     });
 
     test.each([
@@ -855,6 +899,8 @@ describe("mt#6406 — provider key shapes", () => {
       `set RAILWAY_TOKEN first, then open service ${uuid}`,
       `RAILWAY_TOKEN_ID=${uuid}`,
       `apiToken: ${uuid}`,
+      `send the Project-Access-Token header, then open ${uuid}`,
+      `X-Request-Id: ${uuid}`,
     ])("an ordinary id is left alone: %s", (text) => {
       expect(checkForUnmaskedCredentials(text).matchedShapes).toEqual([]);
       expect(scrubText(text).text).toBe(text);

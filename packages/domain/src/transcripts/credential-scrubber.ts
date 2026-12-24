@@ -50,13 +50,13 @@
  *
  * ## Precision (mt#2864 false-positive concern)
  *
- * Each shape below is deliberately shaped to a vendor-DOCUMENTED, fixed-
- * format credential sigil (a distinctive prefix plus a minimum-length,
- * fixed-charset body) rather than a loose substring match — the standard
- * precision technique used by gitleaks/TruffleHog/GitHub secret scanning.
- * A short or loosely-shaped match (e.g. a variable merely named `sk-thing`)
- * will NOT match; only strings that plausibly ARE a live credential of that
- * shape do. Each entry documents its own precision basis inline.
+ * Each shape below is anchored on a structure rather than a loose substring:
+ * mostly a distinctive prefix plus a minimum-length, fixed-charset body, taken
+ * from a provider's documentation or a secret scanner's rule. A Railway token
+ * has no structure of its own, so it is matched only by the name written in
+ * front of it. A short or loosely-shaped match (e.g. a variable merely named
+ * `sk-thing`) will NOT match. Each entry documents its own precision basis
+ * inline, including where a length floor is this file's own choice.
  *
  * @see mt#2763 — this file
  * @see mt#2864 — sweep that raised the false-positive precision concern
@@ -166,13 +166,17 @@ const sigilRegex = (sigil: string, rest: string): RegExp =>
 // ── Railway tokens (mt#6406) ───────────────────────────────────────────────
 //
 // A Railway token is a bare UUID, the same shape as every task, ask and conversation id. It is
-// matched only as the value of one of the two variables Railway's tools read.
+// matched only as the value of one of the two variables, or of the project-token header
+// `Project-Access-Token`. An account token sent as `Authorization: Bearer` is matched by the
+// bearer-token shape.
 
 /** A quote, also written with a backslash as in JSON inside JSON. */
 const OPTIONAL_QUOTE = String.raw`(?:\\?["'])?`;
+/** Header names are case-insensitive. These are the three spellings in use. */
+const RAILWAY_TOKEN_HEADER = `(?:Project-Access-Token|project-access-token|PROJECT-ACCESS-TOKEN)`;
 const AFTER_RAILWAY_TOKEN_NAME =
-  String.raw`(?<=RAILWAY_(?:API_)?TOKEN${OPTIONAL_QUOTE}[ \t]{0,3}[=:][ \t]{0,3}` +
-  String.raw`${OPTIONAL_QUOTE})`;
+  String.raw`(?<=(?:RAILWAY_(?:API_)?TOKEN|${RAILWAY_TOKEN_HEADER})${OPTIONAL_QUOTE}` +
+  String.raw`[ \t]{0,3}[=:][ \t]{0,3}${OPTIONAL_QUOTE})`;
 const UUID = String.raw`[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}`;
 
 /**
@@ -252,20 +256,47 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
   },
   {
     name: "google-auth-key",
-    // Source for the prefix: reports on Google's developer forum and a third-party article, not
-    // Google's documentation, which names the key type without its format. The 30-character floor
-    // is this file's own choice: from memory, not verified.
-    regex: sigilRegex(String.raw`AQ\.Ab`, String.raw`[A-Za-z0-9_-]{30,}`),
+    // Source: Google's scanner Veles (google/osv-scalibr, `veles/secrets/gcpexpressmode`:
+    // `AQ\.Ab8R[a-zA-Z0-9_-]{46}`). A longer body is taken whole. That AI Studio's newer "auth
+    // keys" are this same format is inferred, not verified.
+    regex: sigilRegex(String.raw`AQ\.Ab8R`, String.raw`[A-Za-z0-9_-]{46,}`),
     precisionBasis:
-      "The newer Google AI Studio keys start `AQ.Ab`. The dot inside the prefix and 30 further " +
-      "unbroken characters do not occur in prose or in identifiers.",
+      "The `AQ.Ab8R` prefix and at least 46 key characters, the shape of Google's own scanner.",
+  },
+  {
+    name: "google-oauth-access-token",
+    // Source: Veles, `veles/secrets/gcpoauth2access`: `\bya29\.[a-zA-Z0-9_-]{10,500}`. The upper
+    // bound is left out, so that no tail stays behind.
+    regex: sigilRegex(String.raw`ya29\.`, String.raw`[A-Za-z0-9_-]{10,}`),
+    precisionBasis: "`ya29.` at the start of a word and at least 10 token characters.",
+  },
+  {
+    name: "atlassian-api-token",
+    // Source: gitleaks rule generator `atlassian.go` (`ATATT3[A-Za-z0-9_\-=]{186}`). Confluence
+    // knowledge bases can hold one. The older 24-character tokens have no prefix and are not found.
+    regex: sigilRegex("ATATT3", String.raw`[A-Za-z0-9_\-=]{186,}`),
+    precisionBasis: "A fixed prefix and at least 186 token characters.",
+  },
+  {
+    name: "gitlab-token",
+    // Source: gitleaks rule generator `gitlab.go`, rules `gitlab-pat` (`glpat-[\w-]{20}`) and
+    // `gitlab-pat-routable`, which ends in `.` and nine lower-case letters or digits.
+    regex: sigilRegex("glpat-", String.raw`[A-Za-z0-9_-]{20,}(?:\.[0-9a-z]{9})?`),
+    precisionBasis: "`glpat-` at the start of a word and at least 20 token characters.",
+  },
+  {
+    name: "bitbucket-app-password",
+    // Source for the prefix and characters: TruffleHog `bitbucketapppassword` (`ATBB...`, only
+    // beside a user name). The 20-character floor, in place of the user name, is this file's own.
+    regex: sigilRegex("ATBB", String.raw`[A-Za-z0-9_=.-]{20,}`),
+    precisionBasis: "`ATBB` at the start of a word and at least 20 further characters.",
   },
   {
     name: "supabase-access-token",
-    // Sources: the Supabase CLI's `AccessTokenPattern` (v2.20.3, `^sbp_(oauth_)?[a-f0-9]{40}$`)
-    // and TruffleHog's `supabasetoken` (`sbp_[a-z0-9]{40}`). Supabase's access-token page says a
-    // scoped token starts `sbp_fc` and gives no format, so the body is wider than both.
-    regex: sigilRegex("sbp_", String.raw`(?:oauth_)?[A-Za-z0-9]{32,}`),
+    // Sources: the Supabase CLI's `AccessTokenPattern` (`^sbp_(oauth_|v0_)?[a-f0-9]{40}$`, commit
+    // e4cc29c) and TruffleHog's `supabasetoken` (`sbp_[a-z0-9]{40}`). Supabase's access-token page
+    // says a scoped token starts `sbp_fc` and gives no format, so the body is wider than both.
+    regex: sigilRegex("sbp_", String.raw`(?:oauth_|v0_)?[A-Za-z0-9]{32,}`),
     precisionBasis:
       "`sbp_` at the start of a word and at least 32 letters and digits with no `_` between " +
       "them, so a snake_case name does not match.",
@@ -282,14 +313,15 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
     name: "notion-token",
     // Sources: gitleaks rule `notion-api-token` (`ntn_`, 11 digits, 35 letters and digits) and,
     // for the older form, TruffleHog's `notion` detector (`\bsecret_[A-Za-z0-9]{43}\b`).
-    // `_` in front excludes the older form, so that `client_secret_…` is not read as one.
+    // A letter or digit then `_` in front excludes the older form, so that `client_secret_…` and
+    // `sb_secret_…` are not read as one. A longer body is taken whole, so glued text cannot hide it.
     regex: new RegExp(
       `${wordStart("ntn_")}ntn_[0-9]{11}[A-Za-z0-9]{35}|` +
-        `(?<!_)${wordStart("secret_")}secret_[A-Za-z0-9]{43}(?![A-Za-z0-9_])`,
+        `(?<![A-Za-z0-9]_)${wordStart("secret_")}secret_[A-Za-z0-9]{43,}`,
       "g"
     ),
     precisionBasis:
-      "Both Notion token forms have a fixed prefix and a fixed length, taken from scanner rules.",
+      "Both Notion token forms have a fixed prefix and at least a fixed length, from scanner rules.",
   },
   {
     name: "braintrust-service-token",
@@ -303,22 +335,27 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
     name: "telegram-bot-token",
     // Source: gitleaks rule generator `telegram.go` (`[0-9]{5,16}:(?-i:A)[a-z0-9_\-]{34}`,
     // case-insensitive). gitleaks also asks for "telegr" nearby; a stored transcript need not
-    // hold that word. No word start: in the API address the number follows `bot`.
-    regex: /(?<![0-9])[0-9]{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g,
+    // hold that word. No word start: in the API address the number follows `bot`. No end
+    // condition: text glued to a token is taken with it rather than hiding it.
+    regex: /(?<![0-9])[0-9]{5,16}:A[A-Za-z0-9_-]{34,}/g,
     precisionBasis:
-      "A number, a colon, then exactly 35 characters of which the first is `A`. A time stamp or " +
-      "a port before a hash or a path does not have that form.",
+      "A number, a colon, then at least 35 unbroken key characters of which the first is `A`. A " +
+      "time stamp or a port before a short word does not have that form. A hyphenated name of 35 " +
+      "or more characters starting `A`, written directly after `<5+ digits>:`, would match.",
   },
   {
     name: "railway-token",
     // No scanner or provider rule: the value has no shape of its own, so this rule is this file's
-    // own. The two names are the ones this repository uses (`docs/deploy-minsky-railway.md`, the
-    // isolated test environment).
+    // own. The two variable names are the ones this repository uses
+    // (`docs/deploy-minsky-railway.md`, the isolated test environment). The header name is from
+    // Railway's API documentation.
     // The lookahead comes first so that the lookbehind is only tried where a UUID stands.
     regex: new RegExp(`(?=${UUID})${AFTER_RAILWAY_TOKEN_NAME}${UUID}`, "g"),
     precisionBasis:
-      "A UUID only as the value of `RAILWAY_TOKEN` or `RAILWAY_API_TOKEN`. A UUID anywhere else " +
-      "is an ordinary id and is left alone. A Railway token shown without the name is NOT found.",
+      "A UUID only as the value of `RAILWAY_TOKEN`, `RAILWAY_API_TOKEN` or the " +
+      "`Project-Access-Token` header. A UUID anywhere else is an ordinary id and is left alone. " +
+      "A Railway token written alone or under another name (a YAML `apiToken:`) is NOT found; " +
+      "after `Bearer` it is the bearer-token shape that finds it.",
   },
   {
     name: "slack-token",
@@ -389,8 +426,7 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
       "`:`. The rest of it stays, so that a path and the surrounding JSON stay as they are.",
   },
   {
-    // LAST deliberately: every shape above is anchored on a vendor sigil that identifies the
-    // token's ISSUER, so each is more specific than this one and must win first. A GitHub or
+    // LAST deliberately: each shape above is narrower than this one and must win first. A GitHub or
     // OpenAI token presented as a bearer is redacted by its own shape, leaving
     // `Bearer [REDACTED:...]` — which this regex then cannot match, because `[` is outside
     // RFC 6750's charset. That is the same single-pass property the file docblock above
@@ -409,8 +445,8 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
       "must redact. The `i` flag does not widen the body, whose class already spans both cases. " +
       "The anchor is the `Bearer` auth-scheme keyword and the body is RFC 6750 §2.1's " +
       "`b64token` charset (ALPHA / DIGIT / '-' / '.' / '_' / '~' / '+' / '/' with optional " +
-      "'=' padding) — a spec-documented format, the same kind of external anchor the eight " +
-      "shapes above rest on, rather than an entropy or length heuristic over free text. The " +
+      "'=' padding) — a spec-documented format, an anchor from outside this file, rather than " +
+      "an entropy or length heuristic over free text. The " +
       "20-char floor mirrors the openai-style-secret-key entry's and excludes a bare mention " +
       "of the scheme with no token attached. Deliberately NOT a general high-entropy matcher: " +
       "mem#634 measured a 91% value-grain false-positive rate for the unanchored `sk-` " +
