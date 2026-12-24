@@ -291,7 +291,7 @@ describe("simulateMergeImpl — the caller's git hooks (mt#6353)", () => {
     expect(conflicts.map((file) => file.path)).toEqual([SHARED_FILE]);
   });
 
-  it("names the changed file when git refuses the trial merge without a conflict", async () => {
+  it("says the prediction could not run when git refuses the trial merge without a conflict", async () => {
     const { session, workspace } = repos;
     await writeCommit(workspace, SHARED_FILE, "upstream\n", "upstream edit");
     git(workspace, "push", "origin", "main");
@@ -300,7 +300,9 @@ describe("simulateMergeImpl — the caller's git hooks (mt#6353)", () => {
     const prediction = simulateMergeImpl(session, TARGET, TASK_BRANCH, {
       tempRoot: rootDir,
       exec: async (command, options) => {
-        const result = await execAsync(command, options);
+        // The assertion below reads git's own message, which is translated in other locales.
+        const env = { ...process.env, LC_ALL: "C" };
+        const result = await execAsync(command, { ...options, env });
         if (command.includes("worktree add")) {
           const [name] = (await readdir(rootDir)).filter((n) => n.startsWith("minsky-merge-"));
           await writeFile(join(rootDir, name ?? "missing", SHARED_FILE), "changed meanwhile\n");
@@ -309,7 +311,16 @@ describe("simulateMergeImpl — the caller's git hooks (mt#6353)", () => {
       },
     });
 
-    await expect(prediction).rejects.toThrow(
+    const failure = await prediction.catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    if (!(failure instanceof Error)) throw new Error("the prediction did not reject");
+    // The caller's own words come first: git's advice must not stand alone as the message.
+    expect(failure.message).toMatch(
+      /^The merge prediction could not run in its temporary worktree\. The caller's workspace was not changed\./
+    );
+    expect(failure.cause).toBeInstanceOf(Error);
+    expect(String(failure.cause)).toMatch(
       /local changes to the following files would be overwritten by merge:\s+README\.md/
     );
   });

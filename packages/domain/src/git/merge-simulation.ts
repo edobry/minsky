@@ -39,7 +39,8 @@ async function removeSimulation(
 ): Promise<void> {
   if (!added) {
     // Git may have failed before registering the worktree, or removed it
-    // itself. A late failure (e.g. post-checkout) can leave it populated.
+    // itself. A late failure (e.g. a timeout during the checkout) can leave it
+    // populated.
     try {
       await rmdir(path);
       return;
@@ -95,7 +96,18 @@ export async function simulateMergeImpl(
       // Git reports unresolved conflicts with exit 1. An execution error
       // (e.g. a timeout) must not be mistaken for a clean prediction.
       const failure = classifyExecFailure(error);
-      if (failure.kind !== "exit" || failure.exitCode !== 1) throw error;
+      // A timeout or signal is thrown as it is: wrapping it would hide from
+      // classifyExecFailure how the command ended.
+      if (failure.kind !== "exit") throw error;
+      // Any other exit is git refusing to merge. Its advice (commit or stash)
+      // is about the disposable worktree, so say that before quoting it.
+      if (failure.exitCode !== 1) {
+        throw new Error(
+          "The merge prediction could not run in its temporary worktree. " +
+            `The caller's workspace was not changed. Git said: ${getErrorMessage(error)}`,
+          { cause: error }
+        );
+      }
       result = { conflicts: await analyze(path) };
     }
   } catch (error) {
