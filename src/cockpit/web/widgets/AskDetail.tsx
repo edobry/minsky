@@ -328,6 +328,21 @@ export function mayHaveBeenRecorded(error: unknown): boolean {
 /** What the status line says while an answer is on the wire. */
 export const SAVING_ANSWER_WORDS = "Saving your response…";
 
+/**
+ * The terminal command that answers an ask in words, with the ask's own id in
+ * it. The id is quoted so that the `#` of a short id is never read by a shell
+ * as the start of a comment.
+ */
+function RespondCommand({ ask }: { ask: Pick<AskItem, "id" | "shortId"> }) {
+  return (
+    <code className="mt-1 block font-mono not-italic [overflow-wrap:anywhere]">
+      minsky tools asks respond &apos;{ask.shortId ?? ask.id}&apos;{" "}
+      {/* Kept in one piece: a line could otherwise break right after the two hyphens. */}
+      <span className="whitespace-nowrap">--message</span> &quot;your answer&quot;
+    </code>
+  );
+}
+
 /** A failed answer in words, one wording for the detail page and the list. */
 export function AskActionFailure({ error, className }: { error: unknown; className?: string }) {
   return (
@@ -619,10 +634,11 @@ export function AskDetail(props: AskDetailProps) {
    */
   const appGrantRequest = readAppGrantRequest(ask);
 
+  // An empty list of options is the same as none: an approval or a review then
+  // gets the two default answers, as it does in the Asks list.
+  const hasOwnOptions = ask.options !== undefined && ask.options.length > 0;
   const hasOptions =
-    (ask.options && ask.options.length > 0) ||
-    ask.kind === "authorization.approve" ||
-    ask.kind === "quality.review";
+    hasOwnOptions || ask.kind === "authorization.approve" || ask.kind === "quality.review";
 
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const defaultLabels = defaultOptionLabels(ask.kind);
@@ -634,7 +650,7 @@ export function AskDetail(props: AskDetailProps) {
     ? 0
     : appGrantRequest
       ? 0
-      : ask.options
+      : ask.options && hasOwnOptions
         ? Math.min(ask.options.length, letters.length)
         : hasOptions
           ? 2
@@ -816,7 +832,7 @@ export function AskDetail(props: AskDetailProps) {
               </div>
             )}
 
-            {!ask.options && ask.kind === "authorization.approve" && !credentialRequest && (
+            {!hasOwnOptions && ask.kind === "authorization.approve" && !credentialRequest && (
               <div className="text-sm text-muted-foreground">
                 <p>
                   A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
@@ -854,7 +870,7 @@ export function AskDetail(props: AskDetailProps) {
                 onDecline={() => actions.onResolve(ask, "B")}
               />
             )}
-            {!ask.options && ask.kind === "quality.review" && (
+            {!hasOwnOptions && ask.kind === "quality.review" && (
               <div className="text-sm text-muted-foreground">
                 <p>
                   A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
@@ -906,8 +922,8 @@ export function AskDetail(props: AskDetailProps) {
         {!hasOptions && actions && (
           <>
             <p data-testid="ask-no-options" className="pt-2 text-xs italic text-muted-foreground">
-              No response options — answer in words with{" "}
-              <code className="whitespace-nowrap font-mono not-italic">minsky asks respond</code>.
+              No response options — answer in words from a terminal:
+              <RespondCommand ask={ask} />
             </p>
             <AskActionStatus acting={actions.acting} error={actions.actionError} />
           </>

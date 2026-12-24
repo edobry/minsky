@@ -708,13 +708,40 @@ describe("AskDetail offers no Defer and no Escalate (mt#6158)", () => {
 
   test("a question without options says how to answer it, and names no button", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
-    renderAsk(baseAsk({ state: "routed" }));
+    renderAsk(baseAsk({ state: "routed", shortId: "ask#9102" }));
 
     const note = screen.getByTestId("ask-no-options");
-    expect(note.textContent).toContain("minsky asks respond");
+    // The command as the CLI mounts it (under `tools`), with this ask's id.
+    expect(note.textContent).toContain(
+      "minsky tools asks respond 'ask#9102' --message \"your answer\""
+    );
     expect(note.textContent).not.toMatch(/defer|escalat/i);
     // The words stand alone: no row of answers, and no button inside them.
     expect(screen.queryByTestId("ask-answer-row")).toBeNull();
     expect(note.querySelectorAll("button").length).toBe(0);
   });
+
+  test("a question with no short id is named by its full id in the command", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    renderAsk(baseAsk({ state: "routed" }));
+
+    expect(screen.getByTestId("ask-no-options").textContent).toContain(
+      "minsky tools asks respond 'ask-1'"
+    );
+  });
+
+  // With the two buttons gone, a review whose stored list of options is empty
+  // would show no control and no words at all. It gets the two default
+  // answers, as it does in the Asks list.
+  test.each<AskItem["kind"]>(["quality.review", "authorization.approve"])(
+    "a %s question with an empty list of options still offers its two answers",
+    (kind) => {
+      global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+      renderAsk(baseAsk({ state: "routed", kind, options: [] }));
+
+      const row = screen.getByTestId("ask-answer-row");
+      expect(row.querySelectorAll('input[type="radio"]').length).toBe(2);
+      expect(screen.queryByTestId("ask-no-options")).toBeNull();
+    }
+  );
 });

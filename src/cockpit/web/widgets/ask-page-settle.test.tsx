@@ -22,7 +22,9 @@ const ASK_ID = "0a1b2c3d-0000-0000-0000-000000000000";
 const PENDING_ASK = {
   id: ASK_ID,
   kind: "coordination.notify",
-  state: "routed",
+  // The state and target the resolve route accepts an answer for.
+  state: "suspended",
+  routingTarget: "operator",
   title: "Settle-convention fixture ask",
   question: "Does the settle convention close the tab?",
   options: [
@@ -73,7 +75,7 @@ describe("AskPage settle convention (mt#2410)", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
-      if (url.includes(`/api/asks/${ASK_ID}/resolve`)) {
+      if (url.endsWith(`/api/asks/${ASK_ID}/resolve`) && init?.method === "POST") {
         return new Response("{}", { status: 200 });
       }
       /** Per-id deeplink resolution path (mt#2669). */
