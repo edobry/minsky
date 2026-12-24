@@ -56,6 +56,13 @@ async function hold(){
  }
  process.exit(2);
 }
+if(argv[0]==="--version"){
+ assert.deepEqual(argv,["--version"]);
+ const version=(await Bun.file(h+"/version").text()).trim();
+ if(version==="fail")process.exit(3);
+ console.log(version+" (Claude Code)");
+ process.exit(0);
+}
 if(argv[0]==="auth"){
  if(mode==="hold-auth")await hold();
  if(mode==="signout"||mode==="manual"){
@@ -85,7 +92,12 @@ console.error("fixture-private");
 console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,num_turns:mode==="model"?1:0,total_cost_usd:0,modelUsage:{},usage:{input_tokens:0,output_tokens:0},duration_api_ms:0,local_command:"usage",result:"fixture-private"}));
 FAKE
 chmod 700 "$bin"
-pin=$(stat -Lf '%d-%i-%z-%m' "$bin")
+# The client as enrolled, to put back after the steps that change the file, and the version
+# the fixture reports for --version ("fail" makes that read end abnormally).
+cp "$bin" "$root/pristine"
+echo 2.1.353 >"$root/version"
+fingerprint() { stat -Lf '%d-%i-%z-%m' "$bin"; }
+pin=$(fingerprint)
 printf '{"enabled":true,"pin":["%s","%s","2.1.353"]}\n' "$bin" "$pin" > "$state/ops.json"
 account=abcdabcd-0000-4000-8000-00000000ffff
 seed() {
@@ -103,10 +115,14 @@ run() {
   return "$code"
 }
 act() { run "$tool" "$@"; }
+# Ops reads its setting once, at its start: every tick names the client as first enrolled.
 tick() { act --tick "$bin" "$pin" 2.1.353; }
 # The command must be refused. A refusal that was accepted names the command.
 refused() { if "$@"; then fail "accepted, expected a refusal: $*"; fi; }
 ledger_is() { jq -e "$@" "$ledger" >/dev/null || fail "ledger is not: $*"; }
+setting_is() { jq -e "$@" "$state/ops.json" >/dev/null || fail "Ops setting is not: $*"; }
+record_is() { jq -e "$@" "$state/claude-client.json" >/dev/null || fail "client record is not: $*"; }
+last_output_is() { tail -n 1 "$root/out" | jq -e "$1" >/dev/null || fail "last helper output is not: $1"; }
 answer_is() { echo "$1" | jq -e "$2" >/dev/null || fail "request answered $1, expected: $2"; }
 launches() { wc -l < "$root/launches" | tr -d ' '; }
 expect_launches() {
@@ -126,7 +142,7 @@ reset_fixture() {
   # verified --diagnose before --rearm (covered in scripts/refresh-claude-usage.test.ts).
   if test -f "$ledger";then jq '.halted=null' "$ledger" >"$root/new";mv "$root/new" "$ledger";fi
   act --rearm
-  jq '.attempts=[] | .observedAt=0 | .failures=0 | del(.timeouts)' "$ledger" >"$root/new"
+  jq '.attempts=[] | .observedAt=0 | .failures=0' "$ledger" >"$root/new"
   mv "$root/new" "$ledger"
   echo "$1" >"$root/mode"
 }
@@ -322,7 +338,7 @@ tick
 ledger_is '.halted==null and .gate=="wait" and (.attempts|length)==1'
 expect_count 10
 echo "PASS rearm after auth halt preserves previous reservation and cadence"
-step="changed enrollment pin halts the checks"
+step="Ops setting that names another file halts the checks"
 reset_fixture normal
 jq '.pin[1]="1-2-3-4"' "$state/ops.json" > "$root/new"
 cp "$state/ops.json" "$root/old"
@@ -332,29 +348,84 @@ ledger_is '.halted=="client-changed"'
 mv "$root/old" "$state/ops.json"
 refused act --enable
 act --rearm
-step="changed client binary halts the checks"
-echo '# changed' >> "$bin"
-refused tick
-ledger_is '.halted=="client-changed"'
-act --status
 expect_count 10
+echo "PASS unadvanced cache, lost auth, inference, malformed and oversized output, account switch, first and third silent timeout, changed setting"
+
+# The file behind the enrolled path changes, as it does when Claude Code updates itself. The pass
+# that sees the change only reads the new file's version. It never runs a usage command with it.
+step="updated client with an accepted version is recorded without a usage call"
+echo 2.1.400 >"$root/version"
+echo '// updated' >> "$bin"
+updated=$(fingerprint)
+before=$(launches)
+tick
+expect_launches "$((before + 1))"
+expect_count 10
+ledger_is --arg p "$updated" '.halted==null and .pin[1]==$p and .pin[2]=="2.1.400" and (has("unsettled")|not)'
+setting_is --arg p "$updated" '.pin[1]==$p and .pin[2]=="2.1.400"'
+record_is '.supported and .version=="2.1.400" and .previousVersion=="2.1.353"'
+step="the pass after an accepted update refreshes with the updated client"
+tick
+expect_count 11
+ledger_is '.halted==null and .outcome=="refreshed" and (.attempts|length)==1'
+step="updated client outside the accepted versions halts the checks by name"
+echo 3.0.0 >"$root/version"
+echo '// updated again' >> "$bin"
+before=$(launches)
+refused tick
+expect_launches "$((before + 1))"
+ledger_is '.halted=="unsupported-version" and .pin[2]=="2.1.400"'
+record_is '(.supported|not) and .version=="3.0.0"'
+act --status
+last_output_is '.unsupported.version=="3.0.0"'
+refused act --enable
+step="rebind to an accepted client keeps the halt until rearm"
+echo 2.1.401 >"$root/version"
+echo '// accepted again' >> "$bin"
+rebound=$(fingerprint)
+act --rebind "$bin"
+last_output_is '.result=="preview" and .client.to=="2.1.401" and .path=="same"'
+ledger_is '.halted=="unsupported-version" and .pin[2]=="2.1.400"'
+act --rebind "$bin" --execute
+last_output_is '.result=="rebound" and .halted=="unsupported-version"'
+ledger_is --arg p "$rebound" '.halted=="unsupported-version" and .pin[1]==$p and .pin[2]=="2.1.401"'
+setting_is --arg p "$rebound" '.pin[1]==$p and .pin[2]=="2.1.401"'
+act --rearm
+tick
+ledger_is '.halted==null and .gate=="wait" and (.attempts|length)==1'
+expect_count 11
+step="changed client whose version read fails is tried again, and the third pass in a row halts"
+echo fail >"$root/version"
+echo '// changed once more' >> "$bin"
+before=$(launches)
+tick
+ledger_is '.halted==null and .unsettled==1'
+tick
+ledger_is '.halted==null and .unsettled==2'
+refused tick
+ledger_is '.halted=="client-changed" and .pin[2]=="2.1.401"'
+expect_launches "$((before + 3))"
+act --status
+expect_count 11
 step="helper output is redacted"
 if grep -Eq "fixture-private|$account|$root" "$root/out";then fail "helper output carries the fixture account, path or provider text";fi
-echo "PASS unadvanced cache, lost auth, inference, malformed and oversized output, account switch, first and third silent timeout, changed binary, redaction"
+echo "PASS client update: accepted version recorded then used, unsupported version halted until rebind and rearm, third unsettled read halts, redaction"
 
-# The block above deliberately modified the fixture client. Restore it and enroll its new pin.
+# The blocks above deliberately modified the fixture client. Restore it and enroll its new pin.
 step="rearm refuses a changed client pin"
-sed '$d' "$bin" >"$root/restored"
+cp "$root/pristine" "$root/restored"
 chmod 700 "$root/restored"
 mv "$root/restored" "$bin"
-pin=$(stat -Lf '%d-%i-%z-%m' "$bin")
+echo 2.1.353 >"$root/version"
+pin=$(fingerprint)
 printf '{"enabled":true,"pin":["%s","%s","2.1.353"]}\n' "$bin" "$pin" > "$state/ops.json"
 # Rearm keeps the ledger's pin and refuses a different one; first prove that, then
 # re-pin the disposable ledger as fixture setup (not an operator recovery path).
 seed 4000
 jq '.halted=null' "$ledger" >"$root/new";mv "$root/new" "$ledger"
 if act --rearm;then fail "rearm adopted a different client pin";fi
-jq --arg p "$pin" '.pin[1]=$p' "$ledger" >"$root/new";mv "$root/new" "$ledger"
+last_output_is '.result=="binding-mismatch"'
+jq --arg p "$pin" '.pin[1]=$p | .pin[2]="2.1.353"' "$ledger" >"$root/new";mv "$root/new" "$ledger"
 echo "PASS rearm refuses a changed client pin"
 # Explicit local request: same protected path, no CAPACITY_OPS, no caller-supplied identity.
 request() { env -i HOME="$root" PATH="$PATH" ANTHROPIC_API_KEY=fixture-private bun --no-env-file "$tool" --request "$@"; }
@@ -403,7 +474,9 @@ step="request while a client is in flight"
 reset_fixture hold-usage
 rm -f "$root/child" "$root/release"
 before=$(launches)
-request >"$root/held" &
+# Once released, the held client exits without an answer. What the held request prints
+# about that goes with the helper output, so a passing run shows only PASS lines.
+request >"$root/held" 2>>"$root/out" &
 holder=$!
 for i in {1..80};do if test -s "$root/child";then break;fi;sleep .05;done
 test -s "$root/child" || fail "the fixture client never started"
