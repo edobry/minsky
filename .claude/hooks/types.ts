@@ -1581,7 +1581,7 @@ export function resolveGitDir(repoDir: string, fs: MergeDetectFs = DEFAULT_FS): 
  * consumer runs against a pseudo-root). Invalid candidates are skipped and
  * the walk continues upward.
  */
-function isRepoRootCandidate(dir: string, fs: MergeDetectFs): boolean {
+export function isRepoRootCandidate(dir: string, fs: MergeDetectFs = DEFAULT_FS): boolean {
   const dotGit = join(dir, ".git");
   if (!fs.existsSync(dotGit)) {
     return false;

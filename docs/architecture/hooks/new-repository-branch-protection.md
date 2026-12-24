@@ -33,7 +33,9 @@ What the result of the call shows decides the wording.
 | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | names the new repository's address                                                                                    | "You created a GitHub repository", with `owner/name` from the address                                                            |
 | shows no address and no failure (output sent to a file or `/dev/null`, filtered by a pipe, or not passed to the hook) | "Your command creates a GitHub repository", with the name from the command, and a note that the result does not show the address |
-| holds a refusal by `gh` (`GraphQL: …`, `HTTP 4xx`, "Name already exists on this account", a missing sign-in)          | nothing                                                                                                                          |
+| holds a refusal that shows nothing was created ("Name already exists on this account", a missing `gh` or sign-in)     | nothing                                                                                                                          |
+| holds any other `gh` error (`GraphQL: …`, `HTTP 4xx`), and no matching address                                        | nothing                                                                                                                          |
+| holds any other `gh` error and the matching address (the error is taken for a later command's)                        | "You created a GitHub repository"                                                                                                |
 | reports a failure, and the creation is the whole command                                                              | nothing                                                                                                                          |
 
 A non-zero exit of a longer command is not taken for a failed creation: in a chain it is the last
@@ -70,6 +72,8 @@ The message names these, so the agent is not pushed past them:
   address the result shows are reported: the refusal cannot be tied to one of them.
 - A creation that failed with its error text hidden, inside a longer command, is reported as if it
   may have happened.
+- A creation that failed with an error that does not say so (`HTTP 4xx`, an unknown flag), in a
+  command whose result shows the same repository's address from elsewhere, is reported as made.
 - It does not check afterwards that the agent ran the command. `config doctor` reports an
   unprotected default branch for a project the next time it runs there.
 - It does not run under Codex.

@@ -536,7 +536,7 @@ function wrapperName(token: string): string {
  * keywords and braces. `stopAt` names wrapper words the caller judges as the
  * program itself (the environment check stops at `env`).
  */
-function programIndex(tokens: string[], stopAt?: ReadonlySet<string>): number {
+export function programIndex(tokens: string[], stopAt?: ReadonlySet<string>): number {
   let wrapper = "";
   let wrapperAt = -1;
   let owesDuration = false;
@@ -648,7 +648,7 @@ const READER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
 };
 
 /** Expand `{a,b}` the way the shell would, so each alternative is checked. */
-function expandBraces(path: string): string[] {
+export function expandBraces(path: string): string[] {
   const group = /\{([^{}]*,[^{}]*)\}/.exec(path);
   if (!group) return [path];
   const before = path.slice(0, group.index);
@@ -720,7 +720,7 @@ function resolveFrom(directory: string, path: string): string {
 }
 
 /** Put spaces around unquoted redirect operators, so `cat<file` tokenizes. */
-function spaceRedirects(stage: string): string {
+export function spaceRedirects(stage: string): string {
   let out = "";
   let quote: string | null = null;
   for (let i = 0; i < stage.length; i++) {
@@ -749,7 +749,7 @@ function spaceRedirects(stage: string): string {
 }
 
 /** Split a stage's tokens into arguments and the files fed to stdin. */
-function separateRedirects(tokens: string[]): { args: string[]; inputs: string[] } {
+export function separateRedirects(tokens: string[]): { args: string[]; inputs: string[] } {
   const args: string[] = [];
   const inputs: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
@@ -1777,7 +1777,7 @@ function dumpReachesTranscript(stages: string[], index: number): boolean {
 }
 
 /** The command string a `bash -c '…'` stage hands to its shell, or `null`. */
-function shellPayloadOf(program: string, tokens: string[]): string | null {
+export function shellPayloadOf(program: string, tokens: string[]): string | null {
   if (!SHELL_DASH_C_PROGRAMS.has(program)) return null;
   const flag = tokens.findIndex((t) => isDashCFlag(t));
   return (flag === -1 ? undefined : tokens[flag + 1]) ?? null;
@@ -1787,7 +1787,7 @@ function shellPayloadOf(program: string, tokens: string[]): string | null {
  * A command without its `#` comments: an unquoted `#` at the start of a word,
  * to the end of the line. `env # show all` is `env`.
  */
-function withoutComments(command: string): string {
+export function withoutComments(command: string): string {
   let out = "";
   let quote: string | null = null;
   for (let i = 0; i < command.length; i++) {
@@ -1811,7 +1811,7 @@ function withoutComments(command: string): string {
  * A command without its here-document bodies. A body is text for a file or for
  * a program's stdin, not a command, unless the program it is fed to is a shell.
  */
-function withoutHeredocBodies(command: string): string {
+export function withoutHeredocBodies(command: string): string {
   const kept: string[] = [];
   let until: string | null = null;
   for (const line of command.split("\n")) {
@@ -1820,7 +1820,7 @@ function withoutHeredocBodies(command: string): string {
       continue;
     }
     kept.push(line);
-    const opened = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(line);
+    const opened = /(?<!<)<<(?!<)-?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(line);
     const fedToShell = /(^|[\s;&|(/])(bash|sh|zsh|dash|ksh)\b[^|;&]*<</.test(line);
     if (opened && !fedToShell) until = opened[2] ?? null;
   }

@@ -363,6 +363,40 @@
       "sourceFile": "block-github-mcp-pr-writes"
     },
     {
+      "guardName": "block-live-cluster-deletion",
+      "description": "Denies a command that would delete the live local cluster or its data: `minikube delete` without another profile named, removing or stopping its containers and volumes, the backup's containers and compose project, the old database containers, and the docker prunes.",
+      "failureClasses": ["corrupt-record"],
+      "provenance": [
+        ".minsky/hooks/block-live-cluster-deletion.ts",
+        ".minsky/rules/hook-files.mdc"
+      ],
+      "stratum": "registry",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": [],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": true,
+      "undescribed": false,
+      "point": "PreToolUse",
+      "pointSource": "registry",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "deny"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["guard"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "block-live-cluster-deletion"
+    },
+    {
       "guardName": "block-nested-fork-dispatch",
       "description": "Denies an UNDECLARED nested `fork` dispatch — a subagent calling the Agent tool with `subagent_type: \"fork\"` while no live dispatch-intent declaration covers its session. A top-level fork from the main agent is unaffected.",
       "failureClasses": ["wrong-workspace"],
