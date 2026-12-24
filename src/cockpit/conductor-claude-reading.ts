@@ -77,6 +77,12 @@ import {
 import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
 import { foldPromotions, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import { createFileResetLedger } from "@minsky/domain/capacity/reset-ledger";
+import { fileResetOfferLookup } from "@minsky/domain/capacity/reset-offer-assessment";
+import {
+  storedResetOffers,
+  type ResetOfferLookup,
+  type ResetOfferReport,
+} from "@minsky/domain/capacity/reset-offer-reading";
 import { readMarkerOutcome } from "../commands/ops/conductor-marker";
 import { readClaudeVersion, refreshPolicyOf } from "../adapters/shared/commands/capacity";
 import { log } from "../utils/logger";
@@ -170,6 +176,8 @@ export type ClaudeReadingResult =
       reading: ClaudeReading;
       automaticChecks: ConductorAutomaticChecks;
       notice?: ConductorPromotionNotice;
+      /** The stored reading of unused limit resets, with its age. Absent when not looked for. */
+      resetOffers?: ResetOfferReport;
     }
   | { status: "unavailable"; reason: ConductorUnavailableReason };
 
@@ -402,8 +410,26 @@ async function withNotice(
   }
 }
 
+/**
+ * Adds the stored reading of unused limit resets to an `ok` result. A store that cannot be read
+ * is reported inside it and changes nothing else.
+ */
+async function withResetOffers(
+  result: ClaudeReadingResult,
+  assessment: ProviderAssessment,
+  lookup: ResetOfferLookup | undefined
+): Promise<ClaudeReadingResult> {
+  if (result.status !== "ok" || assessment.kind !== "assessment") return result;
+  const accountBinding = assessment.resets?.accountBinding;
+  if (lookup === undefined || accountBinding === undefined) return result;
+  const resetOffers = await storedResetOffers(lookup, accountBinding, assessment.assessedAt);
+  return { ...result, resetOffers };
+}
+
 export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
   readonly assess: () => Promise<ProviderAssessment>;
+  /** The stored readings of unused limit resets. Absent = none is reported. */
+  readonly resetOffers?: ResetOfferLookup;
   /** What to raise for the assessed account. Absent = no notice is looked for. */
   readonly promotionNotice?: (accountBinding: string) => Promise<PromotionNotice | null>;
   /** How long the reading waits for `promotionNotice`; shorter in tests. */
@@ -446,7 +472,8 @@ export function createConductorClaudeReadingHandler(deps: ConductorClaudeReading
     }
     try {
       const assessment = await deps.assess();
-      const result = await withNotice(projectClaudeReading(assessment), assessment, deps);
+      const noticed = await withNotice(projectClaudeReading(assessment), assessment, deps);
+      const result = await withResetOffers(noticed, assessment, deps.resetOffers);
       res.status(result.status === "ok" ? 200 : 503);
       res.json(result);
     } catch (err) {
@@ -467,7 +494,10 @@ export function mountConductorClaudeReadingRoute(
   const handler = createConductorClaudeReadingHandler({
     ...deps,
     // An injected assessment never mixes with this machine's own notice.
-    ...(deps.assess === undefined && { promotionNotice: livePromotionNotice }),
+    ...(deps.assess === undefined && {
+      promotionNotice: livePromotionNotice,
+      resetOffers: fileResetOfferLookup(defaultCapacityStateDir()),
+    }),
     assess: deps.assess ?? liveClaudeAssessment,
   });
   app.post(CONDUCTOR_CLAUDE_READING_PATH, (req, res) => {
