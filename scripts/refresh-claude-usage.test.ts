@@ -1369,18 +1369,36 @@ const SHORT_READ_MS = 500;
 function shortPass(pin: string[]): Run {
   return run(["--tick", ...pin], { ops: true, usageMs: SHORT_READ_MS });
 }
+/**
+ * How many clients the checker started in this HOME, by its own record: it arms one deadline for
+ * each start, in its own process and before it waits for that client. The `launches` file cannot
+ * count a pass that ends its client early, because the client writes that line itself and one
+ * that is slow to start is ended first.
+ *
+ * This counts every timer the checker's process arms. It is the number of starts while the
+ * deadline in `launch` is the checker's only timer (see `checker`), and only for runs without an
+ * exit grace, which can arm a second deadline for one client. A client started without that
+ * deadline is not counted here: the `launches` file shows it.
+ */
+function clientStarts(): number {
+  return timers().length;
+}
 
 describe("a changed program whose version read settles nothing", () => {
   test.each([
-    { name: "no answer in time", mode: SLOW_VERSION },
-    { name: "an abnormal end", mode: "version-crash" },
-  ])("$name ends the pass, and only the third in a row stops the checks", ({ mode }) => {
+    // A client that gives no answer is ended by the checker, perhaps before it wrote its
+    // `launches` line: none of the three lines is certain.
+    { name: "no answer in time", mode: SLOW_VERSION, pass: shortPass, certainLines: 0 },
+    // A client that ends by itself needs no short wait. With the usual one each of the three
+    // runs and writes its line, so the abnormal end is what the checker met, not a wait cut short.
+    { name: "an abnormal end", mode: "version-crash", pass: scheduled, certainLines: 3 },
+  ])("$name ends the pass, and only the third in a row stops the checks", (row) => {
     const started = useLinkedClient();
     updateClient(NEWER);
-    setMode(mode);
+    setMode(row.mode);
     for (const unsettled of [1, 2]) {
       // The pass ends without a stop, and neither record takes the program.
-      expect(shortPass(started).code).toBe(0);
+      expect(row.pass(started).code).toBe(0);
       expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled });
       expect(ledger()).not.toHaveProperty("clientPid");
       expect(pinArgs()).toEqual(started);
@@ -1391,8 +1409,14 @@ describe("a changed program whose version read settles nothing", () => {
       client: { version: LOWEST, unsettledReads: 2 },
     });
     noLeaks(status.out);
-    expect(shortPass(started).code).toBe(1);
-    expect(launches()).toBe(3);
+    expect(row.pass(started).code).toBe(1);
+    // One version read in each of the three passes, counted where the checker starts them.
+    expect(clientStarts()).toBe(3);
+    // A client that the checker ended before it wrote its line is missing from `launches`. So
+    // that file shows that nothing ran besides those three, and that each client which was not
+    // ended early did run.
+    expect(launches()).toBeLessThanOrEqual(3);
+    expect(launches()).toBeGreaterThanOrEqual(row.certainLines);
     expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
     expect(ledger()).not.toHaveProperty("unsettled");
     expect(pinArgs()).toEqual(started);
@@ -1404,6 +1428,12 @@ describe("a changed program whose version read settles nothing", () => {
     setMode(SLOW_VERSION);
     expect(shortPass(started).code).toBe(0);
     expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
+    // The slow pass started one client and ended it. Whether that client had written its
+    // `launches` line by then depends on how fast it started, so the line count is taken here
+    // and only what the later passes add to it is exact.
+    expect(clientStarts()).toBe(1);
+    const ranInSlowPass = launches();
+    expect(ranInSlowPass).toBeLessThanOrEqual(1);
     setMode("normal");
     expect(scheduled(started).code).toBe(0);
     expect(pinArgs()[2]).toBe(NEWER);
@@ -1412,7 +1442,9 @@ describe("a changed program whose version read settles nothing", () => {
     expect(scheduled(started).code).toBe(0);
     expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
     // Two version reads, then the sign-in check and the usage command.
-    expect(launches()).toBe(4);
+    expect(clientStarts()).toBe(4);
+    // The three clients after the slow read ran to their end, so each wrote its line.
+    expect(launches() - ranInSlowPass).toBe(3);
   });
 
   test("an install that changes again while its version is read is read again next pass", () => {
