@@ -1,6 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { TimeoutError, withTimeout } from "./with-timeout";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
+
+/** Bun has these, and the installed version of its types does not know them yet. */
+const timers = jest as typeof jest & {
+  useFakeTimers(): void;
+  useRealTimers(): void;
+  getTimerCount(): number;
+};
 
 describe("withTimeout", () => {
   test("returns the inner promise's resolved value when it completes before the timeout", async () => {
@@ -101,18 +108,22 @@ describe("withTimeout", () => {
   });
 
   test("clears the timer when inner resolves to avoid pending timer leaks", async () => {
-    // Resolves in 1ms; timeout is 10s. After resolution the timer must be
-    // cleared so the test process can exit promptly. We assert this
-    // indirectly: the test would hang for 10s if the timer weren't cleared,
-    // and bun's timeout would fail it. The 5s explicit limit catches that.
-    // Date.now() here is for elapsed-time measurement, not path generation —
-    // the no-real-fs-in-tests rule misfires on this usage.
-
-    const start = Date.now();
-    const result = await withTimeout("test.cleartimer", 10_000, async () => "done");
-    expect(result).toBe("done");
-    // eslint-disable-next-line custom/no-real-fs-in-tests
-    expect(Date.now() - start).toBeLessThan(500);
+    // A timer left behind keeps the process from exiting until it fires. The
+    // fake clock counts the timers that are still armed.
+    timers.useFakeTimers();
+    try {
+      let armedDuringCall = 0;
+      const result = await withTimeout("test.cleartimer", 10_000, async () => {
+        await Promise.resolve();
+        armedDuringCall = timers.getTimerCount();
+        return "done";
+      });
+      expect(result).toBe("done");
+      expect(armedDuringCall).toBe(1);
+      expect(timers.getTimerCount()).toBe(0);
+    } finally {
+      timers.useRealTimers();
+    }
   });
 
   test("TimeoutError.message names both the operation and the timeout in ms", () => {

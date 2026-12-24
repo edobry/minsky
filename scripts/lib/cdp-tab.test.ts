@@ -127,6 +127,7 @@ describe("openTab against a DevTools-shaped server", () => {
       failMethod?: string;
       silentMethod?: string;
       newDelayMs?: number;
+      newHeldUntil?: Promise<void>;
       debuggerUrl?: string;
       refuseUpgrade?: boolean;
     } = {}
@@ -143,6 +144,7 @@ describe("openTab against a DevTools-shaped server", () => {
         if (u.pathname === "/json/new") {
           rec.newTabUrls.push(decodeURIComponent(u.search.slice(1)));
           if (opts.newDelayMs) await Bun.sleep(opts.newDelayMs);
+          await opts.newHeldUntil;
           if (opts.newStatus) return new Response("no", { status: opts.newStatus });
           return Response.json({
             id: "T1",
@@ -224,10 +226,16 @@ describe("openTab against a DevTools-shaped server", () => {
   });
 
   it("aborts the new-tab request after newTabTimeoutMs", async () => {
-    const { cdpUrl } = startServer({ newDelayMs: 500 });
-    const started = performance.now();
-    await expect(openTab({ cdpUrl, url: "http://x/", newTabTimeoutMs: 50 })).rejects.toThrow();
-    expect(performance.now() - started).toBeLessThan(400);
+    // The server answers only after the request was given up, so nothing but the limit ends it.
+    const givenUp = Promise.withResolvers<void>();
+    const { cdpUrl } = startServer({ newHeldUntil: givenUp.promise });
+    try {
+      await expect(
+        openTab({ cdpUrl, url: "http://x/", newTabTimeoutMs: 50 })
+      ).rejects.toMatchObject({ name: "TimeoutError" });
+    } finally {
+      givenUp.resolve();
+    }
   });
 
   it("puts no deadline on the new-tab request by default", async () => {
