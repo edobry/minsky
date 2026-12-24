@@ -3,7 +3,13 @@
  * nothing connects to Postgres, and every row is made up.
  */
 import { describe, expect, test } from "bun:test";
-import { PACE_LOOK_BACK_MS, readPaceHistory } from "./pace-history";
+import {
+  EARLIER_KEPT_MS,
+  PACE_LOOK_BACK_MS,
+  readPaceHistory,
+  type KeptEarlierReadings,
+} from "./pace-history";
+import { LAST_READING_MAX_AGE_MS } from "./planning-balance";
 import { MAX_RANGE_ROWS, RECENT_WINDOW_MS, type RecentSql } from "./recent-history";
 
 const NOW = Date.UTC(2026, 2, 10, 12, 0, 0);
@@ -30,11 +36,11 @@ interface Call {
   values: unknown[];
 }
 
-/** Answers each of the three statements from its own rows; a weekly range by its start. */
+/** Answers each of the three statements from its own rows; a weekly range by its start and end. */
 function fakeSql(answers: {
   share?: readonly Record<string, unknown>[];
   recent?: readonly Record<string, unknown>[];
-  weekly?: (sinceMs: number) => readonly Record<string, unknown>[];
+  weekly?: (sinceMs: number, untilMs: number) => readonly Record<string, unknown>[];
 }) {
   const calls: Call[] = [];
   const sql: RecentSql = async (strings, ...values) => {
@@ -47,7 +53,7 @@ function fakeSql(answers: {
     calls.push({ kind, text, values });
     if (kind === "share") return answers.share ?? [];
     if (kind === "recent") return answers.recent ?? [];
-    return answers.weekly?.(values[3] as number) ?? [];
+    return answers.weekly?.(values[3] as number, values[4] as number) ?? [];
   };
   const ranges = () => calls.filter((c) => c.kind === "weekly").map((c) => c.values.slice(3, 5));
   return { sql, calls, ranges };
@@ -150,5 +156,90 @@ describe("readPaceHistory", () => {
     const history = await readPaceHistory(longAgo.sql, NATIVE, NOW, confirmedAt);
     expect(history.weekly).toHaveLength(1);
     expect(history.resetHistory).toBeNull();
+  });
+});
+
+describe("readPaceHistory with the earlier readings kept", () => {
+  const MINUTE = 60_000;
+  const confirmedAt = NOW - 14 * DAY;
+  const old = row(NOW - 10 * DAY);
+  const current = row(NOW - DAY);
+
+  test("a later read asks only for what has left the week since", async () => {
+    const later = NOW + 6 * MINUTE;
+    const weekStartLater = later - PACE_LOOK_BACK_MS;
+    const added = row(WEEK_START + MINUTE);
+    const { sql, ranges } = fakeSql({
+      weekly: (sinceMs, untilMs) =>
+        sinceMs === confirmedAt ? [old] : untilMs === weekStartLater ? [added] : [current],
+    });
+    const kept: KeptEarlierReadings = new Map();
+    const first = await readPaceHistory(sql, NATIVE, NOW, confirmedAt, kept);
+    expect(first.resetHistory).toEqual([old, current]);
+    const second = await readPaceHistory(sql, NATIVE, later, confirmedAt, kept);
+    expect(second.resetHistory).toEqual([old, added, current]);
+    expect(ranges()).toEqual([
+      [WEEK_START, NOW + 1],
+      [confirmedAt, WEEK_START],
+      [weekStartLater, later + 1],
+      // Not from the confirmation again: only the six minutes that left the week in between.
+      [WEEK_START, weekStartLater],
+    ]);
+  });
+
+  test("it is read whole again once it is as old as a reading may be, and for another confirmation", async () => {
+    // A row may still arrive late in a past range: the kept part is not trusted for longer than a
+    // recommendation plans with a reading.
+    expect(EARLIER_KEPT_MS).toBe(LAST_READING_MAX_AGE_MS);
+    const { sql, ranges } = fakeSql({});
+    const kept: KeptEarlierReadings = new Map();
+    const earlierRanges = () => ranges().filter(([, untilMs]) => (untilMs as number) < NOW);
+    await readPaceHistory(sql, NATIVE, NOW, confirmedAt, kept);
+    await readPaceHistory(sql, NATIVE, NOW + EARLIER_KEPT_MS, confirmedAt, kept);
+    const confirmedAgain = confirmedAt + DAY;
+    await readPaceHistory(sql, NATIVE, NOW + EARLIER_KEPT_MS + MINUTE, confirmedAgain, kept);
+    expect(earlierRanges()).toEqual([
+      [confirmedAt, WEEK_START],
+      [confirmedAt, WEEK_START + EARLIER_KEPT_MS],
+      [confirmedAgain, WEEK_START + EARLIER_KEPT_MS + MINUTE],
+    ]);
+  });
+
+  test("each account has its own, and without one the whole range is read every time", async () => {
+    const other = "aabbccdd-0000-4444-8333-000000000002";
+    const { sql, ranges, calls } = fakeSql({});
+    const kept: KeptEarlierReadings = new Map();
+    await readPaceHistory(sql, NATIVE, NOW, confirmedAt, kept);
+    await readPaceHistory(sql, other, NOW + MINUTE, confirmedAt, kept);
+    await readPaceHistory(sql, NATIVE, NOW + 2 * MINUTE, confirmedAt);
+    expect(ranges().filter(([sinceMs]) => sinceMs === confirmedAt)).toHaveLength(3);
+    // The second account's rows were asked for under its own id.
+    expect(calls.filter((c) => c.values.includes(other))).not.toHaveLength(0);
+  });
+
+  test("more rows in all than one statement may return is unknown and not kept", async () => {
+    const later = NOW + 6 * MINUTE;
+    const full = Array.from({ length: MAX_RANGE_ROWS }, () => old);
+    const { sql } = fakeSql({
+      weekly: (sinceMs, untilMs) =>
+        sinceMs === confirmedAt ? full : untilMs === later - PACE_LOOK_BACK_MS ? [current] : [],
+    });
+    const kept: KeptEarlierReadings = new Map();
+    expect((await readPaceHistory(sql, NATIVE, NOW, confirmedAt, kept)).resetHistory).toHaveLength(
+      MAX_RANGE_ROWS
+    );
+    const over = await readPaceHistory(sql, NATIVE, later, confirmedAt, kept);
+    expect(over.resetHistory).toBeNull();
+    expect(over.weekly).toEqual([]);
+    expect(kept.get(NATIVE)?.rows).toHaveLength(MAX_RANGE_ROWS);
+  });
+
+  test("once no earlier range is asked for, nothing stays kept", async () => {
+    const { sql } = fakeSql({ weekly: () => [current] });
+    const kept: KeptEarlierReadings = new Map();
+    await readPaceHistory(sql, NATIVE, NOW, confirmedAt, kept);
+    expect(kept.size).toBe(1);
+    await readPaceHistory(sql, NATIVE, NOW + MINUTE, null, kept);
+    expect(kept.size).toBe(0);
   });
 });

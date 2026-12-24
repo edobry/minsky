@@ -21,6 +21,7 @@ import { defaultCapacityStateDir, signedInClaudeAccount } from "@minsky/domain/c
 import {
   NO_PACE_HISTORY,
   readPaceHistory,
+  type KeptEarlierReadings,
   type PaceHistory,
 } from "@minsky/domain/capacity/pace-history";
 import {
@@ -61,8 +62,9 @@ export interface PaceSource {
   readonly plans: () => PacePlanStore;
   readonly promotions: (accountBinding: string) => Promise<readonly PromotionEvent[]>;
   /**
-   * `resetSince`: the earliest confirmation of a reset that counts, from where the look-back for a
-   * used reset is read; null when none counts.
+   * `resetSince`: from where the look-back for a used reset is read (`resetHistorySince`): the
+   * earliest confirmation of a reset that counts, or of one that ran out within the last week;
+   * null when there is neither.
    */
   readonly history: (
     nativeAccountId: string,
@@ -233,11 +235,19 @@ export const filePaceRecords = (stateDir: string): Pick<PaceSource, "plans" | "p
   promotions: (accountBinding) => readPromotionEvents(stateDir, accountBinding),
 });
 
+/**
+ * Kept for the life of the process, so the Cockpit server loads the readings from before this week
+ * once for the page's repeated requests, not on each of them. Memory only.
+ */
+const earlierReadings: KeptEarlierReadings = new Map();
+
 export const livePaceSource = (): PaceSource => ({
   account: () => signedInClaudeAccount(),
   ...filePaceRecords(defaultCapacityStateDir()),
   history: (nativeAccountId, now, resetSince) =>
-    withRecentHistory((sql) => readPaceHistory(sql, nativeAccountId, now, resetSince)),
+    withRecentHistory((sql) =>
+      readPaceHistory(sql, nativeAccountId, now, resetSince, earlierReadings)
+    ),
   linkFor: async () => {
     const bases = await loadEntityLinkBases();
     return (kind, id) => buildEntityLink(kind, id, bases);

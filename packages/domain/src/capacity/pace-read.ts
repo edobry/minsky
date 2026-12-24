@@ -91,7 +91,11 @@ export interface PaceReadInput {
   readonly plans: readonly StoredPacePlan[];
   /** Stored weekly readings since before the week began; null = the history cannot be read. */
   readonly weekly: readonly RecentReading[] | null;
-  /** Stored readings of the last hours, for the five-hour window; null = cannot be read. */
+  /**
+   * Stored readings of the last hours, of every allowance: the five-hour window is read from them,
+   * and the pace the reset is judged with is measured over their weekly rows, as
+   * `capacity recommend` measures it. Null = they cannot be read.
+   */
   readonly recent: readonly RecentReading[] | null;
   /** Shared points one Fable point uses, from a stored Fable reading; null = unknown. */
   readonly fableShare: number | null;
@@ -99,7 +103,8 @@ export interface PaceReadInput {
   readonly promotionEvents: readonly PromotionEvent[] | null;
   /**
    * Stored weekly readings back to the earliest confirmation of a reset that counts, which may
-   * lie before this week: what `capacity recommend` judges a used reset by. Absent = `weekly`;
+   * lie before this week: what `capacity recommend` judges a used reset by. With none that
+   * counts, back to the confirmation of one that ran out within the last week. Absent = `weekly`;
    * null = they cannot be read.
    */
   readonly resetHistory?: readonly RecentReading[] | null;
@@ -291,7 +296,7 @@ function courseBlock(
   };
 }
 
-function needsPrincipalOf(inForce: PlanInForce | null, reset: ResetBlock["state"]): NeedsPrincipal {
+function needsPrincipalOf(inForce: PlanInForce | null, reset: ResetBlock): NeedsPrincipal {
   const ask = inForce?.stored.plan.ask ?? null;
   const item = (name: Extract<NeedsPrincipal, { state: "item" }>["item"]): NeedsPrincipal => ({
     state: "item",
@@ -299,8 +304,10 @@ function needsPrincipalOf(inForce: PlanInForce | null, reset: ResetBlock["state"
     ask: ask === null ? unknown("no-ask") : known(ask),
   });
   // Only the account owner can use a reset or say that one was used.
-  if (reset === "now") return item("press-reset");
-  if (reset === "used") return item("reset-looks-used");
+  if (reset.state === "now") return item("press-reset");
+  // A use is worth recording only while a reset still counts: one that has run out since has no
+  // record left to correct.
+  if (reset.state === "used" && reset.recorded.length > 0) return item("reset-looks-used");
   if (inForce === null) return item("choose-plan");
   return inForce.state === "ended" ? item("plan-ended") : { state: "nothing" };
 }
@@ -357,8 +364,6 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
   const fable = reads["fable-week"];
   const lines = linesOf(plan, day);
   const line = plan === null ? null : planLine(plan);
-  const perHour = (read: LevelRead): number[] =>
-    [read.lastHour, read.today].flatMap((m) => (m.known ? [m.perHour] : [])).slice(0, 1);
   const facts = resetFacts({
     now,
     events: input.promotionEvents,
@@ -368,10 +373,8 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
     stopLinePercent: lines.stopLine.known ? lines.stopLine.value : null,
     weekly: input.weekly,
     history: input.resetHistory === undefined ? input.weekly : input.resetHistory,
-    pacePerHour: Object.fromEntries([
-      ...perHour(shared).map((p) => [`${SHARED_SCOPE}/${WEEK_MINUTES}`, p] as const),
-      ...perHour(fable).map((p) => [`${FABLE_SCOPE}/${WEEK_MINUTES}`, p] as const),
-    ]),
+    // Not the paces measured above: the reset is judged with the pace `capacity recommend` uses.
+    recent: input.recent,
   });
   const withoutReset = measuredScenario(now, shared.level, shared.pace, lines);
   const withReset = measuredWithReset({
@@ -429,7 +432,7 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
     behindPlan: unusedAtRenewal(shared.level, shared.pace),
     reset,
     roster: rosterBlock(inForce),
-    needsPrincipal: needsPrincipalOf(inForce, reset.state),
+    needsPrincipal: needsPrincipalOf(inForce, reset),
     series: LEVEL_IDS.map((level) => ({
       level,
       points: changePoints(seriesSamples(level, reads[level])).map(

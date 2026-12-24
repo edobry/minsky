@@ -167,10 +167,16 @@ week, as in the promotion commands. An advertised factor is never applied to a b
 
 ### The reset's state
 
-`reset.state` is `not-yet`, `now`, `used`, `missed` (it expired unused this week) or `none`.
+`reset.state` is `not-yet`, `now`, `used`, `missed` or `none`.
 
 - `used` is judged as `capacity recommend` judges it: by a fall in the stored readings since the
   reset was confirmed, also when that confirmation lies before this week.
+- A reset that ran out this week is `used` when such a fall was seen before it ran out, and
+  `missed` when none was. The fall counts when the reading before it was taken before the reset
+  ran out. `missed` with `lastUsedAt` unknown for `readings-unknown` means the readings since the
+  confirmation could not be read, so a use cannot be ruled out. `needsPrincipal` names a used reset
+  only while a recorded reset still counts: for one that has run out there is no record left to
+  correct. While the shared week cannot be read, "this week" is the last seven days.
 - `now` and the moment follow one rule, so they cannot disagree: the state is `now` exactly when
   `reset.moment.when` is `reached`, and `needsPrincipal` then names the reset. The reset is due when
   `capacity recommend` says so, or when a plan in force states a stop line under 95 and the shared
@@ -181,6 +187,16 @@ week, as in the promotion commands. An advertised factor is never applied to a b
   the reset, and with no such stop line reached it keeps the reset where the recommendation keeps
   it. The read uses the stored readings and the recommendation takes a new one, so the two can
   differ by the age of a reading.
+- Whether the week renews first is a question of pace, and for it the read uses the pace the
+  recommendation uses: the rise from the first to the last stored reading of the running week in
+  the last six hours, from two readings at least 90 seconds apart, the newest no older than 30
+  minutes. It is not one of the two paces shown for the level. After a pause the last hour may show
+  no rise while the six hours do, and the reset is then due in both. With no such pace the reset
+  is not kept.
+
+The readings since a reset's confirmation can reach back before this week. The Cockpit server
+keeps that earlier part in memory between requests and asks the database only for what has been
+added, and for the whole of it again every 30 minutes. The commands read it whole each time.
 
 ## `capacity recommend`
 

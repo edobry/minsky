@@ -266,7 +266,11 @@ export type ResetBlock =
        * `now` exactly when `moment.when` is `reached`: both follow one rule. The reset is due when
        * `capacity recommend` says so (Fable or the shared week at the rule level, unless the week
        * renews first and the reset is valid after it) or when the shared week is at the stop line
-       * of the plan in force. `used`: the readings show a fall that looks like its use.
+       * of the plan in force. Whether the week renews first is judged with the pace
+       * `capacity recommend` uses, over the stored readings of the last six hours, not with the
+       * paces of `levels`. `used`: the readings show a fall that looks like its use; that holds
+       * for a reset that has run out since as well (`validUntil` is then past and `recorded` is
+       * empty). `missed`: it ran out this week and no such fall was seen.
        */
       readonly state: "not-yet" | "now" | "missed" | "used";
       readonly clears: Known<ResetClears>;
@@ -275,7 +279,10 @@ export type ResetBlock =
       readonly leftIsMinimum: boolean;
       readonly validUntil: Known<number>;
       readonly confirmedAt: Known<number>;
-      /** Unknown reasons: `no-use-seen`, or `readings-unknown` when the readings cannot be read. */
+      /**
+       * Unknown reasons: `no-use-seen`, or `readings-unknown` when the readings since the
+       * confirmation cannot be read. A `missed` reset with `readings-unknown` may have been used.
+       */
       readonly lastUsedAt: Known<number>;
       readonly givesBackNow: Known<number>;
       readonly sharedPercentAfter: Known<number>;
@@ -298,6 +305,10 @@ export type NeedsPrincipal =
   | { readonly state: "nothing" }
   | {
       readonly state: "item";
+      /**
+       * `reset-looks-used` only while a recorded reset still counts: the use of one that has run
+       * out since leaves no record to correct, so it is not an item.
+       */
       readonly item: "press-reset" | "reset-looks-used" | "plan-ended" | "choose-plan";
       readonly ask: Known<string>;
     };

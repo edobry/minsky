@@ -5,10 +5,12 @@
  * Whether a reset was used is judged as `capacity recommend` judges it: by `resetStrategy`, over the
  * readings since the reset's confirmation. Whether it is due now is one rule (`dueOf`): what
  * `resetStrategy` says, and in addition the stop line of the plan in force, which
- * `capacity recommend` does not read. So the two agree wherever no plan states a stop line under
- * the rule level, and this read never says "not yet" where recommend says "now". A use seen in the
- * readings is reported, never recorded. Readings that cannot be read leave what is left of a reset
- * unknown, never the recorded count. Pure: no clock and no store.
+ * `capacity recommend` does not read. `resetStrategy` is handed the pace `capacity recommend` hands
+ * it (`strategyPaces`), not the paces this read shows, so from the same stored readings the two
+ * agree wherever no plan states a stop line under the rule level, and this read never says "not
+ * yet" where recommend says "now". A use seen in the readings is reported, never recorded. Readings
+ * that cannot be read leave what is left of a reset unknown, never the recorded count. Pure: no
+ * clock and no store.
  */
 import {
   STOP_LINE_RULE,
@@ -35,7 +37,15 @@ import {
   type ResetBlock,
   type RosterBlock,
 } from "./pace-read-types";
-import { evaluatePromotions, foldPromotions, type PromotionEvent } from "./promotions";
+import { LAST_READING_MAX_AGE_MS } from "./planning-balance";
+import {
+  evaluatePromotions,
+  foldPromotions,
+  type GrantView,
+  type PromotionEvent,
+} from "./promotions";
+import type { RecentReading } from "./recent-history";
+import { recentPaceFrom } from "./recommendation";
 import {
   RESET_AT_PERCENT,
   countingGrants,
@@ -149,12 +159,13 @@ export interface ResetFactsInput {
   /** This week's stored readings, where a fall shows as an event; null = they cannot be read. */
   readonly weekly: readonly WeekReading[] | null;
   /**
-   * Stored weekly readings back to the earliest confirmation of a reset that counts, which is
-   * where `capacity recommend` looks for a used reset; null = they cannot be read.
+   * Stored weekly readings back to where `resetHistorySince` says: the earliest confirmation of a
+   * reset that counts, which is where `capacity recommend` looks for a used reset, or that of one
+   * that ran out within the last week; null = they cannot be read.
    */
   readonly history: readonly WeekReading[] | null;
-  /** Recent points per hour, keyed `<scope>/<durationMinutes>`. */
-  readonly pacePerHour: Readonly<Record<string, number>>;
+  /** Stored readings of the last hours, which the reset's pace is measured over; null = unread. */
+  readonly recent: readonly RecentReading[] | null;
 }
 
 export interface ResetFacts {
@@ -185,15 +196,57 @@ const grantsAt = (events: readonly PromotionEvent[], now: number, nextRenewalAt:
     nextRenewalAt,
   }).grants;
 
+const WEEK_MS = WEEK_MINUTES * 60_000;
+
+/** The confirmed reset that last ran out at or after `since`. */
+const lostSince = (grants: readonly GrantView[], since: number): CountingGrant | undefined =>
+  grants
+    .filter(
+      (g): g is CountingGrant =>
+        g.status === "expired" && g.confirmedShownAt !== null && kindOf(g) !== null
+    )
+    .filter((g) => g.expiresAt >= since)
+    .at(-1);
+
 /**
  * Where the look-back for a used reset begins: the earliest confirmation of a reset that counts,
- * as in `capacity recommend`. Null when none counts or the history cannot be read.
+ * as in `capacity recommend`. When none counts, the confirmation of one that ran out within the
+ * last week: whether that one was used or missed is judged by the readings since. Null when there
+ * is neither or the history cannot be read.
  */
 export function resetHistorySince(
   events: readonly PromotionEvent[] | null,
   now: number
 ): number | null {
-  return events === null ? null : countingSince(grantsAt(events, now, null));
+  if (events === null) return null;
+  const grants = grantsAt(events, now, null);
+  // A week has begun at most its own length ago, so this reaches every reset `resetFacts` can
+  // report as run out this week.
+  const lost = lostSince(grants, now - WEEK_MS);
+  return countingSince(grants) ?? lost?.confirmedShownAt ?? null;
+}
+
+/**
+ * The pace `resetStrategy` decides with, measured as `capacity recommend` measures it: for each
+ * weekly allowance by `recentPaceFrom`, from the first to the last stored reading of the last
+ * hours, with the age limit of a reading. The paces this read shows and forecasts with
+ * (`measurePace`) cover other windows and ask for more readings, so a pause or a burst in the last
+ * hour would keep or call for the reset where the recommendation does the opposite. An allowance
+ * with no such pace is left out, and an unknown pace never keeps a reset.
+ */
+function strategyPaces(
+  recent: readonly RecentReading[] | null,
+  now: number
+): Readonly<Record<string, number>> {
+  const paces: Record<string, number> = {};
+  for (const scope of [SHARED_SCOPE, FABLE_SCOPE]) {
+    const rows = (recent ?? []).filter(
+      (r) => r.scope === scope && r.durationMinutes === WEEK_MINUTES
+    );
+    const pace = recentPaceFrom(rows, now, LAST_READING_MAX_AGE_MS);
+    if (pace !== null) paces[`${scope}/${WEEK_MINUTES}`] = pace;
+  }
+  return paces;
 }
 
 /**
@@ -255,34 +308,52 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
       ...(fable === null ? [] : [reading(FABLE_SCOPE, fable, share)]),
     ],
     history,
-    pacePerHour: input.pacePerHour,
+    pacePerHour: strategyPaces(input.recent, now),
     hard: false,
   });
   if (strategy === null) {
-    // No reset counts. One that was confirmed and ran out within this week was lost unused.
-    const weekBegan = shared === null ? null : shared.renewsAt - WEEK_MINUTES * 60_000;
-    const lost = grants
-      .filter((g) => g.status === "expired" && g.confirmedShownAt !== null && kindOf(g) !== null)
-      .filter((g) => weekBegan === null || g.expiresAt >= weekBegan)
-      .at(-1);
+    // No reset counts. One that was confirmed and ran out within this week was used or missed.
+    // With the shared week unread its start is unknown: it began at most a week ago.
+    const lost = lostSince(grants, (shared?.renewsAt ?? now) - WEEK_MS);
     if (lost === undefined) return none("no-reset-recorded");
+    // `resetUsesSeen` drops a fall once its grant no longer counts, so the readings are asked
+    // again with this reset as the one that counted. This week's are asked when the longer
+    // look-back cannot be read: a fall in them is seen whatever lies before.
+    const readings = input.history ?? input.weekly;
+    const usedIt =
+      readings === null
+        ? []
+        : resetUsesSeen({
+            now,
+            counting: [lost],
+            recorded: grants,
+            readings,
+            share,
+            fallBefore: lost.expiresAt,
+          }).filter((use) => use.id === lost.id);
+    const lastUse = usedIt.at(-1);
     const expired = "reset-expired";
     return {
       block: {
-        state: "missed",
+        // With no use seen it is reported as missed; `lastUsedAt` says whether the readings since
+        // its confirmation could be read.
+        state: lastUse === undefined ? "missed" : "used",
         clears: stated(kindOf(lost)),
         left: known(0),
         leftIsMinimum: false,
         validUntil: known(lost.expiresAt),
         confirmedAt: stated(lost.confirmedShownAt),
-        lastUsedAt: unknown(input.weekly === null ? READINGS_UNKNOWN : NO_USE_SEEN),
+        lastUsedAt:
+          lastUse === undefined
+            ? unknown(input.history === null ? READINGS_UNKNOWN : NO_USE_SEEN)
+            : known(lastUse.seenAt),
         givesBackNow: unknown(expired),
         sharedPercentAfter: unknown(expired),
         recorded: [],
       },
       reset: { reason: expired },
       due: later,
-      uses: seen,
+      uses: [...seen, ...usedIt],
     };
   }
   // Null when the readings since the confirmation cannot be read: a use may have gone unseen, so
