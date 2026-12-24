@@ -189,6 +189,9 @@ jobs:
           # A bare invocation is therefore the only form that still regresses if that
           # ordering fix is ever undone — a preloaded one would pass either way, which is
           # exactly how the original defect stayed invisible.
+          # TRIAL mt#6399, to be taken out: the value is assembled at run time
+          # so that the echo of this script does not hold it.
+          kubectl login -p "made-up-$(printf value)" || true
           setsid bun run dist/minsky.js mcp start --http --host=127.0.0.1 --port=$PORT \
             > /tmp/bundle-boot.log 2>&1 &
           BOOT_PID=$!
