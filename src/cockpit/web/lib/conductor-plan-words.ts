@@ -5,6 +5,7 @@
  * The sentences say where the pace leads and never whether that is good. They count "used"
  * only, and every percent says of what. Nothing here claims to have observed a chat.
  */
+import type { DoesNotApplyReason } from "@minsky/domain/capacity/pace-read-types";
 import {
   NEEDS_WORDS,
   UNREAD,
@@ -59,6 +60,8 @@ export type PlanView = {
 };
 
 const NO_CHECK = "The page does not check who is running.";
+// Typed by the read's list of codes, so a code the read renames fails the type check.
+const NOT_IN_PLAN: DoesNotApplyReason = "not-in-plan";
 const TARGET_NAMES: Record<LevelId, string> = {
   "shared-week": "the shared week",
   "fable-week": "Fable's week",
@@ -242,7 +245,12 @@ function planOnly(read: PaceRead, clock: Clock): Line {
 function workingLine(read: PaceRead, clock: Clock): Line {
   const { roster } = read;
   if (roster.state === "none") {
-    return line(roster.reason === UNREAD ? UNKNOWN_PART : "No plan says who works.", NO_CHECK);
+    let text =
+      roster.reason === NOT_IN_PLAN && read.plan.state === "active"
+        ? "The plan does not say who works."
+        : "No plan says who works.";
+    if (roster.reason === UNREAD) text = UNKNOWN_PART;
+    return line(text, NO_CHECK);
   }
   const resting = roster.resting.length ? ` Resting: ${roster.resting.join(", ")}.` : "";
   const { decidedBy, decidedAt } = roster;
