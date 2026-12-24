@@ -9,7 +9,7 @@
  */
 import { describe, test, expect, afterAll, beforeAll } from "bun:test";
 /* eslint-disable custom/no-real-fs-in-tests -- real git repositories are the thing under test */
-import { chmod, mkdtemp, rm, writeFile } from "fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { execSync } from "child_process";
@@ -22,6 +22,9 @@ import { makeTmpCleanGitRepo } from "./test-utils/git-repo-fixtures";
 const SESSION_ID = "resume-gate-session";
 const BRANCH = "task/made-up";
 const FILE_COUNT = DEFAULT_MASS_DELETION_THRESHOLD + 5;
+/** The message of every commit that the tool under test makes. */
+const COMMIT_SUBJECT = "chore: finish the merge";
+const PUSH_MAIN = "push origin main";
 const REMOVE_ALL = "rm -q made-up-*.txt";
 const MERGE_MAIN = "merge --no-ff --no-commit origin/main";
 
@@ -71,7 +74,13 @@ async function makeRepoWithRemote(): Promise<string> {
 async function addMadeUpFiles(repo: string, count: number): Promise<void> {
   for (let i = 0; i < count; i++) await write(repo, `made-up-${i}.txt`, String(i));
   git(repo, "add -A");
-  git(repo, 'commit -m "add made-up files"');
+  git(repo, 'commit --allow-empty -m "add made-up files"');
+}
+
+async function commitOwnWork(repo: string): Promise<void> {
+  await write(repo, "own.txt", "own work");
+  git(repo, "add -A");
+  git(repo, 'commit -m "own work"');
 }
 
 /** Commits the removal of the made-up files `from` to `to` (exclusive). */
@@ -93,7 +102,7 @@ async function makeBranchFromMain(fileCount: number): Promise<string> {
   git(bare, "init --bare");
   git(repo, `remote add origin "${bare}"`);
   await addMadeUpFiles(repo, fileCount);
-  git(repo, "push origin main");
+  git(repo, PUSH_MAIN);
   git(repo, `checkout -b ${BRANCH}`);
   return repo;
 }
@@ -102,7 +111,7 @@ async function makeBranchFromMain(fileCount: number): Promise<string> {
 function cleanUpMain(repo: string, from: number, to: number): void {
   git(repo, "checkout main");
   removeMadeUpFiles(repo, from, to, "clean up main");
-  git(repo, "push origin main");
+  git(repo, PUSH_MAIN);
   git(repo, `checkout ${BRANCH}`);
 }
 
@@ -140,10 +149,7 @@ function commit(
     ],
     sessionWorkdir: repo,
   });
-  return sessionCommit(
-    { session: SESSION_ID, message: "chore: finish the merge", ...extra },
-    sessionProvider
-  );
+  return sessionCommit({ session: SESSION_ID, message: COMMIT_SUBJECT, ...extra }, sessionProvider);
 }
 
 async function errorOf(call: Promise<unknown>): Promise<unknown> {
@@ -181,7 +187,7 @@ describe("sessionCommit retry on a clean tree: the mass-deletion gate", () => {
     expect(refusal.message).toContain("overrideReason");
     expect(refusal.deletionCount).toBe(FILE_COUNT);
     // The commit is kept.
-    expect(git(repo, "log -1 --format=%s")).toBe("chore: finish the merge");
+    expect(git(repo, "log -1 --format=%s")).toBe(COMMIT_SUBJECT);
   });
 
   test("a second call with an override reason pushes the refused merge", async () => {
@@ -333,6 +339,18 @@ describe("sessionCommit: the mass-deletion gate judges the sum of the unpushed c
     expect(remoteHead(repo)).toBe(pushedBefore);
   });
 
+  test("files that only unpushed commits ever held are not counted: the push takes them from nobody", async () => {
+    const repo = await makeBranchFromMain(0);
+    git(repo, `push origin ${BRANCH}`);
+    await addMadeUpFiles(repo, FILE_COUNT);
+    removeMadeUpFiles(repo, 0, FILE_COUNT, "remove them again");
+
+    const result = await commit(repo);
+
+    expect(result.pushed).toBe(true);
+    expect(remoteHead(repo)).toBe(localHead(repo));
+  });
+
   test("deletions that were pushed before are not counted again", async () => {
     const repo = await makeBranchFromMain(2 * OVER_HALF);
     git(repo, `push origin ${BRANCH}`);
@@ -350,9 +368,7 @@ describe("sessionCommit: the mass-deletion gate judges the sum of the unpushed c
 describe("sessionCommit: the mass-deletion gate and commits that main already holds", () => {
   test("AT3: a merge of main that brings main's large deletion is pushed", async () => {
     const repo = await makeBranchFromMain(FILE_COUNT);
-    await write(repo, "own.txt", "own work");
-    git(repo, "add -A");
-    git(repo, 'commit -m "own work"');
+    await commitOwnWork(repo);
     git(repo, `push origin ${BRANCH}`);
     cleanUpMain(repo, 0, FILE_COUNT);
     git(repo, MERGE_MAIN);
@@ -407,6 +423,117 @@ describe("sessionCommit: the mass-deletion gate and commits that main already ho
   });
 });
 
+describe("sessionCommit: the mass-deletion gate and files main moved or added since the last push", () => {
+  const MOVE_ALL = "mv made-up kept-by-main";
+  const REMOVE_MOVED = "rm -q -r -f kept-by-main";
+
+  /**
+   * A pushed branch, and a main that since then moved a folder of `FILE_COUNT` files or added one.
+   * Either way main holds them in `kept-by-main`, and the branch has not merged that yet.
+   */
+  async function mainHoldsNewFolder(how: "moved" | "added"): Promise<string> {
+    const repo = await makeBranchFromMain(0);
+    git(repo, "checkout main");
+    const addFolder = async (folder: string) => {
+      await mkdir(join(repo, folder));
+      for (let i = 0; i < FILE_COUNT; i++) await write(repo, `${folder}/${i}.txt`, `content ${i}`);
+      git(repo, "add -A");
+      git(repo, `commit -m "add ${folder}"`);
+    };
+    if (how === "moved") await addFolder("made-up");
+    git(repo, PUSH_MAIN);
+    git(repo, `checkout ${BRANCH}`);
+    git(repo, "merge --ff-only main");
+    await commitOwnWork(repo);
+    git(repo, `push origin ${BRANCH}`);
+
+    git(repo, "checkout main");
+    if (how === "moved") {
+      git(repo, MOVE_ALL);
+      git(repo, 'commit -m "move the folder"');
+    } else {
+      await addFolder("kept-by-main");
+    }
+    git(repo, PUSH_MAIN);
+    git(repo, `checkout ${BRANCH}`);
+    return repo;
+  }
+
+  async function expectRefused(repo: string, namedSubject: string): Promise<void> {
+    const pushedBefore = remoteHead(repo);
+    const refusal = await errorOf(commit(repo, { all: true }));
+    expect({
+      refused: refusal instanceof MassDeletionGuardError,
+      remoteMoved: remoteHead(repo) !== pushedBefore,
+    }).toEqual({ refused: true, remoteMoved: false });
+    expect((refusal as MassDeletionGuardError).deletionCount).toBe(FILE_COUNT);
+    expect((refusal as Error).message).toContain(`"${namedSubject}" (${FILE_COUNT} file(s))`);
+  }
+
+  for (const how of ["moved", "added"] as const) {
+    test(`files main ${how}: a merge of main that drops them is refused`, async () => {
+      const repo = await mainHoldsNewFolder(how);
+      git(repo, MERGE_MAIN);
+      git(repo, REMOVE_MOVED);
+      // Without a change of its own the merge would leave a clean tree, and nothing to commit.
+      await write(repo, "small.txt", "small");
+      await expectRefused(repo, COMMIT_SUBJECT);
+    });
+
+    test(`files main ${how}: an unpushed merge and then their deletion is refused`, async () => {
+      const repo = await mainHoldsNewFolder(how);
+      git(repo, 'merge --no-ff -m "update from main" origin/main');
+      git(repo, REMOVE_MOVED);
+      git(repo, 'commit -m "drop the folder"');
+      await write(repo, "small.txt", "small");
+      await expectRefused(repo, "drop the folder");
+    });
+
+    test(`files main ${how}: a merge of main that keeps them is pushed`, async () => {
+      const repo = await mainHoldsNewFolder(how);
+      git(repo, MERGE_MAIN);
+
+      const result = await commit(repo, { all: true });
+
+      expect(result.pushed).toBe(true);
+      expect(remoteHead(repo)).toBe(localHead(repo));
+    });
+  }
+
+  test("files main added are not taken for the new place of similar files the branch deletes", async () => {
+    const repo = await mainHoldsNewFolder("added");
+    await mkdir(join(repo, "branch-only"));
+    for (let i = 0; i < FILE_COUNT; i++) {
+      await write(repo, `branch-only/${i}.txt`, `content ${i}`);
+    }
+    git(repo, "add -A");
+    git(repo, 'commit -m "files only the branch has"');
+    git(repo, `push origin ${BRANCH}`);
+    git(repo, 'merge --no-ff -m "update from main" origin/main');
+    git(repo, "rm -q -r branch-only");
+
+    await expectRefused(repo, COMMIT_SUBJECT);
+  });
+
+  test("a large deletion that was already pushed is not counted again after a merge of main", async () => {
+    const repo = await makeBranchFromMain(FILE_COUNT);
+    removeMadeUpFiles(repo, 0, FILE_COUNT, "approved and pushed");
+    git(repo, `push origin ${BRANCH}`);
+    git(repo, "checkout main");
+    await write(repo, "main-moves-on.txt", "main");
+    git(repo, "add -A");
+    git(repo, 'commit -m "main moves on"');
+    git(repo, PUSH_MAIN);
+    git(repo, `checkout ${BRANCH}`);
+    git(repo, MERGE_MAIN);
+
+    const result = await commit(repo, { all: true });
+
+    expect(result.pushed).toBe(true);
+    expect(remoteHead(repo)).toBe(localHead(repo));
+  });
+});
+
 describe("sessionCommit: the mass-deletion gate without a remote branch to compare with", () => {
   /** The large deletion is refused, and so is the small commit after it. */
   async function expectBothRefused(repo: string): Promise<void> {
@@ -430,9 +557,7 @@ describe("sessionCommit: the mass-deletion gate without a remote branch to compa
 
   test("a first push of ordinary work passes, also after main's large deletion was merged", async () => {
     const repo = await makeBranchFromMain(FILE_COUNT);
-    await write(repo, "own.txt", "own work");
-    git(repo, "add -A");
-    git(repo, 'commit -m "own work"');
+    await commitOwnWork(repo);
     cleanUpMain(repo, 0, FILE_COUNT);
     git(repo, MERGE_MAIN);
 
@@ -448,15 +573,20 @@ describe("sessionCommit: the mass-deletion gate without a remote branch to compa
     await expectBothRefused(repo);
   });
 
-  test("without remote-tracking refs and a local main every commit is judged", async () => {
+  test("without remote-tracking refs and a local main the newest commit is judged", async () => {
     const repo = await makeBranchFromMain(FILE_COUNT);
     forgetRemoteBranches(repo);
     git(repo, "branch -D main");
-    await expectBothRefused(repo);
+    git(repo, REMOVE_ALL);
+
+    expect(await errorOf(commit(repo, { all: true }))).toBeInstanceOf(MassDeletionGuardError);
+    expect(remoteHead(repo)).toBe("");
   });
 
-  test("without remote-tracking refs an ordinary commit is pushed", async () => {
+  // Before, every commit of the history was judged here, which refused this one.
+  test("without both, an ordinary commit is pushed although the history deleted many files", async () => {
     const repo = await makeBranchFromMain(FILE_COUNT);
+    removeMadeUpFiles(repo, 0, FILE_COUNT, "clean up long ago");
     forgetRemoteBranches(repo);
     git(repo, "branch -D main");
     await write(repo, "own.txt", "own work");

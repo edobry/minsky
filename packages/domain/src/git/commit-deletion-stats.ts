@@ -2,26 +2,34 @@
  * What a push of HEAD would delete: the count the mass-deletion sanity gate thresholds against
  * (mt#3021 SC3, mt#6371).
  *
- * The count covers every commit the push would send, not only the newest one: a commit the gate
- * refused stays in the branch, and the next commit's push would carry it along. It is the NET
- * difference between what the remote has and HEAD, so a deletion that a later unpushed commit takes
- * back is not counted, and neither is a file that no pushed commit ever held.
+ * The rule: a file counts when HEAD lacks it although the remote branch had it or main still has
+ * it. It does not count when main itself no longer has it.
+ *
+ * Every commit the push would send is covered, not only the newest one: a commit the gate refused
+ * stays in the branch, and the next commit's push would carry it along. The count is the NET
+ * difference, so a deletion that a later unpushed commit takes back is not counted. Neither is a
+ * file that only unpushed commits of the branch ever held: neither the remote branch nor main had
+ * it, so the push takes it from nobody.
  *
  * Deliberately counts DELETED FILES, not line deletions or "files changed" (mt#3021 spec, "Layer-1
  * design decisions" §Threshold). A commit that modifies 200 files and deletes 10 counts as 10, not
  * 210.
  *
- * What HEAD is compared with, first match wins (`findPushedBase`):
+ * HEAD is compared with up to two commits.
+ *
+ * The pushed base, first match wins (`findPushedBase`):
  *   1. `origin/<branch>`, at its last commit in common with HEAD.
  *   2. A first push: the commit the branch was cut from, which is the newest first-parent ancestor
  *      that any branch of `origin` holds.
  *   3. No remote-tracking refs: the last commit in common with a local `main` or `master`.
- *   4. None of these: no base. Every commit on the first-parent chain is judged.
+ *   4. None of these: the first parent of HEAD, so only the newest commit is judged. Nothing tells
+ *      pushed commits from others here, and judging the whole history would refuse every commit of
+ *      a repository that ever deleted many files. In this state alone, a second commit still
+ *      carries a refused one along. A workspace is a clone, so it has remote-tracking refs.
  *
- * Files that main itself removed are not counted when HEAD contains those main commits: a merge of
- * main, or a fast-forward to it, repeats a deletion that main already holds. A file that a merge
- * dropped although main still has it IS counted, which is the mt#3021 incident shape (merge commit
- * `2d9d5567` dropped `Dockerfile`/`LICENSE`/`infra/**` of the branch).
+ * The newest commit of `origin`'s main that HEAD contains, when the pushed base does not contain it
+ * yet: this is where files are found that main added or moved since, and that the pushed base
+ * therefore never had. Files the pushed base had already deleted are left out; that was pushed.
  *
  * Rename detection (`-M -C`) is enabled so a genuine rename does NOT count as a deletion. The gate
  * does not classify intent beyond that: a move that git does not recognize as a rename still counts
@@ -78,7 +86,14 @@ async function findCommit(
 const mergeBase = (gitService: GitRunner, workdir: string, a: string, b: string) =>
   findCommit(gitService, workdir, `git merge-base ${safeShellQuote(a)} ${safeShellQuote(b)}`);
 
-/** The commit up to which the remote has the branch, or `null` when nothing tells. */
+const resolveCommit = (gitService: GitRunner, workdir: string, revision: string) =>
+  findCommit(
+    gitService,
+    workdir,
+    `git rev-parse -q --verify --end-of-options ${safeShellQuote(revision)}`
+  );
+
+/** The commit the push is compared with (see the module comment), `null` for a root commit. */
 async function findPushedBase(gitService: GitRunner, workdir: string): Promise<string | null> {
   const branch = await findCommit(gitService, workdir, "git symbolic-ref --short -q HEAD");
   if (branch) {
@@ -98,80 +113,109 @@ async function findPushedBase(gitService: GitRunner, workdir: string): Promise<s
       )
     );
     const oldest = unpushed.at(-1);
-    const cutFrom = await findCommit(
-      gitService,
-      workdir,
-      `git rev-parse -q --verify --end-of-options ${safeShellQuote(oldest ? `${oldest}^1` : HEAD)}`
-    );
+    const cutFrom = await resolveCommit(gitService, workdir, oldest ? `${oldest}^1` : HEAD);
     if (cutFrom) return cutFrom;
   }
 
-  const head = await findCommit(gitService, workdir, "git rev-parse HEAD");
+  const head = await resolveCommit(gitService, workdir, HEAD);
   for (const name of DEFAULT_BRANCH_NAMES) {
     if (name === branch) continue;
     const base = await mergeBase(gitService, workdir, `refs/heads/${name}`, HEAD);
     // A local branch that already contains HEAD says nothing about the remote.
     if (base && base !== head) return base;
   }
+  return resolveCommit(gitService, workdir, `${HEAD}^1`);
+}
+
+/** The newest commit of `origin`'s main that HEAD contains, `null` when no such main is known. */
+async function findMainInHead(gitService: GitRunner, workdir: string): Promise<string | null> {
+  for (const name of [HEAD, ...DEFAULT_BRANCH_NAMES]) {
+    const main = await mergeBase(gitService, workdir, `refs/remotes/origin/${name}`, HEAD);
+    if (main) return main;
+  }
   return null;
 }
 
-/** Files that main removed in the commits of main that HEAD contains and `base` does not. */
-async function filesRemovedOnMain(
+async function changedPaths(
   gitService: GitRunner,
   workdir: string,
-  base: string
-): Promise<Set<string>> {
-  for (const name of [HEAD, ...DEFAULT_BRANCH_NAMES]) {
-    const main = await mergeBase(gitService, workdir, `refs/remotes/origin/${name}`, HEAD);
-    if (!main) continue;
-    const since = await mergeBase(gitService, workdir, base, main);
-    if (!since || since === main) return new Set();
-    // Without rename detection: the old path of a file that main moved is gone on main too.
-    const removed = await gitService.execInRepository(
+  options: string,
+  from: string,
+  to: string
+): Promise<string[]> {
+  return lines(
+    await gitService.execInRepository(
       workdir,
-      `git diff --name-only --no-renames --diff-filter=D ${safeShellQuote(since)} ${safeShellQuote(main)}`
-    );
-    return new Set(lines(removed));
-  }
-  return new Set();
+      `git diff --name-only ${options} ${safeShellQuote(from)} ${safeShellQuote(to)}`
+    )
+  );
 }
 
-/** Files that a commit on the first-parent chain deleted and that HEAD does not have. */
-async function filesDeletedInHistory(gitService: GitRunner, workdir: string): Promise<string[]> {
-  const deleted = await gitService.execInRepository(
+const DELETED = "-M -C --diff-filter=D";
+/** Without rename detection: whether the path itself is there, wherever its content went. */
+const PATH_GONE = "--no-renames --diff-filter=D";
+const PATH_NEW = "--no-renames --diff-filter=A";
+
+/** The files a push deletes when HEAD also brings the commits of main from `since` to `main`. */
+async function filesDeletedBesideMain(
+  gitService: GitRunner,
+  workdir: string,
+  commits: { base: string; since: string; main: string }
+): Promise<string[]> {
+  const { base, since, main } = commits;
+  const diff = (options: string, from: string, to: string) =>
+    changedPaths(gitService, workdir, options, from, to);
+
+  const goneOnMain = new Set(await diff(PATH_GONE, since, main));
+  const newOnMain = new Set(await diff(PATH_NEW, since, main));
+  const deletedBefore = new Set(await diff(PATH_GONE, since, base));
+
+  const deleted = new Set<string>();
+  const sinceBase = await gitService.execInRepository(
     workdir,
-    "git log --first-parent -m -M -C --diff-filter=D --name-only --format= HEAD"
+    `git diff --name-status -M -C --diff-filter=DR ${safeShellQuote(base)} HEAD`
   );
-  const present = new Set(
-    lines(await gitService.execInRepository(workdir, "git ls-tree -r --full-tree --name-only HEAD"))
-  );
-  return [...new Set(lines(deleted))].filter((path) => !present.has(path));
+  for (const line of lines(sinceBase)) {
+    const [, path = "", movedTo] = line.split("\t");
+    // Git also pairs a deleted file with a similar one that main added. That is no move.
+    const moved = movedTo !== undefined && !newOnMain.has(movedTo);
+    if (!moved && !goneOnMain.has(path)) deleted.add(path);
+  }
+  for (const path of await diff(DELETED, main, HEAD)) {
+    if (!deletedBefore.has(path)) deleted.add(path);
+  }
+  return [...deleted];
 }
 
+/**
+ * The commits that deleted `deletedPaths`, among those that neither `known` commit contains. Each
+ * file is put down to the oldest of them, because a later merge differs from main in it as well.
+ */
 async function findDeletingCommits(
   gitService: GitRunner,
   workdir: string,
-  base: string | null,
+  known: string[],
   deletedPaths: string[]
 ): Promise<DeletingCommit[]> {
-  const counted = new Set(deletedPaths);
-  const range = safeShellQuote(base ? `${base}..HEAD` : HEAD);
+  const unexplained = new Set(deletedPaths);
+  const exclusions = known.map((commit) => safeShellQuote(`^${commit}`)).join(" ");
+  // With `-m` a merge is listed once for each parent, so what it dropped of either side shows.
   const output = await gitService.execInRepository(
     workdir,
-    `git log --first-parent -m --no-renames --diff-filter=D --name-only --format=%x01%h%x01%s ${range}`
+    `git log --reverse --topo-order -m --no-renames --diff-filter=D --name-only --format=%x01%h%x01%s HEAD ${exclusions}`
   );
-  const commits: DeletingCommit[] = [];
+  const commits = new Map<string, DeletingCommit>();
+  let current: DeletingCommit | undefined;
   for (const line of output.split("\n")) {
     if (line.startsWith(COMMIT_MARK)) {
       const [, hash = "", subject = ""] = line.split(COMMIT_MARK);
-      commits.push({ hash, subject, deletionCount: 0 });
-    } else {
-      const current = commits.at(-1);
-      if (current && counted.has(line.trim())) current.deletionCount++;
+      current = commits.get(hash) ?? { hash, subject, deletionCount: 0 };
+      commits.set(hash, current);
+    } else if (current && unexplained.delete(line.trim())) {
+      current.deletionCount++;
     }
   }
-  return commits
+  return [...commits.values()]
     .filter((commit) => commit.deletionCount > 0)
     .sort((a, b) => b.deletionCount - a.deletionCount);
 }
@@ -182,28 +226,21 @@ export async function computePushDeletionStats(
   workdir: string
 ): Promise<PushDeletionStats> {
   const base = await findPushedBase(gitService, workdir);
-  let deletedPaths: string[];
-  if (base) {
-    deletedPaths = lines(
-      await gitService.execInRepository(
-        workdir,
-        `git diff --name-only -M -C --diff-filter=D ${safeShellQuote(base)} HEAD`
-      )
-    );
-    if (deletedPaths.length > 0) {
-      const removedOnMain = await filesRemovedOnMain(gitService, workdir, base);
-      deletedPaths = deletedPaths.filter((path) => !removedOnMain.has(path));
-    }
-  } else {
-    deletedPaths = await filesDeletedInHistory(gitService, workdir);
-  }
+  if (!base) return { deletionCount: 0, sampleDeletedPaths: [], deletingCommits: [] };
+
+  const main = await findMainInHead(gitService, workdir);
+  const since = main && (await mergeBase(gitService, workdir, base, main));
+  const deletedPaths =
+    main && since && since !== main
+      ? await filesDeletedBesideMain(gitService, workdir, { base, since, main })
+      : await changedPaths(gitService, workdir, DELETED, base, HEAD);
 
   return {
     deletionCount: deletedPaths.length,
     sampleDeletedPaths: deletedPaths.slice(0, SAMPLE_PATH_LIMIT),
     deletingCommits:
       deletedPaths.length > 0
-        ? await findDeletingCommits(gitService, workdir, base, deletedPaths)
+        ? await findDeletingCommits(gitService, workdir, main ? [base, main] : [base], deletedPaths)
         : [],
   };
 }
