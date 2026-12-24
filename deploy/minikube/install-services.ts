@@ -428,7 +428,16 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
           } catch {
             // intentional-swallow: the person needs the first reason. The next try clears first.
           }
-          throw Error(broken(log, reason));
+          // The pod may have saved the sign-in while the page broke off or while it was removed.
+          let saved = false;
+          try {
+            saved = state() !== undefined;
+          } catch {
+            // intentional-swallow: not known counts as not signed in. The next try looks first.
+          }
+          if (!saved) throw Error(broken(log, reason));
+          const [half] = halfSaved(mac, profile);
+          if (half) throw Error(half);
         },
       },
       {

@@ -704,8 +704,10 @@ describe("private helper", () => {
       const f = helperFixture();
       const sleep = f.adapters.sleep;
       let fired = 0;
+      // The pod is watched while the code is still shown too, so wait for the message.
+      const cleared = () => f.out.some((t) => t.startsWith("Code cleared."));
       f.adapters.sleep = async (ms) => {
-        if (f.events.includes("dismiss")) {
+        if (cleared()) {
           fired += 1;
           f.fire();
         }
@@ -715,7 +717,7 @@ describe("private helper", () => {
       const inspect = f.adapters.inspectPod;
       f.adapters.inspectPod = async (t, ms) => {
         if (f.events.includes("dismiss")) {
-          polls += 1;
+          if (cleared()) polls += 1;
           return polls > 2 ? { ...freshPod, phase: "Succeeded" } : freshPod;
         }
         return inspect(t, ms);
@@ -937,6 +939,44 @@ describe("real forward and port check (synthetic processes and loopback only)", 
       expect(await forward.ready(200)).toBe(false);
     } finally {
       forward.stop();
+    }
+  });
+
+  // What `kubectl port-forward` does: it goes on holding the port after its pod is gone.
+  test("a pod that ends while the code is shown frees the port without Enter", async () => {
+    const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const port = probe.port;
+    probe.stop(true);
+    const child = [
+      `Bun.listen({ hostname: "127.0.0.1", port: ${port}, socket: { data() {} } });`,
+      `console.log("Forwarding from 127.0.0.1:1455 -> 1455");`,
+    ].join(" ");
+    let forward: Forward | undefined;
+    let shown = false;
+    let pressEnter: () => void = () => undefined;
+    const f = helperFixture({
+      portFree: createPortCheck(port),
+      startForward: () => (forward = spawnForward([process.execPath, "-e", child])),
+      inspectPod: async () => (shown ? { ...freshPod, phase: "Failed" } : freshPod),
+      waitForDismiss: () =>
+        new Promise<void>((resolve) => {
+          shown = true;
+          pressEnter = resolve;
+        }),
+      sleep: (ms) => Bun.sleep(Math.min(ms, 5)),
+    });
+    const run = runHelper(target, f.adapters);
+    try {
+      expect(await Promise.race([run, Bun.sleep(3000).then(() => "still waiting")])).toBe("shown");
+      await Bun.sleep(100);
+      expect(await createPortCheck(port)()).toBe(true);
+      expect(f.out.findLastIndex((t) => t === CLEAR_DISPLAY)).toBeGreaterThan(
+        f.out.findIndex((t) => t.includes(SECRET))
+      );
+    } finally {
+      pressEnter();
+      forward?.stop();
+      await run;
     }
   });
 

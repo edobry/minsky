@@ -325,28 +325,43 @@ export async function runHelper(
     } catch (error) {
       return stop(error instanceof Stop ? error.message : "a check could not complete");
     }
+    // Resolves when the pod ends, the forward dies or the window closes.
+    const watch = async () => {
+      while (forward?.alive() && expiry - adapters.now() > 0) {
+        try {
+          const left = budget(expiry, adapters.now());
+          if (podProblem(target, await adapters.inspectPod(target, left), adapters.now())) break;
+          await adapters.sleep(Math.min(POLL_MS, Math.max(left, 1)));
+        } catch {
+          break;
+        }
+      }
+    };
+    let over: Promise<void>;
+    let entered = false;
     try {
       adapters.write(
         `One-time code: ${code}\nType it into the Reviewer confirmation page, then press Enter here to clear it.\n`
       );
-      await adapters.waitForDismiss(Math.max(expiry - adapters.now(), 1));
+      const dismissed = adapters.waitForDismiss(Math.max(expiry - adapters.now(), 1)).then(() => {
+        entered = true;
+      });
+      // Watched already now: `kubectl port-forward` holds the port after its pod is gone, so a
+      // try that failed would block a repeat for as long as nobody presses Enter here.
+      over = watch();
+      await Promise.race([dismissed, over]);
     } finally {
       code = undefined;
       adapters.write(CLEAR_DISPLAY);
     }
-    adapters.write(
-      "Code cleared. The private forward stays up until the confirmation ends. Ctrl-C cancels.\n"
-    );
-    // Dismissing the code does not end the confirmation: keep the forward until the
-    // pod ends or the window closes.
-    while (forward?.alive() && expiry - adapters.now() > 0) {
-      try {
-        const left = budget(expiry, adapters.now());
-        if (podProblem(target, await adapters.inspectPod(target, left), adapters.now())) break;
-        await adapters.sleep(Math.min(POLL_MS, Math.max(left, 1)));
-      } catch {
-        break;
-      }
+    if (entered) {
+      adapters.write(
+        "Code cleared. The private forward stays up until the confirmation ends. Ctrl-C cancels.\n"
+      );
+      // Dismissing the code does not end the confirmation: keep the forward until then.
+      await over;
+    } else {
+      adapters.write("This try is over. The code is cleared and the private forward is closed.\n");
     }
     return "shown";
   } finally {

@@ -432,6 +432,34 @@ describe("sign-in", () => {
     expect(deleted).toBe(2);
   });
 
+  /** The page breaks off, and the pod saves the sign-in while it is being removed. */
+  function savedWhileClosing(names: string[]) {
+    const fixture = signIn(["broken off"]);
+    const { both } = fixture;
+    const { special } = both;
+    let deleted = 0;
+    both.special = (text, input) => {
+      if (text.includes(PAGE)) throw Error("the private terminal did not report");
+      if (text.includes(CLOSED) && ++deleted === 2) {
+        both.state.reviewer = "signed in";
+        both.volume = names;
+      }
+      return special(text, input);
+    };
+    return fixture;
+  }
+
+  test("does not say 'not signed in' when the sign-in succeeded as the page broke off", () => {
+    const { both, podLeft } = savedWhileClosing([LOCK, SAVED, REGISTRATION]);
+    expect(both.run("sign-in").code).toBe(0);
+    expect(podLeft()).toBe(false);
+  });
+
+  test("does not call a sign-in good that was cut off while it was saved", () => {
+    const { both } = savedWhileClosing([LOCK, SAVED, MARKER]);
+    expect(() => both.run("sign-in")).toThrow("was cut off while it was saved");
+  });
+
   test("says before it clears an old try that ChatGPT may still list it", () => {
     const { both } = signIn(["signed in"]);
     both.volume = [LOCK, MARKER];
@@ -465,7 +493,9 @@ describe("sign-in", () => {
   });
 
   test("leaves no pod when the page cannot be opened", () => {
-    const { both, podLeft } = signIn(["signed in"]);
+    // Nobody can sign in without the page. This fake saves a sign-in when its pod is created, so
+    // one that succeeds here would now count as signed in.
+    const { both, podLeft } = signIn(["broken off"]);
     const { special } = both;
     both.special = (text, input) => {
       if (text.includes(PAGE)) throw Error("bun failed: port 1455 is already in use");
@@ -582,6 +612,20 @@ describe("stop", () => {
     const seconds = Number(/--timeout=(\d+)s/.exec(both.changes.at(-1) ?? "")?.[1]);
     expect(seconds).toBeGreaterThan(35 * 60);
   });
+});
+
+test("the way back names both reasons for which no schedule is written", async () => {
+  const guide = await Bun.file(`${import.meta.dir}/MOVE.md`).text();
+  const wayBack = guide.slice(guide.indexOf("## The way back"));
+  const step = wayBack
+    .slice(
+      wayBack.indexOf("2. Stop both services"),
+      wayBack.indexOf("3. Quit the Minsky Cockpit app")
+    )
+    .replace(/\s+/g, " ");
+  expect(step).toContain("stopped in the middle of its job");
+  expect(step).toContain("schedule in the cluster is damaged");
+  expect(step).toContain("the Mac goes on with its own");
 });
 
 test("the way back takes a job that failed, but not one in the middle", () => {
