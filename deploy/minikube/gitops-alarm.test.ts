@@ -158,6 +158,39 @@ const KEY_EXPIRED = cluster({
     ready("False", "GitOperationFailed", "ssh: handshake failed: unable to authenticate")
   ),
 });
+const UNSIGNED = "Minsky: a commit of Minsky-Infra was refused";
+/** Flux's reason for a commit whose signature it does not accept. */
+const BAD_SIGNATURE = "InvalidCommitSignature";
+const commitIn = (revision: string) => revision.split(":").at(-1) ?? revision;
+/** What Flux says about a commit it refuses, as source-controller 1.10.3 words it. */
+const refusalOf = (revision: string) => ({
+  status: "False",
+  reason: BAD_SIGNATURE,
+  message: `signature verification of commit '${commitIn(revision)}' failed: unable to verify Git commit SSH signature`,
+});
+// The newest commit is not signed with a trusted key. What was fetched before stays fetched.
+const unsigned = (revision: string, verdictOnlyInReady = false) =>
+  cluster({
+    source: source({
+      conditions: [
+        { type: "Ready", ...refusalOf(revision) },
+        ...(verdictOnlyInReady ? [] : [{ type: "SourceVerified", ...refusalOf(revision) }]),
+      ],
+    }),
+  });
+const KEY_LIST_MISSING = cluster({
+  source: source({
+    conditions: [
+      { type: "Ready", status: "False", reason: "VerificationError" },
+      {
+        type: "SourceVerified",
+        status: "False",
+        reason: "VerificationError",
+        message: 'public keys secret error: secrets "trusted-keys" not found',
+      },
+    ],
+  }),
+});
 const TRIAL_FAILED = cluster({
   source: source({ artifact: { revision: B } }),
   trial: step("trial", {
@@ -338,6 +371,84 @@ describe("a new version is refused", () => {
       "Flux could not carry out the step trial. Minsky-Infra was tried at commit bbbbbbbbb. " +
         "The cluster runs aaaaaaaaa. Flux says: BuildFailed: kustomization.yaml: no such file."
     );
+  });
+});
+
+describe("a commit is refused because of its signature", () => {
+  test("one message after five looks, with the commit, the reason and what runs", () => {
+    expect(looks(FOLLOWING, 0, 4, unsigned(B)).outbox).toEqual([]);
+    const state = looks(FOLLOWING, 0, 5, unsigned(B));
+    expect(titles(state)).toEqual([UNSIGNED]);
+    expect(text(state)).toContain(
+      "Flux refused commit bbbbbbbbb of Minsky-Infra because of its signature, so it is not taken over. " +
+        "The cluster runs aaaaaaaaa. Only a commit signed on the Mac is taken"
+    );
+    expect(text(state)).toContain(`Flux says: ${BAD_SIGNATURE}: signature verification of commit`);
+    expect(text(state)).not.toContain("cannot fetch");
+    expect(text(state)).not.toContain("may have expired");
+    expect(looks(FOLLOWING, 0, 900, unsigned(B)).outbox).toHaveLength(1);
+  });
+
+  test("a commit signed with a trusted key raises nothing", () => {
+    const verified = cluster({
+      source: source({
+        conditions: [
+          { type: "Ready", status: "True", reason: "Succeeded" },
+          { type: "SourceVerified", status: "True", reason: "Succeeded" },
+        ],
+      }),
+    });
+    expect(looks(FOLLOWING, 0, 600, verified).outbox).toEqual([]);
+  });
+
+  test("the next refused commit is a new problem", () => {
+    const state = looks(looks(FOLLOWING, 0, 20, unsigned(B)), 20, 20, unsigned(C));
+    expect(titles(state)).toEqual([UNSIGNED, UNSIGNED]);
+    expect(state.outbox[1]?.message).toContain("Flux refused commit ccccccccc");
+  });
+
+  test("a signed commit on top is taken over, and fine again is said once", () => {
+    const taken = cluster({
+      source: source({ artifact: { revision: C } }),
+      trial: step("trial", { lastAppliedRevision: C, lastAttemptedRevision: C }),
+      services: step("services", { lastAppliedRevision: C, lastAttemptedRevision: C }),
+    });
+    const state = looks(looks(FOLLOWING, 0, 10, unsigned(B)), 10, 60, taken);
+    expect(titles(state)).toEqual([UNSIGNED, AGAIN]);
+  });
+
+  test("it stays one problem while Flux checks again and only Ready carries the reason", () => {
+    const state = looks(FOLLOWING, 0, 300, (minute) => unsigned(B, minute % 5 === 0));
+    expect(titles(state)).toEqual([UNSIGNED]);
+    expect(looks(FOLLOWING, 0, 5, unsigned(B, true)).outbox).toHaveLength(1);
+  });
+
+  test("a refusal that names no commit is still said", () => {
+    const nameless = cluster({
+      source: source({
+        conditions: [{ type: "SourceVerified", status: "False", reason: BAD_SIGNATURE }],
+      }),
+    });
+    expect(text(looks(FOLLOWING, 0, 5, nameless))).toContain(
+      "Flux refused the newest commit of Minsky-Infra because of its signature"
+    );
+  });
+
+  test("a list of trusted keys that cannot be read is one message that names it", () => {
+    expect(looks(FOLLOWING, 0, 4, KEY_LIST_MISSING).outbox).toEqual([]);
+    const state = looks(FOLLOWING, 0, 5, KEY_LIST_MISSING);
+    expect(titles(state)).toEqual([NOT_FOLLOWING]);
+    expect(text(state)).toContain("cannot check who signed the commits of Minsky-Infra");
+    expect(text(state)).toContain('secrets "trusted-keys" not found');
+    expect(text(state)).not.toContain("cannot fetch");
+    expect(looks(FOLLOWING, 0, 900, KEY_LIST_MISSING).outbox).toHaveLength(1);
+  });
+
+  test("a pause says nothing about it", () => {
+    const paused = structuredClone(unsigned(B)) as { flux: { items: { spec: Loose }[] } };
+    const first = paused.flux.items[0];
+    if (first) first.spec.suspend = true;
+    expect(looks(FOLLOWING, 0, 600, paused).outbox).toEqual([]);
   });
 });
 

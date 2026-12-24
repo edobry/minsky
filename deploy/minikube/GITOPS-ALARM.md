@@ -37,12 +37,18 @@ Counted from the moment something breaks, on a Mac that stays awake.
 | A new version passes its trial and then does not come up                       | 15 minutes                       |
 | A trial runs and never ends, without Flux saying anything                      | 30 minutes                       |
 | The services stay behind a passed trial, without Flux saying anything          | 65 minutes more                  |
+| The newest commit of the repository was not signed on the Mac                  | 10 minutes at most               |
+| The cluster's list of trusted keys cannot be read                              | 10 minutes at most               |
 | The repository cannot be fetched, for example with an expired key              | 95 minutes                       |
 | A service was changed by hand and Flux does not put it back                    | 125 minutes                      |
 
 - A refused version is reported when Flux says so. Flux says so 28 minutes after a tag that does
   not exist and 10 minutes after a version fails behind its trial. Then the job wants to see it
   five times in a row.
+- A commit that Flux refuses because of its signature is reported the same way: Flux says so at
+  its next look at the repository, which is 5 minutes after the push at the latest, and then the
+  job wants to see it five times in a row. It does not wait the 95 minutes, because Flux has given
+  its reason and nothing will change by itself.
 - 30 and 65 minutes are the steps' own limits: a trial ends after 28 minutes at the latest, and
   the Reviewer may take 35 minutes to finish a review before it stops.
 - 95 minutes is both together. Before that no commit could have been taken over anyway.
@@ -51,6 +57,14 @@ Counted from the moment something breaks, on a Mac that stays awake.
 
 A refused version's message names the service, the commit in its image's tag, and the commits of
 Minsky-Infra that was tried and that runs.
+
+**A commit refused because of its signature.** The cluster takes the newest commit of Minsky-Infra
+only if it was signed with a key in its own list, the Secret `trusted-keys`; that key is on the
+Mac. A merge or an edit made on GitHub, or a push from a clone without the key, is refused, and
+what runs keeps running. The message is titled "a commit of Minsky-Infra was refused" and names
+the refused commit, the commit that runs, and what Flux said. A signed commit on top from the Mac
+ends it. The job reads this from the condition `SourceVerified` of `infra`. If the list itself is
+missing, the message says that instead.
 
 ## Once per problem
 
@@ -73,6 +87,10 @@ one copy is a change by hand.
   unloaded, or the checkout it runs from, `bun` or `kubectl` is moved, nothing says so.
 - **A repository that Flux no longer fetches while its last status still says Ready.** From the Mac
   nobody can see that the repository has a newer commit.
+- **An older signed commit put back by a force push.** Its signature is good, so Flux takes it and
+  the cluster goes back to that version. To this job that looks like any new version: it is silent
+  when the old version comes up, and reports it like a refused version when it does not.
+- **Who signed.** Any key in the cluster's list counts, and so does whoever uses the Mac's key.
 - **A change by hand that Flux puts back within its hour,** a restart by hand, and a service that
   was switched off and on again.
 - **Changes to anything that is not a Deployment.** Flux does not follow the database, Secrets or
