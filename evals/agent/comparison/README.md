@@ -273,8 +273,9 @@ arm's staged folder.
 | Name | File | Counted batch | Cut |
 | --- | --- | --- | --- |
 | `v1` | `base-frozen-v1.md` | no: kept for the records already made with it | 29,727 bytes |
-| `v2` | `base-v2.md` | yes; the one a command takes when none is named | 31,062 bytes |
+| `v2` | `base-v2.md` | no: kept for the records already made with it | 31,062 bytes |
 | `v2-ask-line` | `base-v2-variant-line29.md` | never: a variant, one sentence changed | 31,064 bytes |
+| `v3` | `base-v3.md` | yes; the one a command takes when none is named | 31,600 bytes |
 
 `--text NAME` chooses one, for `arms.py`, `pins.py` and the dry mode. A session takes the name from
 its manifest, and a `--text` that differs is refused. The manifest and every record name the text
@@ -966,7 +967,7 @@ One test is skipped unless asked for: `RealServer` in `test_run.py` runs the dry
 real server of this checkout through the real shim and checks that `peerActivity` arrives for
 the session's identity, that an ask through the path is not cancelled, and that one past it is.
 It needs Docker and a clean checkout, and starts no model. `COMPARISON_SHORT_SOURCE` is the file of
-the default listed text, `v2` (`base-v2.md`): the test names no other, so any other file is refused.
+the default listed text, `v3` (`base-v3.md`): the test names no other, so any other file is refused.
 
 ```sh
 COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=SHORT-FILE python3.13 -B -m unittest agent.comparison.test_run.RealServer
@@ -976,7 +977,7 @@ COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=SHORT-FILE python3.13 -B -m uni
 14 and 19, whose states are shown against the real server by step 5 of the run procedure): the real
 server produces each state, and the check finds the expected note, page or refusal in both
 arms. It also needs a checkout without `dist/mcp-shim.js`, and tolerates one that differs from
-its commit. `COMPARISON_SHORT_SOURCE` is again the `v2` file. The tasks it creates are in the
+its commit. `COMPARISON_SHORT_SOURCE` is again the `v3` file. The tasks it creates are in the
 throwaway database and go with its container:
 
 ```sh

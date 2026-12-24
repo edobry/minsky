@@ -1083,7 +1083,7 @@ def main(argv=None, **setup):
     ap.add_argument('--dry', action='store_true', help='everything except the model')
     ap.add_argument('--arm', choices=ARMS)
     ap.add_argument('--short-source', help='the file of the short text; arms.py checks its SHA-256 and cuts it')
-    ap.add_argument('--text', help="the listed name of the short text; the manifest's, or v2 for a dry run without one")
+    ap.add_argument('--text', help="the listed name of the short text; the manifest's, or v3 for a dry run without one")
     ap.add_argument('--pins', help="the run's manifest, written by pins.py; a session that differs from it starts no model")
     ap.add_argument('--effort', help="the effort level; the manifest's")
     ap.add_argument('--slot', type=int, help='the number of the planned session this is an attempt of (count.py)')

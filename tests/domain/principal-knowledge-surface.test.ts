@@ -53,11 +53,15 @@ const OVER_EXPLAIN_MARKER = "Over-explaining is a real cost, not a safe default"
 // The class-distinction: a future reader must not think the older rule already covers this.
 const PLAIN_LANGUAGE_MARKER = "user-preferences.mdc §Plain-language first";
 
-// The short text states less of this than the rule: the gloss default, the seeded gaps, the terms
-// never to gloss, and where the rest is. NOT in the short text, so held only by the rule source and
-// Cursor's copy: the calibration target, the asymmetry, the gaps' dates, and that §Plain-language
-// first does not cover this class. Each test is titled by what it checks on the surface's text.
-const SHORT_GLOSS = "Gloss a term from outside his daily work in a few words on first use";
+// The short text states less of this than the rule: the gloss default with the specialist domains
+// outside his work, that a missing question shows nothing, the seeded gaps, the terms never to
+// gloss, and where the rest is. NOT in the short text, so held only by the rule source and Cursor's
+// copy: the calibration target, the gaps' dates, and that §Plain-language first does not cover this
+// class. Each test is titled by what it checks on the surface's text.
+const SHORT_GLOSS =
+  "Gloss a term from outside his daily work (also kernel, compiler, GPU, model or vendor-tool internals) in a few words on first use";
+const SHORT_UNASKED =
+  "unless he has used it or had it explained; that he did not ask shows nothing";
 const SHORT_GAPS = "(known gaps: Mach-O, `strings(1)`, CSCW)";
 const SHORT_OVER_EXPLAIN =
   "never gloss TypeScript, React, Postgres, Bun, git, MCP, Minsky's own terms or mainstream software engineering.";
@@ -88,7 +92,7 @@ describe("the knowledge-surface guidance is present on every surface (mt#4248)",
     );
 
     test(`${surface} states the default-gloss rule for UNKNOWN terms`, () => {
-      expect(missing([GLOSS_MARKER], [SHORT_GLOSS])).toEqual([]);
+      expect(missing([GLOSS_MARKER], [SHORT_GLOSS, SHORT_UNASKED])).toEqual([]);
     });
 
     test(
@@ -117,6 +121,7 @@ describe("the knowledge-surface guidance is present on every surface (mt#4248)",
       expect(
         missingFrom(text, [
           SHORT_GLOSS,
+          SHORT_UNASKED,
           SHORT_GAPS,
           SHORT_OVER_EXPLAIN,
           SHORT_PROCESS_LABELS,
