@@ -33,6 +33,7 @@ import {
 } from "../packages/domain/src/detectors/embedding-nomination";
 import { extractFrontmatterDescription } from "../.minsky/hooks/knowledge-acquisition-detector";
 import { calibrationLogPath } from "../.minsky/hooks/dispatcher";
+import { requireGenerated } from "./lib/ensure-generated";
 import { resolve } from "node:path";
 
 /**
@@ -127,6 +128,8 @@ function buildExemplarSets(loadedSkills: string[], skillRoot: string): ExemplarS
 
 async function main(): Promise<void> {
   const { threshold, limit, log, skillRoot, out, classify } = parseArgs();
+  // Without it every record would be passed over, and the run would end as if it had measured.
+  requireGenerated(process.cwd(), [skillRoot]);
 
   if (!existsSync(log)) {
     process.stderr.write(`SKIP: ${log} not present.\n`);

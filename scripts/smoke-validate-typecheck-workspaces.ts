@@ -43,13 +43,13 @@ const PROBE_SRC = [
 ].join("\n");
 
 // mt#3183: the two standalone root-level tsconfig PROJECTS (as opposed to sub-workspaces).
-// The root tsconfig excludes "scripts" outright and never includes ".claude/hooks", so a probe
+// The root tsconfig excludes "scripts" outright and never includes ".minsky/hooks", so a probe
 // in either tree is invisible to the root check — which is exactly what makes these clean
 // negative controls: if a default run flags them, it can only be because the standalone-project
 // pass ran.
 const SCRIPTS_PROBE_REL = "scripts/__mt3183_probe.ts";
 const SCRIPTS_PROBE_ABS = join(ROOT, SCRIPTS_PROBE_REL);
-const HOOKS_PROBE_REL = ".claude/hooks/__mt3183_probe.ts";
+const HOOKS_PROBE_REL = ".minsky/hooks/__mt3183_probe.ts";
 const HOOKS_PROBE_ABS = join(ROOT, HOOKS_PROBE_REL);
 
 // Plain TS2322 — errors under any strict config, so the probe proves the PROJECT was checked
@@ -217,7 +217,7 @@ async function main(): Promise<void> {
   }
   if (!hooksHit) {
     fail(
-      `mt#3183: default run did not flag the injected .claude/hooks/ error under tsconfig.hooks.json. Errors seen: ${JSON.stringify(withStandaloneErrs.errors)}`
+      `mt#3183: default run did not flag the injected .minsky/hooks/ error under tsconfig.hooks.json. Errors seen: ${JSON.stringify(withStandaloneErrs.errors)}`
     );
   }
 

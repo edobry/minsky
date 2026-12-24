@@ -11,7 +11,7 @@
  * why an empty file and a folder with no file count as absent.
  */
 import { readdirSync, statSync } from "fs";
-import { join } from "path";
+import { join, resolve } from "path";
 import {
   MANUAL_COMPILE_COMMAND,
   SESSION_COMPILE_LIMIT_MS,
@@ -30,9 +30,9 @@ function hasContent(path: string): boolean {
   return readdirSync(path).some((entry) => hasContent(join(path, entry)));
 }
 
-/** Those of `paths` (relative to `root`) that are absent or empty. */
+/** Those of `paths` (relative to `root`, or absolute) that are absent or empty. */
 export function missingGenerated(root: string, paths: readonly string[]): string[] {
-  return paths.filter((path) => !hasContent(join(root, path)));
+  return paths.filter((path) => !hasContent(resolve(root, path)));
 }
 
 /** The message of a script that does not compile by itself, or whose compile did not help. */

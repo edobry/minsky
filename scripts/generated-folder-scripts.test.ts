@@ -17,7 +17,8 @@ const LIMIT_MS = 30_000;
 const LISTING = "skill-listing-budget.ts";
 
 /** A compile that fails, so that no test depends on what the real one writes. */
-const COMPILE_FAILS = `console.error("made-up compile failure"); process.exit(3);`;
+const FAILURE = "made-up compile failure";
+const COMPILE_FAILS = `console.error("${FAILURE}"); process.exit(3);`;
 
 /** A compile that writes one made-up skill. */
 const COMPILE_WRITES_A_SKILL = `
@@ -42,7 +43,7 @@ function checkout(script: string, compile: string): void {
     join(REPO, "scripts", "lib", "ensure-generated.ts"),
     join(root, "scripts", "lib", "ensure-generated.ts")
   );
-  for (const linked of ["packages", "node_modules", "tsconfig.json", "package.json"]) {
+  for (const linked of ["packages", "node_modules", "tsconfig.json", "package.json", ".minsky"]) {
     symlinkSync(join(REPO, linked), join(root, linked));
   }
 }
@@ -55,6 +56,12 @@ function run(script: string, args: string[] = []): { exit: number | null; output
     timeout: LIMIT_MS,
   });
   return { exit: ran.exitCode, output: `${ran.stdout}${ran.stderr}` };
+}
+
+function expectNamed(exit: number | null, output: string, path: string): void {
+  expect(exit).not.toBe(0);
+  expect(output).toContain(`Generated files are absent or empty: ${path}.`);
+  expect(output).toContain("bun run src/cli.ts compile");
 }
 
 beforeEach(() => {
@@ -76,10 +83,29 @@ describe("a script that generates first, in a checkout without the generated fol
   ])("%s fails with the file and the command when the compile fails", (script, path) => {
     checkout(script, COMPILE_FAILS);
     const { exit, output } = run(script);
-    expect(exit).not.toBe(0);
-    expect(output).toContain(`Generated files are absent or empty: ${path}.`);
-    expect(output).toContain("bun run src/cli.ts compile");
-    expect(output).toContain("made-up compile failure");
+    expectNamed(exit, output, path);
+    expect(output).toContain(FAILURE);
+  });
+
+  // These reach a database, or a file of the operator's, when they get further. The folder is
+  // asked for first, so here they stop before either.
+  test.each([
+    ["replay-retrospective-trigger-corpus.ts", ["--probe"], "retrospective-trigger-scanner"],
+    ["replay-stale-state-assertion-gate.ts", [], "turn-end-stale-state-assertion-scan"],
+    ["verify-conversation-pid-mapping.ts", [], "session-start"],
+    ["verify-pr-author-link.ts", ["--e2e"], "stamp-pr-author-link"],
+    ["verify-session-creator-link.ts", ["--e2e"], "stamp-session-creator-link"],
+    ["verify-unasked-direction-scan-lookup.ts", ["--e2e"], "post-merge-unasked-direction-scan"],
+  ])("%s fails with the hook and the command when the compile fails", (script, args, hook) => {
+    checkout(script, COMPILE_FAILS);
+    mkdirSync(join(root, "src", "utils"), { recursive: true });
+    symlinkSync(
+      join(REPO, "src", "utils", "safe-truncate.ts"),
+      join(root, "src", "utils", "safe-truncate.ts")
+    );
+    const { exit, output } = run(script, args);
+    expectNamed(exit, output, `.claude/hooks/${hook}.ts`);
+    expect(output).toContain(FAILURE);
   });
 
   test("the skill listing report compiles, then counts what was written", () => {
@@ -90,13 +116,14 @@ describe("a script that generates first, in a checkout without the generated fol
   });
 });
 
-describe("the usage report, which writes nothing", () => {
-  test("names the folder and the command and compiles nothing", () => {
-    checkout("report-transcript-usage.ts", COMPILE_FAILS);
-    const { exit, output } = run("report-transcript-usage.ts");
-    expect(exit).toBe(1);
-    expect(output).toContain("Generated files are absent or empty: .claude/agents.");
-    expect(output).toContain("bun run src/cli.ts compile");
-    expect(output).not.toContain("made-up compile failure");
+describe("a script that only reads, in a checkout without the generated folders", () => {
+  test.each([
+    ["report-transcript-usage.ts", ".claude/agents"],
+    ["measure-ka-rung2-nomination.ts", ".claude/skills"],
+  ])("%s names the folder and the command and compiles nothing", (script, path) => {
+    checkout(script, COMPILE_FAILS);
+    const { exit, output } = run(script);
+    expectNamed(exit, output, path);
+    expect(output).not.toContain(FAILURE);
   });
 });
