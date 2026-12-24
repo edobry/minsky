@@ -55,7 +55,8 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   ANTHROPIC_AUTH_TOKEN: { unset: "A sign-in for a gateway. It would take the place of the plan." },
   REVIEWER_MODEL_OPENAI: { unset: "REVIEWER_MODEL is ChatGPT's model already." },
   REVIEWER_CLAUDE_EFFORT: { unset: "The built-in value, as in the documented local setup." },
-  // Chosen by Eugene on 2026-12-23. Set to 1, the parts are reviewed one after another again.
+  // Chosen by Eugene on 2026-12-23. The way back is `unset`: the built-in value of 3 applies
+  // then. Set to 1, the parts are reviewed one after another again.
   REVIEWER_CHUNK_CONCURRENCY: {
     value: "5",
     differs:
