@@ -14,7 +14,11 @@ import { mkdtemp, rm, writeFile, unlink } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import { execFileSync } from "child_process";
-import { computePushDeletionStats, DEFAULT_MASS_DELETION_THRESHOLD } from "./commit-deletion-stats";
+import {
+  computePushDeletionStats,
+  DEFAULT_MASS_DELETION_THRESHOLD,
+  findPushedBase,
+} from "./commit-deletion-stats";
 
 const gitEnv = (cwd: string) => ({
   ...process.env,
@@ -118,5 +122,37 @@ describe("computePushDeletionStats", () => {
     const result = await computePushDeletionStats(realExecInRepository(dir), dir);
     expect(result?.deletionCount).toBe(5);
     expect(result?.deletionCount).toBeLessThan(DEFAULT_MASS_DELETION_THRESHOLD);
+  });
+});
+
+describe("findPushedBase when git fails (mt#6382)", () => {
+  /** Git that fails only on the remote branch: every other command answers. */
+  const failingWith = (failure: Record<string, unknown>) => ({
+    execGitArgs: async (_workdir: string, args: string[]) => {
+      if (args.includes("refs/remotes/origin/topic")) {
+        throw Object.assign(new Error("git failed"), failure);
+      }
+      return args[0] === "symbolic-ref" ? "topic" : "";
+    },
+  });
+
+  for (const [name, failure] of [
+    ["a timeout", { code: null, killed: true, stderr: "" }],
+    ["a broken repository", { code: 128, stderr: "fatal: not a git repository" }],
+    ["an error without an exit code", {}],
+  ] as const) {
+    it(`rejects on ${name}, instead of going on with another base`, async () => {
+      await expect(findPushedBase(failingWith(failure), "/unused")).rejects.toThrow("git failed");
+    });
+  }
+
+  it("takes exit 1 with nothing said as git having none", async () => {
+    const none = {
+      execGitArgs: async (_workdir: string, args: string[]) => {
+        if (args[0] === "for-each-ref") return "";
+        throw Object.assign(new Error("none"), { cause: { code: 1, stderr: "" } });
+      },
+    };
+    expect(await findPushedBase(none, "/unused")).toBeNull();
   });
 });

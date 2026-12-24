@@ -21,6 +21,7 @@ export {
   type AddCredentialResult,
   type CredentialListing,
   type RecheckResult,
+  type RemoveCredentialResult,
 } from "./lifecycle";
 export {
   notifyCredentialInvalidated,

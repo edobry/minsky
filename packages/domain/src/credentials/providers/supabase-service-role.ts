@@ -22,6 +22,7 @@
  * actually uses this key for.
  */
 import { getConfiguration } from "../../configuration";
+import { CHECK_TIMEOUT_MS, httpFailure, unanswered, unreadable } from "../check-results";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
 /** Dashboard page holding the project's API keys. `_` resolves to the current project. */
@@ -30,7 +31,7 @@ const ACQUIRE_URL = "https://supabase.com/dashboard/project/_/settings/api-keys"
 /** Minimal shape of the fetch used here — injectable so tests need no network. */
 export type FetchLike = (
   url: string,
-  init?: { headers: Record<string, string> }
+  init?: { headers: Record<string, string>; signal?: AbortSignal }
 ) => Promise<{
   status: number;
   statusText: string;
@@ -66,12 +67,10 @@ export async function checkServiceRoleKey(
   try {
     response = await fetchImpl(`${base}/storage/v1/bucket`, {
       headers: { apikey: token, Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
     });
   } catch (error) {
-    return {
-      ok: false,
-      detail: `network error: ${error instanceof Error ? error.message : String(error)}`,
-    };
+    return unanswered(error);
   }
 
   if (response.status === 401) {
@@ -92,14 +91,14 @@ export async function checkServiceRoleKey(
     };
   }
   if (!response.ok) {
-    return { ok: false, detail: `HTTP ${response.status} ${response.statusText}` };
+    return httpFailure(response.status);
   }
 
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    return { ok: false, detail: "response was not valid JSON" };
+  } catch (error) {
+    return unreadable(error);
   }
   if (!Array.isArray(body)) {
     return { ok: false, detail: "unexpected response shape — expected a bucket list" };
@@ -128,9 +127,10 @@ export function resolveProjectUrl(): { url: string | null } | { error: string } 
 async function checkAgainstConfiguredProject(token: string): Promise<CredentialCheckResult> {
   const resolved = resolveProjectUrl();
   if ("error" in resolved) {
+    // The loader's error can quote the configuration file, so it is not repeated.
     return {
       ok: false,
-      detail: `could not read configuration to resolve supabase.url: ${resolved.error}`,
+      detail: "could not read the configuration to resolve supabase.url; the key was not sent",
     };
   }
   return checkServiceRoleKey(token, resolved.url);

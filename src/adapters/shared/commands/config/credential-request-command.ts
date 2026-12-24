@@ -8,10 +8,8 @@
  * substitutes for the other.
  *
  * **This command's input schema has no field that can carry a value, and that is
- * load-bearing rather than incidental.** `config.credentials.add` takes a
- * `token` parameter for its scripted path, so an agent calling THAT over MCP
- * writes the secret into its own tool-call input — which is the transcript. This
- * command is deliberately not a wrapper over it: the value travels
+ * load-bearing rather than incidental.** A value an agent passes to a tool is in
+ * its tool-call input, which is the transcript. The value here travels
  * browser → cockpit server → `~/.config/minsky/config.yaml` and never passes
  * through the MCP boundary at all.
  *

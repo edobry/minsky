@@ -11,6 +11,7 @@
 import { getErrorMessage, getLoggableErrorSummary } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { type GitServiceInterface } from "../git";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 /**
  * Clean up local branches after successful merge
@@ -25,7 +26,10 @@ export async function cleanupLocalBranches(
 ): Promise<void> {
   // Clean up the PR branch (e.g., pr/task#265)
   try {
-    await gitService.execInRepository(workingDirectory, `git branch -d ${prBranch}`);
+    await gitService.execInRepository(
+      workingDirectory,
+      `git branch -d ${safeShellQuote(prBranch)}`
+    );
     log.debug(`Successfully deleted local PR branch: ${prBranch}`);
   } catch (error) {
     // Check if it's because branch is not fully merged
@@ -33,7 +37,10 @@ export async function cleanupLocalBranches(
     if (errorMessage.includes("not fully merged")) {
       // Try force delete
       try {
-        await gitService.execInRepository(workingDirectory, `git branch -D ${prBranch}`);
+        await gitService.execInRepository(
+          workingDirectory,
+          `git branch -D ${safeShellQuote(prBranch)}`
+        );
         log.debug(`Successfully force-deleted local PR branch: ${prBranch}`);
       } catch (forceError) {
         log.debug(
@@ -90,7 +97,10 @@ export async function cleanupLocalBranches(
     // Only try to delete branches that actually exist
     for (const branch of possibleTaskBranches) {
       try {
-        await gitService.execInRepository(workingDirectory, `git branch -d ${branch}`);
+        await gitService.execInRepository(
+          workingDirectory,
+          `git branch -d ${safeShellQuote(branch)}`
+        );
         log.debug(`Successfully deleted local task branch: ${branch}`);
         break; // Stop after first successful deletion
       } catch (error) {
@@ -98,7 +108,10 @@ export async function cleanupLocalBranches(
         if (errorMessage.includes("not fully merged")) {
           // Try force delete
           try {
-            await gitService.execInRepository(workingDirectory, `git branch -D ${branch}`);
+            await gitService.execInRepository(
+              workingDirectory,
+              `git branch -D ${safeShellQuote(branch)}`
+            );
             log.debug(`Successfully force-deleted local task branch: ${branch}`);
             break; // Stop after successful force deletion
           } catch (forceError) {

@@ -15,6 +15,7 @@ import type { SessionProviderInterface, SessionReviewParams } from "./types";
 // Import changeset abstraction for enhanced review capabilities
 import { createChangesetService } from "../changeset/changeset-service";
 import type { ChangesetDetails } from "../changeset/adapter-interface";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 // Declared in ./types; re-exported for importers of this module
 export type { SessionReviewParams };
@@ -306,11 +307,11 @@ export async function sessionReviewImpl(
         try {
           const diffStatOutput = await gitService.execInRepository(
             sessionWorkdir,
-            `git diff --stat origin/${baseBranch}...origin/${prBranchToUse}`
+            `git diff --stat ${safeShellQuote(`origin/${baseBranch}...origin/${prBranchToUse}`)}`
           );
           const diffOutput = await gitService.execInRepository(
             sessionWorkdir,
-            `git diff origin/${baseBranch}...origin/${prBranchToUse}`
+            `git diff ${safeShellQuote(`origin/${baseBranch}...origin/${prBranchToUse}`)}`
           );
           if (diffOutput && diffOutput.trim().length > 0) {
             result.diff = diffOutput;
@@ -329,11 +330,11 @@ export async function sessionReviewImpl(
         try {
           const diffStatOutput = await gitService.execInRepository(
             sessionWorkdir,
-            `git diff --stat ${baseBranch}...${headRef}`
+            `git diff --stat ${safeShellQuote(`${baseBranch}...${headRef}`)}`
           );
           const diffOutput = await gitService.execInRepository(
             sessionWorkdir,
-            `git diff ${baseBranch}...${headRef}`
+            `git diff ${safeShellQuote(`${baseBranch}...${headRef}`)}`
           );
           if (diffOutput && diffOutput.trim().length > 0) {
             result.diff = diffOutput;
@@ -352,11 +353,11 @@ export async function sessionReviewImpl(
         try {
           const diffStatOutput = await gitService.execInRepository(
             sessionWorkdir,
-            `git diff --stat ${baseBranch}...HEAD`
+            `git diff --stat ${safeShellQuote(`${baseBranch}...HEAD`)}`
           );
           const diffOutput = await gitService.execInRepository(
             sessionWorkdir,
-            `git diff ${baseBranch}...HEAD`
+            `git diff ${safeShellQuote(`${baseBranch}...HEAD`)}`
           );
           if (diffOutput && diffOutput.trim().length > 0) {
             result.diff = diffOutput;
@@ -381,7 +382,7 @@ export async function sessionReviewImpl(
         try {
           const prDesc = await gitService.execInRepository(
             sessionWorkdir,
-            `git log -1 --pretty=format:%B ${headRef}`
+            `git log -1 --pretty=format:%B ${safeShellQuote(headRef ?? "")}`
           );
           if (prDesc && prDesc.trim().length > 0) {
             result.prDescription = prDesc.trim();

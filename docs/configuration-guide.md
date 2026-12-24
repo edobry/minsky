@@ -513,12 +513,13 @@ points write them, and which one you use depends on who is asking.
 minsky config credentials add <provider>     # masked interactive prompt
 ```
 
-Omit `--token` on the CLI to get the masked prompt. The cockpit's Settings → Credentials page is the
-same operation with a form.
+The command takes the key only at that prompt: there is no option or parameter for it, because a
+value passed that way lands in shell history or in an agent's transcript. It works only in a
+terminal, and exits non-zero when the prompt is refused or the key fails its check. The cockpit's
+Settings → Credentials page is the same operation with a form.
 
-**Do not call `config.credentials.add` over MCP to acquire a credential.** Its `token` parameter
-exists for the scripted path, so an agent passing a value there writes the secret into its own
-tool-call input — which is the transcript. The masking is a CLI-only property.
+`config credentials remove <provider>` also unsets the other settings that supply the same key, such
+as `apiKeyFile`, and names them. It does not delete a key file.
 
 ### An agent that needs a credential it cannot read
 

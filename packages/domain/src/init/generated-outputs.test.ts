@@ -45,6 +45,7 @@ import {
   type FileOwnershipReport,
 } from "./generated-outputs";
 import { GENERATED_BLOCK_END, GENERATED_BLOCK_START, withGeneratedIgnoreBlock } from "./gitignore";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 const CLAUDE_RULES = "claude-rules";
 const CLAUDE_SKILLS = "claude-skills";
@@ -492,7 +493,12 @@ describe("init and setup in a made-up project", () => {
       expect(gitLines("status", "--porcelain", ALL_UNTRACKED)).toEqual([`?? ${laterRule}`]);
 
       // Running the printed command untracks the generated files and leaves the user's tracked.
-      const files = command.trim().split(" ").slice(4);
+      // The command quotes each name; these have no space, so the quotes are all there is to drop.
+      const files = command
+        .trim()
+        .split(" ")
+        .slice(4)
+        .map((word) => word.slice(1, -1));
       expect(files).toEqual(ownership.trackedGenerated ?? []);
       expect(git("rm", "-q", "--cached", "--", ...files).status).toBe(0);
       const stillTracked = gitLines("ls-files");
@@ -713,7 +719,7 @@ describe("init and setup in a made-up project", () => {
       // Updating test expectation: the command names the generated files one by one, where it
       // named their folders (`git rm -r --cached -- .claude/skills .claude/rules`). A folder
       // also holds the user's own files, which the command must not untrack.
-      expect(text).toContain(`  git rm --cached -- ${tracked.join(" ")}`);
+      expect(text).toContain(`  git rm --cached -- ${tracked.map(safeShellQuote).join(" ")}`);
     },
     TEST_LIMIT_MS
   );

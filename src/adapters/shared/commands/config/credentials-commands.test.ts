@@ -155,6 +155,73 @@ describe("the examples in the configuration guide", () => {
   });
 });
 
+describe("adding a credential", () => {
+  const add = (context: { interface: string }) =>
+    configCredentialsAddRegistration.execute({ provider: "morph" } as never, context as never);
+
+  test("no parameter of the command takes the key", () => {
+    expect(Object.keys(configCredentialsAddRegistration.parameters ?? {}).sort()).toEqual([
+      "json",
+      "provider",
+    ]);
+  });
+
+  test("the key cannot be passed as an option", async () => {
+    await expect(
+      buildCli().parse(`${COMMAND_PREFIX}add morph --token made-up-value`)
+    ).rejects.toThrow("unknown option");
+  });
+
+  test("a value joined to the removed option is not printed back", async () => {
+    const { config, parse } = buildCli();
+    let printed = "";
+    const credentials = config.commands.find((c) => c.name() === "credentials");
+    credentials?.commands
+      .find((c) => c.name() === "add")
+      ?.configureOutput({ writeErr: (text) => void (printed += text) });
+
+    await parse(`${COMMAND_PREFIX}add morph --token=made-up-value`).catch(() => {});
+
+    expect(printed).toContain("unknown option '--token'");
+    expect(printed).not.toContain("made-up-value");
+  });
+
+  test("a prompt that is refused ends the CLI with a non-zero exit code", async () => {
+    const before = process.exitCode;
+    const terminal = process.stdin.isTTY;
+    const write = process.stdout.write;
+    let exitCode: unknown;
+    let result: unknown;
+    try {
+      process.stdin.isTTY = false;
+      process.stdout.write = () => true;
+      process.exitCode = 0;
+      result = await add({ interface: "cli" });
+      exitCode = process.exitCode;
+    } finally {
+      process.stdin.isTTY = terminal;
+      process.stdout.write = write;
+      // Bun ignores an assignment of undefined, so 0 stands for "not set".
+      process.exitCode = before ?? 0;
+    }
+
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("TTY") });
+    expect(exitCode).toBe(1);
+  });
+
+  test("outside the CLI it prompts for nothing and points to credentials.request", async () => {
+    const before = process.exitCode;
+
+    const result = await add({ interface: "mcp" });
+
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("credentials.request"),
+    });
+    expect(process.exitCode ?? 0).toBe(before ?? 0);
+  });
+});
+
 describe("credentials.request", () => {
   const request = createCredentialRequestRegistration();
   const file = (provider: string) =>
