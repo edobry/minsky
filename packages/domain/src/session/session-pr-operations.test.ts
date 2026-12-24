@@ -3,7 +3,9 @@ import { sessionPrImpl } from "./session-pr-operations";
 import { FakeGitService } from "../git/fake-git-service";
 import { FakeSessionProvider } from "./fake-session-provider";
 import type { RepositoryBackend } from "../repository/index";
+import { MinskyError } from "../errors/index";
 import {
+  addCompileOutcomeToError,
   compileWarning,
   MANUAL_COMPILE_COMMAND,
   NOT_A_MINSKY_CHECKOUT,
@@ -12,12 +14,14 @@ import {
 
 const TITLE = "fix(mt#4747): Keep label lines in PR text";
 const SESSION_ID = "test-session";
+const COMPILE_FAILURE = "exit code 1\nmade-up compiler error";
 
 /** Run the real create flow, keeping the body the repository backend receives. */
 async function createPr(
   body: string,
   updateResult?: { compile?: CheckoutCompileOutcome },
-  createFailure?: Error
+  createFailure?: Error,
+  updateFailure?: Error
 ) {
   const sent: string[] = [];
   const gitService = new FakeGitService();
@@ -46,7 +50,10 @@ async function createPr(
         ],
       }),
       gitService,
-      updateSession: async () => updateResult as never,
+      updateSession: async () => {
+        if (updateFailure) throw updateFailure;
+        return updateResult as never;
+      },
       createRepositoryBackend: async () =>
         ({
           pr: {
@@ -95,7 +102,7 @@ describe("sessionPrImpl and the compile inside its update", () => {
   test("a compile that failed in the update is a warning, and the PR is created", async () => {
     const compile: CheckoutCompileOutcome = {
       status: "failed",
-      warning: compileWarning("exit code 1\nmade-up compiler error"),
+      warning: compileWarning(COMPILE_FAILURE),
     };
 
     const { result, sent } = await createPr("Text", { compile });
@@ -109,7 +116,7 @@ describe("sessionPrImpl and the compile inside its update", () => {
   test("a create that fails after a failed compile says both", async () => {
     const compile: CheckoutCompileOutcome = {
       status: "failed",
-      warning: compileWarning("exit code 1\nmade-up compiler error"),
+      warning: compileWarning(COMPILE_FAILURE),
     };
 
     const run = createPr("Text", { compile }, new Error("made-up forge failure"));
@@ -133,6 +140,32 @@ describe("sessionPrImpl and the compile inside its update", () => {
     const { result } = await createPr("Text", { compile });
 
     expect(result.compile).toEqual(compile);
+  });
+
+  /** What `session_update` throws: its own error, made from the one that got the outcome. */
+  function alreadyInBase(compile?: CheckoutCompileOutcome): Error {
+    const inner = new Error("made-up: session changes already in base branch");
+    addCompileOutcomeToError(inner, compile);
+    return new MinskyError(`Failed to update session: ${inner.message}`, inner);
+  }
+
+  test.each<CheckoutCompileOutcome>([
+    { status: "failed", warning: compileWarning(COMPILE_FAILURE) },
+    { status: "compiled", changedFiles: [] },
+  ])(
+    'an update that ends in "already in base" still hands over its compile: %j',
+    async (compile) => {
+      const { result, sent } = await createPr("Text", undefined, undefined, alreadyInBase(compile));
+
+      expect(sent).toEqual(["Text"]);
+      expect(result.compile).toEqual(compile);
+    }
+  );
+
+  test('an "already in base" error without a compile adds no field', async () => {
+    const { result } = await createPr("Text", undefined, undefined, alreadyInBase());
+
+    expect("compile" in result).toBe(false);
   });
 
   test("an update that compiled nothing adds no field", async () => {

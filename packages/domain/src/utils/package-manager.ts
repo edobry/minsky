@@ -18,6 +18,8 @@ export interface RunCommandOptions {
   cwd: string;
   captureOutput: boolean;
   timeoutMs: number;
+  /** Variables added to the caller's own environment for this command. */
+  env?: Record<string, string>;
 }
 
 /**
@@ -85,11 +87,12 @@ function collectText(stream: Readable | null): () => string {
  */
 function runShellCommand(
   command: string,
-  { cwd, captureOutput, timeoutMs }: RunCommandOptions
+  { cwd, captureOutput, timeoutMs, env }: RunCommandOptions
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, {
       cwd,
+      env: { ...process.env, ...env },
       shell: true,
       stdio: captureOutput ? ["inherit", "pipe", "pipe"] : "ignore",
     });
@@ -234,6 +237,8 @@ export async function installDependencies(
   options: {
     packageManager?: PackageManager;
     quiet?: boolean;
+    /** Variables added to the install's environment, and so to its lifecycle scripts'. */
+    env?: Record<string, string>;
   } = {},
   deps: PackageManagerDependencies = defaultPackageManagerDependencies
 ): Promise<{ success: boolean; output?: string; error?: string }> {
@@ -271,6 +276,7 @@ export async function installDependencies(
         cwd: repoPath,
         captureOutput: !options.quiet,
         timeoutMs: INSTALL_TIMEOUT_MS,
+        ...(options.env ? { env: options.env } : {}),
       })
     );
 
