@@ -16,8 +16,46 @@
 
 import { spawn, spawnSync } from "child_process";
 import { createHash } from "crypto";
-import { existsSync, readFileSync } from "fs";
-import { join } from "path";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
+
+/**
+ * A source the compile left out because it could not be read, and why. Defined here and not in
+ * `./types`, which re-exports it: this file imports built-ins only.
+ */
+export interface SkippedSource {
+  /** What the source is. A skill and a rule may have the same name: the two are two entries. */
+  kind: SourceKind;
+  /** The source's name: a rule id, the folder name of a skill or an agent, a hook's file name. */
+  name: string;
+  reason: string;
+}
+
+export type SourceKind = "rule" | "skill" | "agent" | "hook";
+
+/** Whether two entries are the same source: the same kind and the same name. */
+export function isSameSource(a: SkippedSource, b: Pick<SkippedSource, "kind" | "name">): boolean {
+  return a.kind === b.kind && a.name === b.name;
+}
+
+/**
+ * What leaving a source out does to the files generated from it, by kind. Measured by
+ * `skipped-sources.test.ts`, which compiles, breaks the source and compiles again.
+ */
+export const LEFT_OUT_CONSEQUENCE: Readonly<Record<SourceKind, string>> = {
+  rule:
+    "A rule that is left out is in no generated file any more: its own file under " +
+    ".claude/rules/ and .cursor/rules/ is removed, and CLAUDE.md and AGENTS.md are written " +
+    "without it. Chats do not get that rule until its source is repaired.",
+  skill:
+    "The generated file of a skill that is left out is kept as an earlier compile wrote it, so " +
+    "it may be out of date; where there was none, the skill is missing.",
+  agent:
+    "The generated file of an agent that is left out is kept as an earlier compile wrote it, so " +
+    "it may be out of date; where there was none, the agent is missing.",
+  hook: "The generated file of a hook that is left out was not written by this compile.",
+};
 
 export const MANUAL_COMPILE_COMMAND = "bun run src/cli.ts compile";
 
@@ -51,10 +89,104 @@ const KILL_GRACE_MS = 2_000;
 const OUTPUT_TAIL_LINES = 20;
 const OUTPUT_KEPT_CHARS = 64_000;
 
+/**
+ * The environment variable through which the call asks the compile for its report: the path of a
+ * file to write it to. The compile is another process, and its exit code is 0 also when it left
+ * a broken source out, so the list of those sources comes back in this file. A command line that
+ * does not know the variable writes nothing, which reads as "no source left out".
+ *
+ * Not a `MINSKY_` name: those are read as configuration.
+ */
+export const COMPILE_REPORT_FILE_ENV = "COMPILE_REPORT_FILE";
+
+/** What the compile reports to the process that started it. */
+export interface CompileReport {
+  /** The sources left out because they could not be read. Empty when there are none. */
+  skippedSources: SkippedSource[];
+}
+
+/**
+ * Writes the report to the file the environment names. The command line calls it after every
+ * compile; without the variable it does nothing. Never throws: a report that cannot be written
+ * must not fail the compile.
+ */
+export function writeCompileReport(
+  report: CompileReport,
+  env: Record<string, string | undefined> = process.env,
+  write: (path: string, text: string) => void = writeFileSync
+): void {
+  const path = env[COMPILE_REPORT_FILE_ENV];
+  if (!path) return;
+  try {
+    write(path, JSON.stringify(report));
+  } catch {
+    // intentional-swallow: the caller then reads no report, as from an older command line.
+  }
+}
+
+/** The report in a file's text, or `null` when the text is not one. */
+export function parseCompileReport(text: string): CompileReport | null {
+  try {
+    const sources = (JSON.parse(text) as { skippedSources?: unknown } | null)?.skippedSources;
+    if (!Array.isArray(sources)) return null;
+    const skippedSources = sources.filter(
+      (source): source is SkippedSource =>
+        typeof source?.name === "string" &&
+        typeof source?.reason === "string" &&
+        typeof source?.kind === "string" &&
+        source.kind in LEFT_OUT_CONSEQUENCE
+    );
+    return { skippedSources };
+  } catch {
+    // intentional-swallow: text that is not a report is no report.
+    return null;
+  }
+}
+
+/** Where one compile's report file is made, read and removed, so that a test can pass its own. */
+export interface ReportFiles {
+  /** A path for one report, or `null` when none can be made: the compile then runs without. */
+  reserve: () => string | null;
+  /** The report's text, or `null` when the compile wrote none. */
+  read: (path: string) => string | null;
+  release: (path: string) => void;
+}
+
+const realReports: ReportFiles = {
+  reserve: () => {
+    try {
+      return join(mkdtempSync(join(tmpdir(), "minsky-compile-")), "report.json");
+    } catch {
+      // intentional-swallow: without a folder for it the compile runs without a report.
+      return null;
+    }
+  },
+  read: (path) => {
+    try {
+      return readFileSync(path, "utf-8");
+    } catch {
+      // intentional-swallow: no file means the compile wrote no report.
+      return null;
+    }
+  },
+  release: (path) => {
+    try {
+      rmSync(dirname(path), { recursive: true, force: true });
+    } catch {
+      // intentional-swallow: a leftover folder in the temporary directory harms nothing.
+    }
+  },
+};
+
 export interface CompileResult {
   ok: boolean;
   /** Why it failed, for the message. Empty on success. */
   detail: string;
+  /**
+   * The sources a compile that ended without an error left out, because it could not read them.
+   * Absent when there are none, and when the compile failed.
+   */
+  skipped?: SkippedSource[];
 }
 
 export interface ProcessResult {
@@ -70,6 +202,8 @@ export interface ProcessResult {
 export interface ProcessOptions {
   cwd: string;
   timeout: number;
+  /** Variables added to the caller's own environment for this process. */
+  env?: Record<string, string>;
 }
 
 /** Runs a process and waits for it. */
@@ -87,7 +221,12 @@ export type StartProcess = (
 ) => Promise<ProcessResult>;
 
 export const runProcess: RunProcess = (command, args, options) => {
-  const result = spawnSync(command, args, { ...options, encoding: "utf-8" });
+  const result = spawnSync(command, args, {
+    cwd: options.cwd,
+    timeout: options.timeout,
+    env: { ...process.env, ...options.env },
+    encoding: "utf-8",
+  });
   return {
     status: result.status,
     signal: result.signal,
@@ -132,7 +271,11 @@ export const startProcess: StartProcess = (command, args, options) =>
       });
     };
 
-    const child = spawn(command, args, { cwd: options.cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: { ...process.env, ...options.env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const limitTimer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGTERM");
@@ -159,9 +302,24 @@ function compileCommand(): { command: string; args: string[] } {
   return { command, args };
 }
 
-/** What a finished compile process means. The failure report of both forms. */
-function compileResultOf(result: ProcessResult, limitMs: number): CompileResult {
-  if (result.status === 0 && !result.error) return { ok: true, detail: "" };
+function compileOptions(root: string, limitMs: number, reportPath: string | null): ProcessOptions {
+  const env = reportPath ? { env: { [COMPILE_REPORT_FILE_ENV]: reportPath } } : {};
+  return { cwd: root, timeout: limitMs, ...env };
+}
+
+/**
+ * What a finished compile process means, with the text of its report where it wrote one. The
+ * failure report of both forms.
+ */
+function compileResultOf(
+  result: ProcessResult,
+  limitMs: number,
+  reportText: string | null
+): CompileResult {
+  if (result.status === 0 && !result.error) {
+    const skipped = reportText ? (parseCompileReport(reportText)?.skippedSources ?? []) : [];
+    return { ok: true, detail: "", ...(skipped.length > 0 ? { skipped } : {}) };
+  }
 
   const output = lastLines(`${result.stdout}\n${result.stderr}`);
   if (result.error && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
@@ -176,20 +334,34 @@ function compileResultOf(result: ProcessResult, limitMs: number): CompileResult 
 export function compileOutputs(
   root: string,
   limitMs: number,
-  run: RunProcess = runProcess
+  run: RunProcess = runProcess,
+  reports: ReportFiles = realReports
 ): CompileResult {
   const { command, args } = compileCommand();
-  return compileResultOf(run(command, args, { cwd: root, timeout: limitMs }), limitMs);
+  const reportPath = reports.reserve();
+  try {
+    const ended = run(command, args, compileOptions(root, limitMs, reportPath));
+    return compileResultOf(ended, limitMs, reportPath ? reports.read(reportPath) : null);
+  } finally {
+    if (reportPath) reports.release(reportPath);
+  }
 }
 
 /** The same compile, without blocking the caller's process while it runs. */
 export async function startCompileOutputs(
   root: string,
   limitMs: number,
-  start: StartProcess = startProcess
+  start: StartProcess = startProcess,
+  reports: ReportFiles = realReports
 ): Promise<CompileResult> {
   const { command, args } = compileCommand();
-  return compileResultOf(await start(command, args, { cwd: root, timeout: limitMs }), limitMs);
+  const reportPath = reports.reserve();
+  try {
+    const ended = await start(command, args, compileOptions(root, limitMs, reportPath));
+    return compileResultOf(ended, limitMs, reportPath ? reports.read(reportPath) : null);
+  } finally {
+    if (reportPath) reports.release(reportPath);
+  }
 }
 
 export interface CheckoutFiles {
@@ -238,7 +410,9 @@ export function isMinskySourceCheckout(root: string, files: CheckoutFiles = real
  *   ran earlier in the same operation. They are left as they are, neither committed nor
  *   discarded. Empty where the committed outputs matched their sources. When git could not say,
  *   `changedFiles` is absent and `changedFilesUnknown` gives the reason: that is "unknown", never
- *   "none".
+ *   "none". When the compile left out sources it could not read, `skippedSources` lists them
+ *   with the reason of each, and `warning` says so: their outputs are missing or out of date,
+ *   the other generated files are current.
  * - `skipped`: no process was started; `reason` says why. Not a failure.
  * - `failed`: `warning` says that the generated files may be out of date and names the command to
  *   run by hand. The session operation itself still succeeds.
@@ -247,6 +421,7 @@ export interface CheckoutCompileOutcome {
   status: "compiled" | "skipped" | "failed";
   changedFiles?: string[];
   changedFilesUnknown?: string;
+  skippedSources?: SkippedSource[];
   reason?: string;
   warning?: string;
 }
@@ -291,10 +466,38 @@ export function compileWarning(detail: string): string {
   );
 }
 
+/** The warning a caller's result carries after a compile that left sources out. */
+export function skippedSourcesWarning(skipped: readonly SkippedSource[]): string {
+  const kinds = [...new Set(skipped.map((source) => source.kind))];
+  return [
+    `Generating the files compiled from .minsky/ left out ${skipped.length} source(s) that ` +
+      "could not be read. The files generated from the other sources are current. Repair each " +
+      `source, then run in the workspace: ${MANUAL_COMPILE_COMMAND}`,
+    ...skipped.map((source) => `- ${describeSkippedSource(source)}`),
+    ...kinds.map((kind) => LEFT_OUT_CONSEQUENCE[kind]),
+  ].join("\n");
+}
+
+/** One left-out source as a line: its kind, its name and the reason. */
+export function describeSkippedSource(source: SkippedSource): string {
+  return `${source.kind} ${source.name}: ${source.reason}`;
+}
+
+/** What an outcome says about left-out sources, for an outcome that is built from it. */
+function leftOutOf(
+  outcome: Pick<CheckoutCompileOutcome, "skippedSources" | "warning">
+): Pick<CheckoutCompileOutcome, "skippedSources" | "warning"> {
+  return {
+    ...(outcome.skippedSources ? { skippedSources: outcome.skippedSources } : {}),
+    ...(outcome.warning ? { warning: outcome.warning } : {}),
+  };
+}
+
 export interface CompileCheckoutDeps {
   start?: StartProcess;
   files?: CheckoutFiles;
   limitMs?: number;
+  reports?: ReportFiles;
 }
 
 function fingerprint(path: string, files: CheckoutFiles): string {
@@ -357,14 +560,17 @@ export async function compileCheckout(
         ? options.baseline
         : await snapshotWorktree(root, { start, files });
     const limitMs = options.limitMs ?? SESSION_COMPILE_LIMIT_MS;
-    const result = await startCompileOutputs(root, limitMs, start);
+    const result = await startCompileOutputs(root, limitMs, start, options.reports);
     if (!result.ok) return { status: "failed", warning: compileWarning(result.detail) };
+    const leftOut = result.skipped
+      ? { skippedSources: result.skipped, warning: skippedSourcesWarning(result.skipped) }
+      : {};
 
     const after = await snapshotWorktree(root, { start, files });
     if (!baseline || !after) {
-      return { status: "compiled", changedFilesUnknown: CHANGED_FILES_UNKNOWN };
+      return { status: "compiled", changedFilesUnknown: CHANGED_FILES_UNKNOWN, ...leftOut };
     }
-    return { status: "compiled", changedFiles: changedBetween(baseline, after) };
+    return { status: "compiled", changedFiles: changedBetween(baseline, after), ...leftOut };
   } catch (error) {
     // intentional-swallow: reported to the caller as a warning; this step must not fail it.
     return {
@@ -419,20 +625,38 @@ export function withEarlierChanges(
 ): CheckoutCompileOutcome {
   if (outcome.status !== "compiled") return outcome;
   if (earlier === null || !outcome.changedFiles) {
-    return { status: "compiled", changedFilesUnknown: CHANGED_FILES_UNKNOWN };
+    return {
+      status: "compiled",
+      changedFilesUnknown: CHANGED_FILES_UNKNOWN,
+      ...leftOutOf(outcome),
+    };
   }
   return { ...outcome, changedFiles: [...new Set([...earlier, ...outcome.changedFiles])] };
 }
 
+/**
+ * The warning line of a compile outcome: for a compile that failed, and for one that left out
+ * sources it could not read. None for the rest.
+ */
+export function describeCompileWarning(outcome: CheckoutCompileOutcome | undefined): string[] {
+  if (outcome?.status === "failed") return [`Warning: ${outcome.warning ?? compileWarning("")}`];
+  return outcome?.warning ? [`Warning: ${outcome.warning}`] : [];
+}
+
 /** The lines that say a compile outcome which needs saying. None for the rest. */
 export function describeCompileOutcome(outcome: CheckoutCompileOutcome | undefined): string[] {
-  if (outcome?.status === "failed") return [`Warning: ${outcome.warning ?? compileWarning("")}`];
+  const warning = describeCompileWarning(outcome);
+  if (outcome?.status === "failed") return warning;
   if (outcome?.changedFilesUnknown) {
-    return [`The files compiled from .minsky/ were generated. ${outcome.changedFilesUnknown}.`];
+    return [
+      ...warning,
+      `The files compiled from .minsky/ were generated. ${outcome.changedFilesUnknown}.`,
+    ];
   }
   const changed = outcome?.changedFiles ?? [];
-  if (changed.length === 0) return [];
+  if (changed.length === 0) return warning;
   return [
+    ...warning,
     `Generating the files compiled from .minsky/ changed ${changed.length} file(s). ` +
       `They are left uncommitted: ${changed.join(", ")}`,
   ];

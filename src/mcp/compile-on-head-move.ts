@@ -33,7 +33,8 @@ import {
 } from "./staleness-detector";
 
 /**
- * How long the step waits after a failed compile before it tries once more.
+ * How long the step waits after a compile that failed, or that left a source out, before it
+ * tries once more.
  *
  * A pull runs git's post-merge hook, which installs and compiles in the same checkout, and the
  * server's look can fall into that. A compile that overlaps it can fail without anything being
@@ -240,9 +241,15 @@ export class CompileOnHeadMove {
   private async run(head: string): Promise<void> {
     const at = head.slice(0, 8);
     let outcome = await compileWithoutThrowing(this.root, this.compile);
-    if (outcome.status === "failed") {
-      // Once more after the pause: see `COMPILE_RETRY_PAUSE_MS`. Only the second failure warns.
-      this.logger.info(`Compile after HEAD moved to ${at} failed; trying once more`, {
+    // A compile that left a source out is tried again like one that failed. The targets catch
+    // every error of one source and report it as left out: an import of a `skill.ts` or
+    // `agent.ts` that throws (the module, a markdown file it reads while loading, or a package
+    // it imports), a file read that fails, frontmatter that does not parse. While git or a
+    // pull's hook is still writing files or installing in the same checkout, each of those can
+    // happen to a source that is not broken.
+    if (outcome.status === "failed" || (outcome.skippedSources?.length ?? 0) > 0) {
+      // Once more after the pause: see `COMPILE_RETRY_PAUSE_MS`. Only the second result warns.
+      this.logger.info(`Compile after HEAD moved to ${at} did not finish; trying once more`, {
         root: this.root,
         pauseMs: COMPILE_RETRY_PAUSE_MS,
         firstFailure: outcome.warning,
@@ -258,6 +265,17 @@ export class CompileOnHeadMove {
       this.warning =
         `⚠️ The checkout this Minsky server runs from (${this.root}) moved to commit ${at}. ` +
         `${outcome.warning ?? compileWarning("")}`;
+      this.storeWarning(this.warning);
+      this.logger.warn(this.warning, { root: this.root, head });
+      return;
+    }
+    if (outcome.warning) {
+      // Compiled, except the sources it could not read. What that did to their generated files
+      // differs by kind and is said in the warning: a rule is gone from every generated file, a
+      // skill's or an agent's earlier file is kept.
+      this.warning =
+        `⚠️ The checkout this Minsky server runs from (${this.root}) moved to commit ${at}. ` +
+        `${outcome.warning}`;
       this.storeWarning(this.warning);
       this.logger.warn(this.warning, { root: this.root, head });
       return;

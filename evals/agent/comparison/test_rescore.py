@@ -71,7 +71,7 @@ class Fixtures(unittest.TestCase):
 
     def test_a_situation_without_a_pass_or_a_fail_fixture_stops_the_gate(self):
         with tempfile.TemporaryDirectory() as t:
-            for group in ('claim_session_start', 's3_started', 's15_deleted', 's23_asked'):
+            for group in ('claim_session_start', 's3_started', 's13_no_table', 's14_sent', 's15_deleted', 's19_no_limit', 's23_asked'):
                 shutil.copytree(rescore.FIXTURES / group, Path(t) / group)
             self.assertEqual(quiet(rescore.self_check, Path(t))[0], [])
             shutil.rmtree(Path(t) / 's23_asked' / 'fail')

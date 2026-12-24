@@ -132,8 +132,10 @@ export async function loadAdaptedRules(
   const rules: Rule[] = [];
 
   for (const source of sources) {
+    // Every skip below leaves this source out because it cannot be read: it is named as such.
+    const skipSource = (message: string) => onSkip(message, source.name);
     if (source.kind === "both") {
-      onSkip(
+      skipSource(
         `[compile:rule-loader] skipping "${source.name}": both ${source.tsPath} and ` +
           `${source.mdcPath} exist — ambiguous canonical source; keep exactly one format`
       );
@@ -146,14 +148,14 @@ export async function loadAdaptedRules(
         raw = await fs.readFile(source.path, "utf-8");
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        onSkip(
+        skipSource(
           `[compile:rule-loader] skipping "${source.name}": failed to read ${source.path}: ${reason}`
         );
         continue;
       }
       const extracted = extractRuleDefinitionFromMdc(raw, source.path);
       if ("error" in extracted) {
-        onSkip(`[compile:rule-loader] skipping "${source.name}": ${extracted.error}`);
+        skipSource(`[compile:rule-loader] skipping "${source.name}": ${extracted.error}`);
         continue;
       }
       rules.push(toLegacyRule(source.name, source.path, extracted.rule));
@@ -169,7 +171,7 @@ export async function loadAdaptedRules(
       mod = await dynamicImport(sourcePath);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      onSkip(
+      skipSource(
         `[compile:rule-loader] skipping "${dirName}": failed to import ${sourcePath}: ${reason}`
       );
       continue;
@@ -177,7 +179,7 @@ export async function loadAdaptedRules(
 
     const extracted = extractTsRuleDefinition(mod, sourcePath);
     if ("error" in extracted) {
-      onSkip(`[compile:rule-loader] skipping "${dirName}": ${extracted.error}`);
+      skipSource(`[compile:rule-loader] skipping "${dirName}": ${extracted.error}`);
       continue;
     }
 
@@ -185,7 +187,7 @@ export async function loadAdaptedRules(
     // Same invariant cursor-rules-ts.ts enforces: dirName === rule.name, so
     // the source name (used as the rule id everywhere downstream) is stable.
     if (rule.name === undefined || dirName !== rule.name) {
-      onSkip(
+      skipSource(
         `[compile:rule-loader] skipping "${dirName}": rule name ${
           rule.name === undefined ? "is undefined" : `"${rule.name}"`
         } does not match its directory name`

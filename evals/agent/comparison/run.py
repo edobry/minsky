@@ -870,6 +870,16 @@ def mark_pins(record):
         not_valid(record, PINS_DIFFER + '; '.join(map(str, record['pins_problems'])))
 
 
+BATCH_STOPPED = 'the batch stopped after this session: '
+
+
+def mark_stop(record):
+    """A record after which the batch stopped (`batch_stop`, written by batch.py) is not valid: the session
+    is not counted, and the slot gets its next attempt."""
+    if record.get('batch_stop'):
+        not_valid(record, BATCH_STOPPED + str(record['batch_stop']))
+
+
 def conversation_ids(events, who, drawn):
     """The client's own session id, from its `init` event, and the id its server's path declared: the
     client's when the client set it, the runner's drawn one when it did not, none when no server started."""

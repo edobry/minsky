@@ -33,6 +33,7 @@ import {
   MANUAL_COMPILE_COMMAND,
   compileOutputs as compileOutputsWithLimit,
   runProcess,
+  skippedSourcesWarning,
   type CompileResult,
   type RunProcess,
 } from "../../packages/domain/src/compile/run-checkout-compile";
@@ -164,6 +165,13 @@ export function reportCompile(
   print: (line: string) => void
 ): number {
   if (!result) return 0;
+  if (result.ok && result.skipped) {
+    // The exit code stays 0, as the compile's own does: only the message says it.
+    print("");
+    print(skippedSourcesWarning(result.skipped));
+    print("");
+    return 0;
+  }
   if (result.ok) {
     print("Minsky: generated files are up to date.");
     return 0;

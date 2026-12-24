@@ -25,7 +25,7 @@ export type DynamicImportFn = (path: string) => Promise<unknown>;
  * rather than spying on `log` to sidestep cross-package module-identity issues
  * with the singleton logger.
  */
-export type SkipLogFn = (message: string) => void;
+export type SkipLogFn = (message: string, brokenSource?: string) => void;
 
 export const defaultSkipLog: SkipLogFn = (message: string) => log.warn(message);
 
