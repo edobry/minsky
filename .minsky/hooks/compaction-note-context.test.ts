@@ -11,6 +11,7 @@ import type { ChatMainGoal } from "../../packages/domain/src/watch/chat-main-goa
 
 import {
   chatFileText,
+  closeWhenOver,
   compactionNoteContext,
   type ChatFiles,
   type CompactionDeps,
@@ -191,14 +192,43 @@ describe("the log of compactions", () => {
     expect(second).toMatch(/"Limits" is unchanged since at least 2026-12-0\d \d\d:\d\d\./);
   });
 
-  test("a log that cannot be read costs only the line about since when", async () => {
-    const { compacted } = fake({
+  test("a log that cannot be read costs only the line about since when, which says so", async () => {
+    const { compacted, log } = fake({
       readLog: () => {
         throw new Error("locked");
       },
     });
 
-    expect(await textOf(compacted())).toContain(NO_RED);
+    const shown = await textOf(compacted());
+
+    expect(shown).toContain(NO_RED);
+    expect(shown).toContain("The log of earlier compactions could not be read");
+    expect(shown).not.toContain("not seen in this form");
+    expect(log[0]?.reason).toContain("the log: locked");
+  });
+});
+
+describe("what a lookup opened", () => {
+  test("is closed when the lookup is over, once", () => {
+    const closed: string[] = [];
+    const closing = closeWhenOver();
+
+    closing.opened(() => void closed.push("database"));
+    expect(closed).toEqual([]);
+    closing.finish();
+    closing.finish();
+
+    expect(closed).toEqual(["database"]);
+  });
+
+  test("is closed at once when it opens only after the lookup is over", () => {
+    const closed: string[] = [];
+    const closing = closeWhenOver();
+
+    closing.finish();
+    closing.opened(() => void closed.push("late database"));
+
+    expect(closed).toEqual(["late database"]);
   });
 });
 
@@ -248,32 +278,64 @@ describe("the text of a chat's file", () => {
     },
   });
 
+  // Updating test expectations: a file counts as a chat's only when one of its lines can be
+  // read, so the made-up files hold such a line, where they held the letter "a" before.
+  const A = JSON.stringify({ type: "assistant", uuid: "a" });
+  const B = JSON.stringify({ type: "assistant", uuid: "b" });
+
   test("is the file the hook's input names", () => {
-    expect(chatFileText(CHAT, FILE, files({ [FILE]: "a" }))).toBe("a");
+    expect(chatFileText(CHAT, FILE, files({ [FILE]: A }))).toBe(A);
   });
 
   test("with every other copy of the chat below the projects folder, each once", () => {
     const copy = `${PROJECTS}/-shed/${CHAT}.jsonl`;
     const other = `${PROJECTS}/-shed/chat-2.jsonl`;
 
-    expect(chatFileText(CHAT, FILE, files({ [FILE]: "a", [copy]: "b", [other]: "c" }))).toBe(
-      "a\nb"
+    expect(chatFileText(CHAT, FILE, files({ [FILE]: A, [copy]: B, [other]: A }))).toBe(
+      `${A}\n${B}`
     );
   });
 
   test("is found without a name from the hook", () => {
-    expect(chatFileText(CHAT, undefined, files({ [FILE]: "a" }))).toBe("a");
+    expect(chatFileText(CHAT, undefined, files({ [FILE]: A }))).toBe(A);
   });
 
   test("a named file outside the projects folder is read as well", () => {
-    expect(chatFileText(CHAT, "/elsewhere/c.jsonl", files({ "/elsewhere/c.jsonl": "a" }))).toBe(
-      "a"
-    );
+    expect(chatFileText(CHAT, "/elsewhere/c.jsonl", files({ "/elsewhere/c.jsonl": A }))).toBe(A);
   });
 
   test("no readable file is an error that says where it looked", () => {
     expect(() => chatFileText(CHAT, undefined, files({}))).toThrow(
       `no file of chat ${CHAT} below ${PROJECTS}`
     );
+  });
+
+  test.each([
+    ["an empty file", ""],
+    ["a file cut off in its first line", '{"type":"user","mess'],
+    ["a file that is no chat's", "not a chat\nat all\n"],
+  ])("%s is an error, never a chat in which nothing was typed", (_name, content) => {
+    expect(() => chatFileText(CHAT, FILE, files({ [FILE]: content }))).toThrow(
+      `${FILE} holds no line of a chat`
+    );
+  });
+
+  test("a broken copy is passed over while another one is good", () => {
+    const copy = `${PROJECTS}/-shed/${CHAT}.jsonl`;
+
+    expect(chatFileText(CHAT, FILE, files({ [FILE]: "", [copy]: B }))).toBe(B);
+  });
+
+  test("a chat whose file is empty is told that it could not be read, and the log says why", async () => {
+    const { compacted, log } = fake({
+      findNote: () => ({ kind: "none", path: PATH }),
+      readTranscript: (chat, named) => chatFileText(chat, named, files({ [FILE]: "" })),
+    });
+
+    const shown = await textOf(compacted({ transcript_path: FILE }));
+
+    expect(shown).toContain("What the person typed here could not be read");
+    expect(shown).not.toContain("typed nothing");
+    expect(log[0]?.reason).toContain("holds no line of a chat");
   });
 });

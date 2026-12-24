@@ -72,6 +72,21 @@ export function typedMessages(chatId: string, transcript: string): AuditMessage[
   return readChats([{ id: chatId, lines }]).messages.filter((message) => message.from === "him");
 }
 
+/**
+ * Whether a text holds a line of a chat's file. An empty or broken file holds none, and
+ * is then no record that nothing was typed: whoever reads it has to say that it could
+ * not be read.
+ */
+export function holdsChatLine(transcript: string): boolean {
+  for (let from = 0; from < transcript.length; ) {
+    const end = transcript.indexOf("\n", from);
+    const to = end < 0 ? transcript.length : end;
+    if (parseJsonlLine(transcript.slice(from, to)) !== null) return true;
+    from = to + 1;
+  }
+  return false;
+}
+
 /** The id of the chat that started this one, from the line Claude Code writes for that. */
 function launchedBy(line: unknown): string | null {
   const sessions = readField(line, "sessions");
@@ -206,8 +221,13 @@ export const runningLogPath = (notePath: string): string =>
 
 /** A list item starts here. The lines after it belong to it, indented items as well. */
 const LIST_ITEM = /^(?=(?:[-*]|\d+\.) )/m;
-/** The entry that says where the middle of "Running" went, with the count so far. */
-const MOVED = /^- Moved to .+: (\d+) entries that stood here\./;
+/** How the entry that says where the middle of "Running" went ends. */
+const LOOK_THERE =
+  " A worker that still runs may be among them: look there before you start one again.";
+/** That entry as this file writes it, with the count so far. A chat may have added to it. */
+const MOVED = new RegExp(
+  `^- Moved to .+?: (\\d+) entries that stood here\\.(?:${LOOK_THERE.replace(/\./g, "\\.")})?`
+);
 
 export interface RunningMove {
   /** The note, with "Running" shortened when entries moved. */
@@ -223,7 +243,8 @@ export interface RunningMove {
  * with the lines that belong to it. The entries at the start and at the end stay, as
  * many as fit, and the first and the last in any case: the newest stands at either
  * end, depending on the chat. Text before the first entry stays. One entry says where
- * the rest went, and that a worker that still runs may be among it.
+ * the rest went, and that a worker that still runs may be among it. What a chat wrote
+ * on or under that entry stays under it.
  */
 export function moveOldRunning(note: string, logPath: string, now: Date = new Date()): RunningMove {
   const unchanged = { text: note, log: "", count: 0 };
@@ -232,8 +253,11 @@ export function moveOldRunning(note: string, logPath: string, now: Date = new Da
   const from = heading.index + heading[0].length;
   const next = note.slice(from).search(/^## /m);
   const to = next < 0 ? note.length : from + next;
+  const section = note.slice(from, to);
+  // The blank lines before the next section stay where they are, whichever entry is last.
+  const entries = section.trimEnd();
   // The first part opens with the line break after the heading, so it is never an entry.
-  const [before = "", ...listed] = note.slice(from, to).split(LIST_ITEM);
+  const [before = "", ...listed] = `${entries}\n`.split(LIST_ITEM);
   const marker = listed.find((item) => MOVED.test(item));
   const items = listed.filter((item) => item !== marker);
   const size = items.reduce((sum, item) => sum + item.length, 0);
@@ -255,11 +279,21 @@ export function moveOldRunning(note: string, logPath: string, now: Date = new Da
   }
 
   const moved = items.slice(start, end);
-  const total = moved.length + Number(MOVED.exec(marker ?? "")?.[1] ?? 0);
-  const where = `- Moved to ${logPath}: ${total} entries that stood here. A worker that still runs may be among them: look there before you start one again.\n`;
-  const body = [before, ...items.slice(0, start), where, ...items.slice(end)].join("");
+  const written = MOVED.exec(marker ?? "");
+  const total = moved.length + Number(written?.[1] ?? 0);
+  const where = `- Moved to ${logPath}: ${total} entries that stood here.${LOOK_THERE}\n`;
+  // Only the sentence this file wrote is replaced. The rest of that entry is the chat's.
+  const rest = (marker ?? "").slice(written?.[0].length ?? 0);
+  let under = "";
+  if (rest.startsWith("\n")) under = rest.slice(1);
+  else if (rest.trim() !== "") under = `  ${rest.trimStart()}`;
+  const body = [before, ...items.slice(0, start), where, under, ...items.slice(end)].join("");
   return {
-    text: note.slice(0, from) + body + note.slice(to),
+    text:
+      note.slice(0, from) +
+      body.replace(/\n$/, "") +
+      section.slice(entries.length) +
+      note.slice(to),
     log: `## Moved from "${RUNNING}" on ${messageTime(now.toISOString())}\n\n${moved.join("")}\n`,
     count: moved.length,
   };

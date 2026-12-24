@@ -96,7 +96,8 @@ catches fixture names reaching the real log.
 - **Event**: SessionStart
 - **Input**: `session_id`, `source` and `transcript_path` from stdin, read once
 - **Env vars**: `CLAUDE_CODE_REMOTE`, `CLAUDE_PROJECT_DIR`; for the compaction text also
-  `MINSKY_STATE_DIR` and `CLAUDE_CONFIG_DIR`
+  `MINSKY_STATE_DIR`, `CLAUDE_CONFIG_DIR` and `MINSKY_HOOK_OVERRIDE` (the name
+  `compaction-note-context`, or `all`, switches the text off)
 - **Output**: None, except after a compaction: then `hookSpecificOutput.additionalContext`
 - **Exit code**: 0
 

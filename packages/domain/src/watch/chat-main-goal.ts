@@ -40,8 +40,16 @@ export interface ChatMainGoalSources {
 }
 
 const CLOSED: ReadonlySet<string> = new Set(TERMINAL_TASK_STATUS_VALUES);
+const NO_ANSWER = "no answer in the time it had";
 
-async function lookUp(chatId: string, sources: ChatMainGoalSources): Promise<ChatMainGoal> {
+type MainGoalTask = Extract<ChatMainGoal, { kind: "task" }>;
+
+/** `found` is told the task as soon as it is known, before its direction is read. */
+async function lookUp(
+  chatId: string,
+  sources: ChatMainGoalSources,
+  found: (task: MainGoalTask) => void
+): Promise<ChatMainGoal> {
   try {
     // The mark names the chat by its name, not by its id.
     const name = await sources.chatName(chatId);
@@ -53,26 +61,49 @@ async function lookUp(chatId: string, sources: ChatMainGoalSources): Promise<Cha
       (candidate) => candidate.chat === name && !CLOSED.has(candidate.status)
     );
     if (!task) return { kind: "none" };
-    const direction = await sources.directionLines(task.id);
-    return {
+    const named: MainGoalTask = {
       kind: "task",
       id: task.id,
       title: task.title,
       status: task.status,
-      lines: direction.lines,
-      more: direction.more,
-      ...(direction.couldNotLook ? { couldNotLook: direction.couldNotLook } : {}),
+      lines: [],
+      more: 0,
       ...(others.length > 0 ? { also: others.map((other) => other.id) } : {}),
     };
+    found(named);
+    try {
+      const direction = await sources.directionLines(task.id);
+      return {
+        ...named,
+        lines: direction.lines,
+        more: direction.more,
+        ...(direction.couldNotLook ? { couldNotLook: direction.couldNotLook } : {}),
+      };
+    } catch (error) {
+      // The task is known. Only its direction is not.
+      return { ...named, couldNotLook: getLoggableErrorSummary(error) };
+    }
   } catch (error) {
     return { kind: "not-looked-up", reason: getLoggableErrorSummary(error) };
   }
 }
 
-/** The task that is this chat's main goal, as far as it can be found in the time given. */
+/**
+ * The task that is this chat's main goal, as far as it can be found in the time given.
+ * A task that was found before the time was up is named, also when its direction is late.
+ */
 export function chatMainGoal(chatId: string, sources: ChatMainGoalSources): Promise<ChatMainGoal> {
+  const soFar: { task?: MainGoalTask } = {};
   const late = sources
     .timeUp()
-    .then((): ChatMainGoal => ({ kind: "not-looked-up", reason: "no answer in the time it had" }));
-  return Promise.race([lookUp(chatId, sources), late]);
+    .then(
+      (): ChatMainGoal =>
+        soFar.task
+          ? { ...soFar.task, couldNotLook: NO_ANSWER }
+          : { kind: "not-looked-up", reason: NO_ANSWER }
+    );
+  const looked = lookUp(chatId, sources, (task) => {
+    soFar.task = task;
+  });
+  return Promise.race([looked, late]);
 }

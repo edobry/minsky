@@ -23,6 +23,7 @@ import {
 } from "../../packages/domain/src/compact-note/after-compaction";
 import {
   findCompactNote,
+  holdsChatLine,
   noteCommand,
   typedMessages,
   type CompactNote,
@@ -61,6 +62,9 @@ export interface CompactionDeps {
  * How long the lookup of the main goal may take. The two hooks registered here for the
  * compaction itself are given five seconds each, and a chat waits for this one before
  * its first step. Measured on one machine with a local database: under 0.2 seconds.
+ * `domain-bootstrap.ts` records 3.3 to 5.5 seconds for opening a remote database from
+ * a hook: there a first lookup often ends as "not looked up", which the text says and
+ * the log counts (`mainGoal`).
  */
 const MAIN_GOAL_TIME_MS = 5000;
 const LOG_FILE = "compaction-note-log.jsonl";
@@ -85,10 +89,10 @@ function unchangedIn(note: CompactNote, chatId: string, deps: CompactionDeps): U
   if (note.kind !== "note") return { goal: null, limits: null };
   try {
     return unchangedSince(deps.readLog(), chatId, sectionMarks(note.text));
-  } catch {
-    // intentional-swallow: without the log the text says "not seen at an earlier compaction",
-    // which is what a chat's first compaction says as well.
-    return { goal: null, limits: null };
+  } catch (error) {
+    // Without the log, since when is unknown. The text says so: "not seen before" is
+    // what a chat's first compaction says, and would be untrue here.
+    return { goal: null, limits: null, unread: reasonOf(error) };
   }
 }
 
@@ -117,17 +121,19 @@ export async function compactionNoteContext(
     const note = deps.findNote(chatId);
     const typed = typedIn(chatId, input.transcript_path, deps);
     const mainGoal = await deps.mainGoal(chatId);
+    const unchanged = unchangedIn(note, chatId, deps);
     const shown = afterCompactionText({
       chatId,
       note,
       typed,
       mainGoal,
-      unchanged: unchangedIn(note, chatId, deps),
+      unchanged,
       noteCommand: deps.noteCommand,
     });
     const reasons = [
       ...("unread" in typed ? [typed.unread] : []),
       ...(mainGoal.kind === "not-looked-up" ? [mainGoal.reason] : []),
+      ...(unchanged.unread === undefined ? [] : [`the log: ${unchanged.unread}`]),
     ];
     log(
       {
@@ -164,24 +170,49 @@ export interface ChatFiles {
 
 /**
  * Everything said in a chat: the file the hook names, and every other copy of the chat
- * below the projects folder, as the note script reads it. A copy that cannot be read is
- * passed over while another one can.
+ * below the projects folder, as the note script reads it. A copy that cannot be read,
+ * or that holds no line of a chat, is passed over while another one is good. With no
+ * good copy it throws: an empty or broken file is no record that nothing was typed.
  */
 export function chatFileText(chatId: string, named: string | undefined, files: ChatFiles): string {
   const copies = files
     .list(files.projects)
     .map((project) => join(files.projects, project, `${chatId}.jsonl`));
-  const texts = [...new Set([...(named === undefined ? [] : [named]), ...copies])].flatMap(
-    (path) => {
-      try {
-        return [files.read(path)];
-      } catch {
-        return []; // intentional-swallow: most projects hold no copy; none at all is the error below
-      }
+  const texts: string[] = [];
+  const broken: string[] = [];
+  for (const path of new Set([...(named === undefined ? [] : [named]), ...copies])) {
+    let text: string;
+    try {
+      text = files.read(path);
+    } catch {
+      continue; // intentional-swallow: most projects hold no copy; none at all is the error below
     }
+    if (holdsChatLine(text)) texts.push(text);
+    else broken.push(`${path} holds no line of a chat`);
+  }
+  if (texts.length > 0) return texts.join("\n");
+  throw new Error(
+    broken.length > 0 ? broken.join("; ") : `no file of chat ${chatId} below ${files.projects}`
   );
-  if (texts.length === 0) throw new Error(`no file of chat ${chatId} below ${files.projects}`);
-  return texts.join("\n");
+}
+
+/**
+ * Closes what a lookup opened once the lookup is over, also when it opens only after
+ * that: a database that answers after the time limit must not stay open.
+ */
+export function closeWhenOver() {
+  let over = false;
+  const open: Array<() => void> = [];
+  return {
+    opened(close: () => void): void {
+      if (over) close();
+      else open.push(close);
+    },
+    finish(): void {
+      over = true;
+      for (const close of open.splice(0)) close();
+    },
+  };
 }
 
 const realFiles = (): ChatFiles => ({
@@ -202,7 +233,7 @@ const realFiles = (): ChatFiles => ({
  */
 async function lookUpMainGoal(chatId: string, repoRoot: string, now: Date): Promise<ChatMainGoal> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let close = (): void => undefined;
+  const closing = closeWhenOver();
 
   const open = async () => {
     const bootstrap = await ensureHookDomainBootstrap();
@@ -222,7 +253,7 @@ async function lookUpMainGoal(chatId: string, repoRoot: string, now: Date): Prom
     if (!resolution.ok) throw new Error(describeProviderResolutionFailure(resolution));
     const { provider } = resolution;
     // Not awaited: a database that does not answer must not hold the chat's start.
-    close = () => void provider.close().catch(() => undefined);
+    closing.opened(() => void provider.close().catch(() => undefined));
     const db = isSqlCapable(provider) ? await provider.getDatabaseConnection() : null;
     if (!db) throw new Error("the task store has no SQL connection");
     const taskService = await tasks.createConfiguredTaskService({
@@ -258,7 +289,7 @@ async function lookUpMainGoal(chatId: string, repoRoot: string, now: Date): Prom
     });
   } finally {
     clearTimeout(timer);
-    close();
+    closing.finish();
   }
 }
 

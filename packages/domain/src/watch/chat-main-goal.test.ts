@@ -1,7 +1,7 @@
 /** The main goal set for one chat, looked up by a reader that has seconds. All tasks are made up. */
 import { describe, expect, test } from "bun:test";
 
-import { chatMainGoal, type ChatMainGoalSources } from "./chat-main-goal";
+import { chatMainGoal, type ChatMainGoal, type ChatMainGoalSources } from "./chat-main-goal";
 
 const CHAT = "chat-1";
 const SHED = {
@@ -106,6 +106,46 @@ describe("a main goal that could not be looked up", () => {
     expect(await chatMainGoal(CHAT, slow)).toEqual({
       kind: "not-looked-up",
       reason: "no answer in the time it had",
+    });
+  });
+});
+
+describe("a task whose direction is late or cannot be read", () => {
+  const named: ChatMainGoal = {
+    kind: "task",
+    id: "mt#1",
+    title: "Paint the shed",
+    status: "IN-PROGRESS",
+    lines: [],
+    more: 0,
+  };
+
+  test("is named all the same when the time is up before its direction arrives", async () => {
+    // The time is up only once the task is found, and its direction never arrives.
+    let timeIsUp = (): void => undefined;
+    const late = sources({
+      directionLines: () => {
+        timeIsUp();
+        return never();
+      },
+      timeUp: () =>
+        new Promise((resolve) => {
+          timeIsUp = resolve;
+        }),
+    });
+
+    expect(await chatMainGoal(CHAT, late)).toEqual({
+      ...named,
+      couldNotLook: "no answer in the time it had",
+    });
+  });
+
+  test("is named all the same when reading its direction fails", async () => {
+    const failing = sources({ directionLines: () => Promise.reject(new Error("no graph")) });
+
+    expect(await chatMainGoal(CHAT, failing)).toEqual({
+      ...named,
+      couldNotLook: expect.stringContaining("no graph"),
     });
   });
 });

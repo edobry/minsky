@@ -449,3 +449,159 @@ describe("since when goal and limits stand as they do", () => {
     );
   });
 });
+
+describe("the message typed last, when room is short", () => {
+  const LAST = "Stop. Paint nothing before I am back.";
+  const LIMITS = many("limit", 100);
+  const goalOf = (size: number) => `Main goal: "${PAINT}"\n${"g".repeat(size)}`;
+  const names = (leftOut: string[], start: string) => leftOut.some((name) => name.includes(start));
+  /** The largest size, in steps of 50, for which `fits` still holds. */
+  const largest = (from: number, fits: (size: number) => boolean) => {
+    let size = from;
+    while (size < TEXT_LIMIT && fits(size + 50)) size += 50;
+    return size;
+  };
+  const withLast = (text: string) => [...SAVED, ...typed(line(30, text))];
+
+  test("a goal that only just fits is cut, so that the message is shown", () => {
+    const size = largest(
+      3000,
+      (n) => !names(shown({ note: noteWith({ [GOAL]: goalOf(n), Limits: LIMITS }) }).leftOut, GOAL)
+    );
+    const long = `${LAST} ${"w".repeat(300)}`;
+
+    const { text, leftOut } = shown({
+      note: noteWith({ [GOAL]: goalOf(size), Limits: LIMITS }),
+      typed: withLast(long),
+    });
+
+    expect(text).toContain(`| typed | ${long}`);
+    expect(text).toContain("last saved: 1 of 1, newest first");
+    expect(leftOut).toContain(`the end of "${GOAL}" (${goalOf(size).length} characters)`);
+    expect(leftOut.join()).not.toContain("typed message");
+  });
+
+  test("the direction of the main goal does not take its room either", () => {
+    const long = `${LAST} ${"w".repeat(1000)}`;
+
+    const { text, leftOut } = shown({
+      typed: withLast(long),
+      mainGoal: {
+        kind: "task",
+        id: "mt#1",
+        title: "Paint",
+        status: "IN-PROGRESS",
+        lines: Array.from({ length: 5 }, () => `- ${"d".repeat(1400)}`),
+        more: 0,
+      },
+    });
+
+    expect(text).toContain(`| typed | ${long}`);
+    expect(leftOut).toContain("the direction of mt#1 (in that task)");
+  });
+
+  const limitsFit = (n: number) =>
+    !names(shown({ note: noteWith({ Limits: "l".repeat(n) }) }).leftOut, '"Limits"');
+
+  test("limits that leave little room: its start is shown, and it is not called older", () => {
+    const size = largest(6000, limitsFit);
+
+    const { text, leftOut } = shown({
+      note: noteWith({ Limits: "l".repeat(size - 400) }),
+      typed: withLast(`${LAST} ${"w".repeat(1000)}`),
+    });
+
+    expect(text).toContain(`| typed | ${LAST} www`);
+    expect(text).toMatch(/\[\d+ more characters: bun \S+ --since "\d{4}-\d\d-\d\d \d\d:\d\d"\]/);
+    expect(text).toContain("last saved: 1 of 1, newest first");
+    expect(leftOut).toContain("the end of the newest typed message");
+    expect(leftOut.join()).not.toContain("older");
+    expect(bytesOf(text)).toBeLessThanOrEqual(TEXT_LIMIT);
+  });
+
+  test("no room at all: the closing says that the newest is missing too", () => {
+    const size = largest(6000, limitsFit);
+
+    const { text, leftOut } = shown({
+      note: noteWith({ Limits: "l".repeat(size) }),
+      typed: withLast(`${LAST} ${"w".repeat(1000)}`),
+    });
+
+    expect(text).not.toContain("| typed |");
+    expect(leftOut).toContain("the 1 typed message, the newest included");
+    expect(text).toContain("the 1 typed message, the newest included");
+    expect(text).toContain(`## Limits\n${"l".repeat(size)}`);
+  });
+
+  test("the line that nothing was typed is never lost for lack of room", () => {
+    const size = largest(6000, limitsFit);
+
+    const { text } = shown({ note: noteWith({ Limits: "l".repeat(size) }) });
+
+    expect(text).toContain("Typed by the person since the note was last saved: nothing.");
+  });
+});
+
+describe("what the text may not say without knowing it", () => {
+  const marks = sectionMarks(noteText());
+  const logged = (minute: number, changes: Record<string, unknown> = {}) =>
+    JSON.stringify({ at: at(minute), chat: CHAT, kind: "note", ...marks, ...changes });
+
+  test("a compaction that did not read the note does not end the row", () => {
+    const failed = JSON.stringify({ at: at(5), chat: CHAT, kind: "failed", bytes: 0 });
+    const withoutNote = JSON.stringify({ at: at(7), chat: CHAT, kind: "unreadable-note" });
+
+    expect(
+      unchangedSince([logged(0), failed, withoutNote, logged(10)].join("\n"), CHAT, marks)
+    ).toEqual({
+      goal: messageTime(at(0)),
+      limits: messageTime(at(0)),
+    });
+    expect(unchangedSince([logged(0), failed].join("\n"), CHAT, marks).goal).toBe(
+      messageTime(at(0))
+    );
+    expect(unchangedSince(failed, CHAT, marks)).toEqual({ goal: null, limits: null });
+  });
+
+  test("a log that could not be read is said so, not passed off as a first compaction", () => {
+    const { text } = shown({ unchanged: { goal: null, limits: null, unread: "EACCES" } });
+
+    expect(text).toContain("The log of earlier compactions could not be read");
+    expect(text).not.toContain("not seen in this form");
+    expect(text).toContain("A newer message of the person wins over both.");
+  });
+
+  test("a longer task id in the note's goal does not count as this one", () => {
+    const task: ChatMainGoal = {
+      kind: "task",
+      id: "mt#1",
+      title: "Paint",
+      status: "IN-PROGRESS",
+      lines: [],
+      more: 0,
+    };
+    const note = noteWith({ [GOAL]: `Main goal: "${PAINT}"\nSee mt#12 and mt#1.` });
+    const other = noteWith({ [GOAL]: `Main goal: "${PAINT}"\nSee mt#12.` });
+
+    expect(shown({ note, mainGoal: task }).text).not.toContain("may differ");
+    expect(shown({ note: other, mainGoal: task }).text).toContain(
+      "does not name mt#1: the two goals may differ."
+    );
+  });
+
+  test("the direction of the main goal that does not fit is named for a chat without a note too", () => {
+    const { leftOut } = shown({
+      note: { kind: "none", path: PATH },
+      mainGoal: {
+        kind: "task",
+        id: "mt#1",
+        title: "Paint",
+        status: "IN-PROGRESS",
+        lines: Array.from({ length: 5 }, () => `- ${"d".repeat(2000)}`),
+        more: 0,
+      },
+    });
+
+    expect(leftOut).toContain("the direction of mt#1 (in that task)");
+  });
+});

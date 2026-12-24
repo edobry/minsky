@@ -46,6 +46,7 @@ import {
   compactLine,
   compactNoteEntry,
   findCompactNote,
+  holdsChatLine,
   messageTime,
   moveOldRunning,
   noteState,
@@ -56,7 +57,6 @@ import {
   withTypedMessages,
   type TypedInNote,
 } from "@minsky/domain/compact-note/compact-note";
-import { parseJsonlLine } from "@minsky/domain/transcripts/transcript-line-fields";
 
 const USAGE = `Usage:
   bun scripts/compact-note.ts [--since "2026-01-31 14:00"] [--note <path>] [--chat <id>]
@@ -108,7 +108,7 @@ function readTranscript(path: string, io: CompactNoteIo): string {
   } catch (err) {
     throw new InputError(`${path} cannot be read: ${err instanceof Error ? err.message : err}`);
   }
-  if (text.split("\n").some((line) => parseJsonlLine(line) !== null)) return text;
+  if (holdsChatLine(text)) return text;
   throw new InputError(`${path} holds no line of a chat.`);
 }
 

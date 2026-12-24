@@ -229,9 +229,23 @@ async function madeUpChecks(hook: string): Promise<Check[]> {
       `file of ${Math.round(large.length / 1024 / 1024)} MB, text of ${bigText.length} characters`,
       big.ms
     );
+    // A chat whose file is empty: what was typed could not be read, which is not "nothing".
+    writeFileSync(machine.chatFile("chat-empty"), "");
+    const empty = await machine.start(hook, "chat-empty", "compact");
+    const emptyText = textOf(empty.out);
+    const emptyLine = logLines(machine.logFile).find((line) => line["chat"] === "chat-empty");
+    check(
+      "a chat whose file is empty is told that it could not be read, and the log says why",
+      empty.code === 0 &&
+        emptyText.includes("What the person typed here could not be read") &&
+        !emptyText.includes("typed nothing") &&
+        String(emptyLine?.["reason"] ?? "").includes("holds no line of a chat"),
+      `exit ${empty.code}, ${emptyText.length} characters, reason in the log: ${emptyLine?.["reason"] !== undefined}`,
+      empty.ms
+    );
     check(
       "the log has one line per compaction",
-      logLines(machine.logFile).length === 3,
+      logLines(machine.logFile).length === 4,
       `${logLines(machine.logFile).length} lines`
     );
   } finally {

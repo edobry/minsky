@@ -7,6 +7,7 @@ import {
   compactLine,
   compactNoteEntry,
   findCompactNote,
+  holdsChatLine,
   mainGoalOf,
   messageTime,
   moveOldRunning,
@@ -46,6 +47,17 @@ const TRANSCRIPT = [
 ].join("\n");
 const MESSAGES = typedMessages(CHAT, TRANSCRIPT);
 const [SAID_FIRST, SAID_LAST] = MESSAGES.map((message) => messageTime(message.at));
+
+test.each([
+  ["", false],
+  ["\n\n", false],
+  ['{"type":"user","mess', false],
+  ["not a chat\nat all\n", false],
+  ['half a line\n{"type":"user"}\n', true],
+  ['{"type":"user"}', true],
+])("whether %j holds a line of a chat: %p", (text, holds) => {
+  expect(holdsChatLine(text)).toBe(holds);
+});
 
 describe("where the note is", () => {
   const find = (files: Record<string, string>) =>
@@ -453,6 +465,50 @@ describe("a list of what runs that became a journal", () => {
     expect(running(second.text)).toContain(
       `: ${first.count + second.count} entries that stood here.`
     );
+    expect(running(second.text).match(/^- Moved to /gm)).toHaveLength(1);
+  });
+
+  test("what a chat wrote under the entry that says where the rest went stays under it", () => {
+    const first = moveOldRunning(withRunning(journal(40)), LOG, WHEN);
+    const under = "  - worker a9 is among them and still runs\nLooked there at noon.\n";
+    const noted = first.text.replace(/^- Moved to .*\n/m, (entry) => `${entry}${under}`);
+    const grown = noted.replace("## Running\n\n", () => `## Running\n\n${journal(20, 100)}`);
+
+    const second = moveOldRunning(grown, LOG, WHEN);
+
+    expect(second.count).toBeGreaterThan(0);
+    expect(running(second.text)).toMatch(
+      /^- Moved to .*again\.\n {2}- worker a9 is among them and still runs\nLooked there at noon\.\n- \d{3} /m
+    );
+    expect(second.log).not.toContain("worker a9");
+  });
+
+  test("what a chat wrote on the line of that entry stays as well", () => {
+    const first = moveOldRunning(withRunning(journal(40)), LOG, WHEN);
+    const noted = first.text.replace(/^(- Moved to .*)\n/m, "$1 None of them runs.\n");
+    const grown = noted.replace("## Running\n\n", () => `## Running\n\n${journal(20, 100)}`);
+
+    const second = moveOldRunning(grown, LOG, WHEN);
+
+    expect(running(second.text)).toMatch(/^- Moved to .*again\.\n {2}None of them runs\.\n/m);
+    expect(running(second.text).match(/^- Moved to /gm)).toHaveLength(1);
+  });
+
+  test("the blank line before the next section stays when that entry stands last", () => {
+    const first = moveOldRunning(withRunning(journal(40)), LOG, WHEN);
+    const [marker = ""] = /^- Moved to .*\n/m.exec(first.text) ?? [];
+    const atTheEnd = first.text
+      .replace(marker, "")
+      .replace(/\n\n## Timers/, () => `\n${marker.trimEnd()}\n\n## Timers`)
+      .replace("## Running\n\n", () => `## Running\n\n${journal(20, 100)}`);
+
+    const second = moveOldRunning(atTheEnd, LOG, WHEN);
+
+    // How the section ends: its last line, and the blank line before the next heading.
+    const ending = (text: string) => /\n[^\n]*\n\n## Timers/.exec(text)?.[0] ?? "";
+    expect(second.count).toBeGreaterThan(0);
+    expect(ending(first.text)).not.toBe("");
+    expect(ending(second.text)).toBe(ending(first.text));
     expect(running(second.text).match(/^- Moved to /gm)).toHaveLength(1);
   });
 

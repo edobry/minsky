@@ -31,8 +31,8 @@ export const TEXT_LIMIT = 9500;
 export const ALWAYS_SHOWN = 2000;
 /** So that one long message leaves room for the ones around it. */
 const LONGEST_SHOWN_MESSAGE = 1500;
-/** Kept free for the newest typed message when the goal has to be cut. */
-const ROOM_FOR_TYPED = LONGEST_SHOWN_MESSAGE + 200;
+/** Below this many characters the start of a message says too little to be shown. */
+const SHORTEST_START = 80;
 /** Kept free for the closing lines, which name what did not fit. */
 const CLOSING = 600;
 
@@ -47,6 +47,8 @@ const SINCE_SAVED = "since the note was last saved";
 export interface Unchanged {
   goal: string | null;
   limits: string | null;
+  /** Why the log of earlier compactions could not be read. Then both are unknown, not new. */
+  unread?: string;
 }
 
 export interface AfterCompactionInput {
@@ -97,8 +99,9 @@ function page(limit: number) {
     room: () => limit - used,
     /** For the opening, which is needed whatever its size. */
     open: put,
-    add(block: string): boolean {
-      if (bytes(block) + 1 > limit - used) return false;
+    /** `keepFree` is room that has to stay for what comes later. */
+    add(block: string, keepFree = 0): boolean {
+      if (bytes(block) + 1 > limit - used - keepFree) return false;
       put(block);
       return true;
     },
@@ -108,6 +111,13 @@ function page(limit: number) {
 
 const sectionBlock = (title: string, body: string): string =>
   `## ${title}\n${body || "(empty in the note)"}`;
+
+/** Whether a text names a task. `mt#1` is not named by `mt#12`. */
+const namesTask = (text: string, id: string): boolean =>
+  text
+    .split(id)
+    .slice(1)
+    .some((after) => !/^\d/.test(after));
 
 function mainGoalLines(mainGoal: ChatMainGoal, noteGoal: string | null): string[] {
   if (mainGoal.kind === "none") return ["Main goal set for this chat (tasks main-goal set): none."];
@@ -121,7 +131,7 @@ function mainGoalLines(mainGoal: ChatMainGoal, noteGoal: string | null): string[
       ? [`The same mark is on ${also.join(", ")} as well: one of them is out of date.`]
       : []),
     // Only the goal section counts: a task named under "Running" says nothing about the goal.
-    ...(noteGoal !== null && !noteGoal.includes(id)
+    ...(noteGoal !== null && !namesTask(noteGoal, id)
       ? [`"${GOAL}" in the note does not name ${id}: the two goals may differ.`]
       : []),
   ];
@@ -142,28 +152,35 @@ function directionBlock(mainGoal: ChatMainGoal): string {
   ].join("\n");
 }
 
-function sinceLine({ goal, limits }: Unchanged): string {
+function sinceLine({ goal, limits, unread }: Unchanged): string {
+  const wins = "A newer message of the person wins over both.";
+  if (unread !== undefined) {
+    return `The log of earlier compactions could not be read, so it is not known since when "${GOAL}" and "${LIMITS}" stand as they do. ${wins}`;
+  }
   const since = (time: string | null) =>
     time === null
       ? "not seen in this form at an earlier compaction"
       : `unchanged since at least ${time}`;
-  return `In the note, "${GOAL}" is ${since(goal)}, "${LIMITS}" is ${since(limits)}. A newer message of the person wins over both.`;
+  return `In the note, "${GOAL}" is ${since(goal)}, "${LIMITS}" is ${since(limits)}. ${wins}`;
 }
 
-/** One message as a list entry. `whole` says where its cut-off rest can be read. */
-function entryOf(message: AuditMessage, whole: string): string {
+/**
+ * One message as a list entry, with at most `most` characters of its text. `whole`
+ * says where its cut-off rest can be read.
+ */
+function entryOf(message: AuditMessage, whole: string, most = LONGEST_SHOWN_MESSAGE): string {
   const time = messageTime(message.at);
-  const missing = message.text.length - LONGEST_SHOWN_MESSAGE;
+  const missing = message.text.length - most;
   const text =
     missing > 0
-      ? `${safeTruncate(message.text, LONGEST_SHOWN_MESSAGE, "head")} [${missing} more characters: ${whole.replace("<time>", time)}]`
+      ? `${safeTruncate(message.text, most, "head")} [${missing} more characters: ${whole.replace("<time>", time)}]`
       : message.text;
   // Indented, so that a heading inside a message is not taken for one of this text's.
   return `- ${time} | ${message.how ?? "typed"} | ${text.replace(/\n/g, "\n  ")}`;
 }
 
-/** The newest messages that fit into the room, newest first, and how many do not. */
-function newestThatFit(messages: readonly AuditMessage[], room: number, whole: string) {
+/** The newest messages that fit into the room, newest first. */
+function newestThatFit(messages: readonly AuditMessage[], room: number, whole: string): string[] {
   const fitting: string[] = [];
   let left = room;
   // Stops at the first that does not fit: an older one is never shown in place of a newer.
@@ -173,22 +190,81 @@ function newestThatFit(messages: readonly AuditMessage[], room: number, whole: s
     left -= bytes(entry) + 1;
     fitting.push(entry);
   }
-  return { fitting, older: messages.length - fitting.length };
+  return fitting;
 }
 
-/** Add the typed messages under a heading that says how many of them are shown. */
-function addTyped(
+/** The newest message with as much of its text as the room takes, or null when that is next to nothing. */
+function newestCutTo(message: AuditMessage, whole: string, room: number): string | null {
+  let most = Math.min(LONGEST_SHOWN_MESSAGE, message.text.length - 1);
+  while (most >= SHORTEST_START) {
+    const entry = entryOf(message, whole, most);
+    const over = bytes(entry) + 1 - room;
+    if (over <= 0) return entry;
+    // No UTF-16 unit takes more than three bytes, so this never cuts more than needed.
+    most -= Math.max(1, Math.ceil(over / 3));
+  }
+  return null;
+}
+
+/** What the text says about the typed messages: one line, or the messages themselves. */
+type TypedPart =
+  | { line: string }
+  | { title: string; messages: readonly AuditMessage[]; whole: string };
+
+const typedHeading = (title: string, shown: number, all: number): string =>
+  `## ${title}: ${shown} of ${all}, newest first`;
+
+/**
+ * The room the typed part needs at least: its line, or its heading with the newest
+ * message. It is set aside before the goal and the direction are added, because a newer
+ * message of the person wins over both.
+ */
+function roomFor(part: TypedPart): number {
+  if ("line" in part) return bytes(part.line) + 1;
+  const { title, messages, whole } = part;
+  const newest = messages.at(-1);
+  return (
+    bytes(typedHeading(title, messages.length, messages.length)) +
+    1 +
+    (newest ? bytes(entryOf(newest, whole)) + 1 : 0)
+  );
+}
+
+/**
+ * Add the typed part. The newest message is shown in any case, cut to the room when it
+ * does not fit whole. Returns what has to go to the closing lines instead: these stand
+ * outside the room of the blocks, so a line is never lost for lack of it.
+ */
+function addTyped(out: ReturnType<typeof page>, part: TypedPart, leftOut: string[]): string[] {
+  if ("line" in part) return out.add(part.line) ? [] : [part.line];
+  const { title, messages, whole } = part;
+  const all = messages.length;
+  const room = out.room() - bytes(typedHeading(title, all, all)) - 1;
+  const fitting = newestThatFit(messages, room, whole);
+  const newest = messages.at(-1);
+  const start = fitting.length === 0 && newest ? newestCutTo(newest, whole, room) : null;
+  const shown = start === null ? fitting : [start];
+  if (shown.length === 0) {
+    leftOut.push(`the ${all} typed message${all === 1 ? "" : "s"}, the newest included`);
+    return [];
+  }
+  out.add([typedHeading(title, shown.length, all), ...shown].join("\n"));
+  if (start !== null) leftOut.push("the end of the newest typed message");
+  if (all > shown.length) leftOut.push(`${all - shown.length} older typed messages`);
+  return [];
+}
+
+/** The direction of the main-goal task, when it fits beside what has to stay free. */
+function addDirection(
   out: ReturnType<typeof page>,
-  title: string,
-  messages: readonly AuditMessage[],
-  whole: string,
+  mainGoal: ChatMainGoal,
+  keepFree: number,
   leftOut: string[]
 ): void {
-  const heading = (count: number) => `## ${title}: ${count} of ${messages.length}, newest first`;
-  const room = out.room() - bytes(heading(messages.length)) - 1;
-  const { fitting, older } = newestThatFit(messages, room, whole);
-  out.add([heading(fitting.length), ...fitting].join("\n"));
-  if (older > 0) leftOut.push(`${older} older typed messages`);
+  const direction = directionBlock(mainGoal);
+  if (direction && !out.add(direction, keepFree) && mainGoal.kind === "task") {
+    leftOut.push(`the direction of ${mainGoal.id} (in that task)`);
+  }
 }
 
 type Built = Omit<AfterCompaction, "bytes">;
@@ -226,29 +302,33 @@ function fromNote(input: AfterCompactionInput, path: string, note: string): Buil
     leftOut.push(`"${LIMITS}" (${limits.length} characters)`);
   }
 
-  if (!out.add(sectionBlock(GOAL, goal))) {
+  let typedPart: TypedPart;
+  if ("unread" in typed) {
+    typedPart = {
+      line: `What the person typed ${SINCE_SAVED} could not be read: ${cut(typed.unread, 200)}.`,
+    };
+  } else {
+    const { added } = withTypedMessages(note, chatId, typed);
+    typedPart =
+      added.length === 0
+        ? { line: `Typed by the person ${SINCE_SAVED}: nothing.` }
+        : {
+            title: `Typed by the person ${SINCE_SAVED}`,
+            messages: added,
+            whole: `${noteCommand} --since "<time>"`,
+          };
+  }
+  const forTyped = roomFor(typedPart);
+
+  if (!out.add(sectionBlock(GOAL, goal), forTyped)) {
     const cutHere = "[cut here: step 1 prints the rest]";
-    const room = out.room() - bytes(`## ${GOAL}\n\n${cutHere}`) - 1 - ROOM_FOR_TYPED;
+    const room = out.room() - forTyped - bytes(`## ${GOAL}\n\n${cutHere}`) - 1;
     const start = room > 200 ? startWithin(goal, room) : "";
     if (start) out.add(`## ${GOAL}\n${start}\n${cutHere}`);
     leftOut.push(`${start ? "the end of " : ""}"${GOAL}" (${goal.length} characters)`);
   }
-
-  const direction = directionBlock(mainGoal);
-  if (direction && !out.add(direction) && mainGoal.kind === "task") {
-    leftOut.push(`the direction of ${mainGoal.id} (in that task)`);
-  }
-
-  if ("unread" in typed) {
-    out.add(`What the person typed ${SINCE_SAVED} could not be read: ${cut(typed.unread, 200)}.`);
-  } else {
-    const { added } = withTypedMessages(note, chatId, typed);
-    if (added.length === 0) out.add(`Typed by the person ${SINCE_SAVED}: nothing.`);
-    else {
-      const whole = `${noteCommand} --since "<time>"`;
-      addTyped(out, `Typed by the person ${SINCE_SAVED}`, added, whole, leftOut);
-    }
-  }
+  addDirection(out, mainGoal, forTyped, leftOut);
+  const typedLines = addTyped(out, typedPart, leftOut);
 
   const empty: string[] = [];
   for (const title of THEN) {
@@ -259,6 +339,7 @@ function fromNote(input: AfterCompactionInput, path: string, note: string): Buil
     }
   }
   const closing = [
+    ...typedLines,
     ...(empty.length > 0 ? [`Empty in the note: ${empty.join(", ")}.`] : []),
     ...(leftOut.length > 0
       ? [
@@ -307,12 +388,16 @@ function fromTyped(
     ].join("\n")
   );
 
-  const direction = directionBlock(mainGoal);
-  if (direction) out.add(direction);
-  if (first !== undefined) {
-    const whole = unreadable ? "the chat's file has it whole" : `${noteCommand} --since "<time>"`;
-    addTyped(out, "Typed by the person in this chat", messages, whole, leftOut);
-  }
+  const typedPart: TypedPart | null =
+    first === undefined
+      ? null
+      : {
+          title: "Typed by the person in this chat",
+          messages,
+          whole: unreadable ? "the chat's file has it whole" : `${noteCommand} --since "<time>"`,
+        };
+  addDirection(out, mainGoal, typedPart ? roomFor(typedPart) : 0, leftOut);
+  if (typedPart) addTyped(out, typedPart, leftOut);
   const closing = leftOut.length > 0 ? [`Not shown for lack of room: ${leftOut.join(", ")}.`] : [];
   return {
     text: [out.text(), ...closing].join("\n"),
@@ -370,8 +455,10 @@ function logLine(text: string): Partial<CompactionLogLine> | null {
 
 /**
  * Since when a chat's goal and limits carry these marks: the time of the first in the
- * unbroken row of its latest compactions that saw the same text. Null when the latest
- * one saw another text, or when there was none.
+ * unbroken row of its latest compactions that saw the same text. A compaction that did
+ * not read the note (no note, an unreadable one, a failure) saw neither section and
+ * says nothing either way, so it does not end the row. Null when the latest one that
+ * read the note saw another text, or when there was none.
  */
 export function unchangedSince(log: string, chatId: string, marks: SectionMarks): Unchanged {
   const latestFirst = log
@@ -382,6 +469,7 @@ export function unchangedSince(log: string, chatId: string, marks: SectionMarks)
   const since = (section: keyof SectionMarks): string | null => {
     let at: string | null = null;
     for (const line of latestFirst) {
+      if (line[section] === undefined) continue;
       if (line[section] !== marks[section] || typeof line.at !== "string") break;
       at = line.at;
     }

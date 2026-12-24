@@ -53,8 +53,14 @@ first 2,000 and a file path that the chat is not asked to read. So:
 - Items 1 to 3 stand within the first 2,000 characters: long titles and goal lines are cut there.
 - "Limits" is shown whole or not at all. Limits in part would read as all of them. When they cannot
   fit, the text says so within the first 2,000 characters, with their size, and step 1 prints them.
-- A goal that is too long keeps its start and says where it was cut.
+- The room for the newest typed message is set aside before the goal and the direction lines are
+  added, because a newer message of the person wins over both. A goal that would take that room
+  keeps its start and says where it was cut; direction lines that would take it are named as left
+  out.
 - A typed message longer than 1,500 characters is cut, with the command that prints it whole.
+- When "Limits" leaves too little room for the newest message, its start is shown, down to 80
+  characters. With less room than that, the closing lines say that the typed messages, the
+  newest included, are not shown.
 - Every other section is whole or left out, and what is left out is named with its size.
 
 ## The main goal set for the chat
@@ -65,7 +71,12 @@ marked tasks, then the direction lines of the task.
 
 The lookup has five seconds. Measured on one machine with a local database it took under 0.2
 seconds. With a database that is slow to reach, the text says "not looked up" and gives the reason;
-"none" is said only when the lookup ran and found no open task with the chat's mark.
+"none" is said only when the lookup ran and found no open task with the chat's mark. Opening a
+remote database from a hook has been measured at 3.3 to 5.5 seconds, so there a first lookup
+often ends as "not looked up"; the log counts these.
+
+A task that was found before the time was up is named, also when its direction lines are late or
+cannot be read: then the text says that the direction could not be read.
 
 If the note's goal section does not name the task, the text says that the two goals may differ. It
 does not decide which one holds.
@@ -83,13 +94,19 @@ without any of the words:
 - `reason`, when the chat's file or the main goal could not be read, or when it failed.
 
 The line "unchanged since" in the text comes from these hashes: it goes back to the first in the
-unbroken row of the chat's latest compactions that saw the same text.
+unbroken row of the chat's latest compactions that saw the same text. A compaction that did not
+read the note (no note, an unreadable one, a failure) has no hashes and does not end the row. When
+the log itself cannot be read, the text says that it is not known since when the two stand as
+they do.
 
 ## Failure
 
 It never blocks a start and never throws. A chat file that cannot be read costs only the typed
-messages; the note is still shown. Anything else that fails hands the chat nothing, as before this
-hook existed, and leaves a `failed` line with the reason.
+messages; the note is still shown. An empty or broken chat file counts as one that cannot be read:
+the text then says that what the person typed could not be read, never that nothing was typed, and
+the log line carries the reason. A broken copy is passed over while another copy of the chat is
+good. Anything else that fails hands the chat nothing, as before this hook existed, and leaves a
+`failed` line with the reason.
 
 ## Checking it
 
@@ -98,8 +115,8 @@ bun scripts/verify-compaction-note-context.ts
 ```
 
 starts the hook program against made-up chats in a temporary home folder: only a compaction gets
-text, a note of more than 200 KB and a chat file of 80 MB stay within the size limit, and the log
-gets its lines. With `--chat <id>` it puts the text together for a real chat, writes nothing, and
+text, a note of more than 200 KB and a chat file of 80 MB stay within the size limit, an empty chat
+file is reported as unreadable, and the log gets its lines. With `--chat <id>` it puts the text together for a real chat, writes nothing, and
 prints sizes, kinds and ids only.
 
 ## Known limits
