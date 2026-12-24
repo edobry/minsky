@@ -27,7 +27,7 @@ afterEach(() => {
   setProcessStalenessDetector(null);
 });
 
-function createServer(transportType: "stdio" | "http" = "stdio") {
+function createServer(transportType: "stdio" | "http" = "stdio", quickReply = "ok") {
   DisconnectTracker.resetForTest("stale-exit-test");
   const exits: number[] = [];
   const server = createTestServer({
@@ -47,7 +47,11 @@ function createServer(transportType: "stdio" | "http" = "stdio") {
       return "waited";
     },
   });
-  server.addTool({ name: QUICK_TOOL, description: "Answers at once", handler: async () => "ok" });
+  server.addTool({
+    name: QUICK_TOOL,
+    description: "Answers at once",
+    handler: async () => quickReply,
+  });
   return { server, exits };
 }
 
@@ -66,11 +70,17 @@ const pass = (ms: number, everyStep?: () => void) => passTime(ms, { stepMs: SECO
 async function listen(server: MinskyMCPServer, port = 0) {
   const app = express();
   app.use(express.json());
-  app.all("/mcp", (req, res) => void server.handleHttpRequest(req, res));
+  /** The method of every message that has reached this server. */
+  const received: string[] = [];
+  app.all("/mcp", (req, res) => {
+    received.push(req.body?.method);
+    void server.handleHttpRequest(req, res);
+  });
   const listener = app.listen(port, "127.0.0.1");
   await new Promise<void>((done) => listener.on("listening", () => done()));
   return {
     port: (listener.address() as AddressInfo).port,
+    received,
     stop: () => {
       listener.closeAllConnections();
       listener.close();
@@ -105,6 +115,7 @@ async function connect(port: number) {
 
 interface Internals {
   inFlightRequests: Map<number, { limitMs: number }>;
+  exitCommitted: boolean;
   server: unknown;
   triggerStaleSignal(sdkServer: unknown): void;
 }
@@ -242,7 +253,7 @@ describe("a server that has to restart for new code (mt#5927)", () => {
 
   test("a call that arrives in the server's last moment is answered by the next server", async () => {
     const old = createServer("http");
-    const next = createServer("http");
+    const next = createServer("http", "ok from the next server");
     const first = await listen(old.server);
     let second: Awaited<ReturnType<typeof listen>> | undefined;
     try {
@@ -250,13 +261,15 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       becomeStale(old.server);
       const internals = old.server as unknown as Internals;
       internals.triggerStaleSignal(internals.server);
+      // The last moment: the server has decided to exit and is still listening.
+      await untilTrue(() => internals.exitCommitted, { limitMs: 12_000 });
 
       const late = call(2, QUICK_TOOL);
-      await Bun.sleep(100);
+      await untilTrue(() => first.received.includes("tools/call"), { limitMs: 12_000 });
       first.stop();
       second = await listen(next.server, first.port);
 
-      expect(JSON.stringify(await late)).toContain('"text":"ok"');
+      expect(JSON.stringify(await late)).toContain('"text":"ok from the next server"');
     } finally {
       first.stop();
       second?.stop();

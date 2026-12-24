@@ -389,10 +389,7 @@ describe("webhook handler", () => {
         }),
       ]);
 
-      // Tick to let both webhook_received log lines flush.
-      await new Promise<void>((r) => setTimeout(r, 50));
-
-      // Collect every webhook_received log entry and inspect their delivery_id.
+      // The server writes each line before it answers, so both are there now. Collect every webhook_received log entry and inspect their delivery_id.
       const webhookReceivedEntries: string[] = [];
       for (const line of logs) {
         try {
@@ -1623,7 +1620,9 @@ describe("createApp inflightCount", () => {
     const reviewsBlocked = new Promise<void>((res) => {
       releaseReviews = res;
     });
+    const reviewStarted = Promise.withResolvers<void>();
     const blockingRunReview: RunReviewFn = async () => {
+      reviewStarted.resolve();
       await reviewsBlocked;
       return STUB_REVIEW_RESULT;
     };
@@ -1635,8 +1634,8 @@ describe("createApp inflightCount", () => {
       expect(inflightCount()).toBe(0);
 
       await sendWebhook(baseUrl, buildPRPayload({ prNumber: 1 }));
-      await new Promise<void>((r) => setTimeout(r, 20));
-      expect(inflightCount() >= 1).toBe(true);
+      await reviewStarted.promise;
+      expect(inflightCount()).toBe(1);
 
       const health = (await (await fetch(`${baseUrl}/health`)).json()) as Record<string, unknown>;
       expect(health["inflightCount"]).toBe(inflightCount());

@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 import { providerReview, ReviewDrain } from "./review-drain";
 import { join } from "node:path";
 import { processLiveness } from "@minsky/shared/conversation-pid-map";
@@ -635,6 +636,8 @@ describe("concurrency", () => {
     };
   }
 
+  afterEach(() => clock.useRealTimers());
+
   const approveAs = (id: string) =>
     success({ ...APPROVE_OUTPUT, conclude: { event: "APPROVE", summary: id } });
 
@@ -684,16 +687,30 @@ describe("concurrency", () => {
         },
         scratch: sharedScratch().scratch,
       });
-    const [failed, limited, timedOut, approved] = await Promise.allSettled([
+    clock.useFakeTimers();
+    let working = 0;
+    const slow = run(
+      "timed out",
+      (request) => {
+        working++;
+        return meetingPoint(2)(request.signal).then(() => approveAs(""));
+      },
+      200
+    );
+    const all = Promise.allSettled([
       run("failed", async () => ({ exitCode: 1, stdout: "", stderr: "boom" })),
       run("limited", async () => ({ exitCode: 1, stdout: "", stderr: "usage limit reached" })),
-      run("timed out", (request) => meetingPoint(2)(request.signal).then(() => approveAs("")), 200),
+      slow,
       // Outlasts the 200ms limit beside it, and fails if its own signal is aborted.
       run("approved", async (request) => {
-        await Promise.race([Bun.sleep(400), meetingPoint(2)(request.signal)]);
+        working++;
+        await Promise.race([slow.catch(() => {}), meetingPoint(2)(request.signal)]);
         return approveAs("approved");
       }),
     ]);
+    await untilTrue(() => working === 2);
+    clock.advanceTimersByTime(200);
+    const [failed, limited, timedOut, approved] = await all;
     expect(failed).toMatchObject({ status: "rejected" });
     expect(String((failed as PromiseRejectedResult).reason)).toContain("boom");
     expect((limited as PromiseRejectedResult).reason).toBeInstanceOf(SubscriptionUsageLimitError);

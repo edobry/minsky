@@ -302,7 +302,13 @@ describe("the form that does not block", () => {
   const cli = (text: string) => writeFileSync(join(root, "src", "cli.ts"), text);
 
   test("returns control before a slow compile ends", async () => {
-    cli(`await new Promise((done) => setTimeout(done, 400));\nconsole.log("compiled");\n`);
+    const go = join(root, "go");
+    // The compile ends only when a timer of the caller has written the file.
+    cli(
+      `import { existsSync } from "fs";\n` +
+        `while (!existsSync(${JSON.stringify(go)})) await Bun.sleep(5);\n` +
+        `console.log("compiled");\n`
+    );
     const order: string[] = [];
 
     const compile = startCompileOutputs(root, 10_000).then((result) => {
@@ -312,6 +318,7 @@ describe("the form that does not block", () => {
     order.push("the call returned");
     await new Promise((done) => setTimeout(done, 20));
     order.push("a timer of the caller fired");
+    writeFileSync(go, "");
 
     expect(await compile).toEqual({ ok: true, detail: "" });
     expect(order).toEqual([
