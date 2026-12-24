@@ -208,23 +208,27 @@ CI's log has what that program wrote too. That leaves 288 failing tests of 177 c
 |                                                             | All 288 | The 120 that failed on one branch alone |
 | ----------------------------------------------------------- | ------- | --------------------------------------- |
 | Step 1 would have run it                                    | 31      | 18                                      |
-| Step 2 runs it                                              | 155     | 71                                      |
-| The quick check does not run it for that change in any step | 102     | 31                                      |
+| Step 2 runs it                                              | 156     | 72                                      |
+| The quick check does not run it for that change in any step | 101     | 30                                      |
 
 The second column is the better measure of what a push check can find. A test that failed on
 several branches, as 168 of the 288 did, points at the base branch or at chance, not at the change
-of one branch. One test file of that kind is 38 of the 102 in the last line, on 19 branches.
+of one branch. One test file of that kind is 38 of the 101 in the last line, on 19 branches.
+
+The last line was 102 and 31 until the 31 were looked at one by one (below). One of them led to an
+edge that the map lacked; with it, step 2 runs that test.
 
 Why step 1 would not have run the others:
 
 | Why                                                                                    | All | Of one branch |
 | -------------------------------------------------------------------------------------- | --- | ------------- |
-| A file name in quotes is on the way from the test to the change. Step 2 runs it.       | 54  | 35            |
+| A file name in quotes is on the way from the test to the change. Step 2 runs it.       | 55  | 36            |
 | It loads a changed file, and failed in the second zone alone. Step 2 runs it there.    | 21  | 21            |
 | It looks at whole folders, or every test ran and the map shows no way. Step 2 runs it. | 64  | 13            |
 | An `import()` or a `require()` is on that way. Step 2 runs it.                         | 12  | 0             |
 | A known computed import is on that way. Step 2 runs it.                                | 4   | 2             |
-| The quick check does not run the test for that change at all, in either step.          | 102 | 31            |
+| The quick check does not run the test for that change at all, in either step.          | 92  | 21            |
+| The quick check never runs the tests of its folder, whatever changed.                  | 9   | 9             |
 
 And what other choices for step 1 would have run:
 
@@ -243,8 +247,47 @@ waiting for the final one is the type checks, lint and format within seconds, an
 to the change. How often it is the final verdict on real pushes is what the trial is to show: its
 report counts that.
 
-31 of the 120 the quick check would not have run in either step. That is a limit of the selection,
+30 of the 120 the quick check would not have run in either step. That is a limit of the selection,
 not of the two steps, and the output of `failures` names each test file with its count.
+
+### Why the quick check would not have run them
+
+Before the edge described below was added, 31 of the 120 were in that last line. Each of the 31 was
+looked at on 2026-12-23: the files the branch had changed, the log of the failed job, and the runs
+of the commits before and after it on the same branch.
+
+| What was found                                                                      | Tests |
+| ----------------------------------------------------------------------------------- | ----- |
+| It failed for a reason outside the change                                           | 21    |
+| The change broke it, and it lies in a folder whose tests the quick check never runs | 9     |
+| The change broke it, and the map had no way from the test to the change             | 1     |
+
+- **21 outside the change.** 17 are from one job in the second zone, on a branch that had changed
+  nothing but files of the local cluster: one test ran into its limit of 15 seconds, the 13 tests
+  after it in the same file failed within milliseconds, and three tests of two other files failed
+  in the same job. The next commit of that branch changed one document and passed. The other 4 are
+  single failures on branches that had not touched the test or what it uses: a connection that was
+  cut, a port that two listeners drew, a port of a stopped server that was taken again, and a
+  health answer that differed between the two zones of one run. No selection finds these, and
+  none should: the change did not cause them.
+- **9 in folders that are left out.** 7 are tests of `evals/feasibility/vercel`: six failed after
+  a change to `bunfig.toml` that switched the random test order on, because they depended on their
+  order, and one after a change to the test preload. For both changes every test ran, and these
+  were still not among them. 2 are a test of `deploy/minikube` that looks through the folder of
+  the Ops commands, after a commit that added one.
+- **1 that the map missed.** A fixture read a document under a path it put together: the folder in
+  quotes, then a name that only its caller knew. The map follows such a folder now ("Covered by
+  the map" below), and step 2 runs that test for that change.
+
+The other 71 of the 102 failed on more than one branch. Of a sample of 30 of them, all 30 failed for
+a reason outside the change: 29 are tests that failed in the same days on other branches with
+unrelated changes and were repaired on `main` afterwards, and one is a test of a timer that failed
+on three branches. The sample is the first 30 of the 71 after a shuffle (Fisher-Yates over the
+order of the look-back's output, numbers from mulberry32 with the seed 6227).
+
+So of the tests that the quick check would not have run, the change of the branch had caused 10 of
+the 31 that failed on one branch alone, and none of the 30 sampled from the others. 9 of those 10
+are a matter of which suites the check runs, 1 was a matter of the map.
 
 ## When it runs every test
 
@@ -268,6 +311,12 @@ Covered by the map, so the selection holds:
 - **A file that a test reads from disk:** the test names its path, or its name alone when it lies
   in the test's folder.
 - **A file that the tested code reads:** the code names its path, and its tests follow.
+- **A document or data file in a folder that code reads from:** where code puts a path together
+  with `join()` or `resolve()` from a folder in quotes and a part that it computes, as in
+  `join(root, "docs/guides", name)`, every file of that folder that is no code belongs to the tests
+  of that code. Step 2 runs them. Code in the folder does not: it is reached by its imports and by
+  its own path. For a changed file of the folder that is no document and that no code names by
+  its own path, every test still runs, as the table above says.
 - **A script that a test starts:** the test names the path of the script.
 - **A snapshot:** it belongs to the test beside its folder.
 - **A known computed import:** the tests of the importing code run when what it can load changes.
@@ -278,12 +327,21 @@ On the 50 newest commits of `main` on 2026-12-22, every test ran for 4.
 
 - A change far inside what `tests/setup.ts` imports (more than two imports away) that changes what
   the setup does without stopping it from loading.
-- A test that puts the path of a document (`.md`, `.mdc`) together from parts and does not look at
-  the folder.
+- A document (`.md`, `.mdc`) whose path is put together from parts in another way than the one
+  under "Covered by the map": the folder stands in a constant or in a template string, or the parts
+  are joined by hand. Taking every path in quotes for a folder that is read was tried and dropped:
+  over the 89 commits of the look-back for which not every test runs, it took the selection from
+  340 test files to 737 at the median. The rule that is in takes it from 340 to 340, and adds
+  tests for 15 of the 89, 46 at most.
 - A test that starts a script of `package.json` by its name, when only the script's file changed.
-- Anything outside the repository: the clock, the network, other programs.
-- Tests that need a database, Docker or their own packages (`tests/integration`, `deploy`, `infra`,
-  `evals`), and the build and smoke jobs of CI.
+- Anything outside the repository: the clock, the network, other programs. And chance: load on the
+  runner, a port drawn twice, the order of the tests. 21 of the 31 tests that failed on one branch
+  alone and that the check would not have run were of this kind.
+- The tests under `tests/integration`, `evals`, `infra`, `deploy`, `cockpit-android` and
+  `cockpit-tray`, and the build and smoke jobs of CI. CI runs each of these suites in a job of its
+  own: some need a database, Docker or their own packages, the suites under `evals` their own
+  preload. The quick check runs none of them, also when it runs every test, so a change to
+  `bunfig.toml` or to the test preload is not tried on them here. 9 of the 31 were of this kind.
 - A break that needs the newest `main` to show. That is the check before a merge.
 
 `ci.yml` catches all of these today, later than this check.
