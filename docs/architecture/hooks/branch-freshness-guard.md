@@ -13,7 +13,8 @@ during reviewer iteration" pattern, which recurred across several tasks.
 
 **How it works:**
 
-1. Detects the current HEAD branch from `input.cwd`.
+1. Finds the workspace the call names (see "Which folder is checked" below) and detects its
+   current HEAD branch.
 2. Checks whether `origin/<branch>` exists — if not (fresh branch, not yet pushed), allows silently.
 3. Compares `origin/<branch>..origin/main`. If main has no new commits, allows silently.
 4. If main IS ahead, asks the question that actually matters: do those commits
@@ -23,6 +24,32 @@ during reviewer iteration" pattern, which recurred across several tasks.
    but disjoint. Intersection → block.
 5. Block message leads with the reason — the overlapping files (capped at 10), or the failed
    probe on the fail-closed path — then the diverging commit subjects and the remedy.
+
+**Which folder is checked:**
+
+The hook checks, fetches in, writes its marker to, and may merge into one folder: the workspace
+that the tool call names. The shell's folder is some other task's workspace, or the main checkout,
+as often as not.
+
+| Call                                     | Folder                                         | Automatic merge |
+| ---------------------------------------- | ---------------------------------------------- | --------------- |
+| `sessionId` is a full id                 | the folder of that name in the sessions folder | yes             |
+| `sessionId` is `ws#12` or a partial id   | asked of `minsky session dir`                  | yes             |
+| `task`, without `sessionId`              | asked of `minsky session dir --task`           | yes             |
+| any of these, but no repository is found | none: the call is allowed with a note          | never           |
+| neither field                            | the shell's folder                             | never           |
+
+All three tools take the same two fields, and `sessionId` goes before `task`, as in the tools
+themselves. `repo` does not choose the workspace on these tools, so the hook does not read it.
+
+The question to Minsky needs the database, so it has a time limit (3060 ms at the current host cap)
+that counts toward the overall budget. A lookup that fails or runs out of time never reads as
+"fresh": the note says that freshness was NOT checked, why, and that nothing was merged. The call is
+allowed rather than held back, because a wrong id makes the tool itself fail, and a database that is
+down must not stop every commit. The fire log records such a run as `crashed`, not `decided`.
+
+If two workspaces exist for one task, `minsky session dir --task` answers with one of them.
+`session_commit` refuses such a call, so name the workspace by `sessionId`.
 
 **On block:** review the named overlapping files for a sibling fix that subsumes this work,
 then `session_update` (or `git_push` — see "Two states, opposite remedies" below) and retry.
@@ -39,9 +66,16 @@ MINSKY_SKIP_FRESHNESS=1 minsky session commit ...
 The override is **logged to session stdout** (tool name, ISO timestamp) for audit.
 Use only when you have already reviewed main's new commits and confirmed no overlap.
 
+**When main moves during the commit:** on an allowed `session_commit` the hook writes the commit of
+`origin/main` it compared with to `.git/.minsky-freshness-sha` of the checked workspace.
+`session_commit` reads it there after the commit and before the push. If main has moved since, the
+commit stays, the push is refused with `Branch-freshness CAS check failed`, and calling
+`session_commit` again checks once more and pushes. This check compares commits only: it also refuses
+if the new commits touch none of the branch's files.
+
 **Clean-tree auto-merge:**
 
-Before denying a blocked call, the hook attempts an inline `git merge --no-edit <mainRef>`
+Before denying a blocked call that names its workspace, the hook attempts an inline `git merge --no-edit <mainRef>`
 when the working tree is fully clean (no staged or unstaged changes — checked via
 `git status --porcelain`). This handles the most common production case: origin/main
 advances by a handful of commits from sibling-PR work while an agent is mid-task, and the
@@ -112,6 +146,8 @@ genuine line-level conflict.
   This carve-out is intentional: silence means "nothing to report"; warnings mean
   "something the operator should know," and operators should always learn about
   staleness even on otherwise-silent allow paths.
+- **Input that is not JSON** ends the hook with exit code 1 and no output, which Claude Code treats
+  as no decision: the call goes on unchecked.
 - **Skipped** paths (budget exhausted, miscellaneous probe failures) emit their
   "freshness check skipped" reason for auditability — these are NOT in the silent
   list because they signal something operationally interesting (the hook ran but
