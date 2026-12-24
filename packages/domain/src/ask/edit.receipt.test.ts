@@ -9,7 +9,7 @@ import { waitForBlockingAsk, waitUntilAnswered } from "./blocking-wait";
 import { BLOCKING_WAIT_KEY, REPLACED_RECEIPTS_METADATA_KEY, editAskContent } from "./edit";
 import { blockingWaitDigest } from "./receipt-digest";
 import { FakeAskRepository, type CreateAskInput } from "./repository";
-import type { EditAskFields } from "./repository";
+import type { EditAskFields, NewReceipt } from "./repository";
 
 const FILER = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-0000000000a1";
 const OTHER_CHAT = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-0000000000b2";
@@ -19,6 +19,7 @@ const NEW_RECEIPT = "0f6f0a52-6a0c-4f0e-9d53-2f4f6f1f3c11";
 const NEVER_ISSUED = "5d1c6e7a-1111-4222-8333-444455556666";
 const CORRECTED = "Choose the fix to build first. The alert costs a day more.";
 const NOTHING_CHANGED = "Nothing was changed";
+const SOMEONE_ELSES = "A title from somebody else";
 const QUESTION = {
   kind: "direction.decide" as const,
   title: "Which fix first",
@@ -153,7 +154,7 @@ describe("an edit by the chat that filed the Ask", () => {
       override async updateContentAndReceipt(
         id: string,
         fields: EditAskFields,
-        receipt: { expected: string; next: string }
+        receipt: NewReceipt
       ) {
         await answer(this, id);
         return super.updateContentAndReceipt(id, fields, receipt);
@@ -173,24 +174,92 @@ describe("an edit by the chat that filed the Ask", () => {
   test("gives only one of two edits that were read together a receipt", async () => {
     const repo = new FakeAskRepository();
     const { id } = await fileAsk(repo);
-    const stored = (await repo.getById(id))?.metadata[BLOCKING_WAIT_KEY] as string;
+    const asRead = await repo.getById(id);
+    if (!asRead) throw new Error("The Ask was not stored");
+    const stored = asRead.metadata[BLOCKING_WAIT_KEY] as string;
+    const next = blockingWaitDigest(NEW_RECEIPT, { ...QUESTION, question: CORRECTED });
 
     const first = await repo.updateContentAndReceipt(
       id,
       { question: CORRECTED },
-      {
-        expected: stored,
-        next: blockingWaitDigest(NEW_RECEIPT, { ...QUESTION, question: CORRECTED }),
-      }
+      { expected: stored, scope: asRead, next }
     );
     const second = await repo.updateContentAndReceipt(
       id,
       { question: "Another wording" },
-      { expected: stored, next: "unused" }
+      { expected: stored, scope: asRead, next: "unused" }
     );
     expect(first?.question).toBe(CORRECTED);
     expect(second).toBeNull();
     expect((await repo.getById(id))?.question).toBe(CORRECTED);
+  });
+
+  test.each([
+    [
+      "edit of another field",
+      (repo: FakeAskRepository, id: string) => repo.updateContent(id, { title: SOMEONE_ELSES }),
+    ],
+    [
+      "repair of its parent task",
+      (repo: FakeAskRepository, id: string) =>
+        repo.repairGraphFields(id, { parentTaskId: "mt#0002" }),
+    ],
+  ])(
+    "writes nothing when somebody else's %s lands while the edit is being saved",
+    async (_, change) => {
+      // The new receipt is computed from the Ask as it was read. Written over a wording that
+      // has changed since, it would be handed out as new and fit nothing.
+      class ChangedDuringEdit extends FakeAskRepository {
+        override async updateContentAndReceipt(
+          id: string,
+          fields: EditAskFields,
+          receipt: NewReceipt
+        ) {
+          await change(this, id);
+          return super.updateContentAndReceipt(id, fields, receipt);
+        }
+      }
+      const repo = new ChangedDuringEdit();
+      const { id } = await fileAsk(repo);
+      const before = (await repo.getById(id))?.metadata[BLOCKING_WAIT_KEY];
+
+      await expect(
+        editAskContent(repo, { id, question: CORRECTED, callerActorId: FILER, newWaiterId })
+      ).rejects.toThrow(NOTHING_CHANGED);
+      const after = await repo.getById(id);
+      expect(after?.question).toBe(QUESTION.question);
+      expect(after?.metadata[BLOCKING_WAIT_KEY]).toBe(before);
+      expect(after?.metadata[REPLACED_RECEIPTS_METADATA_KEY]).toBeUndefined();
+    }
+  );
+
+  test("keeps its list of replaced receipts when an edit that was read earlier is saved after it", async () => {
+    const repo = new FakeAskRepository();
+    const { id } = await fileAsk(repo);
+    const readEarlier = (await repo.getById(id))?.metadata ?? {};
+    await editAskContent(repo, { id, question: CORRECTED, callerActorId: FILER, newWaiterId });
+
+    await repo.updateContent(id, { metadata: { ...readEarlier, note: "saved late" } });
+
+    expect(await backgroundWait(repo, id, FIRST_RECEIPT)).toMatchObject({ status: "edited" });
+    await answer(repo, id);
+    expect(await claim(repo, id, NEW_RECEIPT)).toMatchObject({ status: "answered" });
+  });
+
+  test("is refused with a receipt that an earlier edit replaced, though the server knows the chat", async () => {
+    const repo = new FakeAskRepository();
+    const { id } = await fileAsk(repo);
+    await editAskContent(repo, { id, question: CORRECTED, callerActorId: FILER, newWaiterId });
+
+    await expect(
+      editAskContent(repo, {
+        id,
+        title: SOMEONE_ELSES,
+        callerActorId: FILER,
+        waiterId: FIRST_RECEIPT,
+      })
+    ).rejects.toThrow(NOTHING_CHANGED);
+    expect((await repo.getById(id))?.title).toBe(QUESTION.title);
   });
 
   test("replaces a receipt that somebody else's edit ended, by naming a field again", async () => {

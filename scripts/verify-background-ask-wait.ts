@@ -209,6 +209,25 @@ async function main(): Promise<number> {
       "another chat's note on the ask leaves the receipt alone"
     );
 
+    // A receipt is computed from the Ask as it was read. The statement that stores it has
+    // to refuse an Ask that has changed since, and only a real database runs that statement.
+    const asks = new DrizzleAskRepository(drizzle(sql));
+    const asRead = await asks.getById(id);
+    if (!asRead) throw new Error("the ask is not in the database");
+    const receipt = {
+      expected: String(asRead.metadata["blockingWaitDigest"]),
+      next: "made-up-receipt",
+    };
+    const written = await asks.updateContentAndReceipt(
+      id,
+      { title: "Made-up title" },
+      { ...receipt, scope: { ...asRead, title: "A title it never had" } }
+    );
+    check(
+      written === null && (await asks.getById(id))?.title === asRead.title,
+      "an edit that was read before the ask changed writes nothing"
+    );
+
     const [program, ...words] = waitCommand.split(" ");
     check(program === "minsky", "the chat is given a minsky command");
     const output = join(home, "wait.log");

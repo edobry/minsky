@@ -378,8 +378,9 @@ names one of them ends the receipt, and a wait that runs with it ends as `edited
   is right, it names one of those fields again in `asks_edit`, with its `waiterId`, and is
   given a new receipt.
 - **The Ask already has an answer.** The answer was given to the wording as it stands, so an
-  edit by the chat that filed the Ask is refused. The chat takes the answer with the receipt
-  it holds.
+  edit by the chat that filed the Ask is refused and no receipt is issued. A receipt that was
+  issued for that wording still takes the answer. One from before somebody else's edit takes
+  nothing.
 
 A wait that is lost ends with an error, for example after 120 failed reads in a row. That
 takes one hour if they fail at once. It takes four if the database never answers, because a

@@ -487,15 +487,16 @@ export async function editAskContent(
     caller !== undefined &&
     existing.filedByAgentId === caller &&
     parseAgentId(caller)?.scope === "conv";
-  const filedIt = holdsReceipt || sameConversation;
   const name = existing.shortId ?? existing.id;
+  // Whoever passes a receipt expects a new one for it. With a receipt that the Ask does not
+  // hold (any more), say so before the wording changes, also to the conversation that filed it.
+  if (params.waiterId !== undefined && !holdsReceipt) {
+    throw new ValidationError(
+      `editAskContent: this waiterId is not the receipt that ${name} holds now. Nothing was changed.`
+    );
+  }
 
-  if (!filedIt) {
-    if (params.waiterId !== undefined) {
-      throw new ValidationError(
-        `editAskContent: this waiterId is not the receipt of ${name}. Nothing was changed.`
-      );
-    }
+  if (!holdsReceipt && !sameConversation) {
     const ask = await repo.updateContent(params.id, write);
     if (sameReceiptScope(existing, ask)) return { ask };
     return { ask, receipt: { renewed: false, reason: FILER_RECEIPT_ENDED } };
@@ -505,7 +506,7 @@ export async function editAskContent(
   // an answer to the new wording, and an edit without one would leave it to nobody.
   if (existing.state === "responded") {
     throw new ValidationError(
-      `editAskContent: ${name} already has an answer, given to its wording as it stands. Nothing was changed. If the operator answered, take the answer with your receipt before you edit.`
+      `editAskContent: ${name} already has an answer, given to its wording as it stands, so it is given no new receipt. Nothing was changed. A receipt issued for that wording still takes the answer. One from before somebody else's edit takes nothing.`
     );
   }
 
@@ -515,7 +516,14 @@ export async function editAskContent(
   const ask = await repo.updateContentAndReceipt(
     params.id,
     { ...write, metadata: { ...mergedMetadata, [REPLACED_RECEIPTS_METADATA_KEY]: replaced } },
-    { expected: stored, next: blockingWaitDigest(waiterId, { ...existing, ...write }) }
+    // `existing` is what the new receipt is computed from, so the write is tied to it: an
+    // edit or a repair by someone else in between would leave a receipt for a wording that
+    // the Ask does not have.
+    {
+      expected: stored,
+      scope: existing,
+      next: blockingWaitDigest(waiterId, { ...existing, ...write }),
+    }
   );
   if (!ask) {
     throw new ValidationError(

@@ -18,7 +18,7 @@ import type { Ask } from "@minsky/domain/ask/types";
 export const asksEditWaiterIdParam = {
   schema: z.string().uuid().optional(),
   description:
-    "The receipt you hold for this Ask. Pass it whenever you edit an Ask that you filed: it proves that you filed it where the server cannot tell (the command line, Codex). With a waiterId that is not this Ask's receipt the edit is refused.",
+    "The receipt you hold for this Ask. Pass it whenever you edit an Ask that you filed: it proves that you filed it where the server cannot tell (the command line, Codex). When the Ask holds a receipt, an edit of its wording with any other waiterId is refused.",
   required: false,
 };
 
