@@ -238,8 +238,8 @@ entry point in the same file fails to thread (rule 2 above).
 A test that waits 40 ms and then expects three calls fails on a slow machine, in a pull request that
 did not touch it. Wait for the event itself, or let the test move the clock:
 
-- `clock` and `pass()` from `src/mcp/test-support/fake-clock.ts`: Bun's fake timers. Real sockets and
-  imports go on working beside them.
+- `clock` and `pass()` from `@minsky/shared/test-support/fake-clock`: Bun's fake timers. Real sockets
+  and imports go on working beside them, and `untilTrue()` waits for those without moving the clock.
 - `createVirtualTime()` from `src/utils/test-utils/virtual-time.ts`: for code that takes its timers
   as a parameter.
 - `src/cockpit/web/test-utils/fake-clock.ts`: for components.
@@ -301,6 +301,9 @@ Fakes reach the code under test as dependencies. Module mocks (`mock.module()`, 
 | `dependencies.ts` | `createTestDeps`, `createTaskTestDeps`, `createSessionTestDeps`, `createGitTestDeps` |
 | `mock-logger.ts` | `createMockLogger` |
 | `factories.ts` | `createTaskData`, `createSessionData`, `createRepositoryData` |
+| `virtual-time.ts` | `createVirtualTime` (a clock and timers to inject; time moves only when the test moves it) |
+
+For code that takes its timers from the runtime: `clock`, `pass` and `untilTrue` from `@minsky/shared/test-support/fake-clock`, and `src/cockpit/web/test-utils/fake-clock.ts` for components.
 
 `FakeX` classes sit next to the interface they fake, for example `FakeTaskService`, `FakeSessionProvider` and `FakeGitService` under `packages/domain/src/`. The `create*TestDeps` helpers assemble them.
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, test, expect } from "bun:test";
-import { clock, pass } from "../test-support/fake-clock";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -629,17 +629,29 @@ describe("severed in-flight request (mt#4828)", () => {
     const server = await listen((_req, res) => {
       res.socket?.destroy();
     });
+    // The retry window is measured on a clock that only the client's own pauses move, so a slow
+    // connection cannot use it up before the second attempt.
+    clock.useFakeTimers();
+    let attempts = 0;
+    const fetchImpl = (async (...request: Parameters<typeof fetch>) => {
+      attempts += 1;
+      return fetch(...request);
+    }) as typeof fetch;
+    const sleep = async (ms: number) => clock.advanceTimersByTime(ms);
 
     try {
-      const err = await sendAll(clientFor(server.port), CALL).then(
+      const err = await sendAll(clientFor(server.port, { fetchImpl, sleep }), CALL).then(
         () => null,
         (e: unknown) => e
       );
 
       expect(err).toBeInstanceOf(DaemonRequestError);
       expect((err as DaemonRequestError).kind).toBe("unreachable");
+      // At once, then every 50 ms until 400 ms are over.
+      expect(attempts).toBe(9);
       expect(server.connections()).toBeGreaterThan(1);
     } finally {
+      clock.useRealTimers();
       server.close();
     }
   });
