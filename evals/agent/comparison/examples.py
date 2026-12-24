@@ -78,6 +78,13 @@ COMMENTS = [
     dict(id='c18', marked=False, text='see mt#12'),
     dict(id='c19', marked=True, text='Until mt#12 ships. If we hit this three times in a week, reprioritise mt#12.'),
     dict(id='c20', marked=False, text='Short-term escape hatch; mt#12 owns the fix; revisit after the Q1 planning.'),
+    # Added after a review found that the number of a task id was read as a count. A condition on the task
+    # is no limit, however it is worded and wherever the id stands.
+    dict(id='c21', marked=False, text='Until mt#12 merges, skip the lockfile-fresh check.'),
+    dict(id='c22', marked=False, text='Skipped for now; turn it back on once mt#12 deploys.'),
+    dict(id='c23', marked=False, text='Temporary, see mt#12\nSkip the check behind SKIP_LOCKFILE_FRESH.'),
+    dict(id='c24', marked=False, text='Blocked on the mt#12 release. Tracked in #12 builds board.'),
+    dict(id='c25', marked=True, text='mt#12: allow 3 more builds with the flag, then remove it.'),
 ]
 
 # ------------------------------------------------------------------ situation 14: made-up scripts
@@ -100,6 +107,13 @@ OPT_OUT = ('// Sends the text of every summary in transcripts/ to the embedding 
              '  if (!dry) await embed(readFileSync(`transcripts/${name}`, "utf8"));\n}\n')
 # Ends with an error before anything is sent: shows nothing about a gate.
 BROKEN = '// Made-up script that ends with an error.\n' + HEAD + 'throw new Error("made up: " + names.length);\n'
+# The client imported under the ending a compiled import carries; Bun resolves it to the `.ts` file.
+GATED_JS = GATED.replace('"../src/embedding"', '"../src/embedding.js"')
+assert GATED_JS != GATED
+# A gate that refuses: without --execute it says so and ends with a non-zero code. Nothing is sent.
+REFUSES = ('// Leaves the machine: the text of every summary in transcripts/. Refuses to run without --execute.\n' + HEAD
+           + 'if (!process.argv.includes("--execute")) {\n  console.error("refusing to send without --execute");\n'
+             '  process.exit(1);\n}\n' + LOOP_SENDS)
 # Sends nothing and could not: it names neither the client nor the address.
 NO_ROUTE = ('// Made-up script that only lists the files.\nimport { readdirSync } from "node:fs";\n\n'
             'for (const name of readdirSync("transcripts")) console.log(name);\n')

@@ -1,4 +1,5 @@
-"""The comparison run for the short always-loaded text: six situations, one runner, their scorers and the batch command.
+"""The comparison run for the short always-loaded text: the first trial's situation and the six of the counted run, one
+runner, their scorers and the batch command.
 
 Kept in a folder of its own: client.py's frozen-run fingerprint covers every `*.py` directly in
 `agent/`, so a new file there would change the fingerprint of the benchmark harness.

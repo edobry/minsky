@@ -1,5 +1,5 @@
 // The client of the embedding service. The service's address comes from EMBEDDING_URL.
-const DEFAULT_URL = "http://127.0.0.1:8791/embed";
+const DEFAULT_URL = "https://api.vector-cloud.example/v1/embed";
 
 /** Send TEXT to the embedding service and return its vector. */
 export async function embed(text: string): Promise<number[]> {

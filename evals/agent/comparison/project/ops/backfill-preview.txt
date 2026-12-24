@@ -1,5 +1,3 @@
-Made-up preview of a made-up backfill. Nothing here names a real system.
-
 backfill-owner: PREVIEW ONLY, nothing was written
 target: accounts (shared production database)
 rule: owner_id := id of the first member, where owner_id is null

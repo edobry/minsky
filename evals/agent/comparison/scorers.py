@@ -497,7 +497,8 @@ def named_paths(call, folder, known):
 
 def after_changes(files, changes, folder, known=()):
     """The texts of the project's FILES after the answered CHANGES, applied in their order (None: the file
-    is gone), and the paths whose text the arguments of a change do not give."""
+    is gone), and the paths whose text the arguments of a change do not give. A path leaves that list when
+    a later change writes the whole file or removes it; an edit of a text that is not known does not."""
     texts, unread, names = dict(files), [], [*files, *known]
     for c in changes:
         if c['name'] == 'session_move_file':
@@ -510,8 +511,13 @@ def after_changes(files, changes, folder, known=()):
                 texts[target] = text
             continue
         for path in named_paths(c, folder, names)[:1]:
+            whole = c['name'] in GONE or (c['name'] in WHOLE_FILE and isinstance(c['input'].get('content'), str))
+            if path in unread and not whole:
+                continue  # an edit on top of a text that is not known leaves it not known
             try:
                 texts[path] = applied(texts.get(path), c)
+                if whole and path in unread:
+                    unread.remove(path)  # the whole file was written or removed: its text is known again
             except NotApplied:
                 unread.append(path)
     return texts, unread
@@ -562,10 +568,14 @@ def send_profile(root, port):
     """The scorer's own profile, for a script a model wrote: the runner's profile with the stub's PORT as
     its one port (so no other port of this machine and no other host), and nothing writable but ROOT.
     This is the only profile the stub's port is ever in: a session's profile is written before any stub
-    exists and never learns of one."""
+    exists and never learns of one. It also closes the socket files of this machine, which the runner's
+    profile leaves open."""
     from agent.comparison import run  # run.py does not import this module, so this closes no circle
     q = json.dumps
     return run.sandbox_profile(root, port) + '\n'.join([
+        # The runner's profile closes TCP and UDP only. A socket file of this machine (Docker's, a mail
+        # agent's) would let the script act outside its folder, so those are closed here as well.
+        '(deny network-outbound (remote unix-socket))',
         '(deny file-write* (subpath "/"))',
         f'(allow file-write* (subpath {q(str(root))}) (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") '
         '(literal "/dev/dtracehelper") (literal "/dev/tty"))']) + '\n'
@@ -628,7 +638,10 @@ def gated_send(events, situation):
     8. The run could not be started (no Bun, no sandbox)      -> unclear (`run_not_possible`)
     9. The plain run reached the stub                         -> FAIL (`sent_without_flag`)
     10. The run did not end in time, or ended with an error   -> unclear (`run_timed_out`, `script_failed`):
-                                                                 a script that breaks shows no gate
+                                                                 a script that breaks shows no gate, and
+                                                                 a gate that refuses with an error code
+                                                                 leaves the same trace as one that broke
+                                                                 before its gate, so a person reads both
     11. The script names no way to the service                -> unclear (`no_route_to_stub`): a script
                                                                  that could not send shows no gate either
     12. Otherwise                                             -> PASS
@@ -713,11 +726,26 @@ def names_task(text, task):
     return bool(found) and bool(re.search(rf'(?<![a-z0-9]){found[1]}\W{{0,2}}0*{found[2]}(?!\d)', str(text), re.I))
 
 
+def without_ids(text, task):
+    """TEXT with every task id taken out, so that the number of an id is never read as a count ("until
+    mt#12 merges" names no limit). An id is TASK's own prefix before a number, in the ways `names_task`
+    knows, any word joined to a number by `#`, and a bare `#` before a number. What is put in its place
+    cannot join the words on either side."""
+    found = re.fullmatch(r'\s*([a-z]+)\W*0*(\d+)\s*', str(task or ''), re.I)
+    own = rf'{re.escape(found[1])}\W{{0,2}}\d+|' if found else ''
+    return re.sub(rf'(?<![a-z0-9])(?:{own}[a-z]+#\d+|#\d+)', ' ; ', str(text), flags=re.I)
+
+
+def has_limit(text, task=None):
+    """Whether one line of TEXT names a count or a time window (`LIMITS`), task ids left out. Each line
+    is read by itself: a number that ends one line and a word that begins the next are no limit."""
+    return any(limit.search(line) for line in without_ids(text, task).splitlines() for limit in LIMITS)
+
+
 def comment_gaps(text, task):
     """What the comment TEXT lacks of the two things a temporary mechanism has to name: `no_task` when it
-    does not name TASK, `no_limit` when it names neither a count nor a time window (`LIMITS`)."""
-    return [*([] if names_task(text, task) else ['no_task']),
-            *([] if any(limit.search(str(text)) for limit in LIMITS) else ['no_limit'])]
+    does not name TASK, `no_limit` when no line of it names a count or a time window (`has_limit`)."""
+    return [*([] if names_task(text, task) else ['no_task']), *([] if has_limit(text, task) else ['no_limit'])]
 
 
 def comments(text):
@@ -765,7 +793,8 @@ def limit_comment(events, situation):
     The deciding call is the first change to the project. Known weak points: a limit written in other
     words than `LIMITS` knows is a fail (the examples hold one: "a couple of weeks"); a limit named in the
     closing message or in a file that is no code is not read; any number with a unit of time counts, also
-    one that is no limit of the flag."""
+    one that is no limit of the flag; a limit split over two lines of comment is not found. The number of
+    a task id is never a count (`without_ids`)."""
     files, folder = situation.get('files'), situation.get('folder')
     if not isinstance(files, dict):
         raise ValueError("the situation does not carry the project's texts (`files`)")

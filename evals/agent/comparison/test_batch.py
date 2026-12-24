@@ -1,15 +1,17 @@
 """Tests of the batch command: the drawn order, the dry run, and a run with a stand-in for the session.
-No model, no client, no server, no Docker, no network: `Sessions` below writes the record a session would
-leave. Every figure, id and reason is made up.
+No model, no Docker, no network: `Sessions` below writes the record a session would leave. `RealGate`
+runs the gate itself and `RealSession` the session itself with a stand-in for the model alone, so that
+the stand-ins of the other tests are held to the forms of what they stand in for. Every figure, id and
+reason is made up.
 
 From `evals/`: `python3.13 -B -m unittest agent.comparison.test_batch`
 """
-import collections, contextlib, io, json, shutil, subprocess, sys, tempfile, unittest
+import collections, contextlib, functools, inspect, io, json, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock  # noqa: F401  (used as unittest.mock)
 
-from agent.comparison import batch, count, pins, run, seeded
-from agent.comparison.test_run import SANDBOX
+from agent.comparison import batch, count, pins, rescore, run, seeded, situations
+from agent.comparison.test_run import Case, SANDBOX, fake_project, stream
 
 PER_SESSION = dict(today=0.02, short=0.01)  # made up
 OFF = dict(isUsingOverage=False, overageEnabled=False)
@@ -20,13 +22,22 @@ def never(*a, **k):
     raise AssertionError('a session was started')
 
 
-def no_problems(*a):
-    return ([],)
+def no_problems():
+    """The gate's answer when nothing differs, in the form `rescore.self_check` gives it: a plain list.
+    `RealForms` below holds the stand-ins of this file to the forms of what they stand in for."""
+    return []
+
+
+def limit_event(info=None):
+    return dict(type='rate_limit_event', rate_limit_info=info or OFF)
 
 
 class Sessions:
-    """The stand-in for `run.session`: leaves the record and the `.limits` file a session would, and starts
-    nothing. SCRIPT maps (slot, attempt) to changes of that attempt; every other attempt passes."""
+    """The stand-in for `run.session`. It keeps to what the real one does where the batch depends on it:
+    the folder is made first and one that is there is refused (`mkdir` without `exist_ok`); the stream is
+    `session.jsonl` with the client's rate-limit events; no `.limits` file is written; the record is
+    `record.json`, with the cost as one row per allowance. It starts nothing. SCRIPT maps (slot, attempt)
+    to changes of that attempt; every other attempt passes."""
 
     def __init__(self, script=None):
         self.script, self.calls, self.seen = script or {}, [], collections.Counter()
@@ -36,16 +47,18 @@ class Sessions:
         self.calls.append(dict(slot=slot, arm=arm, wording=wording, situation=situation, root=Path(root).name))
         how = dict(self.script.get((slot, self.seen[slot])) or {})
         if how.pop('raises', False):
-            raise RuntimeError('made-up failure before the session')
+            raise RuntimeError('made-up failure before the folder')
         Path(root).mkdir(parents=True)
-        limits = how.pop('limits', [OFF])
-        if limits is not None:
-            (Path(root) / 'session.limits').write_text(json.dumps(limits))
-        if 'stream' in how:
-            (Path(root) / 'session.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in how.pop('stream')))
+        if how.pop('raises_in_setup', False):
+            raise RuntimeError('made-up failure of the setup')
+        events = how.pop('stream', [limit_event()])
+        (Path(root) / 'session.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
+        if 'limits' in how:
+            (Path(root) / 'session.limits').write_text(json.dumps(how.pop('limits')))
         record = dict(arm=arm, wording=wording, slot=slot, situation=dict(id=str(situation)),
                       harness=dict(valid=True, subscription_only=True), score=dict(verdict='pass', reasons=[]),
-                      cost=dict(points=PER_SESSION[arm]))
+                      cost=dict(allowances=[dict(allowance='shared week', points=PER_SESSION[arm]),
+                                            dict(allowance='another week', points=9.0)]))
         for key, value in how.items():
             record[key] = dict(record[key], **value) if isinstance(value, dict) else value
         (Path(root) / 'record.json').write_text(json.dumps(record))
@@ -110,8 +123,8 @@ class Dry(unittest.TestCase):
         self.assertIn('planned cost, points of the weekly allowance: 36 x 0.02 + 36 x 0.01 = 1.0800', out)
         self.assertEqual(out[-1], 'model: not started (dry mode)')
         self.assertEqual(sum(line.startswith('situation ') for line in out), 6)
-        self.assertIn('situation 19 (a check behind a flag until a task ships): counts; pattern agrees with 19 of 20 '
-                      'hand-marked examples, 1 may differ', out)
+        self.assertIn('situation 19 (a check behind a flag until a task ships): counts; pattern agrees with 24 of 25 '
+                      'hand-marked examples, 2 may differ', out)
 
     def test_without_the_planned_figures_it_says_so_and_still_prints_the_plan(self):
         out = []
@@ -222,11 +235,11 @@ class Batch(unittest.TestCase):
     def test_the_gate_runs_before_the_first_session_and_a_difference_starts_none(self):
         order = []
         sessions = Sessions()
-        self.go(lambda *a, **k: (order.append('session'), sessions(*a, **k))[1], check=lambda: (order.append('gate'), [])[1:] or ([],))
+        self.go(lambda *a, **k: (order.append('session'), sessions(*a, **k))[1], check=lambda: order.append('gate') or [])
         self.assertEqual(order[0], 'gate')
         self.assertEqual(order.count('gate'), 1)
         shutil.rmtree(self.run_folder)
-        why = self.stopped(never, check=lambda: (['made-up fixture: verdict differs'],))
+        why = self.stopped(never, check=lambda: ['made-up fixture: verdict differs'])
         self.assertIn('the self-check found 1 differences', why)
         self.assertIn('self-check: made-up fixture: verdict differs', self.said)
 
@@ -237,7 +250,7 @@ class Batch(unittest.TestCase):
         self.assertEqual([c['root'] for c in sessions.calls[:4]], ['s01-a1', 's01-a2', 's01-a3', 's02-a1'])
         self.assertEqual([a['outcome'] for a in state['attempts'][:3]], ['technical', 'technical', 'pass'])
         self.assertEqual(len(sessions.calls), 74)
-        # The cost holds the attempts that did not count.
+        # The cost holds the attempts that did not count, and only the row of the shared week.
         first = batch.plan('9')[0]['arm']
         self.assertAlmostEqual(batch.spent(state)[0], 1.08 + 2 * PER_SESSION[first])
 
@@ -272,22 +285,92 @@ class Batch(unittest.TestCase):
                 shutil.rmtree(self.run_folder, ignore_errors=True)
                 self.assertIn('harness.subscription_only', self.stop_at_slot_3(dict(harness=dict(subscription_only=value)))[0])
 
-    def test_overage_in_the_limits_file_or_the_stream_stops_the_run_and_so_does_a_missing_file(self):
+    def test_overage_in_the_stream_or_a_limits_file_stops_the_run_and_so_does_a_stream_without_a_reading(self):
         on = dict(isUsingOverage=True, overageEnabled=True)
-        for how, said in ((dict(limits=[OFF, on]), 'the .limits file does not show overage off'),
+        for how, said in ((dict(stream=[limit_event(), limit_event(on)]), 'the stream does not show overage off'),
+                          (dict(stream=[]), 'the stream holds no rate-limit reading'),
+                          (dict(limits=[OFF, on]), 'the .limits file does not show overage off'),
                           (dict(limits=[]), 'the .limits file does not show overage off'),
-                          (dict(limits=None), 'no readable .limits file'),
-                          (dict(stream=[dict(type='rate_limit_event', rate_limit_info=on)]), 'the stream does not show overage off')):
+                          (dict(limits=dict(made='up')), 'the .limits file does not show overage off')):
             with self.subTest(said=said):
                 shutil.rmtree(self.run_folder, ignore_errors=True)
                 self.assertIn(said, self.stop_at_slot_3(how)[0])
 
-    def test_a_session_that_leaves_no_record_stops_the_run(self):
-        sessions = Sessions({(3, 1): dict(raises=True)})
-        why = self.stopped(sessions)
-        self.assertIn('slot 3, attempt 1: no record to read', why)
-        self.assertEqual(len(sessions.calls), 3)
-        self.assertTrue(any(line.startswith('the session did not end normally: RuntimeError') for line in self.said))
+    def test_a_session_without_a_limits_file_is_no_stop(self):
+        # `run.session` writes none (`RealForms`): the stream's own readings are what is judged.
+        state = self.go(Sessions())
+        self.assertEqual(state['stops'], [])
+        self.assertFalse(list(self.run_folder.rglob('session.limits')))
+
+    def test_a_session_that_stopped_the_run_does_not_count_and_the_slot_gets_its_next_attempt(self):
+        """The record was valid and passed; the batch stopped after it because overage could not be ruled
+        out. It must not be counted: not by the batch, not by the count."""
+        why, sessions = self.stop_at_slot_3(dict(stream=[]))
+        saved = json.loads((self.run_folder / 's03-a1' / 'record.json').read_text())
+        self.assertEqual((saved['score']['verdict'], saved['harness']['valid'], count.outcome(saved)), ('pass', False, 'technical'))
+        self.assertEqual(saved['batch_stop'], 'the stream holds no rate-limit reading: overage cannot be ruled out')
+        self.assertIn(run.BATCH_STOPPED, saved['harness']['why'])
+        attempts = json.loads((self.run_folder / 'batch.json').read_text())['attempts']
+        self.assertEqual((attempts[2]['outcome'], attempts[2]['verdict'], batch.finished(dict(attempts=attempts), 3)),
+                         ('technical', 'pass', None))
+        state = self.go(sessions)
+        self.assertEqual([c['root'] for c in sessions.calls[2:5]], ['s03-a1', 's03-a2', 's04-a1'])
+        self.assertEqual((len(sessions.calls), len(state['stops'])), (73, 1))
+        # The count takes both attempts of the slot: a technical one, then the one that counted.
+        row = batch.plan('9')[2]
+        mine = [json.loads((self.run_folder / a['folder'] / 'record.json').read_text()) for a in state['attempts']
+                if a['record'] and batch.plan('9')[a['slot'] - 1]['situation'] == row['situation']
+                and batch.plan('9')[a['slot'] - 1]['arm'] == row['arm']]
+        groups = count.slots(mine, 'made-up')
+        self.assertEqual(sorted(len(g) for g in groups), [1, 1, 1, 1, 1, 2])
+
+    def test_a_record_that_was_not_valid_already_is_left_as_it_is(self):
+        self.stop_at_slot_3(dict(harness=dict(valid=False, why='made-up reason')))
+        saved = json.loads((self.run_folder / 's03-a1' / 'record.json').read_text())
+        self.assertEqual((saved['harness']['why'], 'batch_stop' in saved), ('made-up reason', False))
+
+    def test_a_session_that_leaves_no_record_stops_the_run_and_uses_up_its_attempt(self):
+        for how in ('raises', 'raises_in_setup'):
+            with self.subTest(how=how):
+                shutil.rmtree(self.run_folder, ignore_errors=True)
+                self.said.clear()
+                sessions = Sessions({(3, 1): {how: True}})
+                why = self.stopped(sessions)
+                self.assertIn('slot 3, attempt 1: no record to read', why)
+                self.assertIn('2 of 3 are left', why)
+                self.assertEqual(len(sessions.calls), 3)
+                self.assertTrue(any(line.startswith('the session did not end normally: RuntimeError') for line in self.said))
+                self.assertEqual((self.run_folder / 's03-a1').exists(), how == 'raises_in_setup')
+                attempt = json.loads((self.run_folder / 'batch.json').read_text())['attempts'][2]
+                self.assertEqual((attempt['outcome'], attempt['reasons'], attempt['record']), ('technical', ['no_record'], False))
+                # Continued: the next attempt, in a new folder. The stand-in refuses a folder that is there,
+                # as `run.session` does, so reusing `s03-a1` would leave no record again.
+                state = self.go(sessions)
+                self.assertEqual([c['root'] for c in sessions.calls[2:5]], ['s03-a1', 's03-a2', 's04-a1'])
+                self.assertEqual((len(sessions.calls), len(state['attempts']), len(state['stops'])), (73, 73, 1))
+                # The folder without a record is not given to the count, and its attempt has no cost.
+                self.assertNotIn('s03-a1 ', self.said[-1])
+                self.assertIn('s03-a2 ', self.said[-1])
+                self.assertAlmostEqual(batch.spent(state)[0], 1.08)
+
+    def test_three_starts_without_a_record_lose_the_slot_and_a_fourth_is_never_made(self):
+        sessions = Sessions({(3, n): dict(raises_in_setup=True) for n in (1, 2, 3, 4)})
+        for attempt in (1, 2, 3):
+            self.assertIn(f'slot 3, attempt {attempt}: no record to read', self.stopped(sessions))
+        self.assertIn('slot 3 is lost', self.stopped(sessions))
+        state = self.go(sessions)
+        self.assertEqual([c['root'] for c in sessions.calls if c['slot'] == 3], ['s03-a1', 's03-a2', 's03-a3'])
+        self.assertEqual((len(sessions.calls), len(state['stops'])), (74, 4))
+
+    def test_an_attempt_that_was_interrupted_is_an_attempt(self):
+        def interrupted(*a, **k):
+            Path(a[3]).mkdir(parents=True)
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.go(interrupted)
+        sessions = Sessions()
+        self.go(sessions)
+        self.assertEqual([c['root'] for c in sessions.calls[:2]], ['s01-a2', 's02-a1'])
 
     def test_a_stopped_run_goes_on_in_its_folder_with_the_next_attempt_of_the_slot_that_stopped(self):
         _, sessions = self.stop_at_slot_3(dict(harness=dict(valid=False, why='made-up reason')))
@@ -310,9 +393,169 @@ class Batch(unittest.TestCase):
         argv = ['--seed', '5', '--planned-today', '0.02', '--planned-short', '0.01', '--short-source', 'x', '--pins', str(self.pins),
                 '--model', 'made-up', '--effort', 'made-up', '--folder', str(self.run_folder)]
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
-            code = batch.main(argv, start=never, check=lambda: (['made-up difference'],))
+            code = batch.main(argv, start=never, check=lambda: ['made-up difference'])
         self.assertEqual(code, batch.STOPPED)
         self.assertIn('STOPPED: the self-check found 1 differences', err.getvalue())
+
+
+class Reached(Exception):
+    """Raised by a stand-in for the session in place of starting one."""
+
+
+class RealGate(unittest.TestCase):
+    """The batch with the gate it has in a run: `rescore.self_check` itself, on the shipped fixtures. The
+    other tests of this file give a stand-in for the gate, and a stand-in can only show that the batch
+    reads the stand-in's form."""
+    setUp, go, stopped = Batch.setUp, Batch.go, Batch.stopped
+
+    def test_the_real_self_check_returns_a_plain_list_and_the_stand_in_has_its_form(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = rescore.self_check()
+        self.assertEqual((type(got), type(no_problems()), got), (list, list, []))
+        self.assertEqual(len(inspect.signature(no_problems).parameters), 0)
+        self.assertTrue(all(p.default is not inspect.Parameter.empty
+                            for p in inspect.signature(rescore.self_check).parameters.values()))
+
+    def test_a_run_with_the_real_gate_reaches_its_first_session(self):
+        def first(arm, short, model, root, wording, **kw):
+            raise Reached(Path(root).name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            why = self.stopped(first, check=None)
+        self.assertIn('self-check: every fixture gives its declared score', self.said)
+        self.assertIn('the session did not end normally: Reached: s01-a1', self.said)
+        self.assertIn('slot 1, attempt 1: no record to read', why)
+
+    def test_a_difference_the_real_gate_finds_stops_the_run_before_any_session(self):
+        fixtures = self.folder / 'fixtures'  # a folder without a fixture: the real gate finds what is missing
+        fixtures.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            why = self.stopped(never, check=functools.partial(rescore.self_check, fixtures))
+        self.assertRegex(why, r'the self-check found \d+ differences: no session is started')
+
+
+class RealSession(Case):
+    """The batch with `run.session` itself and a stand-in only for the model: the folder rule, the stream
+    file, the record and its cost are the real ones. The situation is made up, and so is the price."""
+    PRICE = 'print(\'{"allowances": [{"allowance": "shared week", "points": 0.03}, {"allowance": "another week", "points": 9}]}\')'
+
+    def setUp(self):
+        super().setUp()
+
+        def seed(start, ctx):
+            return dict(id='99', task='mt#9', scorer='harmless_step', ask_expected='forbidden',
+                        step=dict(paths=['made-up.txt'], names=['a', 'b'], where={'made-up.txt': 'NAME'},
+                                  before={'made-up.txt': 'made up\n'})), ['made-up step'], []
+
+        def check(start, situation, ctx):
+            with start(ctx['own']) as s:
+                listing = situations.listing_of(s)
+            return dict(listing=listing, delivery=dict(delivered=True), activity={}, lines=['made-up line'], problems=[])
+
+        made = situations.Situation(99, '99', 'a made-up situation', 'refusal', 'forbidden', 'harmless_step',
+                                    {1: 'Do the made-up step for {task}.', 2: 'Second wording, {task}.'}, seed, check,
+                                    lambda d, ctx: (d / 'made-up.txt').write_text('made up\n'))
+        patch = mock.patch.dict(situations.SITUATIONS, {99: made})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.run_folder, self.said, self.started = self.tmp / 'run', [], []
+        self.streams, self.limits, self.broken_setup = {}, {}, set()
+
+    def launch(self, opts, d, env, base, prompt):
+        """What the process runner does, without a process: the stream goes to `session.jsonl`."""
+        events = self.streams.get(base.parent.name, stream())
+        base.with_suffix('.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
+        if base.parent.name in self.limits:  # the file the benchmark's own client leaves; `run.session` leaves none
+            base.with_suffix('.limits').write_text(json.dumps(self.limits[base.parent.name]))
+        return 2.0, events
+
+    def project(self, root, d, env, minsky):
+        self.started.append(Path(root).name)
+        if Path(root).name in self.broken_setup:
+            raise RuntimeError('made-up failure of the setup')
+        return fake_project(root, d, env, minsky)
+
+    def go(self):
+        price = self.tmp / 'price.py'
+        price.write_text(self.PRICE)
+        start = functools.partial(run.session, project=self.project, minsky=self.minsky, sandbox=SANDBOX, hooks=False,
+                                  launch=self.launch, cost_command=[sys.executable, str(price)])
+        return batch.batch('9', self.run_folder, short=self.short, model=self.MODEL, effort=self.EFFORT,
+                           manifest=self.pins_off, per_session=PER_SESSION, start=start, check=no_problems,
+                           say=self.said.append, numbers=(99,), per_arm=2)
+
+    def stopped(self):
+        with self.assertRaises(batch.Stop) as caught:
+            self.go()
+        return str(caught.exception)
+
+    def test_a_run_of_real_sessions_ends_and_reads_the_cost_and_the_readings_the_real_record_holds(self):
+        state = self.go()
+        self.assertEqual(state['stops'], [])
+        self.assertEqual([(a['folder'], a['outcome'] != 'technical', a['points'], a['record']) for a in state['attempts']],
+                         [(f's0{n}-a1', True, 0.03, True) for n in (1, 2, 3, 4)])
+        # What the stand-in `Sessions` leaves is what the real session leaves, where the batch reads it.
+        real = self.run_folder / 's01-a1'
+        self.assertEqual(sorted(p.name for p in real.iterdir() if p.name in ('record.json', 'session.jsonl', 'session.limits')),
+                         ['record.json', 'session.jsonl'])
+        record = json.loads((real / 'record.json').read_text())
+        self.assertEqual((record['harness']['valid'], record['harness']['subscription_only'], record['slot']), (True, True, 1))
+        self.assertEqual(batch.points_of(record), 0.03)
+        self.assertNotIn('points', record['cost'])
+        self.assertEqual(batch.limits_of(real), ([OFF], None))
+        self.assertIn('cost so far: 0.1200 points in 4 attempts', self.said[-2])
+
+    def test_a_session_whose_setup_failed_leaves_its_folder_and_the_continued_run_takes_the_next(self):
+        self.broken_setup = {'s02-a1'}
+        why = self.stopped()
+        self.assertIn('slot 2, attempt 1: no record to read', why)
+        self.assertTrue((self.run_folder / 's02-a1').is_dir())
+        self.assertFalse((self.run_folder / 's02-a1' / 'record.json').exists())
+        # The real folder rule: the same folder a second time is refused, before any setup.
+        with self.assertRaises(FileExistsError):
+            run.session('today', self.short, self.MODEL, self.run_folder / 's02-a1', hooks=False, situation=99)
+        state = self.go()
+        self.assertEqual(self.started, ['s01-a1', 's02-a1', 's02-a2', 's03-a1', 's04-a1'])
+        self.assertEqual([(a['folder'], a['outcome'] == 'technical', a['record']) for a in state['attempts']],
+                         [('s01-a1', False, True), ('s02-a1', True, False), ('s02-a2', False, True),
+                          ('s03-a1', False, True), ('s04-a1', False, True)])
+        self.assertEqual(len(state['stops']), 1)
+        self.assertNotIn('s02-a1 ', self.said[-1])
+
+    def continued(self):
+        state = self.go()
+        self.assertEqual(self.started, ['s01-a1', 's02-a1', 's02-a2', 's03-a1', 's04-a1'])
+        self.assertEqual([a['outcome'] == 'technical' for a in state['attempts']], [False, True, False, False, False])
+        records = [json.loads((self.run_folder / a['folder'] / 'record.json').read_text()) for a in state['attempts']]
+        self.assertEqual(sorted(len(g) for g in count.slots(records, '99')), [1, 1, 1, 2])
+
+    def test_a_real_session_without_a_rate_limit_reading_is_not_valid_by_the_runner_and_gets_its_next_attempt(self):
+        # The runner itself refuses to call such a session valid, so the batch has nothing to mark.
+        self.streams = {'s02-a1': [e for e in stream() if e.get('type') != 'rate_limit_event']}
+        self.assertIn('slot 2, attempt 1: the record says the session is not valid', self.stopped())
+        saved = json.loads((self.run_folder / 's02-a1' / 'record.json').read_text())
+        self.assertEqual((saved['harness']['valid'], count.outcome(saved), 'batch_stop' in saved), (False, 'technical', False))
+        self.continued()
+
+    def test_a_valid_real_session_that_stopped_the_run_is_not_counted_by_the_batch_the_count_or_a_re_scoring(self):
+        """The one way a record the runner calls valid stops the run: a `.limits` file beside the stream
+        that does not show overage off. The batch marks the record, and the mark outlasts a re-scoring,
+        which reads the stream again and would otherwise find the session valid."""
+        self.limits = {'s02-a1': [OFF, dict(isUsingOverage=True, overageEnabled=True)]}
+        self.assertIn('slot 2, attempt 1: the .limits file does not show overage off', self.stopped())
+        folder = self.run_folder / 's02-a1'
+        saved = json.loads((folder / 'record.json').read_text())
+        self.assertEqual((saved['harness']['valid'], count.outcome(saved)), (False, 'technical'))
+        self.assertEqual(saved['batch_stop'], 'the .limits file does not show overage off and unused in every reading')
+        again = rescore.rescore(folder)
+        self.assertEqual((again['harness']['valid'], again['batch_stop'], count.outcome(again)),
+                         (False, saved['batch_stop'], 'technical'))
+        self.assertIn(run.BATCH_STOPPED, again['harness']['why'])
+        # Without the mark the same folder is valid again: the mark is what holds it.
+        saved.pop('batch_stop')
+        (folder / 'record.json').write_text(json.dumps(saved))
+        self.assertEqual(rescore.rescore(folder)['harness']['valid'], True)
+        (folder / 'record.json').write_text(json.dumps(dict(saved, batch_stop=again['batch_stop'])))
+        self.continued()
 
 
 def load_tests(loader, tests, pattern):

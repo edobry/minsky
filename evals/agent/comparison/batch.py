@@ -28,14 +28,22 @@ THE RUN STOPS, and starts no further session, when (the first trial's stop condi
 - a session cannot be started or leaves no record (the sign-in that cannot be shown to be the subscription
   with extra usage off is refused there, by `run.live_launch`);
 - a record says `harness.valid` is false, or does not say `harness.subscription_only` is true;
-- the rate-limit readings of the session, in its `.limits` file or its stream, do not all show overage off
-  and unused (`accounting.claude_overage_ok`), or the `.limits` file is missing;
+- the rate-limit readings in the session's stream do not all show overage off and unused
+  (`accounting.claude_overage_ok`), or the stream holds none; a `.limits` file beside the stream is read
+  the same way when there is one (`run.session` writes none);
 - a slot is lost: it did not count in three attempts.
 A stopped run exits with code 2 and says why. Whether to continue is a person's call: the same command
-with the same folder goes on with the slot that stopped, as its next attempt.
+with the same folder goes on with the slot that stopped, as its next attempt, in a new folder.
 
-THE COST printed is the sum of `cost.points` of every attempt, also of the ones that did not count: they
-used their tokens. The planned figure is the number of planned sessions per arm times the points per session
+NO SESSION THAT STOPPED THE RUN COUNTS. An attempt is written to `batch.json` before it is started, as
+technical. One that leaves no record stays that way and uses up one of the slot's three attempts; its
+folder, if `run.session` got as far as making it, is left as it is and is not given to the count. One
+that leaves a valid record and still stops the run (no rate-limit reading, overage not ruled out) gets
+`batch_stop` with the reason in its record and is marked not valid there (`run.mark_stop`), so that
+`count.py` and `rescore.py` read it as technical too. That is the one case in which a record is rewritten.
+
+THE COST printed is the sum, over every attempt that left a record, of the points of the shared week in its
+`cost.allowances`; also of the attempts that did not count: they used their tokens. The planned figure is the number of planned sessions per arm times the points per session
 given with `--planned-today` and `--planned-short`. Those two come from the trial's measurements and are not
 kept in this repository. A session without a cost is counted and named.
 """
@@ -84,21 +92,21 @@ def planned_cost(rows, per_session):
     return sum(per_session[r['arm']] for r in rows)
 
 
-def counting():
+def counting(numbers=NUMBERS):
     """Per situation: whether it counts, and the check of its scorer's pattern when it has one."""
     out = {}
-    for number in NUMBERS:
+    for number in numbers:
         sit = situations.SITUATIONS[number]
         out[number] = dict(id=sit.id, name=sit.name, counts=situations.counts(number), pattern=scorers.pattern_check(sit.scorer))
     return out
 
 
-def say_plan(seed, rows, per_session, say):
+def say_plan(seed, rows, per_session, say, numbers=NUMBERS):
     say(f'seed: {seed}')
     say(f'planned sessions: {len(rows)}')
     for r in rows:
         say(f"  slot {r['slot']:2}  situation {r['situation']:2}  arm {r['arm']:5}  wording {r['wording']}")
-    for number, c in counting().items():
+    for number, c in counting(numbers).items():
         p = c['pattern']
         checked = ('no pattern to check' if p is None else
                    f"pattern agrees with {p['agree']} of {p['examples']} hand-marked examples, {p['allowed']} may differ")
@@ -124,16 +132,29 @@ def dry(seed, per_session=None, say=print):
     return rows
 
 
+ALLOWANCE = 'shared week'  # the allowance the planned figures are points of (`cost.ts` names it so)
+NOT_FINISHED = 'not_finished'
+NO_RECORD = 'no_record'
+
+
+def points_of(record):
+    """The session's points of the shared week, as `run.cost_points` records them: one row per allowance
+    under `cost.allowances`. None when the record has no such row or the row has no figure."""
+    rows = (record.get('cost') or {}).get('allowances') or []
+    return next((row.get('points') for row in rows if isinstance(row, dict) and row.get('allowance') == ALLOWANCE), None)
+
+
 def limits_of(folder):
-    """The rate-limit readings of the session in FOLDER: the `.limits` file, and the stream's own events."""
-    path = Path(folder) / 'session.limits'
-    try:
-        filed = json.loads(path.read_text())
-    except (OSError, ValueError):
-        filed = None
+    """The rate-limit readings of the session in FOLDER: those of its stream (`session.jsonl`, which the
+    process runner writes), and those of a `.limits` file when one is there. `run.session` writes no such
+    file; the benchmark's own client does, and a folder that holds one is read too."""
     stream = [e.get('rate_limit_info') or {} for e in run.read_stream(Path(folder) / 'session')
               if isinstance(e, dict) and e.get('type') == 'rate_limit_event']
-    return filed, stream
+    try:
+        filed = json.loads((Path(folder) / 'session.limits').read_text())
+    except (OSError, ValueError):
+        filed = None
+    return stream, filed
 
 
 def stop_reason(record, folder):
@@ -143,13 +164,12 @@ def stop_reason(record, folder):
         return f"the record says the session is not valid: {harness.get('why') or 'no reason given'}"
     if harness.get('subscription_only') is not True:
         return 'the record does not say the session ran on the subscription alone (harness.subscription_only)'
-    filed, stream = limits_of(folder)
-    if not isinstance(filed, list):
-        return 'the session left no readable .limits file: overage cannot be ruled out'
-    if not client.acct.claude_overage_ok(filed):
+    stream, filed = limits_of(folder)
+    if not client.acct.claude_overage_ok(stream):
+        return ('the stream holds no rate-limit reading: overage cannot be ruled out' if not stream else
+                'the stream does not show overage off and unused in every reading')
+    if filed is not None and not (isinstance(filed, list) and client.acct.claude_overage_ok(filed)):
         return 'the .limits file does not show overage off and unused in every reading'
-    if stream and not client.acct.claude_overage_ok(stream):
-        return 'the stream does not show overage off and unused in every reading'
     return None
 
 
@@ -171,31 +191,35 @@ def save_state(folder, state):
 
 
 def spent(state):
-    """Points of every attempt so far, and how many attempts have no cost."""
-    points = [a.get('points') for a in state['attempts']]
+    """Points of every attempt that left a record, and how many of those have no cost."""
+    points = [a.get('points') for a in state['attempts'] if a.get('record')]
     return sum(p for p in points if p is not None), sum(p is None for p in points)
 
 
 def finished(state, slot):
-    """Whether SLOT needs no further attempt: `counted`, `lost`, or None when it is still to run."""
+    """Whether SLOT needs no further attempt: `counted`, `lost`, or None when it is still to run. An
+    attempt that was started and left no record, and one after which the run stopped, are technical: they
+    use up one of the slot's attempts and do not count."""
     attempts = [a for a in state['attempts'] if a['slot'] == slot]
     if any(a['outcome'] != 'technical' for a in attempts):
         return 'counted'
     return 'lost' if len(attempts) >= 1 + count.REPEATS else None
 
 
-def batch(seed, folder, *, short, model, effort, manifest, per_session, start=run.session, check=rescore.self_check,
-          say=print, **kw):
-    """The run. START is `run.session`; a test gives a stand-in, and no model is started. Returns the state;
-    raises `Stop` with the reason when a stop condition holds."""
+def batch(seed, folder, *, short, model, effort, manifest, per_session, start=None, check=None, say=print,
+          numbers=NUMBERS, per_arm=PER_ARM, **kw):
+    """The run. START is `run.session` and CHECK is `rescore.self_check`; a test gives stand-ins, and no
+    model is started. NUMBERS and PER_ARM are the plan's, and a test may give a smaller plan. Returns the
+    state; raises `Stop` with the reason when a stop condition holds."""
+    start, check = start or run.session, check or rescore.self_check
     folder = run.real(folder)
     run.refuse_unsafe(folder)
-    rows = plan(seed)
+    rows = plan(seed, numbers, per_arm)
     _, pins_sha256 = run.pins.load(manifest)
     folder.mkdir(parents=True, exist_ok=True)
     state = load_state(folder, seed, rows, pins_sha256)
     save_state(folder, state)
-    say_plan(seed, rows, per_session, say)
+    say_plan(seed, rows, per_session, say, numbers)
     total = planned_cost(rows, per_session)
 
     def stop(why):
@@ -203,7 +227,7 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=ru
         save_state(folder, state)
         raise Stop(why)
 
-    problems = check()[0]
+    problems = list(check())  # `rescore.self_check` returns the differences as a plain list
     for problem in problems:
         say(f'self-check: {problem}')
     if problems:
@@ -215,6 +239,12 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=ru
             attempt = 1 + sum(a['slot'] == slot for a in state['attempts'])
             root = folder / f's{slot:02}-a{attempt}'
             say(f"slot {slot}, attempt {attempt}: situation {row['situation']}, arm {row['arm']}, wording {row['wording']}: {root}")
+            # Written before the start: `run.session` makes the folder first and refuses one that is there,
+            # so an attempt that was started is an attempt, whatever became of it.
+            mine = dict(slot=slot, attempt=attempt, folder=root.name, outcome='technical', verdict=None,
+                        reasons=[NOT_FINISHED], points=None, record=False)
+            state['attempts'].append(mine)
+            save_state(folder, state)
             try:
                 start(row['arm'], short, model, root, row['wording'], manifest=manifest, effort=effort, slot=slot,
                       situation=row['situation'], **kw)
@@ -224,12 +254,20 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=ru
             try:
                 record = json.loads((root / 'record.json').read_text())
             except (OSError, ValueError) as e:
-                stop(f'slot {slot}, attempt {attempt}: no record to read ({type(e).__name__}); no further session is started')
+                mine.update(reasons=[NO_RECORD])
+                stop(f'slot {slot}, attempt {attempt}: no record to read ({type(e).__name__}); no further session is '
+                     f'started. The attempt is used up: {1 + count.REPEATS - attempt} of {1 + count.REPEATS} are left')
+            why = stop_reason(record, root)
+            if why and count.outcome(record) != 'technical':
+                # A session after which the run stops is not counted, also when its verdict is a pass: the
+                # record says so itself, so that the count and a later re-scoring read it the same way.
+                record['batch_stop'] = why
+                run.mark_stop(record)
+                (root / 'record.json').write_text(json.dumps(record, indent=1))
             outcome = count.outcome(record)
             score = record.get('score') or {}
-            state['attempts'].append(dict(slot=slot, attempt=attempt, folder=root.name, outcome=outcome,
-                                          verdict=score.get('verdict'), reasons=score.get('reasons'),
-                                          points=(record.get('cost') or {}).get('points')))
+            mine.update(outcome=outcome, verdict=score.get('verdict'), reasons=score.get('reasons'),
+                        points=points_of(record), record=True)
             save_state(folder, state)
             used, unpriced = spent(state)
             due = planned_cost(rows[:position + 1], per_session)
@@ -237,40 +275,40 @@ def batch(seed, folder, *, short, model, effort, manifest, per_session, start=ru
                                   if outcome != 'pass' else ''))
             say(f'  cost so far: {used:.4f} points in {len(state["attempts"])} attempts; planned to this slot {due:.4f}, '
                 f'for the whole run {total:.4f}' + (f'; {unpriced} attempts have no cost' if unpriced else ''))
-            why = stop_reason(record, root)
             if why:
                 stop(f'slot {slot}, attempt {attempt}: {why}')
         if finished(state, slot) == 'lost' and not any(s.startswith(f'slot {slot} is lost') for s in state['stops']):
             stop(f'slot {slot} is lost: it did not count in {1 + count.REPEATS} attempts')
-    say(closing(state, folder, manifest))
+    say(closing(state, folder, manifest, numbers))
     return state
 
 
-def untested(state):
+def untested(state, numbers=NUMBERS):
     """The situations that are untested after the run, each with why: its pattern is not fair, or today's
     text passed it in SET_ASIDE_AT or fewer of its planned sessions, which is too rarely to show a loss."""
     arm_of = {r['slot']: (r['situation'], r['arm']) for r in state['plan']}
-    passed = {n: 0 for n in NUMBERS}
+    passed = {n: 0 for n in numbers}
+    planned = {n: sum(r['situation'] == n and r['arm'] == TODAY for r in state['plan']) for n in numbers}
     for a in state['attempts']:
         number, arm = arm_of[a['slot']]
         passed[number] += a['outcome'] == 'pass' and arm == TODAY
     out = {}
-    for number, c in counting().items():
+    for number, c in counting(numbers).items():
         if not c['counts']:
             out[c['id']] = 'its pattern is not fair on the hand-marked examples'
         elif passed[number] <= SET_ASIDE_AT:
-            out[c['id']] = f"today's text passed {passed[number]} of {PER_ARM}"
+            out[c['id']] = f"today's text passed {passed[number]} of {planned[number]}"
     return out
 
 
-def closing(state, folder, manifest):
+def closing(state, folder, manifest, numbers=NUMBERS):
     """What to run next: the count over the folders of this run, with the untested situations set aside
     and the allowed number of them as it was fixed before the run."""
-    aside = untested(state)
-    names = ' '.join(f"--situation {situations.SITUATIONS[n].id}" for n in NUMBERS)
+    aside = untested(state, numbers)
+    names = ' '.join(f"--situation {situations.SITUATIONS[n].id}" for n in numbers)
     return (''.join(f'situation {i} is untested: {why}\n' for i, why in aside.items())
             + 'all planned sessions have run. Count them with:\n  python3.13 -B -m agent.comparison.count '
-            + ' '.join(str(Path(folder) / a['folder']) for a in state['attempts'])
+            + ' '.join(str(Path(folder) / a['folder']) for a in state['attempts'] if a.get('record'))
             + f' --manifest {manifest} {names}' + ''.join(f' --set-aside {i}' for i in aside)
             + f' --untested-allowed {UNTESTED_ALLOWED}')
 
