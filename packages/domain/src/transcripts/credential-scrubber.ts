@@ -122,6 +122,26 @@ const PG_HOSTS =
 /** A query directly after the host (no path), which may carry `password=`. */
 const PG_QUERY = String.raw`(?:\?(?:(?!${PG_NEXT})[^\s\/"'\x60\\<>])*)?`;
 
+// ── Where the `sk-` prefix may begin (mt#6224) ─────────────────────────────
+//
+// The shape had nothing in front of `sk-`, so it matched from the middle of any hyphenated word
+// that holds those three characters: `ask-routing-deferral-detector`, `task-status-workflow-…`.
+
+/** A `\uXXXX` escape, as JSON writers produce for quotes and angle brackets. */
+const AFTER_UNICODE_ESCAPE = String.raw`(?<=\\u[0-9A-Fa-f]{4})`;
+/** A percent escape, as in a URL-encoded query or form body. */
+const AFTER_PERCENT_ESCAPE = String.raw`(?<=%[0-9A-Fa-f]{2})`;
+/** A terminal control sequence such as a colour code: the ESC character, or one of its written forms. */
+const AFTER_TERMINAL_SEQUENCE = String.raw`(?<=(?:\x1b|\\u001[bB]|\\x1[bB]|\\033|\\e)\[[0-9;?]*[A-Za-z])`;
+/**
+ * The start of a word: no ASCII letter or digit directly in front. The four escapes END in a
+ * letter or digit but stand for a line break, a quote, a separator or nothing visible, so a
+ * key behind one of them still starts a word.
+ */
+const WORD_START =
+  String.raw`(?:(?<![A-Za-z0-9])|${AFTER_ESCAPED_BREAK}|${AFTER_UNICODE_ESCAPE}` +
+  String.raw`|${AFTER_PERCENT_ESCAPE}|${AFTER_TERMINAL_SEQUENCE})`;
+
 /**
  * Credential shapes, ordered so more-specific patterns are tried before any
  * that might otherwise overlap. Each maps to the spec's (mt#2763 SC 2) enumerated
@@ -138,12 +158,28 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
   },
   {
     name: "openai-style-secret-key",
-    regex: /sk-[A-Za-z0-9_-]{20,}/g,
+    regex: new RegExp(String.raw`${WORD_START}sk-[A-Za-z0-9_-]{20,}`, "g"),
     precisionBasis:
       "OpenAI (`sk-` + 48 chars, or `sk-proj-...`) and Anthropic (`sk-ant-api03-...`) keys " +
       "are both far longer than 20 chars after the `sk-` sigil. A 20-char length floor " +
       "excludes short non-credential identifiers that happen to start with `sk-` while " +
-      "covering every real vendor format sharing this prefix.",
+      "covering every real vendor format sharing this prefix. " +
+      "mt#6224: `sk-` must start a word, that is, have no ASCII letter or digit directly in " +
+      "front. The body admits hyphens, so without that rule every hyphenated word holding " +
+      "`sk-` and 20 more characters matched from its middle (`ask-routing-deferral-detector`, " +
+      "`task-status-workflow-protocol`): 261 of the 285 matches in this repository's own text. " +
+      "mem#634 had measured 60 false matches among 66 distinct values in stored transcripts " +
+      "for the pattern as a whole, without counting this cause separately. " +
+      "`-` and `_` in front do NOT exclude a match, so `my-sk-...` and `KEY_sk-...` are still " +
+      "redacted: both are separators in real text (`${OPENAI_API_KEY:-sk-...}` as a shell " +
+      "default, `_sk-..._` as Markdown emphasis), every observed false match had a letter in " +
+      "front, and a missed key costs more than a redacted slug. For the same reason a key " +
+      "behind an escape that only ends in a letter or digit still matches: a line break or " +
+      "tab written as two characters, a `\\uXXXX` escape, a percent escape, a terminal colour " +
+      "code. Still matched, and not a key: a slug that begins with `sk-` at the start of a " +
+      "word (mem#634's `sk-string-triage-...`). Masked forms cannot match (the check mem#972 " +
+      "asks for): `sk-***`, `sk-...`, `sk-<redacted>`, `sk-$KEY` and this scrubber's own " +
+      "`[REDACTED:openai-style-secret-key:sk-xxxxx…]` all break the body before 20 characters.",
   },
   {
     name: "github-token",
