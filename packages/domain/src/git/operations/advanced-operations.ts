@@ -1,7 +1,7 @@
 /**
  * Git Advanced Operations
  *
- * Operations for advanced git functionality (merge, checkout, rebase).
+ * Operations for advanced git functionality (merge, checkout).
  * Extracted from git.ts as part of modularization effort.
  */
 import {
@@ -45,32 +45,6 @@ interface CheckoutResult {
   warning?: {
     wouldLoseChanges: boolean;
     recommendedAction: string;
-  };
-}
-
-/**
- * Parameters for rebase operation
- */
-interface RebaseParams extends BaseGitOperationParams {
-  baseBranch: string;
-  featureBranch?: string;
-  preview?: boolean;
-  autoResolve?: boolean;
-  conflictStrategy?: string;
-}
-
-/**
- * Result of a rebase operation
- */
-interface RebaseResult {
-  workdir: string;
-  rebased: boolean;
-  conflicts: boolean;
-  conflictDetails?: string;
-  prediction?: {
-    canAutoResolve: boolean;
-    recommendations: string[];
-    overallComplexity: string;
   };
 }
 
@@ -193,38 +167,6 @@ export class CheckoutOperation extends BaseGitOperation<CheckoutParams, Checkout
 }
 
 /**
- * Rebase branches operation with conflict detection
- */
-export class RebaseOperation extends BaseGitOperation<RebaseParams, RebaseResult> {
-  getOperationName(): string {
-    return "rebase branch";
-  }
-
-  async executeOperation(
-    _params: RebaseParams,
-    _gitService: GitServiceInterface
-  ): Promise<RebaseResult> {
-    // Refused before the conflict prediction, which is not read-only: it runs
-    // `git reset --hard` and leaves the repository on a temporary branch, so it
-    // destroys uncommitted changes, also for a preview (mt#6040).
-    throw new ValidationError(
-      "`git rebase` is switched off: its conflict prediction can destroy uncommitted " +
-        "changes, also with --preview. Nothing was changed. Use git itself: git rebase <base>."
-    );
-  }
-
-  protected getAdditionalLogContext(params: RebaseParams): Record<string, unknown> {
-    return {
-      baseBranch: params.baseBranch,
-      featureBranch: params.featureBranch,
-      preview: params.preview,
-      autoResolve: params.autoResolve,
-      conflictStrategy: params.conflictStrategy,
-    };
-  }
-}
-
-/**
  * Factory functions for creating advanced operations
  */
 export const createMergeOperation = (deps?: GitOperationDependencies) => {
@@ -235,9 +177,4 @@ export const createMergeOperation = (deps?: GitOperationDependencies) => {
 export const createCheckoutOperation = (deps?: GitOperationDependencies) => {
   if (!deps) throw new Error("GitOperationDependencies required for createCheckoutOperation");
   return new CheckoutOperation(deps);
-};
-
-export const createRebaseOperation = (deps?: GitOperationDependencies) => {
-  if (!deps) throw new Error("GitOperationDependencies required for createRebaseOperation");
-  return new RebaseOperation(deps);
 };

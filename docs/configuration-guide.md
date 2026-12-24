@@ -191,6 +191,33 @@ In a checkout of Minsky's own source, a check that reads a generated file genera
   commands: `bun run build` for an installation, `bun run src/cli.ts compile` for a checkout. `MINSKY_HOOK_SOURCE_DIR` and
   `MINSKY_SKILL_CORPUS_DIR` still override the lookup, and nothing is generated for a folder
   they name.
+- **A file read in a workspace that has no `.claude/rules/`.** Minsky's file tools add a file's
+  path-scoped rules to their answer, and read them from `.claude/rules/`. Where that folder is
+  not there, the workspace has `.minsky/rules/` and is a Minsky source checkout, the first read
+  starts the checkout's compile (`bun run src/cli.ts compile`, stopped after 60 seconds) without
+  waiting for it. That answer carries no rule: it says that the rules could not be loaded, why,
+  and to read the file again. The rule comes with the next read after the compile. The generated
+  files are read and not the sources, because the two are not the same text: the compile adds a
+  header and rewrites the `paths`, and loading a rule source takes the compile's own loader. One
+  compile runs per workspace at a time. When it fails, when it cannot be started, or when it
+  ends without an error and the folder is still not there, every answer says so with the reason
+  and the command to run by hand, and the next attempt starts a minute later. While that
+  compile runs, and after it failed or was stopped and left a folder, the folder is not read:
+  it may hold a part of the rules, and a part would look like all of them. It is read again
+  once a compile started the same way has ended well, a minute later at the earliest. The same
+  message goes with a write, an edit and a search. Nothing is
+  remembered as "no rules": the folder is looked for again at every read. The prompt for a
+  worker says the same in its "Scoped Rules" section in place of the list of rules. A project
+  that is not a Minsky source checkout, or has no `.minsky/rules/`, gets no rules and no
+  message, as before.
+- **The commit step's check of execute permission.** It looks at every staged file under
+  `.claude/hooks/` and at `scripts/cli-entry.ts`. For a staged hook source
+  (`.minsky/hooks/<name>.ts`) it also looks at the generated `.claude/hooks/<name>.ts` on disk,
+  so a generated hook without the permission is refused where `.claude/hooks/` is not tracked
+  and the generated file is never staged. That second look comes after the step that
+  regenerates the hooks of the staged sources, so it sees the files this commit generated; the
+  look at the staged files stays first, as before. A generated file that is not there is not
+  checked.
 
 In the two scripts a compile that fails gives a check without a result, never a pass. So does a
 compile that ends without an error and left out a source it could not read (see the next
