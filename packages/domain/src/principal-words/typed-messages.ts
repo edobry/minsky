@@ -16,7 +16,8 @@
  * This ends honest mistakes and old or foreign quotes. It is no proof against a
  * program on the same machine that writes into a chat's file.
  */
-import { contentText, promptLine, saidToHim, sentText } from "../request-audit/messages";
+import { contentText, saidToHim, sentText } from "../request-audit/messages";
+import { promptLine } from "../transcripts/queued-message";
 import { readField } from "../transcripts/transcript-line-fields";
 import {
   COMPACT_SUMMARY_ORIGIN,

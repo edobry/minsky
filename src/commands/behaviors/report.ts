@@ -9,6 +9,7 @@ import { join } from "path";
 import {
   BEHAVIORS_SOURCE_DIR,
   allPartsFound,
+  couldNotLook,
   loadBehaviors,
   resolveBehavior,
   type Behavior,
@@ -55,7 +56,9 @@ export function behaviorsReport(
   const statuses = behaviors.map((behavior) => resolveBehavior(behavior, files));
   return {
     text: json ? asJson(statuses) : renderStatus(statuses),
-    exitCode: statuses.every(allPartsFound) ? 0 : 1,
+    // A registration that could not be looked up exits 1, as the other "could not look" states
+    // of this command do (behavior files that cannot be loaded, a folder that holds none).
+    exitCode: statuses.every(allPartsFound) && !statuses.some(couldNotLook) ? 0 : 1,
     isError: false,
   };
 }

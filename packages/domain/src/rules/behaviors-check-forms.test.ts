@@ -32,6 +32,7 @@ const CODEX_TABLE = ".codex/hooks/registry.ts";
 const GUARD_KIND = "dispatched-guard";
 const STEP_KIND = "pre-commit-step";
 const NOT_REGISTERED = "not registered";
+const TABLE_NOT_FOUND = "table not found";
 
 type Mapping = Record<string, unknown>;
 
@@ -174,9 +175,15 @@ describe("a guard that runs through a dispatcher", () => {
   test("is not registered when the table does not name the guard", () => {
     const other = { [CLAUDE_TABLE]: tableNaming("some-other-guard") };
     expect(checkOf(project([guardPointer()], other)).claude).toBe(NOT_REGISTERED);
-    expect(checkOf(project([guardPointer()], { [CLAUDE_TABLE]: null })).claude).toBe(
-      NOT_REGISTERED
-    );
+  });
+
+  test("says the table was not found, with the file and the command, when the table is not there", () => {
+    // Updating test expectation (mt#6337): this was "not registered". The table is a generated
+    // file; without it nothing was compared, and the status says so instead of answering.
+    const check = checkOf(project([guardPointer()], { [CLAUDE_TABLE]: null }));
+    expect(check.claude).toBe(TABLE_NOT_FOUND);
+    expect(check.notLooked).toContain(CLAUDE_TABLE);
+    expect(check.notLooked).toContain("minsky compile");
   });
 
   test("is not registered when the dispatcher is not a command in the settings", () => {
@@ -195,8 +202,12 @@ describe("a guard that runs through a dispatcher", () => {
     const check = [guardPointer()];
     expect(checkOf(project(check)).codex).toBe("not listed");
     // The dispatcher is listed, but Codex's hook folder has no table.
+    // Updating test expectation (mt#6337): this was "not listed". With the dispatcher listed and
+    // its table missing, whether the table names the guard was not compared.
     const listed = { [CODEX_HOOK_LIST]: dispatcherIn(".codex") };
-    expect(checkOf(project(check, listed)).codex).toBe("not listed");
+    const unread = checkOf(project(check, listed));
+    expect(unread.codex).toBe(TABLE_NOT_FOUND);
+    expect(unread.notLooked).toContain(CODEX_TABLE);
     expect(checkOf(project(check, { ...listed, [CODEX_TABLE]: tableNaming(GUARD) })).codex).toBe(
       "listed"
     );
