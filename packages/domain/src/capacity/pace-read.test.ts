@@ -347,6 +347,16 @@ describe("buildPaceRead around a reset", () => {
       lastUsedAt: unknown("no-use-seen"),
       givesBackNow: known(40),
       sharedPercentAfter: known(20),
+      recorded: [
+        {
+          clears: known("fable"),
+          left: 1,
+          leftIsMinimum: false,
+          validUntil: hours(720),
+          confirmedAt: hours(-20),
+          givesBackNow: known(40),
+        },
+      ],
       moment: {
         when: { state: "at", earliest: hours(5), latest: hours(5), open: false },
         rule: known("fable-reaches-rule-level"),

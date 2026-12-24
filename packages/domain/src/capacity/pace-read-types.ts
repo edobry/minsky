@@ -228,6 +228,19 @@ export interface ForecastBlock {
 
 export type ResetClears = "fable" | "whole-week";
 
+/** One recorded reset that still counts, by its own terms. */
+export interface RecordedReset {
+  readonly clears: Known<ResetClears>;
+  /** Uses left after the falls seen in the readings. */
+  readonly left: number;
+  /** True when the reset was recorded without a count: it has at least `left`. */
+  readonly leftIsMinimum: boolean;
+  readonly validUntil: number;
+  readonly confirmedAt: number;
+  /** Shared points it would give back if used now; unknown when a level or Fable's share is. */
+  readonly givesBackNow: Known<number>;
+}
+
 export type ResetBlock =
   | { readonly state: "none"; readonly reason: string }
   | {
@@ -241,6 +254,8 @@ export type ResetBlock =
       readonly givesBackNow: Known<number>;
       readonly sharedPercentAfter: Known<number>;
       readonly moment: ResetMoment;
+      /** Every recorded reset that still counts, each with what it would give back now. */
+      readonly recorded: readonly RecordedReset[];
     };
 
 export type RosterBlock =

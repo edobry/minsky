@@ -80,7 +80,8 @@ payload:
 - **forecast**: when today's limit, the stop line and a full week are reached at the measured
   pace and under the plan, each with and without the recorded reset, and for each allowance whether
   it fills before it renews.
-- **reset**: whether a reset is recorded, what it would give back now, and the moment to use it.
+- **reset**: whether a reset is recorded, what it would give back now, and the moment to use it;
+  and every recorded reset that still counts, each with what it would give back now.
 - **roster**, **needsPrincipal**, **series** and **events**: who works and rests, the one thing
   waiting for the owner, the readings as points, and reset uses and renewals as events.
 

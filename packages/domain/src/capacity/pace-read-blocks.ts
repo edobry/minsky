@@ -21,6 +21,7 @@ import {
   type PlanBlock,
   type PlanSource,
   type PlanSummary,
+  type RecordedReset,
   type ResetBlock,
   type RosterBlock,
 } from "./pace-read-types";
@@ -30,6 +31,7 @@ import {
   FABLE_SCOPE,
   SHARED_SCOPE,
   WEEK_MINUTES,
+  expectedBack,
   kindOf,
   resetUsesSeen,
   type ResetUse,
@@ -38,6 +40,7 @@ import {
 
 const NOT_IN_PLAN = "not-in-plan";
 const NO_RESET_LEFT = "no-reset-left";
+const LEVELS_UNKNOWN = "levels-or-share-unknown";
 const RECENT_PLANS = 5;
 
 const stated = <T>(value: T | null | undefined, reason: string = NOT_IN_PLAN): Known<T> =>
@@ -196,6 +199,7 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
         lastUsedAt: unknown("no-use-seen"),
         givesBackNow: unknown(expired),
         sharedPercentAfter: unknown(expired),
+        recorded: [],
       },
       reset: { reason: expired },
       uses: seen,
@@ -221,8 +225,29 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
         lastUse === undefined
           ? unknown(strategy.uses === null ? "readings-unknown" : "no-use-seen")
           : known(lastUse.seenAt),
-      givesBackNow: stated(strategy.sharedPointsBack, "levels-or-share-unknown"),
-      sharedPercentAfter: stated(strategy.sharedPercentAfter, "levels-or-share-unknown"),
+      givesBackNow: stated(strategy.sharedPointsBack, LEVELS_UNKNOWN),
+      sharedPercentAfter: stated(strategy.sharedPercentAfter, LEVELS_UNKNOWN),
+      recorded: counting.map((g): RecordedReset => {
+        const kind = kindOf(g);
+        const used = { shared: shared?.usedPercent ?? null, fable: fable?.usedPercent ?? null };
+        // A whole-week reset gives back the shared level whatever Fable reads.
+        const back =
+          kind === null || used.shared === null
+            ? null
+            : kind === "whole-week"
+              ? used.shared
+              : used.fable === null
+                ? null
+                : expectedBack(kind, { shared: used.shared, fable: used.fable }, share);
+        return {
+          clears: stated(kind, "kind-unknown"),
+          left: Math.max(0, (g.count ?? 1) - uses.filter((u) => u.id === g.id).length),
+          leftIsMinimum: g.count === null,
+          validUntil: g.expiresAt,
+          confirmedAt: g.confirmedShownAt,
+          givesBackNow: stated(back, LEVELS_UNKNOWN),
+        };
+      }),
     },
     reset:
       first === null
