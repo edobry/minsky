@@ -1276,7 +1276,7 @@ async function runReviewBody(
   // to be posted: the structured path and the prose path.
   const askSecondReview = (event: string): SecondReviewDecision =>
     decideSecondReview({
-      enabled: config.secondReviewEnabled !== false,
+      enabled: config.secondReviewEnabled === true,
       isSecondReview: secondReview !== null,
       event,
       diff: pr.diff,

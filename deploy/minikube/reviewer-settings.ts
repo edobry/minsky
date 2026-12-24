@@ -68,10 +68,11 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   },
   // A change that can delete files or data, or migrates a database, gets a second, fresh review
   // before its approval counts. services/reviewer/src/diff-risk.ts says which changes those are.
-  // Off: set value to "false". Then every change gets one review, as before.
-  // Only the exact word "false" is read as off: any other value leaves it on and logs a warning.
-  // While it is on, each such change costs one more full review before it can be approved.
-  REVIEWER_SECOND_REVIEW: { value: "true" },
+  // On: set value to "true".
+  // It is off until its cost is decided: one more full review for each such change, and the rule
+  // named 55 of 289 pull requests merged on one day. While it is off, every change gets one review.
+  // Only the exact word "true" switches it on: any other value leaves it off and logs a warning.
+  REVIEWER_SECOND_REVIEW: { value: "false" },
   ...each(
     { unset: "The claude program gets the pod's usual surroundings, in /tmp." },
     "CLAUDE_CONFIG_DIR",

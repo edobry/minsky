@@ -230,12 +230,12 @@ describe("the setting REVIEWER_SECOND_REVIEW", () => {
     return { value, warnings };
   }
 
-  test("is on when nothing is set", () => {
-    expect(DEFAULT_SECOND_REVIEW).toBe(true);
+  test("is off when nothing is set", () => {
+    expect(DEFAULT_SECOND_REVIEW).toBe(false);
   });
 
-  test.each([[undefined], [""]])("%p is unset: on, without a warning", (raw) => {
-    expect(parse(raw)).toEqual({ value: true, warnings: [] });
+  test.each([[undefined], [""]])("%p is unset: off, without a warning", (raw) => {
+    expect(parse(raw)).toEqual({ value: false, warnings: [] });
   });
 
   test.each([
@@ -245,12 +245,14 @@ describe("the setting REVIEWER_SECOND_REVIEW", () => {
     expect(parse(raw)).toEqual({ value, warnings: [] });
   });
 
-  test.each([["0"], ["off"], ["False"], ["no"], [" false "]])(
-    "%p is not a way to switch it off: on, with one warning that names the setting and the value",
+  test.each([["1"], ["on"], ["True"], ["yes"], [" true "], ["ture"], ["off"], ["False"]])(
+    "%p is not a way to switch it on: off, with one warning that names the setting and the value",
     (raw) => {
       const { value, warnings } = parse(raw);
-      expect(value).toBe(true);
-      expect(warnings).toEqual([expect.objectContaining({ name: SETTING, value: raw })]);
+      expect(value).toBe(false);
+      expect(warnings).toEqual([
+        expect.objectContaining({ name: SETTING, value: raw, used: false }),
+      ]);
     }
   );
 
@@ -268,6 +270,8 @@ describe("the setting REVIEWER_SECOND_REVIEW", () => {
     try {
       Object.assign(process.env, required);
       delete process.env[SETTING];
+      expect(loadConfig().secondReviewEnabled).toBe(false);
+      process.env[SETTING] = "true";
       expect(loadConfig().secondReviewEnabled).toBe(true);
       process.env[SETTING] = "false";
       expect(loadConfig().secondReviewEnabled).toBe(false);

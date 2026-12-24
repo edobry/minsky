@@ -105,7 +105,8 @@ const OBJECTING_CALLS: ReviewToolCall[] = [
   { name: "conclude_review", args: { event: REQUEST_CHANGES, summary: "One blocking finding." } },
 ];
 
-const CONFIG: ReviewerConfig = {
+/** A reviewer as it ships: the setting is not given, so the second review is off. */
+const AS_SHIPPED: ReviewerConfig = {
   appId: 1,
   privateKey: "not-a-real-private-key",
   installationId: 1,
@@ -121,6 +122,8 @@ const CONFIG: ReviewerConfig = {
   modelTimeoutMs: 1_000,
   githubTimeoutMs: 1_000,
 };
+/** The second review switched on, which every test below needs unless it says otherwise. */
+const CONFIG: ReviewerConfig = { ...AS_SHIPPED, secondReviewEnabled: true };
 const SUBSCRIPTION: ReviewerConfig = { ...CONFIG, anthropicAuth: "subscription" };
 
 function prContext(diff: string): PullRequestContext {
@@ -467,6 +470,25 @@ describe("runReview: when no second review runs", () => {
 
     expect(recorded.prompts).toHaveLength(1);
     expect(only(recorded.reviews).event).toBe(APPROVE);
+  });
+
+  test.each([
+    ["the prose path", AS_SHIPPED],
+    ["the structured path", { ...AS_SHIPPED, anthropicAuth: "subscription" as const }],
+  ])("the setting not given, on %s: a named change gets one review", async (_path, config) => {
+    const { recorded, run } = scenario({
+      model: [config.anthropicAuth === "subscription" ? APPROVING_CALLS : APPROVING],
+    });
+
+    const { logs } = await run(config);
+
+    expect(config.secondReviewEnabled).toBeUndefined();
+    expect(recorded.prompts).toHaveLength(1);
+    const posted = only(recorded.reviews);
+    expect(posted.event).toBe(APPROVE);
+    expect(posted.body).not.toContain(SECOND_REVIEW_WORDS);
+    expect(recorded.notes).toEqual([]);
+    expect(findLogEvent(logs, SECOND_REVIEW_EVENT)).toBeNull();
   });
 
   test("the commit's second review already approved: it is not run again, and the review says so", async () => {

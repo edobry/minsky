@@ -79,7 +79,7 @@ export interface ReviewerConfig {
   chunkConcurrency?: number;
   /**
    * Whether a change that can delete files or data, or migrates a database, gets a second,
-   * fresh review before its approval counts (`second-review.ts`). Absent means on.
+   * fresh review before its approval counts (`second-review.ts`). Absent means off.
    */
   secondReviewEnabled?: boolean;
   /** Set by per-PR routing (`reviewer-routing.ts`). Absent when routing is off. */
@@ -246,13 +246,18 @@ export function parseChunkConcurrency(
 
 const SECOND_REVIEW_ENV_VAR = "REVIEWER_SECOND_REVIEW";
 
-/** On: a pull request that nobody configured gets the second review. */
-export const DEFAULT_SECOND_REVIEW = true;
+/**
+ * Off: a reviewer that nobody configured reviews every change once, as before. The second
+ * review costs one more full review for each change the rule names, and whether that is
+ * worth it is decided by switching it on, not by deploying this code.
+ */
+export const DEFAULT_SECOND_REVIEW = false;
 
 /**
- * `"false"` switches the second review off, `"true"` on. Anything else is not read as off:
- * a misspelt value must not quietly remove a check, so the default applies and a warning
- * says so. `loadConfig` runs once, so the warning is logged once.
+ * `"true"` switches the second review on, `"false"` off. Unset or empty is the default, off.
+ * Anything else is not read as on: a misspelt value must not quietly switch on something that
+ * costs a review per change, so the default applies and a warning says so. `loadConfig` runs
+ * once, so the warning is logged once.
  */
 export function parseSecondReview(
   raw: string | undefined,

@@ -1137,7 +1137,12 @@ then fails with the first error, or goes on to the next provider. The log line
 
 ### A second review for changes that can delete or migrate
 
-Some changes are approved only after two reviews of the same commit. When a review is about to
+**It ships switched off.** Nothing below happens until `REVIEWER_SECOND_REVIEW=true` is set: every
+change gets one review, as before. Switching it on is a decision about cost. Run over the pull
+requests merged on one day (2026-12-22), the rule below named 55 of 289, about one in five, and each
+named change costs one more full review when its review approves. That is one day's figure.
+
+When it is on, some changes are approved only after two reviews of the same commit. When a review is about to
 approve and the diff is one the rule below names, the reviewer reviews the commit once more as if
 for the first time: no earlier reviews in the prompt, the whole diff, the first-round instructions.
 A later round mostly checks whether earlier findings are settled, so it rarely finds a new fault.
@@ -1199,14 +1204,23 @@ out of time after the usual one retry, the model returns nothing usable, or any 
   run. On the next sweep the whole review starts again: if the plan is still used up, the first
   review meets the limit, and with `REVIEWER_ROUTE_BY_AUTHOR=true` the review goes to the other plan.
 
+Not handled yet: a second review that keeps failing for the same commit is started again by every
+sweep (every 10 minutes by default, `SWEEPER_INTERVAL_MS`), each time together with the first review.
+Nothing counts the tries or stops after a number of them. The sweeper's circuit breaker does not
+apply: it opens on a review that could not be submitted, and here no review is submitted. Until the
+cause is gone, each sweep runs the first review again and, when that approves, tries the second.
+Switching the setting off ends it: the next sweep then posts the first review's verdict.
+
 An error after the second review's verdict is posted is a different case: the review is on the pull
 request, so no comment and no failed check say otherwise. The error is logged on the
 `reviewer.second_review` line as `failed_after_posting` and handled like the same error after any
 other review.
 
-**The setting.** `REVIEWER_SECOND_REVIEW` is read once at startup. Unset or `true`: on. `false`: off,
-and every change gets one review. Any other value leaves it on and logs
-`reviewer.second_review_setting_invalid`, so that a misspelt value cannot remove the check unnoticed.
+**The setting.** `REVIEWER_SECOND_REVIEW` is read once at startup. `true`: on. `false`, unset or
+empty: off, and every change gets one review. Any other value leaves it off and logs
+`reviewer.second_review_setting_invalid`, so that a misspelt value cannot switch on something that
+costs a review per change unnoticed. In the Minikube install the row is in
+`deploy/minikube/reviewer-settings.ts`: set its value to `"true"` and install again.
 
 **Cost.** Each second review is one more full review of the whole diff, on top of the review that
 approved (the figures for one review are under "Network-call timeouts" below). Every one logs a
