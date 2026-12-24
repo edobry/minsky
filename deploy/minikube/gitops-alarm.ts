@@ -112,7 +112,7 @@ const cut = (text: string, longest = LONGEST) =>
   text.length > longest ? `${safeTruncate(text, longest - 3, "head")}...` : text;
 const said = (ready: Condition | undefined) =>
   ready?.reason || ready?.message
-    ? `Flux says: ${cut([ready.reason, ready.message].filter(Boolean).join(": "), 250)}`
+    ? `Flux says: ${cut([ready.reason, ready.message].filter(Boolean).join(": "), 250).replace(/\.$/, "")}.`
     : "Flux has not said why.";
 const short = (revision: string | undefined) =>
   revision ? (revision.split(":").at(-1) ?? revision).slice(0, 9) : "nothing yet";
