@@ -64,9 +64,16 @@ with its own name:
 Other users of Minsky have no cluster, but GitHub's runners have these tools installed. So each step
 that runs Minsky puts stand-ins for them first on its own `PATH`. A stand-in records the call and
 exits 127, and `No cluster tool was called` fails on a record, also when the caller swallowed the
-error. A new step that runs Minsky needs the same `export PATH` line. The step that starts Postgres
-keeps the real Docker. The check does not see a call by absolute path, a call through a library, code
-that no step runs, or work the server does after it first answers `/health`.
+error. A record holds the tool's name and its first argument only, cut at any `=`, because the log is
+public and arguments can carry a password.
+
+The same step fails when a `run` step after the stand-ins lacks the `export PATH` line, so a new step
+there needs it. It looks for that exact line, not for its position in the step, and it does not see a
+step placed before the stand-ins or one that uses an action instead of a script. The step that starts
+Postgres comes before them and keeps the real Docker.
+
+The check does not see a call by absolute path, a call through a library, code that no step runs, or
+work the server does after it first answers `/health`.
 
 A failing check does not stop the ones after it. The job fails if any check failed or did not run, and
 the job summary lists every result by name. To see which check failed, open the job and look at its
