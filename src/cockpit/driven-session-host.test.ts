@@ -1258,7 +1258,8 @@ describe("startDrivenSession — missing cwd (mt#3397)", () => {
     expect(record.status).toBe("unrecoverable");
     expect(record.unrecoverableReason).toContain(MISSING_CWD);
     // The operator must not be sent looking at their PATH for a cwd problem.
-    expect(record.unrecoverableReason).not.toContain(CLAUDE_BINARY);
+    // The path itself may contain the word: a temp folder can lie in one named after the program.
+    expect(record.unrecoverableReason?.replace(MISSING_CWD, "")).not.toContain(CLAUDE_BINARY);
     expect(record.pid).toBeUndefined();
     // Registered under its own id, so the route can hand back a real session.
     expect(registry.get(record.localId)).toBe(record);
