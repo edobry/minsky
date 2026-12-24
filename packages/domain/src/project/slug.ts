@@ -125,6 +125,7 @@ export function deriveRemoteUrl(repoPath: string, deps: SlugDeps = defaultDeps):
  * Handles:
  * - SSH:   `git@github.com:owner/repo.git`
  * - HTTPS: `https://github.com/owner/repo.git`
+ * - ssh:// URL: `ssh://git@github.com/owner/repo.git`, with or without a port
  * - Both GitHub, GitLab, Bitbucket, and generic hosts
  *
  * Returns `null` if the URL is unrecognised.
@@ -158,10 +159,12 @@ export function extractOwnerRepo(remoteUrl: string): string | null {
     return `${sshMatch[1]}/${sshMatch[2]}`;
   }
 
-  // HTTPS: https://<host>/<owner>/<repo>[.git]
-  const httpsMatch = remoteUrl.match(/^https?:\/\/[^/]+\/([^/]+)\/([^/\s]+?)(?:\.git)?(?:\/)?$/);
-  if (httpsMatch && httpsMatch[1] && httpsMatch[2]) {
-    return `${httpsMatch[1]}/${httpsMatch[2]}`;
+  // URL: https://<host>/<owner>/<repo>[.git], or ssh://[user@]<host>[:port]/<owner>/<repo>[.git]
+  const urlMatch = remoteUrl.match(
+    /^(?:https?|ssh):\/\/[^/]+\/([^/]+)\/([^/\s]+?)(?:\.git)?(?:\/)?$/
+  );
+  if (urlMatch && urlMatch[1] && urlMatch[2]) {
+    return `${urlMatch[1]}/${urlMatch[2]}`;
   }
 
   return null;

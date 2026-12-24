@@ -94,6 +94,13 @@ export function placeLabels(picture: Drawn, frame: Frame): LabelBox[] {
         );
       }
     }
+    // A long label may fit beside no point: then it stands over or under it, inside the frame.
+    const left = Math.min(Math.max(0, x - width / 2), frame.width - width);
+    for (let ring = 0; ring * STEP < frame.height; ring++) {
+      for (const top of [y + GAP + ring * STEP, y - GAP - BOX_HEIGHT - ring * STEP]) {
+        candidates.push({ label, left, top, width, height: BOX_HEIGHT, anchor: "start" });
+      }
+    }
     const whole = (box: LabelBox) =>
       box.left >= 0 &&
       box.left + width <= frame.width &&

@@ -3,8 +3,8 @@
 //
 // Rationale: Minsky provides MCP tools for all common git/gh operations.
 // Using raw CLI bypasses session resolution, auto-push, and audit trails.
-// This hook intercepts both `Bash` AND `mcp__minsky__session_exec` tool calls
-// (both accept a `command` parameter) and denies known-equivalent operations.
+// This hook intercepts every tool that runs a shell command (`SHELL_COMMAND_TOOL_NAMES`)
+// and denies known-equivalent operations.
 //
 // Four rules (`git status`, `git reset`, `git stash`, `git restore`) are tagged
 // `allowedInSessionExec: true` and skipped when the invocation is already via
@@ -44,7 +44,14 @@ import { execSync } from "child_process";
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { sessionWorkspaceDir } from "./merge-gate-task-resolution";
-import { readInput, writeOutput, findRepoRoot, deriveHookRepoRoot } from "./types";
+import {
+  readInput,
+  writeOutput,
+  findRepoRoot,
+  deriveHookRepoRoot,
+  commandStartDirectory,
+  ignoresHarnessFolder,
+} from "./types";
 import type { ToolHookInput } from "./types";
 import { recordFireLogEntry, classifyOverride } from "./fire-log";
 import { recordGuardDenial } from "./two-strikes-record";
@@ -320,7 +327,6 @@ export function resolveLeadingCdTarget(
   command: string,
   baseCwd: string | undefined
 ): string | null {
-  if (!baseCwd) return null;
   // A subshell or substitution anywhere means the tokenization is unreliable.
   if (/[`(]/.test(command)) return null;
 
@@ -341,7 +347,9 @@ export function resolveLeadingCdTarget(
   const target = stripSurroundingQuotes(targetToken);
   if (!isLiterallyResolvablePath(target)) return null;
 
-  return resolve(baseCwd, target);
+  // An absolute target needs no folder to start from.
+  if (isAbsolute(target)) return resolve(target);
+  return baseCwd ? resolve(baseCwd, target) : null;
 }
 
 /**
@@ -489,8 +497,20 @@ export function getUnmergedPaths(
 }
 
 /** Production git runner using execSync. */
-export function defaultRunGit(cmd: string): string {
-  return execSync(cmd, { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+export function defaultRunGit(cmd: string, cwd?: string): string {
+  return execSync(cmd, { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], cwd });
+}
+
+/**
+ * The git runner for the `git add` carve-out. For a tool whose command can stand away from the
+ * harness, git is asked in the command's own folder, and not at all when that is unknown.
+ */
+export function gitRunnerFor(toolName: string, folder: string | null): (cmd: string) => string {
+  if (!ignoresHarnessFolder(toolName)) return (cmd) => defaultRunGit(cmd);
+  return (cmd) => {
+    if (folder === null) throw new Error("the folder of this command is not known");
+    return defaultRunGit(cmd, folder);
+  };
 }
 
 /**
@@ -1224,19 +1244,33 @@ function ghApiQueryFiles(args: string[]): string[] {
   return paths.filter((path) => path !== "-" && isLiterallyResolvablePath(path));
 }
 
-/** Whether `gh api graphql` takes a PR-creating or drafting mutation from a file. */
-function queryFileHasPrMutation(
-  args: string[],
-  baseDir: string | null,
-  read: QueryFileReader
-): boolean {
-  if (!isGhGraphqlCall(args)) return false;
-  return ghApiQueryFiles(args).some((path) => {
+/** Where `gh api graphql` query files are read from. */
+export interface QueryFiles {
+  baseDir: string | null;
+  read: QueryFileReader;
+  /** Refuse a relative file when the folder is unknown, in place of passing it over. */
+  refuseUnread?: boolean;
+}
+
+const UNREAD_QUERY_FILE_REASON =
+  "`gh api graphql` takes its query from a file that this guard cannot find, because the " +
+  "folder this command starts in is not known. Give the file as an absolute path, or start the " +
+  "command with `cd` to a literal absolute path. Override: MINSKY_HOOK_OVERRIDE=block-git-gh-cli.";
+
+/** Why `gh api graphql` is refused for a query it takes from a file, or null. */
+function queryFileReason(args: string[], queryFiles: QueryFiles): string | null {
+  if (!isGhGraphqlCall(args)) return null;
+  const { baseDir, read, refuseUnread } = queryFiles;
+  for (const path of ghApiQueryFiles(args)) {
     // A relative path is not guessed at when the directory is unknown.
-    if (!isAbsolute(path) && baseDir === null) return false;
+    if (!isAbsolute(path) && baseDir === null) {
+      if (refuseUnread) return UNREAD_QUERY_FILE_REASON;
+      continue;
+    }
     const content = read(resolve(baseDir ?? "/", path));
-    return content !== null && PR_MUTATION_RE.test(content);
-  });
+    if (content !== null && PR_MUTATION_RE.test(content)) return GH_API_MUTATION_REASON;
+  }
+  return null;
 }
 
 /**
@@ -1276,7 +1310,7 @@ export function checkDenial(
   parsed: ParsedCommand,
   context: HookTool = "bash",
   runGit: (cmd: string) => string = defaultRunGit,
-  queryFiles: { baseDir: string | null; read: QueryFileReader } = {
+  queryFiles: QueryFiles = {
     baseDir: null,
     read: readQueryFileHead,
   }
@@ -1301,10 +1335,7 @@ export function checkDenial(
       return rule.reason;
     }
   }
-  if (parsed.binary === "gh" && queryFileHasPrMutation(args, queryFiles.baseDir, queryFiles.read)) {
-    return GH_API_MUTATION_REASON;
-  }
-  return null;
+  return parsed.binary === "gh" ? queryFileReason(args, queryFiles) : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1316,6 +1347,8 @@ if (import.meta.main) {
   const input = await readInput<ToolHookInput>();
   const command = (input.tool_input.command as string) ?? "";
   const context = toolContextFromName(input.tool_name);
+  // Not `input.cwd`: a terminal tab need not stand where the harness's shell does.
+  const startDirectory = commandStartDirectory(input);
 
   const parsedCommands = parseCommands(command);
 
@@ -1398,12 +1431,12 @@ if (import.meta.main) {
     classifiedPath: string | undefined;
   } => {
     if (context !== "bash") return { scope: "session", classifiedPath: undefined };
-    const cdTarget = resolveLeadingCdTarget(command, input.cwd);
+    const cdTarget = resolveLeadingCdTarget(command, startDirectory);
     if (cdTarget !== null) {
       return { scope: classifyRepoScope(cdTarget), classifiedPath: cdTarget };
     }
     if (commandMayRelocateCwd(command)) return { scope: "session", classifiedPath: undefined };
-    return { scope: classifyRepoScope(input.cwd), classifiedPath: input.cwd };
+    return { scope: classifyRepoScope(startDirectory), classifiedPath: startDirectory };
   })();
 
   for (const parsed of parsedCommands) {
@@ -1414,14 +1447,16 @@ if (import.meta.main) {
       continue;
     }
     const sessionId = input.tool_input["sessionId"];
-    const reason = checkDenial(parsed, context, defaultRunGit, {
-      baseDir: resolveQueryBaseDir(
-        command,
-        context,
-        input.cwd,
-        typeof sessionId === "string" ? sessionId : undefined
-      ),
+    const folder = resolveQueryBaseDir(
+      command,
+      context,
+      startDirectory,
+      typeof sessionId === "string" ? sessionId : undefined
+    );
+    const reason = checkDenial(parsed, context, gitRunnerFor(input.tool_name, folder), {
+      baseDir: folder,
       read: readQueryFileHead,
+      refuseUnread: ignoresHarnessFolder(input.tool_name),
     });
     if (reason) {
       // mt#4750: MINSKY_HOOK_OVERRIDE names this guard (or "all") — permit

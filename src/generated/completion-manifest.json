@@ -6909,6 +6909,35 @@
                 }
               ],
               "commandId": "capacity.wait"
+            },
+            {
+              "name": "pace-plan",
+              "description": "Record the pace plan the principal chose for the Claude week: strategy, daily share, stop line, reserve, course, priority and who works or rests. Previews by default; --execute records. A new plan replaces the one before, which stays in the history. Advisory: starts, stops and spends nothing. Local only.",
+              "options": [
+                {
+                  "flags": ["--execute"],
+                  "description": "Record the plan. Without it the command only previews (dry run)."
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "plan",
+                  "required": true,
+                  "description": "The plan as the principal chose it (JSON): name, why, strategy, setBy and chosenAt are required; the rest is optional. Instants are epoch ms or ISO with an offset. See docs/conductor-pace.md."
+                }
+              ],
+              "commandId": "capacity.pace-plan"
+            },
+            {
+              "name": "pace",
+              "description": "One read of where the Claude week stands: the pace plan in force, the shared week, Fable and five-hour levels with their age, the measured pace, today's share, the recorded reset and a forecast of when each line is reached, as ranges. Unknown values carry their reason. Reads stored readings only; asks no provider. Changes nothing. Local only.",
+              "options": [
+                {
+                  "flags": ["--json"],
+                  "description": "Accepted so scripts can ask for JSON: the read is JSON with or without it."
+                }
+              ],
+              "commandId": "capacity.pace"
             }
           ]
         }

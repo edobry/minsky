@@ -74,8 +74,10 @@ import {
   evaluateConductorAccess,
   CONDUCTOR_CODEX_READING_PATH,
   CONDUCTOR_CLAUDE_READING_PATH,
+  CONDUCTOR_PACE_PATH,
   mountConductorClaudeReadingRoute,
 } from "./conductor-claude-reading";
+import { mountConductorPaceRoute, type ConductorPaceDeps } from "./conductor-pace";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { CredentialModuleOverride } from "./routes/credentials";
 import { mountHealthRoutes } from "./routes/health";
@@ -506,6 +508,11 @@ export interface CockpitServerOptions {
   overrideConductorAssess?: () => Promise<ProviderAssessment>;
   overrideConductorCodex?: typeof liveCodexReading;
   /**
+   * Test-only: replaces the read behind `POST /api/conductor/pace` (mt#6285), so tests exercise
+   * the real route and its access rule without reading any local state. Never set in production.
+   */
+  overrideConductorPace?: ConductorPaceDeps["read"];
+  /**
    * Test-only: replaces the macOS `open` program and this machine's Tailscale
    * addresses in `./open-in-app.ts` (mt#5963), so no test brings a window to the
    * front. Never set in production.
@@ -636,10 +643,11 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // ./auth.ts.
     //
     // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
-    // three exact POSTs from the configured owner login on the configured HTTPS
-    // Serve origin: `/api/asks/<id>/resolve`, and (mt#5628, read-only)
-    // `/api/conductor/claude-reading` and `/api/conductor/codex-reading` for host quota
-    // percentages. See ./tailscale-identity-approval.ts.
+    // four exact POSTs from the configured owner login on the configured HTTPS
+    // Serve origin: `/api/asks/<id>/resolve`, and three that only read:
+    // `/api/conductor/claude-reading` and `/api/conductor/codex-reading` (mt#5628) for host
+    // quota percentages, and `/api/conductor/pace` (mt#6285) for the pace plan and forecast.
+    // See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
       isLoopbackBind,
@@ -648,8 +656,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
     const identityAuth = identityPolicy
       ? (req: express.Request): boolean => {
-          // The two Conductor readings are the only other exact routes the
-          // verified owner may POST. Each handler re-verifies the owner itself.
+          // The two Conductor readings and the pace read are the only other exact
+          // routes the verified owner may POST. Each handler re-verifies the owner itself.
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
           if (decision.allowed) {
             admittedByOwnerSignIn.add(req);
@@ -658,9 +666,12 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
             });
             return true;
           }
-          return [CONDUCTOR_CLAUDE_READING_PATH, CONDUCTOR_CODEX_READING_PATH].some(
-            (path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed
-          );
+          // The pace read (mt#6285) is read-only like the two readings and re-verifies likewise.
+          return [
+            CONDUCTOR_CLAUDE_READING_PATH,
+            CONDUCTOR_CODEX_READING_PATH,
+            CONDUCTOR_PACE_PATH,
+          ].some((path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed);
         }
       : undefined;
     app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
@@ -683,6 +694,11 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
       mountConductorClaudeReadingRoute(app, {
         identityPolicy,
         ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
+      });
+      // The pace plan in force and the forecast, as one read for the same page (mt#6285).
+      mountConductorPaceRoute(app, {
+        identityPolicy,
+        ...(opts.overrideConductorPace ? { read: opts.overrideConductorPace } : {}),
       });
     }
   }

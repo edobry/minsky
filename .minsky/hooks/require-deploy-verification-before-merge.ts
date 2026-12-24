@@ -49,7 +49,13 @@
 
 import { readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
-import { deriveRepoFromGit, fetchPrContext, formatContextFailureWarnings } from "./pr-context";
+import {
+  deriveRepoFromGit,
+  fetchPrContext,
+  formatContextFailureWarnings,
+  retryUnreadFiles,
+  secondAskLimitMs,
+} from "./pr-context";
 import type { PrFile } from "./pr-context";
 import { findDeploySurfaceFiles, findLocalAppDeploySurfaceFiles } from "./deploy-surface-detector";
 import { classifyAndRecordMergeDeploySurface } from "../../packages/domain/src/deployment/merge-deploy-surface-record";
@@ -696,6 +702,33 @@ export function checkUsabilityClaim(
 }
 
 // ---------------------------------------------------------------------------
+// A file list GitHub did not give
+// ---------------------------------------------------------------------------
+
+/** The hook's registered timeout in `.claude/settings.json`. */
+const HOOK_LIMIT_MS = 60_000;
+
+/** Whether some file list would make either check refuse a PR with this title and body. */
+function couldBlockUnreadList(prTitle: string, prBody: string): boolean {
+  const deploy =
+    !hasNoDeployImpactTag(prTitle) && assessDeployVerification(prBody).status !== "committed";
+  const usability =
+    !isUsabilityClaimOverrideSet() && hasUsabilityClaim(prBody) && !hasRebuildReinstallAck(prBody);
+  return deploy || usability;
+}
+
+function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string {
+  return (
+    `Merge blocked: the deploy-verification gate could not look at which files PR #${prNumber} ` +
+    `changes, so it does not know whether the PR touches deploy or build surface.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers. A PR body with a \`Deploy verification:\` section passes ` +
+    `without the list, unless it also claims usability with no rebuild and reinstall note. ` +
+    `Operator override: set \`${OVERRIDE_ENV_VAR}=1\` (audit-logged).`
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Top-level hook entry point
 // ---------------------------------------------------------------------------
 
@@ -794,7 +827,25 @@ if (import.meta.main) {
     recordAndExit("warn", undefined, "crashed");
   }
 
-  const { title: prTitle, body: prBody, files: prFiles, warnings: topLevelWarnings } = context;
+  // An unread list holds no deploy file either, so it is asked for again before the checks.
+  const listed = retryUnreadFiles(repo, context, {
+    cwd: repoDir,
+    timeout: secondAskLimitMs(startMs, HOOK_LIMIT_MS),
+  });
+  const { title: prTitle, body: prBody, files: prFiles, warnings: topLevelWarnings } = listed;
+  const unread = listed.filesFailure;
+  if (unread && couldBlockUnreadList(prTitle, prBody)) {
+    writeOutput({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: buildCouldNotLookDenyMessage(context.prNumber, unread),
+      },
+    });
+    recordAndExit("deny", undefined, "crashed");
+  }
+  // `crashed`: the checks did not see the files they judge, so this is not a clean run.
+  const outcome = unread ? "crashed" : "decided";
 
   const deployResult = checkDeployVerification(prFiles, prTitle, prBody);
 
@@ -841,8 +892,9 @@ if (import.meta.main) {
   // fetch we just did. Computed from `prFiles` directly rather than from
   // `usabilityResult`, so the Gap A override — which zeroes `buildSurfaceFiles`
   // to skip its own check — cannot make us under-record the local-app surface.
-  // Never throws and never affects this gate's decision.
-  {
+  // Never throws and never affects this gate's decision. An unread list records nothing: a
+  // record from it would say this merge touched no deploy surface.
+  if (!unread) {
     // PR #2734 R1: record under BOTH the RESOLVED task id and the RAW ids the
     // caller actually passed. `session_pr_merge` takes either `task` or
     // `sessionId` (mt#3355), and the consumer can only see what is in the
@@ -862,6 +914,13 @@ if (import.meta.main) {
   }
 
   const allWarnings = [...topLevelWarnings, ...deployResult.warnings, ...usabilityResult.warnings];
+  if (unread) {
+    allWarnings.push(
+      `[deploy-verification] The files of PR #${context.prNumber} could not be read (${unread}). ` +
+        `Allowed: the title and body already meet what this gate asks of any file list. ` +
+        `This merge's deploy surface was not recorded.`
+    );
+  }
   const blockingReasons = [deployResult, usabilityResult]
     .filter((r) => r.blocked)
     .map((r) => r.reason)
@@ -882,7 +941,7 @@ if (import.meta.main) {
     // `usabilityOverrideFields` does NOT change that: the Gap A override neutralizes ONE
     // sub-check and the gate keeps running, unlike a top-level override (which exits above
     // and is deliberately left UNSET).
-    recordAndExit("deny", usabilityOverrideFields, "decided");
+    recordAndExit("deny", usabilityOverrideFields, outcome);
   } else if (allWarnings.length > 0) {
     writeOutput({
       hookSpecificOutput: {
@@ -890,7 +949,7 @@ if (import.meta.main) {
         additionalContext: allWarnings.map((w) => `⚠️ ${w}`).join("\n"),
       },
     });
-    recordAndExit("warn", usabilityOverrideFields, "decided");
+    recordAndExit("warn", usabilityOverrideFields, outcome);
   }
-  recordAndExit("allow", usabilityOverrideFields, "decided");
+  recordAndExit("allow", usabilityOverrideFields, outcome);
 }

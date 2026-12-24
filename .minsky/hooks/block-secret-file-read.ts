@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// PreToolUse hook: block Bash / session_exec commands that read a
+// PreToolUse hook: block shell commands (`SHELL_COMMAND_TOOL_NAMES`) that read a
 // known-secret-bearing file with a value-EMITTING reader (mt#3282).
 //
 // Shell output is persisted to the on-disk transcript AND sent to the model
@@ -50,7 +50,7 @@
 // whose stdout is a credential BY DESIGN (currently just
 // `scripts/drizzle-config-loader.ts`), the same way the check above denies a
 // reader+secret-path pair. There is no "sanctioned invocation" carve-out here:
-// this guard only ever sees Bash/`session_exec` tool calls an AGENT issues —
+// this guard only ever sees shell tool calls an AGENT issues —
 // the one sanctioned caller (`drizzle.pg.config.ts`) invokes the script via a
 // Node/Bun subprocess (`execSync`) from INSIDE a drizzle-kit process, never as
 // a tool call, so it is structurally invisible here and unaffected by this
@@ -76,7 +76,7 @@
 // @see .minsky/hooks/check-guessed-session-path.ts — PreToolUse deny template
 // @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md — D1/D2
 
-import { collectStrings, readInput } from "./types";
+import { collectStrings, commandStartDirectory, MONITOR_TOOL, readInput } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -2022,8 +2022,9 @@ export function findForCall(input: ToolHookInput): SecretReadHit[] {
       ? [{ segment: path, reader: "Read", path, kind: "file-read" }]
       : [];
   }
-  // Only `Bash` runs where the hook's `cwd` says; `session_exec` runs in a workspace.
-  return findInToolInput(toolInput, input.tool_name === "Bash" ? input.cwd : "");
+  // The harness's folder can only add a refusal here, so `Monitor` keeps it.
+  const harness = input.tool_name === MONITOR_TOOL ? input.cwd : undefined;
+  return findInToolInput(toolInput, commandStartDirectory(input) ?? harness ?? "");
 }
 
 /**

@@ -10,8 +10,8 @@ the two-layer required-checks-status defense: `require-review-before-merge.ts`
 enforces `evaluateRequiredChecksStatus` on the `session_pr_merge`
 MCP-tool surface; this hook applies the SAME logic (imported directly, one
 source of truth) to the raw `gh api -X PUT .../pulls/<N>/merge` bypass
-surface (Bash / `session_exec`), which the MCP-tool matcher does not cover.
-PreToolUse on `Bash`/`session_exec`: matches a `gh api PUT .../pulls/<N>/merge`
+surface (every tool that runs a shell command), which the MCP-tool matcher does not cover.
+PreToolUse on every such tool: matches a `gh api PUT .../pulls/<N>/merge`
 segment, resolves the PR's HEAD SHA + base branch, then denies unless every
 branch-protection-required status check has concluded `success` on that
 HEAD.

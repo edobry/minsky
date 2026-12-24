@@ -470,6 +470,7 @@ export class GitService implements GitServiceInterface {
     options?: {
       skipIfAlreadyMerged?: boolean;
       autoResolveConflicts?: boolean;
+      env?: Record<string, string>;
     }
   ): Promise<SmartUpdateResult> {
     return ConflictDetectionService.smartSessionUpdate(

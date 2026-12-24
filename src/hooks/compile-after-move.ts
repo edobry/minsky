@@ -13,6 +13,9 @@
  * - `post-rewrite`: after a rebase or an amended commit (`.husky/post-rewrite`).
  *   Compares the last rewritten commit git lists on standard input with the new HEAD.
  *
+ * `prepare` and `post-merge` leave the compile out while `session_update` holds uncommitted work in
+ * a stash (`COMPILE_HELD_FOR_STASH_ENV`): it compiles itself once that work is back.
+ *
  * The three git triggers compile only when a file the compile reads changed between the old and
  * the new commit (`COMPILE_CHECK_INPUTS`), or when that difference cannot be read.
  *
@@ -22,6 +25,9 @@
  * A failed compile is never silent. With `CI` set it fails the step. Elsewhere it prints the
  * command to run by hand and exits 0: git has moved the checkout by then, and a failing hook would
  * not move it back.
+ *
+ * Where the packages are not installed, nothing is compiled and the message says to install
+ * (`packagesNotInstalled`). That is never a failure, with `CI` set either.
  */
 
 import { spawnSync } from "child_process";
@@ -30,6 +36,7 @@ import { readFileSync } from "fs";
 // runs from a git hook before the install, when no package can be resolved.
 import { isCompileCheckInput } from "./compile-check-inputs";
 import {
+  COMPILE_HELD_FOR_STASH_ENV,
   MANUAL_COMPILE_COMMAND,
   compileOutputs as compileOutputsWithLimit,
   runProcess,
@@ -121,6 +128,8 @@ export function moveNeedsCompile(changed: string[] | undefined): boolean {
 export interface AfterMergeDeps {
   /** The files the merge changed, or `undefined` when that cannot be read. */
   changed: string[] | undefined;
+  /** Whether the compile is left to the session update that runs this merge. */
+  held?: boolean;
   compile: () => CompileResult;
   /** Installs the dependencies. Returns whether that worked. */
   install: () => boolean;
@@ -128,7 +137,7 @@ export interface AfterMergeDeps {
 }
 
 export interface AfterMergeResult {
-  /** `undefined` when the merge changed nothing the compile reads. */
+  /** `undefined` when the merge changed nothing the compile reads, or the compile was held. */
   compile: CompileResult | undefined;
   installFailed: boolean;
 }
@@ -141,8 +150,9 @@ export interface AfterMergeResult {
  * The second one is for a compile that needed the new dependencies, and it stands in for the
  * compile that the install's own `prepare` script leaves out (`INSTALL_BY_POST_MERGE`).
  */
-export function afterMerge({ changed, compile, install, print }: AfterMergeDeps): AfterMergeResult {
-  const needed = moveNeedsCompile(changed);
+export function afterMerge(deps: AfterMergeDeps): AfterMergeResult {
+  const { changed, held = false, compile, install, print } = deps;
+  const needed = !held && moveNeedsCompile(changed);
   let result = needed ? compile() : undefined;
 
   let installed = false;
@@ -165,6 +175,12 @@ export function reportCompile(
   print: (line: string) => void
 ): number {
   if (!result) return 0;
+  // A new worktree has no packages yet: the checkout succeeds, in CI too. Its generated files are
+  // the committed ones, and the install compiles.
+  if (result.notInstalled) {
+    print(`Minsky: ${result.detail}`);
+    return 0;
+  }
   if (result.ok && result.skipped) {
     // The exit code stays 0, as the compile's own does: only the message says it.
     print("");
@@ -210,10 +226,11 @@ function main(argv: string[]): number {
   const [trigger, ...args] = argv as [Trigger | undefined, ...string[]];
   const root = process.cwd();
   const compile = () => compileOutputs(root);
+  const held = Boolean(process.env[COMPILE_HELD_FOR_STASH_ENV]);
 
   switch (trigger) {
     case "prepare":
-      if (process.env[INSTALL_BY_POST_MERGE]) return 0;
+      if (held || process.env[INSTALL_BY_POST_MERGE]) return 0;
       return reportCompile(
         compileOutputs(root, runProcess, PREPARE_COMPILE_LIMIT_MS),
         process.env,
@@ -223,6 +240,7 @@ function main(argv: string[]): number {
     case "post-merge": {
       const result = afterMerge({
         changed: changedBetween(root, "ORIG_HEAD", "HEAD"),
+        held,
         compile,
         install: () =>
           spawnSync("bun", ["install"], {

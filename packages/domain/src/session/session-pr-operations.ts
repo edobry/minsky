@@ -25,6 +25,7 @@ import { ProvenanceService, computePreliminaryTier } from "../provenance/provena
 import { emitSystemEventFromProvider } from "../events/emit-best-effort";
 import {
   addCompileOutcomeToError,
+  compileOutcomeOfError,
   describeCompileOutcome,
   type CheckoutCompileOutcome,
 } from "../compile/run-checkout-compile";
@@ -409,6 +410,8 @@ export async function sessionPrImpl(
 
     // Enhanced error handling for common conflict scenarios
     if (errorMessage.includes("already in base") || errorMessage.includes("already merged")) {
+      // The update compiled before it failed: its outcome belongs on this command's result.
+      compile = compileOutcomeOfError(error);
       log.cli(
         "💡 Your session changes are already in the base branch. Proceeding with PR creation..."
       );

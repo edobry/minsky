@@ -308,6 +308,24 @@ describe("Package Manager Utilities with Dependency Injection", () => {
       expect(await runCommand("echo installed", options)).toBe("installed\n");
     });
 
+    test("an install's variables reach the command, beside the caller's own environment", async () => {
+      const deps = createPartialMock<PackageManagerDependencies>({
+        ...mockDeps,
+        process: {
+          runCommand: (_command, given) =>
+            runCommand('echo "$MADE_UP_VARIABLE ${PATH:+with a path}"', given),
+        },
+      });
+
+      const result = await installDependencies(
+        import.meta.dir,
+        { packageManager: "bun", env: { MADE_UP_VARIABLE: "made-up" } },
+        deps
+      );
+
+      expect(result.output).toBe("made-up with a path\n");
+    });
+
     test("rejects with both captured streams when the command fails", async () => {
       const failure = await runCommand(
         "echo partial; echo broken lockfile >&2; exit 3",

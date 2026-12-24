@@ -4,7 +4,7 @@
 > for this hook/guard. The compiled rule corpus carries only a terse index entry; this file is the
 > durable detail.
 
-A PreToolUse hook on `mcp__minsky__session_pr_merge` and on `Bash`/`session_exec` (when the
+A PreToolUse hook on `mcp__minsky__session_pr_merge` and on every tool that runs a shell command (when the
 command invokes `gh api PUT /pulls/N/merge`) blocks a merge when the PR body documents a
 coupled out-of-band coordination step. The failure mode: a PR merged with a documented
 "out-of-band" Railway service-config flip that is never executed leaves the codebase + Railway
@@ -18,7 +18,9 @@ that class at the merge surface.
 1. Resolves the PR number — for `session_pr_merge`, by the head branch of the target that the call
    names (`gh pr list --head <branch>`); for the `gh api PUT` bypass path, by extracting `<N>` from the URL pattern `/pulls/<N>/merge`.
    The repository is the one the command's path names (`repos/<owner>/<repo>/pulls/<N>/merge`);
-   for `{owner}/{repo}` placeholders or shell variables it is the folder's `origin`.
+   for `{owner}/{repo}` placeholders or shell variables `Bash` and `session_exec` take the harness
+   folder's `origin`. The terminal tool and `Monitor` take no repository from that folder: a merge
+   that names none is refused.
 2. Fetches the PR body via `gh pr view <N> --json body`.
 3. Scans the body for trigger phrases (case-insensitive — 2 standalone + 3 pair-required):
    `post-merge config`, `serviceInstanceUpdate` (standalone), `Railway config change`,

@@ -14,7 +14,7 @@
  *   … with a recorded `notProtectedReason`     → warning, showing the reason
  *   refused by GitHub on the current plan      → error (warning with a reason)
  *   could not be read                          → warning; never a pass
- *   `origin` is not on github.com              → warning; nothing is read
+ *   `origin` names a host that is not GitHub's → warning; nothing is read
  *   a declaration with an unknown key          → warning; the branch is not judged
  *
  * Pure over its injected deps; nothing here writes.
@@ -28,6 +28,7 @@ import {
   type DefaultBranchRead,
   type RepositoryProfile,
 } from "./default-branch-standard";
+import { isHostedElsewhere } from "./origin-host";
 import {
   PROJECT_CHECKS,
   type Deps,
@@ -37,13 +38,6 @@ import {
 
 export const PROTECT_COMMAND = "bun scripts/protect-default-branch.ts";
 const REASON_KEY = "repository.defaultBranchProtection.notProtectedReason";
-
-const GITHUB_ORIGIN = /(?:^|@|\/\/)github\.com[:/]/i;
-
-/** Is this `origin` address on github.com? */
-export function isGitHubOrigin(origin: string): boolean {
-  return GITHUB_ORIGIN.test(origin);
-}
 
 function remedy(ownerRepo: string): string {
   return `From a Minsky checkout, \`${PROTECT_COMMAND} ${ownerRepo}\` previews and \`--execute\` applies; if this is a decision, record why under \`${REASON_KEY}\` in the project's .minsky/config.yaml.`;
@@ -67,14 +61,7 @@ export async function defaultBranchCheck(
     );
   }
   // `ownerRepo` can come from an origin on any host: the same name on GitHub is another repository.
-  let origin: string | null;
-  try {
-    origin = deps.readOriginUrl(input.workspacePath);
-  } catch {
-    // intentional-swallow: an unreadable origin is the same as none, as in the identity check.
-    origin = null;
-  }
-  if (origin && !isGitHubOrigin(origin)) {
+  if (isHostedElsewhere(deps.readOriginUrl, input.workspacePath)) {
     return warning(
       `The origin of this project is not on github.com; the default branch's rules of ${ownerRepo} were not read.`
     );

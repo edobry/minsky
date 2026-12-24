@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
 import { runMinskyCompile } from "@minsky/domain/compile/compile";
+import { COMPILE_HELD_FOR_STASH_ENV } from "@minsky/domain/compile/run-checkout-compile";
 import {
   COMPILE_LIMIT_MS,
   INSTALL_BY_POST_MERGE,
@@ -183,6 +184,13 @@ describe("the prepare trigger", () => {
     expect(run.stderr).not.toContain("FAILED");
   });
 
+  test("while a session update holds a stash, it leaves the compile to that update", () => {
+    write("src/cli.ts", BROKEN_CLI);
+    const run = trigger("prepare", "true", { [COMPILE_HELD_FOR_STASH_ENV]: "1" });
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
+  });
+
   test("a failed compile elsewhere names the manual command and lets the caller finish", () => {
     write("src/cli.ts", BROKEN_CLI);
     const run = trigger("prepare", undefined);
@@ -214,6 +222,13 @@ describe("reportCompile", () => {
     expect(text).toContain("- rule made-up-rule: made-up reason");
     expect(text).toContain(MANUAL_COMPILE_COMMAND);
     expect(text).not.toContain("up to date");
+  });
+
+  test("packages that are not installed are a skip, in CI too", () => {
+    const skipped = { ok: false, notInstalled: true, detail: "made-up: run bun install" };
+    const { code, text } = exitCode(skipped, { CI: "true" });
+    expect(code).toBe(0);
+    expect(text).toBe("Minsky: made-up: run bun install");
   });
 
   test("success and a skipped compile exit 0", () => {
@@ -275,10 +290,16 @@ describe("the trigger decision", () => {
 });
 
 describe("afterMerge", () => {
-  function run(changed: string[] | undefined, results: CompileResult[], installWorks = true) {
+  function run(
+    changed: string[] | undefined,
+    results: CompileResult[],
+    installWorks = true,
+    held = false
+  ) {
     const order: string[] = [];
     const outcome = afterMerge({
       changed,
+      held,
       compile: () => {
         order.push("compile");
         return results.shift() ?? FAILED;
@@ -293,7 +314,7 @@ describe("afterMerge", () => {
   }
 
   test("a compile that fails first and works after the install ends in success", () => {
-    const { order, outcome } = run([".minsky/rules/a.mdc", "bun.lock"], [FAILED, OK]);
+    const { order, outcome } = run([SCOPED_RULE, "bun.lock"], [FAILED, OK]);
     expect(order).toEqual(["compile", "install", "compile"]);
     expect(outcome).toEqual({ compile: OK, installFailed: false });
   });
@@ -307,7 +328,7 @@ describe("afterMerge", () => {
   });
 
   test("a compile that fails twice is reported as failed", () => {
-    const { order, outcome } = run([".minsky/rules/a.mdc"], [FAILED, FAILED]);
+    const { order, outcome } = run([SCOPED_RULE], [FAILED, FAILED]);
     expect(order).toEqual(["compile", "compile"]);
     expect(outcome.compile).toEqual(FAILED);
   });
@@ -316,6 +337,13 @@ describe("afterMerge", () => {
     const { order, outcome } = run(["docs/made-up.md"], []);
     expect(order).toEqual([]);
     expect(outcome).toEqual({ compile: undefined, installFailed: false });
+  });
+
+  test("a held compile is left out, before and after an install that still runs", () => {
+    const { order, outcome } = run([SCOPED_RULE, "bun.lock"], [], true, true);
+    expect(order).toEqual(["install"]);
+    expect(outcome).toEqual({ compile: undefined, installFailed: false });
+    expect(run(undefined, [], true, true).order).toEqual([]);
   });
 
   test("an unreadable merge compiles and does not install", () => {
@@ -495,6 +523,26 @@ describe("git firing the hooks", () => {
     expect(merge.status).toBe(0);
     expect(compiledBy()).toEqual([POST_MERGE]);
     expect(merge.output).toContain("generated files are up to date");
+  });
+
+  test("a checkout with no packages installed succeeds, compiles nothing and says to install", () => {
+    const manifest = JSON.parse(String(readFileSync(join(root, "package.json"))));
+    commit(
+      "package.json",
+      JSON.stringify({ ...manifest, dependencies: { "made-up-package": "1.0.0" } })
+    );
+    run("checkout", "--quiet", "-b", "rules");
+    commit(SCOPED_RULE, "changed\n");
+    compiledBy();
+    expect(existsSync(join(root, "node_modules"))).toBe(false);
+
+    const checkout = run("checkout", "main");
+
+    expect(checkout.status).toBe(0);
+    expect(compiledBy()).toEqual([]);
+    expect(checkout.output).toContain("Packages are not installed");
+    expect(checkout.output).toContain("bun install");
+    expect(checkout.output).not.toContain("FAILED");
   });
 
   test("without node_modules a failing compile still installs, retries and says so", () => {

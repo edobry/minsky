@@ -549,8 +549,8 @@ asks_cancel asks_create asks_edit asks_get asks_list asks_reconcile asks_repair 
 asks_wait-for-response
 attention_report
 authorship_get authorship_recompute
-capacity_assess capacity_plans capacity_promotion capacity_promotions capacity_recommend
-capacity_reset-offers capacity_wait
+capacity_assess capacity_pace capacity_pace-plan capacity_plans capacity_promotion
+capacity_promotions capacity_recommend capacity_reset-offers capacity_wait
 changeset_get changeset_info changeset_list changeset_search
 compile
 config_credentials_add config_credentials_list config_credentials_recheck config_credentials_remove
@@ -1727,8 +1727,54 @@ export function collectStrings(toolInput: Record<string, unknown>): string[] {
   return out;
 }
 
-/** Tools whose `command` input is a shell command string. */
+/**
+ * Tools whose `command` input is a shell command string, as the transcript readers count them:
+ * their results hold what the command printed. A guard that decides BEFORE a command runs wants
+ * {@link SHELL_COMMAND_TOOL_NAMES} instead.
+ */
 export const COMMAND_TOOL_NAMES = ["Bash", "mcp__minsky__session_exec"] as const;
+
+/** The Claude app's terminal tool: it types `command` into a terminal tab. */
+export const TERMINAL_COMMAND_TOOL = "mcp__terminal__run_in_terminal";
+
+/** Claude Code's watcher: it runs `command`, or opens a socket (`ws`) and has no command. */
+export const MONITOR_TOOL = "Monitor";
+
+/**
+ * Every tool that can run a shell command line, each giving it in `tool_input.command` (mt#6357).
+ * A guard that reads a command registers for all of them; `command-tool-coverage.test.ts` fails on
+ * one that leaves any out. A new such tool is added here.
+ */
+export const SHELL_COMMAND_TOOL_NAMES = [
+  ...COMMAND_TOOL_NAMES,
+  TERMINAL_COMMAND_TOOL,
+  MONITOR_TOOL,
+] as const;
+
+export function runsShellCommand(toolName: string): boolean {
+  return (SHELL_COMMAND_TOOL_NAMES as readonly string[]).includes(toolName);
+}
+
+/**
+ * Whether the harness's folder says nothing about where this tool's command runs: a terminal tab
+ * stands where it was left, and `Monitor` is judged the same way. A guard must not allow, excuse
+ * or pick a repository from the harness's folder for these two.
+ */
+export function ignoresHarnessFolder(toolName: string): boolean {
+  return toolName === TERMINAL_COMMAND_TOOL || toolName === MONITOR_TOOL;
+}
+
+/**
+ * The folder a shell command starts in, or undefined when the call does not say. `Bash` runs
+ * where the harness's shell stands. The terminal tool says it only when it opens a tab in an
+ * absolute `cwd`. `session_exec` runs in a workspace.
+ */
+export function commandStartDirectory(input: ToolHookInput): string | undefined {
+  if (input.tool_name === "Bash") return input.cwd;
+  if (input.tool_name !== TERMINAL_COMMAND_TOOL) return undefined;
+  const cwd = input.tool_input?.["cwd"];
+  return typeof cwd === "string" && cwd.startsWith("/") ? cwd : undefined;
+}
 
 /** The line of `content` containing `token` (case-insensitive), capped at 200 chars; "" when absent. */
 export function excerptAround(content: string, token: string): string {

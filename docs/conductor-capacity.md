@@ -576,13 +576,21 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   value with that time. The read decides when a reading is too old; the page
   compares no ages itself.
 - **Forecast times** are ranges. A range whose slow end does not come before
-  the level renews is written "not before" its earliest time.
+  the level renews is written "not before" its earliest time. The page says
+  which week level runs out first only when its range ends before the other's
+  begins.
 
 ## Promotions and reset grants
 
 Temporary usage boosts and one-off reset grants are not read from any provider field; they are
 operator-entered and evaluated separately from these readings. See
 [conductor-promotions.md](conductor-promotions.md).
+
+## The pace plan and the run-out forecast
+
+The plan the account owner chose for the week, the measured pace and the forecast of when each
+line is reached are one read, built from these stored readings. See
+[conductor-pace.md](conductor-pace.md).
 
 ## Messages on the phone
 

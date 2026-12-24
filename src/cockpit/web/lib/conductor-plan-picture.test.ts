@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { frameFor, pictureOf, placeLabels, valueAt, type Picture } from "./conductor-plan-picture";
 import { planView } from "./conductor-plan-words";
-import { clockTime } from "./conductor-plan-format";
+import { clockTime, pictureTime } from "./conductor-plan-format";
 import { at } from "./conductor-plan.fixtures";
 import { fixtures, type FixtureName } from "./conductor-plan.states.fixtures";
 
@@ -39,17 +39,20 @@ describe("the picture of the week", () => {
     expect(falls(picture.plan ?? [])).toEqual([[at(2, 0, 30), 64, 15]]);
     expect(falls(picture.band?.fast ?? [])).toHaveLength(1);
     expect(falls(picture.band?.slow ?? [])).toHaveLength(1);
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(picture.labels.map((label) => label.lines)).toEqual([
-      ["Fable runs out", "Thu about 12:20 AM"],
-      ["week used up", "Thu about 12:15 PM"],
+      ["Fable runs out", "Thu 12:10 AM to 12:30 AM"],
+      // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
+      ["week used up", "Thu 11:30 AM to 1 PM"],
     ]);
   });
 
   test("a used reset is a fall in the measured line, with a label", () => {
     const picture = drawn("after");
     expect(falls(picture.measured)).toEqual([[at(2, 0, 24), 64, 18]]);
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(picture.labels).toEqual([
-      { at: at(2, 12, 30), percent: 100, lines: ["week used up", "about 12:30 PM"] },
+      { at: at(2, 12, 30), percent: 100, lines: ["week used up", "11:55 AM to 1 PM"] },
       { at: at(2, 0, 24), percent: 18, lines: ["reset used", "12:24 AM"] },
     ]);
   });
@@ -81,7 +84,8 @@ describe("the picture of the week", () => {
   test("the pause and today's limit are labelled while paused", () => {
     expect(drawn("paused").labels).toEqual([
       { at: at(2, 16, 10), percent: 39, lines: ["paused", "to 4:10 PM"] },
-      { at: at(2, 23, 0), percent: 45, lines: ["today's limit", "about 11:00 PM"] },
+      // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
+      { at: at(2, 23, 0), percent: 45, lines: ["today's limit", "10:30 PM to 11:30 PM"] },
     ]);
   });
 
@@ -150,10 +154,18 @@ describe("text and picture agree", () => {
       expect(label?.lines[0]).toContain(share);
       return;
     }
-    if (view.point.wide) return;
-    const time = clockTime(view.point.at, clock);
-    expect(`${view.verdict} ${view.sub}`).toContain(time);
-    expect(label?.lines.join(" ")).toContain(time);
+    if (view.point.kind !== "runs-out") {
+      const time = clockTime(view.point.at, clock);
+      expect(`${view.verdict} ${view.sub}`).toContain(time);
+      expect(label?.lines.join(" ")).toContain(time);
+      return;
+    }
+    // Updating test expectation: text and picture now both say the range, not its middle.
+    const { range } = view.point;
+    const said = `${view.verdict} ${view.sub}`;
+    expect(said).toContain(clockTime(range.earliest, clock));
+    expect(said).toContain(clockTime(range.latest, clock));
+    expect(label?.lines[1]).toBe(pictureTime(range, clock));
   });
 });
 

@@ -89,6 +89,8 @@ import {
   resetStrategy,
   type ResetStrategy,
 } from "@minsky/domain/capacity/reset-strategy";
+import { planInForce, type StoredPacePlan } from "@minsky/domain/capacity/pace-plan";
+import { createFilePacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
 import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
 import {
   fileResetOfferLookup,
@@ -157,6 +159,12 @@ export interface RecommendCommandDeps {
    * Optional: without it the response carries no promotions block. Null = unreadable.
    */
   readonly promotions?: (accountBinding: string) => Promise<readonly PromotionEvent[] | null>;
+  /**
+   * The pace plans recorded for one account, named by its derived binding token (mt#6285): the
+   * same record `capacity pace` and the Conductor page read. Optional: without it the response
+   * names no plan.
+   */
+  readonly pacePlans?: (accountBinding: string) => Promise<readonly StoredPacePlan[]>;
   /**
    * The stored reading of one account's unused limit resets, named by its derived binding token.
    * Optional: without it the response carries no resetOffers block. The block is context for the
@@ -503,6 +511,41 @@ const promotionBlock = ({ accountBinding, view }: AccountPromotions): object =>
     : { accountBinding, status: "read", ...view };
 
 /**
+ * The pace plan in force for the Claude account (mt#6285), read from the same record the pace
+ * read and the Conductor page use, so this advice and the page cannot name different strategies.
+ * It only names the plan: the ranking and its wording do not change with it. Undefined only when
+ * this process reads no plans. The plans are kept per account, so when Claude was not assessed
+ * there is no account to read them for and the plan is unavailable, like a record that fails.
+ */
+async function paceBasis(
+  deps: RecommendCommandDeps,
+  gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
+  assessedAt: number
+): Promise<object | undefined> {
+  if (deps.pacePlans === undefined) return undefined;
+  const claude = gathered.find((g) => g.handle === CLAUDE);
+  if (claude === undefined) return { state: "unavailable" };
+  try {
+    const binding = accountBindingFor(claude.provider, claude.value.snapshot.accountRef);
+    const inForce = planInForce(await deps.pacePlans(binding), assessedAt);
+    if (inForce === null) return { state: "none" };
+    const { plan, recordedAt } = inForce.stored;
+    return {
+      state: inForce.state,
+      name: plan.name,
+      strategy: plan.strategy,
+      ask: plan.ask,
+      setBy: plan.setBy,
+      chosenAt: plan.chosenAt,
+      recordedAt,
+    };
+  } catch {
+    // intentional-swallow: store errors can carry paths; the plan is reported as unavailable
+    return { state: "unavailable" };
+  }
+}
+
+/**
  * The stored reading of the Claude account's unused limit resets, with its age. Read by the
  * account's own derived binding; a store that fails is reported as `unavailable` and the
  * recommendation is still served. Undefined without a store or an assessed Claude account.
@@ -784,6 +827,8 @@ async function adviseFromLocal(
     }
   }
 
+  // Read before any answer is built, so every answer of an assessment names the plan.
+  const pacePlan = await paceBasis(deps, gathered, assessedAt);
   const pin = input.pin;
   if (pin !== undefined && unassessed.some((u) => u.account === pin.account)) {
     return {
@@ -794,6 +839,7 @@ async function adviseFromLocal(
         unassessed,
         explanation:
           "The pinned account's client could not be assessed; no other account is substituted.",
+        ...(pacePlan === undefined ? {} : { pacePlan }),
       },
       options: null,
     };
@@ -858,6 +904,7 @@ async function adviseFromLocal(
   const withPromotions = <T extends object>(r: T) => ({
     ...(blocks === undefined ? r : { ...r, promotions: blocks }),
     ...(resetOffers === undefined ? {} : { resetOffers }),
+    ...(pacePlan === undefined ? {} : { pacePlan }),
   });
   if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
   const result = withWaitCommand(withResetHint(explainResetBacked(built, usual), strategy));
@@ -891,6 +938,8 @@ export const liveRecommendDeps = (): RecommendCommandDeps => {
     capture: liveCaptureDeps(),
     promotions: (accountBinding) =>
       createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
+    pacePlans: (accountBinding) =>
+      createFilePacePlanStore(defaultCapacityStateDir()).history(accountBinding),
   };
 };
 

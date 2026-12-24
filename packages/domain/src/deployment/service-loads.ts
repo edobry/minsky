@@ -100,6 +100,10 @@ export const COMPUTED_LOADS: Readonly<Record<string, ComputedLoad>> = {
     places: 2,
     why: "only clears the list of modules already loaded, so that a compile reads them again",
   },
+  "packages/domain/src/compile/run-checkout-compile.ts": {
+    places: 1,
+    why: "names the folder the command line runs from, to ask whether it is installed; loads no file",
+  },
   "packages/domain/src/compile/targets/agent-target.ts": { places: 1, why: NOT_OWN_CODE },
   "packages/domain/src/compile/targets/claude-skills.ts": { places: 1, why: NOT_OWN_CODE },
   "packages/domain/src/compile/targets/cursor-rules-ts.ts": { places: 1, why: NOT_OWN_CODE },

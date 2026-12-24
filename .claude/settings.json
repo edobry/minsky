@@ -144,15 +144,48 @@
         ]
       },
       {
-        "_comment": "mt#6354: the two other tools that run a shell command. Bash and session_exec reach the dispatcher through the block above; naming them here too would run it twice.",
+        "_comment": "mt#6357: the two other tools that run a shell command, with the same command hooks as Bash and session_exec above. Those two are not named here: they would run every hook twice. The dispatcher timeout is derived, see registry.test.ts.",
         "matcher": "^(?:mcp__terminal__run_in_terminal|Monitor)$",
         "hooks": [
           {
             "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts",
+            "onFailure": "block",
+            "timeout": 30,
+            "statusMessage": "Checking for subagent bypass-merge..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/gate-walk-provenance.ts",
+            "timeout": 15,
+            "statusMessage": "Recording whether this task was ever gated..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-checks-on-bypass-merge.ts",
+            "onFailure": "block",
+            "timeout": 30,
+            "statusMessage": "Checking required CI status before bypass-merge..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-git-gh-cli.ts",
+            "timeout": 30,
+            "statusMessage": "Checking for git/gh CLI..."
+          },
+          {
+            "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
             "onFailure": "block",
-            "timeout": 7,
-            "statusMessage": "Checking for a command that deletes the live cluster..."
+            "timeout": 44,
+            "statusMessage": "Running guard dispatcher (PreToolUse)..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts",
+            "onFailure": "block",
+            "timeout": 15,
+            "statusMessage": "Checking for coupled out-of-band steps in PR body..."
           }
         ]
       },

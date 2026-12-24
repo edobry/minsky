@@ -181,6 +181,15 @@ describe("defaultBranchCheck", () => {
     expect(diagnostic.message).toContain("not on github.com");
   });
 
+  // Updating the behaviour (mt#6362): an alias was "not on github.com" and is now read, because
+  // the address does not say which host it is.
+  test("an SSH host alias is read: its host cannot be known", async () => {
+    const { deps, asked } = reading(readWith(PROTECTED), `git@github-work:${REPO}.git`);
+    const diagnostic = await defaultBranchCheck(input(), deps, REPO);
+    expect(asked).toEqual([{ repo: REPO, token: TOKEN }]);
+    expect(diagnostic.status).toBe("pass");
+  });
+
   test("the token is in no diagnostic", async () => {
     for (const read of [readWith(null), readWith(PROTECTED), REFUSED]) {
       const diagnostic = await defaultBranchCheck(input(), reading(read).deps, REPO);

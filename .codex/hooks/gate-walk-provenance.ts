@@ -91,7 +91,7 @@
 // @see .minsky/hooks/enumeration-scope-check.ts — the sibling at `pr` (scope, not existence)
 // @see scripts/replay-gate-walk-provenance.ts — the SC8 measurement
 
-import { findRepoRoot, readInput } from "./types";
+import { findRepoRoot, readInput, runsShellCommand } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit } from "./merge-gate-fire-log";
@@ -293,7 +293,7 @@ export function isOverridden(env: NodeJS.ProcessEnv = process.env): boolean {
 
 /**
  * The `gh api PUT .../pulls/<N>/merge` bypass path, matched the same way its five
- * siblings on the `Bash|mcp__minsky__session_exec` matcher already match it
+ * siblings on the shell matcher already match it
  * (`block-subagent-bypass-merge.ts`, `require-checks-on-bypass-merge.ts`,
  * `block-out-of-band-merge.ts`).
  *
@@ -559,12 +559,12 @@ if (import.meta.main) {
 
     // This guard is registered at BOTH merge surfaces: the `session_pr_merge`
     // tool and the `gh api PUT .../pulls/N/merge` bypass on
-    // `Bash|mcp__minsky__session_exec`. On the shell matcher almost every call
+    // every shell tool (`SHELL_COMMAND_TOOL_NAMES`). On the shell matcher almost every call
     // is not a merge, so bail before touching the database — and WITHOUT a
     // calibration record, since "not a merge" is not a merge outcome and one
     // record per shell command would bury the signal.
     const toolName = input.tool_name ?? "";
-    if (toolName === "Bash" || toolName === "mcp__minsky__session_exec") {
+    if (runsShellCommand(toolName)) {
       const command = input.tool_input?.["command"];
       if (typeof command !== "string" || bypassMergePrNumber(command) === null) {
         exitWith("allow");
