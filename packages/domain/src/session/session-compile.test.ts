@@ -38,7 +38,8 @@ import type { SessionStartParameters } from "../schemas";
 import { FakeTaskService } from "../tasks/fake-task-service";
 import type { WorkspaceUtilsInterface } from "../workspace";
 import { FakeSessionProvider } from "./fake-session-provider";
-import { MassDeletionGuardError, isMergeInProgress, sessionCommit } from "./session-commands";
+import { isMergeInProgress, sessionCommit } from "./session-commands";
+import { MassDeletionGuardError } from "./mass-deletion-gate";
 import {
   refreshDependenciesIfLockfileChanged,
   updateSessionImpl,

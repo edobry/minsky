@@ -11,10 +11,11 @@
 
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import matter from "gray-matter";
+import { log } from "@minsky/shared/logger";
 import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { conversationIdFromAgentId, parseAgentId } from "../agent-identity/format";
 import { parseGlobsField } from "../rules/glob-matcher";
+import { FrontMatterRefusedError, parseFrontMatter } from "../text/front-matter";
 import { createRenewalSignals, type RenewedAt } from "./scoped-rule-renewal";
 import { createFileShownStore } from "./scoped-rule-shown-store";
 
@@ -173,6 +174,8 @@ export interface ScopedRuleDeliveryDeps {
    * absent folder delivers nothing, as in a project without rules.
    */
   generateRules?: (sessionDir: string) => Promise<CompileResult>;
+  /** Where a rule file refused for its front matter is named. The error log by default. */
+  reportRefused?: (message: string) => void;
 }
 
 export interface ScopedRuleDelivery {
@@ -357,8 +360,10 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     const rules: LoadedRule[] = [];
     for (const file of names) {
       try {
-        // The options object turns off gray-matter's content cache (see scoped-rules.ts).
-        const parsed = matter(deps.loader.readRuleFile(sessionDir, file), {});
+        const parsed = parseFrontMatter(
+          deps.loader.readRuleFile(sessionDir, file),
+          `${sessionDir}/${RULES_DIR}/${file}`
+        );
         const patterns = parseGlobsField(parsed.data["paths"]);
         if (patterns.length === 0) continue;
         rules.push({
@@ -368,8 +373,12 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
           globs: patterns.map((pattern) => new Bun.Glob(pattern)),
           body: parsed.content.trim(),
         });
-      } catch {
-        // intentional-swallow: one unreadable rule must not cost the others, or the read
+      } catch (error) {
+        // intentional-swallow: one unreadable rule must not cost the others, or the read;
+        // a refused one is named all the same
+        if (error instanceof FrontMatterRefusedError) {
+          (deps.reportRefused ?? ((message) => log.error(message)))(error.message);
+        }
       }
     }
     // A workspace's rules are of use for five seconds: without this a server that

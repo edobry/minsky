@@ -38,7 +38,7 @@
 import { safeShellQuote } from "@minsky/shared/exec";
 import type { GitServiceInterface } from "./types";
 
-type GitRunner = Pick<GitServiceInterface, "execInRepository">;
+export type GitRunner = Pick<GitServiceInterface, "execInRepository">;
 
 export interface DeletingCommit {
   hash: string;
@@ -94,7 +94,10 @@ const resolveCommit = (gitService: GitRunner, workdir: string, revision: string)
   );
 
 /** The commit the push is compared with (see the module comment), `null` for a root commit. */
-async function findPushedBase(gitService: GitRunner, workdir: string): Promise<string | null> {
+export async function findPushedBase(
+  gitService: GitRunner,
+  workdir: string
+): Promise<string | null> {
   const branch = await findCommit(gitService, workdir, "git symbolic-ref --short -q HEAD");
   if (branch) {
     const base = await mergeBase(gitService, workdir, `refs/remotes/origin/${branch}`, HEAD);
@@ -136,7 +139,7 @@ async function findMainInHead(gitService: GitRunner, workdir: string): Promise<s
   return null;
 }
 
-async function changedPaths(
+export async function changedPaths(
   gitService: GitRunner,
   workdir: string,
   options: string,

@@ -13,7 +13,11 @@
 
 import { join, dirname } from "path";
 import realFs from "fs/promises";
-import matter from "gray-matter";
+import {
+  FrontMatterRefusedError,
+  parseFrontMatter,
+  stringifyFrontMatter,
+} from "../../text/front-matter";
 import { skillDefinitionSchema } from "../../definitions/schemas";
 import type { SkillDefinition } from "../../definitions/types";
 import { log } from "../../utils/logger";
@@ -137,11 +141,11 @@ export function buildSkillMd(skill: SkillDefinition): string {
   }
 
   // Ensure a blank line between frontmatter closing delimiter and content body.
-  // gray-matter.stringify places content immediately after "---\n" unless the
+  // The stringifier places content immediately after "---\n" unless the
   // content starts with "\n". Hand-authored SKILL.md files always have this
   // blank line, so we normalise here for stable output.
   const body = skill.content.startsWith("\n") ? skill.content : `\n${skill.content}`;
-  const compiled = matter.stringify(body, frontmatterData);
+  const compiled = stringifyFrontMatter(body, frontmatterData, `skill "${skill.name}"`);
   // Inject the generation banner as a YAML line-comment on line 2 (immediately
   // after the opening `---`). Line 1 must stay the `---` frontmatter opener, so
   // the banner can't go on line 1 the way it does for CLAUDE.md/AGENTS.md. This
@@ -273,10 +277,11 @@ function extractSkillDefinitionFromMd(
   let fm: Record<string, unknown>;
   let body: string;
   try {
-    const parsed = matter(raw);
+    const parsed = parseFrontMatter(raw, sourcePath);
     fm = parsed.data as Record<string, unknown>;
     body = parsed.content;
   } catch (error) {
+    if (error instanceof FrontMatterRefusedError) throw error;
     const reason = error instanceof Error ? error.message : String(error);
     return { error: `Failed to parse markdown frontmatter at ${sourcePath}: ${reason}` };
   }
@@ -338,8 +343,9 @@ async function collectSkillListingEntries(
   const entries: SkillListingEntry[] = [];
   for (const dirName of dirNames) {
     let raw: string;
+    const path = join(outputDir, dirName, SKILL_MD_SOURCE);
     try {
-      raw = await fs.readFile(join(outputDir, dirName, SKILL_MD_SOURCE), "utf-8");
+      raw = await fs.readFile(path, "utf-8");
     } catch {
       continue; // not a skill dir (or no SKILL.md) — charges nothing to the listing
     }
@@ -353,7 +359,7 @@ async function collectSkillListingEntries(
     );
     const owned = sourceChecks.some(Boolean);
 
-    const result = descriptionCharsFromSkillMd(raw);
+    const result = descriptionCharsFromSkillMd(raw, path);
     if ("error" in result) {
       // NOT a definition skip — this is a listing-budget read diagnostic, and the skill is
       // still compiled. Deliberately stays on `onSkip` and out of `skipReasons` (mt#3119).

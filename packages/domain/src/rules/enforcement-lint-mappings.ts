@@ -333,6 +333,16 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     )
   ),
   entry(
+    "direct-front-matter-import",
+    CUSTOM_RULE_DOC,
+    custom(
+      "no-direct-front-matter-import",
+      "error",
+      "Errors on an import of gray-matter outside the front-matter wrapper, which reads YAML only",
+      "a specifier built at run time; .mjs and .cjs files; packages that bring gray-matter in themselves"
+    )
+  ),
+  entry(
     "hand-rolled-command-params",
     CUSTOM_RULE_DOC,
     custom(

@@ -59,8 +59,9 @@ async function collectSkills(workspacePath: string): Promise<SkillListingEntry[]
     if (!dirent.isDirectory()) continue;
     const name = dirent.name;
     let raw: string;
+    const path = join(skillsDir, name, "SKILL.md");
     try {
-      raw = await readFile(join(skillsDir, name, "SKILL.md"), "utf-8");
+      raw = await readFile(path, "utf-8");
     } catch {
       continue; // not a skill dir — charges nothing to the listing
     }
@@ -79,7 +80,7 @@ async function collectSkills(workspacePath: string): Promise<SkillListingEntry[]
       })
     );
     const owned = ownedChecks.some(Boolean);
-    const result = descriptionCharsFromSkillMd(raw);
+    const result = descriptionCharsFromSkillMd(raw, path);
     if ("error" in result) {
       console.error(`WARN: ${name}: ${result.error}`);
       entries.push({ name, descriptionChars: 0, owned });

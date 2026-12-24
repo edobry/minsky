@@ -9,6 +9,7 @@ import { describe, it, expect } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { makeClaudeAgentsTarget, buildAgentMd } from "./claude-agents";
+import { parseFrontMatter } from "../../text/front-matter";
 import type { MinskyCompileFsDeps } from "../types";
 import type { AgentDefinition } from "../../definitions/types";
 import {
@@ -138,8 +139,7 @@ describe("buildAgentMd", () => {
   });
 
   it("banner does not break YAML frontmatter parsing (name/description still parse)", async () => {
-    const matter = (await import("gray-matter")).default;
-    const parsed = matter(buildAgentMd(sampleAgent));
+    const parsed = parseFrontMatter(buildAgentMd(sampleAgent), "the built agent");
     expect(parsed.data["name"]).toBe("my-agent");
     expect(parsed.data["description"]).toBe("A sample agent for testing.");
   });

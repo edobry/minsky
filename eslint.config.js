@@ -38,6 +38,7 @@ import noNodeImportInCockpitWeb from "./eslint-rules/no-node-import-in-cockpit-w
 import requireRegisteredCockpitLoop from "./eslint-rules/require-registered-cockpit-loop.js";
 import requireIsolatedServiceStart from "./eslint-rules/require-isolated-service-start.js";
 import noSilentCatch from "./eslint-rules/no-silent-catch.js";
+import noDirectFrontMatterImport from "./eslint-rules/no-direct-front-matter-import.js";
 import preferLoggableErrorSummary from "./eslint-rules/prefer-loggable-error-summary.js";
 import requireSubprocessNetworkTimeout from "./eslint-rules/require-subprocess-network-timeout.js";
 import noSpyPatching from "./eslint-rules/no-spy-patching.js";
@@ -223,6 +224,7 @@ const TSX_CUSTOM_PLUGIN = {
     "no-spy-patching": noSpyPatching,
     "no-skipped-tests": noSkippedTests,
     "no-real-time-verdict": noRealTimeVerdict,
+    "no-direct-front-matter-import": noDirectFrontMatterImport,
   },
 };
 
@@ -370,6 +372,7 @@ export default [
           "no-real-time-verdict": noRealTimeVerdict,
           "no-db-call-in-loop": noDbCallInLoop,
           "no-unguarded-bulk-upsert": noUnguardedBulkUpsert,
+          "no-direct-front-matter-import": noDirectFrontMatterImport,
         },
       },
     },
@@ -388,6 +391,9 @@ export default [
       // === VARIABLE NAMING RULES ===
       "custom/no-non-ascii-identifiers": "error", // Prevents non-ASCII characters in identifier names (enforces ensure-ascii-code-symbols rule)
       "custom/no-underscore-prefix-mismatch": "error", // Prevents underscore prefix declaration/usage mismatches
+
+      // === FRONT MATTER (mt#6372) ===
+      "custom/no-direct-front-matter-import": "error", // gray-matter can run the text it parses
 
       // === LOGGING DISCIPLINE (mt#1960) ===
       // Prevents raw `console.*` calls; route through the structured logger.
@@ -1032,6 +1038,7 @@ export default [
       custom: TSX_CUSTOM_PLUGIN,
     },
     rules: {
+      "custom/no-direct-front-matter-import": "error",
       "custom/no-raw-console": [
         "error",
         {

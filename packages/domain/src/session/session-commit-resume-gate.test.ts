@@ -13,7 +13,14 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { execSync } from "child_process";
-import { sessionCommit, MassDeletionGuardError } from "./session-commands";
+import { sessionCommit } from "./session-commands";
+import { MassDeletionGuardError } from "./mass-deletion-gate";
+import { updateSessionImpl } from "./session-update-operations";
+import { sessionPrImpl } from "./session-pr-operations";
+import { createPullRequest } from "../repository/github-pr-operations";
+import type { RepositoryBackend } from "../repository/index";
+import { MinskyError } from "../errors/index";
+import { createGitService } from "../git";
 import { DEFAULT_MASS_DELETION_THRESHOLD } from "../git/commit-deletion-stats";
 import { DESTRUCTIVE_OVERRIDE_REASON_ENV_VAR } from "../safety/destructive-override";
 import { FakeSessionProvider } from "./fake-session-provider";
@@ -24,6 +31,7 @@ const BRANCH = "task/made-up";
 const FILE_COUNT = DEFAULT_MASS_DELETION_THRESHOLD + 5;
 /** The message of every commit that the tool under test makes. */
 const COMMIT_SUBJECT = "chore: finish the merge";
+const OVERRIDE_REASON = "made-up files, removed on purpose";
 const PUSH_MAIN = "push origin main";
 const REMOVE_ALL = "rm -q made-up-*.txt";
 const MERGE_MAIN = "merge --no-ff --no-commit origin/main";
@@ -134,11 +142,8 @@ async function parkUpdateStash(repo: string): Promise<void> {
   git(repo, 'stash push -m "minsky session update"');
 }
 
-function commit(
-  repo: string,
-  extra: { overrideReason?: string; all?: boolean; noFiles?: boolean } = {}
-) {
-  const sessionProvider = new FakeSessionProvider({
+function makeSessionProvider(repo: string): FakeSessionProvider {
+  return new FakeSessionProvider({
     initialSessions: [
       {
         sessionId: SESSION_ID,
@@ -149,7 +154,16 @@ function commit(
     ],
     sessionWorkdir: repo,
   });
-  return sessionCommit({ session: SESSION_ID, message: COMMIT_SUBJECT, ...extra }, sessionProvider);
+}
+
+function commit(
+  repo: string,
+  extra: { overrideReason?: string; all?: boolean; noFiles?: boolean } = {}
+) {
+  return sessionCommit(
+    { session: SESSION_ID, message: COMMIT_SUBJECT, ...extra },
+    makeSessionProvider(repo)
+  );
 }
 
 async function errorOf(call: Promise<unknown>): Promise<unknown> {
@@ -164,6 +178,196 @@ async function errorOf(call: Promise<unknown>): Promise<unknown> {
 const remoteHead = (repo: string) =>
   git(repo, `ls-remote origin refs/heads/${BRANCH}`).slice(0, 40);
 const localHead = (repo: string) => git(repo, "rev-parse HEAD");
+
+/** A workspace update as `session_update` runs it, with its real merge and its real push. */
+async function update(repo: string): Promise<unknown> {
+  return updateSessionImpl(
+    {
+      sessionId: SESSION_ID,
+      noStash: false,
+      noPush: false,
+      force: false,
+      skipConflictCheck: false,
+      autoResolveDeleteConflicts: false,
+      dryRun: false,
+      skipIfAlreadyMerged: false,
+    },
+    {
+      gitService: createGitService(),
+      sessionDB: makeSessionProvider(repo),
+      getCurrentSession: async () => undefined,
+    }
+  );
+}
+
+/** Main changes one made-up file that the branch does not touch, and pushes that. */
+async function moveMain(repo: string): Promise<void> {
+  git(repo, "checkout main");
+  await write(repo, "on-main.txt", "from main");
+  git(repo, "add -A");
+  git(repo, 'commit -m "main moves"');
+  git(repo, PUSH_MAIN);
+  git(repo, `checkout ${BRANCH}`);
+}
+
+describe("updateSessionImpl: the mass-deletion gate before its push", () => {
+  test("a workspace update does not push a commit the gate refused", async () => {
+    const repo = await makeBranchFromMain(FILE_COUNT);
+    git(repo, `push origin ${BRANCH}`);
+    const pushedBefore = remoteHead(repo);
+    git(repo, REMOVE_ALL);
+    expect(await errorOf(commit(repo, { all: true }))).toBeInstanceOf(MassDeletionGuardError);
+    await moveMain(repo);
+
+    const refusal = await errorOf(update(repo));
+
+    expect({
+      refused: refusal instanceof MassDeletionGuardError,
+      remoteMoved: remoteHead(repo) !== pushedBefore,
+    }).toEqual({ refused: true, remoteMoved: false });
+    // The update has no override of its own, so the message names the call that has one.
+    expect((refusal as Error).message).toContain("session_commit with overrideReason");
+
+    const accepted = await commit(repo, { overrideReason: OVERRIDE_REASON });
+    expect(accepted.pushed).toBe(true);
+    expect(remoteHead(repo)).toBe(localHead(repo));
+  });
+
+  test("an ordinary update after a large cleanup on main is pushed", async () => {
+    const repo = await makeBranchFromMain(FILE_COUNT);
+    await commitOwnWork(repo);
+    git(repo, `push origin ${BRANCH}`);
+    cleanUpMain(repo, 0, FILE_COUNT);
+
+    await update(repo);
+
+    expect(git(repo, "ls-files")).not.toContain("made-up-");
+    expect(remoteHead(repo)).toBe(localHead(repo));
+  });
+});
+
+const REACHED_GITHUB = "made-up: this is where GitHub would be asked";
+
+/**
+ * A pull-request create with its real update, merge and pushes. It ends with `REACHED_GITHUB` where
+ * the pull request would be opened, which is after the last push.
+ */
+async function createPr(repo: string): Promise<unknown> {
+  const sessionDB = makeSessionProvider(repo);
+  const github = {
+    owner: "made-up",
+    repo: "made-up-repo",
+    getToken: async (): Promise<string> => {
+      throw new MinskyError(REACHED_GITHUB);
+    },
+  };
+  return sessionPrImpl(
+    {
+      sessionId: SESSION_ID,
+      title: "fix: made-up change",
+      body: "Made up",
+      debug: false,
+      noStatusUpdate: true,
+      skipConflictCheck: false,
+      autoResolveDeleteConflicts: false,
+      draft: false,
+    },
+    {
+      sessionDB,
+      gitService: createGitService(),
+      createRepositoryBackend: async () =>
+        ({
+          pr: {
+            create: (options: { sourceBranch: string; session?: string }) =>
+              createPullRequest(
+                github,
+                "fix: made-up change",
+                "Made up",
+                options.sourceBranch,
+                "main",
+                repo,
+                options.session,
+                false,
+                async () => sessionDB
+              ),
+          },
+        }) as unknown as RepositoryBackend,
+    },
+    { interface: "mcp", workingDirectory: repo }
+  );
+}
+
+describe("a commit the mass-deletion gate refused reaches the remote on no path", () => {
+  /** A pushed branch whose next commit, with `subject`, deletes `FILE_COUNT` files unpushed. */
+  async function makeRefusedDeletion(subject = COMMIT_SUBJECT) {
+    const repo = await makeBranchFromMain(FILE_COUNT);
+    git(repo, `push origin ${BRANCH}`);
+    const pushedBefore = remoteHead(repo);
+    git(repo, REMOVE_ALL);
+    git(repo, `commit -m "${subject}"`);
+    return { repo, remoteMoved: () => remoteHead(repo) !== pushedBefore };
+  }
+
+  const paths = {
+    commit: (repo: string) => commit(repo),
+    update,
+    create: createPr,
+  };
+
+  for (const mainMoves of [false, true]) {
+    for (const name of ["commit", "update", "create"] as const) {
+      test(`${name}, twice, ${mainMoves ? "after main moved" : "with main unmoved"}`, async () => {
+        const { repo, remoteMoved } = await makeRefusedDeletion();
+        if (mainMoves) await moveMain(repo);
+
+        const outcomes: Array<{ refused: boolean; moved: boolean }> = [];
+        for (let call = 1; call <= 2; call++) {
+          const error = await errorOf(paths[name](repo));
+          outcomes.push({ refused: error instanceof MassDeletionGuardError, moved: remoteMoved() });
+        }
+
+        // An update that has nothing to merge pushes nothing either, and says so without an error:
+        // on the first call when main has not moved, on the second when the first has merged it.
+        const refusedCalls = name === "update" ? [mainMoves, false] : [true, true];
+        expect(outcomes).toEqual(refusedCalls.map((refused) => ({ refused, moved: false })));
+      });
+    }
+  }
+
+  for (const subject of ["drop files already merged upstream", "drop files already in base"]) {
+    test(`create refuses although the commit is called "${subject}"`, async () => {
+      const { repo, remoteMoved } = await makeRefusedDeletion(subject);
+      await moveMain(repo);
+
+      const error = await errorOf(createPr(repo));
+
+      expect({ refused: error instanceof MassDeletionGuardError, moved: remoteMoved() }).toEqual({
+        refused: true,
+        moved: false,
+      });
+      expect((error as Error).message).toContain(subject);
+      // It comes from the update, so nothing went on to the push that create makes itself.
+      expect((error as Error).message).toStartWith("session_update:");
+    });
+  }
+
+  test("create goes on once the commit was pushed with an override reason", async () => {
+    const { repo } = await makeRefusedDeletion();
+    expect(await errorOf(createPr(repo))).toBeInstanceOf(MassDeletionGuardError);
+    await commit(repo, { overrideReason: OVERRIDE_REASON });
+
+    expect(((await errorOf(createPr(repo))) as Error).message).toContain(REACHED_GITHUB);
+  });
+
+  test("create pushes ordinary work, also after a large cleanup on main", async () => {
+    const repo = await makeBranchFromMain(FILE_COUNT);
+    await commitOwnWork(repo);
+    cleanUpMain(repo, 0, FILE_COUNT);
+
+    expect(((await errorOf(createPr(repo))) as Error).message).toContain(REACHED_GITHUB);
+    expect(remoteHead(repo)).toBe(localHead(repo));
+  });
+});
 
 describe("sessionCommit retry on a clean tree: the mass-deletion gate", () => {
   test("AT1: a merge the gate refused is not pushed by a second call", async () => {
@@ -195,7 +399,7 @@ describe("sessionCommit retry on a clean tree: the mass-deletion gate", () => {
     await startMassDeletingMerge(repo);
     await errorOf(commit(repo, { all: true }));
 
-    const result = await commit(repo, { overrideReason: "made-up files, removed on purpose" });
+    const result = await commit(repo, { overrideReason: OVERRIDE_REASON });
 
     expect(result.resumedPush).toBe(true);
     expect(result.pushed).toBe(true);
@@ -208,7 +412,7 @@ describe("sessionCommit retry on a clean tree: the mass-deletion gate", () => {
     await startMassDeletingMerge(repo);
     await errorOf(commit(repo, { all: true }));
 
-    const result = await commit(repo, { overrideReason: "made-up files, removed on purpose" });
+    const result = await commit(repo, { overrideReason: OVERRIDE_REASON });
 
     expect(result.pushed).toBe(true);
     expect(result.stashRestore).toMatchObject({
