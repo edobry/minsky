@@ -50,13 +50,22 @@ image would have to change that output first.
 `bundle-boot-smoke`, installs dependencies and builds the bundle once, then runs each check as a step
 with its own name:
 
-| Step                     | What it checks                                                                                                                                                                                                                                                                                            |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bundle-boot-smoke`      | The bundle starts and `GET /health` returns 200. A second step starts it through the installed-CLI entry point.                                                                                                                                                                                           |
-| `cold-start-hooks`       | A copy of `dist/`, away from the source, can run `minsky init` and install working hooks.                                                                                                                                                                                                                 |
-| `cold-start-cockpit-web` | The same kind of copy can serve the cockpit web app.                                                                                                                                                                                                                                                      |
-| `cold-start-migrate`     | `minsky persistence migrate --execute` works from a temp folder outside the repo: the `tasks` table is created and a second dry run reports 0 pending migrations. `scripts/verify-bootstrap-schema.ts` then compares the schema a new installation gets with that of a database that ran every migration. |
-| `npm-pack-install-smoke` | The package that would be published installs locally and globally, runs, and can migrate an empty database.                                                                                                                                                                                               |
+| Step                                            | What it checks                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bundle-boot-smoke`                             | The bundle starts and `GET /health` returns 200. A second step starts it through the installed-CLI entry point.                                                                                                                                                                                           |
+| `cold-start-hooks`                              | A copy of `dist/`, away from the source, can run `minsky init` and install working hooks.                                                                                                                                                                                                                 |
+| `cold-start-cockpit-web`                        | The same kind of copy can serve the cockpit web app.                                                                                                                                                                                                                                                      |
+| `cold-start-migrate`                            | `minsky persistence migrate --execute` works from a temp folder outside the repo: the `tasks` table is created and a second dry run reports 0 pending migrations. `scripts/verify-bootstrap-schema.ts` then compares the schema a new installation gets with that of a database that ran every migration. |
+| `npm-pack-install-smoke`                        | The package that would be published installs locally and globally, runs, and can migrate an empty database.                                                                                                                                                                                               |
+| `tasks list against the migrated test database` | `minsky tasks list` runs against the database `cold-start-migrate` prepared.                                                                                                                                                                                                                              |
+| `No cluster tool was called`                    | No step above called `kubectl`, `docker`, `minikube`, `kind`, `helm` or `flux`.                                                                                                                                                                                                                           |
+
+Other users of Minsky have no cluster, but GitHub's runners have these tools installed. So each step
+that runs Minsky puts stand-ins for them first on its own `PATH`. A stand-in records the call and
+exits 127, and `No cluster tool was called` fails on a record, also when the caller swallowed the
+error. A new step that runs Minsky needs the same `export PATH` line. The step that starts Postgres
+keeps the real Docker. The check does not see a call by absolute path, a call through a library, or
+code that no step runs.
 
 A failing check does not stop the ones after it. The job fails if any check failed or did not run, and
 the job summary lists every result by name. To see which check failed, open the job and look at its
@@ -65,7 +74,7 @@ summary or step list.
 Two of these names are also job names, and other things depend on them:
 
 - **`bundle-boot-smoke`** — the merge gate refuses a merge unless this job concluded successfully.
-  Because the job covers all five checks, a failure in any of them blocks the merge. See CLAUDE.md
+  Because the job covers every check above, a failure in any of them blocks the merge. See CLAUDE.md
   §Build & Test for how to reproduce the boot check locally.
 - **`cold-start-migrate`** — a required check on `main`. A small second job reports the result of that
   step under this name.

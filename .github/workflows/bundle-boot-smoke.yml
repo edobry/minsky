@@ -83,8 +83,9 @@ jobs:
         run: bun run build
 
       # A step and not `services:`, because a service container that fails to
-      # start ends the job before any check runs. Here it fails only the two
-      # checks that need a database. Each gets its own empty one.
+      # start ends the job before any check runs. Here it fails only the checks
+      # that need a database. The migration check and the pack check each get an
+      # empty one; `tasks list` reads the one the migration check prepared.
       #
       # pgvector image because the schema uses the `vector` type; pulled from the
       # public GHCR mirror, not Docker Hub (mt#5281). `cluster_name` marks the
@@ -121,6 +122,8 @@ jobs:
       # also when the caller swallowed the error. Give a new step that runs
       # Minsky the same `export PATH` line. The Postgres step above needs the
       # real Docker, so this is never set for the whole job.
+      # Not seen: a call by absolute path, a call through a library, code that
+      # no step runs, and work the server does after it first answers /health.
       - name: Set up stand-ins for the cluster tools
         id: stand-ins
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
