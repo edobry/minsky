@@ -11,6 +11,11 @@
  * yet" where recommend says "now". A use seen in the readings is reported, never recorded. Readings
  * that cannot be read leave what is left of a reset unknown, never the recorded count. Pure: no
  * clock and no store.
+ *
+ * The week's events are a history of their own (mt#6392): every fall before the renewal
+ * (`weekFallsSeen`), also one that `capacity recommend` no longer names because its reset was
+ * confirmed again, ran out or had its record withdrawn. What is left of a reset that counts is
+ * still judged by `resetStrategy` alone.
  */
 import {
   STOP_LINE_RULE,
@@ -26,6 +31,7 @@ import {
   type StoredPacePlan,
 } from "./pace-plan";
 import {
+  DOES_NOT_APPLY,
   known,
   unknown,
   type Known,
@@ -39,6 +45,7 @@ import {
 } from "./pace-read-types";
 import { LAST_READING_MAX_AGE_MS } from "./planning-balance";
 import {
+  earliestStart,
   evaluatePromotions,
   foldPromotions,
   type GrantView,
@@ -60,16 +67,22 @@ import {
   expectedBack,
   kindOf,
   resetUsesSeen,
+  weekFallsSeen,
   type CountingGrant,
-  type ResetUse,
+  type ResetRecord,
+  type WeekFall,
   type WeekReading,
 } from "./reset-use";
 
-const NOT_IN_PLAN = "not-in-plan";
-const NO_RESET_LEFT = "no-reset-left";
+const {
+  notInPlan: NOT_IN_PLAN,
+  noResetLeft: NO_RESET_LEFT,
+  noUseSeen: NO_USE_SEEN,
+  recordWithdrawn: RECORD_WITHDRAWN,
+} = DOES_NOT_APPLY;
 const LEVELS_UNKNOWN = "levels-or-share-unknown";
 const READINGS_UNKNOWN = "readings-unknown";
-const NO_USE_SEEN = "no-use-seen";
+const KIND_UNKNOWN = "kind-unknown";
 const RECENT_PLANS = 5;
 
 const stated = <T>(value: T | null | undefined, reason: string = NOT_IN_PLAN): Known<T> =>
@@ -177,8 +190,8 @@ export interface ResetFacts {
   readonly reset: Read<ResetInput>;
   /** Whether the reset is due now: the one rule the state and the forecast's moment follow. */
   readonly due: ResetDue;
-  /** The falls seen in this week's readings, for the events. */
-  readonly uses: readonly ResetUse[];
+  /** Every fall in this week's readings, whatever became of its reset's record: the events. */
+  readonly uses: readonly WeekFall[];
 }
 
 const reading = (scope: string, level: LevelNow, share: number | null) => ({
@@ -190,11 +203,50 @@ const reading = (scope: string, level: LevelNow, share: number | null) => ({
   share,
 });
 
+const entriesAt = (events: readonly PromotionEvent[], now: number) =>
+  foldPromotions(events.filter((e) => e.appliedAt <= now));
+
 const grantsAt = (events: readonly PromotionEvent[], now: number, nextRenewalAt: number | null) =>
-  evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= now)), {
-    now,
-    nextRenewalAt,
-  }).grants;
+  evaluatePromotions(entriesAt(events, now), { now, nextRenewalAt }).grants;
+
+/**
+ * Every recorded reset by its own terms, withdrawn and run-out ones included, the one that expires
+ * first in front: what a fall in the readings is charged to. A grant's view does not say when its
+ * record was withdrawn or first existed, so those come from the history itself.
+ */
+function recordedResets(
+  events: readonly PromotionEvent[],
+  grants: readonly GrantView[],
+  now: number
+): ResetRecord[] {
+  const entries = entriesAt(events, now);
+  return grants
+    .flatMap((g): ResetRecord[] => {
+      const kind = kindOf(g);
+      const entry = entries.get(g.id);
+      if (kind === null || entry === undefined) return [];
+      const since = Math.min(...entry.versions.map((v) => earliestStart(v.record)));
+      return [{ id: g.id, kind, since, expiresAt: g.expiresAt, withdrawnAt: entry.withdrawnAt }];
+    })
+    .sort(
+      (a, b) =>
+        a.expiresAt - b.expiresAt ||
+        Number(a.kind === "whole-week") - Number(b.kind === "whole-week") ||
+        (a.id < b.id ? -1 : 1)
+    );
+}
+
+/** The last fall of the week charged to a reset whose record has been withdrawn since. */
+function lastUseOfWithdrawn(
+  falls: readonly WeekFall[],
+  grants: readonly GrantView[]
+): { readonly fall: WeekFall; readonly grant: GrantView } | undefined {
+  for (const fall of [...falls].reverse()) {
+    const grant = grants.find((g) => g.id === fall.id && g.status === "withdrawn");
+    if (grant !== undefined) return { fall, grant };
+  }
+  return undefined;
+}
 
 const WEEK_MS = WEEK_MINUTES * 60_000;
 
@@ -284,16 +336,23 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
   const grants = grantsAt(events, now, shared?.renewsAt ?? null);
   const counting = countingGrants(grants);
   const since = countingSince(grants);
-  // A fall before the renewal is reported even when no reset is recorded to charge it to.
-  const seen =
+  // The week's history: every fall before the renewal, whatever became of the reset it is charged
+  // to. Not `resetUsesSeen`, which answers `capacity recommend` and leaves out a fall once its
+  // reset was confirmed again or withdrawn.
+  const falls =
     input.weekly === null
       ? []
-      : resetUsesSeen({ now, counting, recorded: grants, readings: input.weekly, share });
+      : weekFallsSeen({
+          now,
+          recorded: recordedResets(events, grants, now),
+          readings: input.weekly,
+          share,
+        });
   const none = (reason: string): ResetFacts => ({
     block: { state: "none", reason },
     reset: { reason },
     due: later,
-    uses: seen,
+    uses: falls,
   });
   // Exactly the readings `capacity recommend` judges by, so both name the same uses.
   const history =
@@ -315,13 +374,12 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
     // No reset counts. One that was confirmed and ran out within this week was used or missed.
     // With the shared week unread its start is unknown: it began at most a week ago.
     const lost = lostSince(grants, (shared?.renewsAt ?? now) - WEEK_MS);
-    if (lost === undefined) return none("no-reset-recorded");
     // `resetUsesSeen` drops a fall once its grant no longer counts, so the readings are asked
     // again with this reset as the one that counted. This week's are asked when the longer
     // look-back cannot be read: a fall in them is seen whatever lies before.
     const readings = input.history ?? input.weekly;
     const usedIt =
-      readings === null
+      lost === undefined || readings === null
         ? []
         : resetUsesSeen({
             now,
@@ -332,6 +390,32 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
             fallBefore: lost.expiresAt,
           }).filter((use) => use.id === lost.id);
     const lastUse = usedIt.at(-1);
+    // A withdrawn record no longer counts either, and the use of its reset is a fact all the
+    // same. Of the two, the reset that came to its end last is the one reported.
+    const withdrawn = lastUseOfWithdrawn(falls, grants);
+    const lostEndedAt = lost === undefined ? -Infinity : (lastUse?.seenAt ?? lost.expiresAt);
+    if (withdrawn !== undefined && withdrawn.fall.seenAt >= lostEndedAt) {
+      const { fall, grant } = withdrawn;
+      return {
+        block: {
+          state: "used",
+          clears: stated(kindOf(grant), KIND_UNKNOWN),
+          left: known(0),
+          leftIsMinimum: false,
+          // Not the record's expiry: a date still ahead beside "none left" would contradict it.
+          validUntil: unknown(RECORD_WITHDRAWN),
+          confirmedAt: stated(grant.confirmedShownAt, "never-confirmed"),
+          lastUsedAt: known(fall.seenAt),
+          givesBackNow: unknown(RECORD_WITHDRAWN),
+          sharedPercentAfter: unknown(RECORD_WITHDRAWN),
+          recorded: [],
+        },
+        reset: { reason: RECORD_WITHDRAWN },
+        due: later,
+        uses: falls,
+      };
+    }
+    if (lost === undefined) return none("no-reset-recorded");
     const expired = "reset-expired";
     return {
       block: {
@@ -353,7 +437,7 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
       },
       reset: { reason: expired },
       due: later,
-      uses: [...seen, ...usedIt],
+      uses: falls,
     };
   }
   // Null when the readings since the confirmation cannot be read: a use may have gone unseen, so
@@ -410,19 +494,23 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
         ? { reason: NO_RESET_LEFT }
         : { value: { clears: first.clears, expiresAt: first.expiresAt, share } },
     due,
-    uses: seen,
+    uses: falls,
   };
 }
 
-/** A fall before the renewal, as `resetUsesSeen` reports it. */
-export const resetUseEvent = (use: ResetUse): PaceEvent => ({
+/** A fall before the renewal, as `weekFallsSeen` reports it. */
+export const resetUseEvent = (fall: WeekFall): PaceEvent => ({
   type: "reset-use",
-  at: use.seenAt,
-  clears: use.kind,
-  sharedBefore: use.sharedPercent.before,
-  sharedAfter: use.sharedPercent.after,
-  fableBefore: use.fablePercent.before,
-  fableAfter: use.fablePercent.after,
-  expectedPointsBack: stated(use.expectedPointsBack, "fable-share-unknown"),
-  observedPointsBack: use.observedPointsBack,
+  at: fall.seenAt,
+  attributed: fall.id !== null,
+  clears: stated(fall.kind, KIND_UNKNOWN),
+  sharedBefore: fall.sharedPercent.before,
+  sharedAfter: fall.sharedPercent.after,
+  fableBefore: fall.fablePercent.before,
+  fableAfter: fall.fablePercent.after,
+  expectedPointsBack: stated(
+    fall.expectedPointsBack,
+    fall.kind === null ? KIND_UNKNOWN : "fable-share-unknown"
+  ),
+  observedPointsBack: fall.observedPointsBack,
 });

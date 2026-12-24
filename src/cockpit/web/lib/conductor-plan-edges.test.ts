@@ -189,7 +189,8 @@ describe("a reset used before the week that is drawn", () => {
     const earlier = {
       type: "reset-use" as const,
       at: at(-3, 5),
-      clears: "fable" as const,
+      attributed: true,
+      clears: { known: true as const, value: "fable" as const },
       sharedBefore: 70,
       sharedAfter: 30,
       fableBefore: 100,

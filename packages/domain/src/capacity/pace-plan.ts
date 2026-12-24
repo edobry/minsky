@@ -208,10 +208,18 @@ export function raisedAfter(line: PlanLine, at: number, points: number): PlanLin
 
 export interface PlanDay {
   readonly date: string;
+  /**
+   * Where the day is counted from: the end of the day before (for the first day, 24 hours before
+   * its own end), or the plan's start when the plan began inside the day.
+   */
   readonly startsAt: number;
   readonly endsAt: number;
   readonly limitPercent: number;
-  /** Today's share: the plan's daily share, else the rise from the day before. */
+  /**
+   * Today's share: the plan's daily share, else the rise to the day's limit from the level the
+   * plan states for `startsAt`: the limit of the day before, or the plan's start level on its
+   * first day and when it began inside the day.
+   */
   readonly sharePoints: number | null;
 }
 
@@ -221,9 +229,14 @@ export function planDayAt(plan: PacePlan, now: number): PlanDay | null {
   const day = plan.course[index];
   if (day === undefined) return null;
   const before = plan.course[index - 1];
-  const startsAt = before?.endsAt ?? day.endsAt - DAY_MS;
-  if (now < startsAt) return null;
-  const previous = before?.limitPercent ?? plan.startPercent;
+  const dayBegan = before?.endsAt ?? day.endsAt - DAY_MS;
+  if (now < dayBegan) return null;
+  const planBegan = plan.startsAt ?? plan.chosenAt;
+  // What came before the plan is not the plan's day: neither the use nor the level it rose from.
+  // A plan that has not begun yet leaves the day as the course states it.
+  const beganInside = planBegan > dayBegan && planBegan <= now;
+  const startsAt = beganInside ? planBegan : dayBegan;
+  const previous = beganInside ? plan.startPercent : (before?.limitPercent ?? plan.startPercent);
   return {
     date: day.date,
     startsAt,
