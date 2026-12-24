@@ -72,6 +72,24 @@ function reasonOf(verdict: ReturnType<typeof evaluateGrowthGate>): string {
   return JSON.stringify(verdict.output ?? {});
 }
 
+describe("the second ask and what follows it", () => {
+  test("gives the list at least the time the first ask had, and the merge-base lookup less", () => {
+    const limits: Array<[string, number | undefined]> = [];
+    const forge = stubForge([UNAVAILABLE, listOf(RULE_FILE)]);
+    const exec: ExecFn = (cmd, opts) => {
+      limits.push([cmd[2] ?? "", opts?.timeout]);
+      return forge.exec(cmd, opts);
+    };
+
+    evaluateGrowthGate(TARGET, { exec, measure: grown });
+
+    const lists = limits.filter(([path]) => path.endsWith("/files")).map(([, limit]) => limit);
+    expect(lists).toEqual([15000, 15000]);
+    const base = limits.find(([path]) => path.includes("/compare/"));
+    expect(base?.[1]).toBe(5000);
+  });
+});
+
 describe("file list not given, twice", () => {
   const forge = stubForge([UNAVAILABLE]);
   const verdict = evaluateGrowthGate(TARGET, { exec: forge.exec, measure: grown });
@@ -150,6 +168,22 @@ describe("fetchPrFiles says when the list is not whole", () => {
     const cut = read(answer(`${JSON.stringify([PLAIN_FILE])}\n[{"filename":`));
     expect(cut.failure).toBeDefined();
     expect(cut.files).toEqual([PLAIN_FILE]);
+  });
+
+  test("a list that is not whole carries a warning too", () => {
+    const cut = read(answer(`${JSON.stringify([PLAIN_FILE])}\n[{"filename":`));
+    expect(cut.warning).toContain("not a whole file list");
+    expect(read(answer("")).warning).toContain("not a whole file list");
+  });
+
+  test("a line that is not a page makes the list not whole", () => {
+    const page = JSON.stringify([PLAIN_FILE]);
+    for (const line of ["gh: a notice", '{"message":"Not Found"}', "  [cut"]) {
+      const result = read(answer(`${page}\n${line}\n${page}`));
+      expect(result.failure).toBeDefined();
+      expect(result.files).toEqual([PLAIN_FILE, PLAIN_FILE]);
+    }
+    expect(read(answer(`${page}\n\n${page}\n`)).failure).toBeUndefined();
   });
 
   test("one page and several pages are whole lists", () => {

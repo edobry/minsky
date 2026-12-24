@@ -241,17 +241,20 @@ function describeFailedCall(result: ExecResult): string {
   return `gh api ${how}: ${firstLine || "(no stderr)"}`;
 }
 
+/** How long one ask for a pull request's file list may take. */
+export const PR_FILES_TIMEOUT_MS = 15000;
+
 /**
  * Fetch PR files from GitHub's paginated files REST endpoint.
- * Returns `{ files: [], warning, failure }` on error. What a failed fetch means for the merge is
- * the caller's decision.
+ * When the list is not whole the result carries `warning` and `failure`, and `files` holds what
+ * could be read. What that means for the merge is the caller's decision.
  */
 export function fetchPrFiles(
   repo: string,
   prNumber: number,
   opts: FetchOpts = {}
 ): FetchPrFilesResult {
-  const { cwd, exec = execWithPath, timeout = 15000 } = opts;
+  const { cwd, exec = execWithPath, timeout = PR_FILES_TIMEOUT_MS } = opts;
   const result = exec(
     [
       "gh",
@@ -284,22 +287,26 @@ export function fetchPrFiles(
         // Fall through to line-by-line parse
       }
     }
-    let unreadPages = 0;
-    const pages = raw
-      .split("\n")
-      .filter((l) => l.trim().startsWith("["))
-      .map((l) => {
-        try {
-          return JSON.parse(l) as PrFile[];
-        } catch {
-          // intentional-swallow: counted here and reported as `failure` below
-          unreadPages++;
-          return [] as PrFile[];
-        }
-      });
+    // Every line of the output is a page. A line that is not one leaves the list not whole.
+    let unreadLines = 0;
+    const pages: PrFile[][] = [];
+    for (const line of raw.split("\n").filter((l) => l.trim() !== "")) {
+      try {
+        const page: unknown = JSON.parse(line);
+        if (Array.isArray(page)) pages.push(page as PrFile[]);
+        else unreadLines++;
+      } catch {
+        // intentional-swallow: counted here and reported as `failure` below
+        unreadLines++;
+      }
+    }
     // An empty list is printed as `[]`, so no page at all is no answer.
-    const whole = pages.length > 0 && unreadPages === 0;
-    return { files: pages.flat(), ...(whole ? {} : { failure: unreadable }) };
+    if (pages.length > 0 && unreadLines === 0) return { files: pages.flat() };
+    return {
+      files: pages.flat(),
+      warning: `fetchPrFiles: ${unreadable} for PR #${prNumber}.`,
+      failure: unreadable,
+    };
   } catch {
     return {
       files: [],
@@ -1009,6 +1016,37 @@ export interface PrContextFailure {
   ghCallCount: number;
 }
 export type PrContextResult = PrContextSuccess | PrContextFailure;
+
+/**
+ * `context` with the file list asked for once more, when the first ask did not give it.
+ * `filesFailure` stays set when the second ask did not either; the caller then decides what an
+ * unread list means for it. The warnings of the list asks are dropped: the caller says its own.
+ */
+export function retryUnreadFiles(
+  repo: string,
+  context: PrContextSuccess,
+  opts: FetchOpts = {}
+): PrContextSuccess {
+  if (!context.filesFailure) return context;
+  const retry = fetchPrFiles(repo, context.prNumber, opts);
+  return {
+    ...context,
+    files: retry.files,
+    filesFailure: retry.failure,
+    warnings: context.warnings.filter((w) => !w.startsWith("fetchPrFiles:")),
+    ghCallCount: context.ghCallCount + 1,
+  };
+}
+
+/**
+ * The limit for a second ask, in a hook that started at `startMs` and is stopped after
+ * `hookLimitMs`. A stopped hook lets the call through, so the ask gets no more than what leaves
+ * time to answer.
+ */
+export function secondAskLimitMs(startMs: number, hookLimitMs: number): number {
+  const left = hookLimitMs - (Date.now() - startMs) - 5000;
+  return Math.max(1000, Math.min(PR_FILES_TIMEOUT_MS, left));
+}
 
 /**
  * Fetch everything a merge gate typically needs about a PR — title, body,

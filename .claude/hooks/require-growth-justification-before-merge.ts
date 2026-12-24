@@ -52,12 +52,12 @@ import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-tas
 import { classifyOverride } from "./fire-log";
 import { computeFenceInternalLines } from "./markdown-sections";
 import {
-  DEFAULT_GH_TIMEOUT_MS,
+  PR_FILES_TIMEOUT_MS,
   deriveRepoFromGit,
   fetchPrContext,
-  fetchPrFiles,
   fetchMergeBaseSha,
   formatContextFailureWarnings,
+  retryUnreadFiles,
 } from "./pr-context";
 import type { ExecFn, PrFile } from "./pr-context";
 import { ALWAYS_LOADED_FILE, measureGrowth } from "./always-loaded-size";
@@ -446,6 +446,8 @@ export function judgeMeasuredGrowth(
 // From the pull request to the gate's answer
 // ---------------------------------------------------------------------------
 
+const MERGE_BASE_AFTER_SECOND_ASK_MS = 5000;
+
 /** Deny text for a pull request whose file list the gate could not read. */
 export function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string {
   return (
@@ -528,28 +530,24 @@ export function evaluateGrowthGate(
   }
 
   const { headSha, baseBranch, body: prBody } = context;
-  let { files: prFiles, warnings } = context;
 
   // An unread list holds no rule file either, so it is settled before the list is searched.
-  if (context.filesFailure) {
-    // The shorter limit keeps the worst case inside the hook's registered timeout.
-    const retry = fetchPrFiles(repo, context.prNumber, {
-      cwd: repoDir,
-      exec,
-      timeout: DEFAULT_GH_TIMEOUT_MS,
-    });
-    if (retry.failure) {
-      // A justification covers both size checks, so no file list could refuse this merge.
-      if (hasSizeBudgetJustification(prBody)) {
-        const unread =
-          `[growth-justification] Could not list the files of PR #${context.prNumber} ` +
-          `(${retry.failure}). Allowed: the body carries a Size-budget justification.`;
-        return passing([unread], "crashed");
-      }
-      return refusing(buildCouldNotLookDenyMessage(context.prNumber, retry.failure), "crashed");
+  const askedTwice = context.filesFailure !== undefined;
+  const listed = retryUnreadFiles(repo, context, {
+    cwd: repoDir,
+    exec,
+    timeout: PR_FILES_TIMEOUT_MS,
+  });
+  const { files: prFiles, warnings } = listed;
+  if (listed.filesFailure) {
+    // A justification covers both size checks, so no file list could refuse this merge.
+    if (hasSizeBudgetJustification(prBody)) {
+      const unread =
+        `[growth-justification] Could not list the files of PR #${context.prNumber} ` +
+        `(${listed.filesFailure}). Allowed: the body carries a Size-budget justification.`;
+      return passing([unread], "crashed");
     }
-    prFiles = retry.files;
-    warnings = [];
+    return refusing(buildCouldNotLookDenyMessage(context.prNumber, listed.filesFailure), "crashed");
   }
 
   // Cheap short-circuit BEFORE the size-comparison `gh` calls: a PR that
@@ -570,7 +568,12 @@ export function evaluateGrowthGate(
   // folder (./always-loaded-size), with the compiler of the checkout this gate judges. `repoDir`
   // may be a subfolder of it: the measurement looks up the top-level folder.
   // Anything that keeps the gate from a number is a refusal that says so.
-  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, { cwd: repoDir, exec });
+  // The second ask for the list took time out of the hook's limit; this lookup gives it back.
+  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, {
+    cwd: repoDir,
+    exec,
+    timeout: askedTwice ? MERGE_BASE_AFTER_SECOND_ASK_MS : undefined,
+  });
   const measurement: GrowthMeasurement = mergeBaseSha
     ? measure({ repoDir, headSha, baseSha: mergeBaseSha })
     : {
