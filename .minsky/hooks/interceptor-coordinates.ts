@@ -768,6 +768,13 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "new-repository-branch-protection",
+    {
+      ...structuralInjector,
+      note: "Reads tool-call state only (the tool's name, its arguments, and the repository address in its result), so it has no paraphrase axis.",
+    },
+  ],
+  [
     "guard-events-ingest-on-session-end",
     {
       interventions: [recordFramework],

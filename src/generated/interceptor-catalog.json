@@ -3017,6 +3017,41 @@
       "sourceFile": "negative-existence-claim-detector"
     },
     {
+      "guardName": "new-repository-branch-protection",
+      "description": "Tells the agent, in the turn that created a GitHub repository, the command that previews and applies the default-branch standard, with the new repository's name in it. It exists because a repository was created and pushed to for a day with no branch rule: the practice lived only in another repository's settings. Sees a GitHub MCP create call and a gh repo create command; never refuses, and does not see a repository made on the website or by a fork.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [
+        ".minsky/hooks/new-repository-branch-protection.ts",
+        ".minsky/rules/hook-observers.mdc"
+      ],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost"],
+      "canaryDisposition": {
+        "disposition": "canary-declared",
+        "source": "derived"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "new-repository-branch-protection"
+    },
+    {
       "guardName": "new-surface-design-pass",
       "description": "Records when a PR ADDS a user-facing render-path surface and no design skill ran in the conversation that wrote it. The judgment half of mt#2421, whose check asks whether an artifact EXISTS and returns the same answer either way on whether anyone LOOKED: PR #2942 shipped two browser screenshots, a served branch with asserted health identity, and a reproduce recipe, and the pane had no padding. The screenshots were checked against the spec's criteria, and its only aesthetic criterion was conformance-shaped, which is satisfiable by reading class names. Keys on a `Skill` tool_use rather than on self-reported diligence, because the agent authoring the spec is the agent verifying it.",
       "failureClasses": ["unfounded-claim"],

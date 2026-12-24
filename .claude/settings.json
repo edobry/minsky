@@ -574,6 +574,17 @@
         ]
       },
       {
+        "_comment": "mt#6327 a GitHub repository was just created. Observer, never blocks: after a GitHub MCP create_repository call, or a gh repo create run through Bash or session_exec, tells the agent the command that previews and applies the default-branch standard, with the new repository's name in it. Reads the tool call and its result only; no state file. Timeout 10: one bun process and one fire-log row. Override: MINSKY_HOOK_OVERRIDE=new-repository-branch-protection.",
+        "matcher": "Bash|mcp__.+__session_exec|mcp__.+__create_repository",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/new-repository-branch-protection.ts",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "_comment": "mt#5792 launch join. Stores which Agent call launched which worker, from the one event that names both. Timeout 30, as for record-subagent-invocation: a background launch writes one small local file, but a foreground launch reports after its worker has stopped, and then this hook also closes the dispatch row through that hook's 8s-bounded path.",
         "matcher": "Agent|Task",
         "hooks": [

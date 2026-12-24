@@ -764,6 +764,11 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
       "mt#6293 timer-wait observer: a PostToolUse advisory and record when a pull request wait is done with a sleep or a tiny timeout; no permission decision, fail-open (hook-observers.mdc)",
   },
   {
+    configPath: ".claude/hooks/new-repository-branch-protection.ts",
+    reason:
+      "mt#6327 new-repository observer: a PostToolUse advisory naming the command that previews and applies the default-branch standard after a repository is created; no permission decision, fail-open (hook-observers.mdc)",
+  },
+  {
     configPath: ".claude/hooks/verify-subagent-model.ts",
     reason:
       "mt#3257 subagent model-tier verification — PostToolUse observer that warns on requested-vs-resolved mismatch; no permission decision, fail-open (hook-observers.mdc)",
