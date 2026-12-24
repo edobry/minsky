@@ -30,7 +30,8 @@
 //     PASS.
 //
 // Override path: when MINSKY_SKIP_FRESHNESS=1, the hook exits before
-// writing a marker. session_commit's CAS check reads no marker and bypasses.
+// writing a marker. session_commit's CAS check reads no marker and bypasses,
+// unless an earlier call was refused: see `checkFreshnessCas`.
 
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -214,7 +215,12 @@ export interface FreshnessCasDeps {
   readMarker?: (workdir: string) => FreshnessMarkerPayload | null;
   /** The record of a refused push (defaults to `REFUSED_MARKER_FILENAME` in `.git/`). */
   refusal?: FreshnessRefusalStore;
+  /** Whether this process runs under the hook's override (defaults to reading the environment). */
+  isOverridden?: () => boolean;
 }
+
+/** `MINSKY_SKIP_FRESHNESS=1 minsky session commit`: the override as the hook's page documents it. */
+const isOverriddenByEnv = (): boolean => process.env["MINSKY_SKIP_FRESHNESS"] === "1";
 
 export interface FreshnessRefusalStore {
   read: (workdir: string) => FreshnessMarkerPayload | null;
@@ -260,9 +266,16 @@ export interface FreshnessCasResult {
  * ok=true to proceed, ok=false with a reason to abort. When the shared files
  * cannot be determined it refuses, as the hook does.
  *
- * Bypass conditions (all return ok=true):
- *   - no-marker:        no hook fired (or override active). This also ends an
- *                       earlier refusal: the override is for this push.
+ * A recorded refusal stays in force until a check passes. None of the bypasses
+ * below ends it, because none of them means that somebody decided to push: the
+ * hook also writes no marker when it ran out of time or did not find the
+ * workspace. What does end it is the hook's override in the environment of this
+ * process, together with a missing marker. The hook leaves nothing in the
+ * workspace that would tell an override it saw in ITS environment from the other
+ * two cases, so over MCP such an override does not end a refusal.
+ *
+ * Bypass conditions without a recorded refusal (all return ok=true):
+ *   - no-marker:        no hook fired (or override active).
  *   - fetch-failed:     network/auth error refreshing remote refs; we'd be
  *                       comparing against possibly-stale local copies, which
  *                       is no worse than the pre-hook baseline.
@@ -276,59 +289,59 @@ export async function checkFreshnessCas(
   const readMarker = deps.readMarker ?? readFreshnessMarker;
   const refusal = deps.refusal ?? refusalOnDisk;
   const marker = readMarker(workdir);
-  if (!marker) {
+  let refused = refusal.read(workdir);
+  if (!marker && refused && (deps.isOverridden ?? isOverriddenByEnv)()) {
     refusal.clear(workdir);
+    refused = null;
+  }
+  // The default branch got another name since: only the hook knows the new one.
+  if (marker && refused && marker.mainRef !== refused.mainRef) refused = null;
+  const from = refused ?? marker;
+  if (!from) {
     return { ok: true, bypass: "no-marker" };
   }
+  const { mainRef, sha: since } = from;
 
-  const fetched = await deps.fetchOrigin(workdir);
-  if (!fetched) {
-    return { ok: true, bypass: "fetch-failed", capturedSha: marker.sha, mainRef: marker.mainRef };
-  }
-
-  const currentSha = await deps.resolveRefSha(workdir, marker.mainRef);
-  if (currentSha === null) {
-    return {
-      ok: true,
-      bypass: "ref-unresolvable",
-      capturedSha: marker.sha,
-      mainRef: marker.mainRef,
-    };
-  }
-
-  const refused = refusal.read(workdir);
-  const since = refused?.mainRef === marker.mainRef ? refused.sha : marker.sha;
-  const compared = { capturedSha: since, currentSha, mainRef: marker.mainRef };
-
+  let currentSha: string | null = null;
   let sharedFiles: string[] = [];
   let undetermined: string | undefined;
-  if (currentSha !== since) {
-    try {
-      sharedFiles = await deps.findSharedFiles(workdir, since, currentSha);
-    } catch (error) {
-      undetermined = error instanceof Error ? error.message : String(error);
+  if (!(await deps.fetchOrigin(workdir))) {
+    if (!refused) return { ok: true, bypass: "fetch-failed", capturedSha: since, mainRef };
+    undetermined = "git fetch failed";
+  } else {
+    currentSha = await deps.resolveRefSha(workdir, mainRef);
+    if (currentSha === null) {
+      if (!refused) return { ok: true, bypass: "ref-unresolvable", capturedSha: since, mainRef };
+      undetermined = `${mainRef} does not exist here`;
+    } else if (currentSha !== since) {
+      try {
+        sharedFiles = await deps.findSharedFiles(workdir, since, currentSha);
+      } catch (error) {
+        undetermined = error instanceof Error ? error.message : String(error);
+      }
     }
   }
+  const compared = { capturedSha: since, ...(currentSha ? { currentSha } : {}), mainRef };
   if (undetermined === undefined && sharedFiles.length === 0) {
     refusal.clear(workdir);
     return { ok: true, ...compared };
   }
 
-  const recorded = refusal.write(workdir, { ...marker, sha: since });
+  const recorded = refusal.write(workdir, from);
   const named = sharedFiles.slice(0, NAMED_FILES_LIMIT).join(", ");
   const more = sharedFiles.length - NAMED_FILES_LIMIT;
   return {
     ok: false,
     reason:
-      `${marker.mainRef} advanced from ${since} to ${currentSha} after the freshness hook ` +
-      `allowed this work, and ${
+      `${
         undetermined === undefined
-          ? `its new commits change ${sharedFiles.length} file(s) that this push also sends: ` +
-            `${named}${more > 0 ? `, and ${more} more` : ""}. `
-          : `whether its new commits change a file of this push could not be determined ` +
-            `(${undetermined}). `
+          ? `${mainRef} advanced from ${since} to ${currentSha} after the freshness hook allowed ` +
+            `this work, and its new commits change ${sharedFiles.length} file(s) that this push ` +
+            `also sends: ${named}${more > 0 ? `, and ${more} more` : ""}. `
+          : `whether ${mainRef}${currentSha ? `, now ${currentSha},` : ""} has changed a file of ` +
+            `this push since ${since} could not be determined (${undetermined}). `
       }The commit is kept locally and was NOT pushed. Run session_update to merge ` +
-      `${marker.mainRef} into the branch, which also pushes it. Calling session_commit again ` +
+      `${mainRef} into the branch, which also pushes it. Calling session_commit again ` +
       `without that asks the same check.${
         recorded.ok ? "" : ` (This refusal could not be recorded: ${recorded.reason}.)`
       }`,

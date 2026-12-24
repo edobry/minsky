@@ -11,7 +11,8 @@ import { rm, writeFile, unlink } from "fs/promises";
 /* eslint-enable custom/no-real-fs-in-tests */
 import { join } from "path";
 import { execSync } from "child_process";
-import { sessionCommit, MassDeletionGuardError } from "./session-commands";
+import { sessionCommit } from "./session-commands";
+import { MassDeletionGuardError } from "./mass-deletion-gate";
 import { DEFAULT_MASS_DELETION_THRESHOLD } from "../git/commit-deletion-stats";
 import { FakeSessionProvider } from "./fake-session-provider";
 import type { SessionRecord } from "./types";

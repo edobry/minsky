@@ -5,6 +5,7 @@ import type { SessionCommandDependencies } from "./types";
 import { resolveMcpWorkingDirectory } from "./pr-shared-helpers";
 import { executeSessionPrCreate } from "./pr-create-command";
 import { executeSessionPrEdit } from "./pr-edit-command";
+import { createSessionUpdateCommand } from "./management-commands";
 import { ValidationError } from "@minsky/domain/errors/index";
 import { resolveSessionIdForCommand } from "@minsky/domain/session/session-context-resolver";
 
@@ -104,9 +105,27 @@ describe("a task with several sessions", () => {
     return { error, reached };
   }
 
+  /** The real command: the first thing it does with the chosen session is to read its record. */
+  async function update(params: { sessionId?: string; task?: string }, from = deps) {
+    const REACHED = "made-up: the update reads the session";
+    const sessionProvider = {
+      ...from.sessionProvider,
+      getSession: async () => {
+        throw new Error(REACHED);
+      },
+    };
+    const command = createSessionUpdateCommand(
+      async () => ({ ...from, sessionProvider }) as unknown as SessionCommandDependencies
+    );
+    const error = await errorOf(command.execute(params, mcpContext));
+    const reached = error instanceof Error && error.message.includes(REACHED);
+    return { error: reached ? undefined : error, reached };
+  }
+
   for (const [name, run] of [
     ["create", create],
     ["edit", edit],
+    ["update", update],
   ] as const) {
     test(`AT3: ${name} refuses it with the message of the commit tool`, async () => {
       const { error, reached } = await run({ task: TASK });

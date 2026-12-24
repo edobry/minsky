@@ -17,6 +17,7 @@ import {
   markerPath,
   readFreshnessMarker,
   writeFreshnessMarker,
+  type FreshnessCasDeps,
   type FreshnessMarkerPayload,
   type FreshnessRefusalStore,
 } from "./freshness-marker";
@@ -418,6 +419,44 @@ describe("checkFreshnessCas", () => {
     expect(result.ok).toBe(false);
     expect(result.reason).toContain("could not be determined");
     expect(result.reason).toContain("made-up git failure");
+  });
+
+  describe("with a recorded refusal and no marker", () => {
+    const REFUSED = { ...FIXTURE_PAYLOAD, sha: FIXTURE_SHA_A };
+    const check = (refusal: FreshnessRefusalStore, overrides: Partial<FreshnessCasDeps> = {}) =>
+      checkFreshnessCas(FAKE_DIR, {
+        readMarker: () => null,
+        fetchOrigin: async () => true,
+        resolveRefSha: async () => FIXTURE_SHA_B,
+        findSharedFiles: async () => ["shared.txt"],
+        isOverridden: () => false,
+        refusal,
+        ...overrides,
+      });
+
+    test("the refusal stays in force when the hook did not run", async () => {
+      const refusal = refusalInMemory(REFUSED);
+      const result = await check(refusal);
+      expect(result.ok).toBe(false);
+      expect(result.capturedSha).toBe(FIXTURE_SHA_A);
+      expect(refusal.read(FAKE_DIR)).toEqual(REFUSED);
+    });
+
+    test("the override ends it", async () => {
+      const refusal = refusalInMemory(REFUSED);
+      expect(await check(refusal, { isOverridden: () => true })).toEqual({
+        ok: true,
+        bypass: "no-marker",
+      });
+      expect(refusal.read(FAKE_DIR)).toBeNull();
+    });
+
+    test("neither a failed fetch nor a missing ref ends it", async () => {
+      const refusal = refusalInMemory(REFUSED);
+      expect((await check(refusal, { fetchOrigin: async () => false })).ok).toBe(false);
+      expect((await check(refusal, { resolveRefSha: async () => null })).ok).toBe(false);
+      expect(refusal.read(FAKE_DIR)).toEqual(REFUSED);
+    });
   });
 
   test("after a refusal a new marker is compared from the refused SHA, until a check passes", async () => {

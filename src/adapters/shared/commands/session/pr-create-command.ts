@@ -19,6 +19,7 @@ import {
 import { GitHubApiError } from "@minsky/domain/repository/index";
 import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
 import { mcpStructuredError } from "@minsky/domain/errors/mcp-structured-errors";
+import { MassDeletionGuardError } from "@minsky/domain/session/mass-deletion-gate";
 import { log } from "@minsky/shared/logger";
 import { type SessionCommandDependencies, type LazySessionDeps } from "./types";
 import { assertTaskNamesOneSession, resolveMcpWorkingDirectory } from "./pr-shared-helpers";
@@ -240,6 +241,9 @@ export function buildDebugDetail(error: unknown): string | null {
  * pins that `debug` actually changes the output).
  */
 export function handlePrError(error: unknown, params: SessionPrCreateParams): Error {
+  // By its type, before the branches below look at the text: its message quotes commit subjects.
+  if (error instanceof MassDeletionGuardError) return error;
+
   const errorMessage = getErrorMessage(error);
   // mt#3169: the message text advises `--debug` twice, but `debug` was passed
   // into the domain call and never read by anything on this path — an

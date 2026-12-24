@@ -4,7 +4,7 @@
  * Real temporary repositories with a bare `origin`: the check reads git's own diffs. The hook's part
  * is played by `hookAllows`, which writes the marker with the function the hook itself uses.
  */
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 /* eslint-disable custom/no-real-fs-in-tests -- real git repositories are the thing under test */
 import { mkdtemp, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
@@ -18,13 +18,28 @@ import { makeTmpCleanGitRepo } from "./test-utils/git-repo-fixtures";
 const SESSION_ID = "freshness-session";
 const BRANCH = "task/made-up";
 const MAIN_REF = "origin/main";
+const OVERRIDE = "MINSKY_SKIP_FRESHNESS";
 const SHARED = "shared.txt";
 const OWN = "own.txt";
 const UNRELATED = "unrelated.txt";
 const BRANCH_TEXT = "from the branch\n";
 
 const tmpDirs: string[] = [];
+let ambientOverride: string | undefined;
+
+function setOverride(value: string | undefined): void {
+  if (value === undefined) delete process.env[OVERRIDE];
+  else process.env[OVERRIDE] = value;
+}
+
+// The tests also run in the pre-push hook of a commit that was itself made under the override.
+beforeAll(() => {
+  ambientOverride = process.env[OVERRIDE];
+  setOverride(undefined);
+});
+
 afterAll(async () => {
+  setOverride(ambientOverride);
   for (const dir of tmpDirs) await rm(dir, { recursive: true, force: true });
 });
 
@@ -171,12 +186,38 @@ describe("sessionCommit when main moved after the freshness hook", () => {
     expect(remoteIsAtHead(repo)).toBe(true);
   });
 
-  test("without a marker (the hook's override) the refused commit is pushed", async () => {
+  // Was: a missing marker alone pushed it. The hook also writes none when it ran out of time.
+  test("a hook that did not run (no marker) does not end a refusal", async () => {
     const { repo } = await makeRefusedCommit();
 
-    const { result } = await commit(repo);
+    for (let call = 2; call <= 3; call++) {
+      const { error } = await commit(repo);
+      expect(error).toBeInstanceOf(FreshnessCasError);
+      expect((error as Error).message).toContain(SHARED);
+    }
+    expect(remoteIsAtHead(repo)).toBe(false);
 
-    expect(result?.pushed).toBe(true);
+    git(repo, `merge -X ours --no-edit ${MAIN_REF}`);
+    expect((await commit(repo)).result?.pushed).toBe(true);
+  });
+
+  test("the hook's override in the tool's environment ends a refusal", async () => {
+    const { repo } = await makeRefusedCommit();
+    setOverride("1");
+    try {
+      expect((await commit(repo)).result?.pushed).toBe(true);
+    } finally {
+      setOverride(undefined);
+    }
+    expect(remoteIsAtHead(repo)).toBe(true);
+  });
+
+  test("without a marker and without a refusal the check is skipped", async () => {
+    const repo = await makeRepo();
+    await moveMain(repo, SHARED);
+    await write(repo, SHARED, BRANCH_TEXT);
+
+    expect((await commit(repo)).result?.pushed).toBe(true);
   });
 
   test("a file that only a merge of main brought does not count as a file of the push", async () => {

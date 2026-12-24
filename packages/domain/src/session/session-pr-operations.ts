@@ -20,6 +20,7 @@ import {
 
 import { type RepositoryBackend } from "../repository/index";
 import { assertSessionMutable } from "./session-mutability";
+import { MassDeletionGuardError } from "./mass-deletion-gate";
 import type { PersistenceProvider, SqlCapablePersistenceProvider } from "../persistence/types";
 import { ProvenanceService, computePreliminaryTier } from "../provenance/provenance-service";
 import { emitSystemEventFromProvider } from "../events/emit-best-effort";
@@ -406,6 +407,8 @@ export async function sessionPrImpl(
     for (const line of describeCompileOutcome(compile)) log.cli(line);
     log.cli("✅ Session updated successfully");
   } catch (error) {
+    // Before any look at the text: this message quotes commit subjects and file names.
+    if (error instanceof MassDeletionGuardError) throw error;
     const errorMessage = getErrorMessage(error);
 
     // Enhanced error handling for common conflict scenarios
@@ -567,7 +570,10 @@ export async function sessionPrImpl(
       ...(compile ? { compile } : {}),
     };
   } catch (error) {
-    const failure = new MinskyError(`Failed to create pull request: ${getErrorMessage(error)}`);
+    const failure =
+      error instanceof MassDeletionGuardError
+        ? error
+        : new MinskyError(`Failed to create pull request: ${getErrorMessage(error)}`);
     // The result that would have carried the compile's outcome is not coming: say it here.
     addCompileOutcomeToError(failure, compile);
     throw failure;

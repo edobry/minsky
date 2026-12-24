@@ -20,6 +20,7 @@ import {
 import { handleOctokitError } from "@minsky/domain/repository/github-error-handler";
 import { GitHubApiError } from "@minsky/domain/repository/index";
 import { ValidationError } from "@minsky/domain/errors/index";
+import { MassDeletionGuardError } from "@minsky/domain/session/mass-deletion-gate";
 import type { CommandExecutionContext } from "../../command-registry";
 import type { SessionProviderInterface } from "@minsky/domain/session/types";
 import type { SessionCommandDependencies } from "./types";
@@ -194,6 +195,17 @@ describe("Session PR Create Command - Task Parameter Bug Fix", () => {
       }
       throw new Error("expected handleOctokitError to throw");
     }
+
+    test("a refusal of the mass-deletion gate is returned as it is, whatever its text says", () => {
+      // The message quotes commit subjects, and the branches of `handlePrError` look for such words.
+      const refusal = new MassDeletionGuardError(
+        'Deleted by unpushed commit(s): abc1234 "drop conflict and authentication files" (105 file(s))',
+        105,
+        100,
+        []
+      );
+      expect(handlePrError(refusal, BASE_PARAMS)).toBe(refusal);
+    });
 
     test("AT1: handleOctokitError preserves the original error as `cause`", () => {
       // The precondition for everything below: without this the payload is gone

@@ -24,16 +24,7 @@ import {
 } from "../git/push-operations";
 import { checkFreshnessCas, cleanupFreshnessMarker } from "./freshness-marker";
 import { findFilesSharedWithMain } from "../git/push-overlap";
-import {
-  computePushDeletionStats,
-  type DeletingCommit,
-  DEFAULT_MASS_DELETION_THRESHOLD,
-} from "../git/commit-deletion-stats";
-import {
-  resolveDestructiveOverride,
-  isValidDestructiveOverride,
-  recordDestructiveOverride,
-} from "../safety/destructive-override";
+import { assertDeletionAllowedForPush } from "./mass-deletion-gate";
 import {
   reportParkedUpdateStash,
   restoreUpdateStashAfterCommit,
@@ -112,29 +103,6 @@ export class SessionCommitPhaseTimeoutError extends MinskyError {
     message: string,
     public readonly phase: "commit" | "push",
     public readonly timeoutMs: number
-  ) {
-    super(message);
-  }
-}
-
-/**
- * Thrown when `sessionCommit`'s mass-deletion sanity gate (mt#3021 SC3)
- * refuses to push a commit whose staged delta deleted more than
- * `DEFAULT_MASS_DELETION_THRESHOLD` tracked files, absent a valid
- * destructive-override reason. The underlying commit has already landed
- * LOCALLY at this point (see this file's `sessionCommit` — the gate runs
- * after commit, before push, per the mt#3021 spec's "placement: push time,
- * not commit time" design decision) — it is NOT pushed, and per that same
- * design decision a local un-pushed commit is cheap to recover (amend /
- * reset / redo), so refusing here does not lose work.
- */
-export class MassDeletionGuardError extends MinskyError {
-  readonly code: "MASS_DELETION_GUARD_TRIPPED" = "MASS_DELETION_GUARD_TRIPPED";
-  constructor(
-    message: string,
-    public readonly deletionCount: number,
-    public readonly threshold: number,
-    public readonly sampleDeletedPaths: string[]
   ) {
     super(message);
   }
@@ -694,76 +662,6 @@ async function assertFreshForPush(
   );
 }
 
-const NAMED_COMMITS_LIMIT = 5;
-
-/** Names the unpushed commits behind a refusal: the newest one may not be among them. */
-function describeDeletingCommits(commits: DeletingCommit[]): string {
-  if (commits.length === 0) return "";
-  const named = commits
-    .slice(0, NAMED_COMMITS_LIMIT)
-    .map(({ hash, subject, deletionCount }) => `${hash} "${subject}" (${deletionCount} file(s))`);
-  const more = commits.length - named.length;
-  return `Deleted by unpushed commit(s): ${named.join(", ")}${more > 0 ? `, and ${more} more` : ""}. `;
-}
-
-/**
- * The mass-deletion gate (mt#3021): refuses a push that would delete more than
- * `DEFAULT_MASS_DELETION_THRESHOLD` files, unless an override reason is given, which is then
- * recorded. Asked before every push `sessionCommit` makes, and about every commit that push would
- * send, so that a second call cannot push what the first one refused: neither on a clean tree
- * (mt#6360) nor with one more commit (mt#6371). A workspace update asks it as well before it
- * pushes (mt#6363); it takes no `overrideReason`, so its refusal names the call that does.
- */
-export async function assertDeletionAllowedForPush(
-  gitService: Pick<GitServiceInterface, "execInRepository">,
-  workdir: string,
-  context: {
-    overrideReason?: string;
-    commitHash: string;
-    persistenceProvider?: PersistenceProvider;
-    sessionId: string;
-    taskId?: string;
-    /** The operation that pushes. Default: `session_commit`. */
-    operation?: "session_commit" | "session_update";
-  }
-): Promise<void> {
-  const operation = context.operation ?? "session_commit";
-  const deletionStats = await computePushDeletionStats(gitService, workdir);
-  if (deletionStats.deletionCount <= DEFAULT_MASS_DELETION_THRESHOLD) return;
-
-  const override = resolveDestructiveOverride(context.overrideReason);
-  if (!isValidDestructiveOverride(override)) {
-    throw new MassDeletionGuardError(
-      `${operation}: staged delta deletes ${deletionStats.deletionCount} tracked file(s), ` +
-        `exceeding the mass-deletion sanity threshold (${DEFAULT_MASS_DELETION_THRESHOLD}). ` +
-        `The commit has landed LOCALLY but was NOT pushed. ` +
-        `${describeDeletingCommits(deletionStats.deletingCommits)}Sample of deleted paths: ` +
-        `${deletionStats.sampleDeletedPaths.slice(0, 10).join(", ")}` +
-        `${deletionStats.sampleDeletedPaths.length > 10 ? ", ..." : ""}. ` +
-        `If this deletion is intentional, ${
-          operation === "session_commit" ? "retry" : "call session_commit"
-        } with overrideReason set to a justification (or set MINSKY_ACK_DESTRUCTIVE).`,
-      deletionStats.deletionCount,
-      DEFAULT_MASS_DELETION_THRESHOLD,
-      deletionStats.sampleDeletedPaths
-    );
-  }
-  await recordDestructiveOverride({
-    guard: "session-commit-mass-deletion",
-    reason: override.reason,
-    details: {
-      deletionCount: deletionStats.deletionCount,
-      threshold: DEFAULT_MASS_DELETION_THRESHOLD,
-      sampleDeletedPaths: deletionStats.sampleDeletedPaths,
-      deletingCommits: deletionStats.deletingCommits.slice(0, NAMED_COMMITS_LIMIT),
-      commitHash: context.commitHash,
-    },
-    persistenceProvider: context.persistenceProvider,
-    relatedSessionId: context.sessionId,
-    relatedTaskId: context.taskId,
-  });
-}
-
 /** The part of a commit result that a push outcome decides. Only fields that are set. */
 function pushReport(
   outcome: Awaited<ReturnType<typeof pushSessionCommitWithFallback>>
@@ -900,11 +798,11 @@ export async function sessionCommit(
             tokenProvider,
             pushTimeoutMs: params.pushTimeoutMs ?? DEFAULT_PUSH_PHASE_TIMEOUT_MS,
             callSignal: params.callSignal,
-            beforePush: async (commitHash) => {
+            beforePush: async () => {
               await assertFreshForPush(createGitService(), workdir);
               await assertDeletionAllowedForPush(createGitService(), workdir, {
+                operation: "session_commit",
                 overrideReason: params.overrideReason,
-                commitHash,
                 persistenceProvider,
                 sessionId: params.session,
                 taskId: sessionRecordForFreeze?.taskId,
@@ -1050,8 +948,8 @@ export async function sessionCommit(
       // one call (nothing below this point reaches `git push` unless this
       // gate passes). `commit-deletion-stats.ts` says what is compared.
       await assertDeletionAllowedForPush(gitService, workdir, {
+        operation: "session_commit",
         overrideReason: params.overrideReason,
-        commitHash: commitResult.commitHash,
         persistenceProvider,
         sessionId: params.session,
         taskId: sessionRecordForFreeze?.taskId,
@@ -1462,8 +1360,8 @@ async function tryResumePendingPush(
     tokenProvider?: TokenProvider;
     pushTimeoutMs: number;
     callSignal?: AbortSignal;
-    /** Asked with the HEAD sha once there is something to push. A throw stops the push. */
-    beforePush: (headSha: string) => Promise<void>;
+    /** Asked once there is something to push. A throw stops the push. */
+    beforePush: () => Promise<void>;
   }
 ): Promise<PendingPush> {
   const { createGitService, pushFromParamsWithConfirmation } = await import("../git");
@@ -1538,7 +1436,7 @@ async function tryResumePendingPush(
     remoteSha,
   });
 
-  await deps.beforePush(headSha);
+  await deps.beforePush();
 
   // mt#3210: same automatic-fallback wrapper as the main sessionCommit push
   // path — retries via system keychain credentials when the App-token push

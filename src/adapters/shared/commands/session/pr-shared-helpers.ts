@@ -48,7 +48,7 @@ export function createRecordedPrReader(
 /**
  * Refuses a call that names only a `task` with several sessions, with the error `session_commit`
  * gives (`resolveSessionIdForCommand` makes both). The lookups after this take the first session
- * of a task without a word, which can open or edit the pull request of the wrong one.
+ * of a task without a word, which can update, or open the pull request of, the wrong one.
  *
  * A task without any session, and a lookup that fails, are left to those lookups: each command
  * words these cases itself.
@@ -65,7 +65,7 @@ export async function assertTaskNamesOneSession(
     });
   } catch (error) {
     if (error instanceof ValidationError) throw error;
-    log.debug("session pr: could not check how many sessions the task has", {
+    log.debug("Could not check how many sessions the task has", {
       task: params.task,
       error: getLoggableErrorSummary(error),
     });
