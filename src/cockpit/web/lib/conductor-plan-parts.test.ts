@@ -259,7 +259,7 @@ describe("what follows the verdict states nothing the page could not read", () =
     const { read, view, clock } = viewWith("tonight", "reset");
     expect(view.verdict).toBe(FABLE_RUNS_OUT);
     expect(view.sub).toBe(
-      `That is planned. After that only other models can work. Whether a reset comes next and when the week is used up are unknown: ${NOT_KNOWN}.`
+      `The plan sets that for Thu 12:30 AM, inside these times. After that only other models can work. Whether a reset comes next and when the week is used up are unknown: ${NOT_KNOWN}.`
     );
     // Which forecast holds depends on the reset, so neither is taken: no time, no band.
     expect(scenarioOf(read).empty).toEqual({ state: "unknown", reason: UNREAD });

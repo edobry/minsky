@@ -70,7 +70,8 @@ const shownMinute = (ms: number) => Math.floor(ms / MINUTE) * MINUTE;
 
 /**
  * How far the whole forecast range lies before or after the time the plan in force aims to have
- * the level used up. Null when the range is open or holds that time: no order can be said.
+ * the level used up, or that the range holds that time. Null when the range is open or the plan
+ * has no single full target for the level.
  */
 function gapToTarget(
   plan: PaceRead["plan"],
@@ -91,7 +92,7 @@ function gapToTarget(
   let order: "earlier" | "later";
   if (latest < aim) [gaps, order] = [[aim - latest, aim - earliest], "earlier"];
   else if (earliest > aim) [gaps, order] = [[earliest - aim, latest - aim], "later"];
-  else return null;
+  else return `The plan sets that for ${moment(target.at, clock)}, inside these times.`;
   const [shortest, longest] = gaps.map(duration);
   const gap = shortest === longest ? shortest : `${shortest} to ${longest}`;
   return `The plan sets that for ${moment(target.at, clock)}; at this pace it comes ${gap} ${order}.`;
