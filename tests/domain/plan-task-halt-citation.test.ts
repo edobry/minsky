@@ -73,7 +73,12 @@ describe("a principal decision pauses the gated action while the caller waits", 
       const beforeFiling = between(failure, "**Classify every blocking gap", filing);
       expect(beforeFiling).toContain("agent-actionable");
       expect(beforeFiling).toContain("operator-actionable");
-      expect(beforeFiling).toContain("file asynchronously");
+      // Was toContain("file asynchronously"): that sentence told a chat with other work only to
+      // file, and the rule has a Claude chat start the wait as well (mt#6349).
+      // No step between a failed gate and its reason may state its own condition for waiting.
+      expect(failure).not.toMatch(
+        /file asynchronously|only the\s+decision\s+remains|gates\s+all\s+remaining|keep\s+the\s+turn\s+active|renew\s+pending|blocking: true/i
+      );
       // Was toContain("blocking: true"): that fits only one of the two ways to wait, and the
       // rule says which is whose (mt#6349).
       expect(beforeFiling).toContain(reference);
@@ -94,7 +99,7 @@ describe("a principal decision pauses the gated action while the caller waits", 
       const operator = between(content, "**Any gap operator-actionable", "**Why this step");
       expect(operator).toContain(reference);
       // Was toContain("renew"): a Claude chat does not renew, it starts a command (mt#6349).
-      expect(operator).not.toContain("Keep the turn active");
+      // The conditions this step must not state are rejected in the test above.
       expect(operator).not.toContain("the turn ends on the human");
     });
   }

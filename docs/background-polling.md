@@ -350,8 +350,9 @@ whatever the reason. So a Claude chat does not hold its turn for an operator's a
 minsky tools asks wait-for-response <id> --waiter-id <receipt> --until-answered
 ```
 
-A chat that will act on the answer starts it once with `run_in_background: true`, whatever
-else it is doing, then goes on with other work, or ends its turn. The command looks at
+A Claude chat that will act on the answer starts it once, with Bash and
+`run_in_background: true`, whatever else it is doing, then goes on with other work, or ends
+its turn. The command looks at
 the Ask every 30 seconds without a time limit, and costs no model calls. It reads the
 database itself, so a restart of Minsky's server does not concern it. It ends with one of
 these, and never with the answer:
