@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PlanReading } from "./conductor-plan";
 import { planView, type PlanView } from "./conductor-plan-words";
+import { rangeFixtures } from "./conductor-plan.ranges.fixtures";
 import { fixtures, unknownFieldsFixture, type FixtureName } from "./conductor-plan.states.fixtures";
 
 const UTC = "UTC";
@@ -105,6 +106,17 @@ describe("on plan with a planned run-out tonight", () => {
       { name: "Four at full speed", text: "you, Tuesday at 9:20 PM, replaced" },
     ]);
     expect(view.planIsSet).toBe(true);
+  });
+  test("two plans that read alike each say when they were recorded", () => {
+    const { now, read } = rangeFixtures["plans-alike"];
+    expect(planView({ state: "read", read }, { now, timeZone: UTC }).plans).toEqual([
+      { name: "Full by noon", text: "you, Wednesday at 11:23 PM, recorded today at 5:50 AM" },
+      {
+        name: "Full by noon",
+        text: "you, Wednesday at 11:23 PM, recorded Wednesday at 11:24 PM, replaced",
+      },
+      { name: "Even days", text: "you, Wednesday at 11:23 PM, replaced" },
+    ]);
   });
 });
 

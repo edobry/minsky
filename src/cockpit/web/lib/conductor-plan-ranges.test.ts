@@ -51,8 +51,9 @@ describe("the two weeks' ranges overlap", () => {
   test("no order is claimed, and what follows the shared week's end is said", () => {
     expect(everything(view)).not.toContain("runs out first");
     expect(view.sub).not.toContain("only other models");
+    // Was "That is planned." before the gap to the plan's time was said in overlaps.
     expect(view.sub).toBe(
-      "That is planned. The week is used up today between 4:49 AM and 8:35 AM: both run out in these times, and which comes first can't be told. After the week is used up, nothing can work until it renews Tuesday at 2:00 AM."
+      "The plan sets that for 12:30 AM; at this pace it comes 4 h to 9 h 23 min later. The week is used up today between 4:49 AM and 8:35 AM: both run out in these times, and which comes first can't be told. After the week is used up, nothing can work until it renews Tuesday at 2:00 AM."
     );
   });
   test("the picture's labels say the same ranges", () => {
