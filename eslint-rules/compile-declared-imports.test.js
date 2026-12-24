@@ -1,6 +1,6 @@
 /**
- * The repository's lint configuration refuses an import, in a module of the compile, of a package
- * that `packages/domain/package.json` does not declare (mt#6358).
+ * The repository's lint configuration refuses an import, in a module of the domain package or one
+ * the compile loads, of a package that its `package.json` does not declare (mt#6358, mt#6369).
  *
  * Runs ESLint with `eslint.config.js` itself on made-up source text, so that dropping or narrowing
  * that block fails here.
@@ -13,6 +13,9 @@ import { dirname, join, relative, resolve } from "path";
 const REPO = join(import.meta.dir, "..");
 const COMPILE_MODULE = "packages/domain/src/compile/made-up-module.ts";
 const RULES_MODULE = "packages/domain/src/rules/made-up-module.ts";
+/** A module of the domain package that loading the compile does not load. */
+const DOMAIN_MODULE = "packages/domain/src/session/made-up-module.ts";
+const SOURCE_EXTENSIONS = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 const EXTRANEOUS = "import/no-extraneous-dependencies";
 const UNRESOLVED = "import/no-unresolved";
 /** A linter start reads the whole configuration and its resolver. */
@@ -55,6 +58,78 @@ describe("the imports of the compile's modules", () => {
     async () => {
       expect(await importRules(importOf("js-yaml"))).toEqual([]);
       expect(await importRules(importOf("gray-matter"))).toEqual([]);
+    },
+    LINT_TIMEOUT_MS
+  );
+});
+
+describe("the imports of the domain package's other modules", () => {
+  test(
+    "a package that is installed but not declared is refused",
+    async () => {
+      expect(await importRules(importOf("commander"), DOMAIN_MODULE)).toEqual([EXTRANEOUS]);
+    },
+    LINT_TIMEOUT_MS
+  );
+
+  test(
+    "a declared package is accepted",
+    async () => {
+      expect(await importRules(importOf("drizzle-orm"), DOMAIN_MODULE)).toEqual([]);
+    },
+    LINT_TIMEOUT_MS
+  );
+
+  test(
+    "a devDependency is refused as a value import and accepted as a type import",
+    async () => {
+      // A production install leaves devDependencies out.
+      expect(await importRules(importOf("express"), DOMAIN_MODULE)).toEqual([EXTRANEOUS]);
+      const typeOnly = `import type { Request } from "express";\nexport type Used = Request;\n`;
+      expect(await importRules(typeOnly, DOMAIN_MODULE)).toEqual([]);
+      // A test harness is test code under another name.
+      const harness = "packages/domain/src/session/made-up.harness.ts";
+      expect(await importRules(importOf("express"), harness)).toEqual([]);
+      expect(await importRules(importOf("commander"), harness)).toEqual([EXTRANEOUS]);
+    },
+    LINT_TIMEOUT_MS
+  );
+
+  test(
+    "a module of any source extension is held to the declarations",
+    async () => {
+      for (const extension of SOURCE_EXTENSIONS) {
+        const path = `packages/domain/src/session/made-up-module.${extension}`;
+        // A `.cjs` file may not hold an `import` statement.
+        const text =
+          extension === "cjs" ? `module.exports = require("commander");\n` : importOf("commander");
+        expect([extension, await importRules(text, path)]).toEqual([extension, [EXTRANEOUS]]);
+      }
+    },
+    LINT_TIMEOUT_MS
+  );
+
+  test(
+    "no source file of the folder, tests aside, is outside the check",
+    async () => {
+      const folder = join(REPO, "packages/domain/src");
+      const source = new Bun.Glob(`**/*.{${SOURCE_EXTENSIONS.join(",")}}`);
+      const files = [...source.scanSync({ cwd: folder, dot: true })]
+        .filter((path) => !/\.test\.[^.]+$/.test(path))
+        .map((path) => join(folder, path));
+      // A scan that found too little would pass for nothing.
+      expect(files).toContain(join(folder, "tasks.js"));
+
+      const uncovered = [];
+      for (const path of files) {
+        const config = await eslint.calculateConfigForFile(path);
+        const [severity, options] = config?.rules[RULE] ?? [];
+        const own = join(REPO, "packages/domain");
+        if (severity !== 2 || resolve(options?.packageDir?.[0] ?? "") !== own) {
+          uncovered.push(relative(REPO, path));
+        }
+      }
+      expect(uncovered).toEqual([]);
     },
     LINT_TIMEOUT_MS
   );
