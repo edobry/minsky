@@ -10,6 +10,7 @@ import {
   groupAsks,
   askSubject,
   inlineActionsFor,
+  answerModeFor,
   defaultAnswerLabels,
   consequenceSnippet,
   isStanding,
@@ -214,6 +215,25 @@ describe("inlineActionsFor", () => {
     const actions = inlineActionsFor({ kind: "quality.review", options: undefined });
     expect(actions.map((a) => a.label)).toEqual(["Approve", "Request changes"]);
     expect(actions[1]?.optionLetter).toBe("B");
+  });
+});
+
+describe("answerModeFor (mt#6344)", () => {
+  test("a question without options is answered in words unless its kind has two answers", () => {
+    expect(answerModeFor({ kind: DECIDE_KIND })).toBe("words");
+    expect(answerModeFor({ kind: "stuck.unblock", options: [] })).toBe("words");
+    expect(answerModeFor({ kind: AUTH_KIND })).toBe("default");
+    expect(answerModeFor({ kind: "quality.review", options: [] })).toBe("default");
+    expect(inlineActionsFor({ kind: DECIDE_KIND })).toEqual([]);
+  });
+
+  test("a credential request is answered in its panel, and only Decline is lettered", () => {
+    const request = {
+      kind: AUTH_KIND,
+      metadata: { credentialRequest: { provider: "example-provider" } },
+    };
+    expect(answerModeFor(request)).toBe("panel");
+    expect(inlineActionsFor(request)).toEqual([{ label: "Decline", optionLetter: "B" }]);
   });
 });
 

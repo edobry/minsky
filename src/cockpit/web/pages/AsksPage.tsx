@@ -1,12 +1,14 @@
 /**
  * AsksPage — the decision inbox (/asks, mt#2882).
  *
- * Console altitude (/product-thinking): every pending ask is answerable FROM
- * THIS SURFACE — inline typed actions (the ask's own options, or
- * Approve/Deny) reuse the same resolve endpoint the
- * detail page drives; row expansion shows the full question + option
- * descriptions so the common decision needs no navigation. The
- * full context lives on /ask/:id (the "open" affordance per row).
+ * Console altitude (/product-thinking): an ask with lettered answers (its own
+ * options, or the two an approval or review has) is answerable FROM THIS
+ * SURFACE, through the same resolve endpoint the detail page drives; row
+ * expansion shows the full question + option descriptions so the common
+ * decision needs no navigation. Two kinds are finished on /ask/:id, which the
+ * row links to: a question answered in words, and a credential or App grant
+ * request (only Decline is offered here). The full context lives there too
+ * (the "open" affordance per row). Which is which: `answerModeFor`.
  *
  * Unit-of-work bundles (agent-inbox pattern, mt#2882): asks sharing kind +
  * work anchor (parentTaskId — mt#N / gh#N) render as ONE decision group with
@@ -49,6 +51,7 @@ import { useEntityIndex } from "../lib/use-entity-index";
 import { useListControls, type SortDir } from "../lib/useListControls";
 import { formatRequestor, formatRequestorOption } from "../lib/entity-labels";
 import {
+  answerModeFor,
   groupAsks,
   inlineActionsFor,
   consequenceSnippet,
@@ -290,6 +293,7 @@ function InlineActionBar({
   const layout = (group: ReactNode) => (
     <div data-testid="inline-ask-bar" className="flex min-w-0 flex-wrap items-center gap-1">
       {group}
+      {pageLink}
     </div>
   );
 
@@ -303,6 +307,26 @@ function InlineActionBar({
         <AskActionFailure error={failure} className="text-xs" />
       </div>
     ) : null;
+
+  // A question answered in words, or through a panel, is finished on its page.
+  const mode = answerModeFor(ask);
+  const pageLink =
+    mode === "words" || mode === "panel" ? (
+      <Link
+        to={entityToPath("ask", ask.id)}
+        className="inline-flex min-h-11 items-center rounded-md px-1 text-xs font-medium text-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@container_(min-width:56rem)]:min-h-6"
+      >
+        {mode === "words" ? "Answer in words" : "Answer on its page"}
+      </Link>
+    ) : null;
+
+  if (mode === "words") {
+    return (
+      <div data-testid="inline-ask-bar" className="flex min-w-0 flex-wrap items-center gap-1">
+        {pageLink}
+      </div>
+    );
+  }
 
   return (
     <AnswerChoice
