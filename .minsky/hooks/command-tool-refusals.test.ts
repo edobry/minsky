@@ -75,8 +75,10 @@ for (const tool of NEW_TOOLS) {
       "the dispatcher refuses what %s refuses",
       async (guard, command) => {
         const { refusal } = await answerOf(DISPATCHER, call(tool, { command }), scratch);
+        const viaBash = await answerOf(DISPATCHER, call("Bash", { command }), scratch);
 
         expect(registryNames(tool)).toContain(guard);
+        expect(viaBash.refusal).not.toBeNull();
         expect(refusal).not.toBeNull();
       },
       PROCESS_TIMEOUT_MS
@@ -101,14 +103,14 @@ for (const tool of NEW_TOOLS) {
     ])(
       "%s refuses",
       async (hook, command, extra) => {
-        const { refusal } = await answerOf(
-          hook,
-          call(tool, { command }, { cwd: REPO_ROOT, ...extra }),
-          scratch
-        );
+        const ask = (name: string) =>
+          answerOf(hook, call(name, { command }, { cwd: REPO_ROOT, ...extra }), scratch);
+        const { refusal } = await ask(tool);
+        const viaBash = await ask("Bash");
 
         expect(hooksFor("PreToolUse", tool)).toContain(hook);
-        expect(refusal).not.toBeNull();
+        expect(viaBash.refusal).not.toBeNull();
+        expect(refusal).toBe(viaBash.refusal);
       },
       PROCESS_TIMEOUT_MS
     );
