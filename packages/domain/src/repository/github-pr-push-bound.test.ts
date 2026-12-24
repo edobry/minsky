@@ -84,6 +84,9 @@ function onlyCall(calls: RecordedCall[]): RecordedCall {
 const WORKDIR = "/sessions/78962985";
 const BRANCH = "task/mt-3939";
 
+/** The mass-deletion gate has its own tests, with real repositories. */
+const assertPushAllowed: EnsureBranchPushedDeps["assertPushAllowed"] = async () => {};
+
 describe("ensureBranchPushedForPr — bound (mt#3939)", () => {
   test("AT1: the caller's pushTimeoutMs governs the push and the bound it reports", async () => {
     const { calls, execGit } = makeRecordingExec("timeout");
@@ -92,7 +95,7 @@ describe("ensureBranchPushedForPr — bound (mt#3939)", () => {
     try {
       await ensureBranchPushedForPr(
         { workdir: WORKDIR, sourceBranch: BRANCH, pushTimeoutMs: 180_000 },
-        { execGit }
+        { execGit, assertPushAllowed }
       );
     } catch (error) {
       caught = error;
@@ -116,7 +119,10 @@ describe("ensureBranchPushedForPr — bound (mt#3939)", () => {
 
     let caught: unknown;
     try {
-      await ensureBranchPushedForPr({ workdir: WORKDIR, sourceBranch: BRANCH }, { execGit });
+      await ensureBranchPushedForPr(
+        { workdir: WORKDIR, sourceBranch: BRANCH },
+        { execGit, assertPushAllowed }
+      );
     } catch (error) {
       caught = error;
     }
@@ -134,7 +140,7 @@ describe("ensureBranchPushedForPr — bound (mt#3939)", () => {
     try {
       await ensureBranchPushedForPr(
         { workdir: WORKDIR, sourceBranch: BRANCH, pushTimeoutMs: 90_000 },
-        { execGit }
+        { execGit, assertPushAllowed }
       );
     } catch (error) {
       caught = error;
@@ -154,7 +160,10 @@ describe("ensureBranchPushedForPr — bound (mt#3939)", () => {
 
     let caught: unknown;
     try {
-      await ensureBranchPushedForPr({ workdir: WORKDIR, sourceBranch: BRANCH }, { execGit });
+      await ensureBranchPushedForPr(
+        { workdir: WORKDIR, sourceBranch: BRANCH },
+        { execGit, assertPushAllowed }
+      );
     } catch (error) {
       caught = error;
     }
@@ -182,7 +191,10 @@ describe("ensureBranchPushedForPr — bound (mt#3939)", () => {
 
     let caught: unknown;
     try {
-      await ensureBranchPushedForPr({ workdir: WORKDIR, sourceBranch: BRANCH }, { execGit });
+      await ensureBranchPushedForPr(
+        { workdir: WORKDIR, sourceBranch: BRANCH },
+        { execGit, assertPushAllowed }
+      );
     } catch (error) {
       caught = error;
     }
@@ -199,7 +211,7 @@ describe("ensureBranchPushedForPr — bound (mt#3939)", () => {
 
     await ensureBranchPushedForPr(
       { workdir: WORKDIR, sourceBranch: BRANCH, pushTimeoutMs: 45_000 },
-      { execGit }
+      { execGit, assertPushAllowed }
     );
 
     const call = onlyCall(calls);
@@ -214,7 +226,10 @@ describe("ensureBranchPushedForPr — bound (mt#3939)", () => {
 
   test("a successful push throws nothing", async () => {
     const { execGit } = makeRecordingExec("ok");
-    await ensureBranchPushedForPr({ workdir: WORKDIR, sourceBranch: BRANCH }, { execGit });
+    await ensureBranchPushedForPr(
+      { workdir: WORKDIR, sourceBranch: BRANCH },
+      { execGit, assertPushAllowed }
+    );
   });
 });
 
@@ -239,7 +254,7 @@ describe("ensureBranchPushedForPr — bound validation (PR #2838 R1)", () => {
       try {
         await ensureBranchPushedForPr(
           { workdir: WORKDIR, sourceBranch: BRANCH, pushTimeoutMs: value },
-          { execGit }
+          { execGit, assertPushAllowed }
         );
       } catch (error) {
         caught = error;
@@ -256,7 +271,7 @@ describe("ensureBranchPushedForPr — bound validation (PR #2838 R1)", () => {
     const { calls, execGit } = makeRecordingExec("ok");
     await ensureBranchPushedForPr(
       { workdir: WORKDIR, sourceBranch: BRANCH, pushTimeoutMs: 1_800_000 },
-      { execGit }
+      { execGit, assertPushAllowed }
     );
     expect(onlyCall(calls).options.timeout).toBe(1_800_000);
   });
@@ -265,7 +280,7 @@ describe("ensureBranchPushedForPr — bound validation (PR #2838 R1)", () => {
     const { calls, execGit } = makeRecordingExec("ok");
     await ensureBranchPushedForPr(
       { workdir: WORKDIR, sourceBranch: BRANCH, pushTimeoutMs: 20 },
-      { execGit }
+      { execGit, assertPushAllowed }
     );
     expect(onlyCall(calls).options.timeout).toBe(20);
   });
