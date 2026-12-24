@@ -184,46 +184,127 @@ function generatedBlock(paths: readonly string[]): string {
 /**
  * The `.gitignore` text with the block of generated paths in it: an existing block is replaced
  * where it stands, otherwise the block is added at the end. Every line outside the block is kept
- * as it is. `null` is "no file yet". With no paths the text comes back unchanged.
+ * as it is. `null` is "no file yet". With no paths an existing block is removed.
  */
 export function withGeneratedIgnoreBlock(
   existing: string | null,
   paths: readonly string[]
-): string | null {
-  if (paths.length === 0) return existing;
-  const block = generatedBlock(paths);
-  if (existing === null || existing.length === 0) return `${block}\n`;
+): IgnoreBlockEdit {
+  const lines = (existing ?? "").split("\n");
+  const markerLines = (marker: string) =>
+    lines.flatMap((line, index) => (line.trim() === marker ? [index] : []));
+  const starts = markerLines(GENERATED_BLOCK_START);
+  const ends = markerLines(GENERATED_BLOCK_END);
 
-  const lines = existing.split("\n");
-  const start = lines.findIndex((line) => line.trim() === GENERATED_BLOCK_START);
-  const end = lines.findIndex(
-    (line, index) => index > start && line.trim() === GENERATED_BLOCK_END
-  );
-  if (start !== -1 && end !== -1) {
-    return [...lines.slice(0, start), block, ...lines.slice(end + 1)].join("\n");
+  if (starts.length === 0 && ends.length === 0) {
+    if (paths.length === 0) return { text: existing };
+    const block = generatedBlock(paths);
+    if (existing === null || existing.length === 0) return { text: `${block}\n` };
+    return { text: `${existing}${existing.endsWith("\n") ? "\n" : "\n\n"}${block}\n` };
   }
-  const separator = existing.endsWith("\n") ? "\n" : "\n\n";
-  return `${existing}${separator}${block}\n`;
+
+  const [start] = starts;
+  const [end] = ends;
+  // One start line with one end line after it is a block. Anything else (an end line lost in a
+  // hand edit or a merge, a marker twice) does not say where the block ends, and a guess could
+  // remove the user's own lines: the text is left as it is.
+  if (
+    starts.length !== 1 ||
+    ends.length !== 1 ||
+    start === undefined ||
+    end === undefined ||
+    start > end
+  ) {
+    return { text: existing, damagedAtLine: Math.min(...starts, ...ends) + 1 };
+  }
+
+  if (paths.length > 0) {
+    return {
+      text: [...lines.slice(0, start), generatedBlock(paths), ...lines.slice(end + 1)].join("\n"),
+    };
+  }
+  // Nothing is generated any more: the block goes, with the empty line that set it apart.
+  const before = lines.slice(0, start);
+  if (before.length > 0 && before[before.length - 1] === "") before.pop();
+  return { text: [...before, ...lines.slice(end + 1)].join("\n") };
 }
 
-export type GeneratedIgnoreBlockAction = "created" | "updated" | "unchanged" | "nothing-to-ignore";
+/** The paths an intact block lists, without the leading `/`. None when there is no such block. */
+export function generatedBlockPaths(existing: string | null): string[] {
+  const lines = (existing ?? "").split("\n").map((line) => line.trim());
+  const start = lines.indexOf(GENERATED_BLOCK_START);
+  const end = lines.indexOf(GENERATED_BLOCK_END);
+  if (start === -1 || end < start) return [];
+  if (lines.lastIndexOf(GENERATED_BLOCK_START) !== start) return [];
+  return lines.slice(start + 1, end).map((line) => line.replace(/^\//, ""));
+}
 
-/** Writes the block of generated paths into the project's `.gitignore`, once. */
+/** The `.gitignore` text after the edit, and where the block is damaged when it is. */
+export interface IgnoreBlockEdit {
+  /** `null` is "no file, and none to write". */
+  text: string | null;
+  /** The 1-based line of the first marker of a block that has no clear end. Nothing changed. */
+  damagedAtLine?: number;
+}
+
+export type GeneratedIgnoreBlockAction =
+  | "created"
+  | "updated"
+  | "unchanged"
+  /** Nothing is generated any more, and the block that was there is gone. */
+  | "removed"
+  | "nothing-to-ignore"
+  /** The block's markers do not pair up. The file was not changed. */
+  | "damaged";
+
+export interface GeneratedIgnoreBlockResult {
+  action: GeneratedIgnoreBlockAction;
+  damagedAtLine?: number;
+}
+
+/**
+ * Brings the block of generated paths in the project's `.gitignore` up to date: written,
+ * replaced, or removed when no path is left. A damaged block is reported and not touched.
+ */
 export async function ensureGeneratedIgnoreBlock(
   repoPath: string,
   paths: readonly string[],
   fileSystem: FsLike
-): Promise<GeneratedIgnoreBlockAction> {
-  if (paths.length === 0) return "nothing-to-ignore";
+): Promise<GeneratedIgnoreBlockResult> {
   const gitignorePath = path.join(repoPath, ".gitignore");
   const existing = (await fileSystem.exists(gitignorePath))
     ? await fileSystem.readFile(gitignorePath, "utf8")
     : null;
-  const next = withGeneratedIgnoreBlock(existing, paths);
-  if (next === null || next === existing) return "unchanged";
-  await fileSystem.writeFile(gitignorePath, next);
-  return existing === null ? "created" : "updated";
+  const edit = withGeneratedIgnoreBlock(existing, paths);
+  if (edit.damagedAtLine !== undefined) {
+    return { action: "damaged", damagedAtLine: edit.damagedAtLine };
+  }
+  if (edit.text === null || edit.text === existing) {
+    return { action: paths.length === 0 ? "nothing-to-ignore" : "unchanged" };
+  }
+  await fileSystem.writeFile(gitignorePath, edit.text);
+  if (paths.length === 0) return { action: "removed" };
+  return { action: existing === null ? "created" : "updated" };
 }
+
+/**
+ * Whether git ignores the path: `true`, `false`, or `null` when git could not say (no git, not
+ * a repository). Unlike the probe above, which reads "unknown" as "not ignored" in order to
+ * write the line, this one is for telling the user what is true.
+ */
+export type ProbePathIgnored = (repoPath: string, entry: string) => Promise<boolean | null>;
+
+export const probePathIgnored: ProbePathIgnored = async (repoPath, entry) => {
+  try {
+    await execFileAsync("git", ["-C", repoPath, "check-ignore", "--quiet", "--", entry], {
+      timeout: 5000,
+    });
+    return true;
+  } catch (error) {
+    // intentional-swallow: exit code 1 is git's "not ignored"; any other failure is "unknown".
+    return (error as { code?: unknown } | null)?.code === 1 ? false : null;
+  }
+};
 
 /**
  * The files git tracks under the given paths, or `null` when git could not say (no git, not a

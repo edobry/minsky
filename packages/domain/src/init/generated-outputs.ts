@@ -3,8 +3,13 @@
  *
  * The files compiled from `.minsky/` are not committed: they are written on each machine and
  * ignored by git. This module holds the three things both commands need for that: the list of
- * compile targets a project declares at `init`, the paths those targets write (for the marked
+ * compile targets a project declares at `init`, the files those targets wrote (for the marked
  * block in `.gitignore`), and the text that tells the user which files to commit.
+ *
+ * Ownership is decided file by file, never by folder. `.claude/rules/` and `.claude/skills/`
+ * hold hand-written files beside generated ones, so a folder line in `.gitignore` would hide
+ * the user's own files, and a command on the folder would untrack them. A file counts as
+ * generated when this run's compile wrote it or when it carries Minsky's generated-file banner.
  *
  * Nothing here untracks or deletes a file. A generated file that git already tracks is named,
  * with the commands that stop tracking it; running them is the project's decision.
@@ -16,7 +21,11 @@ import type { FsLike } from "../interfaces/fs-like";
 import { getErrorMessage } from "../errors/index";
 import { runMinskyCompile } from "../compile/compile";
 import { COMPILE_TARGET_ORDER, readDeclaredCompileTargets } from "../compile/declared-targets";
-import { monolithicOutputName, readMonolithicOwnership } from "../compile/monolithic-ownership";
+import {
+  hasGenerationBanner,
+  monolithicOutputName,
+  readMonolithicOwnership,
+} from "../compile/monolithic-ownership";
 import {
   LEFT_OUT_CONSEQUENCE,
   describeSkippedSource,
@@ -25,20 +34,24 @@ import {
 } from "../compile/run-checkout-compile";
 import { createRealFs } from "../interfaces/real-fs";
 import {
+  GENERATED_BLOCK_END,
+  LOCAL_CONFIG_GITIGNORE_ENTRY,
   ensureGeneratedIgnoreBlock,
+  generatedBlockPaths,
   listTrackedFiles,
+  probePathIgnored,
   type GeneratedIgnoreBlockAction,
   type ListTrackedFiles,
+  type ProbePathIgnored,
 } from "./gitignore";
 
 /** The command a user runs to regenerate. Not the one of Minsky's own checkout. */
 export const REGENERATE_COMMAND = "minsky compile";
 
 const PROJECT_CONFIG_PATH = ".minsky/config.yaml";
-const LOCAL_CONFIG_PATH = ".minsky/config.local.yaml";
 
 /**
- * What each compile target writes, relative to the project root. A folder ends in `/`.
+ * Where each compile target writes, relative to the project root. A folder ends in `/`.
  * `generated-outputs.test.ts` checks every folder and file against the target's own output path.
  */
 export const TARGET_OUTPUT_PATHS: Readonly<Record<string, readonly string[]>> = {
@@ -131,27 +144,78 @@ export function mergeDeclaredTargets(
 export interface FileOwnershipReport {
   /** The project's own files and folders: committed. */
   ownFiles: string[];
-  /** What Minsky generates from them: ignored by git, never committed. */
+  /** Every file Minsky generated, by name: ignored by git, never committed. */
   generatedFiles: string[];
-  /** Instruction files without Minsky's banner: the user's, left alone and not ignored. */
-  leftAlone: string[];
+  /** The same files counted by the place they are written to, for the printed text. */
+  generatedIn: { path: string; files: number }[];
+  /**
+   * Files in those places that Minsky did not generate: the user's own. Not ignored, and in
+   * neither list above. An instruction file without Minsky's banner is one of them.
+   */
+  handWritten: string[];
   /**
    * Generated files that git tracks. Nothing was done to them. `null` when git could not say.
    */
   trackedGenerated: string[] | null;
-  /** The generated paths that have tracked files under them, for the command that untracks. */
-  trackedUnder: string[];
   ignoreBlock: GeneratedIgnoreBlockAction;
+  /** The line of `.gitignore` where a damaged block starts. The file was then not changed. */
+  damagedBlockLine?: number;
+  /** Whether git ignores the machine-local config file. `null` when git could not say. */
+  localConfigIgnored: boolean | null;
 }
 
 export interface OwnershipDeps {
   listTracked?: ListTrackedFiles;
+  isIgnored?: ProbePathIgnored;
+  /** The files this run's compile wrote, absolute or relative to the project. */
+  written?: readonly string[];
+  /**
+   * The compile did not finish, so `written` does not name every generated file. A file the
+   * block already lists then stays listed: a failed compile must not make git show files that
+   * an earlier run generated.
+   */
+  incomplete?: boolean;
+}
+
+/** Every file under a folder, relative to the project root. None when the folder is not there. */
+async function filesUnder(repoPath: string, folder: string, fileSystem: FsLike): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await fileSystem.readdir(path.join(repoPath, folder));
+  } catch {
+    // intentional-swallow: a folder that is not there holds no files.
+    return [];
+  }
+  const found: string[] = [];
+  for (const name of names.sort()) {
+    const relative = `${folder}${name}`;
+    let isFolder = false;
+    try {
+      isFolder = (await fileSystem.stat(path.join(repoPath, relative))).isDirectory();
+    } catch {
+      // intentional-swallow: an entry that cannot be read is no generated file.
+      continue;
+    }
+    if (isFolder) found.push(...(await filesUnder(repoPath, `${relative}/`, fileSystem)));
+    else found.push(relative);
+  }
+  return found;
+}
+
+async function carriesBanner(file: string, fileSystem: FsLike): Promise<boolean> {
+  try {
+    return hasGenerationBanner(await fileSystem.readFile(file, "utf-8"));
+  } catch {
+    // intentional-swallow: a file that cannot be read is not shown to be Minsky's.
+    return false;
+  }
 }
 
 /**
- * Writes the ignore block for the declared targets and reports which files are whose. A
- * `CLAUDE.md` or `AGENTS.md` without Minsky's banner is the user's file: it is not put into the
- * block. Tracked files are reported and left as they are.
+ * Writes the ignore block for the files the declared targets generated and reports which files
+ * are whose. Hand-written files in the same folders, and a `CLAUDE.md` or `AGENTS.md` without
+ * Minsky's banner, are the user's: they are not put into the block. Tracked files are reported
+ * and left as they are.
  */
 export async function recordGeneratedOutputs(
   repoPath: string,
@@ -159,32 +223,51 @@ export async function recordGeneratedOutputs(
   fileSystem: FsLike,
   deps: OwnershipDeps = {}
 ): Promise<FileOwnershipReport> {
-  const generatedFiles: string[] = [];
-  const leftAlone: string[] = [];
-  for (const target of COMPILE_TARGET_ORDER.filter((name) => declared.includes(name))) {
-    const monolith = monolithicOutputName(target);
-    if (monolith !== undefined) {
-      const owner = await readMonolithicOwnership(path.join(repoPath, monolith), {
-        readFile: (file, encoding) => fileSystem.readFile(file, encoding),
-      });
-      if (owner === "foreign" || owner === "unreadable") {
-        leftAlone.push(monolith);
-        continue;
-      }
-    }
-    for (const output of TARGET_OUTPUT_PATHS[target] ?? []) {
-      if (!generatedFiles.includes(output)) generatedFiles.push(output);
-    }
-  }
-
-  const ignoreBlock = await ensureGeneratedIgnoreBlock(repoPath, generatedFiles, fileSystem);
-
-  const trackedGenerated = await (deps.listTracked ?? listTrackedFiles)(repoPath, generatedFiles);
-  const trackedUnder = generatedFiles.filter((output) =>
-    (trackedGenerated ?? []).some((file) =>
-      output.endsWith("/") ? file.startsWith(output) : file === output
+  const written = new Set(
+    (deps.written ?? []).map((file) =>
+      (path.isAbsolute(file) ? path.relative(repoPath, file) : file).split(path.sep).join("/")
     )
   );
+  if (deps.incomplete) {
+    const gitignorePath = path.join(repoPath, ".gitignore");
+    const listed = (await fileSystem.exists(gitignorePath))
+      ? generatedBlockPaths(await fileSystem.readFile(gitignorePath, "utf8"))
+      : [];
+    for (const file of listed) written.add(file);
+  }
+  const generatedFiles: string[] = [];
+  const generatedIn: { path: string; files: number }[] = [];
+  const handWritten: string[] = [];
+  const places = COMPILE_TARGET_ORDER.filter((name) => declared.includes(name)).flatMap((target) =>
+    (TARGET_OUTPUT_PATHS[target] ?? []).map((place) => ({ target, place }))
+  );
+
+  for (const { target, place } of places) {
+    const before = generatedFiles.length;
+    if (place.endsWith("/")) {
+      for (const file of await filesUnder(repoPath, place, fileSystem)) {
+        if (generatedFiles.includes(file) || handWritten.includes(file)) continue;
+        const ours =
+          written.has(file) || (await carriesBanner(path.join(repoPath, file), fileSystem));
+        (ours ? generatedFiles : handWritten).push(file);
+      }
+    } else if (monolithicOutputName(target) !== undefined) {
+      const owner = await readMonolithicOwnership(path.join(repoPath, place), {
+        readFile: (file, encoding) => fileSystem.readFile(file, encoding),
+      });
+      if (owner === "generated") generatedFiles.push(place);
+      else if (owner !== "absent") handWritten.push(place);
+    } else if (written.has(place) || (await fileSystem.exists(path.join(repoPath, place)))) {
+      // A single file that only its target writes, such as the list of Codex hooks.
+      generatedFiles.push(place);
+    }
+    const files = generatedFiles.length - before;
+    if (files > 0) generatedIn.push({ path: place, files });
+  }
+
+  const block = await ensureGeneratedIgnoreBlock(repoPath, generatedFiles, fileSystem);
+
+  const trackedGenerated = await (deps.listTracked ?? listTrackedFiles)(repoPath, generatedFiles);
 
   const ownFiles = [".gitignore", PROJECT_CONFIG_PATH];
   for (const folder of SOURCE_FOLDERS) {
@@ -193,40 +276,99 @@ export async function recordGeneratedOutputs(
     }
   }
 
-  return { ownFiles, generatedFiles, leftAlone, trackedGenerated, trackedUnder, ignoreBlock };
+  return {
+    ownFiles,
+    generatedFiles,
+    generatedIn,
+    handWritten,
+    // Only files that are in the list: git is asked by name, and a name is all it may return.
+    trackedGenerated:
+      trackedGenerated === null
+        ? null
+        : trackedGenerated.filter((file) => generatedFiles.includes(file)),
+    ignoreBlock: block.action,
+    ...(block.damagedAtLine !== undefined ? { damagedBlockLine: block.damagedAtLine } : {}),
+    localConfigIgnored: await (deps.isIgnored ?? probePathIgnored)(
+      repoPath,
+      LOCAL_CONFIG_GITIGNORE_ENTRY
+    ),
+  };
 }
 
-const TRACKED_SHOWN = 10;
+const HAND_WRITTEN_SHOWN = 10;
 
-/** The text of a report, one line per entry. Empty when nothing is generated. */
-export function describeFileOwnership(report: FileOwnershipReport): string[] {
-  if (report.generatedFiles.length === 0 && report.leftAlone.length === 0) return [];
-  const indent = (entries: readonly string[]) => entries.map((entry) => `  ${entry}`);
-  const lines = [
-    "Your project's own files. Commit them:",
-    ...indent(report.ownFiles),
-    "Files Minsky generates from them. They are ignored by git (the marked block in " +
-      ".gitignore): do not commit or edit them:",
-    ...indent(report.generatedFiles),
-    `Regenerate them with \`${REGENERATE_COMMAND}\` after you edit a file under .minsky/ and ` +
-      `after you pull.`,
-    `${LOCAL_CONFIG_PATH} holds this machine's settings and is not committed either.`,
-  ];
-  for (const file of report.leftAlone) {
-    lines.push(
-      `${file} has no Minsky banner, so it is your own file: it was not changed and is not ignored.`
+function describeLocalConfig(ignored: boolean | null): string {
+  if (ignored === true) {
+    return `${LOCAL_CONFIG_GITIGNORE_ENTRY} holds this machine's settings. Git ignores it here.`;
+  }
+  if (ignored === false) {
+    return (
+      `${LOCAL_CONFIG_GITIGNORE_ENTRY} holds this machine's settings and can hold your database ` +
+      `password. Git does NOT ignore it here: add it to .gitignore before you commit.`
     );
   }
-  const tracked = report.trackedGenerated ?? [];
-  if (tracked.length > 0) {
-    const more = tracked.length - TRACKED_SHOWN;
+  return (
+    `${LOCAL_CONFIG_GITIGNORE_ENTRY} holds this machine's settings and is not meant to be ` +
+    `committed. Git could not say whether it is ignored here.`
+  );
+}
+
+/** The text of a report, one line per entry. Empty when there is nothing to say. */
+export function describeFileOwnership(report: FileOwnershipReport): string[] {
+  const indent = (entries: readonly string[]) => entries.map((entry) => `  ${entry}`);
+  const lines: string[] = [];
+
+  if (report.damagedBlockLine !== undefined) {
     lines.push(
-      `${tracked.length} generated file(s) are tracked by git, so the ignore block does not ` +
-        `apply to them. Nothing was untracked or deleted:`,
-      ...indent(tracked.slice(0, TRACKED_SHOWN)),
-      ...(more > 0 ? [`  and ${more} more`] : []),
-      "To stop tracking them (the files stay on disk), run:",
-      `  git rm -r --cached -- ${report.trackedUnder.map((p) => p.replace(/\/$/, "")).join(" ")}`,
+      `.gitignore was NOT changed: line ${report.damagedBlockLine} is a marker of Minsky's block ` +
+        `of generated files, but the block's start and end lines do not pair up, so where it ` +
+        `ends is unknown. Restore the end line "${GENERATED_BLOCK_END}" after the block's last ` +
+        `path, or delete the marker lines, then run this command again. Until then the ` +
+        `generated files below may not be ignored.`
+    );
+  }
+  if (report.ignoreBlock === "removed") {
+    lines.push("No generated file is left, so Minsky's block was removed from .gitignore.");
+  }
+
+  if (report.generatedFiles.length > 0) {
+    const count = (files: number) => (files === 1 ? "" : ` (${files} files)`);
+    lines.push(
+      "Your project's own files. Commit them:",
+      ...indent(report.ownFiles),
+      `Files Minsky generates from them (${report.generatedFiles.length}). Each is ignored by ` +
+        `git, by name, in the marked block of .gitignore: do not commit or edit them:`,
+      ...indent(report.generatedIn.map((place) => `${place.path}${count(place.files)}`)),
+      `Regenerate them with \`${REGENERATE_COMMAND}\` after you edit a file under .minsky/ and ` +
+        `after you pull. After adding a rule or a skill, run \`minsky setup\` once more, so ` +
+        `that its new file is ignored too.`
+    );
+  }
+  if (report.handWritten.length > 0) {
+    const more = report.handWritten.length - HAND_WRITTEN_SHOWN;
+    lines.push(
+      `${report.handWritten.length} file(s) there are not generated by Minsky. They are your ` +
+        `own: not changed, not ignored, and in neither list:`,
+      ...indent(report.handWritten.slice(0, HAND_WRITTEN_SHOWN)),
+      ...(more > 0 ? [`  and ${more} more`] : [])
+    );
+  }
+  if (lines.length === 0) return [];
+  lines.push(describeLocalConfig(report.localConfigIgnored));
+
+  if (report.trackedGenerated === null) {
+    if (report.generatedFiles.length > 0) {
+      lines.push(
+        "Whether git tracks any of the generated files could not be checked (no repository " +
+          "here, or git failed). If some are tracked, the ignore block does not apply to them."
+      );
+    }
+  } else if (report.trackedGenerated.length > 0) {
+    lines.push(
+      `${report.trackedGenerated.length} generated file(s) are tracked by git, so the ignore ` +
+        `block does not apply to them. Nothing was untracked or deleted. To stop tracking ` +
+        `exactly these files (they stay on disk), run:`,
+      `  git rm --cached -- ${report.trackedGenerated.join(" ")}`,
       '  git commit -m "Stop tracking files generated by Minsky"',
       "Whether to do that is your project's decision."
     );
@@ -395,7 +537,7 @@ export async function generateDeclaredOutputs(
       repoPath,
       compile.targets,
       deps.fileSystem ?? createRealFs(),
-      deps
+      { ...deps, written: compile.filesWritten, incomplete: compile.status === "failed" }
     );
     return { compile, fileOwnership, lines: [...lines, ...describeFileOwnership(fileOwnership)] };
   } catch (error) {

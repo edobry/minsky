@@ -7,9 +7,19 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is what git reports about the files a real init and compile leave in a project (ignored, untracked, tracked); each test has its own mkdtemp folder with its own repository. */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { runMinskyCompile } from "../compile/compile";
 import { createMinskyCompileService } from "../compile/compile-service";
 import { COMPILE_TARGET_ORDER } from "../compile/declared-targets";
 import { runProcess } from "../compile/run-checkout-compile";
@@ -24,12 +34,15 @@ import {
   generateDeclaredOutputs,
   mergeDeclaredTargets,
   recordGeneratedOutputs,
+  type FileOwnershipReport,
 } from "./generated-outputs";
 import { GENERATED_BLOCK_END, GENERATED_BLOCK_START, withGeneratedIgnoreBlock } from "./gitignore";
 
 const CLAUDE_RULES = "claude-rules";
 const CLAUDE_SKILLS = "claude-skills";
 const RULES_DIR = ".claude/rules/";
+const CONFIG_FILE = ".minsky/config.yaml";
+const ALL_UNTRACKED = "--untracked-files=all";
 const SOURCES = { rules: true, skills: true, agents: false, hooks: false };
 const TEST_LIMIT_MS = 90_000;
 
@@ -86,27 +99,93 @@ describe("the targets init declares", () => {
 });
 
 describe("the marked block in .gitignore", () => {
+  const RULE_FILE = ".claude/rules/made-up.md";
+  const SKILL_FILE = ".claude/skills/made-up/SKILL.md";
+  const blockOf = (...paths: string[]) => withGeneratedIgnoreBlock("node_modules\n", paths).text;
+
   test("is added after the existing lines, which are kept", () => {
-    const text = withGeneratedIgnoreBlock("node_modules\n", [RULES_DIR]);
-    expect(text).toBe(
-      `node_modules\n\n${GENERATED_BLOCK_START}\n/.claude/rules/\n${GENERATED_BLOCK_END}\n`
+    expect(blockOf(RULE_FILE)).toBe(
+      `node_modules\n\n${GENERATED_BLOCK_START}\n/${RULE_FILE}\n${GENERATED_BLOCK_END}\n`
     );
   });
 
   test("a second application changes nothing, and a changed list replaces the block in place", () => {
-    const once = withGeneratedIgnoreBlock("node_modules\n", [RULES_DIR]);
-    expect(withGeneratedIgnoreBlock(once, [RULES_DIR])).toBe(once);
+    const once = blockOf(RULE_FILE);
+    expect(withGeneratedIgnoreBlock(once, [RULE_FILE]).text).toBe(once);
 
     const withLineAfter = `${once}dist\n`;
-    const changed = withGeneratedIgnoreBlock(withLineAfter, [RULES_DIR, ".claude/skills/"]) ?? "";
+    const changed = withGeneratedIgnoreBlock(withLineAfter, [RULE_FILE, SKILL_FILE]).text ?? "";
     expect(changed.split(GENERATED_BLOCK_START).length).toBe(2);
     expect(changed.startsWith("node_modules\n")).toBe(true);
-    expect(changed.endsWith(`/.claude/skills/\n${GENERATED_BLOCK_END}\ndist\n`)).toBe(true);
+    expect(changed.endsWith(`/${SKILL_FILE}\n${GENERATED_BLOCK_END}\ndist\n`)).toBe(true);
   });
 
-  test("with nothing to ignore the text is left as it is", () => {
-    expect(withGeneratedIgnoreBlock(null, [])).toBeNull();
-    expect(withGeneratedIgnoreBlock("dist\n", [])).toBe("dist\n");
+  test("with nothing to ignore and no block the text is left as it is", () => {
+    expect(withGeneratedIgnoreBlock(null, []).text).toBeNull();
+    expect(withGeneratedIgnoreBlock("dist\n", []).text).toBe("dist\n");
+  });
+
+  test("with nothing left to ignore the old block is removed, and the other lines stay", () => {
+    const withBlock = `${blockOf("AGENTS.md")}dist\n`;
+    expect(withGeneratedIgnoreBlock(withBlock, []).text).toBe("node_modules\ndist\n");
+  });
+
+  test("a block without its end line is damaged: nothing changes, however often it runs", () => {
+    // The end line was lost in a hand edit; `dist` and `.env` are the user's own lines.
+    const damaged = `node_modules\n${GENERATED_BLOCK_START}\n/${RULE_FILE}\ndist\n.env\n`;
+
+    const first = withGeneratedIgnoreBlock(damaged, [RULE_FILE, SKILL_FILE]);
+    expect(first.text).toBe(damaged);
+    expect(first.damagedAtLine).toBe(2);
+    const second = withGeneratedIgnoreBlock(first.text, [RULE_FILE, SKILL_FILE]);
+    expect(second.text).toBe(damaged);
+    expect(withGeneratedIgnoreBlock(damaged, []).text).toBe(damaged);
+  });
+
+  test("an end line without a start, and a marker twice, are damaged too", () => {
+    const endOnly = `dist\n${GENERATED_BLOCK_END}\n`;
+    expect(withGeneratedIgnoreBlock(endOnly, [RULE_FILE])).toEqual({
+      text: endOnly,
+      damagedAtLine: 2,
+    });
+    const twice = `${blockOf(RULE_FILE)}.env\n${GENERATED_BLOCK_END}\n`;
+    expect(withGeneratedIgnoreBlock(twice, [SKILL_FILE]).text).toBe(twice);
+  });
+});
+
+describe("what the report says", () => {
+  const report = (over: Partial<FileOwnershipReport>): FileOwnershipReport => ({
+    ownFiles: [".gitignore", CONFIG_FILE],
+    generatedFiles: [".claude/rules/made-up.md"],
+    generatedIn: [{ path: RULES_DIR, files: 1 }],
+    handWritten: [],
+    trackedGenerated: [],
+    ignoreBlock: "unchanged",
+    localConfigIgnored: true,
+    ...over,
+  });
+  const text = (over: Partial<FileOwnershipReport>) =>
+    describeFileOwnership(report(over)).join("\n");
+
+  test("git could not say which files are tracked: the text says so, not 'none'", () => {
+    expect(text({ trackedGenerated: null })).toContain(
+      "Whether git tracks any of the generated files could not be checked"
+    );
+    expect(text({ trackedGenerated: [] })).not.toContain("could not be checked");
+  });
+
+  test("the local config file: what git says about it here", () => {
+    expect(text({ localConfigIgnored: true })).toContain("Git ignores it here.");
+    expect(text({ localConfigIgnored: false })).toContain("Git does NOT ignore it here");
+    expect(text({ localConfigIgnored: null })).toContain(
+      "Git could not say whether it is ignored here"
+    );
+  });
+
+  test("a damaged block is named with its line", () => {
+    expect(text({ ignoreBlock: "damaged", damagedBlockLine: 7 })).toContain(
+      ".gitignore was NOT changed: line 7 is a marker"
+    );
   });
 });
 
@@ -145,7 +224,7 @@ describe("the compile setup runs", () => {
       },
     });
     expect(outcome.status).toBe("failed");
-    expect(outcome.failures[0]?.subject).toBe(".minsky/config.yaml");
+    expect(outcome.failures[0]?.subject).toBe(CONFIG_FILE);
   });
 
   test("a compile that ends without an error but leaves an output out of date is a failure", async () => {
@@ -216,14 +295,24 @@ describe("init and setup in a made-up project", () => {
       const result = await init();
 
       expect(result.declaredTargets).toEqual([CLAUDE_SKILLS, CLAUDE_RULES]);
-      expect(read(".minsky/config.yaml")).toContain("compile:");
+      expect(read(CONFIG_FILE)).toContain("compile:");
       expect(result.compileFailures).toEqual([]);
 
       const generated = result.fileOwnership?.generatedFiles ?? [];
-      expect(generated).toEqual([".claude/skills/", RULES_DIR]);
+      expect(result.fileOwnership?.generatedIn.map((place) => place.path)).toEqual([
+        ".claude/skills/",
+        RULES_DIR,
+      ]);
+      expect(result.fileOwnership?.handWritten).toEqual([]);
       for (const output of generated) expect(existsSync(join(project, output))).toBe(true);
+      // The block names files, never a folder: a folder line would hide the user's own files.
+      const blockLines = read(".gitignore")
+        .split("\n")
+        .filter((line) => line.startsWith("/"));
+      expect(blockLines).toEqual(generated.map((file) => `/${file}`));
+      expect(blockLines.filter((line) => line.endsWith("/"))).toEqual([]);
 
-      const untracked = gitLines("status", "--porcelain", "--untracked-files=all").map((line) =>
+      const untracked = gitLines("status", "--porcelain", ALL_UNTRACKED).map((line) =>
         line.slice(3)
       );
       expect(untracked.length).toBeGreaterThan(1);
@@ -232,12 +321,9 @@ describe("init and setup in a made-up project", () => {
       ).toEqual([]);
 
       const ignored = gitLines("ls-files", "--others", "--ignored", "--exclude-standard");
-      for (const output of generated) {
-        const files = ignored.filter((file) => file.startsWith(output));
-        expect(files.length).toBeGreaterThan(0);
-        expect(git("check-ignore", "-q", "--", files[0] ?? "").status).toBe(0);
-      }
-      expect(ignored.filter((file) => !file.startsWith(".claude/"))).toEqual([]);
+      expect(generated.length).toBeGreaterThan(1);
+      expect([...ignored].sort()).toEqual([...generated].sort());
+      expect(git("check-ignore", "-q", "--", generated[0] ?? "").status).toBe(0);
 
       const text = describeFileOwnership(result.fileOwnership ?? never()).join("\n");
       expect(text).toContain("Commit them");
@@ -281,12 +367,190 @@ describe("init and setup in a made-up project", () => {
         ["claude.md", CLAUDE_RULES],
         createRealFs()
       );
-      expect(report.leftAlone).toEqual(["CLAUDE.md"]);
-      expect(report.generatedFiles).toEqual([RULES_DIR]);
+      expect(report.handWritten).toEqual(["CLAUDE.md"]);
+      expect(report.generatedFiles).not.toContain("CLAUDE.md");
       expect(read("CLAUDE.md")).toBe(mine);
       expect(describeFileOwnership(report).join("\n")).toContain(
-        "CLAUDE.md has no Minsky banner, so it is your own file"
+        "1 file(s) there are not generated by Minsky. They are your own"
       );
+    },
+    TEST_LIMIT_MS
+  );
+
+  test(
+    "a hand-written rule and skill beside the generated ones stay the user's: seen by git, in neither list, not in the command",
+    async () => {
+      await init();
+      const ownRule = ".claude/rules/made-up-house-style.md";
+      const ownSkill = ".claude/skills/made-up-own/SKILL.md";
+      const laterRule = ".claude/rules/made-up-later.md";
+      mkdirSync(join(project, ".claude/skills/made-up-own"), { recursive: true });
+      writeFileSync(join(project, ownRule), "# House style\n\nWritten by hand.\n");
+      writeFileSync(join(project, ownSkill), "---\nname: made-up-own\n---\n\nBy hand.\n");
+      // The project tracks its own files and, from before, the generated ones.
+      expect(git("add", "-f", ".claude", ".minsky", ".gitignore").status).toBe(0);
+      expect(git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "made-up").status).toBe(0);
+      writeFileSync(join(project, laterRule), "# Added later\n\nNot yet tracked.\n");
+
+      const result = await generateDeclaredOutputs(project);
+
+      expect(result.compile.status).toBe("compiled");
+      const ownership = result.fileOwnership ?? never();
+      const mine = [ownRule, laterRule, ownSkill];
+      expect([...ownership.handWritten].sort()).toEqual([...mine].sort());
+      const text = result.lines.join("\n");
+      const command = result.lines.find((line) => line.includes("git rm --cached")) ?? "";
+      expect(command.length).toBeGreaterThan(0);
+      expect(text).not.toContain("git rm -r");
+      for (const file of mine) {
+        expect(ownership.generatedFiles).not.toContain(file);
+        expect(ownership.trackedGenerated ?? []).not.toContain(file);
+        expect(command).not.toContain(file);
+        expect(git("check-ignore", "-q", "--", file).status).toBe(1);
+      }
+      expect(read(ownRule)).toBe("# House style\n\nWritten by hand.\n");
+      // The new hand-written rule is offered by git for adding, not hidden.
+      expect(gitLines("status", "--porcelain", ALL_UNTRACKED)).toEqual([`?? ${laterRule}`]);
+
+      // Running the printed command untracks the generated files and leaves the user's tracked.
+      const files = command.trim().split(" ").slice(4);
+      expect(files).toEqual(ownership.trackedGenerated ?? []);
+      expect(git("rm", "-q", "--cached", "--", ...files).status).toBe(0);
+      const stillTracked = gitLines("ls-files");
+      expect(stillTracked).toContain(ownRule);
+      expect(stillTracked).toContain(ownSkill);
+      expect(existsSync(join(project, files[0] ?? "missing"))).toBe(true);
+    },
+    TEST_LIMIT_MS
+  );
+
+  test(
+    "init --overwrite with a declared claude.md and no CLAUDE.md on disk: always-loaded rules land in one place",
+    async () => {
+      await init();
+      writeFileSync(
+        join(project, ".minsky/rules/made-up-always.mdc"),
+        "---\ndescription: Made-up always rule\nalwaysApply: true\n---\n\n# Made-up always rule\n\nMADE-UP-ALWAYS-BODY\n"
+      );
+      const configFile = join(project, CONFIG_FILE);
+      const config = parseYaml(readFileSync(configFile, "utf-8")) as {
+        compile: { targets: string[] };
+      };
+      config.compile.targets = [CLAUDE_SKILLS, "claude.md", CLAUDE_RULES];
+      writeFileSync(configFile, stringifyYaml(config));
+      // A fresh clone: the generated files are not committed, so none is on disk.
+      rmSync(join(project, ".claude"), { recursive: true, force: true });
+      expect(existsSync(join(project, "CLAUDE.md"))).toBe(false);
+
+      const result = await init(true);
+
+      expect(result.compileFailures).toEqual([]);
+      expect(result.declaredTargets).toEqual([CLAUDE_SKILLS, "claude.md", CLAUDE_RULES]);
+      expect(read("CLAUDE.md")).toContain("MADE-UP-ALWAYS-BODY");
+      const ruleFiles = readdirSync(join(project, ".claude/rules"));
+      expect(ruleFiles.length).toBeGreaterThan(0);
+      expect(ruleFiles).not.toContain("made-up-always.md");
+      const inBoth = ruleFiles.filter((file) =>
+        read(`.claude/rules/${file}`).includes("MADE-UP-ALWAYS-BODY")
+      );
+      expect(inBoth).toEqual([]);
+      expect(result.fileOwnership?.generatedFiles).toContain("CLAUDE.md");
+
+      // The bare compile, which has the order right, finds nothing to change in what init wrote.
+      const check = await runMinskyCompile({ workspacePath: project, check: true });
+      expect(check.stale ?? false).toBe(false);
+    },
+    TEST_LIMIT_MS
+  );
+
+  test(
+    "init names a skill source it could not read",
+    async () => {
+      await init();
+      const broken = join(project, ".minsky/skills/made-up-broken");
+      mkdirSync(broken, { recursive: true });
+      writeFileSync(join(broken, "SKILL.md"), "---\nname: made-up-broken\n---\n\nBody.\n");
+      writeFileSync(join(broken, "skill.ts"), "export default {};\n");
+
+      const result = await init(true);
+
+      const failure = result.compileFailures.find(
+        (entry) => entry.subject === "skill made-up-broken"
+      );
+      expect(failure?.reason).toContain("ambiguous canonical source");
+      expect(warnings.join("\n")).toContain('the skill source "made-up-broken" could not be read');
+      // The files of the first run stay ignored although this compile did not finish.
+      expect(
+        gitLines("status", "--porcelain", ALL_UNTRACKED).filter((line) =>
+          line.slice(3).startsWith(".claude/")
+        )
+      ).toEqual([]);
+    },
+    TEST_LIMIT_MS
+  );
+
+  test("an instruction file that was generated and is now hand-written is no longer ignored", async () => {
+    mkdirSync(join(project, ".minsky"), { recursive: true });
+    writeFileSync(join(project, ".gitignore"), "dist\n");
+    writeFileSync(
+      join(project, "AGENTS.md"),
+      "<!-- Generated by minsky compile. Do not edit directly. -->\n\n# Made-up\n"
+    );
+    const first = await recordGeneratedOutputs(project, ["agents.md"], createRealFs());
+    expect(first.generatedFiles).toEqual(["AGENTS.md"]);
+    expect(git("check-ignore", "-q", "--", "AGENTS.md").status).toBe(0);
+
+    writeFileSync(join(project, "AGENTS.md"), "# My own notes\n\nWritten by hand.\n");
+    const second = await recordGeneratedOutputs(project, ["agents.md"], createRealFs());
+
+    expect(second.generatedFiles).toEqual([]);
+    expect(second.handWritten).toEqual(["AGENTS.md"]);
+    expect(second.ignoreBlock).toBe("removed");
+    expect(read(".gitignore")).toBe("dist\n");
+    expect(git("check-ignore", "-q", "--", "AGENTS.md").status).toBe(1);
+    expect(describeFileOwnership(second).join("\n")).toContain("not changed, not ignored");
+  });
+
+  test(
+    "a damaged block in the project's .gitignore: the file is not changed and the line is named",
+    async () => {
+      await init();
+      const damaged = read(".gitignore").replace(`${GENERATED_BLOCK_END}\n`, "dist\n.env\n");
+      writeFileSync(join(project, ".gitignore"), damaged);
+
+      const first = await generateDeclaredOutputs(project);
+      const second = await generateDeclaredOutputs(project);
+
+      expect(read(".gitignore")).toBe(damaged);
+      expect(first.fileOwnership?.ignoreBlock).toBe("damaged");
+      const line = damaged.split("\n").indexOf(GENERATED_BLOCK_START) + 1;
+      expect(second.lines.join("\n")).toContain(`.gitignore was NOT changed: line ${line} is`);
+    },
+    TEST_LIMIT_MS
+  );
+
+  test(
+    "setup's step says what git does with the local config file, and that no repository could be asked",
+    async () => {
+      await init();
+      const ignored = await generateDeclaredOutputs(project);
+      expect(ignored.fileOwnership?.localConfigIgnored).toBe(true);
+
+      writeFileSync(
+        join(project, ".gitignore"),
+        read(".gitignore")
+          .split("\n")
+          .filter((line) => !line.includes("config.local.yaml"))
+          .join("\n")
+      );
+      const notIgnored = await generateDeclaredOutputs(project);
+      expect(notIgnored.fileOwnership?.localConfigIgnored).toBe(false);
+      expect(notIgnored.lines.join("\n")).toContain("Git does NOT ignore it here");
+
+      rmSync(join(project, ".git"), { recursive: true, force: true });
+      const noRepository = await generateDeclaredOutputs(project);
+      expect(noRepository.fileOwnership?.trackedGenerated).toBeNull();
+      expect(noRepository.lines.join("\n")).toContain("could not be checked");
     },
     TEST_LIMIT_MS
   );
@@ -306,11 +570,16 @@ describe("init and setup in a made-up project", () => {
       expect(gitLines("ls-files")).toEqual(before);
       expect(gitLines("status", "--porcelain")).toEqual([]);
       const tracked = result.fileOwnership?.trackedGenerated ?? [];
-      expect(tracked).toEqual(before.filter((file) => file.startsWith(".claude/")));
+      expect([...tracked].sort()).toEqual(
+        before.filter((file) => file.startsWith(".claude/")).sort()
+      );
       const text = result.lines.join("\n");
       expect(text).toContain(`${tracked.length} generated file(s) are tracked by git`);
       expect(text).toContain("Nothing was untracked or deleted");
-      expect(text).toContain("git rm -r --cached -- .claude/skills .claude/rules");
+      // Updating test expectation: the command names the generated files one by one, where it
+      // named their folders (`git rm -r --cached -- .claude/skills .claude/rules`). A folder
+      // also holds the user's own files, which the command must not untrack.
+      expect(text).toContain(`  git rm --cached -- ${tracked.join(" ")}`);
     },
     TEST_LIMIT_MS
   );

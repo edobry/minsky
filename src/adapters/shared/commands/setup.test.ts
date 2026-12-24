@@ -39,6 +39,7 @@ const BASE_RESULT: Omit<SetupResult, "dbConnection"> = {
 
 const WIZARD_SUCCESS_MESSAGE = "Postgres configured via wizard.";
 // A placeholder, not a connection to anything.
+const MADE_UP_RULE_FILE = ".claude/rules/made-up.md";
 const MADE_UP_CONNECTION = "postgresql://user:pass@host:5432/db"; // gitleaks:allow
 
 const NOTHING_DECLARED: GeneratedOutputsResult = {
@@ -112,11 +113,12 @@ describe("setup command: the files generated from .minsky/", () => {
   test("returns the two lists and the tracked files, and prints them", async () => {
     const fileOwnership: FileOwnershipReport = {
       ownFiles: [".gitignore", ".minsky/config.yaml", ".minsky/rules/"],
-      generatedFiles: [".claude/rules/"],
-      leftAlone: [],
-      trackedGenerated: [".claude/rules/made-up.md"],
-      trackedUnder: [".claude/rules/"],
+      generatedFiles: [MADE_UP_RULE_FILE],
+      generatedIn: [{ path: ".claude/rules/", files: 1 }],
+      handWritten: [],
+      trackedGenerated: [MADE_UP_RULE_FILE],
       ignoreBlock: "created",
+      localConfigIgnored: true,
     };
     registerWithDeps({
       ...CONNECTED,
@@ -131,9 +133,12 @@ describe("setup command: the files generated from .minsky/", () => {
 
     expect(result.success).toBe(true);
     expect(result.ownFiles).toEqual(fileOwnership.ownFiles);
-    expect(result.generatedFiles).toEqual([".claude/rules/"]);
-    expect(result.trackedGenerated).toEqual([".claude/rules/made-up.md"]);
-    expect(result.message).toContain("git rm -r --cached -- .claude/rules");
+    // Updating test expectation: the lists and the command name files, where they named the
+    // folder (`.claude/rules/`, `git rm -r --cached -- .claude/rules`), which also holds the
+    // user's own files.
+    expect(result.generatedFiles).toEqual([MADE_UP_RULE_FILE]);
+    expect(result.trackedGenerated).toEqual([MADE_UP_RULE_FILE]);
+    expect(result.message).toContain(`git rm --cached -- ${MADE_UP_RULE_FILE}`);
     expect(result.message).toContain("`minsky compile`");
   });
 });

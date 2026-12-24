@@ -52,6 +52,8 @@ import { claudeMdIsOurs } from "./compile/monolithic-ownership";
 export interface HarnessCompileAccounting {
   definitionsIncluded: string[];
   definitionsSkipped: string[];
+  /** The files the compile wrote. Optional so every existing stub keeps compiling. */
+  filesWritten?: string[];
   /**
    * Monolithic outputs the compile refused to write because they are the
    * user's own file (mt#4986 SC2).
@@ -329,9 +331,20 @@ export async function initializeProject(
   let declinable: DeclinableRule[] = [];
   let withheld: string[] = [];
   let deliberatelyOnDemand: string[] = [];
-  const compileForHarness =
+  const compileOneTarget =
     deps.compileForHarness ??
     (async (target: string, workspacePath: string) => runMinskyCompile({ target, workspacePath }));
+  // Every file this run's compiles wrote. Which files are generated is decided by this list and
+  // by Minsky's banner, file by file: the output folders also hold the user's own files.
+  const writtenFiles: string[] = [];
+  const compileForHarness = async (
+    target: string,
+    workspacePath: string
+  ): Promise<HarnessCompileAccounting> => {
+    const result = await compileOneTarget(target, workspacePath);
+    writtenFiles.push(...(result.filesWritten ?? []));
+    return result;
+  };
   // Resolved ONCE, by the adapter, and reused: the rule-scaffolding step below
   // and performSetup must agree about which harness is running, or a project
   // could be scaffolded for one client and registered with another. There is
@@ -511,6 +524,35 @@ export async function initializeProject(
     compileFailures.push({ subject: target, reason });
     return reason;
   };
+  // The list the project's config declares before this run, read ahead of the compiles because
+  // it decides their order. Unreadable or absent is "none" here: the merge of the same file
+  // further down is what refuses a config it cannot parse.
+  let priorDeclaredTargets: string[] = [];
+  try {
+    const priorConfigPath = path.join(repoPath, ".minsky", "config.yaml");
+    if (overwrite && (await fileSystem.exists(priorConfigPath))) {
+      priorDeclaredTargets =
+        declaredTargetsInConfigText(await fileSystem.readFile(priorConfigPath, "utf8")) ?? [];
+    }
+  } catch {
+    // intentional-swallow: see the comment above; the later read of this file reports it.
+  }
+  // The sources a compile left out because it could not read them: a rule stops every rule
+  // file and is reported once, further down; a skill, an agent or a hook is a failure of its own.
+  const noteSkippedSources = (result: HarnessCompileAccounting): void => {
+    noteUnreadableRules(result);
+    for (const source of result.skippedSources ?? []) {
+      if (source.kind === "rule") continue;
+      const subject = `${source.kind} ${source.name}`;
+      if (compileFailures.some((known) => known.subject === subject)) continue;
+      compileFailures.push({ subject, reason: source.reason });
+      warn(
+        `minsky init: the ${source.kind} source "${source.name}" could not be read, so its ` +
+          `generated file is missing or out of date: ${source.reason}\n` +
+          `Repair it, then run \`${REGENERATE_COMMAND}\`.`
+      );
+    }
+  };
   const noteUnreadableRules = (result: HarnessCompileAccounting): void => {
     for (const source of result.skippedSources ?? []) {
       if (source.kind !== "rule") continue;
@@ -553,9 +595,16 @@ export async function initializeProject(
     // whatever happened to be at `<repoPath>/CLAUDE.md` on the machine running
     // the tests (PR #3646 CI — green locally on a stale `/tmp/test-repo`, red in
     // CI without one).
-    const initTargets = (await claudeMdIsOurs(repoPath, fileSystem))
-      ? ["claude.md", "claude-rules"]
-      : ["claude-rules"];
+    //
+    // Also when the project's own list declares `claude.md` (`init --overwrite` in a checkout
+    // where the generated file is not on disk, which is the usual state now that generated files
+    // are not committed). `claude.md` goes FIRST, as in a bare compile: `claude-rules` writes the
+    // always-apply rules itself when no generated CLAUDE.md is there, so the other order puts
+    // them in both places. A hand-written CLAUDE.md is refused by the target and reported.
+    const initTargets =
+      (await claudeMdIsOurs(repoPath, fileSystem)) || priorDeclaredTargets.includes("claude.md")
+        ? ["claude.md", "claude-rules"]
+        : ["claude-rules"];
 
     for (const target of initTargets) {
       attempted.add(target);
@@ -699,6 +748,7 @@ export async function initializeProject(
       for (const { reason } of result.skippedForeignOutputs ?? []) {
         warn(`minsky init: ${reason}`);
       }
+      noteSkippedSources(result);
     } catch (error) {
       warn(
         `minsky init: could not compile "${skillsTarget}". The skill sources in ` +
@@ -824,10 +874,7 @@ export async function initializeProject(
       for (const { reason } of result.skippedForeignOutputs ?? []) {
         warn(`minsky init: ${reason}`);
       }
-      for (const source of result.skippedSources ?? []) {
-        if (source.kind === "rule") noteUnreadableRules(result);
-        else noteCompileFailure(`${source.kind} ${source.name}`, source.reason);
-      }
+      noteSkippedSources(result);
     } catch (error) {
       warn(
         `minsky init: could not compile "${target}", which ${configPath} declares. Run ` +
@@ -967,6 +1014,8 @@ export async function initializeProject(
       // place both the command line and a tool call read.
       fileOwnership = await recordGeneratedOutputs(repoPath, declaredTargets, fileSystem, {
         listTracked: deps.listTracked,
+        written: writtenFiles,
+        incomplete: compileFailures.length > 0 || unreadableRules.length > 0,
       });
     }
   } catch (error) {
