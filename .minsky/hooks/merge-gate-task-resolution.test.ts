@@ -56,7 +56,10 @@ import {
 } from "./fire-log";
 import type { ToolHookInput } from "./types";
 import { makeStandInCli } from "./test-support/stand-in-cli";
-import { privateHomeEnvironment, TRANSPILER_CACHE_OFF } from "../../tests/private-home";
+import {
+  privateHomeEnvironment,
+  TRANSPILER_CACHE_OFF,
+} from "../../src/utils/test-utils/private-home";
 
 // ---------------------------------------------------------------------------
 // Shared constants (custom/no-magic-string-duplication)
@@ -696,12 +699,11 @@ describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
     // The gate does not wait for the call, so this waits for the note of the call that this
     // gate's process made. A call that never comes fails below.
     const call = await standInCli.callFrom(stateDir);
-    expect(call?.args).toStartWith("events emit hook.fired");
-    // Updating test expectation: the note now also holds the caller's cache setting. A CLI that
-    // the stand-in does not shadow would write Bun's cache under HOME after the folder's removal.
-    expect(call?.cacheSetting).toBe(TRANSPILER_CACHE_OFF);
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- the real folder the real subprocess had
-    expect(existsSync(stateDir)).toBe(false);
+    expect(call.args).toStartWith("events emit hook.fired");
+    // Updating test expectation: the note now also holds the caller's cache setting. The installed
+    // CLI, where a hook finds it before the stand-in, would write Bun's cache under HOME after the
+    // folder's removal; with the cache off it has nothing to write.
+    expect(call.cacheSetting).toBe(TRANSPILER_CACHE_OFF);
   });
 
   test.each([...PRE_REPO_GATES, OOB_GATE])("%s: uses the Codex workspace from main", (gate) => {

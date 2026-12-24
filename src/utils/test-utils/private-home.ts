@@ -10,6 +10,9 @@
  * Off, not one shared folder: a merge check started as its own process took 57 ms with the cache
  * off and 49 ms with a warm shared folder (median of 15), and a shared folder is one more thing
  * that grows and that a run can leave behind.
+ *
+ * `minskyEnvironment` in `isolated-services.ts` is built on this, and `tests/setup.ts` gives the
+ * same setting to every child of a test process.
  */
 
 /** Bun's variable for the folder of its transpiler cache. */

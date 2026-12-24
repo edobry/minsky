@@ -8,13 +8,16 @@
 
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- real subprocesses need real repositories and state folders
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification: a real OS temp dir
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { extractMergeFromGhApiCommand } from "./block-out-of-band-merge";
 import { makeStandInCli } from "./test-support/stand-in-cli";
-import { privateHomeEnvironment, TRANSPILER_CACHE_OFF } from "../../tests/private-home";
+import {
+  privateHomeEnvironment,
+  TRANSPILER_CACHE_OFF,
+} from "../../src/utils/test-utils/private-home";
 
 const FORGE = join(import.meta.dir, "../../tests/fixtures/merge-gate-forge.ts");
 const REVIEW_GATE = "require-review-before-merge";
@@ -162,18 +165,18 @@ describe("a refusal is the only thing on stdout", () => {
   });
 });
 
-describe("what a refusing check leaves behind", () => {
-  test("its unwaited CLI call reaches the stand-in, with Bun's cache off, and the state folder stays removed", async () => {
+describe("the CLI call that a refusing check does not wait for", () => {
+  test("reaches the stand-in, and inherits the setting that switches Bun's cache off", async () => {
     const r = run(REVIEW_GATE, MERGE_TOOL, { task: "mt#5" });
     expectRefusal(r.stdout, REQUIRED_CHECK_REFUSAL);
 
     const call = await standInCli.callFrom(r.stateDir);
-    expect(call?.args).toStartWith("events emit hook.fired");
-    // A CLI that the stand-in does not shadow would write Bun's cache under HOME after the
-    // removal. With the cache off that write has nowhere to go.
-    expect(call?.cacheSetting).toBe(TRANSPILER_CACHE_OFF);
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- the real folder the real subprocess had
-    expect(existsSync(r.stateDir)).toBe(false);
+    expect(call.args).toStartWith("events emit hook.fired");
+    // The installed CLI, where a hook finds it before the stand-in, writes Bun's cache under HOME
+    // after the state folder's removal and so makes the folder again. With the cache off it has
+    // nothing to write. That a Bun child then leaves its home empty is shown with a real child in
+    // src/utils/test-utils/private-home.test.ts.
+    expect(call.cacheSetting).toBe(TRANSPILER_CACHE_OFF);
   });
 });
 

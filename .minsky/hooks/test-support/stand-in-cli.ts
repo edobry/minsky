@@ -8,8 +8,9 @@
  * in the temp folder for good. The stand-in only notes how it was called.
  *
  * `emitHookFiredOnDeny` puts `/opt/homebrew/bin` and `/usr/local/bin` before the `PATH` it was
- * given, so a CLI installed in one of those is still found first. The cache setting in the hook's
- * environment is what covers that case: the stand-in notes it, so that a test can require it.
+ * given. A CLI installed in one of those is started in place of the stand-in, which then notes
+ * nothing: `callFrom` says so at once. What still keeps that CLI from leaving a folder is the
+ * cache setting in the hook's environment (`privateHomeEnvironment`), which it inherits.
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,16 +31,19 @@ export interface StandInCli {
   path(outer?: string): string;
   /**
    * The call that a process with this `HOME` made. The hook does not wait for its call, so this
-   * waits for the note, and looks a limited number of times: a call that never comes returns
-   * `undefined` and leaves no loop behind.
+   * waits for the note, and looks a limited number of times: a call that never comes throws and
+   * leaves no loop behind.
    */
-  callFrom(home: string): Promise<StandInCall | undefined>;
+  callFrom(home: string): Promise<StandInCall>;
   /** Remove the stand-in's folder. */
   remove(): void;
 }
 
 const LOOKS = 500;
 const BETWEEN_LOOKS_MS = 20;
+
+/** Where `emitHookFiredOnDeny` looks before the `PATH` that the hook was given. */
+const SEARCHED_BEFORE_PATH = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 export function makeStandInCli(): StandInCli {
   const dir = mkdtempSync(join(tmpdir(), "hook-test-cli-"));
@@ -62,8 +66,26 @@ export function makeStandInCli(): StandInCli {
   return {
     path: (outer = process.env.PATH ?? "") => `${dir}:${outer}`,
     async callFrom(home) {
+      const installed = SEARCHED_BEFORE_PATH.map((folder) => join(folder, "minsky")).find((file) =>
+        existsSync(file)
+      );
+      if (installed) {
+        throw new Error(
+          `A hook looks in ${SEARCHED_BEFORE_PATH.join(" and ")} before the PATH it was given, ` +
+            `so on this machine it starts ${installed} and never the stand-in. This test cannot ` +
+            "show what the hook's call looks like here."
+        );
+      }
       for (let looks = 0; looks < LOOKS && !noted(home); looks++) await Bun.sleep(BETWEEN_LOOKS_MS);
-      return noted(home);
+      const call = noted(home);
+      if (!call) {
+        throw new Error(
+          `No call from a process with HOME=${home} reached the stand-in in ` +
+            `${(LOOKS * BETWEEN_LOOKS_MS) / 1000} s. Either the hook started no CLI, or it ` +
+            "found another one before the stand-in's folder."
+        );
+      }
+      return call;
     },
     remove: () => rmSync(dir, { recursive: true, force: true }),
   };

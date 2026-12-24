@@ -153,6 +153,28 @@ describe("emitHookFiredOnDeny (mt#2537)", () => {
     expect(spawn.unrefCount()).toBe(1);
   });
 
+  test("the call gets the hook's own environment, so a setting made for the hook reaches the CLI", () => {
+    // What a test (or a person) sets for a hook has to hold for the CLI that the hook starts and
+    // does not wait for. The case that needs it: Bun's transpiler cache switched off for a hook
+    // with a home of its own, so that the CLI does not write a cache there after the home is gone.
+    // This holds wherever the CLI is installed; the stand-in CLI in test-support/ can show it only
+    // where no installed CLI is found before it.
+    const name = "BUN_RUNTIME_TRANSPILER_CACHE_PATH";
+    const before = process.env[name];
+    process.env[name] = "/a/setting/of/this/test";
+    try {
+      const spawn = makeSpawnRecorder();
+      emitHookFiredOnDeny(
+        { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } },
+        { spawnImpl: spawn.spawnImpl }
+      );
+      expect(spawn.calls[0]?.options.env?.[name]).toBe("/a/setting/of/this/test");
+    } finally {
+      if (before === undefined) delete process.env[name];
+      else process.env[name] = before;
+    }
+  });
+
   test("a throwing spawn impl is swallowed — never propagates", () => {
     const spawn = makeSpawnRecorder({ throws: new Error("spawn boom") });
     expect(() =>
