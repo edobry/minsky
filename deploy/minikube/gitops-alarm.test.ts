@@ -409,6 +409,12 @@ describe("a pause on purpose", () => {
       }
   });
 
+  test("holds when only the followed objects could not be read", () => {
+    const half = { flux: paused(cluster(), "services").flux, failure: "timed out" };
+    expect(judge(half)).toMatchObject({ paused: true, findings: [] });
+    expect(looks(FOLLOWING, 0, 300, half).outbox).toEqual([]);
+  });
+
   test("every limit starts again when it ends", () => {
     let state = looks(FOLLOWING, 0, 60, SERVICES_BEHIND);
     state = looks(state, 60, 10, paused(SERVICES_BEHIND, "services"));

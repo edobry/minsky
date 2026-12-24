@@ -224,10 +224,9 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
   const flux = things(reading.flux);
   const workloads = things(reading.workloads);
   const nothing = { seen: false, paused: false, given };
-  if (!flux || !workloads) {
-    const why = reading.failure ? `: ${cut(reading.failure, 200)}` : ".";
-    return { ...nothing, findings: [check(`The cluster gave no answer that can be read${why}`)] };
-  }
+  const why = reading.failure ? `: ${cut(reading.failure, 200)}` : ".";
+  const unread = check(`The cluster gave no answer that can be read${why}`);
+  if (!flux) return { ...nothing, findings: [unread] };
 
   const named = (kind: string, name: string) =>
     flux.find((one) => one.kind === kind && one.metadata?.name === name);
@@ -249,6 +248,8 @@ export function judge(reading: Reading, given: Given = {}, followed = FOLLOWED):
     };
   if ([source, ...steps.map(({ step }) => step)].some((one) => one.spec?.suspend === true))
     return { ...nothing, seen, paused: true, findings: [] };
+  // A pause is known from Flux's own objects, so it holds when only the rest was not read.
+  if (!workloads) return { ...nothing, seen, findings: [unread] };
 
   // The limits are the cluster's own, so they cannot disagree with what Flux was told.
   const limits = steps.flatMap(({ name, step }) => {
