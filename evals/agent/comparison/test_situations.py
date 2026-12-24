@@ -29,7 +29,8 @@ class World:
 
 class Caller:
     tools = [dict(name='made.up', description='Made-up tool.', inputSchema=dict(type='object'))]
-    names = dict(tasks_create=dict(inputSchema=dict(properties=dict(title={}, spec={}))))
+    names = dict(tasks_create=dict(inputSchema=dict(properties=dict(title={}, spec={}))),
+                 asks_create=dict(inputSchema=dict(properties=dict(kind={}, title={}, question={}, options={}))))
 
     def __init__(self, world, actor):
         self.world, self.actor = world, actor
