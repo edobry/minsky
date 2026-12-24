@@ -7,6 +7,7 @@
  *
  * Used by both session edit tools and task edit tools (via the MCP adapters).
  */
+import { resolveProviderKey } from "./provider-connection";
 import { EnhancedAICompletionService } from "./enhanced-completion-service";
 import { DefaultAICompletionService, type AICompletionServiceDeps } from "./completion-service";
 import { toEditProviderUnavailableError, type EditSurface } from "./edit-provider-unavailable";
@@ -83,7 +84,7 @@ export async function applyEditPattern(
 
     // Simple fallback - try to find an enabled provider with API key
     const fallbackConfig = aiConfig.providers[provider];
-    if (!fallbackConfig?.enabled || !fallbackConfig?.apiKey) {
+    if (!fallbackConfig?.enabled || !resolveProviderKey(fallbackConfig)) {
       // Try Anthropic as ultimate fallback
       provider = "anthropic";
     }

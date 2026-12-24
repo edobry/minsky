@@ -13,7 +13,7 @@
  * The metadata file is JSON-line-per-provider, plain text, mode 600.
  */
 import { existsSync, readFileSync, statSync, chmodSync } from "fs";
-import { writeFile, mkdir } from "fs/promises";
+import { writeFile, mkdir, readdir } from "fs/promises";
 import { join } from "path";
 import { createConfigWriter } from "../configuration/config-writer";
 import { getUserConfigDir } from "../configuration/sources/user";
@@ -308,6 +308,24 @@ export interface RemoveCredentialResult {
   alsoUnset?: string[];
   /** Settings that are set, that nothing reads, and that were left as they are. */
   leftSet?: string[];
+  /**
+   * Backups of the config file, which hold earlier versions of it and so can
+   * still hold what was just unset. Reported, not deleted: the newest one is the
+   * way back from a bad write, and the user may rely on any of them.
+   */
+  backupFiles?: string[];
+}
+
+/** Every `<config file>.backup*` the config writer has left in the config folder. */
+async function configBackupFiles(): Promise<string[]> {
+  const { userConfigFiles } = await import("../configuration/sources/user");
+  const dir = getUserConfigDir();
+  if (!existsSync(dir)) return [];
+  const names = await readdir(dir);
+  return names
+    .filter((name) => userConfigFiles.some((file) => name.startsWith(`${file}.backup`)))
+    .sort()
+    .map((name) => join(dir, name));
 }
 
 /**
@@ -322,17 +340,21 @@ export async function removeCredential(providerId: string): Promise<RemoveCreden
   }
   let removed: boolean;
   const alsoUnset: string[] = [];
+  let unsetFromConfig = false;
   if (provider.remove) {
     // Provider-owned storage (mt#2419, PR #1672 R1): delegate removal.
     removed = (await provider.remove()).removed;
   } else {
     const writer = createConfigWriter({ createBackup: true, format: "yaml", validate: true });
-    removed = (await writer.unsetConfigValue(provider.configPath)).success;
+    const main = await writer.unsetConfigValue(provider.configPath);
+    removed = main.success;
+    unsetFromConfig = main.previousValue !== undefined;
     for (const setting of provider.otherKeySettings ?? []) {
       const result = await writer.unsetConfigValue(setting);
       if (!result.success) removed = false;
       else if (result.previousValue !== undefined) alsoUnset.push(setting);
     }
+    unsetFromConfig ||= alsoUnset.length > 0;
   }
   await removeMeta(provider.id);
   // Clear any pending invalidation — the credential no longer exists.
@@ -341,10 +363,12 @@ export async function removeCredential(providerId: string): Promise<RemoveCreden
   const leftSet = (provider.unreadKeySettings ?? []).filter((setting) =>
     hasNestedValue(userConfig, setting)
   );
+  const backupFiles = unsetFromConfig ? await configBackupFiles() : [];
   return {
     removed,
     ...(alsoUnset.length > 0 && { alsoUnset }),
     ...(leftSet.length > 0 && { leftSet }),
+    ...(backupFiles.length > 0 && { backupFiles }),
   };
 }
 

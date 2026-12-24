@@ -1419,14 +1419,16 @@ let subagentTrackerWireAttemptInFlight: Promise<boolean> | null = null;
  * `timeoutMs` is exposed (default `SUBAGENT_TRACKER_WIRE_TIMEOUT_MS`) so
  * tests can exercise the bounded-timeout branch without a real 5s wait —
  * mirrors `getTrackerForDispatch`'s `timeoutMs` parameter in
- * dispatch-command.ts.
+ * dispatch-command.ts. `build` is exposed for tests too: one that let an attempt
+ * time out can then wait until that attempt has ended.
  *
  * @see mt#3017 — the reference implementation this mirrors (registry-setup.ts's getTracker)
  * @see mt#3044 — this task
  */
 export function wireSubagentDispatchTrackerWithRetry(
   container: AppContainerInterface,
-  timeoutMs: number = SUBAGENT_TRACKER_WIRE_TIMEOUT_MS
+  timeoutMs: number = SUBAGENT_TRACKER_WIRE_TIMEOUT_MS,
+  build = buildSubagentDispatchTracker
 ): Promise<boolean> {
   if (subagentTrackerWireAttemptInFlight) {
     return subagentTrackerWireAttemptInFlight;
@@ -1448,7 +1450,7 @@ export function wireSubagentDispatchTrackerWithRetry(
   // clears so the NEXT call retries.
   subagentTrackerWireAttemptInFlight = (async () => {
     try {
-      const result = await Promise.race([buildSubagentDispatchTracker(container), timeout]);
+      const result = await Promise.race([build(container), timeout]);
       return result === TIMEOUT_SENTINEL ? false : result;
     } catch (err) {
       log.debug("[mt#3044] SubagentDispatchTracker wire-retry attempt threw", {

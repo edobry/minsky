@@ -68,9 +68,8 @@ export async function resolveOpenAIKeyOrSkip(): Promise<string> {
   const key = await resolveOpenAIKey();
   if (!key) {
     console.log(
-      "SKIP: no OpenAI API key. Set OPENAI_API_KEY, or set ai.providers.openai.apiKey\n" +
-        "or apiKeyFile by editing Minsky's config file (`minsky config credentials add`\n" +
-        "has no openai provider)."
+      "SKIP: no OpenAI API key. Set OPENAI_API_KEY, run `minsky config credentials add\n" +
+        "openai`, or set ai.providers.openai.apiKeyFile in Minsky's config file."
     );
     process.exit(0);
   }

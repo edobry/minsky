@@ -1,5 +1,13 @@
 import { injectable } from "tsyringe";
 import { getConfiguration } from "../configuration";
+import {
+  describeCodes,
+  readEmbeddingBody,
+  refusalCodes,
+  sendEmbeddingRequest,
+  statusLine,
+} from "./embedding-request";
+import { resolveProviderKey } from "./provider-connection";
 import type { EmbeddingService } from "./embeddings/types";
 import { truncateEmbeddingInput } from "./embeddings/truncate-input";
 import { ProviderInputError, RateLimitError } from "./enhanced-error-types";
@@ -30,11 +38,16 @@ export class GeminiEmbeddingService implements EmbeddingService {
   private readonly outputDimensionality: number;
   private readonly requestTimeoutMs: number;
 
+  private readonly retryService: IntelligentRetryService;
+
+  /** `retryService`: injectable as in OpenAIEmbeddingService; a custom one has its own breaker. */
   constructor(
     apiKey: string,
     outputDimensionality = 1536,
-    requestTimeoutMs: number = REQUEST_TIMEOUT_MS
+    requestTimeoutMs: number = REQUEST_TIMEOUT_MS,
+    retryService: IntelligentRetryService = sharedRetryService
   ) {
+    this.retryService = retryService;
     this.apiKey = apiKey;
     this.outputDimensionality = outputDimensionality;
     // Injectable seam, at parity with OpenAIEmbeddingService, so a test can
@@ -46,10 +59,11 @@ export class GeminiEmbeddingService implements EmbeddingService {
     const config = await getConfiguration();
     const providerCfg = config.ai?.providers?.google;
 
-    const apiKey = providerCfg?.apiKey;
+    const apiKey = resolveProviderKey(providerCfg);
     if (!apiKey) {
       throw new Error(
-        "Google AI provider not configured. Set ai.providers.google.apiKey in configuration."
+        "Google AI provider not configured. Set ai.providers.google.apiKey or apiKeyFile " +
+          "in configuration."
       );
     }
 
@@ -79,7 +93,7 @@ export class GeminiEmbeddingService implements EmbeddingService {
     try {
       const input = inputs[0];
       if (!input) throw new Error("No input provided for embedding");
-      const result = await sharedRetryService.execute(
+      const result = await this.retryService.execute(
         async () => this.request(input),
         isRetryableAIError,
         "gemini-embeddings"
@@ -106,10 +120,13 @@ export class GeminiEmbeddingService implements EmbeddingService {
   }
 
   private async request(content: string): Promise<GeminiEmbeddingResponse> {
-    const url = `${GEMINI_EMBEDDING_URL}:embedContent?key=${this.apiKey}`;
-    const res = await fetch(url, {
+    const url = `${GEMINI_EMBEDDING_URL}:embedContent`;
+    const label = "Gemini embedding request failed";
+    const res = await sendEmbeddingRequest(label, this.apiKey, url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      // The header Google documents for API keys (ai.google.dev/gemini-api/docs/embeddings):
+      // an address can end up in logs.
+      headers: { "Content-Type": "application/json", "x-goog-api-key": this.apiKey },
       body: JSON.stringify({
         model: "models/gemini-embedding-001",
         content: { parts: [{ text: content }] },
@@ -120,32 +137,13 @@ export class GeminiEmbeddingService implements EmbeddingService {
     });
 
     if (!res.ok) {
-      let extra = "";
-      let errorStatus = "";
-      try {
-        const body = (await res.json()) as {
-          error?: { message?: string; status?: string; code?: number };
-        };
-        const err = body?.error;
-        if (err) {
-          const parts: string[] = [];
-          if (err.status) {
-            parts.push(`status=${err.status}`);
-            errorStatus = err.status;
-          }
-          if (err.code) parts.push(`code=${err.code}`);
-          if (err.message) parts.push(`message=${err.message}`);
-          extra = parts.length > 0 ? ` - ${parts.join(", ")}` : "";
-        }
-      } catch {
-        const text = await res.text().catch(() => "");
-        extra = text ? ` ${text}` : "";
-      }
+      const codes = await refusalCodes(res, this.apiKey);
+      const extra = describeCodes(codes);
 
       if (res.status === 429) {
         const retryAfterHeader = res.headers.get("retry-after");
         const retryAfter = retryAfterHeader ? Number(retryAfterHeader) : 60;
-        if (errorStatus === "RESOURCE_EXHAUSTED") {
+        if (codes.status === "RESOURCE_EXHAUSTED") {
           throw new Error(`Gemini embedding quota exhausted: ${res.status}${extra}`.trim());
         }
         throw new RateLimitError(
@@ -157,8 +155,7 @@ export class GeminiEmbeddingService implements EmbeddingService {
         );
       }
 
-      const message =
-        `Gemini embedding request failed: ${res.status} ${res.statusText}${extra}`.trim();
+      const message = `${label}: ${statusLine(res.status)}${extra}`;
 
       // Same split as the OpenAI service (mt#4212): a 4xx that is not a rate
       // limit or an auth failure is a rejected request body, which must not
@@ -170,6 +167,6 @@ export class GeminiEmbeddingService implements EmbeddingService {
       throw new Error(message);
     }
 
-    return (await res.json()) as GeminiEmbeddingResponse;
+    return readEmbeddingBody<GeminiEmbeddingResponse>(label, this.apiKey, res);
   }
 }
