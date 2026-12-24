@@ -65,8 +65,9 @@ describe("a missed reset", () => {
     const { reset } = fixtures.tonight.read;
     if (reset.state === "none") throw new Error("the fixture has a reset");
     const view = viewWith("tonight", { reset: { ...reset, state: "missed" } });
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(row(view, "Reset")).toBe(
-      "1 left, valid until Mar 9. Missed: the moment was Thu about 12:20 AM."
+      "1 left, valid until Mar 9. Missed: the moment was Thu between 12:10 AM and 12:30 AM."
     );
   });
 });

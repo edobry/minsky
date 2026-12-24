@@ -21,12 +21,14 @@ describe("on plan with a planned run-out tonight", () => {
   const view = viewOf("tonight");
   test("the verdict names the level that runs out first and when", () => {
     expect(view.stamp).toEqual({ text: "Usage read 11:40 PM", old: false });
-    expect(view.verdict).toBe("On plan. Fable runs out Thursday about 12:20 AM.");
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
+    expect(view.verdict).toBe("On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM.");
     expect(view.tone).toBe("calm");
   });
   test("the next sentence calls it planned and says what happens after", () => {
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(view.sub).toBe(
-      "That is planned. The reset comes next. The week is used up Thursday about 12:15 PM; after that nothing can work until it renews Tuesday at 2:00 AM."
+      "That is planned. The reset comes next. The week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM."
     );
   });
   test("nothing needs the principal", () => {
@@ -37,7 +39,10 @@ describe("on plan with a planned run-out tonight", () => {
     expect(plan.text).toBe(
       "Fable first: Fable's week is used up first, then the reset, then the rest of the shared week."
     );
-    expect(plan.detail).toBe("Set by you today at 11:23 PM.");
+    // Updating test expectation: the Plan row now says what the plan aims at.
+    expect(plan.detail).toBe(
+      "Aims at: Fable's week 100% used by Thu 12:30 AM; the shared week 100% used by Thu 12:00 PM. Set by you today at 11:23 PM."
+    );
     // Updating test expectation: the read contract now gives the plan's own link (`source.link`),
     // so the page no longer builds "/ask/ask%23101" out of the ask's id.
     expect(plan.link).toEqual({
@@ -65,8 +70,9 @@ describe("on plan with a planned run-out tonight", () => {
   });
   test("the reset row says not yet, the condition, both levels and what using it now loses", () => {
     const reset = row(view, "Reset");
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(reset.text).toBe(
-      "1 left, valid until Mar 9. Not yet: wait until Fable is 100% used, Thu about 12:20 AM."
+      "1 left, valid until Mar 9. Not yet: wait until Fable is 100% used, Thu between 12:10 AM and 12:30 AM."
     );
     expect(reset.detail).toBe(
       "It sets Fable back to 0 and the shared week from 61% to 15% used. Used now, the 8% of Fable's week not yet used is lost (4% of the shared week)."
@@ -86,8 +92,9 @@ describe("on plan with a planned run-out tonight", () => {
       "5-hour window",
     ]);
     expect(level(view, "Shared week")).toStartWith("61% used · renews Tue 2:00 AM");
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(level(view, "Fable's week")).toStartWith(
-      "92% used · renews Tue 2:00 AM · runs out first: empty Thu about 12:20 AM"
+      "92% used · renews Tue 2:00 AM · runs out first: empty Thu between 12:10 AM and 12:30 AM"
     );
     expect(level(view, "5-hour window")).toBe("41% used · renews Thu 1:40 AM");
   });
@@ -122,7 +129,8 @@ describe("the reset is due now", () => {
 describe("the morning after a used reset", () => {
   const view = viewOf("after");
   test("the week's own run-out is the verdict, and it is planned", () => {
-    expect(view.verdict).toBe("On plan. The week is used up today about 12:30 PM.");
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
+    expect(view.verdict).toBe("On plan. The week is used up today between 11:55 AM and 1:00 PM.");
     expect(view.sub).toBe(
       "That is planned. After that nothing can work until the week renews Tuesday at 2:00 AM."
     );
@@ -135,8 +143,9 @@ describe("the morning after a used reset", () => {
     );
   });
   test("a window that fills before it renews says when and for how long work pauses", () => {
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(level(view, "5-hour window")).toBe(
-      "58% used · renews 11:40 AM · full about 10:50 AM: work pauses about 50 min until it renews"
+      "58% used · renews 11:40 AM · full between 10:45 AM and 10:55 AM: work pauses about 50 min until it renews"
     );
     expect(row(view, "Pace").detail).toBe(
       "The shared week is 68% used: used up between 11:55 AM and 1:00 PM."
@@ -156,8 +165,9 @@ describe("behind plan", () => {
     expect(view.tone).toBe("calm");
   });
   test("the plan row shows the kept share because this plan has one", () => {
+    // Updating test expectation: the Plan row now says what the plan aims at.
     expect(row(view, "Plan").detail).toBe(
-      "15% of the week a day; new work stops at 85% used; 15% kept for your own use. Set by you Wednesday at 11:40 AM."
+      "Aims at: the shared week 85% used by Sun 12:00 AM. 15% of the week a day; new work stops at 85% used; 15% kept for your own use. Set by you Wednesday at 11:40 AM."
     );
   });
   test("the pace row has the plan's pace, today's share, the limit and the level now", () => {
@@ -167,8 +177,9 @@ describe("behind plan", () => {
       // other percent on the page does. It read "The plan's pace is 0.6."
       "0.3% of the week an hour over the last hour, 0.3% an hour today. The plan's pace is 0.6% of the week an hour."
     );
+    // Updating test expectation: the day's share and what was used now each carry their unit.
     expect(pace.detail).toBe(
-      "4 of today's 15% used: limit for today 45%, now 34%. At this pace part of today's share stays unused."
+      "4% of the week used, of today's share of 15% of the week: limit for today 45%, now 34%. At this pace part of today's share stays unused."
     );
   });
   test("the reset row names the condition and the level it refers to", () => {
@@ -192,13 +203,15 @@ describe("paused by the 5-hour window", () => {
   const view = viewOf("paused");
   test("the verdict has the time the pause ends", () => {
     expect(view.verdict).toBe("Paused until 4:10 PM.");
+    // Updating test expectation: the day's share and what was used now each carry their unit.
     expect(view.sub).toBe(
-      "The 5-hour window is full; work goes on when it renews. The week's plan stays as it is: 9 of today's 15% are used."
+      "The 5-hour window is full; work goes on when it renews. The week's plan stays as it is: 9% of the week used, of today's share of 15% of the week."
     );
   });
   test("every forecast time is a range", () => {
+    // Updating test expectation: the day's share and what was used now each carry their unit.
     expect(row(view, "Pace").detail).toBe(
-      "9 of today's 15% used: limit for today 45%, now 39%. At this pace today's limit is reached between 10:30 PM and 11:30 PM."
+      "9% of the week used, of today's share of 15% of the week: limit for today 45%, now 39%. At this pace today's limit is reached between 10:30 PM and 11:30 PM."
     );
     expect(level(view, "5-hour window")).toBe(
       "100% used · renews 4:10 PM · runs out first: full now"
@@ -219,8 +232,9 @@ describe("an old reading", () => {
   test("each value says the time it is from, and the renewal time stays", () => {
     const pace = row(view, "Pace");
     expect(pace.text).toBe("Unknown since 10:05 AM: the last reading is too old.");
+    // Updating test expectation: the day's share and what was used now each carry their unit.
     expect(pace.detail).toBe(
-      "At 10:05 AM: 3 of today's 15% used, limit for today 45%, 33% of the week used."
+      "At 10:05 AM: 3% of the week used, of today's share of 15% of the week; limit for today 45%, 33% of the week used."
     );
     expect(pace.dim).toBe(true);
     expect(row(view, "Reset").text).toBe("1 left, valid until Mar 9, as of 10:05 AM.");
@@ -260,7 +274,8 @@ describe("unknown values", () => {
     const { now, read } = unknownFieldsFixture;
     const view = planView({ state: "read", read }, { now, timeZone: UTC });
     const pace = row(view, "Pace").detail ?? "";
-    expect(pace).toContain("Used of today's 15%: unknown: no readings today.");
+    // Updating test expectation: the day's share and what was used now each carry their unit.
+    expect(pace).toContain("Used of today's share of 15% of the week: unknown: no readings today.");
     expect(pace).not.toMatch(/\b0 of/);
     const reset = row(view, "Reset").text;
     expect(reset).toStartWith("Left: unknown: not recorded. Valid until Mar 9.");

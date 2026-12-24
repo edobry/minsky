@@ -242,13 +242,15 @@ describe("what follows the verdict states nothing the page could not read", () =
     const clock = { now, timeZone: UTC };
     return { read: reading.read, view: planView(reading, clock), clock };
   };
-  const FABLE_RUNS_OUT = "On plan. Fable runs out Thursday about 12:20 AM.";
+  // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
+  const FABLE_RUNS_OUT = "On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM.";
 
   test("an unknown plan: whether the run-out is planned is unknown, not denied", () => {
     const { view } = viewWith("tonight", "plan");
     expect(view.verdict).toBe(FABLE_RUNS_OUT);
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(view.sub).toBe(
-      `Whether the plan sets that is unknown: ${NOT_KNOWN}. The reset comes next. The week is used up Thursday about 12:15 PM; after that nothing can work until it renews Tuesday at 2:00 AM.`
+      `Whether the plan sets that is unknown: ${NOT_KNOWN}. The reset comes next. The week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM.`
     );
     expect(view.sub).not.toContain("The plan does not set that");
   });
@@ -282,7 +284,10 @@ describe("what follows the verdict states nothing the page could not read", () =
     if (reading.state !== "read") throw new Error("not taken as a reading");
     const view = planView(reading, { now, timeZone: UTC });
     // Fable's time can't be read, so the verdict names the week; so does the next sentence.
-    expect(view.verdict).toBe("On plan. The week is used up Thursday about 12:15 PM.");
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
+    expect(view.verdict).toBe(
+      "On plan. The week is used up Thursday between 11:30 AM and 1:00 PM."
+    );
     expect(view.sub).toBe(
       "The plan does not set that. After that nothing can work until the week renews Tuesday at 2:00 AM."
     );

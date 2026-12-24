@@ -1,15 +1,13 @@
 /** The three levels of the plan view: their names, and each as one line. */
 import type { LevelId, PaceRead } from "./conductor-plan";
 import { isOld, levelOf } from "./conductor-plan-facts";
+import { runsOutFirst } from "./conductor-plan-order";
 import {
-  about,
   duration,
-  isWide,
   midOf,
   moment,
   pct,
   rangeWords,
-  span,
   unknownWith,
   type Clock,
 } from "./conductor-plan-format";
@@ -47,16 +45,15 @@ export function levelText(read: PaceRead, id: LevelId, clock: Clock): string {
   if (empty.state === "unknown") end = `run-out ${unknownWith(empty.reason)}`;
   if (empty.state === "at" && empty.open) end = `${word} ${rangeWords(empty, clock)}`;
   if (empty.state === "at" && !empty.open) {
-    const at = midOf(empty);
-    const when = isWide(empty) ? span(empty, clock) : about(at, clock);
-    const before = duration(level.renewsAt - at);
+    const when = rangeWords(empty, clock);
+    const before = duration(level.renewsAt - midOf(empty));
     // Only Fable's week leaves other work possible; the other two pause everything.
     end =
       id === "fable-week"
         ? `${word} ${when}, about ${before} before it renews`
         : `${word} ${when}: work pauses about ${before} until it renews`;
   }
-  const first = read.endsFirst.known && read.endsFirst.value === id;
+  const first = read.endsFirst.known && read.endsFirst.value === id && runsOutFirst(read);
   const last = end ? `${first ? "runs out first: " : ""}${end}` : first ? "runs out first" : null;
   return [used, renews, last].filter(Boolean).join(" · ");
 }

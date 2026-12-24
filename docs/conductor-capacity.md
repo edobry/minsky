@@ -576,7 +576,9 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   value with that time. The read decides when a reading is too old; the page
   compares no ages itself.
 - **Forecast times** are ranges. A range whose slow end does not come before
-  the level renews is written "not before" its earliest time.
+  the level renews is written "not before" its earliest time. The page says
+  which week level runs out first only when its range ends before the other's
+  begins.
 
 ## Promotions and reset grants
 

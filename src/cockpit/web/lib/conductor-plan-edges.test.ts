@@ -108,7 +108,8 @@ describe("a forecast with an open end", () => {
   const NOT_BEFORE = "not before Sat 3:00 PM";
   test("the verdict gives the earliest time as not before, never a time of its own", () => {
     expect(view.verdict).toBe("On plan. The week is used up not before Saturday at 3:00 PM.");
-    expect(view.point).toMatchObject({ kind: "runs-out", at: at(4, 15), open: true, wide: false });
+    // Updating test expectation: the point no longer says whether its range is wide; every closed range is said as a range.
+    expect(view.point).toMatchObject({ kind: "runs-out", at: at(4, 15), open: true });
   });
   test("the next sentence says the slow pace does not get there", () => {
     expect(view.sub).toBe(
@@ -208,7 +209,8 @@ describe("a plan with a kept share that runs out", () => {
     expect(picture.labels[0]).toEqual({
       at: at(5, 12),
       percent: 100,
-      lines: ["week used up", "Sun about 12:00 PM"],
+      // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
+      lines: ["week used up", "Sun 10 AM to 2 PM"],
     });
   });
   test.each([288, 320, 358, 620])("at %i px no label covers the kept share's words", (width) => {

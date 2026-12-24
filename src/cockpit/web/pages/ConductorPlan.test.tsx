@@ -34,7 +34,8 @@ const verdict = () => screen.getByRole("heading", { level: 1 }).textContent;
 describe("the plan view, one reading per state", () => {
   test("on plan with a planned run-out tonight", () => {
     const plan = show("tonight");
-    expect(verdict()).toBe("On plan. Fable runs out Thursday about 12:20 AM.");
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
+    expect(verdict()).toBe("On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM.");
     expect(within(plan).getByText(/^That is planned\. The reset comes next\./)).toBeDefined();
     expect(row(plan, "You").textContent).toBe("Nothing needs you.");
     expect(row(plan, "Plan").textContent).toContain("Fable first: Fable's week is used up first");
@@ -61,7 +62,8 @@ describe("the plan view, one reading per state", () => {
 
   test("the morning after a used reset", () => {
     const plan = show("after");
-    expect(verdict()).toBe("On plan. The week is used up today about 12:30 PM.");
+    // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
+    expect(verdict()).toBe("On plan. The week is used up today between 11:55 AM and 1:00 PM.");
     expect(row(plan, "Reset").textContent).toContain("None left. Used today at 12:24 AM.");
     expect(row(plan, "You").dataset.need).toBeUndefined();
     const picture = within(plan).getByRole("img", { name: /The shared week/ });
@@ -74,8 +76,9 @@ describe("the plan view, one reading per state", () => {
     expect(verdict()).toBe(
       "Behind plan. At this pace about 66% of the week is used when it renews; the plan is 85%."
     );
+    // Updating test expectation: the day's share and what was used now each carry their unit.
     expect(row(plan, "Pace").textContent).toContain(
-      "4 of today's 15% used: limit for today 45%, now 34%."
+      "4% of the week used, of today's share of 15% of the week: limit for today 45%, now 34%."
     );
     expect(row(plan, "Plan").textContent).toContain("15% kept for your own use");
     const picture = within(plan).getByRole("img", { name: /The shared week/ });
@@ -164,8 +167,9 @@ describe("unknown is shown as unknown", () => {
       <ConductorPlan reading={{ state: "read", read }} loading={false} nowMs={now} timeZone="UTC" />
     );
     const plan = screen.getByRole("region", { name: "The plan" });
+    // Updating test expectation: the day's share and what was used now each carry their unit.
     expect(row(plan, "Pace").textContent).toContain(
-      "Used of today's 15%: unknown: no readings today."
+      "Used of today's share of 15% of the week: unknown: no readings today."
     );
     expect(row(plan, "Pace").textContent).not.toMatch(/\b0 of today/);
     expect(row(plan, "Reset").textContent).toContain("Left: unknown: not recorded.");
