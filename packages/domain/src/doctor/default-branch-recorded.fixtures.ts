@@ -1,6 +1,6 @@
 /**
  * GitHub's answers to the default-branch read for three repositories, recorded
- * on 2026-12-23 by running the reader against GitHub with a read-only token
+ * on 2026-12-24 by running the reader against GitHub (read requests only)
  * (mt#6327). Each entry is the list of responses in request order: the GraphQL
  * read, then the rule-set listing. The private repository's node id is redacted.
  * Recorded, not written by hand: do not edit the bodies.
@@ -22,10 +22,12 @@ export const RECORDED_READS: Record<string, RecordedResponse[]> = {
           repository: {
             id: "R_kgDOOgUIMA",
             isPrivate: false,
+            viewerCanAdminister: true,
             defaultBranchRef: {
               name: "main",
               branchProtectionRule: {
                 id: "BPR_kwDOOgUIMM4EepwK",
+                pattern: "main",
                 allowsForcePushes: false,
                 allowsDeletions: false,
                 requiresCommitSignatures: false,
@@ -75,11 +77,7 @@ export const RECORDED_READS: Record<string, RecordedResponse[]> = {
                       },
                       {
                         __typename: "CheckRun",
-                        name: "static-checks",
-                      },
-                      {
-                        __typename: "CheckRun",
-                        name: "docker-build-smoke (Dockerfile)",
+                        name: "publish (reviewer)",
                       },
                       {
                         __typename: "CheckRun",
@@ -91,31 +89,7 @@ export const RECORDED_READS: Record<string, RecordedResponse[]> = {
                       },
                       {
                         __typename: "CheckRun",
-                        name: "docker-build-smoke (services/reviewer/Dockerfile)",
-                      },
-                      {
-                        __typename: "CheckRun",
-                        name: "docker-build-smoke (services/cockpit/Dockerfile)",
-                      },
-                      {
-                        __typename: "CheckRun",
-                        name: "lint",
-                      },
-                      {
-                        __typename: "CheckRun",
-                        name: "test-unit-part (1/1)",
-                      },
-                      {
-                        __typename: "CheckRun",
-                        name: "test-suites",
-                      },
-                      {
-                        __typename: "CheckRun",
-                        name: "typecheck-infra",
-                      },
-                      {
-                        __typename: "CheckRun",
-                        name: "test-forced-tz-part (1/1)",
+                        name: "publish (ops)",
                       },
                     ],
                   },
@@ -141,6 +115,7 @@ export const RECORDED_READS: Record<string, RecordedResponse[]> = {
           repository: {
             id: "R_kgDOUFhI4Q",
             isPrivate: false,
+            viewerCanAdminister: true,
             defaultBranchRef: {
               name: "main",
               branchProtectionRule: null,
@@ -176,6 +151,7 @@ export const RECORDED_READS: Record<string, RecordedResponse[]> = {
           repository: {
             id: "R_private_redacted",
             isPrivate: true,
+            viewerCanAdminister: true,
             defaultBranchRef: {
               name: "main",
               branchProtectionRule: null,

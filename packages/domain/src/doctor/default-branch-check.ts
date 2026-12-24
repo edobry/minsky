@@ -14,6 +14,7 @@
  *   … with a recorded `notProtectedReason`     → warning, showing the reason
  *   refused by GitHub on the current plan      → error (warning with a reason)
  *   could not be read                          → warning; never a pass
+ *   a declaration with an unknown key          → warning; the branch is not judged
  *
  * Pure over its injected deps; nothing here writes.
  */
@@ -23,7 +24,6 @@ import {
   PLAN_REFUSED_PHRASE,
   describeVerdict,
   evaluateProtection,
-  profileNotes,
   type DefaultBranchRead,
   type RepositoryProfile,
 } from "./default-branch-standard";
@@ -75,7 +75,7 @@ export async function defaultBranchCheck(
   }
   const verdict = evaluateProtection(read, profile);
   const branch = read.kind === "read" ? read.defaultBranch : null;
-  const message = [...describeVerdict(ownerRepo, branch, verdict), ...profileNotes(profile)]
+  const message = describeVerdict(ownerRepo, branch, verdict)
     .map((line) => line.trim())
     .join(" ");
   const reason = profile.notProtectedReason?.trim();

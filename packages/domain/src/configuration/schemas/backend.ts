@@ -80,8 +80,12 @@ export const repositoryBitbucketConfigSchema = z.object({
  * What the repository is, for the default-branch standard (mt#6327). Read by
  * `config doctor` and by `scripts/protect-default-branch.ts`; the standard
  * itself is `packages/domain/src/doctor/default-branch-standard.ts`.
+ *
+ * Loose on purpose: a stripped unknown key would turn `clusterFollow: true`
+ * (a typo) into an empty declaration and so into a lower standard, silently.
+ * Kept, it is reported by `profileProblems` and the branch is not judged.
  */
-export const defaultBranchProtectionConfigSchema = z.object({
+export const defaultBranchProtectionConfigSchema = z.looseObject({
   /** Changes reach the default branch through pull requests. */
   pullRequests: z.boolean().optional(),
   /** This repository's own check names, required on pull requests. */

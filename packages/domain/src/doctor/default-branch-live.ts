@@ -5,8 +5,12 @@
  *
  *   - `repository.defaultBranchRef.branchProtectionRule` is the rule GitHub
  *     itself applies to the default branch, so no pattern matching is done
- *     here. The REST address (`/branches/{b}/protection`) needs administrator
- *     rights and fails on the App token (mt#3532); this field does not.
+ *     here; the rule's own pattern is read with it. The REST address
+ *     (`/branches/{b}/protection`) fails on the App token (mt#3532); this
+ *     field answered for every token tried here, and all of those were
+ *     administrators. What it answers to a token that is not one was NOT
+ *     verified, so `viewerCanAdminister` is read too, and "no rule" from a
+ *     token that is not an administrator is reported as unreadable.
  *   - `GET /repos/{o}/{r}/rulesets` is where GitHub states a plan refusal
  *     ("Upgrade to GitHub Pro or make this repository public…", HTTP 403), and
  *     it shows rule sets, so a repository protected by rule sets is never
@@ -27,6 +31,10 @@
  * source" and for an App the token cannot see, so writing the list back could
  * loosen a binding. That part is reported and left for a person.
  *
+ * And one rule it does not write to at all: a rule whose pattern is not
+ * exactly the default branch's name (`*`, `ma*`). Such a rule covers other
+ * branches, and the scope here is the default branch.
+ *
  * Collaborators (`fetch`) are injected; nothing here logs or prints, and the
  * token appears in no result.
  */
@@ -44,10 +52,12 @@ export const READ_QUERY = `query DefaultBranchProtection($owner: String!, $name:
   repository(owner: $owner, name: $name) {
     id
     isPrivate
+    viewerCanAdminister
     defaultBranchRef {
       name
       branchProtectionRule {
         id
+        pattern
         allowsForcePushes
         allowsDeletions
         requiresCommitSignatures
@@ -85,6 +95,7 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 
 interface RuleNode {
   id: string;
+  pattern: string;
   allowsForcePushes: boolean;
   allowsDeletions: boolean;
   requiresCommitSignatures: boolean;
@@ -101,6 +112,7 @@ interface ReadData {
   repository: {
     id: string;
     isPrivate: boolean;
+    viewerCanAdminister: boolean;
     defaultBranchRef: {
       name: string;
       branchProtectionRule: RuleNode | null;
@@ -245,6 +257,16 @@ export async function readDefaultBranchProtection(
   }
   const ref = repository.defaultBranchRef;
   const rule = ref?.branchProtectionRule ?? null;
+  if (ref && !rule && !repository.viewerCanAdminister) {
+    // Not verified with a non-administrator token: GitHub may answer `null` for a rule such a
+    // token is not shown. "No rule" is only believed from a token that is certain to see one.
+    return {
+      kind: "unreadable",
+      repo: ownerRepo,
+      reason:
+        "GitHub returned no rule, and the token is not an administrator of the repository, so a rule may exist that this token is not shown",
+    };
+  }
   const observed = (ref?.target?.statusCheckRollup?.contexts?.nodes ?? [])
     .map((node) => node?.name ?? node?.context ?? "")
     .filter(Boolean);
@@ -256,6 +278,7 @@ export async function readDefaultBranchProtection(
     defaultBranch: ref?.name ?? null,
     rules: rule ? toBranchRules(rule) : null,
     ruleId: rule?.id ?? null,
+    rulePattern: rule?.pattern ?? null,
     checkBindings: (rule?.requiredStatusChecks ?? []).map((check) => ({
       context: check.context,
       appId: check.app?.id ?? null,
@@ -274,6 +297,10 @@ export interface ProtectionMutation {
 
 type ReadRepository = Extract<DefaultBranchRead, { kind: "read" }>;
 
+function widerPatternReason(pattern: string, branch: string): string {
+  return `the rule that covers ${branch} has the pattern "${pattern}", which can cover other branches too, and changing it would change them; change it in the repository's branch settings, or add a rule for ${branch} alone there`;
+}
+
 const UNNAMED_BINDING_REASON =
   "adding a required check rewrites the whole list, and GitHub does not show which App an existing check is bound to; add it in the repository's branch settings";
 
@@ -286,6 +313,15 @@ export function planProtectionMutation(
   differences: readonly RuleDifference[]
 ): ProtectionMutation | null {
   if (!read.defaultBranch || differences.length === 0) return null;
+  if (read.ruleId && read.rulePattern !== read.defaultBranch) {
+    // The command's scope is the default branch. A rule named by a pattern is not written to.
+    const reason = widerPatternReason(read.rulePattern ?? "", read.defaultBranch);
+    return {
+      kind: "update",
+      input: {},
+      left: differences.map((difference) => ({ difference, reason })),
+    };
+  }
   const fields: Record<string, unknown> = {};
   const left: ProtectionMutation["left"] = [];
   for (const difference of differences) {

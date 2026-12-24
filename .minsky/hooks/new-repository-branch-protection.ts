@@ -10,14 +10,23 @@
 //
 // Two creation paths, both read from the tool call and its result, never from message wording:
 //   - a GitHub MCP `create_repository` call (any server name);
-//   - a `gh repo create` command run through `Bash` or `session_exec`.
+//   - a `gh repo create` (or `gh repo new`) command run through `Bash` or `session_exec`,
+//     every one of them when a command holds several.
+//
+// What the result shows decides how sure the message is. The new repository's address in the
+// result: "You created". No address and no sign of a failure (output sent to a file, filtered,
+// or not passed to the hook): the command is named and the message says the result does not show
+// the address. A refusal by `gh` in the result, or a failed call that is this command alone:
+// silence. An address in the result that does not match the name the command gave is never used
+// as the name: the message leads to a command that changes a repository's settings.
 //
 // It never refuses and never runs the command itself: applying changes a repository's settings,
 // and what the repository is (pull requests, its own checks, cluster-followed) is the agent's to
 // say. It keeps no state file; each evaluation is one fire-log row.
 //
 // Not seen: a repository created on the website, by `gh repo fork`, by a GitHub MCP
-// `fork_repository` call, or by an API call inside a script.
+// `fork_repository` call, by an API call inside a script, or by a `gh repo create` written
+// inside a quoted string (`bash -c "gh repo create x"`, `echo "$(gh repo create x)"`).
 
 import { readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
@@ -51,15 +60,36 @@ const GH_VALUE_OPTIONS: ReadonlySet<string> = new Set([
   "-s",
   "--remote",
   "-r",
+  "--hash-algorithm",
 ]);
 
 const REPOSITORY_URL = /(?:https?:\/\/|git@)github\.com[/:]([\w.-]+)\/([\w.-]+)/g;
 
+/** Words that can stand before a command inside a loop, a conditional, a group or a wrapper. */
+const LEADING_WORD =
+  /^(?:do|then|else|while|until|if|time|!|\{|sudo|command|exec|nohup|env|[A-Za-z_][A-Za-z0-9_]*=\S*)$/;
+
+/** A name, or owner/name, written out in the command (no variable, no substitution). */
+const LITERAL_NAME = /^[\w.-]+(?:\/[\w.-]+)?$/;
+
+/**
+ * Text with which `gh` itself says the creation did not happen. Kept to what gh prints, so
+ * that another command's output in the same result ("destination path already exists") is not
+ * taken for a refusal.
+ */
+const GH_REFUSAL =
+  /GraphQL: |HTTP [45]\d\d|Name already exists on this account|gh auth login|gh: command not found|command not found: gh|unknown (?:shorthand )?flag|required when not running interactively/;
+
+/** More repositories than this in one command are counted, not listed. */
+const MAX_LISTED = 5;
+
 export interface CreatedRepository {
-  /** `owner/name` when the owner is known, else the bare name. */
+  /** `owner/name` when the owner is known, the bare name when not, "" when no name is known. */
   name: string;
   ownerKnown: boolean;
   isPrivate: boolean;
+  /** True when the result names the new repository's address; false when only the command does. */
+  confirmed: boolean;
   /** The call as the agent made it, for the advisory's evidence line. */
   evidence: string;
 }
@@ -78,109 +108,203 @@ function repositoriesIn(text: string): string[] {
   return found;
 }
 
-function resultOf(input: ToolHookInput): { text: string; failed: boolean; present: boolean } {
+interface CallResult {
+  text: string;
+  /** The call as a whole reports a failure (an error flag, `success: false`, a non-zero exit). */
+  failed: boolean;
+  present: boolean;
+}
+
+/** The result's own fields, also when the harness hands them over as JSON text in a content block. */
+function fieldsOf(raw: unknown): Record<string, unknown> {
+  if (typeof raw === "string") {
+    try {
+      return fieldsOf(JSON.parse(raw));
+    } catch {
+      // intentional-swallow: plain text has no fields; the text itself is still searched.
+      return {};
+    }
+  }
+  if (Array.isArray(raw)) {
+    const block = raw.find((item) => typeof (item as { text?: unknown } | null)?.text === "string");
+    return block ? fieldsOf((block as { text: string }).text) : {};
+  }
+  return raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+}
+
+function resultOf(input: ToolHookInput): CallResult {
   const raw = input.tool_response ?? input.tool_result;
   if (raw === undefined || raw === null) return { text: "", failed: false, present: false };
   const text = typeof raw === "string" ? raw : JSON.stringify(raw);
-  const flags = typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const failed = flags["is_error"] === true || flags["isError"] === true;
+  const fields = fieldsOf(raw);
+  const exit = fields["exitCode"] ?? fields["exit_code"];
+  const failed =
+    fields["is_error"] === true ||
+    fields["isError"] === true ||
+    fields["success"] === false ||
+    (typeof exit === "number" && exit !== 0);
   return { text, failed, present: true };
 }
 
-function fromMcpCall(input: ToolHookInput): CreatedRepository | null {
+function fromMcpCall(input: ToolHookInput): CreatedRepository[] {
   const name = input.tool_input?.["name"];
-  if (typeof name !== "string" || !name.trim()) return null;
+  if (typeof name !== "string" || !name.trim()) return [];
   const result = resultOf(input);
-  if (result.failed) return null;
+  if (result.failed) return [];
   const named = repositoriesIn(result.text).find(
     (repo) => repo.toLowerCase().split("/")[1] === name.trim().toLowerCase()
   );
   const organization = input.tool_input?.["organization"];
   const owner = typeof organization === "string" && organization.trim() ? organization.trim() : "";
   const full = named ?? (owner ? `${owner}/${name.trim()}` : name.trim());
-  return {
-    name: full,
-    ownerKnown: full.includes("/"),
-    isPrivate: input.tool_input?.["private"] === true,
-    evidence: `${input.tool_name.split("__").pop()} name: "${name.trim()}"`,
-  };
+  return [
+    {
+      name: full,
+      ownerKnown: full.includes("/"),
+      isPrivate: input.tool_input?.["private"] === true,
+      // The tool call returned without an error: the repository exists, whatever the result shows.
+      confirmed: true,
+      evidence: `${input.tool_name.split("__").pop()} name: "${name.trim()}"`,
+    },
+  ];
 }
 
-/** The words of the first `gh repo create` stage in the command, or null. */
-function ghRepoCreateWords(command: string): string[] | null {
-  for (const statement of splitStatements(command)) {
-    for (const stage of splitPipeline(statement)) {
-      // Quote-aware, so `--description "a site"` stays one word.
-      const words = splitOutsideQuotes(stage, (ch) => (/\s/.test(ch) ? 1 : 0));
-      const at = words.indexOf("gh");
-      if (at >= 0 && words[at + 1] === "repo" && words[at + 2] === "create") {
-        // Only env assignments may stand before `gh`: `echo gh repo create` is not a creation.
-        if (words.slice(0, at).every((word) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(word))) {
-          return words.slice(at + 3);
-        }
-      }
+interface GhCreate {
+  /** The name as written, "" when the command gives none. */
+  argument: string;
+  isPrivate: boolean;
+}
+
+/** The `gh repo create` this pipeline stage runs, or null. */
+function ghCreateIn(stage: string): GhCreate | null {
+  // Groups and command substitution: `(gh …)`, `URL=$(gh …)` and backticks run what is inside.
+  const opened = stage.replace(/\$\(|[()`]/g, " ");
+  // Quote-aware, so `--description "a site"` stays one word.
+  const words = splitOutsideQuotes(opened, (ch) => (/\s/.test(ch) ? 1 : 0));
+  while (words.length > 0) {
+    const first = words[0] ?? "";
+    if (first === "timeout") {
+      // `timeout [options] <duration> gh …`
+      words.shift();
+      while (/^(?:-\S*|\d+(?:\.\d+)?[smhd]?)$/.test(words[0] ?? "")) words.shift();
+    } else if (LEADING_WORD.test(first)) {
+      words.shift();
+    } else {
+      break;
     }
   }
-  return null;
-}
-
-function fromGhCommand(input: ToolHookInput): CreatedRepository | null {
-  const command = input.tool_input?.["command"];
-  if (typeof command !== "string") return null;
-  const words = ghRepoCreateWords(command);
-  if (!words) return null;
-  if (words.includes("--help")) return null;
-
+  // Anything else in front (`echo gh repo create`) is a mention, not a creation.
+  if (words[0] !== "gh" || words[1] !== "repo") return null;
+  if (words[2] !== "create" && words[2] !== "new") return null;
+  const rest = words.slice(3);
+  if (rest.includes("--help")) return null;
   let argument = "";
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i] ?? "";
+  for (let i = 0; i < rest.length; i++) {
+    const word = rest[i] ?? "";
     if (GH_VALUE_OPTIONS.has(word)) i++;
+    else if (/^\d?>{1,2}$|^&>$|^<$/.test(word)) i++;
+    else if (/^(?:\d?>|&>|<)/.test(word)) continue;
     else if (!word.startsWith("-") && !argument) argument = stripSurroundingQuotes(word);
   }
-  const result = resultOf(input);
-  if (result.failed) return null;
-  const created = repositoriesIn(result.text);
-  // `gh` prints the new repository's address when it succeeds. A result that is there and
-  // names none is a refusal or an error, so nothing was created.
-  if (result.present && created.length === 0) return null;
-  const wanted = argument.toLowerCase();
-  const fromResult =
-    created.find(
-      (repo) => repo.toLowerCase() === wanted || repo.toLowerCase().endsWith(`/${wanted}`)
-    ) ?? created[0];
-  const full = fromResult ?? argument;
-  if (!full) return null;
-  return {
-    name: full,
-    ownerKnown: full.includes("/"),
-    isPrivate: words.includes("--private") || words.includes("--internal"),
-    evidence: `gh repo create ${argument}`.trim(),
-  };
+  return { argument, isPrivate: rest.includes("--private") || rest.includes("--internal") };
 }
 
-/** The repository this call created, or null. Pure. */
-export function createdRepository(input: ToolHookInput): CreatedRepository | null {
+function fromGhCommand(input: ToolHookInput): CreatedRepository[] {
+  const command = input.tool_input?.["command"];
+  if (typeof command !== "string") return [];
+  const stages = splitStatements(command).flatMap((statement) => splitPipeline(statement));
+  const creates = stages.flatMap((stage) => ghCreateIn(stage) ?? []);
+  if (creates.length === 0) return [];
+
+  const result = resultOf(input);
+  const addresses = repositoriesIn(result.text);
+  const refused = GH_REFUSAL.test(result.text);
+  // With one creation in the command a refusal is that creation's. With several it cannot be
+  // tied to one of them, so only those whose address the result shows are reported.
+  if (refused && creates.length === 1) return [];
+  // An exit status is the creation's own only when the creation is the whole command: in a
+  // chain it is the last command's, in a pipeline the last stage's (`| grep -v` exits 1).
+  const failedAlone = result.failed && stages.length === 1;
+
+  const found: CreatedRepository[] = [];
+  for (const create of creates) {
+    const literal = LITERAL_NAME.test(create.argument);
+    const wanted = create.argument.toLowerCase();
+    // An address is taken as this repository's only when it matches the name the command gave.
+    // With no name written out and one creation, the one address gh printed is it.
+    const seen = literal
+      ? addresses.find(
+          (repo) => repo.toLowerCase() === wanted || repo.toLowerCase().endsWith(`/${wanted}`)
+        )
+      : creates.length === 1
+        ? addresses[0]
+        : undefined;
+    if (!seen && (refused || failedAlone)) continue;
+    const name = seen ?? (literal ? create.argument : "");
+    found.push({
+      name,
+      ownerKnown: name.includes("/"),
+      isPrivate: create.isPrivate,
+      confirmed: seen !== undefined,
+      evidence: `gh repo create ${create.argument}`.trim(),
+    });
+  }
+  return found;
+}
+
+/** The repositories this call created, in the order the call names them. Pure. */
+export function createdRepositories(input: ToolHookInput): CreatedRepository[] {
   if (isMcpTool(input.tool_name, "create_repository")) return fromMcpCall(input);
   if (input.tool_name === "Bash" || isMcpTool(input.tool_name, "session_exec")) {
     return fromGhCommand(input);
   }
-  return null;
+  return [];
 }
 
-export function advisory(repository: CreatedRepository): string {
-  const target = repository.ownerKnown ? repository.name : `OWNER/${repository.name}`;
-  const owner = repository.ownerKnown ? "" : " (put the owner's name in place of OWNER)";
-  const visibility = repository.isPrivate ? " (private)" : "";
+function targetOf(repository: CreatedRepository): string {
+  if (!repository.name) return "OWNER/NAME";
+  return repository.ownerKnown ? repository.name : `OWNER/${repository.name}`;
+}
+
+export function advisory(repositories: readonly CreatedRepository[]): string {
+  const listed = repositories.slice(0, MAX_LISTED);
+  const more = repositories.length - listed.length;
+  const many = repositories.length > 1;
+  const sure = repositories.every((repository) => repository.confirmed);
+  const header = sure
+    ? many
+      ? `You created ${repositories.length} GitHub repositories; their default branches have no protection yet.`
+      : "You created a GitHub repository; its default branch has no protection yet."
+    : many
+      ? `Your command creates ${repositories.length} GitHub repositories; a new repository's default branch has no protection.`
+      : "Your command creates a GitHub repository; a new repository's default branch has no protection.";
+  const evidence = listed.map((repository) => {
+    const visibility = repository.isPrivate ? " (private)" : "";
+    return repository.confirmed
+      ? `  - created: "${repository.evidence}"${visibility}`
+      : `  - ran: "${repository.evidence}"${visibility}; its result does not show the new address`;
+  });
+  if (more > 0) evidence.push(`  - and ${more} more in the same command`);
+  const targets = listed.map(targetOf);
+  const placeholders = targets.some((target) => target.startsWith("OWNER/"))
+    ? targets.some((target) => target.endsWith("/NAME"))
+      ? " Put the owner's name in place of OWNER and the repository's in place of NAME."
+      : " Put the owner's name in place of OWNER."
+    : "";
+  const notCreated = sure ? "" : "if the repository was not created after all, ";
   return [
-    `[${GUARD_NAME}] You created a GitHub repository; its default branch has no protection yet.`,
+    `[${GUARD_NAME}] ${header}`,
     "",
-    `  - created: "${repository.evidence}"${visibility}`,
+    ...evidence,
     "",
-    `In this turn, from a Minsky checkout, preview with \`${PROTECT_COMMAND} ${target}\`${owner}, adding ` +
-      "`--pull-requests`, `--require-check <name>` or `--cluster` for what the repository is, " +
-      "then run the same command with `--execute`. If it exits 3 (GitHub refuses this on the " +
-      "current plan), if the repository has no commit yet, or if protecting it is not yours to " +
-      "decide, write that reason into the task or your report instead.",
+    `In this turn, from a Minsky checkout, preview${many ? " each" : ""}:`,
+    "",
+    ...targets.map((target) => `  ${PROTECT_COMMAND} ${target}`),
+    "",
+    "Add `--pull-requests`, `--require-check <name>` or `--cluster` for what the repository is, then " +
+      `run the same command with \`--execute\`.${placeholders} If it exits 3 (GitHub refuses this on the ` +
+      `current plan), if the repository has no commit yet, ${notCreated}or if protecting it is not ` +
+      "yours to decide, write that reason into the task or your report instead.",
   ].join("\n");
 }
 
@@ -193,8 +317,8 @@ export function run(input: ToolHookInput, deps: RunDeps = {}): string | null {
   const env = deps.env ?? process.env;
   const overrides = (env["MINSKY_HOOK_OVERRIDE"] ?? "").split(",").map((s) => s.trim());
   if (overrides.includes(GUARD_NAME) || overrides.includes("all")) return null;
-  const repository = createdRepository(input);
-  return repository ? advisory(repository) : null;
+  const repositories = createdRepositories(input);
+  return repositories.length > 0 ? advisory(repositories) : null;
 }
 
 async function main(): Promise<void> {

@@ -88,6 +88,7 @@ function healthyDeps(overrides: Partial<ProjectDoctorDeps> = {}): ProjectDoctorD
       defaultBranch: "main",
       rules: PROTECTED_RULES,
       ruleId: "BPR_1",
+      rulePattern: "main",
       checkBindings: [],
       observedChecks: [],
       ruleSetCount: 0,

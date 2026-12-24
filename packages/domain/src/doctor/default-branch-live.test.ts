@@ -313,3 +313,42 @@ describe("applyProtectionMutation", () => {
     expect(result).toEqual({ kind: "failed", reason: "GitHub answered HTTP 502" });
   });
 });
+
+describe("what the read and the plan do not take for granted", () => {
+  test("the rule's pattern is read", async () => {
+    expect((await readRepository(MINSKY)).rulePattern).toBe("main");
+  });
+
+  test("a rule whose pattern covers other branches is not written to", async () => {
+    const live = await readRepository(MINSKY);
+    const read: ReadRepository = {
+      ...live,
+      rulePattern: "*",
+      rules: live.rules && { ...live.rules, allowsForcePushes: true },
+    };
+    const mutation = planProtectionMutation(read, differencesFor(read, MINSKY_PROFILE));
+    expect(mutation?.input).toEqual({});
+    expect(mutation?.left.map((entry) => entry.difference.rule)).toEqual(["allowsForcePushes"]);
+    expect(mutation?.left[0]?.reason).toContain('the pattern "*"');
+    // Nothing is sent: a request here would throw "unexpected request".
+    const { fetchImpl, seen } = replay([]);
+    if (!mutation) throw new Error("expected a plan that leaves everything");
+    expect(await applyProtectionMutation(mutation, TOKEN, { fetchImpl })).toEqual({
+      kind: "nothing-to-write",
+    });
+    expect(seen).toHaveLength(0);
+  });
+
+  test("no rule, answered to a token that is not an administrator, is unreadable and not 'no rule'", async () => {
+    // GitHub's recorded answer for the unprotected repository with one field changed by hand:
+    // whether GitHub hides a rule from such a token was not verified, so its "no rule" is not believed.
+    const [graphql, ruleSets] = structuredClone(recorded(UNPROTECTED));
+    if (!graphql || !ruleSets) throw new Error("recording incomplete");
+    const body = graphql.body as { data: { repository: { viewerCanAdminister: boolean } } };
+    expect(body.data.repository.viewerCanAdminister).toBe(true);
+    body.data.repository.viewerCanAdminister = false;
+    const read = await readDefaultBranchProtection(UNPROTECTED, TOKEN, replay([graphql, ruleSets]));
+    expect(read.kind).toBe("unreadable");
+    expect(evaluateProtection(read, {})).toMatchObject({ kind: "undetermined" });
+  });
+});

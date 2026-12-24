@@ -5,10 +5,13 @@
  *
  *   bun scripts/protect-default-branch.ts <owner/name> [what the repository is] [--execute]
  *
- * Without a repository it takes the project in the current directory. What the
- * repository is comes from that project's `.minsky/config.yaml`
+ * Without a repository it takes the project that holds the current directory,
+ * when its origin is on github.com. What the repository is comes from that
+ * project's `.minsky/config.yaml` at the top of the checkout
  * (`repository.defaultBranchProtection`) when the named repository IS that
- * project, and from these flags, which add to it:
+ * project, and from these flags, which add to it. A declaration that is there
+ * and cannot be used (bad YAML, a wrong value, an unknown key) ends the run
+ * with exit 2: the branch is not judged against less than the project wrote.
  *
  *   --pull-requests           changes reach the default branch through pull requests
  *   --require-check <name>    one of this repository's own checks (repeatable; implies --pull-requests)
@@ -37,7 +40,7 @@
 // refuses to load without the polyfill. The test preload hides this.
 import "reflect-metadata";
 import { existsSync, readFileSync } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { parse as parseYaml } from "yaml";
 import { defaultBranchProtectionConfigSchema } from "@minsky/domain/configuration/schemas/backend";
 import {
@@ -53,7 +56,6 @@ import {
   appliesToAdministrators,
   describeVerdict,
   evaluateProtection,
-  profileNotes,
   type DefaultBranchRead,
   type ProtectionVerdict,
   type RepositoryProfile,
@@ -73,11 +75,24 @@ export interface ProtectArgs {
   tokenSource?: TokenSource;
 }
 
+export interface ProjectRead {
+  /** `owner/name` of the checkout's origin when that is on github.com, else null. */
+  ownerRepo: string | null;
+  /** The checkout has an origin, and it is on another host. */
+  otherHost: boolean;
+  profile: RepositoryProfile;
+  /**
+   * `read`: the project's config has a valid `repository.defaultBranchProtection`.
+   * `none`: no config, or no such block. `unusable`: it is there and could not be used.
+   */
+  declaration: { kind: "read" } | { kind: "none" } | { kind: "unusable"; reason: string };
+}
+
 export interface ProtectDeps {
   /** The token to use, or null when none is available. Its value is never printed. */
   resolveToken: (source?: TokenSource) => Promise<string | null>;
-  /** The project in the current directory: its repository and declared profile. */
-  readProject: () => { ownerRepo: string | null; profile: RepositoryProfile };
+  /** The project that holds the current directory: its repository and declared profile. */
+  readProject: () => ProjectRead;
   read: (ownerRepo: string, token: string) => Promise<DefaultBranchRead>;
   apply: (mutation: ProtectionMutation, token: string) => Promise<ApplyResult>;
 }
@@ -185,38 +200,49 @@ export async function runProtect(
   argv: readonly string[],
   deps: ProtectDeps
 ): Promise<ProtectOutcome> {
+  const usage = (error: string): ProtectOutcome => ({
+    exitCode: USAGE_EXIT_CODE,
+    lines: [`${error}.`, `Usage: ${SELF} <owner/name> [--execute]`],
+    json: { error },
+  });
   const args = parseArgs(argv);
-  if ("error" in args) {
-    return {
-      exitCode: USAGE_EXIT_CODE,
-      lines: [`${args.error}.`, `Usage: ${SELF} <owner/name> [--execute]`],
-    };
-  }
+  if ("error" in args) return usage(args.error);
   const project = deps.readProject();
   const repo = args.repo ?? project.ownerRepo;
   if (!repo) {
-    return {
-      exitCode: USAGE_EXIT_CODE,
-      lines: [
-        "No repository named, and the current directory has no GitHub origin.",
-        `Usage: ${SELF} <owner/name> [--execute]`,
-      ],
-    };
+    return usage(
+      project.otherHost
+        ? "No repository named, and the origin of the current directory is not on github.com"
+        : "No repository named, and the current directory has no GitHub origin"
+    );
   }
-  const declaredHere = project.ownerRepo?.toLowerCase() === repo.toLowerCase();
+  const undetermined = (reason: string, hint = ""): ProtectOutcome => {
+    const verdict: ProtectionVerdict = { kind: "undetermined", reason };
+    return {
+      exitCode: exitCodeOf(verdict),
+      lines: [...describeVerdict(repo, null, verdict), ...(hint ? [hint] : [])],
+      json: { repo, branch: null, verdict, executed: false },
+    };
+  };
+  const isThisProject = project.ownerRepo?.toLowerCase() === repo.toLowerCase();
+  if (isThisProject && project.declaration.kind === "unusable") {
+    // Not judged against the flags alone: that would be a lower standard than the project wrote.
+    return undetermined(
+      `this project's declaration could not be used, so its standard is not known: ${project.declaration.reason}`
+    );
+  }
+  const declaredHere = isThisProject && project.declaration.kind === "read";
   const profile = mergeProfile(declaredHere ? project.profile : {}, args.flags);
 
   const token = await deps.resolveToken(args.tokenSource);
   if (!token) {
-    return {
-      exitCode: PROTECTION_EXIT_CODES.undetermined,
-      lines: [
-        `${repo}: could not be determined: no GitHub token${args.tokenSource ? ` from "${args.tokenSource}"` : ""}. Sign in with \`gh auth login\` or set GH_TOKEN.`,
-      ],
-    };
+    return undetermined(
+      `no GitHub token${args.tokenSource ? ` from "${args.tokenSource}"` : ""}`,
+      "Sign in with `gh auth login` or set GH_TOKEN."
+    );
   }
 
-  const lines = [describeProfile(profile, declaredHere), ...profileNotes(profile)];
+  const lines = [describeProfile(profile, declaredHere)];
   const read = await deps.read(repo, token);
   const verdict = evaluateProtection(read, profile);
   const branch = read.kind === "read" ? read.defaultBranch : null;
@@ -235,19 +261,28 @@ export async function runProtect(
     return { exitCode: exitCodeOf(verdict), lines, json };
   }
   const rerun = `${SELF} ${repo}${flagsOf(profile, declaredHere, args.flags)}`;
+  const mutation = planProtectionMutation(read, verdict.differences);
+  const left = mutation?.left ?? [];
+  const writes = mutation !== null && Object.keys(mutation.input).length > 0;
+  json.left = left.map((entry) => ({ wanted: entry.difference.wanted, reason: entry.reason }));
+  // Said in the preview too: what `--execute` will not write is part of what it would do.
+  const leftPrefix = args.execute ? "Left as it is" : "`--execute` would leave as it is";
+  for (const entry of left) {
+    lines.push(`${leftPrefix}: ${entry.difference.wanted}: ${entry.reason}.`);
+  }
   if (!args.execute) {
-    lines.push(`Preview only: nothing was changed. To apply: ${rerun} --execute`);
+    lines.push(
+      writes
+        ? `Preview only: nothing was changed. To apply: ${rerun} --execute`
+        : "Preview only: nothing was changed, and `--execute` would write nothing here."
+    );
     return { exitCode: exitCodeOf(verdict), lines, json };
   }
 
-  const mutation = planProtectionMutation(read, verdict.differences);
-  for (const entry of mutation?.left ?? []) {
-    lines.push(`Left as it is: ${entry.difference.wanted}: ${entry.reason}.`);
-  }
-  const result: ApplyResult = mutation
-    ? await deps.apply(mutation, token)
-    : { kind: "nothing-to-write" };
+  const result: ApplyResult =
+    mutation && writes ? await deps.apply(mutation, token) : { kind: "nothing-to-write" };
   json.executed = result.kind === "applied";
+  json.apply = result;
   switch (result.kind) {
     case "plan-refused":
       lines.push(`${repo}: ${PLAN_REFUSED_PHRASE}. GitHub's answer: "${result.message}"`);
@@ -272,30 +307,81 @@ export async function runProtect(
 // Production collaborators
 // ---------------------------------------------------------------------------
 
-function readProjectFrom(cwd: string): ReturnType<ProtectDeps["readProject"]> {
-  let ownerRepo: string | null = null;
-  try {
-    const origin = deriveRemoteUrl(cwd);
-    ownerRepo = origin ? extractOwnerRepo(origin) : null;
-  } catch {
-    // intentional-swallow: a directory that is not a repository simply names no project.
-    ownerRepo = null;
-  }
-  const configPath = join(cwd, ".minsky", "config.yaml");
-  if (!existsSync(configPath)) return { ownerRepo, profile: {} };
-  try {
-    const config = parseYaml(String(readFileSync(configPath, { encoding: "utf-8" }))) as {
-      repository?: { defaultBranchProtection?: unknown };
-    } | null;
-    const parsed = defaultBranchProtectionConfigSchema.safeParse(
-      config?.repository?.defaultBranchProtection ?? {}
-    );
-    return { ownerRepo, profile: parsed.success ? parsed.data : {} };
-  } catch {
-    // intentional-swallow: an unreadable project config declares nothing; the flags still apply.
-    return { ownerRepo, profile: {} };
+/** What `readProjectFrom` needs from the machine; faked in tests. */
+export interface ProjectIo {
+  /** The address of the `origin` remote of the checkout that holds `dir`, or null. */
+  origin: (dir: string) => string | null;
+  exists: (path: string) => boolean;
+  readText: (path: string) => string;
+}
+
+const GITHUB_ORIGIN = /(?:^|@|\/\/)github\.com[:/]/i;
+
+/** The top of the checkout that holds `dir`: the nearest directory upwards with a `.git`. */
+function checkoutTop(dir: string, io: ProjectIo): string | null {
+  let current = dir;
+  for (;;) {
+    if (io.exists(join(current, ".git"))) return current;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
   }
 }
+
+/**
+ * The project that holds `cwd`. The declaration is looked for at the top of the
+ * checkout, not in `cwd`, so a run from a subdirectory finds it. A declaration
+ * that is there and cannot be used is reported as such: treating it as "declares
+ * nothing" would judge the branch against a lower standard than the project wrote.
+ */
+export function readProjectFrom(cwd: string, io: ProjectIo): ProjectRead {
+  const origin = io.origin(cwd);
+  const onGitHub = origin !== null && GITHUB_ORIGIN.test(origin);
+  const ownerRepo = origin && onGitHub ? extractOwnerRepo(origin) : null;
+  const base = { ownerRepo, otherHost: origin !== null && !onGitHub };
+  const top = checkoutTop(cwd, io);
+  const configPath = top ? join(top, ".minsky", "config.yaml") : null;
+  if (!configPath || !io.exists(configPath)) {
+    return { ...base, profile: {}, declaration: { kind: "none" } };
+  }
+  const unusable = (reason: string): ProjectRead => ({
+    ...base,
+    profile: {},
+    declaration: { kind: "unusable", reason },
+  });
+  let config: { repository?: { defaultBranchProtection?: unknown } } | null;
+  try {
+    config = parseYaml(io.readText(configPath));
+  } catch {
+    // intentional-swallow: reported to the caller as an unusable declaration, with the path.
+    return unusable(`${configPath} could not be read as YAML`);
+  }
+  const declared = config?.repository?.defaultBranchProtection;
+  if (declared === undefined || declared === null) {
+    return { ...base, profile: {}, declaration: { kind: "none" } };
+  }
+  const parsed = defaultBranchProtectionConfigSchema.safeParse(declared);
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((issue) => `${issue.path.join(".") || "the block"}: ${issue.message}`)
+      .join("; ");
+    return unusable(`repository.defaultBranchProtection in ${configPath} is not valid (${issues})`);
+  }
+  return { ...base, profile: parsed.data, declaration: { kind: "read" } };
+}
+
+const PROJECT_IO: ProjectIo = {
+  origin: (dir) => {
+    try {
+      return deriveRemoteUrl(dir) ?? null;
+    } catch {
+      // intentional-swallow: a directory that is not a repository simply names no project.
+      return null;
+    }
+  },
+  exists: (path) => existsSync(path),
+  readText: (path) => String(readFileSync(path, { encoding: "utf-8" })),
+};
 
 function tokenFromGh(): string | null {
   try {
@@ -340,7 +426,7 @@ async function resolveToken(source?: TokenSource): Promise<string | null> {
 async function main(): Promise<void> {
   const outcome = await runProtect(process.argv.slice(2), {
     resolveToken,
-    readProject: () => readProjectFrom(process.cwd()),
+    readProject: () => readProjectFrom(process.cwd(), PROJECT_IO),
     read: (ownerRepo, token) => readDefaultBranchProtection(ownerRepo, token),
     apply: (mutation, token) => applyProtectionMutation(mutation, token),
   });

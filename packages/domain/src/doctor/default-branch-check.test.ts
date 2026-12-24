@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { defaultBranchProtectionConfigSchema } from "../configuration/schemas/backend";
 import { PROTECT_COMMAND, defaultBranchCheck } from "./default-branch-check";
 import {
   PLAN_REFUSED_PHRASE,
@@ -33,6 +34,7 @@ function readWith(rules: BranchRules | null): DefaultBranchRead {
     defaultBranch: "main",
     rules,
     ruleId: rules ? "BPR_1" : null,
+    rulePattern: rules ? "main" : null,
     checkBindings: [],
     observedChecks: [],
     ruleSetCount: 0,
@@ -132,6 +134,15 @@ describe("defaultBranchCheck", () => {
       REPO
     );
     expect(diagnostic.status).toBe("pass");
+  });
+
+  test("a misspelled key in the declaration is a warning that names it, never a pass", async () => {
+    // The base standard alone would pass this branch; the declaration meant more than that.
+    const misspelled = defaultBranchProtectionConfigSchema.parse({ clusterFollow: true });
+    const deps = reading(readWith(PROTECTED)).deps;
+    const diagnostic = await defaultBranchCheck(input(misspelled), deps, REPO);
+    expect(diagnostic.status).toBe("warning");
+    expect(diagnostic.message).toContain("`clusterFollow`");
   });
 
   test("could not be read is a warning, never a pass and never an error about protection", async () => {

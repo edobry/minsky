@@ -81,6 +81,11 @@ export type DefaultBranchRead =
       /** Null when no classic rule covers the default branch. */
       rules: BranchRules | null;
       ruleId: string | null;
+      /**
+       * The pattern of the rule that covers the default branch. A classic rule
+       * is pattern based, so it can cover other branches too (`*`, `ma*`).
+       */
+      rulePattern: string | null;
       /** The live required checks with the App each is bound to, kept on update. */
       checkBindings: Array<{ context: string; appId: string | null }>;
       /** Check names seen on the newest commit: candidates to declare, not a declaration. */
@@ -116,13 +121,33 @@ function declaredChecks(profile: RepositoryProfile): string[] {
   return [...new Set((profile.requiredChecks ?? []).map((c) => c.trim()).filter(Boolean))];
 }
 
-/** Declarations that have no effect, so the person who wrote them is told. */
-export function profileNotes(profile: RepositoryProfile): string[] {
-  const notes: string[] = [];
-  if (profile.pullRequests !== true && (profile.requiredChecks ?? []).length > 0) {
-    notes.push("`requiredChecks` is ignored without `pullRequests: true`.");
+const PROFILE_KEYS: readonly string[] = [
+  "pullRequests",
+  "requiredChecks",
+  "clusterFollows",
+  "adminsExempt",
+  "notProtectedReason",
+];
+
+/**
+ * What is wrong with a declaration. Each of these would otherwise LOWER the
+ * standard the branch is judged against without anybody being told, so a
+ * declaration with a problem is not judged at all (`undetermined`).
+ */
+export function profileProblems(profile: RepositoryProfile): string[] {
+  const problems: string[] = [];
+  const unknown = Object.keys(profile).filter((key) => !PROFILE_KEYS.includes(key));
+  if (unknown.length > 0) {
+    problems.push(
+      `the declaration has ${unknown.length === 1 ? "an unknown key" : "unknown keys"} (${unknown
+        .map((key) => `\`${key}\``)
+        .join(", ")}); the known keys are ${PROFILE_KEYS.join(", ")}`
+    );
   }
-  return notes;
+  if (profile.pullRequests !== true && (profile.requiredChecks ?? []).length > 0) {
+    problems.push("the declaration has `requiredChecks` without `pullRequests: true`");
+  }
+  return problems;
 }
 
 /** True when the rules must bind administrators too. */
@@ -205,6 +230,8 @@ export function evaluateProtection(
   read: DefaultBranchRead,
   profile: RepositoryProfile
 ): ProtectionVerdict {
+  const problems = profileProblems(profile);
+  if (problems.length > 0) return { kind: "undetermined", reason: problems.join("; ") };
   if (read.kind === "plan-refused") return { kind: "plan-refused", message: read.message };
   if (read.kind === "unreadable") return { kind: "undetermined", reason: read.reason };
   if (!read.defaultBranch) {

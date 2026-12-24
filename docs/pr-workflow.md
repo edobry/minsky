@@ -355,10 +355,16 @@ repository:
     # notProtectedReason: "why the branch is not at the standard, when that is a decision"
 ```
 
+A key that is not one of these five (a misspelling such as `clusterFollow`), or
+`requiredChecks` without `pullRequests: true`, is reported and the branch is not judged: a
+declaration that cannot be understood must not turn into a lower standard.
+
 **Checking.** `minsky config doctor` runs the check "Default Branch Protection" for the project
 it is pointed at, with the configured `github.token`. A branch with no rule, or less than the
 standard, is an error; with a recorded `notProtectedReason` it is a warning that shows the
-reason. A read that failed is a warning, never a pass.
+reason. A read that failed is a warning, never a pass. So is "no rule" answered to a token that
+is not an administrator of the repository: whether GitHub shows such a token every rule was not
+verified, so its "no rule" is not believed.
 
 **Previewing and applying.** From a Minsky checkout:
 
@@ -369,27 +375,37 @@ bun scripts/protect-default-branch.ts OWNER/NAME --pull-requests --require-check
 
 The first line changes nothing. `--execute` writes, reads the rule again and reports what is
 live. Other flags: `--cluster`, `--admins-exempt`, `--enforce-admins`, `--json`,
-`--token-source <env|gh|config>`. Without a repository it takes the project in the current
-directory and that project's declaration. It writes with a token of an administrator of the
-repository (by default the one `gh` is signed in with) and never prints it.
+`--token-source <env|gh|config>`. Without a repository it takes the project that holds the
+current directory, when its origin is on github.com, and that project's declaration, read from
+the top of the checkout (so a subdirectory works). It writes with a token of an administrator of
+the repository (by default the one `gh` is signed in with) and never prints it.
 
-| Exit code | Meaning                                                                                                        |
-| --------- | -------------------------------------------------------------------------------------------------------------- |
-| 0         | the default branch meets the standard                                                                          |
-| 1         | it differs: the output lists what would be set                                                                 |
-| 2         | could not be determined (no token, the repository was not readable, it has no commit yet, or it has rule sets) |
-| 3         | GitHub refuses this on the current plan                                                                        |
-| 4         | applying failed                                                                                                |
+| Exit code | Meaning                                                                                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | the default branch meets the standard                                                                                                                       |
+| 1         | it differs: the output lists what would be set                                                                                                              |
+| 2         | could not be determined (no token, the repository was not readable, it has no commit yet, it has rule sets, or the project's declaration could not be used) |
+| 3         | GitHub refuses this on the current plan                                                                                                                     |
+| 4         | applying failed                                                                                                                                             |
+| 64        | wrong arguments, or no repository named outside a GitHub checkout                                                                                           |
 
 Exit 3 is GitHub's own answer for a private repository on a plan without branch rules. It is
 not "unprotected" and the command cannot fix it: the choice between a paid plan, a public
 repository and leaving it is the owner's. Record the outcome under `notProtectedReason`.
 
 When a rule already exists, `--execute` sends only the parts that differ and leaves the rest of
-the rule alone. It does not add a required check to a rule whose existing checks are bound to an
-App it cannot name: add that check in the repository's branch settings.
+the rule alone. Two things it does not write, and says so in the preview as well:
 
-**At creation.** After a GitHub MCP `create_repository` call or a `gh repo create` command, the
+- a rule whose pattern is not exactly the default branch's name (`*`, `ma*`). Such a rule
+  covers other branches, and changing it would change them. Change it in the repository's branch
+  settings, or add a rule for the default branch alone there.
+- a required check, when the rule's existing checks are bound to an App the read cannot name.
+  Add that check in the repository's branch settings.
+
+With `--json` these are in `left`, and the outcome of the write is in `apply`.
+
+**At creation.** After a GitHub MCP `create_repository` call or a `gh repo create` command
+(every one in the command, also when its output is sent elsewhere), the
 [`new-repository-branch-protection`](architecture/hooks/new-repository-branch-protection.md) hook
 tells the agent this command with the new repository's name.
 

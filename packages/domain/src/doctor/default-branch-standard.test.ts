@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { defaultBranchProtectionConfigSchema } from "../configuration/schemas/backend";
 import {
   PLAN_REFUSED_PHRASE,
   PROTECTION_EXIT_CODES,
   compareRules,
   describeVerdict,
   evaluateProtection,
-  profileNotes,
+  profileProblems,
   wantedRules,
   type BranchRules,
   type DefaultBranchRead,
@@ -44,6 +45,7 @@ function readOf(rules: BranchRules | null, extra: Partial<DefaultBranchRead> = {
     defaultBranch: "main",
     rules,
     ruleId: rules ? "BPR_1" : null,
+    rulePattern: rules ? "main" : null,
     checkBindings: [],
     observedChecks: [],
     ruleSetCount: 0,
@@ -93,11 +95,13 @@ describe("wantedRules", () => {
     expect(wantedRules({ adminsExempt: false }).isAdminEnforced).toBe(true);
   });
 
-  test("checks declared without pull requests are ignored, and said to be", () => {
+  // Updating test expectation: such a declaration used to be a note beside the verdict
+  // (profileNotes); it is now a problem that stops the branch from being judged (profileProblems).
+  test("checks declared without pull requests are not wanted, and the declaration is a problem", () => {
     const profile = { requiredChecks: ["build"] };
     expect(wantedRules(profile).requiredChecks).toBeUndefined();
-    expect(profileNotes(profile)).toHaveLength(1);
-    expect(profileNotes({ pullRequests: true, requiredChecks: ["build"] })).toEqual([]);
+    expect(profileProblems(profile)).toHaveLength(1);
+    expect(profileProblems({ pullRequests: true, requiredChecks: ["build"] })).toEqual([]);
   });
 });
 
@@ -218,5 +222,30 @@ describe("describeVerdict", () => {
     const lines = describeVerdict("o/r", "main", { kind: "plan-refused", message: "Upgrade." });
     expect(lines[0]).toContain(PLAN_REFUSED_PHRASE);
     expect(lines[0]).toContain("Upgrade.");
+  });
+});
+
+describe("a declaration with a problem", () => {
+  // Through the schema, as a project's config reaches the check: the unknown key is kept.
+  const misspelled = defaultBranchProtectionConfigSchema.parse({ clusterFollow: true });
+
+  test("an unknown key is named, with the keys that are known", () => {
+    const problems = profileProblems(misspelled).join(" ");
+    expect(problems).toContain("`clusterFollow`");
+    expect(problems).toContain("clusterFollows");
+    expect(profileProblems(MINSKY_PROFILE)).toEqual([]);
+  });
+
+  test("the branch is not judged: a misspelled key must not lower the standard into a pass", () => {
+    // Without the key the base standard alone would apply, and this rule meets it.
+    expect(evaluateProtection(readOf(MINSKY_LIVE), {})).toEqual({ kind: "compliant" });
+    const verdict = evaluateProtection(readOf(MINSKY_LIVE), misspelled);
+    expect(verdict).toMatchObject({ kind: "undetermined" });
+    expect(describeVerdict("edobry/example", "main", verdict).join(" ")).toContain("clusterFollow");
+  });
+
+  test("checks declared without pull requests are not judged either", () => {
+    const verdict = evaluateProtection(readOf(MINSKY_LIVE), { requiredChecks: ["build"] });
+    expect(verdict).toMatchObject({ kind: "undetermined" });
   });
 });
