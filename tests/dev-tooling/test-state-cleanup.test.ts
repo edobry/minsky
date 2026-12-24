@@ -135,6 +135,60 @@ describe("tests/setup.ts removes the state folder it created", () => {
   });
 });
 
+/**
+ * Starts a Bun child on a script that is large enough for Bun's transpiler cache (above about
+ * 50 KB), once with the environment of the test process and once with one that the test built.
+ */
+const START_BUN_CHILDREN = `
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "bun:test";
+test("case", () => {
+  const large = join(process.cwd(), "large.ts");
+  writeFileSync(large, "export const filler = [\\n" + "  1234,\\n".repeat(15000) + "];\\n");
+  const ownHome = join(process.cwd(), "own-home");
+  mkdirSync(ownHome);
+  const inherited = Bun.spawnSync(["bun", large]);
+  const built = Bun.spawnSync(["bun", large], { env: { PATH: process.env.PATH, HOME: ownHome } });
+  writeFileSync(
+    process.env.SEEN ?? "",
+    JSON.stringify({
+      state: process.env.MINSKY_STATE_DIR,
+      exitCodes: [inherited.exitCode, built.exitCode],
+      home: readdirSync(process.env.HOME ?? ""),
+      ownHome: readdirSync(ownHome),
+    })
+  );
+});
+`;
+
+describe("tests/setup.ts keeps Bun's transpiler cache out of the homes of a run", () => {
+  // The home of a test process is new and is removed with the state folder. A child that outlives
+  // the run and writes its cache there afterwards would make the folder again, for good.
+  test("a Bun child of a test writes no cache into the run's home or into one the test made", async () => {
+    const where = makeRoot();
+    const run = await runTestFile(where, START_BUN_CHILDREN);
+
+    expect(run.exitCode).toBe(0);
+    expect(run.seen.exitCodes).toEqual([0, 0]);
+    expect(run.seen.home).toEqual([".config"]);
+    expect(run.seen.ownHome).toEqual([]);
+    expect(run.left).toEqual([]);
+  });
+
+  test("a cache folder that the caller names is used and stays the caller's", async () => {
+    const where = makeRoot();
+    const cache = join(where.root, "cache");
+    const run = await runTestFile(where, START_BUN_CHILDREN, {
+      env: { BUN_RUNTIME_TRANSPILER_CACHE_PATH: cache },
+    });
+
+    expect(run.exitCode).toBe(0);
+    expect(run.seen.home).toEqual([".config"]);
+    expect(readdirSync(cache).length).toBeGreaterThan(0);
+  });
+});
+
 describe("tests/setup.ts leaves an inherited state folder alone", () => {
   const INHERITED = `${STATE_PREFIX}parent`;
 

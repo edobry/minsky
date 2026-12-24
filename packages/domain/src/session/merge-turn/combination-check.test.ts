@@ -300,9 +300,14 @@ test("the program sees no secret of this process, and a home folder of its own",
     const names = (await Bun.file(seen).text())
       .split("\n")
       .map((line) => line.split("=")[0] ?? "")
-      // The shell adds the first ones by itself, and `tests/setup.ts` the last two to every program
-      // that a test starts.
-      .filter((name) => !/^(|PWD|OLDPWD|SHLVL|_|__CF.*|BUN_OPTIONS|MINSKY_TEST_.*)$/.test(name));
+      // The shell adds the first ones by itself, and `tests/setup.ts` the last three to every
+      // program that a test starts.
+      .filter(
+        (name) =>
+          !/^(|PWD|OLDPWD|SHLVL|_|__CF.*|BUN_OPTIONS|MINSKY_TEST_.*|BUN_RUNTIME_TRANSPILER_CACHE_PATH)$/.test(
+            name
+          )
+      );
     expect(names).not.toContain(secret);
     const allowed = /^(HOME|PATH|SHELL|TMPDIR|LANG|LC_ALL|LC_CTYPE|TZ|BUN_INSTALL_CACHE_DIR)$/;
     const others = names.filter((name) => !allowed.test(name)).sort();

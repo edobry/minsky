@@ -55,6 +55,11 @@ import {
   type FireLogRecordOptions,
 } from "./fire-log";
 import type { ToolHookInput } from "./types";
+import { makeStandInCli } from "./test-support/stand-in-cli";
+import {
+  privateHomeEnvironment,
+  TRANSPILER_CACHE_OFF,
+} from "../../src/utils/test-utils/private-home";
 
 // ---------------------------------------------------------------------------
 // Shared constants (custom/no-magic-string-duplication)
@@ -664,18 +669,16 @@ const PRE_REPO_GATES = [
  * on after the state folder was removed and filled it again, so each run left folders behind
  * (mt#5859). The gates of these tests find this stand-in first, which only notes its arguments.
  */
-const stubBin = mkdtempSync(join(tmpdir(), "mt5859-bin-"));
-const stubCalls = join(stubBin, "calls");
-// eslint-disable-next-line custom/no-real-fs-in-tests -- a real program for the real subprocess
-writeFileSync(join(stubBin, "minsky"), `#!/bin/sh\necho "$*" >> '${stubCalls}'\n`, { mode: 0o755 });
-// eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the folder made above
-afterAll(() => rmSync(stubBin, { recursive: true, force: true }));
+const standInCli = makeStandInCli();
+afterAll(() => standInCli.remove());
 
 interface GateRun {
   stdout: string;
   entries: FireLogEntry[];
   /** Head branches the gate asked the fake forge about, i.e. whose pull request it judged. */
   heads: string[];
+  /** The gate's state and home folder, removed by the time the run returns. */
+  stateDir: string;
 }
 
 /**
@@ -711,19 +714,23 @@ function runGate(
         // runtime default — the option is stating what already happens.
         stdout: "pipe",
         stderr: "pipe",
-        env: {
-          PATH: `${stubBin}:${process.env.PATH}`,
-          HOME: stateDir,
+        env: privateHomeEnvironment(stateDir, {
+          PATH: standInCli.path(),
           GH_CONFIG_DIR: stateDir,
           MINSKY_STATE_DIR: stateDir,
-        },
+        }),
       }
     );
     const logPath = join(stateDir, "fire-log.jsonl");
     // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real log the real subprocess just wrote
     const entries = existsSync(logPath) ? readFireLogEntries({ logPath }) : [];
     const heads = [...result.stderr.toString().matchAll(/^\[fixture-forge\] head=(.*)$/gm)];
-    return { stdout: result.stdout.toString(), entries, heads: heads.map((m) => m[1] ?? "") };
+    return {
+      stdout: result.stdout.toString(),
+      entries,
+      heads: heads.map((m) => m[1] ?? ""),
+      stateDir,
+    };
   } finally {
     // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the isolated state dir
     rmSync(stateDir, { recursive: true, force: true });
@@ -732,23 +739,25 @@ function runGate(
 
 describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
   test("a denying gate reaches the stand-in CLI, not the installed one (mt#5859)", async () => {
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- what earlier gate runs noted
-    rmSync(stubCalls, { force: true });
     const repo = initRepo("main");
+    let stateDir: string;
     try {
       git(repo, "remote", "add", "origin", FIXTURE_REMOTE);
-      runGate(REVIEW_GATE, hookInput(CAPTURED.sessionIdInvoked.toolInput, repo), CODEX_BRANCH);
+      const input = hookInput(CAPTURED.sessionIdInvoked.toolInput, repo);
+      ({ stateDir } = runGate(REVIEW_GATE, input, CODEX_BRANCH));
     } finally {
       // eslint-disable-next-line custom/no-real-fs-in-tests -- removes the repository made above
       rmSync(repo, { recursive: true, force: true });
     }
 
-    // The gate does not wait for the call, so this waits for it to be noted. It looks a limited
-    // number of times, so that a call that never comes fails below and leaves no loop behind.
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- written by the real subprocess
-    for (let looks = 0; looks < 500 && !existsSync(stubCalls); looks++) await Bun.sleep(20);
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- written by the real subprocess
-    expect(readFileSync(stubCalls, "utf8")).toStartWith("events emit hook.fired");
+    // The gate does not wait for the call, so this waits for the note of the call that this
+    // gate's process made. A call that never comes fails below.
+    const call = await standInCli.callFrom(stateDir);
+    expect(call.args).toStartWith("events emit hook.fired");
+    // Updating test expectation: the note now also holds the caller's cache setting. The installed
+    // CLI, where a hook finds it before the stand-in, would write Bun's cache under HOME after the
+    // folder's removal; with the cache off it has nothing to write.
+    expect(call.cacheSetting).toBe(TRANSPILER_CACHE_OFF);
   });
 
   test.each([...PRE_REPO_GATES, OOB_GATE])("%s: uses the Codex workspace from main", (gate) => {

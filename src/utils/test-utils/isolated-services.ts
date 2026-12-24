@@ -21,6 +21,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { privateHomeEnvironment } from "./private-home";
 
 type Variables = Record<string, string | undefined>;
 
@@ -31,7 +32,8 @@ const INHERITED = ["PATH", "TMPDIR", "TZ", "NODE_ENV", "MINSKY_LOG_LEVEL", "MINS
  * The environment of a Minsky process whose home folder is `home`.
  *
  * `outer` is where the variables in the list above come from. `own` adds variables, replaces them,
- * or removes one that it sets to `undefined`.
+ * or removes one that it sets to `undefined`. The one it cannot remove is the setting for Bun's
+ * transpiler cache, which `privateHomeEnvironment` adds: see there for why.
  */
 export function minskyEnvironment(
   home: string,
@@ -44,14 +46,10 @@ export function minskyEnvironment(
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_STATE_HOME: join(home, ".local", "state"),
     MINSKY_STATE_DIR: join(home, ".local", "state", "minsky"),
-    // Off: in a new home every process would fill an empty cache, which costs more CPU time than
-    // the few starts of one run win back.
-    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     ...own,
   };
-  const isSet = (entry: [string, string | undefined]): entry is [string, string] =>
-    entry[1] !== undefined;
-  return Object.fromEntries(Object.entries(env).filter(isSet));
+  // A caller may give one process another home inside its folder, so the home is read back.
+  return privateHomeEnvironment(env.HOME ?? home, env);
 }
 
 /** Nothing listens on port 1, so a process that believes this decoy fails at once. */
