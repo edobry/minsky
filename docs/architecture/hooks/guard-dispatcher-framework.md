@@ -116,6 +116,11 @@ allow). See `check-guessed-session-path.ts`'s `run()` export for the tool-scoped
 migration, or `retrospective-trigger-scanner.ts`'s `run()` for a non-tool-scoped,
 calibration-logging one.
 
+**Command guards start from two hand-kept blocks** of `.claude/settings.json`: the shell block
+(`^(?:Bash|mcp__.+__session_exec)$`) and the one for the terminal tool and `Monitor`. A standalone
+command hook goes into both, and each block's dispatcher timeout covers the guards routed to it.
+`command-tool-coverage.test.ts` fails on a hook that one of them leaves out.
+
 **Settings.json convention.** ONE dispatcher entry per migrated event+matcher
 pair — e.g. the pilot's entry is the `dispatch-pretooluse.ts` command inside the existing
 `PreToolUse` block with `matcher: "^(?:Bash|mcp__.+__session_exec)$"`. **Ordering rule:** when

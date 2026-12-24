@@ -37,7 +37,7 @@
  * a variable or a command substitution, it is a glob (which may legitimately match nothing), or its
  * base directory is unknown to us — which is the case for a relative path under
  * `mcp__minsky__session_exec` (whose cwd is the session workspace, resolved through an async domain
- * call) and for any relative path after a `cd` whose target this guard cannot resolve. Absolute
+ * call), under `Monitor` or a terminal tab the call does not open in an absolute `cwd`, and for any relative path after a `cd` whose target this guard cannot resolve. Absolute
  * paths are checked on every surface, because they mean the same thing from any cwd.
  *
  * ## The filesystem is read BEFORE the command runs, so the command's own products are carried
@@ -67,7 +67,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve, sep } from "node:path";
-import { CANARY_MODE_ENV, TERMINAL_COMMAND_TOOL, commandStartDirectory } from "./types";
+import { CANARY_MODE_ENV, commandStartDirectory, ignoresHarnessFolder } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
@@ -665,12 +665,12 @@ export async function run(
   if (!command) return null;
 
   // `session_exec` runs in the session workspace, resolved through an async domain call this guard
-  // deliberately does not make, and a reused terminal tab can be anywhere. Their ABSOLUTE path
-  // arguments are still checked.
+  // deliberately does not make, and the harness's folder says nothing about a
+  // terminal or `Monitor` command. Their ABSOLUTE path arguments are still checked.
   const startDirectory = commandStartDirectory(input);
   const relativeBaseKnown =
     input.tool_name !== SESSION_EXEC_TOOL &&
-    (input.tool_name !== TERMINAL_COMMAND_TOOL || startDirectory !== undefined);
+    (!ignoresHarnessFolder(input.tool_name ?? "") || startDirectory !== undefined);
 
   const result = scanCommand(command, {
     cwd: startDirectory ?? (typeof input.cwd === "string" ? input.cwd : null),

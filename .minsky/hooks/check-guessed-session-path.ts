@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// PreToolUse hook: block Bash / session_exec commands that reference a Minsky
+// PreToolUse hook: block shell commands that reference a Minsky
 // session workspace path whose directory does not exist — the signature of a
 // guessed/constructed sessionId (mt#2195).
 //

@@ -1752,12 +1752,21 @@ export function runsShellCommand(toolName: string): boolean {
 }
 
 /**
- * The directory a command's relative paths start from, or `undefined` when the hook cannot know it.
- * `Bash` and `Monitor` run in the harness's shell. The terminal tool runs in a tab, which is known
- * only when the call opens one in an absolute `cwd`. `session_exec` runs in a workspace.
+ * Whether the harness's folder says nothing about where this tool's command runs: a terminal tab
+ * stands where it was left, and `Monitor` is judged the same way. A guard must not allow, excuse
+ * or pick a repository from the harness's folder for these two.
+ */
+export function ignoresHarnessFolder(toolName: string): boolean {
+  return toolName === TERMINAL_COMMAND_TOOL || toolName === MONITOR_TOOL;
+}
+
+/**
+ * The folder a shell command starts in, or undefined when the call does not say. `Bash` runs
+ * where the harness's shell stands. The terminal tool says it only when it opens a tab in an
+ * absolute `cwd`. `session_exec` runs in a workspace.
  */
 export function commandStartDirectory(input: ToolHookInput): string | undefined {
-  if (input.tool_name === "Bash" || input.tool_name === MONITOR_TOOL) return input.cwd;
+  if (input.tool_name === "Bash") return input.cwd;
   if (input.tool_name !== TERMINAL_COMMAND_TOOL) return undefined;
   const cwd = input.tool_input?.["cwd"];
   return typeof cwd === "string" && cwd.startsWith("/") ? cwd : undefined;

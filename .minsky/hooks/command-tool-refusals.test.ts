@@ -7,12 +7,15 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- a hook run as its own process needs a real scratch folder for its state
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- same scratch folder
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decide } from "./block-concurrent-bulk-mutation";
+// A namespace import, so that a tree without `gitRunnerFor` fails one test and loads the rest.
+import * as gitGh from "./block-git-gh-cli";
 import { run as runSubstitution } from "./detect-cli-mcp-substitution";
+import { resolveMergeGateTaskId } from "./merge-gate-task-resolution";
 import { run as runSearchPath } from "./nonexistent-search-path-detector";
 import { getGuardsForEvent, GUARD_REGISTRY, type DispatchContext } from "./registry";
 import { answerOf, hooksFor, type MadeUpCall } from "./test-support/registered-hooks";
@@ -70,6 +73,7 @@ for (const tool of NEW_TOOLS) {
     test.each([
       ["block-secret-file-read", "cat ~/.config/minsky/config.yaml"],
       ["block-bulk-process-kill", "kill 111 222 333"],
+      ["block-live-cluster-deletion", "minikube delete --all"],
       ["check-guessed-session-path", "cd /nowhere/state/minsky/sessions/00000000-none && ls"],
     ])(
       "the dispatcher refuses what %s refuses",
@@ -150,27 +154,164 @@ for (const tool of NEW_TOOLS) {
   });
 }
 
-describe("the directory a command starts in", () => {
+describe("the harness's folder says nothing about a terminal or Monitor command", () => {
+  /** A repository that Minsky does not manage, where the rule on `git commit` does not hold. */
+  const otherRepository = (): string => {
+    const other = join(scratch, "other");
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- a made-up repository for the hook to find
+    mkdirSync(join(other, ".git"), { recursive: true });
+    return other;
+  };
+
   test(
-    "a terminal tab of unknown place is not excused by where the harness stands",
+    "standing in another repository excuses nothing",
     async () => {
-      // A repository that Minsky does not manage, where the rule on `git commit` does not hold.
-      const other = join(scratch, "other");
-      // eslint-disable-next-line custom/no-real-fs-in-tests -- a made-up repository for the hook to find
-      mkdirSync(join(other, ".git"), { recursive: true });
+      const other = otherRepository();
       const command = "git commit -m made-up";
       const ask = (tool: string, input: Record<string, unknown>) =>
         answerOf(GIT_GH, call(tool, input, { cwd: other }), scratch);
-      const monitor = await ask(MONITOR, { command });
-      const reused = await ask(TERMINAL, { command });
-      const opened = await ask(TERMINAL, { command, cwd: other });
 
-      expect(monitor.refusal).toBeNull();
-      expect(reused.refusal).not.toBeNull();
-      expect(opened.refusal).toBeNull();
+      expect((await ask("Bash", { command })).refusal).toBeNull();
+      for (const tool of NEW_TOOLS) {
+        expect((await ask(tool, { command })).refusal).not.toBeNull();
+      }
+      expect((await ask(TERMINAL, { command, cwd: other })).refusal).toBeNull();
     },
     PROCESS_TIMEOUT_MS
   );
+
+  test(
+    "a leading `cd` to an absolute path is read as through Bash",
+    async () => {
+      const other = otherRepository();
+      const command = `cd ${other} && git commit -m made-up`;
+
+      for (const tool of ["Bash", ...NEW_TOOLS]) {
+        const { refusal } = await answerOf(GIT_GH, call(tool, { command }), scratch);
+        expect(refusal).toBeNull();
+      }
+    },
+    PROCESS_TIMEOUT_MS
+  );
+
+  test.each([
+    ["after a `cd` to the file's folder", (folder: string) => `cd ${folder} && `],
+    ["with no `cd`", () => ""],
+  ])(
+    "a pull request mutation read from a file is refused %s",
+    async (_name, prefix) => {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- the guard reads the query file itself
+      writeFileSync(join(scratch, "create-pr.graphql"), "mutation { createPullRequest }");
+      const command = `${prefix(scratch)}gh api graphql -F query=@create-pr.graphql`;
+
+      for (const tool of ["Bash", ...NEW_TOOLS]) {
+        const { refusal } = await answerOf(GIT_GH, call(tool, { command }), scratch);
+        expect(refusal).not.toBeNull();
+      }
+    },
+    PROCESS_TIMEOUT_MS
+  );
+
+  test(
+    "a conflict in the harness's repository does not permit `git add`",
+    async () => {
+      const conflicted = join(scratch, "conflicted");
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- a repository with a real conflict
+      mkdirSync(join(conflicted, "state"), { recursive: true });
+      const git = (...args: string[]) =>
+        Bun.spawnSync(
+          ["git", "-c", "user.name=made-up", "-c", "user.email=made@up.invalid", ...args],
+          { cwd: conflicted }
+        );
+      const write = (text: string) => {
+        // eslint-disable-next-line custom/no-real-fs-in-tests -- the two sides of the conflict
+        writeFileSync(join(conflicted, "made-up.txt"), text);
+        git("add", "made-up.txt");
+        git("commit", "-m", text);
+      };
+      git("init", "-b", "main");
+      write("base");
+      git("checkout", "-b", "side");
+      write("side");
+      git("checkout", "main");
+      write("main");
+      git("merge", "side");
+
+      const command = "git add made-up.txt";
+      // The third argument is where the hook's process stands.
+      const ask = (tool: string, input: Record<string, unknown>) =>
+        answerOf(GIT_GH, call(tool, input, { cwd: conflicted }), conflicted);
+
+      expect((await ask("Bash", { command })).refusal).toBeNull();
+      for (const tool of NEW_TOOLS) {
+        expect((await ask(tool, { command })).refusal).not.toBeNull();
+      }
+      expect((await ask(TERMINAL, { command, cwd: REPO_ROOT })).refusal).not.toBeNull();
+    },
+    PROCESS_TIMEOUT_MS
+  );
+
+  test("git is asked in the command's own folder, or not at all", () => {
+    const ask = "git rev-parse --show-toplevel";
+
+    expect(() => gitGh.gitRunnerFor(MONITOR, null)(ask)).toThrow("not known");
+    expect(gitGh.gitRunnerFor(TERMINAL, REPO_ROOT)(ask).trim()).toBe(
+      gitGh.gitRunnerFor("Bash", null)(ask).trim()
+    );
+  });
+
+  test.each([
+    "gh api -X PUT repos/{owner}/{repo}/pulls/4242/merge",
+    "gh api -X PUT $BASE/pulls/4242/merge",
+  ])(
+    "a merge that names no repository is refused: %s",
+    async (command) => {
+      for (const tool of NEW_TOOLS) {
+        for (const input of [{ command }, { command, cwd: REPO_ROOT }]) {
+          const { refusal } = await answerOf(
+            OUT_OF_BAND,
+            call(tool, input, { cwd: REPO_ROOT }),
+            scratch
+          );
+          expect(refusal).toContain("names no repository");
+        }
+      }
+    },
+    PROCESS_TIMEOUT_MS
+  );
+
+  test(
+    "a command that only mentions the path is not taken for a merge",
+    async () => {
+      for (const tool of NEW_TOOLS) {
+        const { refusal } = await answerOf(
+          OUT_OF_BAND,
+          call(tool, { command: "grep -r /pulls/4242/merge docs" }),
+          scratch
+        );
+        expect(refusal).toBeNull();
+      }
+    },
+    PROCESS_TIMEOUT_MS
+  );
+
+  test("the merge record takes no task from the harness's branch", () => {
+    const branched = join(scratch, "branched");
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- a repository on a task branch
+    mkdirSync(branched, { recursive: true });
+    const git = (...args: string[]) =>
+      Bun.spawnSync(
+        ["git", "-c", "user.name=made-up", "-c", "user.email=made@up.invalid", ...args],
+        { cwd: branched }
+      );
+    git("init", "-b", "task/mt-1");
+    git("commit", "--allow-empty", "-m", "made-up");
+    const taskFor = (tool: string) =>
+      resolveMergeGateTaskId(hookInput(tool, { command: BYPASS_MERGE }, branched)).taskId;
+
+    expect(taskFor("Bash")).toBe("mt#1");
+    for (const tool of NEW_TOOLS) expect(taskFor(tool)).toBeNull();
+  });
 
   test(
     "a key folder given as the terminal's cwd counts",
@@ -187,17 +328,19 @@ describe("the directory a command starts in", () => {
     PROCESS_TIMEOUT_MS
   );
 
-  test("a relative search path is judged for Monitor and not for an unknown terminal tab", async () => {
-    const search = async (tool: string) => {
+  test("a relative search path is judged only where the call says the folder", async () => {
+    const search = async (tool: string, extra: Record<string, unknown> = {}) => {
       const outcome = await runSearchPath(
-        hookInput(tool, { command: "grep -r made-up no/such/folder" }, REPO_ROOT),
+        hookInput(tool, { command: "grep -r made-up no/such/folder", ...extra }, REPO_ROOT),
         {} as DispatchContext
       );
       return (outcome?.calibration as { missingCount?: number } | undefined)?.missingCount;
     };
 
-    expect(await search(MONITOR)).toBe(1);
+    expect(await search("Bash")).toBe(1);
+    expect(await search(MONITOR)).toBe(0);
     expect(await search(TERMINAL)).toBe(0);
+    expect(await search(TERMINAL, { cwd: REPO_ROOT })).toBe(1);
   });
 });
 

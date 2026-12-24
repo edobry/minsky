@@ -293,7 +293,7 @@ export function isOverridden(env: NodeJS.ProcessEnv = process.env): boolean {
 
 /**
  * The `gh api PUT .../pulls/<N>/merge` bypass path, matched the same way its five
- * siblings on the `Bash|mcp__minsky__session_exec` matcher already match it
+ * siblings on the shell matcher already match it
  * (`block-subagent-bypass-merge.ts`, `require-checks-on-bypass-merge.ts`,
  * `block-out-of-band-merge.ts`).
  *
@@ -559,7 +559,7 @@ if (import.meta.main) {
 
     // This guard is registered at BOTH merge surfaces: the `session_pr_merge`
     // tool and the `gh api PUT .../pulls/N/merge` bypass on
-    // `Bash|mcp__minsky__session_exec`. On the shell matcher almost every call
+    // every shell tool (`SHELL_COMMAND_TOOL_NAMES`). On the shell matcher almost every call
     // is not a merge, so bail before touching the database — and WITHOUT a
     // calibration record, since "not a merge" is not a merge outcome and one
     // record per shell command would bury the signal.

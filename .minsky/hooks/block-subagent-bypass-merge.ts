@@ -11,7 +11,7 @@
 //
 // ## Scope
 //
-// Matches on `Bash` AND `mcp__minsky__session_exec` — same surface as `block-git-gh-cli.ts`
+// Matches every tool in `SHELL_COMMAND_TOOL_NAMES` — same surface as `block-git-gh-cli.ts`
 // per CLAUDE.md "§session_exec is not a git/gh escape hatch" (mt#1196).
 //
 // Only blocks `gh api -X PUT .../pulls/.../merge` (the raw REST bypass). Other `gh api`

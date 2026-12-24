@@ -57,8 +57,19 @@ denied. An audit line goes to stderr on every carve-out.
 
 ### Foreign repositories
 
-On the `Bash` tool only, the guard classifies the repository the command is standing in via
-`classifyRepoScope(input.cwd)`:
+For every shell tool but `session_exec`, the guard classifies the repository the command is
+standing in via `classifyRepoScope`. The folder it classifies is `commandStartDirectory(input)`:
+
+| Tool          | Folder                                                           |
+| ------------- | ---------------------------------------------------------------- |
+| `Bash`        | the harness's folder                                             |
+| terminal tool | its `cwd` argument, when absolute (a new tab); otherwise unknown |
+| `Monitor`     | unknown                                                          |
+
+A literal leading `cd` to an absolute path names the folder for all three. Under the terminal tool
+and `Monitor`, the `git add` conflict carve-out asks git in the command's own folder, and not at all
+when that is unknown; and `gh api graphql` with a relative query file in an unknown folder is
+refused.
 
 | Scope           | Meaning                                            | Decision              |
 | --------------- | -------------------------------------------------- | --------------------- |
@@ -88,14 +99,14 @@ actually IS the cwd — `isCwdScopedInvocation`. Four details are load-bearing:
   every session would classify as `external` and the guard would stop enforcing exactly where
   session provenance matters most.
 - **`session_exec` is never scoped out.** Its cwd is a session workspace by construction, and the
-  `input.cwd` the hook receives for that tool is the harness shell's directory, not the session's
+  harness folder that the hook receives for that tool is not the session's
   — so the classification would be answering the wrong question.
 - **A command that could relocate the cwd vetoes the carve-out, UNLESS the destination is
   literally readable.** Two functions split this:
 
-  - `commandMayRelocateCwd` is the veto. The scope is resolved once, from the cwd reported at
-    invocation, which only describes where a git command runs if nothing moves first. The bypass is
-    in the permissive direction: with `input.cwd` in a scratch repo, `cd <project> && git push`
+  - `commandMayRelocateCwd` is the veto. The scope is resolved once, from the start folder of the
+    call, which only describes where a git command runs if nothing moves first. The bypass is
+    in the permissive direction: with a start folder in a scratch repo, `cd <project> && git push`
     would otherwise be carved out on a scope computed for a directory the push never happens in.
     It covers `cd` / `pushd` / `popd` / `chdir`, `env -C`, a nested `sh -c`, and any
     subshell or command substitution.
@@ -103,7 +114,8 @@ actually IS the cwd — `isCwdScopedInvocation`. Four details are load-bearing:
     carve-out unreachable in practice: in the Bash tool `cd` is the only way to reach a foreign
     directory at all, so every invocation the carve-out exists for necessarily contains the
     construct that would disable it. So when the FIRST segment is exactly `cd <literal-path>` and
-    nothing relocates again, the scope is classified against THAT path instead of `input.cwd`. It
+    nothing relocates again, the scope is classified against THAT path instead of the start
+    folder. It
     returns null — keeping the veto — for a variable, a substitution, a glob, a `~`, a `cd` with
     flags, a `cd` that is not first, a second relocation, or any subshell. The resolved path is
     only a CANDIDATE: `classifyRepoScope` still has to find a real repo root there, so a `cd` into

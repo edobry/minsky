@@ -73,7 +73,7 @@ const EXECUTE_FLAGS: readonly string[] = ["--execute", "--apply"];
  * to an invocation. Anchoring is half the fix; {@link isPrefixTokenAt} is the other half,
  * requiring the token to sit in COMMAND POSITION rather than be an argument to something else.
  *
- * POSIX-only by design (PR #2937 R1 NON-BLOCKING): this guard runs on `Bash` / `session_exec`
+ * POSIX-only by design (PR #2937 R1 NON-BLOCKING): this guard runs on shell
  * commands, whose paths are forward-slash on every platform this repo targets, and the repo's own
  * `scripts/` names are all `[\w.-]`. A path with an exotic character or a Windows separator is a
  * MISS (no fire), never a false fire — so the narrow class degrades recall only, in the same
