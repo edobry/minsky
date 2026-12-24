@@ -16,6 +16,7 @@ import { dotenvVariables, machineSettings } from "../src/utils/test-utils/machin
 import { mockLogger } from "../src/utils/test-utils/mock-logger";
 import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/logger";
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
+import { recordTempFolders } from "../scripts/lib/temp-leftovers";
 import { installClockShift } from "./clock-shift";
 import {
   TRANSPILER_CACHE_OFF,
@@ -54,6 +55,9 @@ if (clockShift.active) {
   // before it starts the suite (SC6) — but a human reading a failure needs the horizon here.
   process.stdout.write(`🕐 ${clockShift.summary} (mt#4726 clock-shifted run)\n`);
 }
+
+// Before the first folder of this process is made, so that the runner hears of that one as well.
+recordTempFolders();
 
 // State-dir isolation (mt#2872): any code path that resolves the Minsky state
 // dir (guard-health log, disconnect log, caches) must NEVER touch the

@@ -143,6 +143,7 @@ import { discoverTestFiles } from "./run-tests-main";
 import { FULL_SUITE_PER_TEST_TIMEOUT_MS, killProcessTree } from "./spawn-with-watchdog";
 import { binPackFiles as binPackFilesCore } from "./run-tests-sharded-prototype";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { startLeftoverCheck } from "./lib/temp-leftovers";
 import {
   HOW_TO_READ_A_REPEAT,
   repeatCommand,
@@ -394,7 +395,8 @@ export function attachShardReport(
  */
 export async function runShardsConcurrently(
   shardCommands: ShardCommand[],
-  timeoutMs: number = DEFAULT_SHARD_TIMEOUT_MS
+  timeoutMs: number = DEFAULT_SHARD_TIMEOUT_MS,
+  env: Record<string, string> = {}
 ): Promise<ShardOutcome[]> {
   const empty = shardCommands.filter((c) => c.command.length === 0);
   if (empty.length > 0) {
@@ -426,7 +428,7 @@ export async function runShardsConcurrently(
           // (keeps bun's reporter in clean non-interactive mode); FORCE_COLOR/
           // NO_COLOR proactively suppress ANSI color at the source, in addition
           // to (not instead of) the defense-in-depth `stripAnsi` parsing below.
-          env: { ...process.env, AGENT: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
+          env: { ...process.env, ...env, AGENT: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
         });
         running.add(proc);
         const exited = proc.exited.then((exitCode) => {
@@ -1147,8 +1149,9 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   }
   console.log("");
 
+  const leftovers = startLeftoverCheck();
   const startedAt = Date.now();
-  const rawOutcomes = await runShardsConcurrently(shardCommands, shardTimeoutMs);
+  const rawOutcomes = await runShardsConcurrently(shardCommands, shardTimeoutMs, leftovers.env);
   const wallClockMs = Date.now() - startedAt;
 
   // Re-emit each shard's own output so a human/CI log still shows real
@@ -1204,8 +1207,9 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
     }
     console.error(HOW_TO_READ_A_REPEAT);
   }
+  const passed = leftovers.finish() && result.passed;
   // One process is not the part: the job that compares the parts must not hear of it.
-  if (part && result.passed && only === undefined) {
+  if (part && passed && only === undefined) {
     const ran = outcomes.flatMap((o) => o.report?.files ?? []);
     const done = JSON.stringify(describePart(part.plan, part.index, ran, result.totalTests));
     console.log(`${script}: ${part.suite}-${part.index}=${done}`);
@@ -1217,7 +1221,7 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   console.log(result.summaryLine);
   console.log(result.failLine);
 
-  return result.passed ? 0 : 1;
+  return passed ? 0 : 1;
 }
 
 if (import.meta.main) {
