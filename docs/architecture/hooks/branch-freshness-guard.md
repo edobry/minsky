@@ -110,14 +110,24 @@ advances by a handful of commits from sibling-PR work while an agent is mid-task
 resulting block is resolved by a plain `session_update` with zero actual conflicts.
 
 - **On a clean merge** (`git merge` exits 0): the merge commit is kept, the tool call is
-  ALLOWED to proceed, and an audit line reports
-  `[check-branch-fresh] auto-merged N commit(s) from origin/main into <branch> (clean tree, no
-conflicts) — proceeding without a manual session_update round-trip.` The merge is
-  **local only** — the hook never pushes. `session_commit` carries the merge commit to
-  `origin/<branch>` (on a clean tree too, as a pending push), and `session_pr_create` pushes the
-  branch before it opens the pull request. `session_pr_edit` changes only the title and body through
-  the forge API and **pushes nothing**: a merge made for that call stays local until a later
-  `session_commit` or `git_push`. Until then a held-back call names the "PUSH" remedy below.
+  ALLOWED to proceed, and a line says that the merge is in the local branch, is **NOT pushed**, that
+  `origin/<branch>` is unchanged, and which call publishes it:
+
+  | Call                | What publishes the merge                                              |
+  | ------------------- | --------------------------------------------------------------------- |
+  | `session_commit`    | its own push (on a clean tree too, as a pending push)                 |
+  | `session_pr_create` | it pushes the branch before it opens the pull request                 |
+  | `session_pr_edit`   | nothing: it changes only title and body, so the line names `git_push` |
+
+- **The next call** finds that the local branch already contains main and does not merge again. It
+  says `local merge of origin/main not yet pushed` and names the same publishing call. With a clean
+  tree it is allowed. With edits in the working tree it is held back with the "PUSH" remedy below.
+  Once the merge is pushed, the line is gone.
+- **The hook never pushes.** It runs inside the check of a tool call, with seconds where a push with
+  its pre-push tests takes minutes, and a push from here would pass the mass-deletion gate that
+  `session_commit` and `session_update` apply before theirs.
+- **No upstream is needed.** The lines name `origin/<branch>`, and `git_push` names the branch
+  itself.
 - **On a conflicting merge** (non-zero exit): the merge is immediately aborted
   (`git merge --abort`) and the hook falls back to the standard denial, with an added note
   that an auto-merge was attempted and hit conflicts (listing the conflicted files when
@@ -288,18 +298,15 @@ distinguishes them:
 | (a) local branch already contains main | someone merged and never pushed | **`git_push`**   |
 | (b) local branch does not contain main | main genuinely advanced         | `session_update` |
 
-`session_update` does not fix (a): a local branch that is already `ahead` short-circuits to
-`skipped: "No update needed - session is current or ahead"`
-(`packages/domain/src/git/conflict-detection.ts`) and returns via `finalize()` **before** its
-push step (`session-update-operations.ts`), so `origin/<branch>` never advances and the guard
-blocks again — indefinitely. The clean-tree auto-merge itself CREATES state (a), because it
-merges local-only and never pushes.
+`session_update` publishes (a) too: when it finds nothing to merge and the branch holds commits
+that `origin/<branch>` lacks, it pushes them and says so in `remoteState`. With `noPush` it only
+says that the branch is ahead. It does not push a branch whose changes are already in the base
+branch. The clean-tree auto-merge CREATES state (a), because it merges local-only.
 
-The agent cannot distinguish these from any tool it has: `git_status` against a session
-workspace returns `upstream: null, ahead: null, behind: null`. `localBranchContainsMain` runs
-`git merge-base --is-ancestor <mainRef> HEAD` and the message names the right remedy. Exit 0 is
-yes, exit 1 is no, and any **other** exit is a real failure returning `null` — rendering the
-generic guidance rather than confidently asserting the wrong remedy.
+`git_status` against a session workspace does not tell the two states apart.
+`localBranchContainsMain` runs `git merge-base --is-ancestor <mainRef> HEAD` and the message names
+the right remedy. Exit 0 is yes, exit 1 is no, and any **other** exit is a real failure returning
+`null` — rendering the generic guidance rather than confidently asserting the wrong remedy.
 
 ### Effect on the auto-merge
 

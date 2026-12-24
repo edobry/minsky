@@ -13,6 +13,12 @@ import { ConflictDetectionService } from "../git/conflict-detection";
 import type { SessionProviderInterface, SessionRecord, Session } from "../session";
 import { resolveSessionContextWithFeedback } from "./session-context-resolver";
 import { assertDeletionAllowedForPush } from "./mass-deletion-gate";
+import {
+  countUnpushedCommits,
+  describeUnpushed,
+  type SessionRemoteState,
+  type UnpushedQuery,
+} from "./session-update-unpushed";
 import { gitFetchWithTimeout } from "../utils/git-exec";
 import { assertSessionMutable } from "./session-mutability";
 import { taskIdToBranchName } from "../tasks/task-id";
@@ -522,7 +528,43 @@ export async function updateSessionImpl(
         }
       }
       if (merged) compile = await compileAfterRestore();
-      return { session: sessionRecord as Session, stashRestore, ...(compile ? { compile } : {}) };
+      return {
+        session: sessionRecord as Session,
+        stashRestore,
+        ...(compile ? { compile } : {}),
+        ...(remoteState ? { remoteState } : {}),
+      };
+    };
+
+    let remoteState: SessionRemoteState | undefined;
+
+    const pushSessionBranch = async (): Promise<void> => {
+      // This push sends every waiting commit, also one that `session_commit` refused to push.
+      await assertDeletionAllowedForPush(deps.gitService, workdir, {
+        operation: "session_update",
+        sessionId,
+        taskId: sessionRecord.taskId,
+      });
+      log.debug("Pushing changes to remote", { workdir, remote: remote || "origin" });
+      // mt#3205 (Gap 1): `deps.gitService.push()` is bounded and remote-ref-confirming at its
+      // source (`GitService.push()` delegates to `pushWithConfirmation`), so this call inherits
+      // the bound without bypassing the injected `gitService`. Reached from `session_update`
+      // and, via STEP 6 of `session_pr_create` (`noPush: false`), on every PR creation.
+      const pushOutcome = await deps.gitService.push(
+        { repoPath: workdir, remote: remote || "origin" },
+        {
+          ...(pushTimeoutMs !== undefined ? { pushTimeoutMs } : {}),
+          ...(deps.callSignal ? { callSignal: deps.callSignal } : {}),
+        }
+      );
+      if (!pushOutcome.pushed) {
+        const { pushState, pushDetail, pushError } = pushOutcome;
+        throw new MinskyError(
+          `Failed to push changes to remote during session update (pushState: ${pushState}). ` +
+            `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}`
+        );
+      }
+      log.debug("Changes pushed to remote", { pushConfirmedVia: pushOutcome.pushConfirmedVia });
     };
 
     try {
@@ -609,6 +651,13 @@ export async function updateSessionImpl(
       const branchToMerge = branch || (await deps.gitService.fetchDefaultBranch(workdir));
       const remoteBranchToMerge = `${remote || "origin"}/${branchToMerge}`;
 
+      const unpushedQuery: UnpushedQuery = {
+        workdir,
+        remote: remote || "origin",
+        branch: currentBranch,
+        baseBranch: branchToMerge,
+      };
+
       // Enhanced conflict detection and smart merge handling
       if (dryRun) {
         log.cli("🔍 Performing dry run conflict check...");
@@ -671,6 +720,20 @@ export async function updateSessionImpl(
           if (updateResult.reason?.includes("already in base")) {
             log.cli("\n💡 Your session changes are already merged. Proceeding with PR creation...");
           }
+
+          // Nothing to merge is not nothing to publish (mt#6396): the branch may hold a merge or
+          // a commit that the remote lacks. Changes already in the base branch are not pushed,
+          // which would bring back a remote branch that the merge deleted.
+          const ahead = await countUnpushedCommits(unpushedQuery, deps.gitService);
+          const divergence = updateResult.divergenceAnalysis?.divergenceType;
+          const publish =
+            !noPush &&
+            ahead !== null &&
+            ahead > 0 &&
+            (divergence === "ahead" || divergence === "none");
+          if (publish) await pushSessionBranch();
+          remoteState = describeUnpushed(unpushedQuery, ahead, publish);
+          if (remoteState) log.cli(remoteState.message);
 
           // No merge happened, but a stash may exist — restore/report it.
           return await finalize();
@@ -830,42 +893,11 @@ export async function updateSessionImpl(
 
       // Push changes if needed
       if (!noPush) {
-        // This push sends every waiting commit, also one that `session_commit` refused to push.
-        await assertDeletionAllowedForPush(deps.gitService, workdir, {
-          operation: "session_update",
-          sessionId,
-          taskId: sessionRecord.taskId,
-        });
-        log.debug("Pushing changes to remote", { workdir, remote: remote || "origin" });
-        // mt#3205 (Gap 1): `deps.gitService.push()` is now bounded +
-        // remote-ref-confirming at its SOURCE — `GitService.push()` (git.ts)
-        // delegates to `pushWithConfirmation` internally (mt#3177's fix for
-        // `session_commit`/`git.push`), so this call inherits the bound
-        // automatically without bypassing the injected `gitService` (a
-        // prior version of this fix called `pushFromParamsWithConfirmation`
-        // directly here, which broke every test injecting a fake
-        // `gitService` — reverted). This path is reached BOTH directly from
-        // `session_update` AND, via STEP 6 of `session_pr_create` (which
-        // hardcodes `noPush: false`), on EVERY PR creation — making it the
-        // most-exercised unbounded push path in the codebase before this
-        // fix.
-        const pushOutcome = await deps.gitService.push(
-          { repoPath: workdir, remote: remote || "origin" },
-          {
-            ...(pushTimeoutMs !== undefined ? { pushTimeoutMs } : {}),
-            ...(deps.callSignal ? { callSignal: deps.callSignal } : {}),
-          }
-        );
-        if (!pushOutcome.pushed) {
-          const { pushState, pushDetail, pushError } = pushOutcome;
-          throw new MinskyError(
-            `Failed to push changes to remote during session update (pushState: ${pushState}). ` +
-              `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}`
-          );
-        }
-        log.debug("Changes pushed to remote", {
-          pushConfirmedVia: pushOutcome.pushConfirmedVia,
-        });
+        await pushSessionBranch();
+      } else {
+        const ahead = await countUnpushedCommits(unpushedQuery, deps.gitService);
+        remoteState = describeUnpushed(unpushedQuery, ahead, false);
+        if (remoteState) log.cli(remoteState.message);
       }
 
       log.cli(`Session '${sessionId}' updated successfully`);
