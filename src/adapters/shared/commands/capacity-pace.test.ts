@@ -8,6 +8,7 @@ import { NO_PACE_HISTORY, type PaceHistory } from "@minsky/domain/capacity/pace-
 import type { StoredPacePlan } from "@minsky/domain/capacity/pace-plan";
 import type { PacePlanStore } from "@minsky/domain/capacity/pace-plan-store";
 import type { LinkFor } from "@minsky/domain/capacity/pace-read-blocks";
+import { promotionChangeSchema, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import type { RecentReading } from "@minsky/domain/capacity/recent-history";
 import type { McpServerTransport } from "../../../mcp/transport-locality";
 import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
@@ -63,24 +64,53 @@ const weekly = (scope: string, levels: readonly number[]): RecentReading[] =>
     };
   });
 
-const HISTORY: PaceHistory = {
-  weekly: [...weekly("all", [40, 41.5, 43, 44.5, 46]), ...weekly("model:fable", [10, 10, 10])],
-  recent: [],
-  fableShare: 0.5,
-};
+const WEEKLY = [...weekly("all", [40, 41.5, 43, 44.5, 46]), ...weekly("model:fable", [10, 10, 10])];
+const HISTORY: PaceHistory = { weekly: WEEKLY, recent: [], fableShare: 0.5, resetHistory: WEEKLY };
 
 interface Options {
   transports?: McpServerTransport[];
   fail?: boolean;
   signedIn?: boolean;
   history?: PaceHistory | "fails";
+  promotions?: readonly PromotionEvent[] | "fails";
   linkFor?: LinkFor;
 }
+
+/** A Fable reset with one use, confirmed as shown at `confirmedAt`. */
+const resetConfirmed = (confirmedAt: number): PromotionEvent[] =>
+  [
+    {
+      action: "record",
+      record: {
+        id: "fable-reset-test",
+        provider: "anthropic",
+        plan: null,
+        source: "operator-observed",
+        observedAt: confirmedAt - HOUR,
+        timezone: "UTC",
+        start: { exact: confirmedAt - 2 * HOUR, notBefore: null, notAfter: null },
+        endsAt: NOW + 720 * HOUR,
+        terms: {
+          kind: "reset-grant",
+          count: 1,
+          resetScope: ["model:fable"],
+          models: ["fable"],
+          surfaces: null,
+        },
+      },
+    },
+    { action: "confirm", id: "fable-reset-test", confirmedAt, availability: "shown" },
+  ].map((raw, i) => ({
+    seq: i + 1,
+    appliedAt: confirmedAt,
+    change: promotionChangeSchema.parse(raw),
+  }));
 
 function setup(opts: Options = {}) {
   const mem = memoryStore(opts.fail === true);
   let now = NOW;
   const asked: string[] = [];
+  const askedSince: (number | null)[] = [];
   const deps: PaceCommandDeps = {
     env: () => ({}),
     transports: () => new Set(opts.transports ?? []),
@@ -89,9 +119,13 @@ function setup(opts: Options = {}) {
       account: async () =>
         opts.signedIn === false ? null : { nativeId: NATIVE, binding: BINDING },
       plans: () => mem.store,
-      promotions: async () => [],
-      history: async (nativeId) => {
+      promotions: async () => {
+        if (opts.promotions === "fails") throw new Error(STORE_ERROR);
+        return opts.promotions ?? [];
+      },
+      history: async (nativeId, _now, resetSince) => {
         asked.push(nativeId);
+        askedSince.push(resetSince);
         if (opts.history === "fails") throw new Error("connection refused at 10.0.0.1");
         return opts.history ?? HISTORY;
       },
@@ -109,6 +143,7 @@ function setup(opts: Options = {}) {
   return {
     ...mem,
     asked,
+    askedSince,
     record: (plan: object, execute?: boolean, callerInterface?: string) =>
       run(CAPACITY_PACE_PLAN_COMMAND_ID, { plan, execute }, callerInterface),
     read: (callerInterface?: string) => run(CAPACITY_PACE_COMMAND_ID, {}, callerInterface),
@@ -249,6 +284,37 @@ describe("capacity.pace", () => {
     expect(t.asked).toEqual([NATIVE]);
   });
 
+  test("asks for the readings since the confirmation of a recorded reset, as recommend does", async () => {
+    const confirmedAt = NOW - 14 * 24 * HOUR;
+    const t = setup({ promotions: resetConfirmed(confirmedAt) });
+    expect(await t.read()).toMatchObject({ kind: "pace", reset: { state: "not-yet" } });
+    expect(t.askedSince).toEqual([confirmedAt]);
+    // With no reset recorded, or a history that cannot be read, there is nothing to look back for.
+    const none = setup();
+    await none.read();
+    expect(none.askedSince).toEqual([null]);
+    const unread = setup({ promotions: "fails" });
+    expect(await unread.read()).toMatchObject({
+      reset: { state: "none", reason: "promotions-unreadable" },
+    });
+    expect(unread.askedSince).toEqual([null]);
+  });
+
+  test("a look-back for a used reset that cannot be read leaves the levels and marks what is left unknown", async () => {
+    const t = setup({
+      promotions: resetConfirmed(NOW - 14 * 24 * HOUR),
+      history: { ...HISTORY, resetHistory: null },
+    });
+    expect(await t.read()).toMatchObject({
+      levels: [{ level: "shared-week", state: "read", usedPercent: 46 }, {}, {}],
+      reset: {
+        state: "not-yet",
+        left: { known: false, reason: "readings-unknown" },
+        lastUsedAt: { known: false, reason: "readings-unknown" },
+      },
+    });
+  });
+
   test("holds no account id, binding or error text, whatever was read", async () => {
     const t = setup();
     await t.record(planInput(), true);
@@ -279,7 +345,14 @@ describe("capacity.pace", () => {
       verdict: { value: UNKNOWN },
     });
     expect(JSON.stringify(read)).not.toContain("10.0.0.1");
-    expect(NO_PACE_HISTORY).toEqual({ weekly: null, recent: null, fableShare: null });
+    // Updating test expectation: the history has a fourth part, the look-back for a used reset,
+    // and it is null like the other three when nothing can be read.
+    expect(NO_PACE_HISTORY).toEqual({
+      weekly: null,
+      recent: null,
+      fableShare: null,
+      resetHistory: null,
+    });
   });
 
   test("an unreadable plan history is one fixed reason, with no path in it", async () => {

@@ -13,7 +13,7 @@
  * Local file only: no network, no provider read, no migration of any shared database.
  */
 import type { Database } from "bun:sqlite";
-import { privateSqliteFile } from "./private-sqlite-file";
+import { hasTable, privateSqliteFile } from "./private-sqlite-file";
 import {
   promotionChangeSchema,
   type PromotionChange,
@@ -22,6 +22,7 @@ import {
 } from "./promotions";
 
 export const PROMOTION_STORE_FILE_NAME = "promotions.sqlite";
+const EVENTS_TABLE = "promotion_events_v1";
 const MAX_EVENTS_PER_BINDING = 1_000;
 const MAX_MARKS_PER_CALL = 500;
 const BINDING_PATTERN = /^[0-9a-f]{16}$/;
@@ -107,19 +108,44 @@ const toMark = (r: MarkRow): StoredMark => ({
   observedAt: r.observed_at,
 });
 
+const readEvents = (db: Database, binding: string): PromotionEvent[] =>
+  db
+    .query<
+      EventRow,
+      [string]
+    >("SELECT binding, seq, applied_at, change FROM promotion_events_v1 WHERE binding = ? ORDER BY seq")
+    .all(binding)
+    .map(toEvent);
+
+/**
+ * One account's history, oldest first, read without changing the file: for a caller that must
+ * leave the private state as it found it, such as the pace read. The file is opened for reading
+ * only and no table is created, so a missing file, an empty one and one that holds no promotion
+ * table yet have no history and stay as they are. `PromotionStore.events` opens the file for
+ * writing and brings its tables.
+ *
+ * It repairs nothing either: after a write that was cut off it throws until a store that may
+ * write has opened the file.
+ */
+export async function readPromotionEvents(
+  stateDir: string,
+  binding: string
+): Promise<readonly PromotionEvent[]> {
+  checkBinding(binding);
+  const { exists, openReadOnly } = privateSqliteFile(stateDir, PROMOTION_STORE_FILE_NAME, SCHEMA);
+  if (!(await exists())) return [];
+  const db = openReadOnly();
+  try {
+    return hasTable(db, EVENTS_TABLE) ? readEvents(db, binding) : [];
+  } finally {
+    db.close(false);
+  }
+}
+
 /** SQLite-backed store under an owner-only state directory. Throws when unusable. */
 export function createFilePromotionStore(stateDir: string): PromotionStore {
   // The file is shared with the pace plans (`pace-plan-store.ts`); each store owns its tables.
   const { exists, prepare, open } = privateSqliteFile(stateDir, PROMOTION_STORE_FILE_NAME, SCHEMA);
-
-  const readEvents = (db: Database, binding: string): PromotionEvent[] =>
-    db
-      .query<
-        EventRow,
-        [string]
-      >("SELECT binding, seq, applied_at, change FROM promotion_events_v1 WHERE binding = ? ORDER BY seq")
-      .all(binding)
-      .map(toEvent);
 
   return {
     async events(binding) {

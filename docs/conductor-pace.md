@@ -75,15 +75,24 @@ payload:
   or unknown, with the two numbers compared and the tolerance.
 - **levels**: the shared week, the Fable week and the five-hour window, each with its level, the
   time of its reading, its age, when it renews, its pace and when it would be full.
-- **today**: the day's limit, what is used and left of the share, and when the share ends.
+- **today**: the day's limit and share, what was used since the day began (`usedPoints`: the rises
+  of the shared week; a fall is left out), the room left up to the limit (`leftPoints`: the limit
+  less the level now) and when the limit is reached. `leftPoints` is what can still be used before
+  work stops for the day. It is not the share less what was used: the two differ after a used reset,
+  or when the day began above the limit of the day before.
 - **course**: the line the plan itself expects, and when it reaches each line.
 - **forecast**: when today's limit, the stop line and a full week are reached at the measured
   pace and under the plan, each with and without the recorded reset, and for each allowance whether
   it fills before it renews.
-- **reset**: whether a reset is recorded, what it would give back now, and the moment to use it;
-  and every recorded reset that still counts, each with what it would give back now.
-- **roster**, **needsPrincipal**, **series** and **events**: who works and rests, the one thing
-  waiting for the owner, the readings as points, and reset uses and renewals as events.
+- **reset**: whether a reset is recorded, how many uses are left, what it would give back now, and
+  the moment to use it; and every recorded reset that still counts, each with what is left of it and
+  what it would give back now.
+- **roster** and **needsPrincipal**: who works and rests, and the one thing waiting for the owner.
+- **series**: the readings as points. Each weekly level from the first reading of its week; the
+  five-hour window over the last six hours, across its renewals.
+- **events**: what happened inside the series, oldest first. A `renewal` for each level, at the
+  first reading after it, and a `reset-use` for each fall since the shared week began that was not a
+  renewal.
 
 The payload carries numbers, times and state codes. It carries no sentence to show: the words
 belong to the page. It holds no account, subscription or binding identifier.
@@ -95,8 +104,11 @@ Whatever cannot be known says so, with a reason, in place of a guess: `{ "known"
 The payload has one `assembledAt` time; each reading keeps its own time and age.
 
 When the stored readings cannot be read at all, the plan still comes back and every level is
-unknown with `history-unavailable`. When no account is signed in, or the plan history cannot be
-read, the whole read is `{ "kind": "unknown", "reason": "…" }`.
+unknown with `history-unavailable`. A recorded reset is then still named, but how many of its uses
+are left, and when it was last used, are unknown with `readings-unknown`: a use shows only as a
+fall in the readings, so without them the recorded count is not repeated as if it were checked.
+When no account is signed in, or the plan history cannot be read, the whole read is
+`{ "kind": "unknown", "reason": "…" }`.
 
 ## How the pace is measured
 
@@ -134,29 +146,65 @@ The renewal time is the one the stored readings carry, never a constant.
 
 ### With the recorded reset
 
-A [recorded reset](conductor-promotions.md#fable-resets-and-hard-work) is used at the moment that
-gives the most back: when Fable reaches the level at which `capacity recommend` advises it, or when
-the shared week reaches the stop line, whichever comes first, and before the reset expires. The
-forecast says which rule decided. After that moment the shared week falls by what the reset gives
-back and goes on at the same pace.
+A [recorded reset](conductor-promotions.md#fable-resets-and-hard-work) has a recommended moment:
+when Fable reaches the level at which `capacity recommend` advises a reset (95), or when the shared
+week reaches the plan's stop line, whichever comes first, and before the reset expires. Where the
+plan states no stop line, or one above 95, the shared week's line is 95 as well. The forecast says
+which rule decided (`rule`) and the level it names (`ruleLevelPercent`).
+
+A reset that is still valid after the renewal is kept, as `capacity recommend` keeps it, while the
+level that would call for it does not fill before the week renews: the moment is then
+`renews-first`. A stop line the plan states under 95 is the exception. It stops new work whether or
+not the week would fill, so reaching it calls for the reset, also while the reset is kept at 95.
+
+Until the reset is used, the shared week runs as it does without one. A line it crosses before
+that moment is reached at that crossing, and a line it is already past is `reached`. At the moment
+itself the shared week falls by what the reset gives back and goes on at the same pace, so a line
+above that level is reached later than without the reset.
 
 What a reset gives back is computed from the Fable level and Fable's stored share of the shared
 week, as in the promotion commands. An advertised factor is never applied to a balance.
 
-The reset's state is the one `capacity recommend` reports: `not-yet`, `now`, `used`, `missed`
-(it expired unused this week) or `none`.
+### The reset's state
+
+`reset.state` is `not-yet`, `now`, `used`, `missed` (it expired unused this week) or `none`.
+
+- `used` is judged as `capacity recommend` judges it: by a fall in the stored readings since the
+  reset was confirmed, also when that confirmation lies before this week.
+- `now` and the moment follow one rule, so they cannot disagree: the state is `now` exactly when
+  `reset.moment.when` is `reached`, and `needsPrincipal` then names the reset. The reset is due when
+  `capacity recommend` says so, or when a plan in force states a stop line under 95 and the shared
+  week is at it. That the moment has come does not depend on a measured pace; the times after it do.
+- `capacity recommend` does not read the plan's stop line. With a stop line under 95 the read can
+  therefore say `now` while the recommendation does not yet name the reset, or says to keep it for
+  the renewal. From the same readings it never says `not-yet` where the recommendation says to use
+  the reset, and with no such stop line reached it keeps the reset where the recommendation keeps
+  it. The read uses the stored readings and the recommendation takes a new one, so the two can
+  differ by the age of a reading.
 
 ## `capacity recommend`
 
-The local recommendation names the plan in force in a `pacePlan` block: its state, name, strategy,
-the ask it came from, who set it and when. The ranking and its wording do not change with the plan.
+Every answer of a local recommendation carries a `pacePlan` block. For a plan that is `active` or
+`ended` it holds the name, strategy, the ask it came from, who set it and when. It is `none` when
+no plan is recorded, and `unavailable` when the plan record cannot be read or the Claude account
+could not be assessed: the plans are kept per account. The ranking and its wording do not change
+with the plan.
 
 ## Storage
 
 Plans are kept in the same private local file as the promotion history
 ([requirements](conductor-promotions.md#storage)), in a table of their own, one row per recorded
 plan. The file is readable by its owner only, and a plan is checked again every time it is read.
-Reading never changes the file. No plan is stored in the shared database.
+No plan is stored in the shared database.
+
+The pace read opens the file for reading only, for the plans and for the promotion history alike.
+It creates no file and no table: a missing file, an empty one and one that holds only plans or only
+promotions are each left exactly as they were. Of the commands on this page only
+`pace-plan --execute` writes. `capacity recommend` reads the plans the same way.
+
+A read for reading only repairs nothing either. If a write to the file was cut off before it
+finished, the pace read says the plans or the promotions cannot be read until a command that may
+write, such as the background sampler, has opened the file.
 
 ## Not handled yet
 

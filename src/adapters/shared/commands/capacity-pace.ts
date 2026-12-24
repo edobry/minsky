@@ -33,12 +33,12 @@ import {
   type PacePlanStore,
 } from "@minsky/domain/capacity/pace-plan-store";
 import { buildPaceRead } from "@minsky/domain/capacity/pace-read";
-import type { LinkFor } from "@minsky/domain/capacity/pace-read-blocks";
+import { resetHistorySince, type LinkFor } from "@minsky/domain/capacity/pace-read-blocks";
 import type {
   PaceReadResult,
   PaceReadUnknownReason,
 } from "@minsky/domain/capacity/pace-read-types";
-import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
+import { readPromotionEvents } from "@minsky/domain/capacity/promotion-store";
 import type { PromotionEvent } from "@minsky/domain/capacity/promotions";
 import { withRecentHistory } from "@minsky/domain/capacity/recent-history";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
@@ -60,7 +60,15 @@ export interface PaceSource {
   } | null>;
   readonly plans: () => PacePlanStore;
   readonly promotions: (accountBinding: string) => Promise<readonly PromotionEvent[]>;
-  readonly history: (nativeAccountId: string, now: number) => Promise<PaceHistory>;
+  /**
+   * `resetSince`: the earliest confirmation of a reset that counts, from where the look-back for a
+   * used reset is read; null when none counts.
+   */
+  readonly history: (
+    nativeAccountId: string,
+    now: number,
+    resetSince: number | null
+  ) => Promise<PaceHistory>;
   /** The web link of an ask or a task, from the configured bases; undefined = none configured. */
   readonly linkFor: () => Promise<LinkFor>;
 }
@@ -101,11 +109,14 @@ export async function assemblePace(source: PaceSource, now: number): Promise<Pac
     // intentional-swallow: store errors can carry paths; the outcome is an explicit unknown
     return unknownRead("store-unavailable", now);
   }
-  const [promotionEvents, history, linkFor] = await Promise.all([
-    // intentional-swallow (all three): errors can carry paths or connection details; each part
-    // that cannot be read is reported as unknown with its reason by the read itself
-    source.promotions(account.binding).catch(() => null),
-    source.history(account.nativeId, now).catch(() => NO_PACE_HISTORY),
+  // intentional-swallow (all three below): errors can carry paths or connection details; each
+  // part that cannot be read is reported as unknown with its reason by the read itself
+  // The promotion history comes first: it says how far back a used reset is looked for.
+  const promotionEvents = await source.promotions(account.binding).catch(() => null);
+  const [history, linkFor] = await Promise.all([
+    source
+      .history(account.nativeId, now, resetHistorySince(promotionEvents, now))
+      .catch(() => NO_PACE_HISTORY),
     source.linkFor().catch(() => undefined),
   ]);
   return buildPaceRead({
@@ -114,6 +125,7 @@ export async function assemblePace(source: PaceSource, now: number): Promise<Pac
     weekly: history.weekly,
     recent: history.recent,
     fableShare: history.fableShare,
+    resetHistory: history.resetHistory,
     promotionEvents,
     ...(linkFor === undefined ? {} : { linkFor }),
   });
@@ -210,13 +222,22 @@ export async function readPace(
   return assemblePace(deps.source, now);
 }
 
+/**
+ * The plan history and the promotion history kept in one state directory. Reading either opens the
+ * private file for reading only and creates nothing, whether the file is missing, empty or holds
+ * the tables of only one of them.
+ */
+export const filePaceRecords = (stateDir: string): Pick<PaceSource, "plans" | "promotions"> => ({
+  plans: () => createFilePacePlanStore(stateDir),
+  // Not `PromotionStore.events`: that one opens the file for writing and brings its tables.
+  promotions: (accountBinding) => readPromotionEvents(stateDir, accountBinding),
+});
+
 export const livePaceSource = (): PaceSource => ({
   account: () => signedInClaudeAccount(),
-  plans: () => createFilePacePlanStore(defaultCapacityStateDir()),
-  promotions: (accountBinding) =>
-    createFilePromotionStore(defaultCapacityStateDir()).events(accountBinding),
-  history: (nativeAccountId, now) =>
-    withRecentHistory((sql) => readPaceHistory(sql, nativeAccountId, now)),
+  ...filePaceRecords(defaultCapacityStateDir()),
+  history: (nativeAccountId, now, resetSince) =>
+    withRecentHistory((sql) => readPaceHistory(sql, nativeAccountId, now, resetSince)),
   linkFor: async () => {
     const bases = await loadEntityLinkBases();
     return (kind, id) => buildEntityLink(kind, id, bases);

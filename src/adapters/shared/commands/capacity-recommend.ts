@@ -498,16 +498,18 @@ const promotionBlock = ({ accountBinding, view }: AccountPromotions): object =>
 /**
  * The pace plan in force for the Claude account (mt#6285), read from the same record the pace
  * read and the Conductor page use, so this advice and the page cannot name different strategies.
- * It only names the plan: the ranking and its wording do not change with it. Undefined when the
- * plans are not read or Claude was not assessed.
+ * It only names the plan: the ranking and its wording do not change with it. Undefined only when
+ * this process reads no plans. The plans are kept per account, so when Claude was not assessed
+ * there is no account to read them for and the plan is unavailable, like a record that fails.
  */
 async function paceBasis(
   deps: RecommendCommandDeps,
   gathered: readonly { handle: string; provider: Provider; value: Gathered }[],
   assessedAt: number
 ): Promise<object | undefined> {
+  if (deps.pacePlans === undefined) return undefined;
   const claude = gathered.find((g) => g.handle === CLAUDE);
-  if (deps.pacePlans === undefined || claude === undefined) return undefined;
+  if (claude === undefined) return { state: "unavailable" };
   try {
     const binding = accountBindingFor(claude.provider, claude.value.snapshot.accountRef);
     const inForce = planInForce(await deps.pacePlans(binding), assessedAt);
@@ -794,6 +796,8 @@ async function adviseFromLocal(
     }
   }
 
+  // Read before any answer is built, so every answer of an assessment names the plan.
+  const pacePlan = await paceBasis(deps, gathered, assessedAt);
   const pin = input.pin;
   if (pin !== undefined && unassessed.some((u) => u.account === pin.account)) {
     return {
@@ -804,6 +808,7 @@ async function adviseFromLocal(
         unassessed,
         explanation:
           "The pinned account's client could not be assessed; no other account is substituted.",
+        ...(pacePlan === undefined ? {} : { pacePlan }),
       },
       options: null,
     };
@@ -862,7 +867,6 @@ async function adviseFromLocal(
   const blocks =
     promotions &&
     Object.fromEntries(Object.entries(promotions).map(([k, p]) => [k, promotionBlock(p)]));
-  const pacePlan = await paceBasis(deps, gathered, assessedAt);
   const withPromotions = <T extends object>(r: T) => ({
     ...r,
     ...(blocks === undefined ? {} : { promotions: blocks }),

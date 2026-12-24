@@ -7,12 +7,16 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pacePlanSchema } from "./pace-plan";
 import { createFilePacePlanStore } from "./pace-plan-store";
-import { createFilePromotionStore, PROMOTION_STORE_FILE_NAME } from "./promotion-store";
+import {
+  createFilePromotionStore,
+  PROMOTION_STORE_FILE_NAME,
+  readPromotionEvents,
+} from "./promotion-store";
 
 const A = "0123456789abcdef";
 const B = "fedcba9876543210";
@@ -27,6 +31,19 @@ const tempDir = (): string => {
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
+
+const PLANS_TABLE = "pace_plans_v1";
+
+/** The tables a store file holds and its size: what a read must leave as it was. */
+function stateOf(path: string): { tables: string[]; size: number } {
+  const db = new Database(path, { readonly: true });
+  const tables = db
+    .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all()
+    .map((row) => row.name);
+  db.close(false);
+  return { tables: tables.sort(), size: statSync(path).size };
+}
 
 const plan = (name: string) =>
   pacePlanSchema.parse({
@@ -62,19 +79,29 @@ describe("file pace plan store", () => {
     // The promotion store creates the file with its own tables and no plan table.
     await createFilePromotionStore(dir).apply(A, NOW, () => ({ value: null, change: null }));
     const path = join(dir, PROMOTION_STORE_FILE_NAME);
-    const tables = () => {
-      const db = new Database(path, { readonly: true });
-      const names = db
-        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
-        .all()
-        .map((row) => row.name);
-      db.close(false);
-      return names.sort();
-    };
-    const before = { tables: tables(), size: statSync(path).size };
-    expect(before.tables).not.toContain("pace_plans_v1");
+    const before = stateOf(path);
+    expect(before.tables).not.toContain(PLANS_TABLE);
     expect(await createFilePacePlanStore(dir).history(A)).toEqual([]);
-    expect({ tables: tables(), size: statSync(path).size }).toEqual(before);
+    expect(stateOf(path)).toEqual(before);
+  });
+
+  test("reading the promotion history adds nothing to an empty file or to one with only plans", async () => {
+    const dir = tempDir();
+    const path = join(dir, PROMOTION_STORE_FILE_NAME);
+    // An empty private file: nothing was ever recorded in it.
+    writeFileSync(path, "", { mode: 0o600 });
+    expect(await readPromotionEvents(dir, A)).toEqual([]);
+    expect(await createFilePacePlanStore(dir).history(A)).toEqual([]);
+    expect(statSync(path).size).toBe(0);
+    expect(readdirSync(dir)).toEqual([PROMOTION_STORE_FILE_NAME]);
+    // Then a plan is recorded, and no promotion ever was.
+    await createFilePacePlanStore(dir).record(A, NOW, plan(FAST));
+    const before = stateOf(path);
+    expect(before.tables).toEqual([PLANS_TABLE]);
+    expect(await readPromotionEvents(dir, A)).toEqual([]);
+    expect(stateOf(path)).toEqual(before);
+    expect(readdirSync(dir)).toEqual([PROMOTION_STORE_FILE_NAME]);
+    await expect(readPromotionEvents(dir, "not-a-binding")).rejects.toThrow("invalid binding");
   });
 
   test("one account never reads another's plans", async () => {

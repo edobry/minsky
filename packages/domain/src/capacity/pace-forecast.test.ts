@@ -101,7 +101,122 @@ describe("measured forecast with the reset", () => {
     fablePace: pace(2),
     lines: { todayLimit: unknown("no-plan"), stopLine: known(90) },
     reset: { value: { clears: "fable" as const, expiresAt: hours(240), share: 0.5 } },
+    due: { state: "later" as const },
   };
+  const STOP_LINE_RULE = "shared-reaches-stop-line" as const;
+  /** What the rule says of now when `capacity recommend` keeps the reset for the renewal. */
+  const KEPT = { state: "kept-for-renewal" as const };
+
+  test("a line crossed before the reset is used is reached at that crossing, not after the reset", () => {
+    const lines = { todayLimit: known(70), stopLine: known(90) };
+    const { scenario } = measuredWithReset({ ...base, lines });
+    // 10 points at 3 an hour take 3 hours 20 minutes, long before Fable reaches 95 at 7.5 hours:
+    // until the reset is used the level runs as it does without one.
+    expect(scenario.todayLimit).toEqual({
+      state: "at",
+      earliest: hours(10 / 3),
+      latest: hours(10 / 3),
+      open: false,
+    });
+    expect(scenario.todayLimit).toEqual(
+      measuredScenario(NOW, base.shared, base.sharedPace, lines).todayLimit
+    );
+    // A limit already passed, with the reset still to come, is reached.
+    const passed = measuredWithReset({ ...base, lines: { ...lines, todayLimit: known(55) } });
+    expect(passed.scenario.todayLimit).toEqual({ state: "reached" });
+  });
+
+  test("due now by the rule, the moment is reached and the times follow a use now", () => {
+    const atTheLine = {
+      ...base,
+      shared: level(85),
+      fable: level(60),
+      lines: { todayLimit: known(70), stopLine: known(85) },
+      due: { state: "now" as const, rule: STOP_LINE_RULE, levelPercent: 85 },
+    };
+    const { scenario, moment } = measuredWithReset(atTheLine);
+    expect(moment).toEqual({
+      when: { state: "reached" },
+      rule: known(STOP_LINE_RULE),
+      ruleLevelPercent: 85,
+    });
+    // 60 x 0.5 = 30 back leaves 55: 15 points to today's limit and 30 to the stop line, at 3 an
+    // hour.
+    expect(scenario.todayLimit).toMatchObject({ state: "at", earliest: hours(5) });
+    expect(scenario.newWorkStops).toMatchObject({ state: "at", earliest: hours(10) });
+    // The moment needs no pace; the times after it do.
+    const noPace = measuredWithReset({ ...atTheLine, sharedPace: { reason: TOO_FEW } });
+    expect(noPace.moment.when).toEqual({ state: "reached" });
+    expect(noPace.scenario.newWorkStops).toEqual(noTime(TOO_FEW));
+  });
+
+  test("kept for the renewal, there is no moment this week and the forecast is the one without", () => {
+    const kept = {
+      ...base,
+      fable: level(96),
+      fablePace: { reason: TOO_FEW },
+      // No stop line of the plan's own under the rule level: nothing else calls for the reset.
+      lines: { todayLimit: known(70), stopLine: unknown("not-in-plan") },
+      due: KEPT,
+    };
+    const { scenario, moment } = measuredWithReset(kept);
+    expect(moment.when).toEqual({ state: "renews-first", renewsAt: hours(72) });
+    expect(moment.rule).toEqual(unknown("the-week-renews-first"));
+    expect(scenario).toEqual(measuredScenario(NOW, kept.shared, kept.sharedPace, kept.lines));
+  });
+
+  test("kept by the rule, the plan's own stop line still calls for the reset where it is reached", () => {
+    // Fable stands over the rule level and is kept for the renewal. The plan stops new work at
+    // 90, which the shared week reaches after 10 hours at 3 an hour: the reset is used then.
+    const { scenario, moment } = measuredWithReset({
+      ...base,
+      fable: level(96),
+      fablePace: pace(0),
+      due: KEPT,
+    });
+    expect(moment).toEqual({
+      when: { state: "at", earliest: hours(10), latest: hours(10), open: false },
+      rule: known(STOP_LINE_RULE),
+      ruleLevelPercent: 90,
+    });
+    // 96 x 0.5 = 48 back leaves 42, so new work stops 48 points later: 16 hours after the reset.
+    expect(scenario.newWorkStops).toEqual({
+      state: "at",
+      earliest: hours(26),
+      latest: hours(26),
+      open: false,
+    });
+    // A stop line the week does not reach leaves the reset kept.
+    const quiet = measuredWithReset({
+      ...base,
+      fable: level(96),
+      fablePace: pace(0),
+      sharedPace: pace(0.1),
+      due: KEPT,
+    });
+    expect(quiet.moment.when).toEqual({ state: "renews-first", renewsAt: hours(72) });
+  });
+
+  test("a level that will not fill before the renewal does not call for a reset that outlives it", () => {
+    // Fable reaches 95 after 60 hours but 100 only after 80, past the renewal at 72, and the
+    // reset is valid until 240: it is kept, as `capacity recommend` keeps it. The shared week
+    // does not reach its stop line this week either.
+    const slow = { ...base, fablePace: pace(0.25), sharedPace: pace(0.1) };
+    const slowFable = measuredWithReset(slow);
+    expect(slowFable.moment.when).toEqual({ state: "renews-first", renewsAt: hours(72) });
+    expect(slowFable.scenario).toEqual(
+      measuredScenario(NOW, slow.shared, slow.sharedPace, slow.lines)
+    );
+    // A reset lost before the renewal is not kept for it.
+    const lostFirst = measuredWithReset({
+      ...slow,
+      reset: { value: { ...base.reset.value, expiresAt: hours(70) } },
+    });
+    expect(lostFirst.moment).toMatchObject({
+      when: { state: "at", earliest: hours(60) },
+      rule: known("fable-reaches-rule-level"),
+    });
+  });
 
   test("the reset is used when Fable reaches the rule level, and the stop line comes later", () => {
     const without = measuredScenario(NOW, base.shared, base.sharedPace, base.lines);

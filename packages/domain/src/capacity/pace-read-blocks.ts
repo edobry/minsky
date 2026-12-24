@@ -2,11 +2,21 @@
  * The parts of the pace read that come straight from stored records (mt#6285): the plan as the
  * principal set it, the last few plans, who works and who rests, and the recorded reset.
  *
- * The reset's state is the one `resetStrategy` gives, so this read and `capacity recommend` cannot
- * disagree about whether a reset is due. A use seen in the readings is reported, never recorded.
- * Pure: no clock and no store.
+ * Whether a reset was used is judged as `capacity recommend` judges it: by `resetStrategy`, over the
+ * readings since the reset's confirmation. Whether it is due now is one rule (`dueOf`): what
+ * `resetStrategy` says, and in addition the stop line of the plan in force, which
+ * `capacity recommend` does not read. So the two agree wherever no plan states a stop line under
+ * the rule level, and this read never says "not yet" where recommend says "now". A use seen in the
+ * readings is reported, never recorded. Readings that cannot be read leave what is left of a reset
+ * unknown, never the recorded count. Pure: no clock and no store.
  */
-import type { LevelNow, Read, ResetInput } from "./pace-forecast";
+import {
+  STOP_LINE_RULE,
+  type LevelNow,
+  type Read,
+  type ResetDue,
+  type ResetInput,
+} from "./pace-forecast";
 import {
   DEFAULT_TOLERANCE_POINTS,
   type PacePlan,
@@ -26,7 +36,13 @@ import {
   type RosterBlock,
 } from "./pace-read-types";
 import { evaluatePromotions, foldPromotions, type PromotionEvent } from "./promotions";
-import { countingGrants, resetStrategy } from "./reset-strategy";
+import {
+  RESET_AT_PERCENT,
+  countingGrants,
+  countingSince,
+  resetStrategy,
+  type ResetStrategyState,
+} from "./reset-strategy";
 import {
   FABLE_SCOPE,
   SHARED_SCOPE,
@@ -34,6 +50,7 @@ import {
   expectedBack,
   kindOf,
   resetUsesSeen,
+  type CountingGrant,
   type ResetUse,
   type WeekReading,
 } from "./reset-use";
@@ -41,6 +58,8 @@ import {
 const NOT_IN_PLAN = "not-in-plan";
 const NO_RESET_LEFT = "no-reset-left";
 const LEVELS_UNKNOWN = "levels-or-share-unknown";
+const READINGS_UNKNOWN = "readings-unknown";
+const NO_USE_SEEN = "no-use-seen";
 const RECENT_PLANS = 5;
 
 const stated = <T>(value: T | null | undefined, reason: string = NOT_IN_PLAN): Known<T> =>
@@ -125,8 +144,15 @@ export interface ResetFactsInput {
   readonly fable: LevelNow | null;
   /** Shared points one Fable point uses. */
   readonly share: number | null;
-  /** Stored weekly readings, where a used reset shows as a fall. */
-  readonly weekly: readonly WeekReading[];
+  /** The shared week's stop line of the plan in force; null when no plan states one. */
+  readonly stopLinePercent: number | null;
+  /** This week's stored readings, where a fall shows as an event; null = they cannot be read. */
+  readonly weekly: readonly WeekReading[] | null;
+  /**
+   * Stored weekly readings back to the earliest confirmation of a reset that counts, which is
+   * where `capacity recommend` looks for a used reset; null = they cannot be read.
+   */
+  readonly history: readonly WeekReading[] | null;
   /** Recent points per hour, keyed `<scope>/<durationMinutes>`. */
   readonly pacePerHour: Readonly<Record<string, number>>;
 }
@@ -138,6 +164,9 @@ export interface ResetFacts {
     | Omit<Exclude<ResetBlock, { state: "none" }>, "moment">;
   /** The reset to forecast with. */
   readonly reset: Read<ResetInput>;
+  /** Whether the reset is due now: the one rule the state and the forecast's moment follow. */
+  readonly due: ResetDue;
+  /** The falls seen in this week's readings, for the events. */
   readonly uses: readonly ResetUse[];
 }
 
@@ -150,24 +179,74 @@ const reading = (scope: string, level: LevelNow, share: number | null) => ({
   share,
 });
 
+const grantsAt = (events: readonly PromotionEvent[], now: number, nextRenewalAt: number | null) =>
+  evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= now)), {
+    now,
+    nextRenewalAt,
+  }).grants;
+
+/**
+ * Where the look-back for a used reset begins: the earliest confirmation of a reset that counts,
+ * as in `capacity recommend`. Null when none counts or the history cannot be read.
+ */
+export function resetHistorySince(
+  events: readonly PromotionEvent[] | null,
+  now: number
+): number | null {
+  return events === null ? null : countingSince(grantsAt(events, now, null));
+}
+
+/**
+ * The one rule for "use the reset now". At the rule level it is the word of `capacity recommend`:
+ * due, or kept because the week renews first. Under that level a plan in force may state a stop
+ * line of its own, which `capacity recommend` does not read. It stops new work whether or not the
+ * week would fill, so reaching it calls for the reset, also where the rule would keep it.
+ */
+function dueOf(
+  state: ResetStrategyState,
+  resetLeft: boolean,
+  shared: LevelNow | null,
+  stopLine: number | null
+): ResetDue {
+  const planLine = stopLine !== null && stopLine < RESET_AT_PERCENT ? stopLine : null;
+  if (state === "use-reset-now") {
+    return { state: "now", rule: "fable-reaches-rule-level", levelPercent: RESET_AT_PERCENT };
+  }
+  if (state === "shared-week-nearly-full") {
+    return { state: "now", rule: STOP_LINE_RULE, levelPercent: planLine ?? RESET_AT_PERCENT };
+  }
+  if (resetLeft && planLine !== null && shared !== null && shared.usedPercent >= planLine) {
+    return { state: "now", rule: STOP_LINE_RULE, levelPercent: planLine };
+  }
+  return { state: state === "renewal-comes-first" ? "kept-for-renewal" : "later" };
+}
+
 export function resetFacts(input: ResetFactsInput): ResetFacts {
   const { now, events, shared, fable, share } = input;
+  const later: ResetDue = { state: "later" };
   if (events === null) {
     const reason = "promotions-unreadable";
-    return { block: { state: "none", reason }, reset: { reason }, uses: [] };
+    return { block: { state: "none", reason }, reset: { reason }, due: later, uses: [] };
   }
-  const { grants } = evaluatePromotions(foldPromotions(events.filter((e) => e.appliedAt <= now)), {
-    now,
-    nextRenewalAt: shared?.renewsAt ?? null,
-  });
+  const grants = grantsAt(events, now, shared?.renewsAt ?? null);
   const counting = countingGrants(grants);
+  const since = countingSince(grants);
   // A fall before the renewal is reported even when no reset is recorded to charge it to.
-  const seen = resetUsesSeen({ now, counting, recorded: grants, readings: input.weekly, share });
+  const seen =
+    input.weekly === null
+      ? []
+      : resetUsesSeen({ now, counting, recorded: grants, readings: input.weekly, share });
   const none = (reason: string): ResetFacts => ({
     block: { state: "none", reason },
     reset: { reason },
+    due: later,
     uses: seen,
   });
+  // Exactly the readings `capacity recommend` judges by, so both name the same uses.
+  const history =
+    input.history === null || since === null
+      ? input.history
+      : input.history.filter((r) => r.observedAt !== null && r.observedAt >= since);
   const strategy = resetStrategy({
     now,
     grants,
@@ -175,7 +254,7 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
       ...(shared === null ? [] : [reading(SHARED_SCOPE, shared, null)]),
       ...(fable === null ? [] : [reading(FABLE_SCOPE, fable, share)]),
     ],
-    history: input.weekly,
+    history,
     pacePerHour: input.pacePerHour,
     hard: false,
   });
@@ -196,34 +275,40 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
         leftIsMinimum: false,
         validUntil: known(lost.expiresAt),
         confirmedAt: stated(lost.confirmedShownAt),
-        lastUsedAt: unknown("no-use-seen"),
+        lastUsedAt: unknown(input.weekly === null ? READINGS_UNKNOWN : NO_USE_SEEN),
         givesBackNow: unknown(expired),
         sharedPercentAfter: unknown(expired),
         recorded: [],
       },
       reset: { reason: expired },
+      due: later,
       uses: seen,
     };
   }
-  const uses = strategy.uses ?? seen;
-  const left = counting
-    .map((g) => Math.max(0, (g.count ?? 1) - uses.filter((u) => u.id === g.id).length))
-    .reduce((sum, n) => sum + n, 0);
+  // Null when the readings since the confirmation cannot be read: a use may have gone unseen, so
+  // what is left is unknown and never the recorded count.
+  const { uses } = strategy;
+  const leftOf = (g: CountingGrant): Known<number> =>
+    uses === null
+      ? unknown(READINGS_UNKNOWN)
+      : known(Math.max(0, (g.count ?? 1) - uses.filter((u) => u.id === g.id).length));
+  const left = counting.map(leftOf).reduce((sum, n) => sum + (n.known ? n.value : 0), 0);
   const first = strategy.reset;
-  const due = strategy.state === "use-reset-now" || strategy.state === "shared-week-nearly-full";
-  const lastUse = uses.at(-1);
+  const due = dueOf(strategy.state, first !== null, shared, input.stopLinePercent);
+  const lastUse = uses?.at(-1);
   return {
     block: {
-      state: strategy.state === "reset-looks-used" ? "used" : due ? "now" : "not-yet",
+      state:
+        strategy.state === "reset-looks-used" ? "used" : due.state === "now" ? "now" : "not-yet",
       clears: stated(first?.clears, NO_RESET_LEFT),
-      left: known(left),
+      left: uses === null ? unknown(READINGS_UNKNOWN) : known(left),
       // A grant recorded without a count has at least one reset.
       leftIsMinimum: left > 0 && counting.some((g) => g.count === null),
       validUntil: stated(first?.expiresAt, NO_RESET_LEFT),
       confirmedAt: stated(first?.confirmedAt, NO_RESET_LEFT),
       lastUsedAt:
         lastUse === undefined
-          ? unknown(strategy.uses === null ? "readings-unknown" : "no-use-seen")
+          ? unknown(uses === null ? READINGS_UNKNOWN : NO_USE_SEEN)
           : known(lastUse.seenAt),
       givesBackNow: stated(strategy.sharedPointsBack, LEVELS_UNKNOWN),
       sharedPercentAfter: stated(strategy.sharedPercentAfter, LEVELS_UNKNOWN),
@@ -241,8 +326,8 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
                 : expectedBack(kind, { shared: used.shared, fable: used.fable }, share);
         return {
           clears: stated(kind, "kind-unknown"),
-          left: Math.max(0, (g.count ?? 1) - uses.filter((u) => u.id === g.id).length),
-          leftIsMinimum: g.count === null,
+          left: leftOf(g),
+          leftIsMinimum: uses !== null && g.count === null,
           validUntil: g.expiresAt,
           confirmedAt: g.confirmedShownAt,
           givesBackNow: stated(back, LEVELS_UNKNOWN),
@@ -253,7 +338,8 @@ export function resetFacts(input: ResetFactsInput): ResetFacts {
       first === null
         ? { reason: NO_RESET_LEFT }
         : { value: { clears: first.clears, expiresAt: first.expiresAt, share } },
-    uses,
+    due,
+    uses: seen,
   };
 }
 

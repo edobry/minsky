@@ -150,8 +150,16 @@ export type TodayBlock =
       readonly endsAt: number;
       readonly limitPercent: number;
       readonly sharePoints: Known<number>;
+      /** The rises of the shared week since the day began; a fall is left out. */
       readonly usedPoints: Known<number>;
+      /**
+       * Room up to today's limit: `limitPercent` less the shared week's level, never under 0. It
+       * is what can still be used before work stops for the day, so it matches `shareEnds`. It is
+       * not `sharePoints - usedPoints`: the two differ after a used reset, or when the day began
+       * above the limit of the day before.
+       */
       readonly leftPoints: Known<number>;
+      /** When today's limit is reached at the measured pace. */
       readonly shareEnds: When;
     };
 
@@ -180,13 +188,20 @@ export interface Scenario {
 
 export type ResetRule =
   | "fable-reaches-rule-level"
+  /** The plan's stop line, or the rule level when the plan states none or a higher one. */
   | "shared-reaches-stop-line"
   | "before-it-expires"
   | "plan-moment";
 
+/**
+ * The recommended moment to use the reset. `when` is `reached` exactly when the reset's state is
+ * `now`, whatever the pace; `renews-first` when no moment comes this week, which includes a reset
+ * kept because the week renews before the allowance runs out.
+ */
 export interface ResetMoment {
   readonly when: When;
   readonly rule: Known<ResetRule>;
+  /** The level the rule names: Fable's for the Fable rule, the shared week's for the stop line. */
   readonly ruleLevelPercent: number;
 }
 
@@ -231,8 +246,11 @@ export type ResetClears = "fable" | "whole-week";
 /** One recorded reset that still counts, by its own terms. */
 export interface RecordedReset {
   readonly clears: Known<ResetClears>;
-  /** Uses left after the falls seen in the readings. */
-  readonly left: number;
+  /**
+   * Uses left after the falls seen in the readings since its confirmation. Unknown
+   * (`readings-unknown`) when those readings cannot be read: a use may have gone unseen.
+   */
+  readonly left: Known<number>;
   /** True when the reset was recorded without a count: it has at least `left`. */
   readonly leftIsMinimum: boolean;
   readonly validUntil: number;
@@ -244,12 +262,20 @@ export interface RecordedReset {
 export type ResetBlock =
   | { readonly state: "none"; readonly reason: string }
   | {
+      /**
+       * `now` exactly when `moment.when` is `reached`: both follow one rule. The reset is due when
+       * `capacity recommend` says so (Fable or the shared week at the rule level, unless the week
+       * renews first and the reset is valid after it) or when the shared week is at the stop line
+       * of the plan in force. `used`: the readings show a fall that looks like its use.
+       */
       readonly state: "not-yet" | "now" | "missed" | "used";
       readonly clears: Known<ResetClears>;
+      /** Unknown (`readings-unknown`) when the readings since the confirmation cannot be read. */
       readonly left: Known<number>;
       readonly leftIsMinimum: boolean;
       readonly validUntil: Known<number>;
       readonly confirmedAt: Known<number>;
+      /** Unknown reasons: `no-use-seen`, or `readings-unknown` when the readings cannot be read. */
       readonly lastUsedAt: Known<number>;
       readonly givesBackNow: Known<number>;
       readonly sharedPercentAfter: Known<number>;
@@ -314,9 +340,15 @@ export interface PaceRead {
   readonly reset: ResetBlock;
   readonly roster: RosterBlock;
   readonly needsPrincipal: NeedsPrincipal;
-  /** Since the week began; the five-hour window: the last six hours. */
+  /**
+   * Each weekly level since its week began (its first reading after the renewal); the five-hour
+   * window: the last six hours, across its renewals.
+   */
   readonly series: readonly PaceSeries[];
-  /** Oldest first. */
+  /**
+   * Oldest first, and inside the series: a `renewal` at the first reading after it, for each
+   * level; a `reset-use` since the shared week began.
+   */
   readonly events: readonly PaceEvent[];
 }
 

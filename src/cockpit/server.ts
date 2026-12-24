@@ -643,10 +643,11 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // ./auth.ts.
     //
     // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
-    // three exact POSTs from the configured owner login on the configured HTTPS
-    // Serve origin: `/api/asks/<id>/resolve`, and (mt#5628, read-only)
-    // `/api/conductor/claude-reading` and `/api/conductor/codex-reading` for host quota
-    // percentages. See ./tailscale-identity-approval.ts.
+    // four exact POSTs from the configured owner login on the configured HTTPS
+    // Serve origin: `/api/asks/<id>/resolve`, and three that only read:
+    // `/api/conductor/claude-reading` and `/api/conductor/codex-reading` (mt#5628) for host
+    // quota percentages, and `/api/conductor/pace` (mt#6285) for the pace plan and forecast.
+    // See ./tailscale-identity-approval.ts.
     const identityPolicy = resolveTailscaleIdentityApproval(
       trustedHttpsOrigins,
       isLoopbackBind,
@@ -655,8 +656,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
     const identityAuth = identityPolicy
       ? (req: express.Request): boolean => {
-          // The two Conductor readings are the only other exact routes the
-          // verified owner may POST. Each handler re-verifies the owner itself.
+          // The two Conductor readings and the pace read are the only other exact
+          // routes the verified owner may POST. Each handler re-verifies the owner itself.
           const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
           if (decision.allowed) {
             admittedByOwnerSignIn.add(req);

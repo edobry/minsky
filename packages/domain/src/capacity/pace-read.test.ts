@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { HOUR_MS } from "./pace-measure";
 import { pacePlanSchema, type StoredPacePlan } from "./pace-plan";
 import { buildPaceRead, type PaceReadInput } from "./pace-read";
-import { known, unknown, type LevelBlock } from "./pace-read-types";
+import { known, unknown, type LevelBlock, type ResetMoment } from "./pace-read-types";
 import { promotionChangeSchema, type PromotionEvent } from "./promotions";
 import type { RecentReading } from "./recent-history";
 
@@ -20,6 +20,27 @@ const TOO_FEW = "too-few-readings";
 const PLAN_NAME = "Spread to the renewal";
 const NO_PLAN = "no-plan";
 const HISTORY_UNAVAILABLE = "history-unavailable";
+const READINGS_UNKNOWN = "readings-unknown";
+const SHARED_WEEK = "shared-week";
+const RENEWS_FIRST = "renews-first";
+const DAY_HOURS = 24;
+
+/** One stored reading. */
+const reading = (
+  scope: string,
+  usedPercent: number,
+  observedAt: number,
+  resetAt = RENEWS,
+  durationMinutes = WEEK
+): RecentReading => ({
+  limitId: "claude",
+  scope,
+  durationMinutes,
+  observedAt,
+  receivedAt: observedAt,
+  usedPercent,
+  resetAt,
+});
 
 /** Readings ending now, `stepMinutes` apart. */
 function rows(
@@ -27,18 +48,15 @@ function rows(
   levels: readonly number[],
   { stepMinutes = 30, durationMinutes = WEEK, resetAt = RENEWS } = {}
 ): RecentReading[] {
-  return levels.map((usedPercent, i) => {
-    const observedAt = NOW - (levels.length - 1 - i) * stepMinutes * MINUTE;
-    return {
-      limitId: "claude",
+  return levels.map((usedPercent, i) =>
+    reading(
       scope,
-      durationMinutes,
-      observedAt,
-      receivedAt: observedAt,
       usedPercent,
+      NOW - (levels.length - 1 - i) * stepMinutes * MINUTE,
       resetAt,
-    };
-  });
+      durationMinutes
+    )
+  );
 }
 
 const plan = (over: Record<string, unknown> = {}) =>
@@ -86,34 +104,38 @@ const read = (over: Partial<PaceReadInput> = {}) =>
 const levelOf = (payload: ReturnType<typeof read>, id: LevelBlock["level"]) =>
   payload.levels.find((l) => l.level === id);
 
-/** A confirmed Fable reset with one use left. */
-const fableReset: PromotionEvent[] = [
-  {
-    action: "record",
-    record: {
-      id: "fable-reset-test",
-      provider: "anthropic",
-      plan: null,
-      source: "operator-observed",
-      observedAt: hours(-24),
-      timezone: "UTC",
-      start: { exact: hours(-48), notBefore: null, notAfter: null },
-      endsAt: hours(720),
-      terms: {
-        kind: "reset-grant",
-        count: 1,
-        resetScope: [FABLE],
-        models: ["fable"],
-        surfaces: null,
+/** A Fable reset with one use, confirmed as shown at `confirmedAt`. */
+const resetConfirmed = (confirmedAt: number): PromotionEvent[] =>
+  [
+    {
+      action: "record",
+      record: {
+        id: "fable-reset-test",
+        provider: "anthropic",
+        plan: null,
+        source: "operator-observed",
+        observedAt: confirmedAt - 4 * HOUR_MS,
+        timezone: "UTC",
+        start: { exact: confirmedAt - 28 * HOUR_MS, notBefore: null, notAfter: null },
+        endsAt: hours(720),
+        terms: {
+          kind: "reset-grant",
+          count: 1,
+          resetScope: [FABLE],
+          models: ["fable"],
+          surfaces: null,
+        },
       },
     },
-  },
-  { action: "confirm", id: "fable-reset-test", confirmedAt: hours(-20), availability: "shown" },
-].map((raw, i) => ({
-  seq: i + 1,
-  appliedAt: hours(-20),
-  change: promotionChangeSchema.parse(raw),
-}));
+    { action: "confirm", id: "fable-reset-test", confirmedAt, availability: "shown" },
+  ].map((raw, i) => ({
+    seq: i + 1,
+    appliedAt: confirmedAt,
+    change: promotionChangeSchema.parse(raw),
+  }));
+
+/** A confirmed Fable reset with one use left. */
+const fableReset = resetConfirmed(hours(-20));
 
 describe("buildPaceRead with a plan and readings", () => {
   const payload = read();
@@ -350,7 +372,9 @@ describe("buildPaceRead around a reset", () => {
       recorded: [
         {
           clears: known("fable"),
-          left: 1,
+          // Updating test expectation: a recorded reset's `left` is now `known(1)`, not the bare
+          // number 1, because it is unknown when the readings cannot be read.
+          left: known(1),
           leftIsMinimum: false,
           validUntil: hours(720),
           confirmedAt: hours(-20),
@@ -375,6 +399,194 @@ describe("buildPaceRead around a reset", () => {
       state: "none",
       reason: "promotions-unreadable",
     });
+  });
+
+  test("when the readings cannot be read, what is left of a reset is unknown, not a count", () => {
+    const unread = read({ weekly: null, recent: null, promotionEvents: fableReset });
+    expect(unread.reset).toMatchObject({
+      state: "not-yet",
+      clears: known("fable"),
+      left: unknown(READINGS_UNKNOWN),
+      leftIsMinimum: false,
+      lastUsedAt: unknown(READINGS_UNKNOWN),
+      givesBackNow: unknown("levels-or-share-unknown"),
+      recorded: [{ left: unknown(READINGS_UNKNOWN), leftIsMinimum: false }],
+    });
+    // The levels may be readable while the longer look-back for a used reset is not.
+    const levelsOnly = read({ plans: [], resetHistory: null, promotionEvents: fableReset });
+    expect(levelsOnly.reset).toMatchObject({
+      left: unknown(READINGS_UNKNOWN),
+      lastUsedAt: unknown(READINGS_UNKNOWN),
+      givesBackNow: known(5),
+    });
+  });
+
+  test("a reset confirmed before this week is judged by the readings since its confirmation", () => {
+    const events = resetConfirmed(hours(-14 * DAY_HOURS));
+    const weekly = [
+      ...rows(SHARED, [54, 56, 58, 60], { stepMinutes: 20 }),
+      ...rows(FABLE, [77, 78, 79, 80], { stepMinutes: 20 }),
+    ];
+    // Ten days ago, in the week before this one, Fable fell from 90 to 0 long before that week
+    // renewed: a used reset that was never recorded. Only the longer look-back holds it.
+    const before = hours(-10 * DAY_HOURS);
+    const after = before + HOUR_MS;
+    const renewed = hours(-3 * DAY_HOURS);
+    const earlier = [
+      reading(SHARED, 70, before, renewed),
+      reading(FABLE, 90, before, renewed),
+      reading(SHARED, 26, after, renewed),
+      reading(FABLE, 0, after, renewed),
+    ];
+    const payload = read({
+      plans: [],
+      weekly,
+      resetHistory: [...earlier, ...weekly],
+      promotionEvents: events,
+    });
+    expect(payload.reset).toMatchObject({
+      state: "used",
+      left: known(0),
+      lastUsedAt: known(after),
+    });
+    expect(payload.needsPrincipal).toMatchObject({ state: "item", item: "reset-looks-used" });
+    // The fall lies before this week, so it is no event of this week's series.
+    expect(payload.events).toEqual([]);
+    const thisWeekOnly = read({ plans: [], weekly, promotionEvents: events });
+    expect(thisWeekOnly.reset).toMatchObject({ state: "not-yet", left: known(1) });
+  });
+
+  /** A plan that stops new work at 85, under the level at which the rule calls for a reset. */
+  const stopAt85 = stored(1, hours(-12), {
+    startPercent: 70,
+    stopLinePercent: 85,
+    course: [
+      { date: "2026-03-10", endsAt: hours(12), limitPercent: 90 },
+      { date: "2026-03-11", endsAt: hours(36), limitPercent: 95 },
+    ],
+  });
+
+  test("at the plan's stop line the reset is due: state, moment and the item say the same", () => {
+    const payload = read({
+      plans: [stopAt85],
+      weekly: [
+        ...rows(SHARED, [79, 81, 83, 85], { stepMinutes: 20 }),
+        ...rows(FABLE, [57, 58, 59, 60], { stepMinutes: 20 }),
+      ],
+      promotionEvents: fableReset,
+    });
+    const moment: ResetMoment = {
+      when: { state: "reached" },
+      rule: known("shared-reaches-stop-line"),
+      ruleLevelPercent: 85,
+    };
+    expect(payload.reset).toMatchObject({ state: "now", left: known(1), moment });
+    expect(payload.forecast.measured.resetMoment).toEqual(moment);
+    expect(payload.needsPrincipal).toEqual({
+      state: "item",
+      item: "press-reset",
+      ask: known("ask#1"),
+    });
+    expect(payload.verdict).toMatchObject({ value: "stopped-for-today", line: "stop-line" });
+    // Used now, the reset gives back 60 x 0.5 = 30: new work stops again 30 points later, at 6
+    // an hour.
+    expect(payload.forecast.measured.withReset.newWorkStops).toEqual({
+      state: "at",
+      earliest: hours(5),
+      latest: hours(5),
+      open: false,
+    });
+  });
+
+  test("a reset kept because the week renews first is not due, and its moment says so too", () => {
+    const payload = read({
+      plans: [],
+      weekly: [
+        ...rows(SHARED, [50, 50.5, 51, 51.5], { stepMinutes: 20 }),
+        // 0.03 an hour for the 96 hours left is under 3 points: Fable does not fill this week,
+        // and the reset is valid long after the renewal.
+        ...rows(FABLE, [95.97, 95.98, 95.99, 96], { stepMinutes: 20 }),
+      ],
+      promotionEvents: fableReset,
+    });
+    expect(payload.reset).toMatchObject({
+      state: "not-yet",
+      moment: {
+        when: { state: RENEWS_FIRST, renewsAt: RENEWS },
+        rule: unknown("the-week-renews-first"),
+      },
+    });
+    const { withReset, withoutReset } = payload.forecast.measured;
+    expect(withReset).toEqual(withoutReset);
+  });
+
+  test("the plan's own stop line calls for the reset also where the rule would keep it", () => {
+    // Fable stands over the rule level and is kept for the renewal, as in the test above. The
+    // plan stops new work at 85 and the shared week is there: that is the plan's own word, and
+    // the reset does not turn back into "not yet" because Fable rose past the rule level.
+    const payload = read({
+      plans: [stopAt85],
+      weekly: [
+        ...rows(SHARED, [84.7, 84.8, 84.9, 85], { stepMinutes: 20 }),
+        ...rows(FABLE, [95.97, 95.98, 95.99, 96], { stepMinutes: 20 }),
+      ],
+      promotionEvents: fableReset,
+    });
+    expect(payload.reset).toMatchObject({
+      state: "now",
+      moment: {
+        when: { state: "reached" },
+        rule: known("shared-reaches-stop-line"),
+        ruleLevelPercent: 85,
+      },
+    });
+    expect(payload.needsPrincipal).toMatchObject({ state: "item", item: "press-reset" });
+  });
+});
+
+describe("buildPaceRead across a renewal", () => {
+  const weekRenewed = hours(-2);
+  /** Three readings of the week that ended and three of the one that began. */
+  const twoWeeks = (scope: string, before: readonly number[], after: readonly number[]) => [
+    ...before.map((used, i) => reading(scope, used, hours(-4 + i / 2), weekRenewed)),
+    ...after.map((used, i) => reading(scope, used, hours(-1 + i / 2), weekRenewed + 168 * HOUR_MS)),
+  ];
+  const window = (used: number, minutesAgo: number, resetAt: number) =>
+    reading(SHARED, used, NOW - minutesAgo * MINUTE, resetAt, 300);
+  const recent = [
+    window(60, 100, hours(-1)),
+    window(65, 80, hours(-1)),
+    window(2, 40, hours(4)),
+    window(4, 20, hours(4)),
+    window(6, 0, hours(4)),
+  ];
+  const payload = read({
+    plans: [],
+    weekly: [
+      ...twoWeeks(SHARED, [90, 91, 92], [1, 2.5, 4]),
+      ...twoWeeks(FABLE, [50, 50, 50], [0, 0.5, 1]),
+    ],
+    recent,
+  });
+  const points = (id: LevelBlock["level"]) => payload.series.find((s) => s.level === id)?.points;
+
+  test("each renewal inside the readings is an event of its level, and no reset use", () => {
+    expect(payload.events).toEqual([
+      { type: "renewal", at: hours(-1), level: SHARED_WEEK },
+      { type: "renewal", at: hours(-1), level: "fable-week" },
+      { type: "renewal", at: NOW - 40 * MINUTE, level: "five-hour" },
+    ]);
+  });
+
+  test("the weekly series begins with the week, and the five-hour one keeps its six hours", () => {
+    expect(points(SHARED_WEEK)).toEqual([
+      [hours(-1), 1],
+      [hours(-0.5), 2.5],
+      [NOW, 4],
+    ]);
+    expect(points("five-hour")?.map(([at]) => at)).toEqual(recent.map((r) => r.observedAt));
+    expect(levelOf(payload, "five-hour")).toMatchObject({ state: "read", usedPercent: 6 });
+    expect(levelOf(payload, SHARED_WEEK)).toMatchObject({ state: "read", usedPercent: 4 });
   });
 });
 

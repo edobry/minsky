@@ -24,6 +24,7 @@ const PROVIDER = "anthropic";
 const FABLE_FIRST = "Fable first, then spread";
 const FABLE_FIRST_STRATEGY = "fable-first-while-reset-unused";
 const DEMAND = { "all/300": { low: 2, high: 5 }, "all/10080": 3 };
+const UNAVAILABLE = { state: "unavailable" };
 
 const row = (durationMinutes: number, usedPercent: number, resetAt: number): CachedReading => ({
   provider: PROVIDER,
@@ -51,7 +52,7 @@ const snapshot: CapacitySnapshot = {
 };
 
 /** The command over a made-up Claude account, as a local command-line caller. */
-async function ask(overrides: Partial<RecommendCommandDeps>) {
+async function ask(overrides: Partial<RecommendCommandDeps>, params: object = {}) {
   const deps: RecommendCommandDeps = {
     env: () => ({}),
     transports: () => new Set<McpServerTransport>(),
@@ -76,7 +77,7 @@ async function ask(overrides: Partial<RecommendCommandDeps>) {
   registerCapacityRecommendCommand(registry, () => deps);
   const command = registry.getCommand(CAPACITY_RECOMMEND_COMMAND_ID);
   if (command === undefined) throw new Error("capacity.recommend not registered");
-  const result = await command.execute({ demand: DEMAND }, { interface: "cli" });
+  const result = await command.execute({ demand: DEMAND, ...params }, { interface: "cli" });
   return result as Record<string, unknown>;
 }
 
@@ -138,7 +139,37 @@ describe("capacity.recommend and the pace plan in force", () => {
         throw new Error("/private/path/promotions.sqlite: EACCES");
       },
     });
-    expect(failed.pacePlan).toEqual({ state: "unavailable" });
+    expect(failed.pacePlan).toEqual(UNAVAILABLE);
     expect(JSON.stringify(failed)).not.toContain("private");
+  });
+
+  test("says the plan is unavailable when the Claude account could not be assessed", async () => {
+    const asked: string[] = [];
+    const result = await ask({
+      collect: async (request) => ({
+        kind: "unknown",
+        provider: request.provider,
+        reason: "no-reading",
+      }),
+      pacePlans: async (binding) => {
+        asked.push(binding);
+        return [stored(1, FABLE_FIRST, FABLE_FIRST_STRATEGY, NOW - HOUR)];
+      },
+    });
+    // The plans are kept per account: with no account assessed, none is read and none is named.
+    expect(result.pacePlan).toEqual(UNAVAILABLE);
+    expect(asked).toEqual([]);
+  });
+
+  test("names the plan also when a pinned account cannot be assessed", async () => {
+    const result = await ask(
+      { pacePlans: async () => [stored(1, FABLE_FIRST, FABLE_FIRST_STRATEGY, NOW - HOUR)] },
+      { pin: { account: "codex", model: "gpt-6.3-astra" } }
+    );
+    expect(result).toMatchObject({
+      kind: "unknown",
+      reason: "pinned-account-unavailable",
+      pacePlan: { state: "active", name: FABLE_FIRST },
+    });
   });
 });

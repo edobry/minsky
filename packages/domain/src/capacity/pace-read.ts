@@ -73,7 +73,7 @@ import {
 } from "./pace-read-types";
 import type { PromotionEvent } from "./promotions";
 import type { RecentReading } from "./recent-history";
-import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES } from "./reset-use";
+import { FABLE_SCOPE, SHARED_SCOPE, WEEK_MINUTES, type ResetUse } from "./reset-use";
 
 const FIVE_HOUR_MINUTES = 300;
 const NO_PLAN = "no-plan";
@@ -97,12 +97,22 @@ export interface PaceReadInput {
   readonly fableShare: number | null;
   /** The account's promotion history; null = it cannot be read. */
   readonly promotionEvents: readonly PromotionEvent[] | null;
+  /**
+   * Stored weekly readings back to the earliest confirmation of a reset that counts, which may
+   * lie before this week: what `capacity recommend` judges a used reset by. Absent = `weekly`;
+   * null = they cannot be read.
+   */
+  readonly resetHistory?: readonly RecentReading[] | null;
   readonly linkFor?: LinkFor;
 }
 
 interface LevelRead {
   /** The readings since the level last renewed. */
   readonly samples: readonly Sample[];
+  /** Every reading handed in, across renewals. */
+  readonly all: readonly Sample[];
+  /** When each renewal inside those readings was first seen. */
+  readonly renewals: readonly number[];
   readonly level: Read<LevelNow>;
   readonly lastHour: PaceMeasure;
   readonly today: PaceMeasure;
@@ -117,10 +127,13 @@ function readLevel(
   now: number,
   today: PaceWindow
 ): LevelRead {
-  const none = (reason: string, samples: readonly Sample[] = []): LevelRead => {
+  const none = (reason: string, read: Partial<LevelRead> = {}): LevelRead => {
     const pace: PaceMeasure = { known: false, reason: "no-readings", windowMs: HOUR_MS };
     return {
-      samples,
+      samples: [],
+      all: [],
+      renewals: [],
+      ...read,
       level: { reason },
       lastHour: pace,
       today: { ...pace, windowMs: today.ms },
@@ -131,14 +144,20 @@ function readLevel(
   const all = samplesOf(readings, ALLOWANCES[id], now);
   const newest = all.at(-1);
   if (newest === undefined) return none("no-readings");
-  const renewed = renewalsSeen(all).at(-1);
+  // Taken before the cut below: the readings after the last renewal hold no renewal themselves.
+  const renewals = renewalsSeen(all);
+  const renewed = renewals.at(-1);
   const samples = renewed === undefined ? all : all.filter((s) => s.at >= renewed);
   // A level whose renewal time has passed has renewed since: its last reading says nothing of now.
-  if (newest.renewsAt <= now) return none("renewed-since-last-reading", samples);
+  if (newest.renewsAt <= now) {
+    return none("renewed-since-last-reading", { samples, all, renewals });
+  }
   const lastHour = measurePace(samples, now, { ms: HOUR_MS });
   const overToday = measurePace(samples, now, today);
   return {
     samples,
+    all,
+    renewals,
     level: {
       value: { usedPercent: newest.usedPercent, renewsAt: newest.renewsAt, readAt: newest.at },
     },
@@ -300,8 +319,26 @@ function endsFirstOf(allowances: PaceRead["forecast"]["allowances"]): Known<Leve
   );
 }
 
-const seriesOf = (read: LevelRead) =>
-  changePoints(read.samples).map((s) => [s.at, s.usedPercent] as const);
+/** A weekly level since its week began; the five-hour window over all it was handed. */
+const seriesSamples = (id: LevelId, read: LevelRead): readonly Sample[] =>
+  id === "five-hour" ? read.all : read.samples;
+
+/** The falls and the renewals that lie inside the series, oldest first. */
+function eventsOf(
+  reads: Readonly<Record<LevelId, LevelRead>>,
+  uses: readonly ResetUse[]
+): PaceEvent[] {
+  const begins = (id: LevelId): number => seriesSamples(id, reads[id])[0]?.at ?? Infinity;
+  const weekBegan = begins("shared-week");
+  return [
+    ...uses.filter((use) => use.seenAt >= weekBegan).map(resetUseEvent),
+    ...LEVEL_IDS.flatMap((level) =>
+      reads[level].renewals
+        .filter((at) => at >= begins(level))
+        .map((at) => ({ type: "renewal" as const, at, level }))
+    ),
+  ].sort((a, b) => a.at - b.at);
+}
 
 export function buildPaceRead(input: PaceReadInput): PaceRead {
   const { now } = input;
@@ -328,7 +365,9 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
     shared: valueOf(shared.level),
     fable: valueOf(fable.level),
     share: input.fableShare,
-    weekly: input.weekly ?? [],
+    stopLinePercent: lines.stopLine.known ? lines.stopLine.value : null,
+    weekly: input.weekly,
+    history: input.resetHistory === undefined ? input.weekly : input.resetHistory,
     pacePerHour: Object.fromEntries([
       ...perHour(shared).map((p) => [`${SHARED_SCOPE}/${WEEK_MINUTES}`, p] as const),
       ...perHour(fable).map((p) => [`${FABLE_SCOPE}/${WEEK_MINUTES}`, p] as const),
@@ -343,6 +382,7 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
     fablePace: fable.pace,
     lines,
     reset: facts.reset,
+    due: facts.due,
   });
   const sharedNow = valueOf(shared.level);
   const byPlan = planForecast(plan, line, sharedNow?.renewsAt ?? null, lines, input.fableShare);
@@ -353,12 +393,6 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
     "reason" in read.level ? unknown(read.level.reason) : known(pick(read.level.value));
   const reset: ResetBlock =
     facts.block.state === "none" ? facts.block : { ...facts.block, moment: withReset.moment };
-  const events: PaceEvent[] = [
-    ...facts.uses.map(resetUseEvent),
-    ...LEVEL_IDS.flatMap((level) =>
-      renewalsSeen(reads[level].samples).map((at) => ({ type: "renewal" as const, at, level }))
-    ),
-  ].sort((a, b) => a.at - b.at);
   return {
     kind: "pace",
     assembledAt: now,
@@ -396,7 +430,12 @@ export function buildPaceRead(input: PaceReadInput): PaceRead {
     reset,
     roster: rosterBlock(inForce),
     needsPrincipal: needsPrincipalOf(inForce, reset.state),
-    series: LEVEL_IDS.map((level) => ({ level, points: seriesOf(reads[level]) })),
-    events,
+    series: LEVEL_IDS.map((level) => ({
+      level,
+      points: changePoints(seriesSamples(level, reads[level])).map(
+        (s) => [s.at, s.usedPercent] as const
+      ),
+    })),
+    events: eventsOf(reads, facts.uses),
   };
 }

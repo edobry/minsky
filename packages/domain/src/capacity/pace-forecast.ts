@@ -7,9 +7,16 @@
  * before the level renews says so instead of naming a time after the renewal. Pure.
  *
  * With the reset, the moment to use it is when Fable reaches the rule level or the shared week
- * reaches the stop line, whichever comes first, and not later than the reset's expiry. At that
- * moment the shared week falls by what the reset gives back by its terms (`expectedBack`) and goes
- * on at the same pace. That the provider gives it back is the offer's term, not a measurement.
+ * reaches the plan's stop line (the rule level when the plan states none or a higher one),
+ * whichever comes first, and not later than the reset's expiry. A reset that is valid after the
+ * renewal is kept while the level that calls for it does not fill before the renewal, as
+ * `capacity recommend` keeps it. A stop line of the plan's own, under the rule level, is not kept
+ * for: it stops new work whether or not the week would fill, so reaching it calls for the reset.
+ * Whether that moment has come is not decided here: `ResetDue` says
+ * it, so the forecast and the reset's state follow one rule. At the moment the shared week falls
+ * by what the reset gives back by its terms (`expectedBack`) and goes on at the same pace; until
+ * then it runs as it does without a reset. That the provider gives it back is the offer's term,
+ * not a measurement.
  */
 import { HOUR_MS } from "./pace-measure";
 import {
@@ -35,7 +42,7 @@ import {
   type When,
 } from "./pace-read-types";
 import { RESET_AT_PERCENT } from "./reset-strategy";
-import { expectedBack } from "./reset-use";
+import { SAME_RENEWAL_MS, expectedBack } from "./reset-use";
 
 export const FULL_PERCENT = 100;
 
@@ -132,37 +139,41 @@ export interface ResetInput {
   readonly share: number | null;
 }
 
+/**
+ * What the reset rule says of this moment. `resetFacts` decides it once, from what
+ * `capacity recommend` says and the plan's stop line, and both the reset's state and this forecast
+ * follow it, so the two cannot disagree about whether the moment has come.
+ */
+export type ResetDue =
+  | { readonly state: "now"; readonly rule: ResetRule; readonly levelPercent: number }
+  /** The week renews before the allowance runs out, and the reset is valid after the renewal. */
+  | { readonly state: "kept-for-renewal" }
+  | { readonly state: "later" };
+
+interface Pace {
+  readonly shared: number;
+  readonly fable: number;
+}
+
 interface Pressed {
   readonly at: number;
   readonly rule: ResetRule;
   readonly sharedAfter: number;
 }
 
-/** The moment the reset is used at one pace, and where the shared week then stands. */
-function pressedAt(
+const RENEWS_FIRST = "renews-first";
+const WEEK_RENEWS_FIRST = "the-week-renews-first";
+export const STOP_LINE_RULE = "shared-reaches-stop-line" satisfies ResetRule;
+
+/** Where the shared week stands after the reset is used at `at`, at one pace. */
+function pressAfter(
+  at: number,
+  rule: ResetRule,
   shared: LevelNow,
   fable: LevelNow,
-  perHour: { readonly shared: number; readonly fable: number },
-  sharedLine: number,
+  perHour: Pace,
   reset: ResetInput
-): Pressed | "renews-first" | "share-unknown" {
-  const sharedDue =
-    shared.readAt + hoursTo(shared.usedPercent, sharedLine, perHour.shared) * HOUR_MS;
-  // A whole-week reset gives back everything used, so only the shared week says when.
-  const fableDue =
-    reset.clears === "fable"
-      ? fable.readAt + hoursTo(fable.usedPercent, RESET_AT_PERCENT, perHour.fable) * HOUR_MS
-      : Infinity;
-  const due = Math.min(sharedDue, fableDue);
-  let at = due;
-  let rule: ResetRule =
-    fableDue <= sharedDue ? "fable-reaches-rule-level" : "shared-reaches-stop-line";
-  if (due > Math.min(reset.expiresAt, shared.renewsAt)) {
-    // Unused at its expiry the reset is lost; when the week renews first there is nothing to use.
-    if (reset.expiresAt >= shared.renewsAt) return "renews-first";
-    at = reset.expiresAt;
-    rule = "before-it-expires";
-  }
+): Pressed | "share-unknown" {
   const levelThen = (level: LevelNow, pace: number) =>
     Math.min(FULL_PERCENT, level.usedPercent + (pace * Math.max(0, at - level.readAt)) / HOUR_MS);
   const sharedThen = levelThen(shared, perHour.shared);
@@ -174,6 +185,42 @@ function pressedAt(
   return back === null ? "share-unknown" : { at, rule, sharedAfter: sharedThen - back };
 }
 
+/**
+ * The moment a reset that is not yet due is used at one pace. `keptNow`: the rule already keeps
+ * the reset for the renewal, so only a stop line of the plan's own can still call for it.
+ */
+function pressedAt(
+  shared: LevelNow,
+  fable: LevelNow,
+  perHour: Pace,
+  sharedLine: number,
+  reset: ResetInput,
+  keptNow: boolean
+): Pressed | typeof RENEWS_FIRST | "share-unknown" {
+  const dueAt = (level: LevelNow, line: number, pace: number, keepable: boolean): number => {
+    // As `capacity recommend` keeps it: a reset valid after the renewal is not used on a level
+    // that does not fill before the renewal.
+    const fills = level.readAt + hoursTo(level.usedPercent, FULL_PERCENT, pace) * HOUR_MS;
+    const outlives = reset.expiresAt > level.renewsAt && fills >= level.renewsAt;
+    if (keepable && (keptNow || outlives)) return Infinity;
+    return level.readAt + hoursTo(level.usedPercent, line, pace) * HOUR_MS;
+  };
+  // The plan's own stop line stops new work whether or not the week would fill.
+  const sharedDue = dueAt(shared, sharedLine, perHour.shared, sharedLine === RESET_AT_PERCENT);
+  // Either kind of reset clears Fable, so Fable at the rule level calls for either.
+  const fableDue = dueAt(fable, RESET_AT_PERCENT, perHour.fable, true);
+  const due = Math.min(sharedDue, fableDue);
+  let at = due;
+  let rule: ResetRule = fableDue <= sharedDue ? "fable-reaches-rule-level" : STOP_LINE_RULE;
+  if (due > Math.min(reset.expiresAt, shared.renewsAt)) {
+    // Unused at its expiry the reset is lost; when the week renews first there is nothing to use.
+    if (reset.expiresAt >= shared.renewsAt) return RENEWS_FIRST;
+    at = reset.expiresAt;
+    rule = "before-it-expires";
+  }
+  return pressAfter(at, rule, shared, fable, perHour, reset);
+}
+
 export interface MeasuredWithResetInput {
   readonly now: number;
   readonly shared: Read<LevelNow>;
@@ -183,6 +230,8 @@ export interface MeasuredWithResetInput {
   readonly lines: Lines;
   /** The reset to use first; a reason when none is left or none can be read. */
   readonly reset: Read<ResetInput>;
+  /** What the reset rule says of now. */
+  readonly due: ResetDue;
 }
 
 /** The shared week at the measured pace with the reset used at its moment, and that moment. */
@@ -190,59 +239,92 @@ export function measuredWithReset(input: MeasuredWithResetInput): {
   readonly scenario: Scenario;
   readonly moment: ResetMoment;
 } {
-  const { now, shared, fable, sharedPace, fablePace, lines, reset } = input;
+  const { now, shared, fable, sharedPace, fablePace, lines, reset, due } = input;
+  if (failed(reset)) {
+    return { scenario: unknownScenario(reset.reason), moment: noMoment(reset.reason) };
+  }
+  // That the moment has come is the rule's word and needs no pace; the times after it do.
+  const reached: ResetMoment | null =
+    due.state === "now"
+      ? { when: { state: "reached" }, rule: known(due.rule), ruleLevelPercent: due.levelPercent }
+      : null;
   const without = (reason: string) => ({
     scenario: unknownScenario(reason),
-    moment: noMoment(reason),
+    moment: reached ?? noMoment(reason),
   });
-  if (failed(reset)) return without(reset.reason);
   if (failed(shared)) return without(shared.reason);
+  const { renewsAt, readAt, usedPercent } = shared.value;
+  // The reset is due at the plan's stop line or at the rule level, whichever is lower.
+  const sharedLine = Math.min(
+    lines.stopLine.known ? lines.stopLine.value : RESET_AT_PERCENT,
+    RESET_AT_PERCENT
+  );
+  const kept = due.state === "kept-for-renewal";
+  // Kept by the rule, and no stop line of the plan's own under the rule level to call for it.
+  if (kept && sharedLine === RESET_AT_PERCENT) {
+    return {
+      scenario: measuredScenario(now, shared, sharedPace, lines),
+      moment: {
+        when: { state: RENEWS_FIRST, renewsAt },
+        rule: unknown(WEEK_RENEWS_FIRST),
+        ruleLevelPercent: RESET_AT_PERCENT,
+      },
+    };
+  }
   if (failed(fable)) return without(fable.reason);
   if (failed(sharedPace)) return without(sharedPace.reason);
   if (failed(fablePace)) return without(fablePace.reason);
-  const sharedLine = lines.stopLine.known ? lines.stopLine.value : RESET_AT_PERCENT;
-  const paces = [
+  // `capacity recommend` compares the two weeks only when they renew together; so does this.
+  if (Math.abs(renewsAt - fable.value.renewsAt) > SAME_RENEWAL_MS) {
+    return without("weeks-renew-at-different-times");
+  }
+  const paces: readonly Pace[] = [
     { shared: sharedPace.value.fast, fable: fablePace.value.fast },
     { shared: sharedPace.value.slow, fable: fablePace.value.slow },
   ];
   const presses = paces.map((p) =>
-    pressedAt(shared.value, fable.value, p, sharedLine, reset.value)
+    due.state === "now"
+      ? pressAfter(readAt, due.rule, shared.value, fable.value, p, reset.value)
+      : pressedAt(shared.value, fable.value, p, sharedLine, reset.value, kept)
   );
-  if (presses.includes("share-unknown")) {
-    const reason = "fable-share-unknown";
-    return { scenario: unknownScenario(reason), moment: noMoment(reason) };
-  }
+  if (presses.includes("share-unknown")) return without("fable-share-unknown");
   const used = presses.flatMap((p) => (typeof p === "string" ? [] : [p]));
-  const { renewsAt, readAt, usedPercent } = shared.value;
   const when = (line: number): When => {
-    const times = presses.map((press, i) => {
+    const cases = presses.map((press, i) => {
       const perHour = paces[i]?.shared ?? 0;
-      return typeof press === "string"
-        ? readAt + hoursTo(usedPercent, line, perHour) * HOUR_MS
-        : press.at + hoursTo(press.sharedAfter, line, perHour) * HOUR_MS;
+      const unpressed = readAt + hoursTo(usedPercent, line, perHour) * HOUR_MS;
+      // Until the reset is used the level runs as it does without one: a line it crosses before
+      // that moment is reached then, and one it is past now, with the reset still to come, is
+      // reached.
+      if (typeof press === "string" || unpressed < press.at) {
+        return { at: unpressed, past: usedPercent >= line };
+      }
+      return {
+        at: press.at + hoursTo(press.sharedAfter, line, perHour) * HOUR_MS,
+        // Past for good only when the reset, once used, leaves the level at or over the line.
+        past: press.at <= now && press.sharedAfter >= line,
+      };
     });
-    // Reached for good only when no reset still lowers the level below the line.
-    const staysPast =
-      used.length === 0
-        ? usedPercent >= line
-        : used.every((p) => p.at <= now && p.sharedAfter >= line);
-    return staysPast ? { state: "reached" } : between(now, renewsAt, times);
-  };
-  const momentWhen: When =
-    used.length > 0 && used.length === presses.length && used.every((p) => p.at <= now)
+    return cases.every((c) => c.past)
       ? { state: "reached" }
       : between(
           now,
           renewsAt,
-          presses.map((p) => (typeof p === "string" ? Infinity : p.at))
+          cases.map((c) => c.at)
         );
+  };
   const [first] = used;
   return {
     scenario: forLines(lines, when),
-    moment: {
-      when: momentWhen,
-      rule: first === undefined ? unknown("the-week-renews-first") : known(first.rule),
-      ruleLevelPercent: first?.rule === "shared-reaches-stop-line" ? sharedLine : RESET_AT_PERCENT,
+    moment: reached ?? {
+      // "Reached" is only ever the rule's word; a moment the paces put before now reads as now.
+      when: between(
+        now,
+        renewsAt,
+        presses.map((p) => (typeof p === "string" ? Infinity : p.at))
+      ),
+      rule: first === undefined ? unknown(WEEK_RENEWS_FIRST) : known(first.rule),
+      ruleLevelPercent: first?.rule === STOP_LINE_RULE ? sharedLine : RESET_AT_PERCENT,
     },
   };
 }
