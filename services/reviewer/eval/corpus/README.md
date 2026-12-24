@@ -156,6 +156,8 @@ label when the model, the effort, the corpus, the output schema or the file tool
 when a finished review would get other prompts today, for example because large changes are
 split another way. The comparison names what sets the two runs apart.
 
+The first run and its figures are in `missed-faults-baseline.md` beside this file.
+
 The script reviews only on the Claude subscription and refuses any other provider. An API key
 is never used.
 
