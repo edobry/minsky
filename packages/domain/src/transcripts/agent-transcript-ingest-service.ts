@@ -507,7 +507,8 @@ export class AgentTranscriptIngestService {
     // Source yields all retained types (user/assistant/attachment/system per
     // `RETAINED_TYPES` in claude-code-transcript-source). The ingest routes
     // them to two destinations:
-    //   - user/assistant turn content → `agent_transcripts.transcript` jsonb
+    //   - user/assistant turn content, and the messages the principal typed while the
+    //     chat worked (mt#5947, `belongsInTranscript`) → `agent_transcripts.transcript` jsonb
     //     (backwards-compat for existing turn-extractor / FTS / summary etc.)
     //   - attachment/system side material → `agent_transcript_attachments`
     //     (mt#2022 — new sibling table for context-inspector use case)

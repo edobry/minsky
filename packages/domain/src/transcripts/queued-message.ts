@@ -63,6 +63,29 @@ export function queuedPrincipalText(line: unknown): string | null {
 }
 
 /**
+ * His queued message in the shape of a line he typed, with the line's id, time and parent.
+ * Null for any other line.
+ *
+ * For readers of the stored transcript that know `user` and `assistant` lines only: they
+ * would otherwise take his words for a line of the agent without text. A caller maps with
+ * this and does not filter, because lines are addressed by their place in the transcript.
+ */
+export function queuedAsUserLine(line: unknown): Record<string, unknown> | null {
+  const text = queuedPrincipalText(line);
+  if (text === null) return null;
+  const parentUuid = readField(line, "parentUuid");
+  return {
+    type: "user",
+    role: "user",
+    uuid: readField(line, "uuid"),
+    ...(typeof parentUuid === "string" ? { parentUuid } : {}),
+    timestamp: readField(line, "timestamp"),
+    origin: { kind: OPERATOR_ORIGIN },
+    message: { role: "user", content: text },
+  };
+}
+
+/**
  * Whether a line is one that turns are made of, and so one that
  * `agent_transcripts.transcript` holds: a `user` line, an `assistant` line, or a
  * message he typed while the chat was working. The ingest, the appending of

@@ -3,7 +3,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { belongsInTranscript, queuedPrincipalText } from "./queued-message";
+import { belongsInTranscript, queuedAsUserLine, queuedPrincipalText } from "./queued-message";
 
 const queued = (attachment: Record<string, unknown>) => ({
   type: "attachment",
@@ -13,6 +13,7 @@ const queued = (attachment: Record<string, unknown>) => ({
 });
 const HUMAN = { kind: "human" };
 const HIS_WORDS = "wait for the tests";
+const PEER_WORDS = "the build is done";
 
 describe("queuedPrincipalText", () => {
   test("gives the text of a message he queued", () => {
@@ -36,7 +37,7 @@ describe("queuedPrincipalText", () => {
     ["a coordinator", { kind: "coordinator" }],
     ["an automatic notice", { kind: "task-notification" }],
   ])("is null for a message from %s", (_, origin) => {
-    expect(queuedPrincipalText(queued({ prompt: "the build is done", origin }))).toBeNull();
+    expect(queuedPrincipalText(queued({ prompt: PEER_WORDS, origin }))).toBeNull();
   });
 
   test("goes by `commandMode` where an older version wrote no origin", () => {
@@ -64,13 +65,36 @@ describe("queuedPrincipalText", () => {
   });
 });
 
+describe("queuedAsUserLine", () => {
+  test("gives his queued message the shape of a line he typed, with its id, time and parent", () => {
+    const line = { ...queued({ prompt: HIS_WORDS, origin: HUMAN }), parentUuid: "line-0" };
+
+    expect(queuedAsUserLine(line)).toEqual({
+      type: "user",
+      role: "user",
+      uuid: "line-1",
+      parentUuid: "line-0",
+      timestamp: "2026-01-01T10:00:00.000Z",
+      origin: HUMAN,
+      message: { role: "user", content: HIS_WORDS },
+    });
+  });
+
+  test("is null for every other line", () => {
+    const peer = queued({ prompt: PEER_WORDS, origin: { kind: "peer" } });
+    const user = { type: "user", message: { role: "user", content: "hello" } };
+
+    expect([peer, user, null].map(queuedAsUserLine)).toEqual([null, null, null]);
+  });
+});
+
 describe("belongsInTranscript", () => {
   test("holds for user and assistant lines and for his queued messages only", () => {
     const lines = [
       { type: "user", message: { content: "hello" } },
       { type: "assistant", message: { content: [] } },
       queued({ prompt: HIS_WORDS, origin: HUMAN }),
-      queued({ prompt: "the build is done", origin: { kind: "peer" } }),
+      queued({ prompt: PEER_WORDS, origin: { kind: "peer" } }),
       { type: "attachment", attachment: { type: "note" } },
       { type: "system", content: "x" },
     ];
