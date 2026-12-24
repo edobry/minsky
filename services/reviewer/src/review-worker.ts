@@ -1294,7 +1294,11 @@ async function runReviewBody(
   // so GitHub is asked for it only then: a later commit that the rule no longer names keeps
   // the comment, which speaks of its own commit. Failing here costs a stale comment, never
   // the review that was just posted.
+  //
+  // With the setting off nothing is asked at all: switched off, the reviewer makes the calls
+  // it made before this existed. A comment left from a time when it was on then stays.
   const settleSecondReviewNote = async (event: string): Promise<void> => {
+    if (config.secondReviewEnabled !== true) return;
     if (assessDiffRisk(pr.diff).reasons.length === 0) return;
     const body = buildSecondReviewSettledNote(
       pr.headSha,

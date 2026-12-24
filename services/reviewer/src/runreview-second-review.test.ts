@@ -488,6 +488,8 @@ describe("runReview: when no second review runs", () => {
     expect(posted.event).toBe(APPROVE);
     expect(posted.body).not.toContain(SECOND_REVIEW_WORDS);
     expect(recorded.notes).toEqual([]);
+    // Off means no call to GitHub for the comment either: nothing a running reviewer does changes.
+    expect(recorded.settled).toEqual([]);
     expect(findLogEvent(logs, SECOND_REVIEW_EVENT)).toBeNull();
   });
 

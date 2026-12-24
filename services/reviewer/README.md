@@ -1196,7 +1196,8 @@ out of time after the usual one retry, the model returns nothing usable, or any 
   failed `minsky-reviewer/findings` check carries the same reason.
 - When a review of a change the rule names is posted after that, whatever its verdict, the comment
   is changed to "Second review: no longer pending" with the commit and the verdict. A comment about
-  an earlier commit stays as it is when the rule no longer names the change.
+  an earlier commit stays as it is when the rule no longer names the change, and so does any such
+  comment once the setting is switched off: switched off, the reviewer does not look for it.
 - The sweeper starts the review again. It looks for a posted review of the head commit, finds none,
   and runs the review from the start: `startSweeper` → `runSweep` → `detectMissingReview` →
   `startMissingReviews` → `retriggerViaRunReview` → `runReview`. A new commit starts it as well.
@@ -1209,7 +1210,8 @@ sweep (every 10 minutes by default, `SWEEPER_INTERVAL_MS`), each time together w
 Nothing counts the tries or stops after a number of them. The sweeper's circuit breaker does not
 apply: it opens on a review that could not be submitted, and here no review is submitted. Until the
 cause is gone, each sweep runs the first review again and, when that approves, tries the second.
-Switching the setting off ends it: the next sweep then posts the first review's verdict.
+Switching the setting off ends it: the next sweep then posts the first review's verdict. The "did
+not run" comment of that commit stays, under that verdict.
 
 An error after the second review's verdict is posted is a different case: the review is on the pull
 request, so no comment and no failed check say otherwise. The error is logged on the
