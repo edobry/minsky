@@ -78,18 +78,30 @@ function isKeyRead(node: ts.Node): boolean {
   return false;
 }
 
-/** How many direct key reads a source has, or 0 when it never reaches into `ai.providers`. */
-export function directAiKeyReads(source: string): number {
+/** The line of each direct key read, or none when the source never reaches into `ai.providers`. */
+function directAiKeyReadLines(source: string): number[] {
   const tree = ts.createSourceFile("source.tsx", source, ts.ScriptTarget.Latest, true);
   let providers = false;
-  let reads = 0;
+  const lines: number[] = [];
   const visit = (node: ts.Node): void => {
     providers ||= isAiProviders(node);
-    if (isKeyRead(node)) reads++;
+    if (isKeyRead(node)) lines.push(tree.getLineAndCharacterOfPosition(node.getStart()).line + 1);
     ts.forEachChild(node, visit);
   };
   visit(tree);
-  return providers ? reads : 0;
+  return providers ? lines : [];
+}
+
+/** How many direct key reads a source has. */
+export function directAiKeyReads(source: string): number {
+  return directAiKeyReadLines(source).length;
+}
+
+function findings(file: string, lines: number[]): string[] {
+  return lines.map(
+    (line) =>
+      `${file}:${line} reads the key setting; call resolveProviderKey(providerSettings) instead`
+  );
 }
 
 function sourceFiles(dir: string): string[] {
@@ -104,23 +116,36 @@ function sourceFiles(dir: string): string[] {
 describe("readers of an AI provider's key", () => {
   const found = new Map(
     SOURCE_ROOTS.flatMap((root) => sourceFiles(join(ROOT, root)))
-      .map((file): [string, number] => [
+      .map((file): [string, number[]] => [
         relative(ROOT, file),
         // eslint-disable-next-line custom/no-real-fs-in-tests -- see the import above
-        directAiKeyReads(readFileSync(file, "utf8") as string),
+        directAiKeyReadLines(readFileSync(file, "utf8") as string),
       ])
-      .filter(([, reads]) => reads > 0)
+      .filter(([, lines]) => lines.length > 0)
       .sort()
   );
 
   test("none reads the key setting itself", () => {
-    const unexplained = [...found].filter(([file, reads]) => ALLOWED[file]?.reads !== reads);
-    expect(unexplained.filter(([file]) => !(file in ALLOWED)).map(([file]) => file)).toEqual([]);
+    const unexplained = [...found].filter(([file]) => !(file in ALLOWED));
+    expect(unexplained.flatMap(([file, lines]) => findings(file, lines))).toEqual([]);
   });
 
   test("each allowed file still has the reads it was allowed", () => {
-    const counted = Object.keys(ALLOWED).map((file) => [file, found.get(file) ?? 0]);
-    expect(counted).toEqual(Object.entries(ALLOWED).map(([file, entry]) => [file, entry.reads]));
+    // Every read of a file whose count differs is listed: the search cannot tell which is new.
+    const changed = Object.entries(ALLOWED).flatMap(([file, entry]) => {
+      const lines = found.get(file) ?? [];
+      if (lines.length === entry.reads) return [];
+      const summary = `${file}: ${lines.length} reads, ${entry.reads} allowed`;
+      return [summary, ...findings(file, lines)];
+    });
+    expect(changed).toEqual([]);
+  });
+
+  test("a finding names the file, the line and what to call instead", () => {
+    const source = "const p = config.ai.providers.openai;\nuse(p.apiKey);";
+    expect(findings("made-up.ts", directAiKeyReadLines(source))).toEqual([
+      "made-up.ts:2 reads the key setting; call resolveProviderKey(providerSettings) instead",
+    ]);
   });
 
   test("the search finds the shapes a direct read takes", () => {
