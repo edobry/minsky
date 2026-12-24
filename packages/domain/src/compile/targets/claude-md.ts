@@ -45,7 +45,13 @@ import type { MinskyCompileTarget, MinskyTargetOptions, MinskyCompileFsDeps } fr
 import { evaluateSizeBudget, DEFAULT_PER_RULE_CEILING_CHARS } from "../size-budget";
 import { DEFAULT_CLAUDE_MD_SIZE_BUDGET } from "../claude-md-size-budget";
 import type { MinskyMonolithicCompileResult } from "../size-budget-report";
-import { loadAdaptedRules, type SkipLogFn, type DynamicImportFn } from "./rule-loader";
+import {
+  keepsRuleOutputs,
+  loadAdaptedRules,
+  ruleOutputsKeptMessage,
+  type SkipLogFn,
+  type DynamicImportFn,
+} from "./rule-loader";
 import { createSkipRecorder } from "./skip-recorder";
 import { MONOLITHIC_GENERATED_BANNER } from "../../rules/compile/banner-constants";
 import { isForeignMonolith, monolithicSkipIfNotOurs } from "../monolithic-ownership";
@@ -210,6 +216,27 @@ function makeClaudeMdTarget(
           // file of ours to compare.
           content: options.dryRun ? content : undefined,
           contentsByPath: options.dryRun ? new Map<string, string>() : undefined,
+          sizeChars: sizeEvaluation.sizeChars,
+          sizeBudget: sizeEvaluation.budget,
+          sizeBudgetStatus: sizeEvaluation.status,
+          topContributors: sizeEvaluation.topContributors,
+          ruleContentChars: sizeEvaluation.ruleContentChars,
+          perRuleViolations: sizeEvaluation.perRuleViolations,
+        };
+      }
+
+      // mt#6318. A rule source that cannot be read: CLAUDE.md is left as it is, so the text
+      // every chat loads keeps the rule in its last readable form instead of losing it.
+      if (keepsRuleOutputs(options, skippedSources)) {
+        recordSkip(ruleOutputsKeptMessage("claude.md", "CLAUDE.md", skippedSources));
+        return {
+          target: "claude.md",
+          filesWritten: [],
+          // Nothing was written, so nothing was included: see the guard above.
+          definitionsIncluded: [],
+          definitionsSkipped: [...rulesSkipped, ...rulesIncluded],
+          skipReasons,
+          skippedSources,
           sizeChars: sizeEvaluation.sizeChars,
           sizeBudget: sizeEvaluation.budget,
           sizeBudgetStatus: sizeEvaluation.status,

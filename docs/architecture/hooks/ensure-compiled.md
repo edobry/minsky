@@ -42,13 +42,23 @@ folder, as a separate process, stopped after 60 seconds). It has no second copy 
 | compile failed, or ended and left something missing | that rules and guards are NOT active, the folder, what is missing, the reason, and the commands `bun install` and `bun run src/cli.ts compile` |
 
 A broken rule, skill or agent source does not fail the compile. The compile skips it, prints
-`skipping "<name>": <reason>` and exits 0, with that one output missing. The compile call returns
-the sources left out as a list, each with its name and reason, and the script reads that list:
-it does not read the compile's printed output. For such a compile it says that the files were
-generated but not all of them, names each source left out with its reason, and says that the
-other rules and guards are in place. The wording "NOT active" is kept for a compile that failed
-or left a whole output missing. The list is described in `docs/configuration-guide.md`, under
-"A source the compile cannot read".
+`skipping "<name>": <reason>` and exits 0. A broken skill or agent leaves that one output as an
+earlier compile wrote it, or missing. A broken rule stops every file generated from rules:
+`CLAUDE.md`, `AGENTS.md`, `.claude/rules/` and `.cursor/rules/` are neither written nor removed,
+so they stay as an earlier compile wrote them, and in a checkout that never had them they stay
+missing. The compile call returns the sources left out as a list, each with its kind, name and
+reason, and the script reads that list: it does not read the compile's printed output.
+
+What the script then says depends on whether a whole output is still missing:
+
+- Nothing is missing any more: the files were generated but not all of them, each source left
+  out with its reason, and what that did. For a skill or an agent: the other rules and guards
+  are in place. For a rule: no file generated from rules was updated, and they are as an earlier
+  compile wrote them.
+- Something is still missing, which is the case for a broken rule in a checkout that had no
+  rule files: the wording "NOT active", what is missing, and the source left out with its
+  reason. The same wording is used for a compile that failed. The list is described in `docs/configuration-guide.md`, under
+  "A source the compile cannot read".
 
 The text goes three ways: as `additionalContext` (the model reads it before the first prompt), as
 `systemMessage` (a warning the person sees), and on stderr. The script always exits 0. On

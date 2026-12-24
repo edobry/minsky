@@ -255,8 +255,14 @@ describe("a compile that leaves out a broken source", () => {
     expect(message).toContain(SKIPPED_RULE);
     // Was "the other rules and guards are in place", after "Their outputs are missing here":
     // what happens to the generated files differs by kind and is now said per kind.
-    expect(message).toContain("The rules and guards from the other sources are in place");
-    expect(message).toContain("Chats do not get that rule until its source is repaired");
+    // and since mt#6318 a rule that is left out stops every rule file, so "The rules and guards
+    // from the other sources are in place" is no longer said for it.
+    expect(message).not.toContain("The rules and guards from the other sources are in place");
+    expect(message).toContain("No file generated from rules was updated");
+    // Was "Chats do not get that rule until its source is repaired": since mt#6318 a rule
+    // source that cannot be read keeps every rule file as it was, instead of removing the rule.
+    expect(message).toContain("no file generated from rules is written or removed");
+    expect(message).toContain("Chats get the earlier text until the source is repaired");
     expect(message).not.toContain(NOT_ACTIVE);
   });
 

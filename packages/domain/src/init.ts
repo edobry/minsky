@@ -47,7 +47,14 @@ export interface HarnessCompileAccounting {
    * `compileForHarness` returns `runMinskyCompile`'s result directly.
    */
   skippedForeignOutputs?: { path: string; reason: string }[];
+  /**
+   * The sources the compile could not read (mt#6318). One of kind `rule` means the rule
+   * targets wrote no file. Optional for the same reason as the field above.
+   */
+  skippedSources?: SkippedSource[];
 }
+import type { SkippedSource } from "./compile/types";
+import { unreadableRuleSources } from "./compile/targets/rule-loader";
 import {
   resolveRepositoryFromGitRemote,
   type ResolvedRepositoryConfig,
@@ -467,6 +474,18 @@ export async function initializeProject(
   // the two warnings here were invisible to the operator they addressed. This
   // is the init surface only; the compile pipeline's own `SkipLogFn` default
   // still uses `log.warn` and stays mt#3119's to fix.
+  // mt#6318. Rule sources the compile could not read, from every rule target run below. One of
+  // them means the rule targets wrote no file at all, which `init` says once, after both blocks.
+  const unreadableRules: SkippedSource[] = [];
+  const noteUnreadableRules = (result: HarnessCompileAccounting): void => {
+    for (const source of result.skippedSources ?? []) {
+      if (source.kind !== "rule") continue;
+      if (!unreadableRules.some((known) => known.name === source.name)) {
+        unreadableRules.push(source);
+      }
+    }
+  };
+
   if (initClient === "claude-code") {
     // mt#4770: scaffolding the sources and compiling them is STILL not the
     // whole job — a rule can compile cleanly into NEITHER Claude Code target
@@ -515,6 +534,7 @@ export async function initializeProject(
           compiled.add(id);
         }
         foreignOutputs.push(...(result.skippedForeignOutputs ?? []));
+        noteUnreadableRules(result);
       } catch (error) {
         // SURFACED, not swallowed (mt#4715 SC5). `init` must still succeed —
         // a project with sources but no compiled output is recoverable by
@@ -547,7 +567,10 @@ export async function initializeProject(
       warn(`minsky init: ${reason}`);
     }
 
-    if (accountingComplete) {
+    // mt#6318. With a rule source that cannot be read, no rule file was written, so every rule
+    // reports as not included. That is not "lands in neither CLAUDE.md nor .claude/rules":
+    // the warning after both blocks gives the real cause.
+    if (accountingComplete && unreadableRules.length === 0) {
       // mt#4872: a rule that DECLARES `onDemand: true` (mt#3107) is reachable
       // only via `rules_get <name>` on purpose, so reporting it as unreachable
       // states a defect that does not exist. `isReachableOrDeliberate` has
@@ -596,7 +619,7 @@ export async function initializeProject(
   // should get both. That is the whole point of one source directory.
   if (ruleFormat === "cursor" || initClient === "cursor") {
     try {
-      await compileForHarness("cursor-rules-ts", repoPath);
+      noteUnreadableRules(await compileForHarness("cursor-rules-ts", repoPath));
     } catch (error) {
       // Same posture as the claude-code block above (mt#4715 SC5): `init`
       // succeeds, because sources on disk are recoverable with `minsky
@@ -608,6 +631,18 @@ export async function initializeProject(
           `${error instanceof Error ? error.message : String(error)}`
       );
     }
+  }
+
+  if (unreadableRules.length > 0) {
+    warn(
+      `minsky init: No rule file was written, because ` +
+        `${unreadableRuleSources(unreadableRules)}:\n` +
+        `${unreadableRules.map((source) => `  ${source.name}: ${source.reason}`).join("\n")}\n` +
+        `While a rule source cannot be read, Minsky writes none of the files generated from ` +
+        `rules (CLAUDE.md, AGENTS.md, .claude/rules, .cursor/rules), so your agent has the ` +
+        `rules an earlier compile wrote, or none. The sources are in ${RULE_SOURCE_DIR}. ` +
+        `Repair or remove the one named above, then run \`minsky compile\`.`
+    );
   }
 
   // Skill sources alone are not readable by a harness: compile them to where

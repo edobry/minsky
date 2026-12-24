@@ -183,7 +183,9 @@ describe("the detector's look at HEAD starts the compile", () => {
     expect(standIn.roots).toEqual([ROOT, ROOT]);
     expect(store.text).toContain(ROOT);
     expect(store.text).toContain("- rule made-up-rule: made-up reason");
-    expect(store.text).toContain("Chats do not get that rule until its source is repaired");
+    // Was "Chats do not get that rule until its source is repaired": since mt#6318 a rule
+    // source that cannot be read keeps every rule file as it was, instead of removing the rule.
+    expect(store.text).toContain("Chats get the earlier text until the source is repaired");
   });
 
   test("a source left out only in the first attempt is no warning", async () => {
