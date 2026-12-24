@@ -21,6 +21,7 @@ import {
   compileWarning,
   MANUAL_COMPILE_COMMAND,
   NOT_A_MINSKY_CHECKOUT,
+  skippedSourcesWarning,
   type CheckoutCompileOutcome,
 } from "../compile/run-checkout-compile";
 
@@ -660,6 +661,24 @@ describe("prepareClaudeHandoff — the compile of a freshly started workspace", 
     expect(result.notes.join("\n")).toContain(MANUAL_COMPILE_COMMAND);
     // The worker's prompt is the same whatever the compile did.
     expect(result.prompt).not.toContain("made-up compiler error");
+  });
+
+  test("a compile that left out a source is carried and named in the notes", async () => {
+    const skippedSources = [{ name: "made-up-rule", reason: "made-up reason" }];
+    const compile: CheckoutCompileOutcome = {
+      status: "compiled",
+      changedFiles: ["CLAUDE.md"],
+      skippedSources,
+      warning: skippedSourcesWarning(skippedSources),
+    };
+
+    const result = await prepareClaudeHandoff(input(), startedWith(compile).deps);
+
+    if (result.status !== "prepared") throw new Error("unreachable");
+    expect(result.compile).toEqual(compile);
+    expect(result.notes.join("\n")).toContain("- made-up-rule: made-up reason");
+    // Only the warning is a note: the files a compile changed are not.
+    expect(result.notes.join("\n")).not.toContain("left uncommitted");
   });
 
   test("a skipped compile is carried with its reason and adds no note", async () => {

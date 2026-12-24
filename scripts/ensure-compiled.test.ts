@@ -8,8 +8,6 @@ import {
   FOLLOW_LIMIT_MS,
   GENERATED_FILES,
   GENERATED_FOLDERS,
-  compileAndCheck,
-  skippedSources,
   cwdOfHookInput,
   describeReports,
   findCheckoutRoot,
@@ -18,9 +16,9 @@ import {
   repairAtChatStart,
   repairRoot,
   type ChatStartFiles,
-  type CheckedCompile,
   type RepairDeps,
 } from "./ensure-compiled";
+import type { CompileResult } from "../packages/domain/src/compile/run-checkout-compile";
 
 const MAIN = "/made-up/main";
 const WORKTREE = "/made-up/main/.claude/worktrees/quiet-fox";
@@ -64,7 +62,7 @@ interface Setup {
 }
 
 /** A disk with the two checkouts complete, and a compile that writes every output. */
-function setup(compile?: (root: string, disk: Disk) => CheckedCompile): Setup {
+function setup(compile?: (root: string, disk: Disk) => CompileResult): Setup {
   const disk = new Disk();
   disk.writeOutputs(MAIN);
   disk.writeOutputs(WORKTREE);
@@ -236,42 +234,20 @@ describe("the Codex hook list", () => {
 });
 
 describe("a compile that leaves out a broken source", () => {
-  const SKIP_LINES = [
-    '[compile] [compile:cursor-rules-ts] skipping "made-up-rule": Failed to parse markdown frontmatter',
-    '[compile] [compile:rule-loader] skipping "made-up-rule": Invalid rule markdown source',
-    '[compile] [compile:claude-skills] skipping "made-up-skill": failed to import',
-    '[compile] Target "claude-rules": 17 file(s) written',
-  ].join("\n");
-  const ended = (status: number, stdout: string) => () => ({
-    status,
-    signal: null,
-    stdout,
-    stderr: "",
-  });
-
-  it("names each skipped source once, with the first reason", () => {
-    expect(skippedSources(SKIP_LINES)).toEqual([SKIPPED_RULE, "made-up-skill: failed to import"]);
-    expect(skippedSources('[compile] Target "claude-rules": 18 file(s) written')).toEqual([]);
-  });
-
-  it("counts as failed although the compile exited 0", () => {
-    const result = compileAndCheck(MAIN, 1000, ended(0, SKIP_LINES));
-    expect(result.ok).toBe(false);
-    expect(result.detail).toContain("left out 2 source(s)");
-    expect(result.detail).toContain("made-up-rule");
-  });
+  // The list comes in the compile call's result (mt#6315). Before, the script read the compile's
+  // printed output for `skipping "<name>":` lines and counted such a compile as failed.
+  const SKIPPED = [{ name: "made-up-rule", reason: "Failed to parse markdown frontmatter" }];
 
   it("is reported as generated but not complete, without the wording of a failed compile", () => {
-    const skipped = [SKIPPED_RULE];
     const { disk, deps } = setup((root, files) => {
       files.writeOutputs(root);
-      return { ok: false, detail: "left out", skipped };
+      return { ok: true, detail: "", skipped: SKIPPED };
     });
     disk.remove(join(MAIN, ".claude/rules"));
 
     const reports = repairAtChatStart({ hooksRoot: MAIN }, deps);
     const message = describeReports(reports) ?? "";
-    expect(reports[0]).toMatchObject({ status: "incomplete", skipped });
+    expect(reports[0]).toMatchObject({ status: "incomplete", skipped: [SKIPPED_RULE] });
     expect(message).toContain("NOT all of them");
     expect(message).toContain(SKIPPED_RULE);
     expect(message).toContain("the other rules and guards are in place");
@@ -279,32 +255,24 @@ describe("a compile that leaves out a broken source", () => {
   });
 
   it("is a failed compile when it also left a whole output missing", () => {
-    const { disk, deps } = setup(() => ({ ok: false, detail: "left out", skipped: ["made-up"] }));
+    const { disk, deps } = setup(() => ({ ok: true, detail: "", skipped: SKIPPED }));
     disk.remove(join(MAIN, ".claude/rules"));
     expect(repairRoot(MAIN, deps).status).toBe("failed");
   });
 
-  it("passes a compile that skipped nothing", () => {
-    expect(compileAndCheck(MAIN, 1000, ended(0, "[compile] done"))).toEqual({
-      ok: true,
-      detail: "",
-    });
+  it("is a failed compile, with the call's own reason, when the compile itself failed", () => {
+    const { disk, deps } = setup(() => ({ ok: false, detail: "exit code 1\nCompile failed" }));
+    disk.remove(join(MAIN, ".claude/rules"));
+
+    const report = repairRoot(MAIN, deps);
+    expect(report).toMatchObject({ status: "failed", reason: "exit code 1\nCompile failed" });
+    expect(report.skipped).toBeUndefined();
   });
 
-  it("keeps the compile call's own report of a failed compile", () => {
-    const result = compileAndCheck(MAIN, 1000, ended(1, "Compile failed"));
-    expect(result.ok).toBe(false);
-    expect(result.detail).toContain("exit code 1");
-    expect(result.detail).toContain("Compile failed");
-  });
-
-  it("runs the one compile command in the folder it was given", () => {
-    const calls: string[] = [];
-    compileAndCheck(MAIN, 1000, (command, args, options) => {
-      calls.push(`${command} ${args.join(" ")} in ${options.cwd}`);
-      return { status: 0, signal: null, stdout: "", stderr: "" };
-    });
-    expect(calls).toEqual([`bun run src/cli.ts compile in ${MAIN}`]);
+  it("is reported as generated when the list is empty", () => {
+    const { disk, deps } = setup();
+    disk.remove(join(MAIN, ".claude/rules"));
+    expect(repairRoot(MAIN, deps).status).toBe("generated");
   });
 });
 

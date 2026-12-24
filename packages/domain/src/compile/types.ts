@@ -7,6 +7,7 @@
 
 import type { MemoryLoadingMode } from "../configuration/schemas/memory";
 import type { SizeBudget } from "./size-budget";
+import type { SkippedSource } from "./run-checkout-compile";
 
 export interface MinskyTargetOptions {
   /** Override output directory (default: target-specific) */
@@ -36,6 +37,8 @@ export interface MinskyTargetOptions {
   sizeBudget?: Partial<SizeBudget>;
 }
 
+export type { SkippedSource };
+
 export interface MinskyCompileResult {
   /** Target identifier */
   target: string;
@@ -60,6 +63,17 @@ export interface MinskyCompileResult {
    * that forgets to print them still gets `definitionsSkipped`.
    */
   skipReasons?: string[];
+  /**
+   * The sources that could not be read and were left out, each with why. Only a source that is
+   * broken: one that cannot be read, imported or validated, or that is ambiguous. Not a rule
+   * that a target did not select (`definitionsSkipped`), and not an agent a harness cannot
+   * express. Its output is not written, and an older output stays as it was.
+   *
+   * `skipReasons` holds the same events as printed lines. This list is for a caller that has to
+   * act on them: the compile ends without an error, so the exit code does not say it.
+   * A run over several targets lists each source once.
+   */
+  skippedSources?: SkippedSource[];
   /**
    * Monolithic outputs this run REFUSED to write because they are the user's
    * own file, not Minsky's (mt#4986).

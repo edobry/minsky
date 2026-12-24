@@ -16,16 +16,23 @@ import {
   CHANGED_FILES_UNKNOWN,
   NOT_A_MINSKY_CHECKOUT,
   SESSION_COMPILE_LIMIT_MS,
+  COMPILE_REPORT_FILE_ENV,
   addCompileOutcomeToError,
   compileCheckout,
   compileOutputs,
   compileWithoutThrowing,
   describeCompileOutcome,
+  describeCompileWarning,
   isMinskySourceCheckout,
+  parseCompileReport,
+  skippedSourcesWarning,
   withEarlierChanges,
   startCompileOutputs,
+  writeCompileReport,
   type CheckoutFiles,
   type ProcessResult,
+  type ReportFiles,
+  type RunProcess,
   type StartProcess,
 } from "./run-checkout-compile";
 
@@ -55,6 +62,19 @@ const MINSKY_CHECKOUT = {
   [CONFIG_PATH]: CONFIG,
 };
 
+const REPORT_PATH = "/made-up/tmp/report.json";
+
+/** A stand-in for the report's file: one path, the given text as what the compile wrote. */
+function reportsWith(text: string | null): ReportFiles & { released: string[] } {
+  const released: string[] = [];
+  return {
+    reserve: () => REPORT_PATH,
+    read: () => text,
+    release: (path) => void released.push(path),
+    released,
+  };
+}
+
 /** A stand-in for the process runner: answers git and the compile from a script, and notes calls. */
 function scripted(compile: ProcessResult, statuses: string[] = []) {
   const calls: string[] = [];
@@ -69,15 +89,19 @@ function scripted(compile: ProcessResult, statuses: string[] = []) {
 describe("the two forms of the compile call", () => {
   test("both run the checkout's own command line in the checkout, with the given limit", async () => {
     const seen: unknown[] = [];
-    compileOutputs(ROOT, 7_000, (command, args, options) => {
+    const run: RunProcess = (command, args, options) => {
       seen.push([command, args, options]);
       return ENDED;
-    });
-    await startCompileOutputs(ROOT, 7_000, async (command, args, options) => {
-      seen.push([command, args, options]);
-      return ENDED;
-    });
-    const expected = ["bun", ["run", "src/cli.ts", "compile"], { cwd: ROOT, timeout: 7_000 }];
+    };
+    compileOutputs(ROOT, 7_000, run, reportsWith(null));
+    await startCompileOutputs(ROOT, 7_000, async (...call) => run(...call), reportsWith(null));
+    // Updated expectation (mt#6315): the call now also names the file for the compile's report,
+    // in the process's environment. Before: `{ cwd: ROOT, timeout: 7_000 }`.
+    const expected = [
+      "bun",
+      ["run", "src/cli.ts", "compile"],
+      { cwd: ROOT, timeout: 7_000, env: { [COMPILE_REPORT_FILE_ENV]: REPORT_PATH } },
+    ];
     expect(seen).toEqual([expected, expected]);
     expect(MANUAL_COMPILE_COMMAND).toBe("bun run src/cli.ts compile");
   });
@@ -110,6 +134,114 @@ describe("the two forms of the compile call", () => {
     const started = await startCompileOutputs(ROOT, 7_000, async () => ended);
     expect(waited).toEqual({ ok: false, detail });
     expect(started).toEqual(waited);
+  });
+});
+
+describe("the compile's report of the sources it left out", () => {
+  const SKIPPED = [{ name: "made-up-rule", reason: "made-up reason" }];
+  const REPORT = JSON.stringify({ skippedSources: SKIPPED });
+
+  test("both forms return the list of a compile that ended without an error", async () => {
+    const waited = compileOutputs(ROOT, 7_000, () => ENDED, reportsWith(REPORT));
+    const started = await startCompileOutputs(ROOT, 7_000, async () => ENDED, reportsWith(REPORT));
+    expect(waited).toEqual({ ok: true, detail: "", skipped: SKIPPED });
+    expect(started).toEqual(waited);
+  });
+
+  test.each<[string, string | null]>([
+    ["no report, as from a command line that does not know the variable", null],
+    ["an empty list", JSON.stringify({ skippedSources: [] })],
+    ["text that is not a report", "made-up text"],
+  ])("there is no list for %s", (_name, text) => {
+    expect(compileOutputs(ROOT, 7_000, () => ENDED, reportsWith(text))).toEqual({
+      ok: true,
+      detail: "",
+    });
+  });
+
+  test("a failed compile has no list, whatever the report says", () => {
+    const failed = { ...ENDED, status: 1, stderr: COMPILE_ERROR };
+    expect(compileOutputs(ROOT, 7_000, () => failed, reportsWith(REPORT)).skipped).toBeUndefined();
+  });
+
+  test("the report's file is removed after the compile, also when the process throws", () => {
+    const reports = reportsWith(REPORT);
+    compileOutputs(ROOT, 7_000, () => ENDED, reports);
+    expect(() =>
+      compileOutputs(
+        ROOT,
+        7_000,
+        () => {
+          throw new Error(COMPILE_ERROR);
+        },
+        reports
+      )
+    ).toThrow(COMPILE_ERROR);
+    expect(reports.released).toEqual([REPORT_PATH, REPORT_PATH]);
+  });
+
+  test("without a place for the report the compile still runs, with no variable set", () => {
+    const seen: unknown[] = [];
+    const result = compileOutputs(
+      ROOT,
+      7_000,
+      (_command, _args, options) => {
+        seen.push(options);
+        return ENDED;
+      },
+      { ...reportsWith(REPORT), reserve: () => null }
+    );
+    expect(seen).toEqual([{ cwd: ROOT, timeout: 7_000 }]);
+    expect(result).toEqual({ ok: true, detail: "" });
+  });
+
+  test("the command line writes the report only where the variable names a file", () => {
+    const written: string[] = [];
+    const write = (path: string, text: string) => void written.push(`${path}=${text}`);
+    writeCompileReport({ skippedSources: SKIPPED }, {}, write);
+    writeCompileReport({ skippedSources: SKIPPED }, { [COMPILE_REPORT_FILE_ENV]: "/r" }, write);
+    expect(written).toEqual([`/r=${REPORT}`]);
+    expect(parseCompileReport(REPORT)).toEqual({ skippedSources: SKIPPED });
+  });
+
+  test("a report that cannot be written does not fail the compile", () => {
+    const refuse = () => {
+      throw new Error("made-up write error");
+    };
+    expect(() =>
+      writeCompileReport({ skippedSources: [] }, { [COMPILE_REPORT_FILE_ENV]: "/r" }, refuse)
+    ).not.toThrow();
+  });
+
+  test("a session operation's result lists the sources and warns, and stays compiled", async () => {
+    const { start } = scripted(ENDED, ["", ""]);
+    const outcome = await compileCheckout(ROOT, {
+      start,
+      files: files(MINSKY_CHECKOUT),
+      reports: reportsWith(REPORT),
+    });
+    expect(outcome).toEqual({
+      status: "compiled",
+      changedFiles: [],
+      skippedSources: SKIPPED,
+      warning: skippedSourcesWarning(SKIPPED),
+    });
+    expect(outcome.warning).toContain("- made-up-rule: made-up reason");
+    expect(outcome.warning).toContain(MANUAL_COMPILE_COMMAND);
+    expect(describeCompileOutcome(outcome)).toEqual([`Warning: ${outcome.warning}`]);
+    expect(describeCompileWarning(outcome)).toEqual([`Warning: ${outcome.warning}`]);
+    // The list and the warning stay when an earlier compile's changes could not be read.
+    expect(withEarlierChanges(outcome, null)).toEqual({
+      status: "compiled",
+      changedFilesUnknown: CHANGED_FILES_UNKNOWN,
+      skippedSources: SKIPPED,
+      warning: outcome.warning,
+    });
+  });
+
+  test("a compile that left nothing out has no warning line", () => {
+    expect(describeCompileWarning({ status: "compiled", changedFiles: ["CLAUDE.md"] })).toEqual([]);
+    expect(describeCompileWarning(undefined)).toEqual([]);
   });
 });
 

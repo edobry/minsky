@@ -29,13 +29,42 @@
  * This wrapper does NOT redirect anything: the caller's sink fires exactly as before.
  */
 import { log } from "../../utils/logger";
+import type { SkippedSource } from "../types";
 
 export type SkipRecorder = {
-  /** Drop-in replacement for the target's `onSkip` — records, then forwards. */
-  record: (message: string) => void;
+  /**
+   * Drop-in replacement for the target's `onSkip` — records, then forwards. `brokenSource` is the
+   * name of a source that was left out because it could not be read; it is absent for any other
+   * message (an agent a harness cannot express, for one).
+   */
+  record: (message: string, brokenSource?: string) => void;
   /** Live array of every message recorded so far. Read it after the skip loop. */
   reasons: string[];
+  /** Live array of the broken sources recorded so far, each once (mt#6315). */
+  sources: SkippedSource[];
 };
+
+/**
+ * The reason of a skip message: what follows the name, where the message has the usual form
+ * `<target> skipping "<name>": <reason>`, and the whole message otherwise.
+ */
+function reasonOf(message: string, name: string): string {
+  const lead = `skipping "${name}": `;
+  const at = message.indexOf(lead);
+  return at < 0 ? message : message.slice(at + lead.length);
+}
+
+/** `sources` with those of `more` whose name it does not have yet. */
+export function mergeSkippedSources(
+  sources: readonly SkippedSource[],
+  more: readonly SkippedSource[] = []
+): SkippedSource[] {
+  const merged = [...sources];
+  for (const source of more) {
+    if (!merged.some((known) => known.name === source.name)) merged.push(source);
+  }
+  return merged;
+}
 
 /**
  * `onSkip` is OPTIONAL because several targets declare it as an optional factory field and
@@ -47,11 +76,16 @@ export type SkipRecorder = {
 export function createSkipRecorder(onSkip?: (message: string) => void): SkipRecorder {
   const sink = onSkip ?? ((message: string) => log.warn(message));
   const reasons: string[] = [];
+  const sources: SkippedSource[] = [];
   return {
-    record: (message: string) => {
+    record: (message: string, brokenSource?: string) => {
       reasons.push(message);
+      if (brokenSource !== undefined && !sources.some((known) => known.name === brokenSource)) {
+        sources.push({ name: brokenSource, reason: reasonOf(message, brokenSource) });
+      }
       sink(message);
     },
     reasons,
+    sources,
   };
 }

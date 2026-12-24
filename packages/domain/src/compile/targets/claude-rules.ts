@@ -238,7 +238,8 @@ function makeClaudeRulesTarget(
       // mt#3119: `rulesSkipped` below is rules this target did not SELECT — benign. The
       // recorder captures the loader's FAILURE skips (broken import, schema-invalid,
       // ambiguous source), which are the ones an operator needs to see.
-      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder(onSkip);
+      const recorder = createSkipRecorder(onSkip);
+      const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
       const outputDir = options.outputPath || claudeRulesOutputDir(workspacePath);
 
@@ -299,6 +300,7 @@ function makeClaudeRulesTarget(
         definitionsIncluded: rulesIncluded,
         definitionsSkipped: rulesSkipped,
         skipReasons,
+        skippedSources,
         content: options.dryRun
           ? files.map(({ path: p, content: c }) => `// ${p}\n${c}`).join("\n\n")
           : undefined,

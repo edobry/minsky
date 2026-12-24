@@ -134,6 +134,38 @@ compile:
   compile with a message naming it.
 - `minsky compile --check`, the commit check and `config doctor` use the same list.
 
+### A source the compile cannot read
+
+A rule, skill or agent source that cannot be read, imported or validated (broken frontmatter, a
+`skill.ts` or `agent.ts` that does not load, a name that does not match its folder, two formats
+for one name) does not stop the compile. The compile leaves that one source out and goes on:
+
+- Its output is not written. An output from an earlier compile stays as it was, so it may be out
+  of date; where there was none, it is missing. Every other output is generated as usual.
+- The compile prints one line per target that met the source, `skipping "<name>": <reason>`.
+- The exit code is 0. A caller that reads only the exit code is not told.
+- The result lists the source in `skippedSources`, each with `name` and `reason`, once also when
+  several targets left it out. The `compile` tool returns that list. The command line writes it,
+  as JSON (`{"skippedSources": [...]}`), to the file named in the environment variable
+  `COMPILE_REPORT_FILE` when that variable is set, and nowhere otherwise.
+
+A hook source is different: it is copied as it is, so a hook file with a syntax error is copied
+too and nothing is reported. Only a hook file that cannot be read is left out and listed.
+
+Each place where Minsky runs the compile by itself reads that list and says so, without failing:
+
+| Where                                                                    | What it says                                                              |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `bun install`, a pull, a checkout, a rebase                              | the warning below on stderr, in place of "generated files are up to date" |
+| `session_start`, `session_update`, `session_commit`, `session_pr_create` | `compile` is `compiled` with `skippedSources` and a `warning`             |
+| the prepared Claude handoff                                              | the same `compile` field, and the warning in its `notes`                  |
+| the local Minsky server, after its checkout moved                        | the warning in its log and in the next tool response                      |
+| the start of a Claude chat                                               | that the files were generated but not all of them, with each source       |
+
+The warning says how many sources were left out, that their outputs are missing or out of date
+while the other generated files are current, names each source with its reason, and gives the
+command to run after repairing them, `bun run src/cli.ts compile`.
+
 In a checkout of the Minsky repository itself, the compile also runs without being asked, at four
 moments: after `bun install` (the `prepare` script), after a pull or merge (`.husky/post-merge`),
 after a branch checkout (`.husky/post-checkout`), and after a rebase or an amended commit
@@ -180,8 +212,8 @@ another command than `session_commit` gets no compile from Minsky.
 (`tasks_prepare-claude-handoff`) starts a workspace inside itself. Their results carry the same
 `compile` field, with the same warning or the same `skipped`. The pull request is created and the
 handoff is prepared also when the compile failed. When creating the pull request itself fails
-after that, the warning is added to the error's message. The handoff repeats a failed compile's warning in
-its `notes`. A handoff that reuses a workspace starts nothing and has no `compile` field.
+after that, the warning is added to the error's message. The handoff repeats the warning of a failed
+compile, and of one that left a source out, in its `notes`. A handoff that reuses a workspace starts nothing and has no `compile` field.
 
 The local Minsky server also compiles the checkout it runs from, as a second net below the git
 hooks. They stay the first: a pull that merges cleanly runs `post-merge`. The server covers a move

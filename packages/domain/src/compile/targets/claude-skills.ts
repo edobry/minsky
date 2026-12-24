@@ -432,18 +432,21 @@ export function makeSkillsTarget(
       const definitionsSkipped: string[] = [];
       // mt#3119: tee every skip message into the result. `onSkip` still fires exactly as
       // before; this only stops the reason from being the sink's problem alone.
-      const { record: recordSkip, reasons: skipReasons } = createSkipRecorder(onSkip);
+      const recorder = createSkipRecorder(onSkip);
+      const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];
 
       for (const source of sources) {
         const { dirName } = source;
+        // Every skip below leaves this source out because it cannot be read: it is named as such.
+        const skipSource = (message: string) => recordSkip(message, dirName);
 
         // Ambiguous canonical source: a skill dir must have exactly one of
         // skill.ts / SKILL.md. Skip + warn rather than silently picking one
         // (mt#2279). The skill produces no output until the ambiguity is fixed.
         if (source.kind === "both") {
-          recordSkip(
+          skipSource(
             `${tag} skipping "${dirName}": both ${SKILL_TS_SOURCE} and ${SKILL_MD_SOURCE} present under .minsky/skills/${dirName}/ — ambiguous canonical source; keep exactly one`
           );
           definitionsSkipped.push(dirName);
@@ -460,7 +463,7 @@ export function makeSkillsTarget(
             // Do NOT swallow silently (mt#2182): a broken import path here is the
             // failure mode that left all 7 skills uncompiled with no warning.
             const reason = error instanceof Error ? error.message : String(error);
-            recordSkip(`${tag} skipping "${dirName}": failed to import ${source.path}: ${reason}`);
+            skipSource(`${tag} skipping "${dirName}": failed to import ${source.path}: ${reason}`);
             definitionsSkipped.push(dirName);
             continue;
           }
@@ -472,7 +475,7 @@ export function makeSkillsTarget(
             raw = await fs.readFile(source.path, "utf-8");
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
-            recordSkip(`${tag} skipping "${dirName}": failed to read ${source.path}: ${reason}`);
+            skipSource(`${tag} skipping "${dirName}": failed to read ${source.path}: ${reason}`);
             definitionsSkipped.push(dirName);
             continue;
           }
@@ -480,7 +483,7 @@ export function makeSkillsTarget(
         }
 
         if ("error" in extracted) {
-          recordSkip(`${tag} skipping "${dirName}": ${extracted.error}`);
+          skipSource(`${tag} skipping "${dirName}": ${extracted.error}`);
           definitionsSkipped.push(dirName);
           continue;
         }
@@ -543,6 +546,7 @@ export function makeSkillsTarget(
         definitionsIncluded,
         definitionsSkipped,
         skipReasons,
+        skippedSources,
         content: options.dryRun ? dryRunParts.join("\n\n") : undefined,
         contentsByPath: options.dryRun ? contentsByPath : undefined,
       };

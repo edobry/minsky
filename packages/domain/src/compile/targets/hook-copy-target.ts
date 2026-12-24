@@ -165,6 +165,8 @@ export function makeHookCopyTarget(config: HookCopyTargetConfig): MinskyCompileT
       const filesWritten: string[] = [];
       const definitionsIncluded: string[] = [];
       const definitionsSkipped: string[] = [];
+      // A hook source is copied as it is, so the only one left out is one that cannot be read.
+      const skippedSources: NonNullable<MinskyCompileResult["skippedSources"]> = [];
       const contentsByPath = new Map<string, string>();
       const dryRunParts: string[] = [];
 
@@ -179,6 +181,10 @@ export function makeHookCopyTarget(config: HookCopyTargetConfig): MinskyCompileT
           // Do not swallow silently — surface the error so operators know the
           // source was skipped. Mirrors the claude-skills pattern (mt#2182).
           definitionsSkipped.push(fileName);
+          skippedSources.push({
+            name: fileName,
+            reason: `failed to read ${sourcePath}: ${reason}`,
+          });
           // Log to stderr only; we don't have access to the logger here to
           // avoid a circular dependency — callers can enable debug logging.
           process.stderr.write(
@@ -211,6 +217,7 @@ export function makeHookCopyTarget(config: HookCopyTargetConfig): MinskyCompileT
         filesWritten,
         definitionsIncluded,
         definitionsSkipped,
+        skippedSources,
         content: options.dryRun ? dryRunParts.join("\n\n") : undefined,
         contentsByPath: options.dryRun ? contentsByPath : undefined,
       };

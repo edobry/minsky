@@ -19,6 +19,7 @@ import {
   MANUAL_COMPILE_COMMAND,
   NOT_A_MINSKY_CHECKOUT,
   SESSION_COMPILE_LIMIT_MS,
+  skippedSourcesWarning,
   type CheckoutCompileOutcome,
 } from "@minsky/domain/compile/run-checkout-compile";
 import {
@@ -156,6 +157,25 @@ describe("the detector's look at HEAD starts the compile", () => {
 
     expect(standIn.roots).toEqual([ROOT]);
     expect(detector.isCurrentlyStale()).toBe(false);
+  });
+
+  test("a compile that left out a source it could not read is a stored warning naming it", async () => {
+    const skippedSources = [{ name: "made-up-rule", reason: "made-up reason" }];
+    const { git, standIn, store, step, detector } = watchedCheckout(
+      { [`${HEAD_A}..${HEAD_B}`]: [RULE_FILE] },
+      [],
+      { ...COMPILED, skippedSources, warning: skippedSourcesWarning(skippedSources) }
+    );
+
+    git.head = HEAD_B;
+    detector.getStaleWarning(MINUTE);
+    await detector.settled();
+    await step.settled();
+
+    // Compiled, so it is not tried a second time as a failed compile is.
+    expect(standIn.roots).toEqual([ROOT]);
+    expect(store.text).toContain(ROOT);
+    expect(store.text).toContain("- made-up-rule: made-up reason");
   });
 
   test("a move that changes no compile input does not compile", async () => {

@@ -262,6 +262,15 @@ export class CompileOnHeadMove {
       this.logger.warn(this.warning, { root: this.root, head });
       return;
     }
+    if (outcome.warning) {
+      // Compiled, except the sources it could not read: their outputs are still the old ones.
+      this.warning =
+        `⚠️ The checkout this Minsky server runs from (${this.root}) moved to commit ${at}. ` +
+        `${outcome.warning}`;
+      this.storeWarning(this.warning);
+      this.logger.warn(this.warning, { root: this.root, head });
+      return;
+    }
     // The outputs are current again, so an earlier failure has nothing left to warn about.
     this.warning = null;
     this.storeWarning(null);
