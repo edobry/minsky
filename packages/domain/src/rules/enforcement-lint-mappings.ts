@@ -427,4 +427,8 @@ export const SET_ASIDE_LINT_RULES: SetAsideLintRule[] = [
     eslintRuleId: "custom/require-subprocess-network-timeout",
     reason: "registered off until the existing violations are cleaned up (mt#3313)",
   },
+  {
+    eslintRuleId: "custom/no-unquoted-git-argument",
+    reason: "on only in packages/domain/src, which no file-kind sample sits in (mt#6348)",
+  },
 ];

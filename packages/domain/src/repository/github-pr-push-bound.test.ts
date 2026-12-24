@@ -216,7 +216,7 @@ describe("ensureBranchPushedForPr — bound (mt#3939)", () => {
 
     const call = onlyCall(calls);
     expect(call.operation).toBe("push");
-    expect(call.command).toBe(`push origin ${BRANCH}`);
+    expect(call.command).toBe(`push origin '${BRANCH}'`);
     expect(call.options.workdir).toBe(WORKDIR);
 
     const labels = (call.options.context ?? []).map((entry) => entry.label);

@@ -9,6 +9,7 @@ import noNonAsciiIdentifiers from "./eslint-rules/no-non-ascii-identifiers.js";
 import noUnderscorePrefixMismatch from "./eslint-rules/no-underscore-prefix-mismatch.js";
 import noExcessiveAsUnknown from "./eslint-rules/no-excessive-as-unknown.js";
 import noUnsafeGitExec from "./eslint-rules/no-unsafe-git-exec.js";
+import noUnquotedGitArgument from "./eslint-rules/no-unquoted-git-argument.js";
 import noJestPatterns from "./eslint-rules/no-jest-patterns.js";
 import noTestsDirectories from "./eslint-rules/no-tests-directories.js";
 import noRealFsInTests from "./eslint-rules/no-real-fs-in-tests.js";
@@ -337,6 +338,7 @@ export default [
           "no-underscore-prefix-mismatch": noUnderscorePrefixMismatch,
           "no-excessive-as-unknown": noExcessiveAsUnknown,
           "no-unsafe-git-exec": noUnsafeGitExec,
+          "no-unquoted-git-argument": noUnquotedGitArgument,
           "no-jest-patterns": noJestPatterns,
           "no-tests-directories": noTestsDirectories,
           "no-real-fs-in-tests": noRealFsInTests,
@@ -1375,6 +1377,14 @@ export default [
     ignores: ["src/cockpit/web/**", "**/*.test.ts"],
     rules: {
       "custom/require-registered-cockpit-loop": "error",
+    },
+  },
+  // The domain package's git commands run in a shell, on names that other people chose (mt#6348).
+  {
+    files: ["packages/domain/src/**/*.ts"],
+    ignores: ["**/*.test.ts"],
+    rules: {
+      "custom/no-unquoted-git-argument": "error",
     },
   },
   // mt#5949 — wasteful database access gives the right result, so nothing else notices it.

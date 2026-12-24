@@ -42,6 +42,7 @@ import {
   detectPackageManager as defaultDetectPackageManager,
   getInstallCommand,
 } from "../utils/package-manager";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 export interface UpdateSessionDependencies {
   gitService: GitServiceInterface;
@@ -189,7 +190,7 @@ export async function refreshDependenciesIfLockfileChanged(
   try {
     const diffOutput = await gitService.execInRepository(
       workdir,
-      `git diff --name-only ${preUpdateSha} ${postUpdateSha}`
+      `git diff --name-only ${safeShellQuote(preUpdateSha ?? "")} ${safeShellQuote(postUpdateSha)}`
     );
     changedFiles = diffOutput.trim().split("\n").filter(Boolean);
   } catch (error) {
@@ -564,7 +565,7 @@ export async function updateSessionImpl(
             : `refs/remotes/origin/${remoteRef}`;
           await deps.gitService.execInRepository(
             workdir,
-            `git show-ref --verify --quiet ${refspecForShowRef}`
+            `git show-ref --verify --quiet ${safeShellQuote(refspecForShowRef)}`
           );
           remoteRefExists = true;
         } catch (_existenceError) {
@@ -580,7 +581,7 @@ export async function updateSessionImpl(
           // Any rev-list error here is genuinely unexpected, so we rethrow.
           const divergenceOutput = await deps.gitService.execInRepository(
             workdir,
-            `git rev-list --left-right --count ${currentBranch}...${remoteRef}`
+            `git rev-list --left-right --count ${safeShellQuote(`${currentBranch}...${remoteRef}`)}`
           );
           const parts = divergenceOutput.trim().split(/\s+/);
           const remoteAheadPart = parts.length >= 2 ? parts[1] : undefined;
@@ -591,7 +592,7 @@ export async function updateSessionImpl(
             const localSha = await deps.gitService.execInRepository(workdir, "git rev-parse HEAD");
             const remoteSha = await deps.gitService.execInRepository(
               workdir,
-              `git rev-parse ${remoteRef}`
+              `git rev-parse ${safeShellQuote(remoteRef)}`
             );
             throw new MinskyError(
               `Remote branch ${remoteRef} has advanced ${remoteAheadCount} commit(s) beyond ` +
@@ -933,7 +934,7 @@ export async function checkPrBranchExists(
     // Check if branch exists locally
     const localBranchOutput = await gitService.execInRepository(
       currentDir,
-      `git show-ref --verify --quiet refs/heads/${prBranch} || echo "not-exists"`
+      `git show-ref --verify --quiet ${safeShellQuote(`refs/heads/${prBranch}`)} || echo "not-exists"`
     );
     const localBranchExists = localBranchOutput.trim() !== "not-exists";
 
@@ -944,7 +945,7 @@ export async function checkPrBranchExists(
     // Check if branch exists remotely
     const remoteBranchOutput = await gitService.execInRepository(
       currentDir,
-      `git ls-remote --heads origin ${prBranch}`
+      `git ls-remote --heads origin ${safeShellQuote(prBranch)}`
     );
     const remoteBranchExists = remoteBranchOutput.trim().length > 0;
 
@@ -1143,7 +1144,7 @@ export async function extractPrDescription(
     // Try to get from remote first
     const remoteBranchOutput = await gitService.execInRepository(
       currentDir,
-      `git ls-remote --heads origin ${prBranch}`
+      `git ls-remote --heads origin ${safeShellQuote(prBranch)}`
     );
     const remoteBranchExists = remoteBranchOutput.trim().length > 0;
 
@@ -1156,13 +1157,13 @@ export async function extractPrDescription(
       // Get the commit message from the remote branch's last commit
       commitMessage = await gitService.execInRepository(
         currentDir,
-        `git log -1 --pretty=format:%B origin/${prBranch}`
+        `git log -1 --pretty=format:%B ${safeShellQuote(`origin/${prBranch}`)}`
       );
     } else {
       // Check if branch exists locally
       const localBranchOutput = await gitService.execInRepository(
         currentDir,
-        `git show-ref --verify --quiet refs/heads/${prBranch} || echo "not-exists"`
+        `git show-ref --verify --quiet ${safeShellQuote(`refs/heads/${prBranch}`)} || echo "not-exists"`
       );
       const localBranchExists = localBranchOutput.trim() !== "not-exists";
 
@@ -1170,7 +1171,7 @@ export async function extractPrDescription(
         // Get the commit message from the local branch's last commit
         commitMessage = await gitService.execInRepository(
           currentDir,
-          `git log -1 --pretty=format:%B ${prBranch}`
+          `git log -1 --pretty=format:%B ${safeShellQuote(prBranch)}`
         );
       } else {
         return null;
