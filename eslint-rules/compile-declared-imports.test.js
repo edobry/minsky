@@ -7,7 +7,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { ESLint } from "eslint";
-import { join } from "node:path";
+import { existsSync, readFileSync, statSync } from "fs";
+import { dirname, join, relative, resolve } from "path";
 
 const REPO = join(import.meta.dir, "..");
 const COMPILE_MODULE = "packages/domain/src/compile/made-up-module.ts";
@@ -57,4 +58,53 @@ describe("the imports of the compile's modules", () => {
     },
     LINT_TIMEOUT_MS
   );
+});
+
+const RULE = "import/no-extraneous-dependencies";
+
+const asFile = (path) =>
+  [path, `${path}.ts`, join(path, "index.ts")].find(
+    (candidate) => existsSync(candidate) && statSync(candidate).isFile()
+  );
+
+/** The repository's modules that loading the compile loads: imports followed from its entry. */
+function loadedByTheCompile() {
+  const transpiler = new Bun.Transpiler({ loader: "ts" });
+  const queue = [join(REPO, "packages/domain/src/compile/compile.ts")];
+  const seen = new Set();
+  while (queue.length > 0) {
+    const path = queue.shift();
+    if (seen.has(path)) continue;
+    seen.add(path);
+    for (const { path: name } of transpiler.scanImports(readFileSync(path, "utf-8"))) {
+      const [scope, pkg, ...rest] = name.split("/");
+      let next;
+      if (name.startsWith(".")) next = resolve(dirname(path), name);
+      else if (scope === "@minsky") next = join(REPO, "packages", pkg, "src", ...rest);
+      else continue;
+      const file = asFile(next);
+      if (!file) throw new Error(`cannot follow ${name} from ${path}`);
+      queue.push(file);
+    }
+  }
+  return [...seen];
+}
+
+describe("the check covers what the compile loads", () => {
+  test("every module of the load set is held to its own package's declarations", async () => {
+    const loaded = loadedByTheCompile();
+    // A walk that stopped early would pass for nothing.
+    expect(loaded.map((path) => relative(REPO, path))).toContain("packages/shared/src/logger.ts");
+
+    const uncovered = [];
+    for (const path of loaded) {
+      const config = await eslint.calculateConfigForFile(path);
+      const [severity, options] = config.rules[RULE] ?? [];
+      const own = join(REPO, ...relative(REPO, path).split("/").slice(0, 2));
+      if (severity !== 2 || options?.packageDir?.map((dir) => resolve(dir))[0] !== own) {
+        uncovered.push(relative(REPO, path));
+      }
+    }
+    expect(uncovered).toEqual([]);
+  });
 });

@@ -921,11 +921,37 @@ export default [
     },
   },
   {
-    // The modules of the compile may import only what `packages/domain/package.json` declares.
+    // The shared package's modules are loaded by the compile too (mt#6358).
+    files: ["packages/shared/src/**/*.ts"],
+    ignores: ["**/*.test.ts"],
+    rules: {
+      "import/no-extraneous-dependencies": [
+        "error",
+        { packageDir: [fileURLToPath(new URL("./packages/shared", import.meta.url))] },
+      ],
+      "import/no-unresolved": ["error", { commonjs: true }],
+    },
+    settings: { "import/resolver": { typescript: true, node: true } },
+  },
+  {
+    // The domain modules the compile loads may import only what `packages/domain/package.json`
+    // declares. `compile-declared-imports.test.js` fails when the compile loads a module that
+    // these two lists leave out.
     // Without an install, Bun fetches the newest version of an undeclared package instead of the
     // one in `bun.lock`, and an undeclared `js-yaml` rewrote 30 generated files that way
     // (mt#6358).
-    files: ["packages/domain/src/compile/**/*.ts", "packages/domain/src/rules/**/*.ts"],
+    files: [
+      "packages/domain/src/compile/**/*.ts",
+      "packages/domain/src/rules/**/*.ts",
+      "packages/domain/src/definitions/**/*.ts",
+      "packages/domain/src/errors/**/*.ts",
+      "packages/domain/src/schemas/error.ts",
+      "packages/domain/src/configuration/parse-config-text.ts",
+      "packages/domain/src/configuration/sources/local-files.ts",
+      "packages/domain/src/utils/git-exec.ts",
+      "packages/domain/src/utils/logger.ts",
+      "packages/domain/src/workspace.ts",
+    ],
     ignores: ["**/*.test.ts"],
     rules: {
       "import/no-extraneous-dependencies": [

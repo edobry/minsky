@@ -28,13 +28,12 @@
  */
 
 import { Command } from "commander";
-import { join } from "path";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { runMinskyCompile } from "@minsky/domain/compile/compile";
 import {
   PACKAGES_NOT_INSTALLED,
-  packagesNotInstalled,
+  codeCheckoutNotInstalled,
   writeCompileReport,
 } from "@minsky/domain/compile/run-checkout-compile";
 import {
@@ -48,7 +47,22 @@ import {
 } from "../../adapters/shared/commands/compile/cli-options";
 import { formatCompileRunNotices } from "../../adapters/shared/commands/compile/render-run-notices";
 
-export function createCompileCommand(): Command {
+export interface CompileCliDeps {
+  notInstalled: () => boolean;
+  compile: typeof runMinskyCompile;
+  refuse: (message: string) => never;
+}
+
+const realDeps: CompileCliDeps = {
+  notInstalled: codeCheckoutNotInstalled,
+  compile: runMinskyCompile,
+  refuse: (message) => {
+    log.cliError(message);
+    process.exit(1);
+  },
+};
+
+export function createCompileCommand(deps: CompileCliDeps = realDeps): Command {
   const compile = new Command("compile")
     .description("Compile TypeScript definition modules into harness-specific output files.")
     .option(
@@ -83,11 +97,8 @@ export function createCompileCommand(): Command {
     .action(async (opts) => {
       // Typed in a checkout without an install, Bun has fetched the packages by now, and the
       // versions it took need not be the ones the lockfile gives: stop before anything is written
-      // (mt#6358). The folder asked about is the one this code runs from, not the project compiled.
-      if (packagesNotInstalled(join(import.meta.dir, "..", "..", ".."))) {
-        log.cliError(PACKAGES_NOT_INSTALLED);
-        process.exit(1);
-      }
+      // (mt#6358).
+      if (deps.notInstalled()) deps.refuse(PACKAGES_NOT_INSTALLED);
       try {
         // mt#2992 review R1 (BLOCKING) — validate BEFORE any other work so a
         // bad flag fails fast with a clear, flag-named error rather than
@@ -100,7 +111,7 @@ export function createCompileCommand(): Command {
         const sizeBudget = buildSizeBudgetOverride(warnChars, failChars);
         const memoryLoadingMode = await resolveMemoryLoadingMode();
 
-        const result = await runMinskyCompile({
+        const result = await deps.compile({
           target: opts.target as string | undefined,
           output: opts.output as string | undefined,
           dryRun: opts.dryRun as boolean,

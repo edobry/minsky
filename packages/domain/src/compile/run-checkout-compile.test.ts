@@ -27,6 +27,9 @@ import {
   describeCompileWarning,
   isMinskySourceCheckout,
   PACKAGES_NOT_INSTALLED,
+  CODE_ROOT,
+  codeCheckoutNotInstalled,
+  UNCOMPILED_SOURCES_CHANGED,
   packagesNotInstalled,
   parseCompileReport,
   skippedSourcesWarning,
@@ -579,6 +582,28 @@ describe("a checkout whose packages are not installed", () => {
     ).toEqual(expected);
     expect(started).toEqual([]);
     expect(PACKAGES_NOT_INSTALLED).toContain("bun install");
+  });
+
+  test("the running command line asks about the folder of Minsky's own package", async () => {
+    const manifest = (await Bun.file(join(CODE_ROOT, "package.json")).json()) as { name: string };
+    expect(manifest.name).toBe(MINSKY_PACKAGE_NAME);
+    expect(codeCheckoutNotInstalled(ROOT, files(uninstalled))).toBe(true);
+    // A bundled command line runs from a folder of some other package, or of none.
+    const other = JSON.stringify({ name: "made-up", dependencies: { "made-up-package": "1.0.0" } });
+    expect(codeCheckoutNotInstalled(ROOT, files({ "package.json": other }))).toBe(false);
+    expect(codeCheckoutNotInstalled(ROOT, files({}))).toBe(false);
+  });
+
+  test.each<[string, string, boolean]>([
+    ["a changed rule source", " M .minsky/rules/made-up.mdc\0", true],
+    ["a new skill source", "?? .minsky/skills/made-up/skill.ts\0", true],
+    ["only other changes", " M mine.ts\0 M .minsky/config.yaml\0", false],
+  ])("a session operation with %s says whether the outputs match", async (_n, status, said) => {
+    const { start } = scripted(ENDED, [status]);
+    const outcome = await compileCheckout(ROOT, { start, files: files(uninstalled) });
+    expect(outcome.warning?.includes(UNCOMPILED_SOURCES_CHANGED)).toBe(said);
+    expect(outcome.warning).toContain("may be out of date");
+    expect(outcome.status).toBe("skipped");
   });
 
   test("a session operation skips its compile and shows why", async () => {

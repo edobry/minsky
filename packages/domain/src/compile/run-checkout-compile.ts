@@ -344,8 +344,37 @@ function compileResultOf(
 }
 
 export const PACKAGES_NOT_INSTALLED =
-  "Packages are not installed in this checkout, so nothing was compiled. " +
-  "Run `bun install` there first; it compiles when it is done.";
+  "Packages are not installed in this checkout, so nothing was compiled, and the rules, skills, " +
+  "agents and hooks in it may be out of date. Run `bun install` there first; it compiles when " +
+  "it is done.";
+
+/** What a session operation adds where the sources themselves carry uncommitted changes. */
+export const UNCOMPILED_SOURCES_CHANGED =
+  "Sources under .minsky/ have uncommitted changes: the generated files do not match them.";
+
+const COMPILE_SOURCE_PATH = /^\.minsky\/(rules|skills|agents|hooks)\//;
+
+/** The checkout that this code runs from, which is not always the project being compiled. */
+export const CODE_ROOT = join(import.meta.dir, "..", "..", "..", "..");
+
+/**
+ * `packagesNotInstalled` for the checkout the running command line is in, for the commands that
+ * compile in their own process. Only for Minsky's own package: a bundled command line runs from a
+ * folder that says nothing about an install.
+ */
+export function codeCheckoutNotInstalled(
+  root: string = CODE_ROOT,
+  files: CheckoutFiles = realFiles
+): boolean {
+  try {
+    const manifest: unknown = JSON.parse(files.read(join(root, "package.json")));
+    if ((manifest as { name?: unknown } | null)?.name !== MINSKY_PACKAGE_NAME) return false;
+  } catch {
+    // intentional-swallow: without a manifest this is not a checkout that lacks an install.
+    return false;
+  }
+  return packagesNotInstalled(root, files);
+}
 
 /**
  * Whether `root` declares packages and has no `node_modules` folder, in itself or above. That is
@@ -623,7 +652,9 @@ export async function compileCheckout(
     const limitMs = options.limitMs ?? SESSION_COMPILE_LIMIT_MS;
     const result = await startCompileOutputs(root, limitMs, start, options.reports, files);
     if (result.notInstalled) {
-      return { status: "skipped", reason: result.detail, warning: result.detail };
+      const edited = [...(baseline?.keys() ?? [])].some((path) => COMPILE_SOURCE_PATH.test(path));
+      const warning = edited ? `${result.detail}\n${UNCOMPILED_SOURCES_CHANGED}` : result.detail;
+      return { status: "skipped", reason: result.detail, warning };
     }
     if (!result.ok) return { status: "failed", warning: compileWarning(result.detail) };
     const leftOut = result.skipped

@@ -120,12 +120,14 @@
       "version": "0.1.0",
       "dependencies": {
         "@minsky/shared": "workspace:*",
+        "@modelcontextprotocol/server": "2.0.0",
         "@supabase/storage-js": "^2.110.1",
         "gray-matter": "4.0.3",
         "js-yaml": "3.14.1",
         "libpg-query": "18.3.0",
         "tsyringe": "4.10.0",
         "yaml": "2.8.0",
+        "zod": "4.3.6",
       },
       "devDependencies": {
         "@peculiar/x509": "1.14.3",
@@ -134,6 +136,9 @@
     "packages/shared": {
       "name": "@minsky/shared",
       "version": "0.1.0",
+      "dependencies": {
+        "winston": "3.17.0",
+      },
     },
     "services/cockpit": {
       "name": "@minsky/cockpit-preview",

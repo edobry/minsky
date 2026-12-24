@@ -305,9 +305,10 @@ skip these hooks. The code is `src/hooks/compile-after-move.ts`.
 
 In a checkout with no packages installed, meaning no `node_modules` folder there or above it,
 nothing is compiled. This covers a new worktree or clone before its first `bun install`. The git
-hooks and the session operations say to run `bun install` and carry on, in CI too: the generated
-files are the committed ones, and the install compiles. `bun run src/cli.ts compile` typed there
-stops with the same message and exits 1. The reason: without an install, Bun fetches packages from
+hooks and the session operations say to run `bun install` and carry on, in CI too, and the install
+compiles. Until then the generated files are the ones the checkout holds: a session operation says
+so more strongly where sources under `.minsky/` have uncommitted changes. `compile` and
+`rules compile` typed there stop with the same message and exit with an error. The reason: without an install, Bun fetches packages from
 the network while it runs, and the versions it takes need not be the ones `bun.lock` gives, so the
 compile could write different text.
 
