@@ -146,6 +146,10 @@ describe("mt#6403 — a sed or awk script is not a file path", () => {
     // The shell closes the quote and adds a newline, so `r` is a command.
     "sed '1a x'$'\\n''r /srv/app/.env' README.md",
     "sed '#'$'\\n''r /srv/app/.env' README.md",
+    // A shell variable can hold that newline.
+    'sed "1a x${NL}r /srv/app/.env" README.md',
+    'sed "1a x$NL r /srv/app/.env" README.md',
+    'sed "#${NL}r /srv/app/.env" README.md',
     `awk 'NR<=5 {print | "cat /srv/app/.env"}'`,
     `awk '1 || 1 {"cat /srv/app/.env" |& x}'`,
     "awk <1 '{print}' /srv/app/.env",

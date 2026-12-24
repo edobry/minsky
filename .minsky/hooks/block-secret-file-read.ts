@@ -526,11 +526,11 @@ function endOfSedAddress(script: string, from: number): number {
 }
 
 /**
- * The shell can close the quote and go on (`'1a x'$'\n''r f'`), which would put
- * a command inside text that is passed over unread. Such a quoting is not passed
- * over.
+ * The shell can close the quote and go on (`'1a x'$'\n''r f'`), or expand a
+ * variable that holds a newline (`"1a x${NL}r f"`), which would put a command
+ * inside text that is passed over unread. Such text is not passed over.
  */
-const isOneQuotedWord = (text: string): boolean => !/'|"[$"]/.test(text);
+const isLiteralText = (text: string): boolean => !/'|"[$"]|\$[\w{@*#?!$-]/.test(text);
 
 /**
  * Does every command of this sed script read no file and run nothing? `r`, `R`,
@@ -546,7 +546,7 @@ function isFileFreeSedScript(script: string): boolean {
   const passOver = (pattern: RegExp): boolean => {
     const from = i;
     i = skip(i, pattern);
-    return isOneQuotedWord(script.slice(from, i));
+    return isLiteralText(script.slice(from, i));
   };
   while ((i = skip(i, /^[\s;}]*/)) < script.length) {
     if (script.charAt(i) === "#") {

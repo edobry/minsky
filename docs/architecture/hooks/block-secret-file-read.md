@@ -43,8 +43,8 @@ Narrowings:
 - A script is **still matched** when the guard cannot tell that:
   - `sed`: `r`, `R`, `w`, `W`, `e`, the `w` or `e` flag of `s`, a regex with its delimiter inside
     brackets, or a command the guard does not know. It knows addresses, braces, comments, labels
-    and `s y a i c b t T p P d D g G h H n N x l q Q z =`. A `'`, `"$` or `""` inside the text of
-    `a`, `i`, `c`, a label or a comment also counts.
+    and `s y a i c b t T p P d D g G h H n N x l q Q z =`. A shell variable, `'`, `"$` or `""`
+    inside the text of `a`, `i`, `c`, a label or a comment also counts.
   - `awk`: `getline`, `system`, `ARGV`, `ARGC`, `@`, a single `|`, a `<` other than `<=` or `<`
     before a bare number, a leading redirect, or a word the shell may expand, such as `{a,b}`.
   - Either: a backtick or `$(` (`awk`'s `$(NF)` and `$(NF-1)` excepted), and any script after an
