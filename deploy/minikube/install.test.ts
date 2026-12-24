@@ -326,6 +326,7 @@ describe("the private folder", () => {
       "jobs",
       "backup-alarm",
       "gitops-alarm",
+      "disk-alarm",
       "deploy",
     ];
     const read = (name: string) => Bun.file(`${import.meta.dir}/${name}.ts`).text();
