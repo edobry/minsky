@@ -9,13 +9,18 @@ import { expandTilde } from "@minsky/shared/paths";
 
 export const MORPH_DEFAULT_BASE_URL = "https://api.morphllm.com/v1";
 
+/** Settings that hold the key itself, in the order they are tried. */
+const INLINE_KEY_SETTINGS = ["apiKey", "api_key"] as const;
+/** Settings that name a file holding the key, tried after the inline ones. */
+const KEY_FILE_SETTINGS = ["apiKeyFile", "api_key_file"] as const;
+
+/** Every `ai.providers.<id>` setting `resolveProviderKey` takes a key from. */
+export const PROVIDER_KEY_SETTING_NAMES = [...INLINE_KEY_SETTINGS, ...KEY_FILE_SETTINGS] as const;
+
 /** The `ai.providers.<id>` settings that decide a provider's key. */
-export interface ProviderKeySettings {
-  apiKey?: unknown;
-  api_key?: unknown;
-  apiKeyFile?: unknown;
-  api_key_file?: unknown;
-}
+export type ProviderKeySettings = Partial<
+  Record<(typeof PROVIDER_KEY_SETTING_NAMES)[number], unknown>
+>;
 
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value.length > 0 ? value : undefined;
@@ -27,10 +32,13 @@ const text = (value: unknown): string | undefined =>
 export function resolveProviderKey(
   settings: ProviderKeySettings | null | undefined
 ): string | undefined {
-  const inline = text(settings?.apiKey) ?? text(settings?.api_key);
+  const firstOf = (names: readonly (keyof ProviderKeySettings)[]): string | undefined =>
+    names.map((name) => text(settings?.[name])).find((value) => value !== undefined);
+
+  const inline = firstOf(INLINE_KEY_SETTINGS);
   if (inline) return inline;
 
-  const file = text(settings?.apiKeyFile) ?? text(settings?.api_key_file);
+  const file = firstOf(KEY_FILE_SETTINGS);
   if (!file) return undefined;
   try {
     return text(String(readFileSync(expandTilde(file), "utf8")).trim());
