@@ -1,3 +1,4 @@
+import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import { createServer } from "http";
@@ -1616,6 +1617,13 @@ export function createStartCommand(
         // `src/cli.ts` so all checkpoint `t=` values are relative to the
         // SAME baseline (set at cli.ts module load).
         profileCheckpoint("action_entry");
+
+        // TRIAL, taken out before merge: the CI job must turn red on this call.
+        try {
+          execFileSync("kubectl", ["version", "--client"], { timeout: 5_000, stdio: "ignore" });
+        } catch {
+          // intentional-swallow: the trial shows that the job is red all the same
+        }
 
         // mt#2464: this subcommand is a long-running SERVER, not a one-shot
         // command, so undo the CLI entry point's blanket declaration. Without
