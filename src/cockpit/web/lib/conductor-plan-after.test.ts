@@ -35,8 +35,10 @@ function openOverlap() {
 describe("overlapping ranges, one of them open", () => {
   test("no run-out is promised for a week that may renew first", () => {
     const { now, read } = openOverlap();
+    // Fable's own range is closed and after its target, so its gap is said even though the
+    // other week's range is open. Was "That is planned." before the gap was said in overlaps.
     expect(view(read, now).sub).toBe(
-      "That is planned. The week is used up not before today at 4:49 AM; which of the two comes first can't be told. At the slow pace the week renews first; if it is used up, nothing can work until it renews Tuesday at 2:00 AM."
+      "The plan sets that for 12:30 AM; at this pace it comes 4 h to 9 h 23 min later. The week is used up not before today at 4:49 AM; which of the two comes first can't be told. At the slow pace the week renews first; if it is used up, nothing can work until it renews Tuesday at 2:00 AM."
     );
   });
 });
@@ -125,6 +127,40 @@ describe("a run-out that the plan aims at, against the plan's time", () => {
   });
 });
 
+describe("a run-out the plan aims at, when the two weeks' ranges overlap", () => {
+  const BOTH = (when: string) =>
+    `Fable runs out ${when}: both run out in these times, and which comes first can't be told. After the week is used up, nothing can work until it renews Tuesday at 2:00 AM.`;
+  const NUMBERS = "83% of the week is used; the plan expects 71% by now.";
+  const subOf = (read: PaceRead) => view(read, BEFORE.now).sub;
+  const before = rangeFixtures["overlap-before-target"].read;
+
+  test("a range wholly before the time says how much earlier, with the overlap text kept", () => {
+    expect(subOf(before)).toBe(
+      `The plan sets that for 12:00 PM; at this pace it comes 1 h 56 min to 2 h 52 min earlier. ${BOTH("today between 9:40 AM and 11:40 AM")} ${NUMBERS}`
+    );
+  });
+
+  test("a range around the time says only that it is planned", () => {
+    expect(subOf(rangeFixtures["overlap-around-target"].read)).toBe(
+      `That is planned. ${BOTH("today between 10:40 AM and 1:20 PM")} ${NUMBERS}`
+    );
+  });
+
+  test("an open range of the named level says only that it is planned", () => {
+    expect(subOf(rangeFixtures["overlap-open-range"].read)).toStartWith(
+      "That is planned. Fable runs out today between 9:40 AM and 11:40 AM; which of the two"
+    );
+  });
+
+  test("a target on the other level only is not compared", () => {
+    if (!("targets" in before.plan)) throw new Error("fixture");
+    const targets = [{ level: "fable-week" as const, percent: 100, at: at(2, 12) }];
+    expect(subOf({ ...before, plan: { ...before.plan, targets } })).toStartWith(
+      "The plan does not set that. Fable runs out"
+    );
+  });
+});
+
 describe("who works, when the roster is not part of the plan", () => {
   const working = (read: PaceRead) =>
     view(read, BEFORE.now).rows.find((row) => row.label === "Working")?.line.text;
@@ -151,7 +187,10 @@ describe("overlapping ranges while a reset is due", () => {
   test("that it is due is still said", () => {
     const { now, read } = rangeFixtures["ranges-overlap"];
     const reset = { ...fixtures.resetnow.read.reset };
-    expect(view({ ...read, reset }, now).sub).toStartWith("That is planned. The reset is due now.");
+    // The first sentence was "That is planned." before the gap was said in overlaps.
+    expect(view({ ...read, reset }, now).sub).toStartWith(
+      "The plan sets that for 12:30 AM; at this pace it comes 4 h to 9 h 23 min later. The reset is due now."
+    );
   });
 });
 

@@ -271,6 +271,19 @@ function workingLine(read: PaceRead, clock: Clock): Line {
 
 const PLAN_STATES = { active: "", replaced: ", replaced", ended: ", ended" } as const;
 
+/** The plans so far; entries that would read alike but for their state also say when recorded. */
+function plansSoFar(read: PaceRead, clock: Clock): PlanView["plans"] {
+  const entries = read.recentPlans.map(({ name, setBy, chosenAt, recordedAt, state }) => {
+    const chosen = `${setBy}, ${momentLong(chosenAt, clock)}`;
+    return { name, chosen, recordedAt, state, key: JSON.stringify([name, chosen]) };
+  });
+  return entries.map(({ name, chosen, recordedAt, state, key }) => {
+    const alike = entries.filter((entry) => entry.key === key).length > 1;
+    const recorded = alike ? `, recorded ${momentLong(recordedAt, clock)}` : "";
+    return { name, text: `${chosen}${recorded}${PLAN_STATES[state]}` };
+  });
+}
+
 function viewOfRead(read: PaceRead, clock: Clock): PlanView {
   const point = verdictPoint(read);
   const last = lastReadAt(read);
@@ -295,10 +308,7 @@ function viewOfRead(read: PaceRead, clock: Clock): PlanView {
       name: LEVEL_NAMES[id],
       text: levelText(read, id, clock),
     })),
-    plans: read.recentPlans.map((plan) => ({
-      name: plan.name,
-      text: `${plan.setBy}, ${momentLong(plan.chosenAt, clock)}${PLAN_STATES[plan.state]}`,
-    })),
+    plans: plansSoFar(read, clock),
     plansNote: isUnread(read, "recentPlans") ? UNKNOWN_PART : "None recorded.",
     planIsSet: planIsSet(read),
     point,

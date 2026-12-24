@@ -578,9 +578,9 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
 - **Forecast times** are ranges. A range whose slow end does not come before
   the level renews is written "not before" its earliest time. The page says
   which week level runs out first only when its range ends before the other's
-  begins. When the plan aims to have that level used up by a time, and the
-  whole range lies before or after it, the verdict says how much earlier or
-  later.
+  begins. When the plan aims to have the level the verdict names used up by a
+  time, and that level's whole range lies before or after it, the verdict says
+  how much earlier or later, also when the two weeks' ranges overlap.
 
 ## Promotions and reset grants
 
