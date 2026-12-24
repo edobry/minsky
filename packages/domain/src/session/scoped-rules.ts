@@ -14,11 +14,14 @@ import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import matter from "gray-matter";
 import { readTextFileSync } from "@minsky/shared/fs";
+import { MANUAL_COMPILE_COMMAND, isMinskySourceCheckout } from "../compile/run-checkout-compile";
 import { parseGlobsField } from "../rules/glob-matcher";
 
 export const SCOPED_RULES_HEADER = "## Scoped Rules";
 
 const RULES_DIR = ".claude/rules";
+/** Where the rules are written by hand; the compile generates `RULES_DIR` from it. */
+export const RULE_SOURCES_DIR = ".minsky/rules";
 const NESTED_GUIDE = "CLAUDE.md";
 
 /** Filesystem access for scoped rules. Tests inject an in-memory one. */
@@ -31,6 +34,13 @@ export interface ScopedRuleLoader {
   /** Raw text of one rule file. Throws when it cannot be read. */
   readRuleFile(sessionDir: string, name: string): string;
   fileExists(sessionDir: string, relativePath: string): boolean;
+  /**
+   * Whether an absent rules folder is one the workspace's compile would generate: the workspace
+   * has rule sources and is a checkout where `bun run src/cli.ts compile` exists. Asked only when
+   * the folder is absent. Without it, an absent folder means "this project has no rules", as in a
+   * project that never had any.
+   */
+  rulesAreGenerated?(sessionDir: string): boolean;
 }
 
 /** The filesystem calls the loader makes. */
@@ -40,8 +50,15 @@ export interface ScopedRuleFs {
   readTextFileSync(path: string): string;
 }
 
-export function createScopedRuleLoader(fs: ScopedRuleFs): ScopedRuleLoader {
+export function createScopedRuleLoader(
+  fs: ScopedRuleFs,
+  /** Whether the compile command exists in the workspace. Without it nothing counts as generated. */
+  isSourceCheckout: (sessionDir: string) => boolean = () => false
+): ScopedRuleLoader {
   return {
+    rulesAreGenerated(sessionDir) {
+      return fs.existsSync(join(sessionDir, RULE_SOURCES_DIR)) && isSourceCheckout(sessionDir);
+    },
     listRuleFiles(sessionDir) {
       const dir = join(sessionDir, RULES_DIR);
       if (!fs.existsSync(dir)) return null;
@@ -59,11 +76,30 @@ export function createScopedRuleLoader(fs: ScopedRuleFs): ScopedRuleLoader {
   };
 }
 
-export const defaultScopedRuleLoader = createScopedRuleLoader({
-  existsSync,
-  readdirSync: (path) => readdirSync(path),
-  readTextFileSync,
-});
+export const defaultScopedRuleLoader = createScopedRuleLoader(
+  {
+    existsSync,
+    readdirSync: (path) => readdirSync(path),
+    readTextFileSync,
+  },
+  (sessionDir) => isMinskySourceCheckout(sessionDir)
+);
+
+/**
+ * The prompt section for a workspace whose rules folder is not there and would be generated: the
+ * worker is told so and what to run, where an empty section would read as "no rule applies".
+ */
+function rulesNotGeneratedSection(readOnly: boolean): string {
+  const verb = readOnly ? "reviewing" : "editing";
+  return (
+    `\n${SCOPED_RULES_HEADER}\n\n` +
+    `The rules tied to files could not be listed: \`${RULES_DIR}/\` is not in this workspace. ` +
+    `It is generated from \`${RULE_SOURCES_DIR}/\`. Run \`${MANUAL_COMPILE_COMMAND}\` in the ` +
+    `workspace, then check \`${RULES_DIR}/\` by hand for rules whose \`paths\` match each file, ` +
+    `before ${verb} it. Minsky's file tools start that compile by themselves at the first file ` +
+    `they read there and say so in their answer; the shell and \`session_exec\` do not.`
+  );
+}
 
 export interface ScopedRules {
   /** Workspace-relative rule files whose `paths` match a scope file. */
@@ -153,7 +189,15 @@ export function renderScopedRulesSection(
 ): string {
   const hasScope = scope !== undefined && scope.length > 0;
   const found = findScopedRules(sessionDir, scope ?? [], loader);
-  if (found === null) return "";
+  if (found === null) {
+    let generated = false;
+    try {
+      generated = loader.rulesAreGenerated?.(sessionDir) === true;
+    } catch {
+      // intentional-swallow: a workspace that cannot be read is treated as one without rules
+    }
+    return generated ? rulesNotGeneratedSection(readOnly) : "";
+  }
 
   const verb = readOnly ? "reviewing" : "editing";
   const parts = [

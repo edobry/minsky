@@ -19,7 +19,19 @@ import { createRenewalSignals, type RenewedAt } from "./scoped-rule-renewal";
 import { createFileShownStore } from "./scoped-rule-shown-store";
 
 export { createFileShownStore, createMemoryShownStore } from "./scoped-rule-shown-store";
-import { defaultScopedRuleLoader, toWorkspacePath, type ScopedRuleLoader } from "./scoped-rules";
+import {
+  MANUAL_COMPILE_COMMAND,
+  SESSION_COMPILE_LIMIT_MS,
+  describeSkippedSource,
+  startCompileOutputs,
+  type CompileResult,
+} from "../compile/run-checkout-compile";
+import {
+  RULE_SOURCES_DIR,
+  defaultScopedRuleLoader,
+  toWorkspacePath,
+  type ScopedRuleLoader,
+} from "./scoped-rules";
 
 /** The tools whose answers carry rules. Registered names, as the server matches them. */
 export const SCOPED_RULE_READ_TOOL = "session.read_file";
@@ -82,6 +94,27 @@ const BLOCK_NOTE =
 const OMITTED_NOTE =
   "Not shown in full. Read it with session_read_file at this path before changing a matching file.";
 
+/**
+ * How long after a failed attempt to generate a workspace's rules folder the next one starts.
+ * The length of the compile's own limit, so a workspace whose compile fails costs at most one
+ * compile process per minute however many files are read there. A compile of this repository
+ * took 0.75 seconds when that limit was set.
+ */
+export const SCOPED_RULE_GENERATE_RETRY_MS = SESSION_COMPILE_LIMIT_MS;
+/** How much of a failed compile's report an answer carries. */
+const FAILURE_DETAIL_MAX_CHARS = 600;
+
+const NOT_LOADED =
+  `The rules tied to this file could not be loaded: ${RULES_DIR}/ is not in this workspace. ` +
+  `It is generated from ${RULE_SOURCES_DIR}/.`;
+const GENERATING_NOTE =
+  `${NOT_LOADED} Minsky has started generating it (${MANUAL_COMPILE_COMMAND}). ` +
+  "Read the file again for its rules before you change it.";
+const failedNote = (detail: string) =>
+  `${NOT_LOADED} Generating it failed: ${detail.slice(0, FAILURE_DETAIL_MAX_CHARS)}\n` +
+  `Run in the workspace: ${MANUAL_COMPILE_COMMAND}. Until then, read the rules under ` +
+  `${RULE_SOURCES_DIR}/ whose globs match the file before you change it.`;
+
 export type ShownLevel = "pointer" | "full";
 export type ShownEntries = Record<string, { at: number; level: ShownLevel }>;
 
@@ -129,10 +162,20 @@ export interface ScopedRuleDeliveryDeps {
   disabled: () => boolean;
   /** When the conversation was last condensed; 0 when unknown. */
   renewedAt?: RenewedAt;
+  /**
+   * Generates the workspace's files from `.minsky/` without blocking. Started when the rules
+   * folder is absent and the loader says it would be generated; at most one at a time per
+   * workspace, and after a failure not before `SCOPED_RULE_GENERATE_RETRY_MS`. Without it an
+   * absent folder delivers nothing, as in a project without rules.
+   */
+  generateRules?: (sessionDir: string) => Promise<CompileResult>;
 }
 
 export interface ScopedRuleDelivery {
-  /** The rules to add to this answer, or `null`. Never throws. */
+  /**
+   * The rules to add to this answer, or `null`. A block with no rules says in its `note` that
+   * the rules could not be loaded and why. Never throws.
+   */
   deliver(request: ScopedRuleRequest): ScopedRulesBlock | null;
   /**
    * A worker is about to start in this workspace: whatever was shown there is
@@ -215,12 +258,70 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
     return Math.max(workerStart, Number.isFinite(signal) ? signal : 0);
   }
 
-  function loadRules(sessionDir: string): LoadedRule[] {
+  /**
+   * A workspace whose rules folder is being generated, or could not be. Kept apart from `cache`:
+   * a folder that is not there, or an attempt that failed, is never remembered as "no rules".
+   */
+  const attempts = new Map<string, { running: boolean; failedAt?: number; detail?: string }>();
+
+  function startGenerating(sessionDir: string, generate: (dir: string) => Promise<CompileResult>) {
+    attempts.set(sessionDir, { running: true });
+    const failed = (detail: string) =>
+      attempts.set(sessionDir, { running: false, failedAt: deps.now(), detail });
+    const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+    let compile: Promise<CompileResult>;
+    try {
+      compile = generate(sessionDir);
+    } catch (error) {
+      // intentional-swallow: said in the answer, and tried again after the retry time
+      failed(reasonOf(error));
+      return;
+    }
+    compile
+      .then((result) => {
+        if (!result.ok) return failed(result.detail || "the compile reported no reason");
+        // A compile that ended well and left no folder would otherwise be started on every read.
+        if (deps.loader.listRuleFiles(sessionDir) === null) {
+          const leftOut = (result.skipped ?? []).map(describeSkippedSource).join("; ");
+          return failed(
+            `the compile ended without an error and ${RULES_DIR}/ is still not there` +
+              `${leftOut ? `; it left out: ${leftOut}` : ""}`
+          );
+        }
+        attempts.delete(sessionDir);
+      })
+      .catch((error: unknown) => failed(reasonOf(error)));
+  }
+
+  /** What an answer says while the rules folder is absent; `null` where none is expected. */
+  function absentFolderBlock(sessionDir: string): ScopedRulesBlock | null {
+    const generate = deps.generateRules;
+    if (!generate || deps.loader.rulesAreGenerated?.(sessionDir) !== true) return null;
+    const attempt = attempts.get(sessionDir);
+    if (attempt?.running) return { note: GENERATING_NOTE, rules: [] };
+    if (
+      attempt?.failedAt !== undefined &&
+      deps.now() - attempt.failedAt < SCOPED_RULE_GENERATE_RETRY_MS
+    ) {
+      return { note: failedNote(attempt.detail ?? ""), rules: [] };
+    }
+    startGenerating(sessionDir, generate);
+    const started = attempts.get(sessionDir);
+    return {
+      note: started?.running === false ? failedNote(started.detail ?? "") : GENERATING_NOTE,
+      rules: [],
+    };
+  }
+
+  /** The workspace's rules, or `null` when its rules folder is absent. */
+  function loadRules(sessionDir: string): LoadedRule[] | null {
     const cached = cache.get(sessionDir);
     if (cached && deps.now() - cached.at < RULE_CACHE_MS) return cached.rules;
 
+    const names = deps.loader.listRuleFiles(sessionDir);
+    if (names === null) return null;
     const rules: LoadedRule[] = [];
-    for (const file of deps.loader.listRuleFiles(sessionDir) ?? []) {
+    for (const file of names) {
       try {
         // The options object turns off gray-matter's content cache (see scoped-rules.ts).
         const parsed = matter(deps.loader.readRuleFile(sessionDir, file), {});
@@ -252,7 +353,9 @@ export function createScopedRuleDelivery(deps: ScopedRuleDeliveryDeps): ScopedRu
       .filter((file): file is string => file !== null);
     if (files.length === 0) return null;
 
-    const matching = loadRules(sessionDir).filter((rule) =>
+    const loaded = loadRules(sessionDir);
+    if (loaded === null) return absentFolderBlock(sessionDir);
+    const matching = loaded.filter((rule) =>
       files.some((file) => rule.globs.some((glob) => glob.match(file)))
     );
     if (matching.length === 0) return null;
@@ -338,6 +441,7 @@ export function defaultScopedRuleDelivery(): ScopedRuleDelivery {
     now: Date.now,
     disabled: () => scopedRuleDeliveryDisabled(),
     renewedAt: createRenewalSignals(),
+    generateRules: (sessionDir) => startCompileOutputs(sessionDir, SESSION_COMPILE_LIMIT_MS),
   });
   return shared;
 }
