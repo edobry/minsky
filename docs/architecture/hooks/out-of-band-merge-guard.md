@@ -4,7 +4,7 @@
 > for this hook/guard. The compiled rule corpus carries only a terse index entry; this file is the
 > durable detail.
 
-A PreToolUse hook on `mcp__minsky__session_pr_merge` and on `Bash`/`session_exec` (when the
+A PreToolUse hook on `mcp__minsky__session_pr_merge` and on every tool that runs a shell command (when the
 command invokes `gh api PUT /pulls/N/merge`) blocks a merge when the PR body documents a
 coupled out-of-band coordination step. The failure mode: a PR merged with a documented
 "out-of-band" Railway service-config flip that is never executed leaves the codebase + Railway

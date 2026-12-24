@@ -47,7 +47,13 @@ import { execSync } from "child_process";
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { sessionWorkspaceDir } from "./merge-gate-task-resolution";
-import { readInput, writeOutput, findRepoRoot, deriveHookRepoRoot } from "./types";
+import {
+  readInput,
+  writeOutput,
+  findRepoRoot,
+  deriveHookRepoRoot,
+  commandStartDirectory,
+} from "./types";
 import type { ToolHookInput } from "./types";
 import { recordFireLogEntry, classifyOverride } from "./fire-log";
 import { recordGuardDenial } from "./two-strikes-record";
@@ -1319,6 +1325,8 @@ if (import.meta.main) {
   const input = await readInput<ToolHookInput>();
   const command = (input.tool_input.command as string) ?? "";
   const context = toolContextFromName(input.tool_name);
+  // Not `input.cwd`: a terminal tab need not stand where the harness's shell does.
+  const startDirectory = commandStartDirectory(input);
 
   const parsedCommands = parseCommands(command);
 
@@ -1401,12 +1409,12 @@ if (import.meta.main) {
     classifiedPath: string | undefined;
   } => {
     if (context !== "bash") return { scope: "session", classifiedPath: undefined };
-    const cdTarget = resolveLeadingCdTarget(command, input.cwd);
+    const cdTarget = resolveLeadingCdTarget(command, startDirectory);
     if (cdTarget !== null) {
       return { scope: classifyRepoScope(cdTarget), classifiedPath: cdTarget };
     }
     if (commandMayRelocateCwd(command)) return { scope: "session", classifiedPath: undefined };
-    return { scope: classifyRepoScope(input.cwd), classifiedPath: input.cwd };
+    return { scope: classifyRepoScope(startDirectory), classifiedPath: startDirectory };
   })();
 
   for (const parsed of parsedCommands) {
@@ -1421,7 +1429,7 @@ if (import.meta.main) {
       baseDir: resolveQueryBaseDir(
         command,
         context,
-        input.cwd,
+        startDirectory,
         typeof sessionId === "string" ? sessionId : undefined
       ),
       read: readQueryFileHead,

@@ -367,7 +367,7 @@ ENTRIES are written in per-family modules, and `registry.ts` composes them with 
 | ------------------------------------- | ------------------------- | ---------------------------------------------------------------------------------- |
 | `registry-task-create-guards.ts`      | `TASK_CREATE_GUARDS`      | a task being minted (`tasks_create`)                                               |
 | `registry-pr-create-guards.ts`        | `PR_CREATE_GUARDS`        | the agent writing its work out (commit / PR create / PR edit)                      |
-| `registry-command-string-guards.ts`   | `COMMAND_STRING_GUARDS`   | a structured command string (`Bash` / `mcp__minsky__session_exec`)                 |
+| `registry-command-string-guards.ts`   | `COMMAND_STRING_GUARDS`   | a structured command string (every tool in `SHELL_COMMAND_TOOL_NAMES`)             |
 | `registry-delegation-guards.ts`       | `DELEGATION_GUARDS`       | work handed outward — to a subagent (`Agent`) or the principal (`AskUserQuestion`) |
 | `registry-prompt-injection-guards.ts` | `PROMPT_INJECTION_GUARDS` | `UserPromptSubmit` guards that read the world and inject context                   |
 | `registry-prompt-scan-guards.ts`      | `PROMPT_SCAN_GUARDS`      | `UserPromptSubmit` guards that read the agent's just-completed turn                |

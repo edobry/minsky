@@ -79,7 +79,7 @@
 // @see .minsky/hooks/check-guessed-session-path.ts — PreToolUse deny template
 // @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md — D1/D2
 
-import { collectStrings, readInput } from "./types";
+import { collectStrings, commandStartDirectory, readInput } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -2025,8 +2025,7 @@ export function findForCall(input: ToolHookInput): SecretReadHit[] {
       ? [{ segment: path, reader: "Read", path, kind: "file-read" }]
       : [];
   }
-  // Only `Bash` runs where the hook's `cwd` says; `session_exec` runs in a workspace.
-  return findInToolInput(toolInput, input.tool_name === "Bash" ? input.cwd : "");
+  return findInToolInput(toolInput, commandStartDirectory(input) ?? "");
 }
 
 /**

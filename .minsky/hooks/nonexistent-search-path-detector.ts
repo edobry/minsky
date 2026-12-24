@@ -63,7 +63,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve, sep } from "node:path";
-import { CANARY_MODE_ENV } from "./types";
+import { CANARY_MODE_ENV, TERMINAL_COMMAND_TOOL, commandStartDirectory } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
@@ -661,11 +661,15 @@ export async function run(
   if (!command) return null;
 
   // `session_exec` runs in the session workspace, resolved through an async domain call this guard
-  // deliberately does not make. Its ABSOLUTE path arguments are still checked.
-  const relativeBaseKnown = input.tool_name !== SESSION_EXEC_TOOL;
+  // deliberately does not make, and a reused terminal tab can be anywhere. Their ABSOLUTE path
+  // arguments are still checked.
+  const startDirectory = commandStartDirectory(input);
+  const relativeBaseKnown =
+    input.tool_name !== SESSION_EXEC_TOOL &&
+    (input.tool_name !== TERMINAL_COMMAND_TOOL || startDirectory !== undefined);
 
   const result = scanCommand(command, {
-    cwd: typeof input.cwd === "string" ? input.cwd : null,
+    cwd: startDirectory ?? (typeof input.cwd === "string" ? input.cwd : null),
     relativeBaseKnown,
   });
 

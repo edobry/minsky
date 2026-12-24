@@ -91,7 +91,7 @@
 // @see .minsky/hooks/enumeration-scope-check.ts — the sibling at `pr` (scope, not existence)
 // @see scripts/replay-gate-walk-provenance.ts — the SC8 measurement
 
-import { findRepoRoot, readInput } from "./types";
+import { findRepoRoot, readInput, runsShellCommand } from "./types";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit } from "./merge-gate-fire-log";
@@ -564,7 +564,7 @@ if (import.meta.main) {
     // calibration record, since "not a merge" is not a merge outcome and one
     // record per shell command would bury the signal.
     const toolName = input.tool_name ?? "";
-    if (toolName === "Bash" || toolName === "mcp__minsky__session_exec") {
+    if (runsShellCommand(toolName)) {
       const command = input.tool_input?.["command"];
       if (typeof command !== "string" || bypassMergePrNumber(command) === null) {
         exitWith("allow");

@@ -1727,8 +1727,45 @@ export function collectStrings(toolInput: Record<string, unknown>): string[] {
   return out;
 }
 
-/** Tools whose `command` input is a shell command string. */
+/**
+ * Tools whose `command` input is a shell command string, as the transcript readers count them:
+ * their results hold what the command printed. A guard that decides BEFORE a command runs wants
+ * {@link SHELL_COMMAND_TOOL_NAMES} instead.
+ */
 export const COMMAND_TOOL_NAMES = ["Bash", "mcp__minsky__session_exec"] as const;
+
+/** The Claude app's terminal tool: it types `command` into a terminal tab. */
+export const TERMINAL_COMMAND_TOOL = "mcp__terminal__run_in_terminal";
+
+/** Claude Code's watcher: it runs `command`, or opens a socket (`ws`) and has no command. */
+export const MONITOR_TOOL = "Monitor";
+
+/**
+ * Every tool that can run a shell command line, each giving it in `tool_input.command` (mt#6357).
+ * A guard that reads a command registers for all of them; `command-tool-coverage.test.ts` fails on
+ * one that leaves any out. A new such tool is added here.
+ */
+export const SHELL_COMMAND_TOOL_NAMES = [
+  ...COMMAND_TOOL_NAMES,
+  TERMINAL_COMMAND_TOOL,
+  MONITOR_TOOL,
+] as const;
+
+export function runsShellCommand(toolName: string): boolean {
+  return (SHELL_COMMAND_TOOL_NAMES as readonly string[]).includes(toolName);
+}
+
+/**
+ * The directory a command's relative paths start from, or `undefined` when the hook cannot know it.
+ * `Bash` and `Monitor` run in the harness's shell. The terminal tool runs in a tab, which is known
+ * only when the call opens one in an absolute `cwd`. `session_exec` runs in a workspace.
+ */
+export function commandStartDirectory(input: ToolHookInput): string | undefined {
+  if (input.tool_name === "Bash" || input.tool_name === MONITOR_TOOL) return input.cwd;
+  if (input.tool_name !== TERMINAL_COMMAND_TOOL) return undefined;
+  const cwd = input.tool_input?.["cwd"];
+  return typeof cwd === "string" && cwd.startsWith("/") ? cwd : undefined;
+}
 
 /** The line of `content` containing `token` (case-insensitive), capped at 200 chars; "" when absent. */
 export function excerptAround(content: string, token: string): string {

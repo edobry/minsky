@@ -3,7 +3,8 @@
 //
 // ## The family boundary
 //
-// Every guard here registers on `Bash|mcp__minsky__session_exec` and decides
+// Every guard here registers on every tool that runs a shell command
+// (`SHELL_COMMAND_TOOL_NAMES`, mt#6357) and decides
 // from a STRUCTURED COMMAND STRING — the shell command itself, parsed, with no
 // paraphrase axis. That last property is why ADR-024's calibration ladder does
 // not govern any of them: its rungs scope to `UserPromptSubmit` guidance hooks
@@ -55,6 +56,10 @@ import { tmpdir } from "node:os";
 import { posix } from "node:path";
 import type { GuardRegistration } from "./registry";
 import { enforcementEffect, recorderEffect } from "./registry-effects";
+import { SHELL_COMMAND_TOOL_NAMES } from "./types";
+
+/** The terminal tool and `Monitor` included; a guard that leaves one out says why here. */
+const SHELL_MATCHER = SHELL_COMMAND_TOOL_NAMES.join("|");
 
 /**
  * Machine-independent absolute path matching `check-guessed-session-path.ts`'s
@@ -90,7 +95,7 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     effects: [enforcementEffect()],
     tuningOwnership: "invariant",
     event: "PreToolUse",
-    matcher: "Bash|mcp__minsky__session_exec",
+    matcher: SHELL_MATCHER,
     module: () => import("./check-guessed-session-path").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: true,
@@ -134,7 +139,7 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     // before any enforcement posture is considered.
     tuningOwnership: "advisory",
     event: "PreToolUse",
-    matcher: "Bash|mcp__minsky__session_exec",
+    matcher: SHELL_MATCHER,
     module: () => import("./chained-verification-commands-detector").then((m) => ({ run: m.run })),
     // The scan is a pure string parse with no IO — it cannot approach this.
     timeoutMs: 5000,
@@ -170,7 +175,7 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     effects: [recorderEffect()],
     tuningOwnership: "advisory",
     event: "PreToolUse",
-    matcher: "Bash|mcp__minsky__session_exec",
+    matcher: SHELL_MATCHER,
     module: () => import("./truncated-outcome-read-detector").then((m) => ({ run: m.run })),
     renderProbe: () => import("./truncated-outcome-read-detector").then((m) => m.renderWorstCase()),
     timeoutMs: 5000,
@@ -204,7 +209,7 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     // before any enforcement posture is considered.
     tuningOwnership: "advisory",
     event: "PreToolUse",
-    matcher: "Bash|mcp__minsky__session_exec",
+    matcher: SHELL_MATCHER,
     module: () => import("./nonexistent-search-path-detector").then((m) => ({ run: m.run })),
     renderProbe: () =>
       import("./nonexistent-search-path-detector").then((m) => m.renderWorstCase()),
@@ -244,7 +249,7 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     effects: [recorderEffect()],
     tuningOwnership: "advisory",
     event: "PreToolUse",
-    matcher: "Bash|mcp__minsky__session_exec",
+    matcher: SHELL_MATCHER,
     module: () => import("./detect-cli-mcp-substitution").then((m) => ({ run: m.run })),
     renderProbe: () => import("./detect-cli-mcp-substitution").then((m) => m.renderWorstCase()),
     timeoutMs: 5000,
@@ -277,8 +282,7 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     // mt#6054: `Read` too, for the protected config folder and key files.
     // mt#6270: `Grep` too, for a content search of the same files, and Minsky's
     // own two file readers and two searchers, which return content as they do.
-    matcher:
-      "Bash|mcp__minsky__session_exec|Read|Grep|mcp__minsky__session_read_file|mcp__minsky__session_grep_search|mcp__minsky__repo_read_file|mcp__minsky__repo_search",
+    matcher: `${SHELL_MATCHER}|Read|Grep|mcp__minsky__session_read_file|mcp__minsky__session_grep_search|mcp__minsky__repo_read_file|mcp__minsky__repo_search`,
     module: () => import("./block-secret-file-read").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: true,
@@ -326,7 +330,7 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     // documented override on the individual call, not a knob.
     tuningOwnership: "invariant",
     event: "PreToolUse",
-    matcher: "Bash|mcp__minsky__session_exec",
+    matcher: SHELL_MATCHER,
     module: () => import("./block-concurrent-bulk-mutation").then((m) => ({ run: m.run })),
     // Two short-lived subprocess calls (`pgrep`, then `ps` on the matched pids),
     // and only on a command that already matched the pure trigger.
@@ -373,7 +377,7 @@ export const COMMAND_STRING_GUARDS: readonly GuardRegistration[] = [
     // threshold anyone tunes. The escape is the documented per-call override.
     tuningOwnership: "invariant",
     event: "PreToolUse",
-    matcher: "Bash|mcp__minsky__session_exec",
+    matcher: SHELL_MATCHER,
     module: () => import("./block-bulk-process-kill").then((m) => ({ run: m.run })),
     // Pure string decision — no subprocess, no process table.
     timeoutMs: 2000,

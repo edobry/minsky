@@ -43,3 +43,7 @@ real IMPORTERS too — not just its sibling and the two census tests.
 Still true, and narrowed rather than retired: `ROOTS` deliberately still excludes the tree, so the
 pre-PUSH gated runner cannot execute it — run `bun run test:hooks` before pushing a hook change,
 for the residue no edge reaches (mem#1206).
+
+**A guard that reads a shell command registers for every tool in `SHELL_COMMAND_TOOL_NAMES`**
+(`.minsky/hooks/types.ts`), in `GUARD_REGISTRY` and in `.claude/settings.json`;
+`command-tool-coverage.test.ts` fails on one left out, unless it lists the reason.

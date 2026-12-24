@@ -1,10 +1,12 @@
 # block-git-gh-cli
 
-**Event:** PreToolUse · **Tools:** `Bash`, `mcp__minsky__session_exec` · **Decision:** deny
+**Event:** PreToolUse · **Tools:** `Bash`, `mcp__minsky__session_exec`, `mcp__terminal__run_in_terminal`, `Monitor` · **Decision:** deny
 **Source:** `.minsky/hooks/block-git-gh-cli.ts` · **Tests:** `.minsky/hooks/block-git-gh-cli.test.ts`
 
 Denies `git` and `gh` CLI invocations that have a Minsky MCP equivalent, naming the replacement
-in the denial message. It covers both `Bash` and `session_exec`.
+in the denial message. It covers every tool that runs a shell command. The terminal tool and `Monitor` are judged by the
+`Bash` rules. A terminal tab can stand anywhere, so the carve-out for another repository applies to
+that tool only when the call names the `cwd` of a new tab, or starts with a `cd` to a literal path.
 
 ## Why it exists
 

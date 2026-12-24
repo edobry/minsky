@@ -66,7 +66,7 @@
 // @see feedback_verify_ci_fired_on_latest_commit_before_bypass_merging — the
 //      memory this hook makes structural
 
-import { readInput, writeOutput, execSync } from "./types";
+import { readInput, writeOutput, execSync, runsShellCommand } from "./types";
 import type { ToolHookInput } from "./types";
 
 // types.ts's execSync returns this shape but doesn't export the type as named —
@@ -326,7 +326,7 @@ function buildDenial(reason: string): string {
  *     writes a deny decision with reason to stdout via writeOutput.
  */
 export function dispatchBypassCheck(input: BypassDispatchInput): BypassDispatchOutput {
-  if (input.toolName !== "Bash" && input.toolName !== "mcp__minsky__session_exec") {
+  if (!runsShellCommand(input.toolName)) {
     return { kind: "skip" };
   }
   // Subagent context is denied unconditionally by the sibling

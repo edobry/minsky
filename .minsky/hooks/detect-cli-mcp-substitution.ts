@@ -67,7 +67,7 @@
 import * as fs from "fs";
 import * as path from "path";
 
-import { COMMAND_TOOL_NAMES } from "./types";
+import { SHELL_COMMAND_TOOL_NAMES } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { leadingTokenOf, splitPipeline, splitTopLevel } from "./command-shape";
@@ -76,7 +76,7 @@ import { extractToolResultText, TOOL_DENIAL_MARKER } from "./transcript";
 const OVERRIDE_ENV = "MINSKY_ALLOW_CLI_SUBSTITUTION";
 
 /** Tools whose input carries a shell command string. */
-const COMMAND_TOOL_NAME_SET: ReadonlySet<string> = new Set(COMMAND_TOOL_NAMES);
+const COMMAND_TOOL_NAME_SET: ReadonlySet<string> = new Set(SHELL_COMMAND_TOOL_NAMES);
 
 /** Any successful call to one of these means the MCP surface is live — nothing to report. */
 const MCP_TOOL_NAME_PATTERN = /^mcp__minsky__/;

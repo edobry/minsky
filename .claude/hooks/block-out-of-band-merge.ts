@@ -53,7 +53,7 @@
 // @see require-review-before-merge.ts — sibling hook on session_pr_merge (PR-context fetch pattern)
 // @see block-subagent-bypass-merge.ts — sibling hook on Bash gh-api PUT merge (command parsing pattern)
 
-import { readInput, writeOutput, readHostCap, deriveBudgets } from "./types";
+import { readInput, writeOutput, readHostCap, deriveBudgets, runsShellCommand } from "./types";
 import type { ToolHookInput } from "./types";
 import { deriveRepoFromGit, resolvePrBodyFromTask, fetchPrBody } from "./pr-context";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
@@ -539,7 +539,7 @@ if (import.meta.main) {
     }
     prNumber = resolved.prNumber;
     body = resolved.body;
-  } else if (toolName === "Bash" || toolName === "mcp__minsky__session_exec") {
+  } else if (runsShellCommand(toolName)) {
     const extractedPrNumber = named?.prNumber ?? null;
     // If no PR-merge endpoint in the command, this isn't a merge — allow silently.
     if (extractedPrNumber === null) recordAndExit("allow");
