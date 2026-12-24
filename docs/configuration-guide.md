@@ -152,7 +152,9 @@ In a checkout of Minsky's own source, a check that reads a generated file genera
 - **The check before a merge** (`scripts/merge-combination`) compiles in the combined tree, and in
   the tree of the base branch after installing there.
 
-In the two scripts a compile that fails gives a check without a result, never a pass.
+In the two scripts a compile that fails gives a check without a result, never a pass. So does a
+compile that ends without an error and left out a source it could not read (see the next
+section): the scripts read the compile's report, not only its exit code, and name the source.
 
 ### A source the compile cannot read
 

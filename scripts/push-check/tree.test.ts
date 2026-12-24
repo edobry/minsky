@@ -33,6 +33,7 @@ import {
 import { readRecordLines, readRecords, storeIn, type CheckRecord } from "./watch";
 
 const DOMAIN_PACKAGE = "packages/domain/package.json";
+const REPO = join(import.meta.dir, "..", "..");
 
 let folder: string;
 let origin: string;
@@ -209,15 +210,36 @@ describe("packages", () => {
 describe("the files that are compiled from .minsky/", () => {
   const GENERATES = "bun run src/cli.ts compile";
   const files = ["package.json", "bun.lock"];
+  const BROKEN_RULE = { kind: "rule", name: "made-up-rule", reason: "its frontmatter is not YAML" };
   let commands: string[];
+  /** What the fake compile reports as left out, with exit code 0 as the real one. */
+  let leftOut: (typeof BROKEN_RULE)[];
   const exec: Exec = async (command) => {
-    commands.push(command.join(" "));
+    // The compile comes with `env` and the place for its report in front.
+    const reportPath = /^COMPILE_REPORT_FILE=(.+)$/.exec(command[1] ?? "")?.[1];
+    commands.push((reportPath === undefined ? command : command.slice(2)).join(" "));
+    if (reportPath !== undefined) {
+      writeFileSync(reportPath, JSON.stringify({ skippedSources: leftOut }));
+    }
     return { exitCode: 0, stdout: "", stderr: "" };
   };
 
   beforeEach(() => {
     commands = [];
+    leftOut = [];
     write(origin, { "bun.lock": "1", "node_modules/x": "" });
+  });
+
+  test("a compile that exits 0 and left a source out is a check without a result", async () => {
+    leftOut = [BROKEN_RULE];
+    const { problem, installed } = await ensurePackages(exec, origin, files);
+    expect(installed).toBe(true);
+    expect(problem).toContain("left out 1 source(s) that cannot be read");
+    expect(problem).toContain("rule made-up-rule: its frontmatter is not YAML");
+    // The packages were right, and the source is asked about again at the next check.
+    const again = await ensurePackages(exec, origin, files);
+    expect(again).toMatchObject({ installed: false });
+    expect(again.problem).toContain("rule made-up-rule");
   });
 
   test("are written on every check, after the packages, also when those are kept", async () => {
@@ -231,13 +253,13 @@ describe("the files that are compiled from .minsky/", () => {
 
   test("that cannot be written are a check without a result, and the packages stay right", async () => {
     const failing: Exec = async (command, cwd) =>
-      command.join(" ") === GENERATES
-        ? { exitCode: 1, stdout: "", stderr: "a rule source that cannot be compiled" }
+      command.at(-1) === "compile"
+        ? { exitCode: 1, stdout: "", stderr: "the command line does not load" }
         : exec(command, cwd);
     const { problem, installed } = await ensurePackages(failing, origin, files);
     expect(installed).toBe(true);
     expect(problem).toContain("generating the files compiled from .minsky/ failed (exit code 1)");
-    expect(problem).toContain("a rule source that cannot be compiled");
+    expect(problem).toContain("the command line does not load");
     expect(await ensurePackages(exec, origin, files)).toEqual({ findings: [], installed: false });
   });
 
@@ -250,45 +272,62 @@ describe("the files that are compiled from .minsky/", () => {
     expect(commands).toEqual([]);
   });
 
-  test("with real git and a real compile: an ignored file of the commit before is replaced", async () => {
-    // A compile in small: one generated file that git ignores, written from one source.
+  test("with real git and this repository's compile: an ignored file follows the commit, and a rule that broke is said", async () => {
+    // A made-up repository whose command line is this repository's, so the compile is this
+    // code. It writes one file, `CLAUDE.md`, which git ignores there.
+    const rule = (body: string): string =>
+      `---\ndescription: A made-up rule\nalwaysApply: true\n---\n\n# Made-up rule\n\n${body}\n`;
+    const RULE = ".minsky/rules/made-up-rule.mdc";
     write(origin, {
-      ".gitignore": "node_modules\nGENERATED.md\n",
-      "source.txt": "one",
-      "src/cli.ts":
-        'import { readFileSync, writeFileSync } from "fs";\n' +
-        'if (process.argv[2] === "compile") {\n' +
-        '  writeFileSync("GENERATED.md", `from ${readFileSync("source.txt", "utf8")}`);\n' +
-        "}\n",
+      ".gitignore": "node_modules\nCLAUDE.md\n",
+      ".minsky/config.yaml": "compile:\n  targets:\n    - claude.md\n",
+      [RULE]: rule("BODY-ONE"),
+      "src/cli.ts": `import ${JSON.stringify(join(REPO, "src", "cli.ts"))};\n`,
     });
-    rmSync(join(origin, "node_modules"), { recursive: true });
     const first = await commit("first");
-    write(origin, { "source.txt": "two" });
+    write(origin, { [RULE]: rule("BODY-TWO") });
     const second = await commit("second");
+    write(origin, { [RULE]: "---\ndescription: [unclosed\n---\n\n# Made-up rule\n\nBODY-THREE\n" });
+    const third = await commit("a rule source that cannot be read");
 
+    // The programs of a push check: a cleaned environment and an empty home folder.
     const real = programs().exec;
-    // Only the installation is a fake: the fixture has no packages to install.
-    const mixed: Exec = (command, cwd) =>
-      command[1] === "install" ? exec(command, cwd) : real(command, cwd);
+    const compileExits: number[] = [];
+    // Only the installation is a fake: the made-up repository has no packages to install.
+    const mixed: Exec = async (command, cwd) => {
+      if (command[1] === "install") return exec(command, cwd);
+      const ended = await real(command, cwd);
+      if (command.at(-1) === "compile") compileExits.push(ended.exitCode);
+      return ended;
+    };
     const git = gitWith(real);
     const [mirror, tree] = [join(folder, "mirror.git"), join(folder, "tree")];
-    const generated = (): string => String(readFileSync(join(tree, "GENERATED.md")));
+    const generated = (): string => String(readFileSync(join(tree, "CLAUDE.md")));
 
     await fetchCommit(git, mirror, origin, first, "main");
     await checkOut(git, mirror, tree, first);
     // A new work tree has no generated file: git does not know it.
-    expect(existsSync(join(tree, "GENERATED.md"))).toBe(false);
+    expect(existsSync(join(tree, "CLAUDE.md"))).toBe(false);
     write(tree, { "node_modules/x": "" });
-    expect(await ensurePackages(mixed, tree, files)).toMatchObject({ installed: true });
-    expect(generated()).toBe("from one");
+    expect(await ensurePackages(mixed, tree, files)).toEqual({ findings: [], installed: true });
+    expect(generated()).toContain("BODY-ONE");
 
     await fetchCommit(git, mirror, origin, second, "main");
     await checkOut(git, mirror, tree, second);
     // The checkout left the ignored file alone: it is still that of the first commit.
-    expect(generated()).toBe("from one");
+    expect(generated()).toContain("BODY-ONE");
     expect(await ensurePackages(mixed, tree, files)).toEqual({ findings: [], installed: false });
-    expect(generated()).toBe("from two");
-  });
+    expect(generated()).toContain("BODY-TWO");
+
+    await fetchCommit(git, mirror, origin, third, "main");
+    await checkOut(git, mirror, tree, third);
+    const broken = await ensurePackages(mixed, tree, files);
+    // The compile ended with exit code 0 all three times, and kept the file of the second commit.
+    expect(compileExits).toEqual([0, 0, 0]);
+    expect(generated()).toContain("BODY-TWO");
+    expect(broken.problem).toContain("left out 1 source(s) that cannot be read");
+    expect(broken.problem).toContain("rule made-up-rule: ");
+  }, 120_000);
 });
 
 describe("one check at a time in a state folder", () => {

@@ -1,8 +1,15 @@
 /** Selects the checks for a combination, runs them and works out what is wrong with it. */
-import { readFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CheckResult } from "@minsky/domain/session/merge-turn/combination-check";
+// By path, and a file with built-in imports only: as the git hooks load it.
+import {
+  COMPILE_REPORT_FILE_ENV,
+  MANUAL_COMPILE_COMMAND,
+  describeSkippedSource,
+  parseCompileReport,
+} from "../../packages/domain/src/compile/run-checkout-compile";
 import { listTypecheckProjects } from "../../src/utils/typecheck-projects";
 import { checkFormat, checkTypes, lint, NO_END, planTestRuns, runTests } from "./checks";
 import { compareWithBase, joinOutcomes, runJobs } from "./compare";
@@ -28,8 +35,15 @@ async function gitLines(exec: Exec, root: string, ...args: string[]): Promise<st
   return stdout.split("\n").filter(Boolean);
 }
 
-/** As `MANUAL_COMPILE_COMMAND` in `packages/domain/src/compile/run-checkout-compile.ts`. */
-export const GENERATE = ["bun", "run", "src/cli.ts", "compile"];
+export const GENERATE = MANUAL_COMPILE_COMMAND.split(" ");
+
+/**
+ * The compile with the place for its report in front. `Exec` takes no variables, and the programs
+ * of a push check get a cleaned environment, so the variable is set by `env` for this one command.
+ */
+export function generateCommand(reportPath: string): string[] {
+  return ["/usr/bin/env", `${COMPILE_REPORT_FILE_ENV}=${reportPath}`, ...GENERATE];
+}
 
 /**
  * Writes the files that are compiled from `.minsky/` into `root` (`CLAUDE.md`, `AGENTS.md`, the
@@ -39,15 +53,39 @@ export const GENERATE = ["bun", "run", "src/cli.ts", "compile"];
  * The installation runs the same compile through `prepare`. That is not relied on here: outside
  * CI a compile that fails there does not fail the installation, and a tree that keeps its
  * packages (`push-check/tree.ts`) gets no installation at all.
+ *
+ * Exit code 0 is not enough. A compile that cannot read a source leaves it out and still exits 0,
+ * and while one rule source cannot be read it writes no file generated from rules at all: the
+ * files are then missing, or those of the commit checked before. So the compile's own report is
+ * read (the protocol of `run-checkout-compile.ts`), and a source it left out is a problem that
+ * names it. A compile that writes no report is one from before the report existed: as in that
+ * protocol, it counts as having left nothing out.
  */
 export async function generateFiles(exec: Exec, root: string): Promise<Outcome> {
-  const { exitCode, stdout, stderr } = await exec(GENERATE, root);
-  if (exitCode === 0) return { findings: [] };
-  const lines = `${stdout}\n${stderr}`.split("\n").filter((line) => line.trim() !== "");
-  const problem =
-    `generating the files compiled from .minsky/ failed (exit code ${exitCode}): ` +
-    `${lines.slice(-5).join("\n")}`;
-  return { findings: [], problem };
+  const folder = mkdtempSync(join(tmpdir(), "generate-files-"));
+  const reportPath = join(folder, "report.json");
+  try {
+    const { exitCode, stdout, stderr } = await exec(generateCommand(reportPath), root);
+    if (exitCode !== 0) {
+      const lines = `${stdout}\n${stderr}`.split("\n").filter((line) => line.trim() !== "");
+      const problem =
+        `generating the files compiled from .minsky/ failed (exit code ${exitCode}): ` +
+        `${lines.slice(-5).join("\n")}`;
+      return { findings: [], problem };
+    }
+    const report = existsSync(reportPath)
+      ? parseCompileReport(String(readFileSync(reportPath)))
+      : null;
+    const leftOut = report?.skippedSources ?? [];
+    if (leftOut.length === 0) return { findings: [] };
+    const problem =
+      `generating the files compiled from .minsky/ left out ${leftOut.length} source(s) that ` +
+      `cannot be read, so their files are missing or those of an earlier commit: ` +
+      `${leftOut.map(describeSkippedSource).join("; ")}`;
+    return { findings: [], problem };
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 }
 
 async function typeCheckJobs(exec: Exec, root: string): Promise<(() => Promise<Outcome>)[]> {
@@ -128,6 +166,8 @@ export async function lookInBase(
   await gitLines(exec, root, "worktree", "add", "--quiet", "--detach", folder, base);
   const installed = await installPackages(folder, exec);
   if (installed.problem !== undefined) return { findings: [], problems: [installed.problem] };
+  // Also when it is the base itself that has a source which cannot be read: what its checks
+  // would read is then missing or old, so there is nothing sound to compare with, and no pass.
   const generated = await generateFiles(exec, folder);
   if (generated.problem !== undefined) return { findings: [], problems: [generated.problem] };
 

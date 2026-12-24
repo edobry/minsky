@@ -45,6 +45,12 @@ let commands: string[];
 let broken: string | undefined;
 let brokenIn: "combined" | "base" | undefined;
 const GENERATES = "bun run src/cli.ts compile";
+const NO_BASE = "could not look at the base alone";
+const BROKEN_RULE = { kind: "rule", name: "made-up-rule", reason: "its frontmatter is not YAML" };
+/** The sources that the compile of a tree leaves out, with exit code 0. */
+let leftOut: { combined?: (typeof BROKEN_RULE)[]; base?: (typeof BROKEN_RULE)[] };
+/** Set for a compile from before the report existed: it writes none. */
+let silent: boolean;
 const isCheck = (line: string): boolean => /bun test|eslint|prettier|tsgo/.test(line);
 
 const nothing = (): Tree => ({ failing: {}, types: {}, lint: {}, unformatted: [] });
@@ -58,6 +64,8 @@ beforeEach(() => {
   commands = [];
   broken = undefined;
   brokenIn = undefined;
+  leftOut = {};
+  silent = false;
   write({
     "package.json": '{ "scripts": {} }',
     "scripts/ci/test-shard-weights.json": "{}",
@@ -112,7 +120,9 @@ function runBunTest(command: string[], tree: Tree) {
 }
 
 const exec: Exec = async (command, cwd) => {
-  const line = command.join(" ");
+  // The compile comes with `env` and the place for its report in front.
+  const reportPath = /^COMPILE_REPORT_FILE=(.+)$/.exec(command[1] ?? "")?.[1];
+  const line = (reportPath === undefined ? command : command.slice(2)).join(" ");
   const tree = cwd.startsWith(join(folder, "base")) ? base : combined;
   commands.push(`${tree === base ? "base" : "combined"}: ${line}`);
   const isBrokenHere = brokenIn === undefined || tree === (brokenIn === "base" ? base : combined);
@@ -130,7 +140,14 @@ const exec: Exec = async (command, cwd) => {
   }
   if (line.startsWith("git log")) return ok("abc1234 feat: Count differently");
   if (line.startsWith("bun install")) return ok();
-  if (line === GENERATES) return ok();
+  if (line === GENERATES) {
+    // As the real compile: exit code 0 also with a source left out, which only the report says.
+    const skippedSources = leftOut[tree === base ? "base" : "combined"] ?? [];
+    if (reportPath !== undefined && !silent) {
+      writeFileSync(reportPath, JSON.stringify({ skippedSources }));
+    }
+    return ok();
+  }
   if (line.startsWith("bun test")) return runBunTest(command, tree);
   if (line.includes("tsgo")) {
     const errors = Object.entries(tree.types).map(([file, text]) => `${file}(3,1): error ${text}`);
@@ -187,12 +204,35 @@ test("generated files that cannot be written: a problem, and no check runs on wh
   expect(commands.filter(isCheck)).toEqual([]);
 });
 
+test("a compile that exits 0 and left a source out: a problem that names it, and no check", async () => {
+  leftOut.combined = [BROKEN_RULE];
+  const { problem } = await check();
+  expect(problem).toContain("left out 1 source(s) that cannot be read");
+  expect(problem).toContain("rule made-up-rule: its frontmatter is not YAML");
+  expect(commands.filter(isCheck)).toEqual([]);
+});
+
+test("the base's compile exits 0 and left a source out: a problem, and not a pass", async () => {
+  combined.failing[TEST] = [ADDS_UP];
+  leftOut.base = [BROKEN_RULE];
+  const { problem, failures } = await check();
+  expect(failures).toBeUndefined();
+  expect(problem).toContain(NO_BASE);
+  expect(problem).toContain("rule made-up-rule: its frontmatter is not YAML");
+  expect(commands.filter((line) => line.startsWith("base: ") && isCheck(line))).toEqual([]);
+});
+
+test("a compile from before the report existed writes none: nothing counts as left out", async () => {
+  silent = true;
+  expect(await check()).toEqual({ notes: [] });
+});
+
 test("the base's generated files cannot be written: a problem, and not a pass", async () => {
   combined.failing[TEST] = [ADDS_UP];
   brokenIn = "base";
   broken = "src/cli.ts compile";
   const { problem } = await check();
-  expect(problem).toContain("could not look at the base alone");
+  expect(problem).toContain(NO_BASE);
   expect(problem).toContain("generating the files compiled from .minsky/ failed");
   expect(commands.filter((line) => line.startsWith("base: ") && isCheck(line))).toEqual([]);
 });
@@ -298,5 +338,5 @@ test("a test file that dies only in the combination fails", async () => {
 test("the base cannot be looked at: a problem, and not a pass", async () => {
   combined.failing[TEST] = [ADDS_UP];
   broken = "bun install";
-  expect((await check()).problem).toContain("could not look at the base alone");
+  expect((await check()).problem).toContain(NO_BASE);
 });
