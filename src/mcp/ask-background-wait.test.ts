@@ -156,6 +156,92 @@ describe("a chat that stops while it waits for an answer", () => {
   });
 });
 
+describe("a chat that corrects its ask while it waits", () => {
+  type Edited = { waiterId?: string; waitCommand?: string; waitNext?: string; receipt?: string };
+  const CORRECTED = "Choose the fix to build first. The alert costs a day more.";
+
+  test("is given a new receipt and command with its edit, and only those take the answer", async () => {
+    const repo = new FakeAskRepository();
+    let naps = 0;
+    registerAsks({
+      repo,
+      sleep: async () => {
+        naps += 1;
+        if (naps > 1) throw new Error("The wait missed the answer");
+        const [ask] = repo.all;
+        const input = { response: { responder: "operator", payload: { chosen: "alert" } } };
+        await repo.respondAndClose(String(ask?.id), input, input);
+      },
+    });
+    const server = await startServer();
+    const filed = await fileAsk(server);
+
+    const edited = await server.call<Edited>(ASKING_CHAT, "asks_edit", {
+      id: filed.id,
+      question: CORRECTED,
+    });
+
+    const waiterId = String(edited.waiterId);
+    expect(waiterId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(waiterId).not.toBe(filed.waiterId);
+    expect(edited.waitCommand).toContain(`--waiter-id ${waiterId} --until-answered`);
+    expect(edited.waitNext).toContain(String(edited.waitCommand));
+    expect(await runOnCommandLine(filed.waitCommand)).toMatchObject({ status: "edited" });
+    expect(naps).toBe(0);
+
+    const woken = await runOnCommandLine(String(edited.waitCommand));
+
+    expect(woken).toMatchObject({ id: filed.id, waiterId, status: "ready", approved: false });
+    const claim = (receipt: string) =>
+      server.call<{ status: string }>(ASKING_CHAT, WAIT_TOOL, {
+        id: filed.id,
+        waiterId: receipt,
+        claim: true,
+      });
+    expect((await claim(filed.waiterId)).status).toBe("unarmed");
+    expect(await claim(waiterId)).toMatchObject({
+      status: "answered",
+      response: { payload: { chosen: "alert" } },
+    });
+    await server.stop();
+  });
+
+  test("is told that its receipt is dead when another chat made the edit, and that chat gets none", async () => {
+    registerAsks({ repo: new FakeAskRepository() });
+    const server = await startServer();
+    const filed = await fileAsk(server);
+
+    const edited = await server.call<Edited>(OTHER_CHAT, "asks_edit", {
+      id: filed.id,
+      question: CORRECTED,
+    });
+
+    expect(edited.waiterId).toBeUndefined();
+    expect(edited.waitCommand).toBeUndefined();
+    expect(edited.receipt).toContain("no longer works");
+    expect(await runOnCommandLine(filed.waitCommand)).toMatchObject({ status: "edited" });
+    await server.stop();
+  });
+
+  test("cannot name itself as the chat that filed the ask", async () => {
+    registerAsks({ repo: new FakeAskRepository() });
+    const server = await startServer();
+    const filed = await fileAsk(server);
+
+    const { tools } = await server.client.listTools();
+    const offered = tools.find((tool) => tool.name === "asks_edit")?.inputSchema.properties;
+    expect(offered).toHaveProperty("waiterId");
+    expect(offered).not.toHaveProperty("callerActorId");
+    const edited = await server.call<Edited>(OTHER_CHAT, "asks_edit", {
+      id: filed.id,
+      question: CORRECTED,
+      callerActorId: ASKING_CHAT,
+    });
+    expect(edited.waiterId).toBeUndefined();
+    await server.stop();
+  });
+});
+
 describe("the wait without a time limit", () => {
   test("is not offered over MCP and refused there, because it would hold the turn", async () => {
     registerAsks({ repo: new FakeAskRepository() });

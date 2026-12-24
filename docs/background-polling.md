@@ -357,13 +357,29 @@ the Ask every 30 seconds without a time limit, and costs no model calls. It read
 database itself, so a restart of Minsky's server does not concern it. It ends with one of
 these, and never with the answer:
 
-| `status`               | What happened                                                                                                   | What the chat does                                                                       |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `ready`                | The operator answered                                                                                           | Claims the answer: `asks_wait-for-response` with that `id`, `waiterId` and `claim: true` |
-| `cancelled`, `expired` | The Ask ended without a decision                                                                                | Nothing is approved                                                                      |
-| `edited`               | The question changed after it was filed                                                                         | Reads the Ask again. This receipt cannot take its answer                                 |
-| `closed`               | The operator did not answer. Minsky closed the Ask, for example because its task ended, or an agent answered it | Nothing is approved                                                                      |
-| `unarmed`              | No receipt is left. The answer was already claimed, or the Ask was filed without a receipt                      | Nothing is approved                                                                      |
+| `status`               | What happened                                                                                                   | What the chat does                                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `ready`                | The operator answered                                                                                           | Claims the answer: `asks_wait-for-response` with that `id`, `waiterId` and `claim: true`                                    |
+| `cancelled`, `expired` | The Ask ended without a decision                                                                                | Nothing is approved                                                                                                         |
+| `edited`               | The question changed after it was filed                                                                         | Goes on with the `waiterId` and `waitCommand` that its own `asks_edit` returned. When someone else made the edit, see below |
+| `closed`               | The operator did not answer. Minsky closed the Ask, for example because its task ended, or an agent answered it | Nothing is approved                                                                                                         |
+| `unarmed`              | No receipt is left. The answer was already claimed, or the Ask was filed without a receipt                      | Nothing is approved                                                                                                         |
+
+A receipt is bound to the title, the question, the options and the context refs. An edit that
+names one of them ends the receipt, and a wait that runs with it ends as `edited`.
+
+- **The chat that filed the Ask made the edit.** While the Ask has no answer, `asks_edit`
+  returns a new `waiterId` with that edit, and to a Claude chat a new `waitCommand`. The chat
+  starts that command and claims with that `waiterId`. The server knows a Claude chat by its
+  conversation. Codex and the command line pass the `waiterId` they hold with the edit, as
+  proof that they filed the Ask.
+- **Someone else made the edit.** That edit returns no receipt and says that the receipt of
+  the chat that filed the Ask no longer works. That chat reads the Ask again. If the wording
+  is right, it names one of those fields again in `asks_edit`, with its `waiterId`, and is
+  given a new receipt.
+- **The Ask already has an answer.** The answer was given to the wording as it stands, so an
+  edit by the chat that filed the Ask is refused. The chat takes the answer with the receipt
+  it holds.
 
 A wait that is lost ends with an error, for example after 120 failed reads in a row. That
 takes one hour if they fail at once. It takes four if the database never answers, because a

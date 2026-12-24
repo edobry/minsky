@@ -22,6 +22,9 @@
  * is the edit-recency record.
  */
 
+import { parseAgentId } from "../agent-identity/format";
+import { ValidationError } from "../errors/index";
+import { blockingWaitDigest, receiptHash, sameReceiptScope } from "./receipt-digest";
 import type { AskRepository, EditAskFields } from "./repository";
 import type { Ask, AskOption, ContextRef } from "./types";
 
@@ -182,8 +185,17 @@ export const CANCELLATION_METADATA_KEY = "cancellation";
 
 export const BLOCKING_WAIT_KEY = "blockingWaitDigest";
 
+/**
+ * Reserved metadata key: the hashes of the receipts that an edit by the filing chat replaced.
+ *
+ * A wait that still runs with such a receipt ends as `edited`. Without the list it could not
+ * be told from a wait with a receipt that never belonged to the Ask, which is an error.
+ */
+export const REPLACED_RECEIPTS_METADATA_KEY = "replacedBlockingWaits";
+
 export const RESERVED_PROVENANCE_METADATA_KEYS = [
   BLOCKING_WAIT_KEY,
+  REPLACED_RECEIPTS_METADATA_KEY,
   EDIT_HISTORY_METADATA_KEY,
   ORIGINAL_CONTENT_METADATA_KEY,
   CANCELLATION_METADATA_KEY,
@@ -294,7 +306,31 @@ export interface EditAskContentParams {
   metadata?: Record<string, unknown>;
   /** Editor identity recorded in the provenance note; defaults to "minsky.agent:unknown". */
   editor?: string;
+  /**
+   * Who makes the edit, as the server resolved it. Never caller-supplied. When it names
+   * the conversation that filed the Ask, the edit is given a new receipt.
+   */
+  callerActorId?: string;
+  /**
+   * The receipt the caller holds for this Ask. It proves that the caller filed the Ask where
+   * no conversation identity can: on the command line, and for a client that the server
+   * knows only as a process.
+   */
+  waiterId?: string;
+  /** Makes the new receipt. A test passes its own. */
+  newWaiterId?: () => string;
 }
+
+/**
+ * What an edit did to the receipt that takes the operator's answer. Absent when the edit
+ * left the receipt as it was: no wording field was named, or the Ask holds no receipt.
+ */
+export type EditedReceipt =
+  | { renewed: true; waiterId: string }
+  | { renewed: false; reason: string };
+
+const FILER_RECEIPT_ENDED =
+  "This edit changed the wording, so the receipt of the chat that filed this Ask no longer works, and its wait ends as edited. That chat is given a new one when it edits the Ask itself and passes its waiterId";
 
 /** Names of the content-bearing params an edit may touch. */
 const EDITABLE_FIELDS = ["title", "question", "options", "contextRefs", "metadata"] as const;
@@ -330,7 +366,7 @@ export function providedEditableFields(
 export async function editAskContent(
   repo: AskRepository,
   params: EditAskContentParams
-): Promise<{ ask: Ask }> {
+): Promise<{ ask: Ask; receipt?: EditedReceipt }> {
   if (!params.id || params.id.trim() === "") {
     throw new Error("editAskContent: id is required and must not be empty");
   }
@@ -433,6 +469,58 @@ export async function editAskContent(
   if (params.options !== undefined) write.options = params.options;
   if (params.contextRefs !== undefined) write.contextRefs = params.contextRefs;
 
-  const ask = await repo.updateContent(params.id, write);
-  return { ask };
+  // A receipt is bound to the wording (the same four fields as above), so an edit that names
+  // one of them ends it. Metadata is not part of the wording.
+  const stored = existing.metadata[BLOCKING_WAIT_KEY];
+  const namesWording = PRESERVED_CONTENT_FIELDS.some((field) => params[field] !== undefined);
+  if (!namesWording || typeof stored !== "string" || existing.routingTarget !== "operator") {
+    return { ask: await repo.updateContent(params.id, write) };
+  }
+
+  // Two proofs that the caller filed the Ask. The identity is set by the server, and counts
+  // only when it names a conversation: one process identity can stand for several chats
+  // (Codex), and the command line has none. Those callers present the receipt itself.
+  const [storedHash = ""] = stored.split(".");
+  const caller = params.callerActorId?.trim() || undefined;
+  const holdsReceipt = params.waiterId !== undefined && storedHash === receiptHash(params.waiterId);
+  const sameConversation =
+    caller !== undefined &&
+    existing.filedByAgentId === caller &&
+    parseAgentId(caller)?.scope === "conv";
+  const filedIt = holdsReceipt || sameConversation;
+  const name = existing.shortId ?? existing.id;
+
+  if (!filedIt) {
+    if (params.waiterId !== undefined) {
+      throw new ValidationError(
+        `editAskContent: this waiterId is not the receipt of ${name}. Nothing was changed.`
+      );
+    }
+    const ask = await repo.updateContent(params.id, write);
+    if (sameReceiptScope(existing, ask)) return { ask };
+    return { ask, receipt: { renewed: false, reason: FILER_RECEIPT_ENDED } };
+  }
+
+  // An answer was given to the wording as it stands. A new receipt would let it be taken as
+  // an answer to the new wording, and an edit without one would leave it to nobody.
+  if (existing.state === "responded") {
+    throw new ValidationError(
+      `editAskContent: ${name} already has an answer, given to its wording as it stands. Nothing was changed. If the operator answered, take the answer with your receipt before you edit.`
+    );
+  }
+
+  const waiterId = (params.newWaiterId ?? (() => crypto.randomUUID()))();
+  const replacedBefore = existing.metadata[REPLACED_RECEIPTS_METADATA_KEY];
+  const replaced = [...(Array.isArray(replacedBefore) ? replacedBefore : []), storedHash];
+  const ask = await repo.updateContentAndReceipt(
+    params.id,
+    { ...write, metadata: { ...mergedMetadata, [REPLACED_RECEIPTS_METADATA_KEY]: replaced } },
+    { expected: stored, next: blockingWaitDigest(waiterId, { ...existing, ...write }) }
+  );
+  if (!ask) {
+    throw new ValidationError(
+      `editAskContent: ${name} was answered, closed or changed while this edit was being saved. Nothing was changed. Read it again before you edit.`
+    );
+  }
+  return { ask, receipt: { renewed: true, waiterId } };
 }

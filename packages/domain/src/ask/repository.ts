@@ -246,6 +246,9 @@ function replaceEditableMetadata(metadata: Record<string, unknown>) {
     ELSE '{}'::jsonb END`;
 }
 
+/** An Ask in one of these states can no longer be given a receipt for a new wording. */
+const ANSWERED_OR_ENDED_ASK_STATES: AskState[] = [...TERMINAL_ASK_STATES, "responded"];
+
 function initialAskMetadata(input: CreateAskInput): Record<string, unknown> {
   const metadata = stripReservedProvenanceKeys(sanitizeMetadata(input.metadata ?? {}));
   if (input.blockingWaitDigest) metadata[BLOCKING_WAIT_KEY] = input.blockingWaitDigest;
@@ -692,6 +695,22 @@ export interface AskRepository {
    *               fields provided.
    */
   updateContent(id: string, fields: EditAskFields): Promise<Ask>;
+
+  /**
+   * {@link updateContent} and a new blocking receipt, in one statement.
+   *
+   * Writes only while the Ask has no answer and still holds the receipt `expected`. So an
+   * answer that lands between the caller's read and this write can never be taken with
+   * `next`, and two such edits cannot both be given a receipt.
+   *
+   * @returns The updated Ask, or null when nothing was written: the Ask is gone, answered,
+   *          ended, or holds another receipt than `expected`.
+   */
+  updateContentAndReceipt(
+    id: string,
+    fields: EditAskFields,
+    receipt: { expected: string; next: string }
+  ): Promise<Ask | null>;
 
   /**
    * Persist repaired GRAPH fields on a non-terminal Ask (mt#4305).
@@ -1608,6 +1627,42 @@ export class DrizzleAskRepository implements AskRepository {
     return toAsk(row);
   }
 
+  async updateContentAndReceipt(
+    id: string,
+    fields: EditAskFields,
+    receipt: { expected: string; next: string }
+  ): Promise<Ask | null> {
+    const editable = { ...fields.metadata };
+    delete editable[BLOCKING_WAIT_KEY];
+    const [row] = await this.db
+      .update(asksTable)
+      .set({
+        ...(fields.title !== undefined ? { title: fields.title } : {}),
+        ...(fields.question !== undefined ? { question: fields.question } : {}),
+        ...(fields.options !== undefined
+          ? { options: fields.options as AskInsert["options"] }
+          : {}),
+        ...(fields.contextRefs !== undefined
+          ? { contextRefs: fields.contextRefs as AskInsert["contextRefs"] }
+          : {}),
+        // Without `fields.metadata` the row keeps its own, and only the receipt changes.
+        metadata: sql`${
+          fields.metadata === undefined
+            ? sql`COALESCE(${asksTable.metadata}, '{}'::jsonb)`
+            : sql`${JSON.stringify(editable)}::jsonb`
+        } || jsonb_build_object(${BLOCKING_WAIT_KEY}::text, ${receipt.next}::text)`,
+      })
+      .where(
+        and(
+          eq(asksTable.id, id),
+          notInArray(asksTable.state, ANSWERED_OR_ENDED_ASK_STATES),
+          sql`${asksTable.metadata} ->> ${BLOCKING_WAIT_KEY}::text = ${receipt.expected}`
+        )
+      )
+      .returning();
+    return row ? toAsk(row) : null;
+  }
+
   async repairGraphFields(id: string, fields: RepairAskGraphFields): Promise<Ask> {
     const updates: Partial<Omit<AskInsert, "metadata">> & {
       metadata?: ReturnType<typeof replaceEditableMetadata>;
@@ -2187,6 +2242,30 @@ export class FakeAskRepository implements AskRepository {
       throw new Error(`Ask updateContent: no fields to update for ${id}`);
     }
 
+    this.store.set(id, updated);
+    return { ...updated };
+  }
+
+  async updateContentAndReceipt(
+    id: string,
+    fields: EditAskFields,
+    receipt: { expected: string; next: string }
+  ): Promise<Ask | null> {
+    const existing = this.store.get(id);
+    if (
+      !existing ||
+      ANSWERED_OR_ENDED_ASK_STATES.includes(existing.state) ||
+      existing.metadata[BLOCKING_WAIT_KEY] !== receipt.expected
+    )
+      return null;
+    const updated: Ask = {
+      ...existing,
+      ...(fields.title !== undefined ? { title: fields.title } : {}),
+      ...(fields.question !== undefined ? { question: fields.question } : {}),
+      ...(fields.options !== undefined ? { options: fields.options } : {}),
+      ...(fields.contextRefs !== undefined ? { contextRefs: fields.contextRefs } : {}),
+      metadata: { ...(fields.metadata ?? existing.metadata), [BLOCKING_WAIT_KEY]: receipt.next },
+    };
     this.store.set(id, updated);
     return { ...updated };
   }

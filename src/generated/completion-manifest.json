@@ -6106,8 +6106,13 @@
             },
             {
               "name": "edit",
-              "description": "Edit a non-terminal Ask's content (question/title/options/contextRefs/metadata) in place WITHOUT consuming it (mt#2668). State is never changed — a suspended Ask stays suspended and stays in the operator queue. Terminal asks (closed/cancelled/expired) are rejected. Every edit appends an editHistory provenance note (editor + timestamp + touched fields) to metadata, and preserves each content field's PRE-EDIT value once, under metadata.originalContent — so the text an ask was originally escalated with survives a correction (mt#4329). `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
+              "description": "Edit a non-terminal Ask's content (question/title/options/contextRefs/metadata) in place WITHOUT consuming it (mt#2668). State is never changed — a suspended Ask stays suspended and stays in the operator queue. Terminal asks (closed/cancelled/expired) are rejected. Every edit appends an editHistory provenance note (editor + timestamp + touched fields) to metadata, and preserves each content field's PRE-EDIT value once, under metadata.originalContent — so the text an ask was originally escalated with survives a correction (mt#4329). `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). A receipt (waiterId) is bound to the title, question, options and context refs, so an edit that names one of them ends it. When the chat that filed an unanswered Ask makes that edit and passes its waiterId, the result carries a new waiterId, and for a Claude chat a new waitCommand: use those from then on. Naming a field again with its present value is enough to replace a receipt that an earlier edit ended. An edit by anyone else returns no receipt and says that the filing chat's one no longer works. Once an Ask has an answer, the chat that filed it takes the answer before it edits.",
               "options": [
+                {
+                  "flags": ["--waiter-id"],
+                  "description": "The receipt you hold for this Ask. Pass it whenever you edit an Ask that you filed: it proves that you filed it where the server cannot tell (the command line, Codex). With a waiterId that is not this Ask's receipt the edit is refused.",
+                  "takesValue": true
+                },
                 {
                   "flags": ["--title"],
                   "description": "Replacement title (list rendering / notifications)",

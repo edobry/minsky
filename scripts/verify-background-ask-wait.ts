@@ -3,7 +3,8 @@
  * Proves with real processes that a stopped chat's wait ends when its ask is answered (mt#5980).
  *
  * Starts its own Minsky server on a free port, with a temporary home folder and a throwaway
- * Docker database. Files an ask the way a Claude chat does and runs the command the chat is given.
+ * Docker database. Files an ask the way a Claude chat does, corrects its question the way that chat
+ * would, and runs the command the chat is given with that edit.
  * Then it cuts that command's database connections, restarts the server and answers the ask. It
  * never reads the user's configuration or database, and reaches no other machine.
  *
@@ -168,10 +169,47 @@ async function main(): Promise<number> {
         ],
       }
     );
-    const { id, waiterId } = filed;
+    const { id } = filed;
     console.log(`command for the chat: ${filed.waitCommand}`);
 
-    const [program, ...words] = filed.waitCommand.split(" ");
+    // The chat corrects its question. The receipt is bound to the wording, so the edit ends
+    // it, and the chat goes on with the receipt and the command that the edit returns.
+    const edited = await server.call<{ waiterId?: string; waitCommand?: string }>(
+      ASKING_CHAT,
+      "asks_edit",
+      {
+        id,
+        question: "Choose one of these two made-up options. Neither of them does anything.",
+        options: [
+          { label: "First", value: "made-up-answer", description: "Made up" },
+          { label: "Second", value: "other" },
+        ],
+      }
+    );
+    const { waiterId = "", waitCommand = "" } = edited;
+    check(
+      waiterId !== "" && waiterId !== filed.waiterId && waitCommand.includes(waiterId),
+      "the chat's own edit gives it a new receipt and command"
+    );
+    const stale = Bun.spawnSync([process.execPath, CLI, ...filed.waitCommand.split(" ").slice(1)], {
+      cwd: project,
+      env,
+    });
+    check(
+      stale.exitCode === 0 && JSON.parse(stale.stdout.toString()).status === "edited",
+      "the command with the receipt from before the edit ends as edited"
+    );
+    const strangers = await server.call<{ waiterId?: string; receipt?: string }>(
+      OTHER_CHAT,
+      "asks_edit",
+      { id, metadata: { note: "made-up note" } }
+    );
+    check(
+      strangers.waiterId === undefined && strangers.receipt === undefined,
+      "another chat's note on the ask leaves the receipt alone"
+    );
+
+    const [program, ...words] = waitCommand.split(" ");
     check(program === "minsky", "the chat is given a minsky command");
     const output = join(home, "wait.log");
     wait = Bun.spawn([process.execPath, CLI, ...words], {
@@ -214,6 +252,15 @@ async function main(): Promise<number> {
         { id, waiterId, claim: true }
       );
     check((await claim(OTHER_CHAT))?.status === "unarmed", "another chat cannot take the answer");
+    const withFirstReceipt = await server.call<{ status: string }>(
+      ASKING_CHAT,
+      "asks_wait-for-response",
+      { id, waiterId: filed.waiterId, claim: true }
+    );
+    check(
+      withFirstReceipt.status === "unarmed",
+      "the receipt from before the edit cannot take the answer"
+    );
     const taken = await claim(ASKING_CHAT);
     check(
       taken?.status === "answered" && Bun.deepEquals(taken.response?.payload, ANSWER),
