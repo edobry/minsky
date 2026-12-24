@@ -2,7 +2,8 @@
 
 Denies a command that would print a secret into the transcript.
 
-- **Event / matcher:** `PreToolUse` on shell commands (`Bash`, `mcp__minsky__session_exec`), on the
+- **Event / matcher:** `PreToolUse` on every tool that runs a shell command
+  (`SHELL_COMMAND_TOOL_NAMES`), on the
   native `Read` tool (protected folder, key files and the explicit list of names, examples and
   public keys excepted), on the native `Grep` tool (a content search of those same files), and on
   Minsky's own two file readers and two searchers (`session_read_file`, `repo_read_file`,
@@ -19,6 +20,10 @@ For every check on a shell command, wrapper words (`sudo`, `command`, `exec`, `t
 `timeout -s KILL 5 cat <file>` is judged as `cat <file>`. `command -v name` runs nothing and passes.
 A later stage behind `xargs` is never taken as a counting sink: its input becomes arguments, which
 the program names in its error messages.
+
+A relative path is resolved against the folder the command starts in: the harness's for `Bash` and
+`Monitor`, and the `cwd` argument for a terminal tab opened with one. **Not seen:** a relative path
+in a reused terminal tab, or under `session_exec`, that already stands in a protected folder.
 
 ## Check 1: reading a secret-bearing file
 

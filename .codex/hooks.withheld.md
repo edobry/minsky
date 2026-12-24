@@ -2,7 +2,7 @@
 
 # Claude hook entries that Codex does not run
 
-`.claude/settings.json` has 87 hook entries. `.codex/hooks.json` has 33 of them.
+`.claude/settings.json` has 92 hook entries. `.codex/hooks.json` has 33 of them.
 The rest are below. Codex does not read this file.
 
 To turn an entry on for Codex, add it to
@@ -59,7 +59,12 @@ runs on Codex.
 - PreToolUse: `dispatch-pretooluse` on `Agent` (whether its matcher fires on Codex is not known)
 - PreToolUse: `gate-walk-provenance` on `Bash`, `session_exec`
 - PreToolUse: `dispatch-pretooluse` on `Bash`, `session_exec`
+- PreToolUse: `block-subagent-bypass-merge` on `mcp__terminal__run_in_terminal`, `Monitor`
+- PreToolUse: `gate-walk-provenance` on `mcp__terminal__run_in_terminal`, `Monitor`
+- PreToolUse: `require-checks-on-bypass-merge` on `mcp__terminal__run_in_terminal`, `Monitor`
+- PreToolUse: `block-git-gh-cli` on `mcp__terminal__run_in_terminal`, `Monitor`
 - PreToolUse: `dispatch-pretooluse` on `mcp__terminal__run_in_terminal`, `Monitor`
+- PreToolUse: `block-out-of-band-merge` on `mcp__terminal__run_in_terminal`, `Monitor`
 - PreToolUse: `ask-permission-bridge` on `Bash`, `session_exec`
 - PreToolUse: `record-connector-call` on `tasks_dispatch`, `tasks_dispatch-recover`, `tasks_dispatch_recover`
 - PreToolUse: `dispatch-pretooluse` on `tasks_create`
