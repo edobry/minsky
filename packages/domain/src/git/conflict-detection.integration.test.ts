@@ -201,13 +201,13 @@ describe("ConflictDetectionService Integration", () => {
     // A missing repository or failed comparison must not stand in for that evidence.
     const result = await ConflictDetectionService.predictConflicts("/repo", source, target, {
       execAsync: async (command) => {
-        if (command.endsWith(`rev-list --left-right --count ${target}...${source}`)) {
+        if (command.endsWith(`rev-list --left-right --count '${target}...${source}'`)) {
           return { stdout: "2\t0\n", stderr: "" };
         }
-        if (command.endsWith(`merge-base ${target} ${source}`)) {
+        if (command.endsWith(`merge-base '${target}' '${source}'`)) {
           return { stdout: "abcd1234\n", stderr: "" };
         }
-        if (command.endsWith(`rev-list ${target}..${source}`)) {
+        if (command.endsWith(`rev-list '${target}..${source}'`)) {
           return { stdout: "", stderr: "" };
         }
         throw new Error(`Unexpected Git command: ${command}`);
