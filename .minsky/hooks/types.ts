@@ -560,8 +560,8 @@ forge_branch_protection_get forge_branch_protection_set forge_check_runs_list fo
 forge_ci_run_rerun forge_ci_run_view_log forge_label_create forge_label_delete forge_label_list
 forge_label_update
 git_blame git_branch git_checkout git_clone git_commit git_conflicts git_diff git_log git_merge
-git_pull git_push git_rebase git_repair_lock git_repair_refs git_reset git_restore git_search
-git_stash git_stash_drop git_stash_list git_stash_pop git_stats git_status
+git_pull git_push git_repair_lock git_repair_refs git_reset git_restore git_search git_stash
+git_stash_drop git_stash_list git_stash_pop git_stats git_status
 guard-events_ingest
 init
 knowledge_fetch knowledge_search knowledge_sources knowledge_sync

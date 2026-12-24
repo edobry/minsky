@@ -191,30 +191,6 @@ const checkoutCommandParams = composeParams(
 ) satisfies CommandParameterMap;
 
 /**
- * NEW: Parameters for the rebase command
- */
-const rebaseCommandParams = composeParams(
-  {
-    session: CommonParameters.session,
-    repo: CommonParameters.repo,
-    preview: GitParameters.preview,
-    autoResolve: GitParameters.autoResolve,
-  },
-  {
-    baseBranch: {
-      schema: z.string(),
-      description: "Base branch to rebase onto",
-      required: true,
-    },
-    conflictStrategy: {
-      schema: z.enum(["automatic", "guided", "manual"]),
-      description: "Choose conflict resolution strategy",
-      required: false,
-    },
-  }
-) satisfies CommandParameterMap;
-
-/**
  * Parameters for the git log command
  */
 const logCommandParams = composeParams(
@@ -1359,37 +1335,6 @@ export function registerGitCommands(container?: AppContainerInterface): void {
         message: result.conflicts
           ? result.conflictDetails || "Checkout completed with warnings"
           : "Checkout completed successfully",
-      };
-    },
-  });
-
-  // Register git rebase command
-  sharedCommandRegistry.registerCommand({
-    id: "git.rebase",
-    category: CommandCategory.GIT,
-    name: "rebase",
-    description: "Rebase with conflict detection",
-    parameters: rebaseCommandParams,
-    execute: async (params, context) => {
-      log.debug("Executing git.rebase command", { params });
-      const { rebaseFromParams } = await import("@minsky/domain/git");
-
-      const repo = await resolveSessionToRepo(params.session, params.repo, container);
-
-      const result = await rebaseFromParams({
-        baseBranch: params.baseBranch,
-        repo,
-        preview: params.preview,
-        autoResolve: params.autoResolve,
-        conflictStrategy: params.conflictStrategy,
-      });
-
-      return {
-        success: result.rebased,
-        workdir: result.workdir,
-        message: result.conflicts
-          ? result.conflictDetails || "Rebase completed with conflicts"
-          : "Rebase completed successfully",
       };
     },
   });

@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSessionsDir } from "@minsky/shared/paths";
-import { GitService, checkoutFromParams, rebaseFromParams } from "../git";
+import { GitService, checkoutFromParams, mergeFromParams } from "../git";
 import { readCurrentBranch } from "../context/components/project-context";
 import { checkWorkspaceForUnsavedChanges } from "../session/session-cleanup";
 import { deleteSessionImpl } from "../session/session-lifecycle-operations";
@@ -114,26 +114,72 @@ describe("git checkout (mt#6040)", () => {
   });
 });
 
-describe("git rebase (mt#6040)", () => {
-  it.each([true, false])("refuses and changes nothing (preview: %p)", async (preview) => {
-    git(repo, "checkout", "main");
-    writeFileSync(join(repo, "base.txt"), "base\n");
+describe("previews leave the caller's folder alone (mt#6163)", () => {
+  /** Files, index, branch, commit, branches, stashes and worktrees of the repository. */
+  const snapshot = () => ({
+    status: git(repo, "status", "--porcelain=v1", "--untracked-files=all"),
+    staged: git(repo, "diff", "--cached"),
+    unstaged: git(repo, "diff"),
+    untracked: read("untracked.txt"),
+    branch: branchOf(repo),
+    head: git(repo, "rev-parse", "HEAD"),
+    branches: git(repo, "branch", "--list"),
+    stashes: git(repo, "stash", "list"),
+    worktrees: git(repo, "worktree", "list"),
+  });
+
+  /** `other` changes tracked.txt; the caller has staged, unstaged and untracked work. */
+  function prepare(otherContent: string): void {
+    git(repo, "checkout", "-b", "other");
+    writeFileSync(join(repo, "tracked.txt"), otherContent);
+    writeFileSync(join(repo, "other.txt"), "other\n");
     git(repo, "add", "-A");
-    git(repo, "commit", "-m", "base moves");
+    git(repo, "commit", "-m", "other work");
     git(repo, "checkout", "task/mt-6040");
     writeFileSync(join(repo, "own.txt"), "own\n");
     git(repo, "add", "-A");
     git(repo, "commit", "-m", "own work");
-    writeFileSync(join(repo, "tracked.txt"), "unsaved\n");
-    const head = git(repo, "rev-parse", "HEAD");
+    writeFileSync(join(repo, "staged.txt"), "staged\n");
+    git(repo, "add", "staged.txt");
+    writeFileSync(join(repo, "own.txt"), "unsaved\n");
+    writeFileSync(join(repo, "untracked.txt"), "untracked\n");
+  }
 
-    await expect(rebaseFromParams({ repo, baseBranch: "main", preview })).rejects.toThrow(
-      "switched off"
-    );
+  it("checkout --preview", async () => {
+    prepare("other\n");
+    const before = snapshot();
 
-    expect(read("tracked.txt")).toBe("unsaved\n");
-    expect(branchOf(repo)).toBe("task/mt-6040");
-    expect(git(repo, "rev-parse", "HEAD")).toBe(head);
+    const result = await checkoutFromParams({ repo, branch: "other", preview: true });
+
+    expect(snapshot()).toEqual(before);
+    expect(result.switched).toBe(false);
+  });
+
+  it("merge --preview without conflicts", async () => {
+    prepare("other\n");
+    const before = snapshot();
+
+    const result = await mergeFromParams({ repo, sourceBranch: "other", preview: true });
+
+    expect(snapshot()).toEqual(before);
+    expect(result).toMatchObject({ merged: false, conflicts: false });
+  });
+
+  it("merge --preview with conflicts, also when asked to resolve them", async () => {
+    prepare("other\n");
+    writeFileSync(join(repo, "tracked.txt"), "mine\n");
+    git(repo, "commit", "-m", "conflicting work", "--", "tracked.txt");
+    const before = snapshot();
+
+    const result = await mergeFromParams({
+      repo,
+      sourceBranch: "other",
+      preview: true,
+      autoResolve: true,
+    });
+
+    expect(snapshot()).toEqual(before);
+    expect(result).toMatchObject({ merged: false, conflicts: true });
   });
 });
 
