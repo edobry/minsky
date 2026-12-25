@@ -132,9 +132,20 @@ so it catches the concurrent-decomposition case regardless of that time gap.
    `minsky tasks get <parent> --json`, via `fetchTaskTitle`) only when an undiscounted
    candidate match exists — the common permit path pays no extra CLI call; a failed fetch
    means no discount (conservative).
-3. If the new title shares ≥ `DUPLICATE_TOKEN_THRESHOLD` (2) **counted** (non-discounted)
-   tokens with an **ACTIVE** sibling, BLOCK with a structured message naming the offending
-   child's id, status, the counted tokens, and any discounted parent-vocabulary tokens.
+3. With at least two counted words in common, an active sibling normally blocks filing.
+   When exactly two words overlap and account for at most a third of **each** title's
+   distinct non-parent words, show an advisory naming the sibling and shared words.
+   This requires a known parent title. A blocking match always wins over an advisory,
+   including ties. The grant audit still reports the undiscounted match.
+
+   The two incidents shared two words out of six and seven, and two out of six and
+   nine. One third covers both while leaving shorter titles and matches of three or
+   more words alone. The matcher uses the same rule for create and new-task dispatch.
+   On eight separately labeled examples, false blocks fell from four of four distinct
+   pairs to two of four. One of four duplicates escaped both versions. A short title
+   differing by one verb can still block, and a paraphrase that changes plurals can
+   still slip through. These examples measure the boundary, not a population rate.
+
 4. If the only such match is a **TERMINAL** sibling (DONE/CLOSED/COMPLETED —
    `TERMINAL_TASK_STATUSES`), emit a **non-blocking WARN** instead: a terminal
    sibling cannot be a concurrent agent mid-decomposition, which is the failure mode this

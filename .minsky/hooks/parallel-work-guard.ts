@@ -1780,10 +1780,15 @@ export interface DuplicateMatch {
    * for transparency in the block message, but not counted.
    */
   discounted?: string[];
+  /** The minimum overlap accounts for at most a third of each non-parent title. */
+  sparse?: true;
 }
 
 /** Minimum shared substantive tokens to flag a duplicate. */
 export const DUPLICATE_TOKEN_THRESHOLD = 2;
+
+// Both mt#6553 false positives shared two words with at least six left on each side.
+const SPARSE_OVERLAP_DENOMINATOR = 3;
 
 // Statuses that cannot represent a concurrent decomposition in flight
 // (mt#2683). A terminal sibling match warns instead of blocking. Re-exported
@@ -1896,13 +1901,8 @@ export function tokenizeTitle(title: string): Set<string> {
 
 /** Substantive tokens shared by two titles (set intersection). */
 export function titleOverlapTokens(a: string, b: string): string[] {
-  const ta = tokenizeTitle(a);
-  const tb = tokenizeTitle(b);
-  const shared: string[] = [];
-  for (const t of ta) {
-    if (tb.has(t)) shared.push(t);
-  }
-  return shared;
+  const other = tokenizeTitle(b);
+  return [...tokenizeTitle(a)].filter((word) => other.has(word));
 }
 
 /**
@@ -1918,15 +1918,31 @@ export function detectDuplicateChild(
   opts: { parentTitle?: string } = {}
 ): DuplicateMatch | null {
   const parentTokens = tokenizeTitle(opts.parentTitle ?? "");
+  const ownLength = (words: Set<string>) =>
+    [...words].filter((word) => !parentTokens.has(word)).length;
+  const proposed = tokenizeTitle(newTitle);
+  const proposedLength = ownLength(proposed);
   let best: DuplicateMatch | null = null;
   for (const child of children) {
-    const shared = titleOverlapTokens(newTitle, child.title);
-    const tokens = shared.filter((t) => !parentTokens.has(t));
-    if (tokens.length >= DUPLICATE_TOKEN_THRESHOLD) {
-      if (best === null || tokens.length > best.tokens.length) {
-        const discounted = shared.filter((t) => parentTokens.has(t));
-        best = discounted.length > 0 ? { child, tokens, discounted } : { child, tokens };
-      }
+    const existing = tokenizeTitle(child.title);
+    const shared = [...proposed].filter((word) => existing.has(word));
+    const tokens = shared.filter((word) => !parentTokens.has(word));
+    if (tokens.length < DUPLICATE_TOKEN_THRESHOLD) continue;
+
+    // A missing parent title cannot establish the non-parent lengths. Stay conservative.
+    const sparse =
+      !!opts.parentTitle?.trim() &&
+      tokens.length === DUPLICATE_TOKEN_THRESHOLD &&
+      tokens.length * SPARSE_OVERLAP_DENOMINATOR <= Math.min(proposedLength, ownLength(existing));
+    if (
+      !best ||
+      tokens.length > best.tokens.length ||
+      (tokens.length === best.tokens.length && best.sparse && !sparse)
+    ) {
+      const discounted = shared.filter((word) => parentTokens.has(word));
+      best = { child, tokens };
+      if (discounted.length) best.discounted = discounted;
+      if (sparse) best.sparse = true;
     }
   }
   return best;
@@ -2278,20 +2294,12 @@ export function decideTasksCreateGuard(
   }
 
   // Lazy, memoized parent-title lookup: only paid on the rare would-match path.
-  let parentTitleFetched = false;
   let parentTitle: string | undefined;
-  const getParentTitle = (): string | undefined => {
-    if (!parentTitleFetched) {
-      parentTitleFetched = true;
-      parentTitle = deps.fetchParentTitle
-        ? (deps.fetchParentTitle(parent) ?? undefined)
-        : undefined;
-    }
-    return parentTitle;
-  };
   const detect = (pool: ChildTask[]): DuplicateMatch | null => {
     if (detectDuplicateChild(title, pool) === null) return null;
-    return detectDuplicateChild(title, pool, { parentTitle: getParentTitle() });
+    // Cache a failed lookup too. An empty title gives no discount or sparse advisory.
+    parentTitle ??= deps.fetchParentTitle?.(parent) ?? "";
+    return detectDuplicateChild(title, pool, { parentTitle });
   };
 
   if (deps.overrideActive) {
@@ -2316,6 +2324,15 @@ export function decideTasksCreateGuard(
   }
 
   const activeMatch = detect(children.filter((c) => !TERMINAL_TASK_STATUSES.has(c.status)));
+  if (activeMatch?.sparse) {
+    return {
+      action: "warn",
+      message:
+        `[parallel-work-guard] Check sibling ${activeMatch.child.id} (${activeMatch.child.title}). ` +
+        `Only [${activeMatch.tokens.join(", ")}] overlap outside the parent title. ` +
+        "Confirm that the two tasks deliver different results.",
+    };
+  }
   if (activeMatch) {
     return { action: "block", message: formatDuplicateBlockMessage(parent, title, activeMatch) };
   }
