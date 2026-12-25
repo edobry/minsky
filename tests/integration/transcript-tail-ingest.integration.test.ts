@@ -318,6 +318,11 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
 
   describe("ingest at the end of a chat (mt#5974)", () => {
     test("one more line costs the same in a chat of 20 and of 2,000 exchanges", async () => {
+      await client`CREATE EXTENSION IF NOT EXISTS pg_walinspect`;
+      const allowance = 100_000;
+      const position = async (): Promise<string> =>
+        (await client`SELECT pg_current_wal_insert_lsn()::text AS lsn`)[0]?.["lsn"];
+      let withRewrite = 0;
       const costs: Array<{ statements: number; received: number; written: number }> = [];
       for (const exchanges of [20, 2_000]) {
         const id = newChat();
@@ -325,23 +330,60 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         await ingest(id, talk(exchanges), tails);
         await client`CHECKPOINT`;
 
-        const position = async (): Promise<string> =>
-          (await client`SELECT pg_current_wal_insert_lsn()::text AS lsn`)[0]?.["lsn"];
         const before = await position();
+        if (exchanges === 2_000) {
+          // Unrelated WAL in the same interval must not count against the append.
+          const [noise] = await client`
+            SELECT pg_logical_emit_message(true, 'noise', repeat('x', ${2 * allowance}::int))
+              - ${before}::pg_lsn AS bytes`;
+          expect(Number(noise?.["bytes"])).toBeGreaterThan(allowance);
+        }
         Object.assign(traffic, { statements: 0, received: 0 });
         files.linesRead = 0;
         expect(await ingest(id, [answer("one more", 10_000, call("Read"))], tails)).toBe(1);
         expect(files.linesRead).toBe(1);
         const { statements, received } = traffic;
-        const [wal] = await client`SELECT pg_current_wal_insert_lsn() - ${before}::pg_lsn AS bytes`;
-        costs.push({ statements, received, written: Number(wal?.["bytes"]) });
+        const written = await writtenSince(before);
+        expect(written).toBeGreaterThan(0);
+        costs.push({ statements, received, written });
+
+        if (exchanges === 2_000) {
+          // Re-serialize the entire stored array, forcing a new TOAST value.
+          await client`UPDATE agent_transcripts SET transcript = transcript || '[]'::jsonb
+            WHERE agent_session_id = ${id}`;
+          withRewrite = await writtenSince(before);
+        }
+      }
+
+      async function writtenSince(before: string): Promise<number> {
+        // The insert position is cluster-wide. Find transactions writing this fixture's
+        // application tables, then count their entire records (including page images,
+        // TOAST and commits) once, even when a record references several blocks.
+        const after = await position();
+        const [wal] = await client`
+          WITH writes AS (
+            SELECT DISTINCT xid
+            FROM pg_get_wal_block_info(${before}, ${after}, false)
+            WHERE xid <> '0'::xid
+              AND reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND relfilenode IN (
+                SELECT pg_relation_filenode(oid) FROM pg_class
+                WHERE relnamespace = 'public'::regnamespace
+              )
+          )
+          SELECT sum(end_lsn - start_lsn) AS bytes
+          FROM pg_get_wal_records_info(${before}, ${after})
+          JOIN writes USING (xid)`;
+        return Number(wal?.["bytes"]);
       }
 
       const [short, long] = costs;
       expect(long?.statements).toBe(short?.statements ?? 0);
       expect(long?.received).toBeLessThan((short?.received ?? 0) + 100);
       // Postgres logs a whole page of 8 KB at its first change after a checkpoint.
-      expect(long?.written).toBeLessThan((short?.written ?? 0) + 100_000);
+      const limit = (short?.written ?? 0) + allowance;
+      expect(long?.written).toBeLessThan(limit);
+      expect(withRewrite).toBeGreaterThanOrEqual(limit);
     }, 60_000);
 
     test.each([
