@@ -7,6 +7,9 @@
  *   bun scripts/compact-note.ts check [--chat <id>]
  *   bun scripts/compact-note.ts state [--chat <id>]
  *
+ * Select the Claude or Codex conversation with --chat or the host's own
+ * CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID. Codex uses CODEX_HOME or ~/.codex.
+ *
  * Without a command it creates the note, or adds what the person typed since
  * the last run; everything else in the note stays as it is. It prints the new
  * messages, or with `--since` all from that time on. `--note` names a note the
@@ -43,6 +46,7 @@ import { parseArgs } from "node:util";
 
 import {
   checkNote,
+  codexTypedMessages,
   compactLine,
   compactNoteEntry,
   findCompactNote,
@@ -58,17 +62,20 @@ import {
   type TypedInNote,
 } from "@minsky/domain/compact-note/compact-note";
 
+import { parseRolloutName } from "@minsky/domain/capacity/local-sources";
+import { UUID_RE } from "@minsky/shared/constants";
+
 const USAGE = `Usage:
   bun scripts/compact-note.ts [--since "2026-01-31 14:00"] [--note <path>] [--chat <id>]
   bun scripts/compact-note.ts check [--chat <id>]
-  bun scripts/compact-note.ts state [--chat <id>]`;
+  bun scripts/compact-note.ts state [--chat <id>]\nUse --chat to select explicitly when CODEX_THREAD_ID and CLAUDE_CODE_SESSION_ID differ.`;
 
 /** Everything the script touches outside its own logic. */
 export interface CompactNoteIo {
   /** The text of a file. Throws when it cannot be read. */
   read(path: string): string;
   exists(path: string): boolean;
-  /** The names in a folder; none when it is no folder. */
+  /** Folder and regular file names. A missing directory has no entries. */
   list(dir: string): string[];
   /** Write a file only this user can read. */
   writePrivate(path: string, text: string): void;
@@ -112,6 +119,27 @@ function readTranscript(path: string, io: CompactNoteIo): string {
   throw new InputError(`${path} holds no line of a chat.`);
 }
 
+/** Inspect names only, under sessions/YYYY/MM/DD. Never follow a continuation id. */
+function codexFiles(chat: string, io: CompactNoteIo): string[] {
+  if (!UUID_RE.test(chat)) return [];
+  const root = join(io.env["CODEX_HOME"] || join(io.home, ".codex"), "sessions");
+  let dirs = [root];
+  for (const pattern of [/^\d{4}$/, /^\d{2}$/, /^\d{2}$/]) {
+    dirs = dirs.flatMap((dir) =>
+      io
+        .list(dir)
+        .filter((name) => pattern.test(name))
+        .map((name) => join(dir, name))
+    );
+  }
+  return dirs.flatMap((dir) =>
+    io
+      .list(dir)
+      .filter((name) => parseRolloutName(name)?.conversationId === chat)
+      .map((name) => join(dir, name))
+  );
+}
+
 function readTyped(
   chat: string,
   io: CompactNoteIo
@@ -121,7 +149,17 @@ function readTyped(
     .list(projects)
     .map((project) => join(projects, project, `${chat}.jsonl`))
     .filter(io.exists);
-  if (files.length === 0) throw new InputError(`No transcript of chat ${chat} below ${projects}.`);
+  const rollouts = codexFiles(chat, io);
+  if (rollouts.length > 1 || (rollouts.length && files.length))
+    throw new InputError(`Multiple transcripts match chat ${chat}. Cannot choose safely.`);
+  const rollout = rollouts[0];
+  if (rollout) {
+    const messages = codexTypedMessages(chat, readTranscript(rollout, io));
+    if (!messages) throw new InputError(`Invalid Codex rollout for chat ${chat}.`);
+    return { messages, transcripts: [rollout], skipped: [], openedBy: null };
+  }
+  if (!files.length || chat === io.env["CODEX_THREAD_ID"])
+    throw new InputError(`No transcript of chat ${chat} in Claude projects or Codex sessions.`);
   const texts: string[] = [];
   const transcripts: string[] = [];
   const skipped: string[] = [];
@@ -179,8 +217,9 @@ interface Saved extends TypedInNote {
   moved: number;
 }
 
-function save(chat: string, io: CompactNoteIo): Saved {
+function save(chat: string, io: CompactNoteIo, link?: string): Saved {
   const typed = readTyped(chat, io);
+  if (link !== undefined) pointTo(link, chat, io);
   const note = findCompactNote(chat, io);
   if (note.kind === "unreadable") {
     throw new InputError(`Cannot read this chat's note ${note.path}: ${note.reason}`);
@@ -241,9 +280,9 @@ function state(chat: string, io: CompactNoteIo): number {
   return 0;
 }
 
-function update(chat: string, since: string | undefined, io: CompactNoteIo): number {
+function update(chat: string, since: string | undefined, io: CompactNoteIo, link?: string): number {
   const from = since === undefined ? undefined : sinceTime(since);
-  const saved = save(chat, io);
+  const saved = save(chat, io, link);
   const { path, messages, transcripts, openedBy: opener, added, isNew } = saved;
   // The agent reads a new note anyway, so its messages are not printed as well.
   let shown = isNew ? [] : added;
@@ -295,11 +334,19 @@ function check(chat: string, io: CompactNoteIo): number {
 export function runCompactNote(argv: readonly string[], io: CompactNoteIo): number {
   try {
     const { values, positionals } = readArguments(argv);
-    const chat = values.chat ?? io.env["CLAUDE_CODE_SESSION_ID"];
-    if (!chat) throw new InputError(`Which chat? CLAUDE_CODE_SESSION_ID is not set.\n${USAGE}`);
+    const claude = io.env["CLAUDE_CODE_SESSION_ID"];
+    const codex = io.env["CODEX_THREAD_ID"];
+    if (values.chat === undefined && codex && claude && claude !== codex)
+      throw new InputError(USAGE);
+    const chat = values.chat ?? (codex || claude);
+    if (
+      !chat ||
+      !/^[\w-]+$/.test(chat) ||
+      (values.chat === undefined && codex && !UUID_RE.test(chat))
+    )
+      throw new InputError(`Which chat? Supply a valid --chat id.\n${USAGE}`);
     if (positionals.length === 0) {
-      if (values.note !== undefined) pointTo(values.note, chat, io);
-      return update(chat, values.since, io);
+      return update(chat, values.since, io, values.note);
     }
     const command = values.since || values.note ? "" : positionals.join(" ");
     if (command === "check") return check(chat, io);
@@ -330,9 +377,12 @@ const realIo: CompactNoteIo = {
   exists: existsSync,
   list(dir) {
     try {
-      return readdirSync(dir);
-    } catch {
-      return []; // intentional-swallow: a missing folder holds no names, and the caller reports it
+      return readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() || entry.isFile())
+        .map((entry) => entry.name);
+    } catch (err) {
+      if ((err as { code?: string }).code === "ENOENT") return [];
+      throw new InputError(`Cannot list ${dir}.`);
     }
   },
   writePrivate(path, text) {
