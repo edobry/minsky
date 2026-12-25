@@ -143,7 +143,7 @@ import { discoverTestFiles } from "./run-tests-main";
 import { FULL_SUITE_PER_TEST_TIMEOUT_MS, killProcessTree } from "./spawn-with-watchdog";
 import { binPackFiles as binPackFilesCore } from "./run-tests-sharded-prototype";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
-import { startLeftoverCheck } from "./lib/temp-leftovers";
+import { finishLeftoverCheck, startLeftoverCheck } from "./lib/temp-leftovers";
 import {
   HOW_TO_READ_A_REPEAT,
   repeatCommand,
@@ -1207,7 +1207,8 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
     }
     console.error(HOW_TO_READ_A_REPEAT);
   }
-  const passed = leftovers.finish() && result.passed;
+  const cleanupFailure = finishLeftoverCheck(leftovers, result.passed);
+  const passed = result.passed && !cleanupFailure;
   // One process is not the part: the job that compares the parts must not hear of it.
   if (part && passed && only === undefined) {
     const ran = outcomes.flatMap((o) => o.report?.files ?? []);
@@ -1220,6 +1221,7 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   // requirement #6) for the exact grep patterns this must keep matching.
   console.log(result.summaryLine);
   console.log(result.failLine);
+  if (cleanupFailure) console.error(cleanupFailure);
 
   return passed ? 0 : 1;
 }

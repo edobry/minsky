@@ -57,8 +57,9 @@ const FAILS = `${IMPORTS}
 test("fails", () => { expect(1).toBe(2); });
 `;
 
-/** The three runners, each with a path that belongs to its suite. */
+/** The four runners, each with a path that belongs to its suite. */
 const RUNNERS: [script: string, testFile: string, env: Record<string, string>][] = [
+  ["run-tests-components.ts", "src/cockpit/web/case.test.tsx", {}],
   ["run-tests-hooks.ts", ".minsky/hooks/case.test.ts", {}],
   ["run-tests-gated.ts", "src/case.test.ts", { MINSKY_PREPUSH_FULL_SUITE: "1" }],
   ["run-tests-main-sharded.ts", "src/case.test.ts", {}],
@@ -76,6 +77,7 @@ async function run(
   mkdirSync(temp, { recursive: true });
   const files = {
     "tests/setup.ts": `import ${JSON.stringify(join(REPO_ROOT, "tests/setup.ts"))};\n`,
+    "tests/dom-setup.ts": `import ${JSON.stringify(join(REPO_ROOT, "tests/dom-setup.ts"))};\n`,
     [testFile]: source,
   };
   for (const [path, text] of Object.entries(files)) {
@@ -97,6 +99,27 @@ async function run(
   return { exitCode, stderr, tmp: temp };
 }
 
+test(
+  "the gate reports the test failure before a corrupt ledger and removes its working folder",
+  async () => {
+    const gate = RUNNERS.find(([script]) => script === "run-tests-gated.ts");
+    if (!gate) throw new Error("missing gated runner");
+    const source = `${IMPORTS}
+test("fails with unreadable ledger", () => {
+  const ledger = process.env.MINSKY_TEST_TEMP_LEDGER;
+  if (!ledger?.startsWith(join(tmpdir(), "test-temp-ledger-"))) throw new Error("not our ledger");
+  writeFileSync(ledger, "invalid");
+  expect(1).toBe(2);
+});
+`;
+    const { exitCode, stderr, tmp } = await run(gate, source);
+    expect(exitCode).toBe(1);
+    expect(stderr).toMatch(/main suite FAILED[\s\S]+Leftover check failed/);
+    expect(readdirSync(tmp)).toEqual([]);
+  },
+  E2E_TIMEOUT_MS
+);
+
 describe.each(RUNNERS)("%s", (...runner) => {
   test(
     "fails a run that leaves a folder of 1 MB, and names the folder, its size and the test file",
@@ -104,6 +127,7 @@ describe.each(RUNNERS)("%s", (...runner) => {
       const { exitCode, stderr, tmp } = await run(runner, LEAVES);
       const [folder = "none", ...others] = readdirSync(tmp);
       expect(folder).toStartWith(LEAK);
+      expect(stderr.trimEnd()).toEndWith("Tests passed, but leftover folders exceeded the limit.");
       expect(others).toEqual([]);
       expect(stderr).toContain("::error::This run left 1 folder(s) with 1024 KB");
       expect(stderr).toMatch(new RegExp(`1024 KB  \\S+/${folder}  \\(made while ${runner[1]} ran`));
@@ -234,6 +258,12 @@ describe("the limit", () => {
     ["one folder more", MAY_LEAVE.folders + 1, 0, false],
   ])("%s", (_what, count, bytes, ok) => {
     expect(judgeLeftovers(folders(count, bytes)).ok).toBe(ok);
+  });
+
+  test("identifies mkdtemp folders without claiming all are under the system temp path", () => {
+    const { text } = judgeLeftovers([{ path: "/repo/tmp-example", bytes: 1, madeIn: "a.test.ts" }]);
+    expect(text).toContain("/repo/tmp-example");
+    expect(text).not.toContain("in the temp folder");
   });
 
   test("names at most ten folders and counts the rest", () => {
