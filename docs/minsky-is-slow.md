@@ -32,14 +32,16 @@ warm-up or changing load could explain the gap, repeat the read-only pair in rev
 
 ## Read the result
 
-- If the service is much slower, check its launch priority and compare the resource limits below.
-  Shared host load alone cannot account for a gap that persists between the two runs.
-- Conclude “the Mac is busy” only when the two runs take about the same time and Activity Monitor
-  or `uptime` shows sustained load during both. Check shared limits if the host metrics leave the
-  slowdown unexplained.
-- File a task for an unexplained gap before raising a timeout. Record the two timings, what timed
-  out, and which checks you made. A longer timeout is a workaround. Keep the investigation open
-  until the difference is explained.
+- If one run is much slower, investigate the difference. If the service is slower, check its
+  launch priority and compare the other resource limits below.
+- Conclude “the Mac is busy” only if both runs reproduce the slowdown on the affected step, take
+  about the same time, and Activity Monitor or `uptime` shows sustained load during both. Check
+  shared limits if the host metrics leave the slowdown unexplained.
+- If both runs are fast, record that the slowdown did not reproduce and repeat the affected
+  read-only step under the original conditions.
+- File a task for every large unexplained timing gap, even when both runs finish and the timeout
+  stays the same. Record the timings, any timeouts, and which checks you made. Keep the task open
+  until the gap is explained. Raising a timeout is a workaround. File the task first.
 
 On December 22, 2026, the same type check took **2.3 s** in a worker shell and **98 s** through
 the server, minutes apart at a load of about **105**. The service took about **43×** as long. Had
