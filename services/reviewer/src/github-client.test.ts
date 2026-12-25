@@ -20,6 +20,11 @@ import { generateKeyPairSync } from "node:crypto";
 import type { Octokit } from "@octokit/rest";
 import type { ReviewerConfig } from "./config";
 import { CHINESE_WALL_MARKER, MINSKY_REVIEWER_BOT_LOGIN } from "./prior-review-summary";
+import { parseProvenance, serializeProvenance } from "./review-provenance";
+import { secondReviewHeader, secondReviewOutcomeAt, withSecondReviewHeader } from "./second-review";
+import { composeReviewBody } from "./compose-review";
+import { annotateReviewBody } from "./review-log-builders";
+import type { ReviewToolCall } from "./output-tools";
 import { captureConsoleLogs, findLogEvent } from "./test-helpers/log-capture";
 import {
   createOctokit,
@@ -678,6 +683,307 @@ function buildFakeCreateReviewOctokit() {
   } as unknown as Octokit;
   return { octokit, createReviewMock, createReplyMock };
 }
+
+describe("submitReview body size", () => {
+  const limit = 65_536;
+  const event = "REQUEST_CHANGES";
+  const marker = `<!-- minsky-reviewed-head:${"a".repeat(40)} -->\n**${CHINESE_WALL_MARKER}**`;
+  const first = "- [BLOCKING] a.ts:7 — validate input";
+  const last = "- **[BLOCKING]** b.ts:8 — handle failure";
+  const metadata = {
+    findings: { blocking: 2, nonBlocking: 0, synthesizedBlocking: 0 },
+    conclusion: { event: "REQUEST_CHANGES" as const, summary: "Fix both issues" },
+    docImpact: null,
+    adoptionSweep: null,
+    specVerification: [],
+  };
+
+  async function posted(
+    body: string,
+    comments?: { path: string; line: number; body: string }[],
+    summaries?: Parameters<typeof submitReview>[9]
+  ) {
+    const { octokit, createReviewMock } = buildFakeCreateReviewOctokit();
+    await submitReview(
+      octokit,
+      "owner",
+      "repo",
+      1,
+      event,
+      body,
+      undefined,
+      comments,
+      undefined,
+      summaries
+    );
+    expect(createReviewMock).toHaveBeenCalledTimes(1);
+    const payload = createReviewMock.mock.calls[0]?.[0] as { body: string; event: string };
+    expect(payload.event).toBe(event);
+    expect(payload.body.length).toBeLessThanOrEqual(limit);
+    return payload.body;
+  }
+
+  test.each([10_000, limit])("preserves %i characters exactly", async (size) => {
+    const body = marker.padEnd(size, "a");
+    expect(await posted(body)).toBe(body);
+  });
+
+  test("keeps both blockers around verbose rationale in a 70,000 character review", async () => {
+    const suffix = `\n${last}\n${serializeProvenance(metadata)}`;
+    const body =
+      `${marker}\n## Findings\n${first}\n  `.padEnd(70_000 - suffix.length, "x") + suffix;
+    const result = await posted(body);
+    expect(result.startsWith(marker)).toBe(true);
+    expect(result).toContain(first);
+    expect(result).toContain(last);
+    expect(result).toContain(event);
+    expect(result).toContain("shortened");
+    expect(result).toContain("not published in full");
+    expect(parseProvenance(result)).toEqual(metadata);
+  });
+
+  test("includes both kinds of unanchored findings when degradation alone crosses the limit", async () => {
+    const unanchored = "## Unanchored findings\n\n- `old.ts:1` — restore return";
+    const result = await posted(`${"x".repeat(limit - unanchored.length - 1)}\n${unanchored}`, [
+      { path: "broken.ts", line: 0, body: "check missing field" },
+    ]);
+    expect(result).toContain(unanchored);
+    expect(result).toContain("`broken.ts`: check missing field");
+  });
+
+  test("shortens oversized provenance without breaking Unicode or losing the verdict", async () => {
+    const summary = "🪶".repeat(35_000);
+    const blob = serializeProvenance({ ...metadata, conclusion: { event, summary } });
+    const result = await posted([marker, first, last, blob].join("\n"));
+    const parsed = parseProvenance(result);
+    expect(parsed?.conclusion?.event).toBe(event);
+    expect(parsed?.conclusion?.summary).toMatch(/^(🪶)+…$/u);
+    expect(parsed?.findings).toEqual(metadata.findings);
+    expect(result).toContain(last);
+  });
+
+  test("keeps every degraded summary when one has oversized multiline detail", async () => {
+    const result = await posted(marker, [
+      { path: "foo.ts", line: 0, body: `guard access\n${"x".repeat(limit)}` },
+      { path: "bar.ts", line: 0, body: "fix race" },
+    ]);
+    expect(result).toContain("`foo.ts`: guard access");
+    expect(result).toContain("`bar.ts`: fix race");
+  });
+
+  test("drops fenced rationale as a unit so later blockers and the notice stay visible", async () => {
+    const body = [
+      marker,
+      "## Findings",
+      first,
+      "  Example:",
+      "```ts",
+      `- [BLOCKING] example.ts:1 — ${"x".repeat(limit)}`,
+      "```",
+      last,
+    ];
+    const result = await posted(body.join("\n"));
+    expect(result).not.toContain("example.ts");
+    expect(result.includes("```")).toBe(false);
+    expect(result).toContain(first);
+    expect(result).toContain(last);
+    expect(result).toContain("shortened");
+  });
+
+  test.each(["", "  "])(
+    "keeps a structured summary with continuation indent %j",
+    async (indent) => {
+      const calls: ReviewToolCall[] = [
+        {
+          name: "submit_finding",
+          args: {
+            severity: "BLOCKING",
+            file: "state.ts",
+            line: 8,
+            summary: `Reject the invalid state\n${indent}before saving the record.`,
+            details: `First detail\n${"x".repeat(limit)}\n  more rationale`,
+          },
+        },
+        { name: "conclude_review", args: { event, summary: "Invalid state." } },
+      ];
+      const review = composeReviewBody(calls);
+      const result = await posted(
+        annotateReviewBody(review.body, { provider: "openai", model: "example" }, 2, false, calls),
+        undefined,
+        calls.flatMap((call) => (call.name === "submit_finding" ? [call.args] : []))
+      );
+      expect(result).toContain(
+        "[BLOCKING] state.ts:8 — Reject the invalid state before saving the record."
+      );
+      expect(parseProvenance(result)?.findings.blocking).toBe(1);
+    }
+  );
+
+  test("keeps the next blocker after an unclosed example inside a finding", async () => {
+    const summaries = [
+      { file: "first.ts", line: 1, summary: "Check input" },
+      { file: "second.ts", line: 2, summary: "Check output" },
+    ];
+    const calls: ReviewToolCall[] = summaries.map((entry, index) => ({
+      name: "submit_finding",
+      args: {
+        ...entry,
+        severity: "BLOCKING",
+        details:
+          index === 0
+            ? `\`\`\`md\n  - [BLOCKING] fake.ts:9 — ${"x".repeat(limit)}`
+            : "Do not persist it.",
+      },
+    }));
+    const review = composeReviewBody(calls);
+    const result = await posted(review.body, undefined, summaries);
+    expect(result).toContain("[BLOCKING] first.ts:1 — Check input");
+    expect(result).toContain("[BLOCKING] second.ts:2 — Check output");
+    expect(result).not.toContain("fake.ts");
+
+    // A legacy prose review can contain the same Markdown without tool calls.
+    const prose = await posted(review.body);
+    expect(prose).toContain("[BLOCKING] second.ts:2 — Check output");
+    expect(prose).not.toContain("fake.ts");
+  });
+
+  test("an empty structured list does not promote blocker examples", async () => {
+    const body = [first, "x".repeat(limit)].join("\n");
+    expect(await posted(body, undefined, [])).not.toContain(first);
+    expect(await posted(first, undefined, [])).toBe(first);
+  });
+
+  test("preserves the fallback reviewer disclosure and tier verbatim", async () => {
+    const note = "Fallback reviewer: plan exhausted. Same model family as the author (openai).";
+    const text = [first, "x".repeat(limit)].join("\n");
+    const annotated = annotateReviewBody(
+      text,
+      { provider: "openai", model: "example" },
+      2,
+      false,
+      undefined,
+      note
+    );
+    const result = await posted(annotated);
+    expect(result.startsWith(annotated.split(text)[0] ?? "")).toBe(true);
+    expect(result).toContain(note);
+    expect(result).toContain(first);
+  });
+
+  test("keeps wrapped prose summaries without crossing paragraph or fence boundaries", async () => {
+    const result = await posted(
+      [
+        marker,
+        "- [BLOCKING] state.ts:8 — Reject the invalid state",
+        "  before saving the record.",
+        "",
+        "  Optional explanation.",
+        `  ${"x".repeat(limit)}`,
+        last,
+        "  while the lock is held.",
+        "  ```ts",
+        "  example();",
+        "  ```",
+        "  More rationale.",
+      ].join("\n")
+    );
+    expect(result).toContain("Reject the invalid state before saving the record.");
+    expect(result).toContain("handle failure while the lock is held.");
+    expect(result).not.toContain("Optional explanation");
+    expect(result).not.toContain("More rationale");
+    expect(result).not.toContain("example();");
+  });
+
+  test("keeps a short continuation before an oversized line in the same paragraph", async () => {
+    const result = await posted([first, "  before writing.", "x".repeat(limit), last].join("\n"));
+    expect(result).toContain("validate input before writing.");
+    expect(result).toContain(last);
+  });
+
+  test.each([true, false])(
+    "protects a short qualifier from competing rationale (long first: %s)",
+    async (longFirst) => {
+      const detail = "x".repeat(limit);
+      const headersOnly = await posted([first, last, "", detail].join("\n"));
+      // The long line fits by itself but leaves only four units for the qualifier.
+      const rationale = "r".repeat(limit - headersOnly.length - 5);
+      const long = [first, `  ${rationale}`];
+      const short = [last, "  before saving the record."];
+      const findings = longFirst ? [...long, ...short] : [...short, ...long];
+      const result = await posted([...findings, "", detail].join("\n"));
+      expect(result).toContain(first);
+      expect(result).toContain("handle failure before saving the record.");
+      expect(result).not.toContain(rationale);
+    }
+  );
+
+  test("redistributes unused continuation space to a longer paragraph", async () => {
+    const wrapped = "a".repeat(40_000);
+    const result = await posted(
+      [first, wrapped, last, "  on failure.", "", "x".repeat(limit)].join("\n")
+    );
+    expect(result).toContain(`${first} ${wrapped}`);
+    expect(result).toContain(`${last} on failure.`);
+  });
+
+  test("keeps legacy blockers with or without a path and any supported bullet", async () => {
+    const headers = [
+      "+ [BLOCKING] foo.ts:7 — verify input",
+      "**[BLOCKING]** Missing permission check",
+      "• **[BLOCKING]** Reject duplicate records",
+      "12. [blocking] Validate paths",
+      "* [BLOCKING] Malformed input",
+    ];
+    const result = await posted([marker, "x".repeat(limit), ...headers].join("\n"));
+    for (const header of headers) expect(result).toContain(header);
+  });
+
+  test("ignores severity mentions and list items in oversized explanations", async () => {
+    const explanation = [
+      "  See [BLOCKING] above for the reason. ".repeat(2_000),
+      `- The label [BLOCKING] means this is required. ${"x".repeat(limit)}`,
+    ].join("\n");
+    const result = await posted([marker, first, explanation, last].join("\n"), [
+      { path: "x.ts", line: 0, body: `avoid double send\n${"- optional item\n".repeat(5_000)}` },
+      { path: "y.ts", line: 0, body: "retry separately" },
+    ]);
+    expect(result).toContain(first);
+    expect(result).toContain(last);
+    expect(result).toContain("avoid double send");
+    expect(result).toContain("retry separately");
+    expect(result).not.toContain("optional item");
+    expect(result).not.toContain("See [BLOCKING]");
+  });
+
+  test("reserves both second review lines ahead of lengthy provenance", async () => {
+    const sha = "b".repeat(40);
+    const head = `<!-- minsky-reviewed-head:${sha} -->\n`;
+    const header = secondReviewHeader(sha, "changes-requested", {
+      reasons: [
+        { kind: "migration-folder", path: "migrations/add.sql" },
+        { kind: "destructive-sql", path: "scripts/remove.sql" },
+      ],
+    });
+    const summary = "s".repeat(limit - 520 - serializeProvenance(metadata).length);
+    const provenance = serializeProvenance({ ...metadata, conclusion: { event, summary } });
+    const body = [`**${CHINESE_WALL_MARKER} (Chinese-wall)**`, summary, first, last, provenance];
+    const result = await posted(head + withSecondReviewHeader(body.join("\n"), header));
+    expect(result.startsWith(head + header)).toBe(true);
+    expect(secondReviewOutcomeAt([result], sha)).toBe("changes-requested");
+    expect(parseProvenance(result)?.findings).toEqual(metadata.findings);
+    expect(result).toContain(first);
+    expect(result).toContain(last);
+    expect(result).toContain("no guaranteed full public copy");
+  });
+
+  test("refuses a body whose blocker summaries alone cannot fit", async () => {
+    const { octokit, createReviewMock } = buildFakeCreateReviewOctokit();
+    await expect(
+      submitReview(octokit, "owner", "repo", 1, event, `${first}\n`.repeat(3_000))
+    ).rejects.toThrow("cannot fit");
+    expect(createReviewMock).not.toHaveBeenCalled();
+  });
+});
 
 describe("submitReview", () => {
   // Guard message used when narrowing `args.comments` after asserting it's defined.
