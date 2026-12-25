@@ -20,7 +20,9 @@ import {
 const CODE = /\.(ts|tsx|js|mjs)$/;
 export const TEST_FILE = /\.test\.(ts|tsx|js)$/;
 /** `"package.json"` or `"run.ts"`: a file named without its folder, in quotes. */
-const BARE_NAME = /["'`]([^"'`\s/]+)["'`]/g;
+// A match can start at a title's closing quote and run through punctuation to the next
+// argument. Leave that last quote available to open the actual filename.
+const BARE_NAME = /["'`]([^"'`\s/]+)(?=["'`])/g;
 
 /** Where a path is put together from parts. */
 const JOINS = /\b(?:join|resolve)\(/g;

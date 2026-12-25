@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
 import type { FsLike } from "../find-related-tests";
 import { planTestRuns, readFailingTests } from "./checks";
-import { Dependencies, readImportKinds, readImports } from "./dependencies";
+import { Dependencies, readFacts, readImportKinds, readImports } from "./dependencies";
 import {
   FOLDER_TESTS_BY_HELPER,
   looksAtFolders,
@@ -91,6 +91,41 @@ describe("a test that reads a file by its bare name", () => {
     const fs = createMockFilesystem(Object.fromEntries(tree)) as unknown as FsLike;
     const dependencies = Dependencies.read(ROOT, names, [], fs);
     expect([...dependencies.reachedFrom([read])]).toEqual([read, reader]);
+  });
+});
+
+describe("bare script arguments in a merge check", () => {
+  const consumer = "scripts/consumer.test.ts";
+  const script = "scripts/fixture.sh";
+  const unrelated = "other/fixture.sh";
+  const filename = "fixture.sh";
+
+  function selected(text: string, changed: string, deleted = false): string[] {
+    const files = [consumer, unrelated, ...(deleted ? [] : [script])];
+    const tree = files.map((file) => [join(ROOT, file), file === consumer ? text : ""]);
+    const fs = createMockFilesystem(Object.fromEntries(tree)) as unknown as FsLike;
+    const dependencies = Dependencies.read(ROOT, files, deleted ? [script] : [], fs);
+    const sides = { pullRequest: [consumer], base: [changed] };
+    return selectTests(files, sides, dependencies, () => text);
+  }
+
+  test.each(['"', "'", "`"])("keeps adjacent arguments delimited by %s", (quote) => {
+    const quoted = (value: string) => `${quote}${value}${quote}`;
+    for (const title of ["shell exit", "shell"]) {
+      const call = `spawn([${quoted("sh")},join(import.meta.dir,${quoted(filename)})])`;
+      const text = `test(${quoted(title)},()=>${call})`;
+      const { names } = readFacts(consumer, text);
+      expect(names).toContain("sh");
+      expect(names).toContain(filename);
+      expect(selected(text, script)).toEqual([consumer]);
+      expect(selected(text, unrelated)).toEqual([]);
+    }
+  });
+
+  test("keeps the consumer of a removed script alongside a rooted reference", () => {
+    const text = 'test("shell exit",()=>spawn(["sh","fixture.sh","other/fixture.sh"]))';
+    expect(selected(text, script, true)).toEqual([consumer]);
+    expect(selected(text, unrelated)).toEqual([consumer]);
   });
 });
 
