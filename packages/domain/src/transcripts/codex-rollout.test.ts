@@ -223,6 +223,17 @@ describe("supplied Codex calls and results", () => {
     for (const result of results) expect(result).not.toHaveProperty("tool_use_id");
   });
 
+  test.each([null, undefined])("retains explicit failure without an output body %#", (body) => {
+    const result = blocks(call(), output({ output: body, is_error: true }))[1];
+    expect(result).toMatchObject({
+      tool_use_id: firstId,
+      is_error: true,
+      outcome: "error",
+      evidence: { is_error: true },
+    });
+    expect(result).not.toHaveProperty("content");
+  });
+
   test("retains an error without pairing a malformed name", () => {
     const result = blocks(call(), output({ name: " ", is_error: true }))[1];
     expect(result).toMatchObject({

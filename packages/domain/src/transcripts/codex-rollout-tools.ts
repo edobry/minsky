@@ -97,7 +97,8 @@ export function suppliedTool(payload: unknown): RawTurnLine | undefined {
     type: RETURN,
     call_id: id,
     ...(name ? { name } : rawName === undefined ? {} : { invalid_name: true }),
-    ...(valid ? { content: visible(output), ...outcomeOf(payload) } : { outcome: UNKNOWN }),
+    ...(valid ? { content: visible(output) } : {}),
+    ...outcomeOf(payload),
   };
   return { type: "user", origin: { kind: RESULT }, message: { content: [block] } };
 }
