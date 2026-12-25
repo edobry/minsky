@@ -275,6 +275,8 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // persistent marker written by `scripts/decision-telemetry.ts --enable` decides. Without an
   // entry the auto-mapping fallback would derive a `decision.telemetry` config path.
   MINSKY_DECISION_TELEMETRY: "tunable",
+  // capacity.plans accepts this local label because agy reports limits without a plan name.
+  MINSKY_ANTIGRAVITY_PLAN: "tunable",
   // mt#5584 — the dispatch ledger's opt-in (`capacity/dispatch-ledger-recorder.ts`); same
   // reason as above, registered here because it was missing.
   MINSKY_DISPATCH_LEDGER: "tunable",

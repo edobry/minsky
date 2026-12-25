@@ -24,6 +24,7 @@ import {
 } from "./conductor-plan-facts";
 import {
   duration,
+  IF_NO_RESET,
   isGap,
   moment,
   momentLong,
@@ -69,7 +70,7 @@ const TARGET_NAMES: Record<LevelId, string> = {
 };
 
 const pointWhen = (point: Extract<VerdictPoint, { kind: "runs-out" }>, clock: Clock) =>
-  rangeWords(point.range, clock, true);
+  `${rangeWords(point.range, clock, true)}${point.assumesNoReset ? IF_NO_RESET : ""}`;
 
 /** The level that ends first and when; when it is already empty, that it is. */
 function firstEndClause(read: PaceRead, point: VerdictPoint | null, clock: Clock): string | null {
@@ -99,6 +100,8 @@ function verdictText(read: PaceRead, point: VerdictPoint | null, clock: Clock): 
         : "Stopped: the plan's stop line is reached.";
     case "paused-by-five-hour-window":
       return `Paused until ${moment(verdict.until, clock)}.`;
+    case "no-pace-target":
+      return read.plan.state === "active" ? read.plan.name : "Can't tell.";
     case "no-plan":
       return "No plan set.";
     case "unknown": {
@@ -122,6 +125,9 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
         const lastRead = last === null ? "" : ` Usage was last read ${moment(last, clock)}.`;
         return `The verdict can't be read: ${reason}.${lastRead}`;
       }
+      if (verdict.code === "no-reading") {
+        return `The shared week's usage could not be read: ${reason}.`;
+      }
       if (last === null) return `Usage could not be read: ${reason}.`;
       return isOld(read)
         ? `No reading for ${duration(clock.now - last)}: ${reason}. Everything below is from ${moment(last, clock)}.`
@@ -132,6 +138,8 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
       const used = share?.known ? `: ${share.text}` : "";
       return `The 5-hour window is full; work goes on when it renews. The week's plan stays as it is${used}.`;
     }
+    case "no-pace-target":
+      return `Claude's shared week is ${pct(verdict.usedPercent)} used. The plan sets no pace target for it.`;
     case "no-plan": {
       let last = "No plan has been recorded.";
       if (read.plan.state === "ended") last = `The last plan, ${read.plan.name}, has ended.`;
@@ -170,7 +178,12 @@ function subText(read: PaceRead, point: VerdictPoint | null, clock: Clock): stri
 /** An address of a page, in this cockpit or on the web; nothing else is made into a link. */
 const isAddress = (text: string) => /^(https?:\/\/|\/)/.test(text);
 /** An ask by its uuid, as a plan may name it. */
-const ASK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ASK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ASK_SHORT_ID = /^ask#\d+$/;
+const OPEN_QUESTIONS = { href: "/asks", label: "Open questions" };
+
+const isAskAddress = (address: string) =>
+  /^\/[^/\\\s]/.test(address) || (/^https?:\/\//.test(address) && URL.canParse(address));
 
 function youLine(read: PaceRead): PlanView["you"] {
   const needs = read.needsPrincipal;
@@ -184,16 +197,15 @@ function youLine(read: PaceRead): PlanView["you"] {
     return { ...line("Nothing needs you.", more), need: false };
   }
   const words = NEEDS_WORDS[needs.item];
-  // The address the read gives (`askLink`). When it gives none and names the ask by its uuid,
-  // the ask's page in this cockpit: a path, so no host is written here. A short id (`ask#12`)
-  // is only a label and is made into no address.
-  const own = needs.ask.known && ASK_UUID.test(needs.ask.value) ? `/ask/${needs.ask.value}` : null;
-  const address = needs.askLink?.known ? needs.askLink.value : own;
-  return {
-    ...line(words.text),
-    link: address !== null && isAddress(address) ? { href: address, label: words.link } : null,
-    need: true,
-  };
+  const ask = needs.ask.known ? needs.ask.value : "";
+  const ownAddress = ASK_UUID.test(ask) ? `/ask/${ask}` : null;
+  const address =
+    needs.askLink?.known && isAskAddress(needs.askLink.value) ? needs.askLink.value : ownAddress;
+  if (address) {
+    return { ...line(words.text), link: { href: address, label: words.link }, need: true };
+  }
+  const detail = ASK_SHORT_ID.test(ask) ? ask : "It is not named in the plan.";
+  return { ...line(words.text, detail), link: OPEN_QUESTIONS, need: true };
 }
 
 /** The Plan row; the plan's course has no row of its own, so its gap is said here. */
@@ -246,12 +258,13 @@ function planOnly(read: PaceRead, clock: Clock): Line {
 
 function workingLine(read: PaceRead, clock: Clock): Line {
   const { roster } = read;
+  if (read.plan.state === "unread") return line(UNKNOWN_PART, NO_CHECK);
   if (roster.state === "none") {
-    let text =
+    if (roster.reason === UNREAD) return line(UNKNOWN_PART, NO_CHECK);
+    const text =
       roster.reason === NOT_IN_PLAN && read.plan.state === "active"
         ? "The plan does not say who works."
         : "No plan says who works.";
-    if (roster.reason === UNREAD) text = UNKNOWN_PART;
     return line(text, NO_CHECK);
   }
   const resting = roster.resting.length ? ` Resting: ${roster.resting.join(", ")}.` : "";

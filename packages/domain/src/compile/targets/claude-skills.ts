@@ -88,6 +88,14 @@ export interface SkillsTargetHarness {
    * The budget measured is Claude Code's, so only that target reports it.
    */
   readonly reportsListingBudget: boolean;
+  /** Called only on a write with no skipped sources, with the intended SKILL.md contents. */
+  readonly reconcile?: (
+    workspace: string,
+    fs: MinskyCompileFsDeps,
+    skills: ReadonlyMap<string, string>,
+    renderedBySource: ReadonlyMap<string, string>
+  ) => Promise<void>;
+  readonly listLeftoverFiles?: MinskyCompileTarget["listLeftoverFiles"];
 }
 
 export const CLAUDE_SKILLS_HARNESS: SkillsTargetHarness = {
@@ -399,13 +407,14 @@ export function makeSkillsTarget(
     // / mt#2555); this compile-check guard is the sole authority for compiled-skill
     // staleness.
     sharedOutputDirectory: true,
+    listLeftoverFiles: harness.listLeftoverFiles,
 
     defaultOutputPath(workspacePath: string): string {
       return skillOutputDir(workspacePath, harness);
     },
 
     async listOutputFiles(
-      _options: MinskyTargetOptions,
+      options: MinskyTargetOptions,
       workspacePath: string,
       fsDeps?: MinskyCompileFsDeps
     ): Promise<string[]> {
@@ -418,7 +427,10 @@ export function makeSkillsTarget(
       const outputs: string[] = [];
       for (const source of sources) {
         if (source.kind === "both") continue;
-        outputs.push(skillOutputPath(workspacePath, source.dirName, harness));
+        outputs.push(
+          options.renderedBySource?.get(source.path) ??
+            skillOutputPath(workspacePath, source.dirName, harness)
+        );
         const references = await listReferenceFiles(workspacePath, source.dirName, fs, harness);
         outputs.push(...references.map((r) => r.outputPath));
       }
@@ -441,6 +453,8 @@ export function makeSkillsTarget(
       const recorder = createSkipRecorder(onSkip, "skill");
       const { record: recordSkip, reasons: skipReasons, sources: skippedSources } = recorder;
       const contentsByPath = new Map<string, string>();
+      const renderedBySource =
+        (options.dryRun && options.renderedBySource) || new Map<string, string>();
       const dryRunParts: string[] = [];
 
       for (const source of sources) {
@@ -504,8 +518,10 @@ export function makeSkillsTarget(
         } else {
           await fs.mkdir(dirname(outputPath), { recursive: true });
           await fs.writeFile(outputPath, content, "utf-8");
+          if (harness.reconcile) contentsByPath.set(outputPath, content);
         }
 
+        if (harness.reconcile) renderedBySource.set(source.path, outputPath);
         filesWritten.push(outputPath);
         definitionsIncluded.push(skill.name);
 
@@ -521,6 +537,10 @@ export function makeSkillsTarget(
           }
           filesWritten.push(reference.outputPath);
         }
+      }
+
+      if (!options.dryRun && definitionsSkipped.length === 0) {
+        await harness.reconcile?.(workspacePath, fs, contentsByPath, renderedBySource);
       }
 
       // Skill-listing description budget (mt#3476). Reads the emitted output

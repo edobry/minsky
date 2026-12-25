@@ -14,7 +14,6 @@ import { describe, test, expect } from "bun:test";
 import {
   generateSubagentPrompt,
   ENVELOPE_HEADER,
-  PROMPT_WATERMARK,
   type GeneratePromptParams,
 } from "./prompt-generation";
 import { SCOPED_RULES_HEADER } from "./scoped-rules";
@@ -87,7 +86,7 @@ describe("generateSubagentPrompt — intent absent vs explicit 'implementation'"
     expect(result.prompt).toContain(IMPLEMENTATION_ENVELOPE_MARKER);
     expect(result.prompt).not.toContain(READ_ONLY_ENVELOPE_MARKER);
     expect(result.prompt).not.toContain(READ_ONLY_BOUND_MARKER);
-    expect(result.prompt).toContain(PROMPT_WATERMARK);
+    expect(result.prompt).toMatch(/<!-- minsky:prompt:v1 sha256=[a-f0-9]{16} -->$/);
   });
 });
 

@@ -59,8 +59,8 @@ const CASES: Case[] = [
   {
     name: "unseen-plan",
     part: "plan",
-    // The plan's pace stands in the Pace row, so that row loses it too.
-    changes: ["Plan", PACE],
+    // Pace uses the plan’s pace, and Working cannot attribute a roster to an unread plan.
+    changes: ["Plan", PACE, "Working"],
     line: (view) => rowOf(view, "Plan").text,
     says: UNKNOWN_LINE,
   },
@@ -175,9 +175,9 @@ describe("an answer with one part this page does not know", () => {
   test.each(CASES)("$name: every other place reads as it does without it", ({ name, changes }) => {
     const places = shown(readOf(name).view);
     const kept = Object.keys(whole).filter((place) => !changes.includes(place));
-    // At least two rows keep their values, whichever part it is.
+    // Without the plan, only Reset is independent of what it says.
     const rowsKept = kept.filter((place) => ["Plan", PACE, "Reset", "Working"].includes(place));
-    expect(rowsKept.length).toBeGreaterThanOrEqual(2);
+    expect(rowsKept.length).toBeGreaterThanOrEqual(name === "unseen-plan" ? 1 : 2);
     for (const place of kept) {
       expect(`${place}: ${places[place]}`).toBe(`${place}: ${whole[place]}`);
     }
@@ -243,23 +243,26 @@ describe("what follows the verdict states nothing the page could not read", () =
     return { read: reading.read, view: planView(reading, clock), clock };
   };
   // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
-  const FABLE_RUNS_OUT = "On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM.";
+  // This time comes from Fable’s level, which assumes no reset.
+  const FABLE_RUNS_OUT =
+    "On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM if no reset is used.";
 
   test("an unknown plan: whether the run-out is planned is unknown, not denied", () => {
     const { view } = viewWith("tonight", "plan");
     expect(view.verdict).toBe(FABLE_RUNS_OUT);
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(view.sub).toBe(
-      `Whether the plan sets that is unknown: ${NOT_KNOWN}. The reset comes next. The week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM.`
+      `Whether the plan sets that is unknown: ${NOT_KNOWN}. With the reset, the week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM.`
     );
     expect(view.sub).not.toContain("The plan does not set that");
   });
 
   test("an unknown reset: what comes next and when the week ends are unknown", () => {
     const { read, view, clock } = viewWith("tonight", "reset");
-    expect(view.verdict).toBe(FABLE_RUNS_OUT);
+    // Without the reset block the view cannot say whether a reset is left.
+    expect(view.verdict).toBe("On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM.");
     expect(view.sub).toBe(
-      `That is planned. After that only other models can work. Whether a reset comes next and when the week is used up are unknown: ${NOT_KNOWN}.`
+      `The plan sets that for Thu 12:30 AM, inside these times. After that only other models can work. Whether a reset comes next and when the week is used up are unknown: ${NOT_KNOWN}.`
     );
     // Which forecast holds depends on the reset, so neither is taken: no time, no band.
     expect(scenarioOf(read).empty).toEqual({ state: "unknown", reason: UNREAD });

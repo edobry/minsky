@@ -3,21 +3,20 @@
  *
  * CLI: `minsky observability capacity plans [program]`. MCP: the `capacity.plans` tool, `reads`.
  *
- * Opens the local sign-ins, compares two logins in memory and returns plan names, times and fixed
- * reasons. It writes nothing, renews no token and makes no request. Like `capacity.assess` it
- * serves only the CLI, or MCP in a process that serves stdio and nothing else; a process serving
- * HTTP is refused before a file is opened.
+ * Reads local sign-ins. Explicitly selecting or recording Antigravity also asks agy for limits.
+ * Like `capacity.assess`, this refuses HTTP before opening files or running a subprocess.
  *
  * @see packages/domain/src/capacity/sign-ins.ts
  * @see packages/domain/src/capacity/plan-use.ts
  */
 import { z } from "zod";
+import { ANTIGRAVITY, antigravityPlan } from "@minsky/domain/capacity/antigravity";
 import { PLAN_PROGRAMS, planUse, planUseText } from "@minsky/domain/capacity/plan-use";
 import { readSignIns, type SignIns } from "@minsky/domain/capacity/sign-ins";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
-import { resolveCallerTrust } from "./capacity";
+import { createVersionRunner, resolveCallerTrust, type VersionCommandRunner } from "./capacity";
 
 export const CAPACITY_PLANS_COMMAND_ID = "capacity.plans";
 
@@ -26,6 +25,37 @@ export interface PlansCommandDeps {
   readonly transports: () => ReadonlySet<McpServerTransport>;
   readonly now: () => number;
   readonly signIns: () => Promise<SignIns>;
+  readonly agyUsage: VersionCommandRunner;
+}
+
+// The same bounded pipe reader as the Claude version check, with room for agy's JSON envelope.
+const AGY_TIMEOUT_MS = 10_000;
+const AGY_MAX_BYTES = 64 * 1024;
+const runUsage = createVersionRunner(
+  () =>
+    Bun.spawn(["agy", "usage", "--json"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: AGY_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    }),
+  AGY_MAX_BYTES,
+  {
+    ms: AGY_TIMEOUT_MS,
+    set: (callback, ms) => setTimeout(callback, ms),
+    clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  }
+);
+
+async function readUsage(run: VersionCommandRunner): Promise<string | null> {
+  try {
+    const { exitCode, stdout } = await run();
+    return exitCode === 0 ? stdout : null;
+  } catch {
+    // intentional-swallow: agy may be missing, and its error can include private information.
+    return null;
+  }
 }
 
 const liveDeps = (): PlansCommandDeps => ({
@@ -33,6 +63,7 @@ const liveDeps = (): PlansCommandDeps => ({
   transports: () => processMcpTransports.transports(),
   now: () => Date.now(),
   signIns: () => readSignIns(),
+  agyUsage: runUsage,
 });
 
 const params = {
@@ -53,13 +84,14 @@ export function registerCapacityPlansCommand(
     name: "plans",
     description:
       "Say which AI plan or metered key each program on this Mac uses, how that is known and how " +
-      "old it is, or why it is unknown. Reads the local sign-ins when asked; returns no login, " +
-      "account id or balance and makes no request. Local CLI or stdio MCP only.",
+      "old it is, or why it is unknown. Selecting or recording Antigravity asks agy for live " +
+      "limits. Local CLI or stdio MCP only.",
     requiresSetup: false,
     parameters: params,
     async execute({ program }, context) {
       const deps = buildDeps();
-      if (resolveCallerTrust(context.interface, deps.transports(), deps.env()).kind !== "local") {
+      const env = deps.env();
+      if (resolveCallerTrust(context.interface, deps.transports(), env).kind !== "local") {
         return {
           kind: "unknown" as const,
           reason: "untrusted-caller" as const,
@@ -68,7 +100,16 @@ export function registerCapacityPlansCommand(
             "stdio MCP caller; this caller is not one.",
         };
       }
-      const programs = planUse(await deps.signIns(), { now: deps.now(), program });
+      const recorded = env.MINSKY_ANTIGRAVITY_PLAN === "pro";
+      const includeUsage = program === ANTIGRAVITY || (program === undefined && recorded);
+      const signIns = program === ANTIGRAVITY ? null : await deps.signIns();
+      const stdout = includeUsage ? await readUsage(deps.agyUsage) : null;
+      const now = deps.now();
+      const programs = planUse(signIns, {
+        now,
+        program,
+        antigravity: includeUsage ? antigravityPlan(stdout, recorded, now) : undefined,
+      });
       return { kind: "plans" as const, programs, message: planUseText(programs) };
     },
   });

@@ -15,7 +15,13 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { listLiveConversations } from "../conversation-run-state/claude-code-session-roster";
 import { getLoggableErrorSummary } from "../errors/index";
 import { TERMINAL_TASK_STATUS_VALUES } from "../tasks/workflows";
-import { DEFAULT_CHATS_SOURCES, listOf, MAX_ROWS, withDatabase } from "./hourly-watch-readers";
+import {
+  DEFAULT_CHATS_SOURCES,
+  listOf,
+  MAX_ROWS,
+  withDatabase,
+  within,
+} from "./hourly-watch-readers";
 import {
   MAIN_GOAL_TAG_PREFIX,
   mainGoalChat,
@@ -238,8 +244,37 @@ export function assembleGoals(
     return { workerRunning, lastWorkMs: workerRunning ? nowMs : lastWorkMs };
   };
 
+  const childIds = new Map<string, string[]>();
+  for (const { goal, step } of rows.children) {
+    const ids = childIds.get(goal);
+    if (ids) ids.push(step);
+    else childIds.set(goal, [step]);
+  }
   const childrenOf = (id: string): TaskRow[] =>
-    rows.children.filter((edge) => edge.goal === id).flatMap((edge) => tasks.get(edge.step) ?? []);
+    (childIds.get(id) ?? []).flatMap((step) => tasks.get(step) ?? []);
+
+  // Ranking looks through closed containers and leaves. The standstill clock and eligibility
+  // still use the narrower walk below. Iterating the growing set visits each id once.
+  const lastClosedBelow = (goalId: string): Set<string> => {
+    const descendants = new Set([goalId]);
+    for (const id of descendants) {
+      for (const child of childIds.get(id) ?? []) descendants.add(child);
+    }
+    descendants.delete(goalId);
+    const latest = new Set<string>();
+    let lastMs = -Infinity;
+    for (const id of descendants) {
+      const task = tasks.get(id);
+      if (!task || task.createdMs > nowMs) continue;
+      const at = closedMs(task);
+      if (at === null || at > nowMs || at < lastMs) continue;
+      if (at > lastMs) latest.clear();
+      latest.add(id);
+      lastMs = at;
+    }
+    return latest;
+  };
+
   /**
    * The tasks below a goal. A step is an open task that could be started itself. An umbrella, a
    * work package and a task with an open child are never started themselves: their open child
@@ -262,8 +297,9 @@ export function assembleGoals(
     };
     const seen = new Set([goalId]);
     const visit = (id: string, above: TaskRow[]): void => {
-      for (const edge of rows.children)
-        if (edge.goal === id && !tasks.has(edge.step)) found.missing.push(edge.step);
+      for (const step of childIds.get(id) ?? []) {
+        if (!tasks.has(step)) found.missing.push(step);
+      }
       for (const child of childrenOf(id)) {
         if (seen.has(child.id)) continue;
         seen.add(child.id);
@@ -390,6 +426,11 @@ export function assembleGoals(
         .filter((ask) => ask.task === entry.id)
         .map((ask) => ({ id: ask.id, taskId: entry.id, createdMs: ask.createdMs ?? null }))
     );
+    const lastStepClosedMs = latestOf(all.map(closedMs), nowMs);
+    const lastClosed = lastClosedBelow(task.id);
+    const unlocked = new Set(
+      rows.dependencies.filter(({ on }) => lastClosed.has(on)).map(({ step }) => step)
+    );
     const reading: GoalReading = {
       id: task.id,
       title: task.title,
@@ -397,13 +438,16 @@ export function assembleGoals(
       chat: mark.chat,
       conversationId: mark.conversationId,
       createdMs: task.createdMs,
-      steps: steps.map(stepOf),
+      steps: steps.map((entry) => ({
+        ...stepOf(entry),
+        unlockedByLastClosure: unlocked.has(entry.task.id),
+      })),
       workerRunning: own.some((entry) => entry.workerRunning),
       lastWorkMs: latestOf(
         own.map((entry) => entry.lastWorkMs),
         nowMs
       ),
-      lastStepClosedMs: latestOf(all.map(closedMs), nowMs),
+      lastStepClosedMs,
       chatRunning: mark.conversationId !== null,
       busyStretches: mark.conversationId === null ? null : busyStretches(mark.conversationId),
       explained: new Map(),
@@ -446,6 +490,128 @@ async function rowsOf(db: Queryable, query: SQL): Promise<Row[]> {
   if (found.length >= MAX_ROWS)
     throw new Error(`more than ${MAX_ROWS} rows, so the answer would be incomplete`);
   return found;
+}
+
+/** A single statement gets the same budget as a statement in queryGoalRows. */
+const GOAL_LINK_TIMEOUT_MS = 30_000;
+
+export type ReadGoalLinks = (goal: string) => Promise<readonly Row[]>;
+
+/** Parent edges below this mark and only dependencies internal to that set. UNION ends cycles.
+ * A missing task must stay visible as a null status, hence the left join. */
+export async function queryGoalLinks(db: PostgresJsDatabase, goal: string): Promise<Row[]> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`set transaction read only`);
+    await tx.execute(sql`set local statement_timeout = '30s'`);
+    return rowsOf(
+      tx,
+      sql`
+      with recursive below(step, link) as (
+        select from_task_id, to_task_id from task_relationships
+        where type = 'parent' and to_task_id = ${goal}
+        union
+        select r.from_task_id, r.to_task_id from task_relationships r
+          join below b on r.to_task_id = b.step where r.type = 'parent'
+      ), links as (
+        select step, link, 'parent' as kind from below
+        union all
+        select from_task_id, to_task_id, 'depends' from task_relationships
+        where type = 'depends' and from_task_id in (select step from below)
+          and to_task_id in (select step from below)
+      )
+      select l.step, l.link, l.kind, t.status::text as status
+      from links l left join tasks t on t.id = l.step limit ${MAX_ROWS}::int`
+    );
+  });
+}
+
+/** Walk down first to exclude unrelated work. Then count undirected components containing
+ * open tasks, allowing closed intermediates but never the mark itself to connect them. */
+function groupOpenWork(goal: string, rows: readonly Row[]) {
+  const children = new Map<string, string[]>();
+  const adjacent = new Map<string, string[]>();
+  const statuses = new Map<string, string>();
+  function connect(map: Map<string, string[]>, from: string, to: string) {
+    const links = map.get(from);
+    if (links) links.push(to);
+    else map.set(from, [to]);
+  }
+  for (const { step, link, kind, status } of rows) {
+    if (
+      typeof step !== "string" ||
+      !step ||
+      typeof link !== "string" ||
+      !link ||
+      typeof status !== "string" ||
+      !status ||
+      (kind !== "parent" && kind !== "depends")
+    ) {
+      throw new Error("Incomplete main goal link");
+    }
+    if (step === goal) continue;
+    if (kind === "parent") {
+      statuses.set(step, status);
+      connect(children, link, step);
+    }
+    if (link !== goal) {
+      connect(adjacent, step, link);
+      connect(adjacent, link, step);
+    }
+  }
+
+  // Breadth first so the suggestion is as close to the mark as possible, then by id.
+  const below = new Set<string>();
+  for (const child of (children.get(goal) ?? []).sort()) below.add(child);
+  for (const step of below) {
+    if (below.size > TASKS_PER_LOOK) throw new Error("Too many steps for one look");
+    for (const child of (children.get(step) ?? []).sort()) below.add(child);
+  }
+  // The query returns only internal dependencies. A missing endpoint means we cannot
+  // account for all the parent links, so even a plausible group count is unsafe.
+  for (const step of below) {
+    if (adjacent.get(step)?.some((id) => !below.has(id))) {
+      throw new Error("Incomplete main goal branch");
+    }
+  }
+  const seen = new Set<string>();
+  let groups = 0;
+  let candidate: string | undefined;
+  for (const step of below) {
+    const status = statuses.get(step);
+    if (!status || TERMINAL_TASK_STATUS_VALUES.includes(status) || seen.has(step)) continue;
+    candidate ??= step;
+    groups++;
+    const stack = [step];
+    while (stack.length) {
+      const id = stack.pop();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      for (const next of adjacent.get(id) ?? []) {
+        if (below.has(next)) stack.push(next);
+      }
+    }
+  }
+  if (groups < 2 || !candidate) return {};
+  const message =
+    `The recorded links show ${groups} groups of open work below ${goal}. ` +
+    `Missing links could connect them. Consider ${candidate} as a narrower main goal.`;
+  return { advisory: { groups, candidate, message } };
+}
+
+/** Advice is optional even if the connection stalls after a successful move. */
+export async function mainGoalAdvice(
+  goal: string,
+  read: ReadGoalLinks
+): Promise<{
+  advisory?: { groups: number; candidate: string; message: string };
+  advisoryUnavailable?: true;
+}> {
+  try {
+    return groupOpenWork(goal, await within(read(goal), GOAL_LINK_TIMEOUT_MS, "Goal links"));
+  } catch {
+    // intentional-swallow: keep database errors out of the successful write response.
+    return { advisoryUnavailable: true };
+  }
 }
 
 export interface MarkedTask {
@@ -773,9 +939,14 @@ export async function readGoals(
 
     const roster = await sources.conversations(new Date(query.nowMs));
     if (!roster.ok) return { ok: false, reason: `the list of running chats: ${roster.reason}` };
-    const byName = new Map(
-      roster.conversations.flatMap((chat) => (chat.name ? [[chat.name, chat.conversationId]] : []))
-    );
+    // Absent names have no entry. Once distinct ids share a name, it stays ambiguous.
+    const byName = new Map<string, string | null>();
+    for (const { name, conversationId } of roster.conversations) {
+      if (!name) continue;
+      const previous = byName.get(name);
+      if (previous === undefined) byName.set(name, conversationId);
+      else if (previous !== conversationId) byName.set(name, null);
+    }
     const resolved: ResolvedMark[] = marks.map((mark) => ({
       taskId: mark.taskId,
       chat: mark.chat,
@@ -799,8 +970,10 @@ export async function readGoals(
     return {
       ok: true,
       value: goals.map((goal) => {
-        const chat = resolved.find((mark) => mark.taskId === goal.id)?.conversationId;
-        return { ...goal, explained: said.get(chat ?? "") ?? goal.explained };
+        if (goal.conversationId === null || goal.conversationId === undefined) {
+          return byName.get(goal.chat) === null ? { ...goal, ambiguousChat: true } : goal;
+        }
+        return { ...goal, explained: said.get(goal.conversationId) ?? goal.explained };
       }),
     };
   } catch (error) {

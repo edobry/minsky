@@ -572,13 +572,15 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   forecast, the reset, who works, what needs you, the plans so far, the
   readings and the events). A part with a value this version of the page has
   never seen reads "unknown: this page does not know this part of the read" in
-  its own row or line, and the other parts show as they came. When that part
-  is the verdict, the verdict is "Can't tell". Only an answer that is not a
+  its own row or line. When the plan is unread, Working also says that the
+  plan is unknown. When the verdict is unread, it says "Can't tell". Only an answer that is not a
   pace read at all, or one in which no part is known, is "Can't tell" as a
   whole.
 - **Unknown values** are shown as "unknown" with the read's reason, never as
   0 or as a calm line. Just after a reset, for example, the pace and every
-  forecast time are unknown until enough new readings exist.
+  forecast time are unknown until enough new readings exist. When the read
+  gives a reason why it cannot say the plan’s pace, the Pace row explains it.
+  An unknown level gives its reason.
 - **An old reading.** The view says when usage was last read and gives every
   value with that time. The read decides when a reading is too old; the page
   compares no ages itself.
@@ -587,7 +589,19 @@ heading "Work out another plan" ("Work out a plan" when no plan is set).
   which week level runs out first only when its range ends before the other's
   begins. When the plan aims to have the level the verdict names used up by a
   time, and that level's whole range lies before or after it, the verdict says
-  how much earlier or later, also when the two weeks' ranges overlap.
+  how much earlier or later, also when the two weeks' ranges overlap. When
+  the target lies inside a closed range, the verdict says when the plan sets
+  it. With a reset left, a week level's forecast and a verdict that quotes
+  that forecast say "if no reset is used" where that is what the read assumes.
+  When overlapping run-out ranges come from different reset scenarios, the
+  verdict gives the times separately.
+- **Reset loss.** While a reset is left, the Reset row says what using it now
+  would give up. A whole-week reset names the unused part of each week. A
+  Fable reset gives one loss and its equivalent in shared-week points. The
+  row leaves out zero amounts and explains gaps in what it can report.
+- **Open questions.** The You row links the named question when it has an
+  address or UUID. With a short ID it shows the ID and links to Open questions.
+  With no question named it says so and links to the same list.
 
 ## Promotions and reset grants
 
@@ -614,11 +628,28 @@ and how old it is. Ask it instead of guessing from file names.
 ```bash
 minsky observability capacity plans
 minsky observability capacity plans reviewer
+minsky observability capacity plans antigravity
+MINSKY_ANTIGRAVITY_PLAN=pro minsky observability capacity plans
 ```
 
-The optional word is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings` or `summaries`. The
-command line prints text. Over MCP the same answer also comes as rows. Like `capacity.assess` it
-serves only a local command line or a stdio MCP process. Any process that serves HTTP is refused.
+The optional program is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings`, `summaries`
+or `antigravity`. The command line prints text. MCP returns the same answer as rows. Like
+`capacity.assess`, the command accepts only local CLI and stdio MCP calls. It refuses a process
+that serves HTTP before opening files or starting a child process.
+
+Selecting `antigravity` runs `agy usage --json` with agy's own sign-in. This can contact Google.
+The response reports limits but leaves the plan name unknown. To record Google AI Pro for the
+calling process, set `MINSKY_ANTIGRAVITY_PLAN=pro`. This also includes Antigravity in the
+unfiltered list. With no record, the unfiltered list stays offline.
+
+Gemini has its own weekly and five-hour limits. Claude and GPT share a separate pair inside
+Antigravity. For each group the row gives the fraction left and the renewal time for each window.
+Both windows need a positive reading and a future renewal for `headroom`. If agy omits the
+renewal, the fraction still appears with `resetsAt` set to null. A zero in either window means
+`exhausted`. Otherwise a missing, invalid or expired reading or renewal leaves availability
+`unknown`. Overall headroom means at least
+one group has room. If agy is missing or fails, availability is `unavailable` and the command
+still returns the recorded plan.
 
 - **The plan name** is read when you ask, from Claude Code's state file and from Codex's sign-in.
   Both keep the name from when they last fetched it, so the answer gives that time.
@@ -639,10 +670,11 @@ When the plan is unknown, the answer gives one of these reasons:
 | `no-login-in-sign-in`   | The reviewer's sign-in holds no verified login.                                      |
 | `company-plan`          | Codex is on a company plan. One login can hold a personal plan beside it.            |
 | `not-visible-from-here` | The sign-in names no plan that this command knows.                                   |
+| `not-recorded`          | No recognized local plan name was supplied for Antigravity.                          |
 | `unreadable`            | The file could not be read.                                                          |
 
-No login, account id, token or balance is returned or logged. Nothing is written, no token is
-renewed and no request is made.
+Minsky returns and logs no login, account id, token or cost. Minsky reads the other sign-ins
+locally without writing, renewing a token or making a request.
 
 Limits:
 

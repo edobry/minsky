@@ -124,6 +124,8 @@ export interface StepReading {
   claimedMs: number | null;
   /** When the task was filed. A step filed after its chat was told is the chat's answer. */
   createdMs?: number;
+  /** A direct dependency was among this goal's most recently closed descendants. */
+  unlockedByLastClosure?: boolean;
   /** Since when its status is BLOCKED, as far as known; null when it is not, or not known. */
   blockedMs?: number | null;
   /**
@@ -172,7 +174,9 @@ export interface GoalReading {
   lastWorkMs: number | null;
   /** When a child task was last closed. */
   lastStepClosedMs: number | null;
-  /** Whether a running chat carries the name. */
+  /** More than one running conversation carries the name and no explicit id was given. */
+  ambiguousChat?: boolean;
+  /** Whether the mark resolves to one running chat. */
   chatRunning: boolean;
   /** 5-minute stretches of the last hour with a tool call of the chat or its workers; null if unknown. */
   busyStretches: number | null;

@@ -435,6 +435,16 @@ describe("only the head that passed the gates is merged", () => {
     expect(main).toBe("main-with-1");
   });
 
+  test("a commit pushed during the final status read prevents the merge", async () => {
+    const request = pullRequest(1, {
+      beforeFinalChecks: async () => {
+        pushed.set(1, "head-1-new");
+      },
+    });
+    expect(await refusalOf(startProcess().run(request))).toMatchObject({ kind: CHANGED });
+    expect(events).toEqual([]);
+  });
+
   test("a commit that is pushed during the check: refused without a second check", async () => {
     check = async () => {
       pushed.set(1, "head-1-new");

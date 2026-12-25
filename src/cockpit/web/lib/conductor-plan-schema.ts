@@ -116,6 +116,7 @@ const verdict = z.union([
     line: z.enum(["today-limit", "stop-line"]),
   }),
   z.object({ value: z.literal("paused-by-five-hour-window"), usedPercent: percent, until: ms }),
+  z.object({ value: z.literal("no-pace-target"), usedPercent: percent.min(0).max(100) }),
   z.object({ value: z.literal("no-plan"), planState: z.enum(["none", "ended"]) }),
   // `code` says why no verdict can be given; the page keys on `reading-old` and takes any other.
   z.object({ value: z.literal("unknown"), reason, code: z.string().optional() }),

@@ -12,6 +12,7 @@ import { createHash } from "crypto";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "../errors/index";
 import { logPostgresNotice } from "./postgres-notice-handler";
+import { directPostgresOptions } from "./postgres-socket";
 import { maskConnectionString } from "./connection-string";
 import {
   createPostgresClientForTarget,
@@ -395,7 +396,7 @@ export async function getPostgresMigrationsStatus(
   const sql = createPostgresClientWithOptionalTls(
     postgres,
     connectionString,
-    { prepare: false, onnotice: logPostgresNotice, max: 5 },
+    { ...directPostgresOptions(), prepare: false, onnotice: logPostgresNotice, max: 5 },
     tlsDirectoryDeps(tlsDir)
   );
 

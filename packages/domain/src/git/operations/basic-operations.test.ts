@@ -27,6 +27,22 @@ function makeDeps(fakeGitService: FakeGitService): GitOperationDependencies {
 }
 
 describe("CommitOperation against FakeGitService (parity)", () => {
+  test("an ordinary commit stages modified files in the requested repository", async () => {
+    const staged: Array<string | undefined> = [];
+    class StagingGitService extends FakeGitService {
+      async stageModified(repo?: string): Promise<void> {
+        staged.push(repo);
+      }
+    }
+    const git = new StagingGitService();
+    const repo = "/fixture/work";
+
+    await createCommitOperation(makeDeps(git)).execute({ message: WAKE_WEBHOOK_MESSAGE, repo });
+
+    expect(staged).toEqual([repo]);
+    expect(git.commitCalls).toHaveLength(1);
+  });
+
   test("an empty file list preserves the request to stage all changes", async () => {
     const staged: string[] = [];
     class StagingGitService extends FakeGitService {

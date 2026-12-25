@@ -308,8 +308,7 @@ const SESSION_START_TOOL_NAME = "session.start";
  * out of an agent's Bash (`claude-code` for any caller). ADR-006 Layer 1 puts
  * the client's kind on the id at `initialize`, so the id is the witness.
  */
-const INIT_AND_SETUP_TOOL_NAMES = ["init", "setup"] as const;
-const TASKS_DISPATCH_TOOL_NAME = "tasks.dispatch";
+const HARNESS_TOOL_NAMES = ["init", "setup", "tasks.dispatch"] as const;
 /**
  * `config.doctor`'s project-scope harness check (mt#5154) compares the recorded
  * `workspace.harness` against the CALLER's harness — the same witness `init`
@@ -369,11 +368,12 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   WORK_PACKAGE_RELEASE_TOOL_NAME,
   WORK_PACKAGE_SUCCEED_TOOL_NAME,
   ...TASK_TOOLS_NEEDING_CALLER,
+  // Handoff preparation stamps the caller on creation, as does direct start.
+  "tasks.prepare-claude-handoff",
   SESSION_START_TOOL_NAME,
   "session.commit",
   "session.pr.create",
-  ...INIT_AND_SETUP_TOOL_NAMES,
-  TASKS_DISPATCH_TOOL_NAME,
+  ...HARNESS_TOOL_NAMES,
   CONFIG_DOCTOR_TOOL_NAME,
   SESSION_GENERATE_PROMPT_TOOL_NAME,
   ...SCOPED_RULE_TOOL_NAMES, // mt#6159: file tools remember what each chat was shown
@@ -2660,13 +2660,9 @@ export class MinskyMCPServer {
       if (typeof value === "string") terminalContext[key] = value;
     }
 
-    // pid: local stdio MCP servers are spawned AS A CHILD of the calling
-    // harness process, so process.ppid is the caller's pid (OS-level fact,
-    // no terminal-app introspection). This assumption does not hold for the
-    // hosted-HTTP transport; process.ppid there is not a meaningful "who is
-    // attached" signal, but recording it is still harmless (host/ccConversationId
-    // remain the primary identifying context for that path).
-    const pid = process.ppid;
+    // Only stdio is spawned by the caller. For shared HTTP, leave the PID unknown
+    // so the upsert also clears any previous daemon parent stamp on this claim.
+    const pid = this.options.transportType === "stdio" ? process.ppid : undefined;
 
     try {
       await repo.upsertClaim({

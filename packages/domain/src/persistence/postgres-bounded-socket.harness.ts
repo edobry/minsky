@@ -103,14 +103,17 @@ function sleepMs(queryText: string): number {
 }
 
 /** Speak just enough Postgres for postgres-js: trust the startup, answer every query with no rows. */
-function serveStandIn(stream: Duplex, first: Buffer | undefined): void {
+function serveStandIn(stream: Duplex, first: Buffer | undefined, scheduled: () => void): void {
   let pending = first ?? Buffer.alloc(0);
   let started = false;
   let batch: Buffer[] = [];
   let batchDelayMs = 0;
   const reply = (data: Buffer, delayMs: number): void => {
     if (delayMs <= 0) stream.write(data);
-    else setTimeout(() => !stream.destroyed && stream.write(data), delayMs);
+    else {
+      setTimeout(() => !stream.destroyed && stream.write(data), delayMs);
+      scheduled();
+    }
   };
   const drain = (): void => {
     if (!started) {
@@ -164,6 +167,10 @@ export interface Front {
   port: number;
   /** Connections that completed a TLS handshake. */
   secured: number;
+  /** A delayed response has been scheduled on the stand-in. */
+  replyScheduled: boolean;
+  /** The client sent a Postgres Terminate frame. */
+  terminated: boolean;
   /** The server name each of them asked for (SNI), `false` when it sent none. */
   servernames: Array<string | false>;
   close: () => Promise<void>;
@@ -185,12 +192,23 @@ function closer(server: net.Server, sockets: Set<net.Socket>): () => Promise<voi
 
 export async function startFront(server: Identity, backend: Backend): Promise<Front> {
   const sockets = new Set<net.Socket>();
-  const state = { secured: 0 };
+  const state = { secured: 0, replyScheduled: false, terminated: false };
   const servernames: Array<string | false> = [];
-  const serve = (stream: Duplex, first?: Buffer): void =>
-    backend.kind === "postgres"
-      ? serveRealPostgres(stream, first, backend.port)
-      : serveStandIn(stream, first);
+  const serve = (stream: Duplex, first?: Buffer): void => {
+    // After the idle test's SELECT the only remaining client message is Terminate.
+    // Watch the plaintext tail on either backend, including across split writes.
+    const terminate = frame("X", Buffer.alloc(0));
+    let tail = Buffer.alloc(0);
+    stream.on("data", (chunk: Buffer) => {
+      tail = Buffer.concat([tail, chunk]).subarray(-terminate.length);
+      if (tail.equals(terminate)) state.terminated = true;
+    });
+    if (backend.kind === "postgres") serveRealPostgres(stream, first, backend.port);
+    else
+      serveStandIn(stream, first, () => {
+        state.replyScheduled = true;
+      });
+  };
 
   const listener = net.createServer((raw) => {
     sockets.add(raw);
@@ -219,6 +237,12 @@ export async function startFront(server: Identity, backend: Backend): Promise<Fr
     get secured() {
       return state.secured;
     },
+    get replyScheduled() {
+      return state.replyScheduled;
+    },
+    get terminated() {
+      return state.terminated;
+    },
     servernames,
     close: closer(listener, sockets),
   };
@@ -226,6 +250,8 @@ export async function startFront(server: Identity, backend: Backend): Promise<Fr
 
 export interface RelayLink {
   frozen: boolean;
+  /** The frozen relay has discarded bytes from the client. */
+  dropped: boolean;
   /** True once the client's side of this connection is gone. */
   clientClosed: boolean;
 }
@@ -244,14 +270,15 @@ export async function startRelay(targetPort: number): Promise<Relay> {
   const links: RelayLink[] = [];
   const listener = net.createServer((client) => {
     const upstream = net.connect(targetPort, LOOPBACK);
-    const link: RelayLink = { frozen: false, clientClosed: false };
+    const link: RelayLink = { frozen: false, dropped: false, clientClosed: false };
     links.push(link);
     for (const socket of [client, upstream]) {
       sockets.add(socket);
       socket.on("error", () => {});
     }
     client.on("data", (chunk) => {
-      if (!link.frozen) upstream.write(chunk);
+      if (link.frozen) link.dropped = true;
+      else upstream.write(chunk);
     });
     upstream.on("data", (chunk) => {
       if (!link.frozen) client.write(chunk);

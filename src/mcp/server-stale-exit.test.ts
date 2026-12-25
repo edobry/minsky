@@ -70,17 +70,20 @@ const pass = (ms: number, everyStep?: () => void) => passTime(ms, { stepMs: SECO
 async function listen(server: MinskyMCPServer, port = 0) {
   const app = express();
   app.use(express.json());
-  /** The method of every message that has reached this server. */
-  const received: string[] = [];
+  // Wait for the server's own close before stopping the listener. Stopping it earlier
+  // could cut off an incorrect reply and make the client retry anyway.
+  const toolClosed = Promise.withResolvers<boolean>();
   app.all("/mcp", (req, res) => {
-    received.push(req.body?.method);
+    if (req.body?.method === "tools/call") {
+      res.once("close", () => toolClosed.resolve(res.headersSent));
+    }
     void server.handleHttpRequest(req, res);
   });
   const listener = app.listen(port, "127.0.0.1");
   await new Promise<void>((done) => listener.on("listening", () => done()));
   return {
     port: (listener.address() as AddressInfo).port,
-    received,
+    toolClosed: toolClosed.promise,
     stop: () => {
       listener.closeAllConnections();
       listener.close();
@@ -265,7 +268,7 @@ describe("a server that has to restart for new code (mt#5927)", () => {
       await untilTrue(() => internals.exitCommitted, { limitMs: 12_000 });
 
       const late = call(2, QUICK_TOOL);
-      await untilTrue(() => first.received.includes("tools/call"), { limitMs: 12_000 });
+      expect(await first.toolClosed).toBe(false);
       first.stop();
       second = await listen(next.server, first.port);
 

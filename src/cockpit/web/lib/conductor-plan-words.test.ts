@@ -23,13 +23,16 @@ describe("on plan with a planned run-out tonight", () => {
   test("the verdict names the level that runs out first and when", () => {
     expect(view.stamp).toEqual({ text: "Usage read 11:40 PM", old: false });
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
-    expect(view.verdict).toBe("On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM.");
+    // Fable’s own forecast assumes no reset while one is still left.
+    expect(view.verdict).toBe(
+      "On plan. Fable runs out Thursday between 12:10 AM and 12:30 AM if no reset is used."
+    );
     expect(view.tone).toBe("calm");
   });
   test("the next sentence calls it planned and says what happens after", () => {
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(view.sub).toBe(
-      "That is planned. The reset comes next. The week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM."
+      "The plan sets that for Thu 12:30 AM, inside these times. With the reset, the week is used up Thursday between 11:30 AM and 1:00 PM; after that nothing can work until it renews Tuesday at 2:00 AM."
     );
   });
   test("nothing needs the principal", () => {
@@ -81,8 +84,9 @@ describe("on plan with a planned run-out tonight", () => {
     expect(reset.text).toBe(
       "1 left, valid until Mar 9. Not yet: wait until Fable is 100% used, Thu between 12:10 AM and 12:30 AM."
     );
+    // The shared points express the same loss in the shared week’s units.
     expect(reset.detail).toBe(
-      "It sets Fable back to 0 and the shared week from 61% to 15% used. Used now, the 8% of Fable's week not yet used is lost (4% of the shared week)."
+      "It sets Fable back to 0 and the shared week from 61% to 15% used. Used now, the reset would lose 8% of Fable's week (equivalent to 4% of the shared week)."
     );
   });
   test("the working row is the plan's list and says the page does not check", () => {
@@ -154,8 +158,9 @@ describe("the morning after a used reset", () => {
   test("the week's own run-out is the verdict, and it is planned", () => {
     // Updating test expectation: a forecast time is now said as the range the read gave, not "about" its middle.
     expect(view.verdict).toBe("On plan. The week is used up today between 11:55 AM and 1:00 PM.");
+    // Was "That is planned."; a time inside a closed range is now said (mt#6410).
     expect(view.sub).toBe(
-      "That is planned. After that nothing can work until the week renews Tuesday at 2:00 AM."
+      "The plan sets that for 12:00 PM, inside these times. After that nothing can work until the week renews Tuesday at 2:00 AM."
     );
   });
   test("the reset row says none left, when it was used and what it changed", () => {
@@ -278,7 +283,8 @@ describe("no plan", () => {
     expect(view.you).toMatchObject({
       text: "Choose a plan: tell Conductor what you want this week.",
       need: true,
-      link: null,
+      detail: "It is not named in the plan.",
+      link: { href: "/asks", label: "Open questions" },
     });
     expect(view.planIsSet).toBe(false);
   });

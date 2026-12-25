@@ -574,6 +574,11 @@ export class AcpTransport implements DriverTransport {
     void this.runInitAndSession(state, proc, onEvent);
   }
 
+  /** Whether the connection closed and we are still waiting for an exit or error. */
+  isCloseGracePending(proc: ProcessLike): boolean {
+    return this.procState.get(proc)?.closedGraceTimer != null;
+  }
+
   /** Clears (and nulls) {@link AcpProcState.closedGraceTimer} — see that
    * field's doc comment. Idempotent: a no-op when no timer is armed. */
   private clearClosedGraceTimer(state: AcpProcState): void {

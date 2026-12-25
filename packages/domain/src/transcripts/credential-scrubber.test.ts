@@ -419,6 +419,282 @@ const NEIGHBOUR_FORMS: ReadonlyArray<[string, (values: string[]) => string]> = [
   ["space separated", (v) => v.join(" ")],
 ];
 
+const EXAMPLE_HOST = "db.example.invalid";
+const NEIGHBOUR = "fakeNeighbour";
+const EXAMPLE_EMAIL = "a@example.invalid";
+const DB_SCHEMES = [
+  "postgresql",
+  "postgres",
+  "mysql",
+  "mariadb",
+  "mongodb",
+  "mongodb+srv",
+  "redis",
+  "rediss",
+  "amqp",
+];
+const dbUrl = (scheme: string, password: string, user = "fakeuser") =>
+  `${scheme}://${user}:${password}@${EXAMPLE_HOST}`;
+
+function* databaseExamples() {
+  // Fixed-seed LCG. Keep a marker on both sides of punctuation to catch partial leaks.
+  let seed = 5996;
+  const draw = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  const pick = (values: readonly string[]) => {
+    const value = values[draw() % values.length];
+    if (value === undefined) throw new Error("An empty set of fixtures");
+    return value;
+  };
+  const separators = [
+    "",
+    ",",
+    ";",
+    "|",
+    "&",
+    "-",
+    ".",
+    "_",
+    "<br>",
+    "<",
+    ">",
+    "\n",
+    " ",
+    "\t",
+    "\\n",
+    "\\r\\n",
+    "\\t",
+    '","',
+    '"',
+    "'",
+    ")(",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "`",
+    "\\",
+  ];
+  for (const separator of separators) {
+    for (const scheme of DB_SCHEMES) {
+      for (const middle of ["", '"', "'", "/", "@", "@@", "\\", "//", `${pick(DB_SCHEMES)}://`]) {
+        const user = pick(["my-postgres", "postgres", "app_redis", scheme, ""]);
+        const start = `${draw()}fakeStart${draw()}`;
+        const end = `fakeEnd${draw()}`;
+        const password = `${start}${middle}${end}`;
+        const first = dbUrl(pick(DB_SCHEMES), NEIGHBOUR);
+        const second = dbUrl(scheme, password, user);
+        yield { input: first + separator + second, markers: [NEIGHBOUR, start, end] };
+      }
+      for (const boundary of ['",', "',", '":', "':", '",1', '"]', '"}', '",[', '",{', '","']) {
+        const end = `fakeQuotedTail${draw()}`;
+        const password = `${draw()}/part${boundary}${end}`;
+        const input = dbUrl("postgres", NEIGHBOUR) + separator + dbUrl(scheme, password);
+        yield { input, markers: [NEIGHBOUR, end] };
+      }
+      // The number touches the punctuation here, which can be mistaken for a port.
+      for (const punctuation of ["-", "_", ".", "~", "+", "%", "/"]) {
+        const end = `fakeTail${draw()}`;
+        const password = `${draw()}${punctuation}${pick(DB_SCHEMES)}://${end}`;
+        const input = dbUrl("postgres", NEIGHBOUR) + separator + dbUrl(scheme, password);
+        yield { input, markers: [NEIGHBOUR, end] };
+      }
+    }
+  }
+}
+
+describe("database URL credentials", () => {
+  for (const scheme of DB_SCHEMES) {
+    test.each(NEIGHBOUR_FORMS)(`${scheme} neighbours in %s`, (_label, join) => {
+      for (const path of ["", "/db"]) {
+        const urls = ["", "fakeSecond", "fakeThird"].map(
+          (password, i) => dbUrl(scheme, password, i === 1 ? "" : "user") + path
+        );
+        const input = join(urls);
+        const { text, redactions } = scrubText(input);
+        expect(redactions).toHaveLength(urls.length);
+        expect(text.includes("fakeSecond") || text.includes("fakeThird")).toBe(false);
+        expect(checkForUnmaskedCredentials(text).hasUnmaskedCredential).toBe(false);
+        if (input.startsWith("[") || input.startsWith("{")) JSON.parse(text);
+      }
+    });
+
+    test(`${scheme} reads JSON boundaries independently of the following value`, () => {
+      const bare = `${scheme}://db.example.invalid:5432`;
+      for (const value of [1e40, -1e-12, [], {}, false, null, "plain"]) {
+        const input = JSON.stringify([bare, value, EXAMPLE_EMAIL]);
+        expect(scrubText(input).text === input).toBe(true);
+      }
+    });
+
+    test(`${scheme} escaped password punctuation stays inside the URL`, () => {
+      for (const punctuation of ['",[', '",{', '","', '",1e40,', '"]']) {
+        const json = JSON.stringify([dbUrl(scheme, `123/part${punctuation}fakeTail`), "after"]);
+        for (const input of [json, JSON.stringify({ json })]) {
+          const { text } = scrubText(input);
+          expect(text.includes("fakeTail")).toBe(false);
+          JSON.parse(text);
+        }
+      }
+    });
+
+    test(`${scheme} without credentials leaves the next email field intact`, () => {
+      for (const host of [EXAMPLE_HOST, "[::1]", "[fe80::2%25en0]"]) {
+        for (const suffix of [
+          "",
+          ":5432",
+          "/db",
+          ":5432/db",
+          ":5432?ssl=on",
+          ":5432#fragment",
+          "?opt=a:b",
+        ]) {
+          const bare = `${scheme}://${host}${suffix}`;
+          const json = JSON.stringify({ url: bare, email: EXAMPLE_EMAIL });
+          expect(scrubText(json).text === json).toBe(true);
+          const nested = JSON.stringify({ json });
+          expect(scrubText(nested).text === nested).toBe(true);
+        }
+      }
+    });
+
+    test(`${scheme} in prose keeps the whole JSON value and its neighbours`, () => {
+      const bare = `${scheme}://db.example.invalid:5432`;
+      for (const prefix of ["", "Try this ", 'Try "this" one: ', "It's here: "]) {
+        const compact = JSON.stringify({ note: prefix + bare, email: EXAMPLE_EMAIL });
+        for (const json of [compact, compact.replace('",', '"  ,')]) {
+          for (const input of [json, JSON.stringify({ json })]) {
+            expect(scrubText(input).text === input).toBe(true);
+          }
+        }
+      }
+    });
+
+    test(`${scheme} apostrophes in prose and userinfo are not JSON quotes`, () => {
+      for (const user of ["user", "user',more"]) {
+        const url = dbUrl(scheme, "123',fakeApostropheTail", user);
+        const json = JSON.stringify({ note: `Try: '${url}'` });
+        for (const input of [json, JSON.stringify({ json })]) {
+          const { text } = scrubText(input);
+          expect(text.includes("fakeApostropheTail")).toBe(false);
+          JSON.parse(text);
+        }
+      }
+    });
+
+    test(`${scheme} host lists end before the next JSON field`, () => {
+      for (const hosts of ["one:27017,two:27018", "[::1]:27017,db:27018", "a,b:27019,c"]) {
+        for (const suffix of ["", "/db?replicaSet=example", "?retry=1"]) {
+          const url = `${scheme}://${hosts}${suffix}`;
+          const json = JSON.stringify({ url, email: EXAMPLE_EMAIL });
+          for (const input of [json, JSON.stringify({ json })]) {
+            expect(scrubText(input).text === input).toBe(true);
+          }
+        }
+      }
+    });
+
+    test(`${scheme} as a JSON key or later array element preserves the whole document`, () => {
+      const url = `${scheme}://db.example.invalid:5432`;
+      const other = dbUrl(scheme, "fakeBeforeAndAfter");
+      const masked = scrubText(other).text;
+      expect(masked.includes("fakeBeforeAndAfter")).toBe(false);
+      const documents = (neighbour: string) => [
+        { [url]: EXAMPLE_EMAIL },
+        { first: neighbour, [url]: EXAMPLE_EMAIL, last: neighbour },
+        [neighbour, url, EXAMPLE_EMAIL, neighbour],
+        [{ nested: true }, url, EXAMPLE_EMAIL],
+        { list: [neighbour, url, neighbour], email: EXAMPLE_EMAIL },
+      ];
+      const expected = documents(masked);
+      for (const [index, document] of documents(other).entries()) {
+        for (const newline of ["", " ", "\t", "\n", "\r\n"]) {
+          const render = (value: unknown) =>
+            JSON.stringify(value, null, newline ? 2 : 0).replaceAll("\n", newline);
+          let input = render(document);
+          let output = render(expected[index]);
+          for (let depth = 0; depth < 3; depth++) {
+            expect(scrubText(input).text === output).toBe(true);
+            input = JSON.stringify({ json: input });
+            output = JSON.stringify({ json: output });
+          }
+        }
+      }
+    });
+
+    test(`${scheme} port and path preserve only unambiguous list prefixes`, () => {
+      for (const suffix of ["/db", "/db/path?x=1", "?retry=1", "#fragment"]) {
+        for (const separator of [",", ";", "|", "&", "<br>", "\\n"]) {
+          const prefix = `${scheme}://db.example.invalid:5432${suffix}${separator}`;
+          for (const next of DB_SCHEMES) {
+            const url = dbUrl(next, NEIGHBOUR);
+            // The original Postgres scrubber masked the outer password when the
+            // embedded scheme was outside its vocabulary. Keep that protection.
+            const ambiguous = scheme.startsWith("postgres") && !next.startsWith("postgres");
+            const expected = ambiguous
+              ? scrubText(dbUrl(scheme, NEIGHBOUR)).text
+              : prefix + scrubText(url).text;
+            expect(scrubText(prefix + url).text === expected).toBe(true);
+
+            const separated = `${prefix} ${url}`;
+            expect(scrubText(separated).text === `${prefix} ${scrubText(url).text}`).toBe(true);
+
+            const embedded = dbUrl(scheme, `123${suffix}${separator}${next}://fakeEmbedded`);
+            expect(scrubText(embedded).text.includes("fakeEmbedded")).toBe(false);
+          }
+        }
+      }
+    });
+
+    test(`${scheme} embedded credentials and ambiguous Postgres lists use the old masking boundary`, () => {
+      for (const outer of ["postgres", "postgresql"]) {
+        for (const suffix of ["", "/fakePart", "?fakePart", "#fakePart"]) {
+          for (const separator of [",", ";", "|", "&", "<br>", "\\n"]) {
+            const prefix = `${outer}://fakeuser:123${suffix}${separator}`;
+            const list = prefix + dbUrl(scheme, NEIGHBOUR);
+            const password = `123${suffix}${separator}${scheme}://fakeuser:${NEIGHBOUR}`;
+            const credential = dbUrl(outer, password);
+            expect(list === credential).toBe(true);
+            const expected = scheme.startsWith("postgres")
+              ? prefix + scrubText(dbUrl(scheme, NEIGHBOUR)).text
+              : scrubText(dbUrl(outer, NEIGHBOUR)).text;
+            expect(scrubText(credential).text === expected).toBe(true);
+          }
+        }
+      }
+    });
+
+    test(`${scheme} host query preserves the next JSON element`, () => {
+      const input = JSON.stringify([`${dbUrl(scheme, "fakeQuerySecret")}?retry=1`, "next"]);
+      const { text } = scrubText(input);
+      expect(text.includes("fakeQuerySecret")).toBe(false);
+      expect(JSON.parse(text)[1]).toBe("next");
+    });
+
+    test(`${scheme} keeps the host delimiters and removes the password`, () => {
+      for (const host of ["[::1]", "h1:123,h2:456", ""]) {
+        const url = dbUrl(scheme, "//fakeInside", "my-postgres").replace(EXAMPLE_HOST, host);
+        const result = scrubText(JSON.stringify([url, "after"]));
+        expect(result.text.includes("fakeInside")).toBe(false);
+        expect(JSON.parse(result.text)[1]).toBe("after");
+      }
+    });
+  }
+
+  test("mixed neighbours remove both ends of each generated password", () => {
+    let leaks = 0;
+    for (const { input, markers } of databaseExamples()) {
+      const { text } = scrubText(input);
+      if (markers.some((marker) => text.includes(marker))) leaks++;
+    }
+    expect(leaks).toBe(0);
+  });
+});
+
 describe("mt#5981 — neighbouring postgres addresses", () => {
   const passwords = ["fakefirstpw", "fakesecondpw", "fakethirdpw"];
 
@@ -538,9 +814,9 @@ describe("mt#5981 — neighbouring postgres addresses", () => {
   });
 
   test("an email after an address is left alone and the JSON stays valid", () => {
-    const input = JSON.stringify({ url: pgUrl("fakepw", "h"), email: "a@example.invalid" });
+    const input = JSON.stringify({ url: pgUrl("fakepw", "h"), email: EXAMPLE_EMAIL });
     const { text } = scrubText(input);
-    expect((JSON.parse(text) as { email: string }).email).toBe("a@example.invalid");
+    expect((JSON.parse(text) as { email: string }).email).toBe(EXAMPLE_EMAIL);
   });
 
   test("check-credentials finds a real address standing next to a masked one", () => {
@@ -719,12 +995,21 @@ describe("mt#6224 — the sk- prefix inside a longer word", () => {
  * have no lookaround, so JavaScript reads this one the same way. The file's general allowlist is
  * left out: gitleaks holds it against the first group of a match, here only the scheme.
  */
-async function secretScanFindings(text: string): Promise<string[]> {
-  type Rule = { id: string; regex: string; allowlists: { regexes: string[] }[] };
+async function databaseScanRule() {
+  type Rule = {
+    id: string;
+    regex: string;
+    allowlists: { regexes: string[]; regexTarget: string }[];
+  };
   const file = Bun.file(`${import.meta.dir}/../../../../.gitleaks.toml`);
   const config = Bun.TOML.parse(await file.text()) as { rules: Rule[] };
   const rule = config.rules.find(({ id }) => id === "database-url-credentials");
   if (!rule) throw new Error("the rule is gone from .gitleaks.toml");
+  return rule;
+}
+
+async function secretScanFindings(text: string): Promise<string[]> {
+  const rule = await databaseScanRule();
   const excused = rule.allowlists.flatMap((list) => list.regexes);
   return [...text.matchAll(new RegExp(rule.regex, "g"))]
     .map(([match]) => match)
@@ -732,6 +1017,24 @@ async function secretScanFindings(text: string): Promise<string[]> {
 }
 
 describe("mt#6065 — the secret scan's rule for database addresses", () => {
+  test("the scrubber, scan and masked exception cover exactly the same schemes", async () => {
+    const rule = await databaseScanRule();
+    const shape = CREDENTIAL_SHAPES.find(({ name }) => name === PG_SHAPE);
+    const schemes = DB_SCHEMES.map((scheme) => scheme.replace("+", "\\+")).join("|");
+    expect(shape?.regex.source.startsWith(`(?:${schemes}):`)).toBe(true);
+    expect(rule.regex.startsWith(`(${schemes})://`)).toBe(true);
+    expect(rule.allowlists.map((list) => list.regexTarget)).toEqual(["match"]);
+    expect(rule.allowlists.flatMap((list) => list.regexes)).toEqual([
+      `^(${schemes})://\\*\\*\\*:\\*\\*\\*@`,
+    ]);
+    for (const scheme of DB_SCHEMES) {
+      const real = dbUrl(scheme, "fakeValue");
+      const hidden = dbUrl(scheme, "***", "***");
+      expect(await secretScanFindings(`${hidden},${real}`)).toHaveLength(1);
+      expect(await secretScanFindings(hidden)).toHaveLength(0);
+    }
+  });
+
   const masked = pgUrl("***", "h1", "", "***");
 
   test.each([
@@ -753,7 +1056,7 @@ describe("mt#6065 — the secret scan's rule for database addresses", () => {
     "`",
     " ",
   ])("reports a real address after a masked one: %j", async (separator) => {
-    const real = pgUrl("fakesecondpw", "db.example.invalid");
+    const real = pgUrl("fakesecondpw", EXAMPLE_HOST);
     expect(await secretScanFindings(`${masked}${separator}${real}`)).toEqual([real]);
   });
 

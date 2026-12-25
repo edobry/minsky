@@ -14,10 +14,60 @@
 
 import { describe, test, expect } from "bun:test";
 import type { PostMergeStateSyncResult } from "./session-merge-status-sync";
-import { buildMergeSyncReport, classifyTaskSyncOutcome } from "./session-merge-sync-report";
+import {
+  buildMergeSyncReport,
+  classifyTaskSyncOutcome,
+  checkMergedGoals,
+} from "./session-merge-sync-report";
 
 const SESSION_ID = "session-4381";
 const TASK_ID = "mt#4381";
+
+describe("goal advisories", () => {
+  test("shows both surfaces even if the webhook removed the workspace", async () => {
+    const sync = syncResult({ taskId: undefined, taskStatusUpdated: false });
+    const goals = await checkMergedGoals(
+      sync,
+      TASK_ID,
+      async (id) => (id === TASK_ID ? ["mt#1"] : []),
+      "IN-REVIEW"
+    );
+    const report = buildMergeSyncReport(sync, goals);
+    const message = "mt#1 is still open. No task holds the next step.";
+    expect(report.lines).toContain(message);
+    expect(report.fields.goalsWithoutSteps).toEqual([{ id: "mt#1", message }]);
+  });
+
+  test("a failed read stays distinct from update errors and preserves open boxes", async () => {
+    const openBoxes = [{ id: "1", text: "check" }];
+    const sync = syncResult({ openBoxes, sessionUpdateError: "failed", partialFailure: true });
+    const goals = await checkMergedGoals(
+      sync,
+      TASK_ID,
+      async () => {
+        throw new Error("private");
+      },
+      "IN-REVIEW"
+    );
+    const { lines, fields } = buildMergeSyncReport(sync, goals);
+    expect(fields.goalsWithoutSteps).toBeUndefined();
+    expect(fields.goalCheckError).toBe("Could not check for goals without an open step.");
+    expect(lines).toContain("Could not check for goals without an open step.");
+    expect(fields).toMatchObject({ openBoxes, sessionUpdateError: "failed", partialFailure: true });
+  });
+
+  test("does not transfer completion to a different task after a rebind", async () => {
+    const sync = syncResult({ taskId: "mt#2" });
+    const goals = await checkMergedGoals(sync, TASK_ID, async () => ["mt#1"], "IN-REVIEW");
+    expect(goals.goalsWithoutSteps).toBeUndefined();
+    expect(goals.goalCheckError).toBeDefined();
+  });
+
+  test("a failed task write prevents a notice", async () => {
+    const sync = syncResult({ taskUpdateError: "failed", partialFailure: true });
+    expect(await checkMergedGoals(sync, TASK_ID, async () => ["mt#1"], "IN-REVIEW")).toEqual({});
+  });
+});
 
 /**
  * A sync result in its default (happy) shape. Overrides express the case under test, so

@@ -226,6 +226,20 @@ original incident.
 - `bunfig.toml` — `[test]` defaults (`preload`, `randomize`, `pathIgnorePatterns`) used by
   bare `bun test`
 
+## Pending work between test files
+
+The preload checks work from earlier files before the next file's first test body.
+It checks remaining work after the final file. A timer callback that replaces its own
+timer during the two cleanup turns keeps the original file's attribution. The
+[advisory report](testing.md#pending-timers-or-children) counts pending handles at
+that instant. It cannot establish how long they remain active.
+
+Silence does not establish cleanup. The check sees real global timeouts and intervals
+through Bun's timer handles, and direct children launched through the wrapped
+`Bun.spawn`. It can miss work that ends before inspection, work between retries,
+fake timers, calls that bypass the wrappers, garbage-collected handles, and anything
+a child starts. A process that exits early can miss the final check.
+
 ## Test order is randomized
 
 `bunfig.toml` sets `[test] randomize = true`. Every `bun test` process shuffles the files it was
@@ -487,6 +501,27 @@ that matches a file of the suite fails the run, which names the file.
 bun writes no report. It accepts that only when the whole output is bun's "nothing to run"
 message, which cannot happen once any test file has loaded and run the preload.
 
+### Tests that read or execute a file by path
+
+The pre-push gate keeps Bun's `--changed` selection. For any change it also runs tests that scan
+whole folders and tests in the main list that quote a changed filename. It skips files already
+in Bun's report. An unreadable diff or missing merge base still selects the full list.
+
+For example, changing `scripts/tab-watcher/tab-watcher.sh` selects a test containing either
+`"scripts/tab-watcher/tab-watcher.sh"` or `join(import.meta.dir, "tab-watcher.sh")`. Only the
+last component needs to be literal. The gate reads both names of a rename and matches deletions
+without opening the missing file.
+
+The scan reads test source as text. A comment or the same filename in another directory can
+select an extra test. A name assembled from fragments, escaped characters or a variable supplied
+by another module can escape detection. For those changes, run the full main list with
+`MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts`.
+
+On a local checkout with 1,743 main test files, the watcher change added three candidates to
+the 81 whole-folder tests, including `snapshot-grouping.test.ts`. An unrelated document with
+a unique filename added none. Over nine interleaved scans of the watcher change, median selection
+time rose from 183 ms to 239 ms, including reading the files. This excludes running tests.
+
 ### Cross-references
 
 - Not handled yet: full prevention of the cross-shard file-targeting collision (beyond the
@@ -580,8 +615,8 @@ covered.
 
 `bun run test:hooks`, `bun run test:components`, `bun run test:sharded` and
 `bun scripts/run-tests-gated.ts` fail when their tests leave more than 100 KB or more than 10 folders
-in the temp folder. The message names each folder, its size and the test file that was running when
-the folder was made. The code is `scripts/lib/temp-leftovers.ts`.
+created with `mkdtemp`, wherever they were made. The message names up to ten folders, their size and the test file that was running when
+each folder was made. The code is `scripts/lib/temp-leftovers.ts`.
 
 **Why these numbers.** In an empty temp folder a clean hook suite left nothing, and a clean full main
 suite left 4 entries with 3 KB in them. The leak that led to this check left about 10 MB per folder,
@@ -607,7 +642,8 @@ folder of its own the environment from `src/utils/test-utils/private-home.ts`.
 - A folder that a child process made for itself, unless the child loads `tests/setup.ts` too.
 - A file or folder that a test made without `mkdtemp`, under a name of its own choice.
 - What a child writes after the run has ended.
-- A plain `bun test <path>` or `bun run test`, which have no runner that looks.
+- A plain `bun test <path>`, `bun run test`, or the clock-shifted `bun run test:clock-shifted`.
+  These runs do not start the leftover check.
 
 To see everything a run leaves, give it an empty temp folder: `TMPDIR=$(mktemp -d) <command>`.
 
@@ -657,6 +693,53 @@ picked it up **exactly as if no ignore had been passed at all**, while the repea
 it. Both forms report the same `Ran 2781 tests across 209 files`, so the run count cannot tell them
 apart — only a file the pattern is supposed to exclude can (a probe that returns the same
 result when the thing is broken is not verification).
+
+## The CPU-loaded nightly
+
+[Clock-Shifted Tests](../.github/workflows/clock-shifted-tests.yml) has an independent
+`loaded` job. It runs daily at 07:37 UTC and on manual dispatch. It leaves the clock
+alone. The main and component suites each run under load, in separate steps.
+A main-suite failure still lets the component step run. Neither job gates PRs.
+
+Open the failed step's log in Actions for the seed, shard heading, failing test
+name and repeat command. The existing `main-watch` workflow opens or updates
+the P0 issue for a failed workflow on main. A failure under load is a lead.
+The printed repeat command runs without load. To repeat under load, check out
+the same revision and replace only the script path in that command. Use
+`scripts/run-tests-loaded.ts main` for `scripts/run-tests-main-sharded.ts`
+or `scripts/run-tests-loaded.ts components` for `scripts/run-tests-components.ts`.
+Keep the printed seed, shard number and shard count. The nightly main run uses
+`--ci-shards` so local duration history cannot change the split.
+
+For example, run one command at a time on an otherwise idle machine, replacing
+the example numbers with those in the log.
+
+```sh
+TEST_SHARD_COUNT=4 bun scripts/run-tests-loaded.ts main --ci-shards --seed=1427660801 --only-shard=2
+bun scripts/run-tests-loaded.ts components --shards=4 --seed=2978152891 --only-shard=2
+```
+
+Omit `--only-shard` to run every shard. The number of load workers still follows
+the host's CPU count. Compare with the unloaded replay to investigate whether
+elapsed time affects the verdict.
+
+The helper starts one CPU-bound process per available logical CPU. This gives
+the suite a competitor for every CPU without adding a memory, disk or network
+workload. The suite starts after every worker signals readiness. Losing a worker
+invalidates the run. On completion, error or interruption the helper stops and
+awaits its own children. Workers check that their owner still exists and stop
+independently at the main runner's 15-minute watchdog limit. The usual shard
+and per-test deadlines still apply. A passing run cannot exclude failures under
+heavier contention.
+
+On Linux, the job also runs `bun scripts/run-tests-loaded.ts typing`. The old
+typing test passed three ordinary loaded runs. To expose it, this short pass
+pins all the workers and just that test to the first CPU in the allowed mask.
+The owner stays unpinned. Only the test child has lower scheduling priority
+(`nice -n 10`). The test still uses its own fake clock and the seed that
+exposed the old real-time assertion. A filter miss, a different passing test
+or a missing seed fails the job. This extra pressure applies only to the
+typing case, so other tests can still need more load to reveal a failure.
 
 ## The clock-shifted nightly (`bun run test:clock-shifted`)
 

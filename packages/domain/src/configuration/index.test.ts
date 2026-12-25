@@ -9,7 +9,7 @@ import type { ConfigurationProvider, ConfigurationFactory, ConfigurationOverride
 import { CustomConfigFactory, createTestProvider } from "./index";
 import { CONFIG_TEST_PATTERNS } from "../../../../src/utils/test-utils/test-constants";
 import { log } from "@minsky/shared/logger";
-import { clock } from "@minsky/shared/test-support/fake-clock";
+import { clock, untilTrue } from "@minsky/shared/test-support/fake-clock";
 
 // Mock the configuration loader to prevent infinite loops
 const mockLoadConfiguration = mock(() =>
@@ -265,13 +265,39 @@ describe("Custom Configuration System", () => {
   });
 
   describe("Performance", () => {
-    test("should load configuration without waiting for a timer", async () => {
+    const timerTest = "should load configuration without waiting for a timer";
+    test(timerTest, async () => {
+      // Bun's timer count is process-wide. Run just this case in a fresh process so another
+      // file's outstanding work cannot schedule anything on this clock during the load.
+      // The test preload preserves MINSKY_TEST_* when isolating the child environment.
+      const marker = "MINSKY_TEST_CONFIG_TIMER_PROBE";
+      if (process.env[marker] !== import.meta.path) {
+        let checked = false;
+        const probe = Bun.spawn([process.execPath, "test", import.meta.path, "-t", timerTest], {
+          env: { ...process.env, [marker]: import.meta.path },
+          ipc(message) {
+            if (message === timerTest) checked = true;
+          },
+          stdout: "ignore",
+          stderr: "pipe",
+        });
+        const [status, report] = await Promise.all([
+          probe.exited,
+          new Response(probe.stderr).text(),
+        ]);
+        expect(status, report).toBe(0);
+        await untilTrue(() => checked);
+        return;
+      }
+
       // The clock stands still, so a load that pauses or retries after a delay never ends.
       clock.useFakeTimers();
       try {
+        expect(clock.getTimerCount()).toBe(0);
         const loaded = await createTestProvider({});
         expect(loaded.get("tasks.backend")).toBeDefined();
         expect(clock.getTimerCount()).toBe(0);
+        process.send?.(timerTest);
       } finally {
         clock.useRealTimers();
       }

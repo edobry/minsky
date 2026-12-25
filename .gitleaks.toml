@@ -22,8 +22,9 @@ id = "database-url-credentials"
 # a neighbouring address, a masked address followed by a real one was one match,
 # and the allowlist below excused both. It may be empty: a host of another form,
 # such as `[::1]` or `${DB_HOST}`, is a finding all the same.
-# Not reported: a real address that follows a masked one without any separator.
-regex = '''(postgresql|postgres|mysql|mongodb|redis)://[^:\s]*:[^@\s]*@[A-Za-z0-9._-]*'''
+# Not reported: a real address that follows a masked one without a separator
+# or separated only by host characters such as `-`, `.` or `_`.
+regex = '''(postgresql|postgres|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp)://[^:\s]*:[^@\s]*@[A-Za-z0-9._-]*'''
 keywords = ["://"]
 
 # The sanctioned redaction is not a finding (mt#4963). `maskConnectionString`
@@ -45,7 +46,7 @@ keywords = ["://"]
 description = "maskConnectionString's own output — a redaction, not a credential"
 regexTarget = "match"
 # Anchored with `^`: only a match that STARTS as the mask is excused.
-regexes = ['''^(postgresql|postgres|mysql|mongodb|redis)://\*\*\*:\*\*\*@''']
+regexes = ['''^(postgresql|postgres|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp)://\*\*\*:\*\*\*@''']
 
 # Allowlist patterns for documentation
 [allowlist]

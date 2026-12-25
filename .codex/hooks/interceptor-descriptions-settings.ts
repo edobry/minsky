@@ -76,7 +76,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "check-prompt-watermark",
     {
       description:
-        "Denies an Agent dispatch whose prompt directs session work — naming a session path or a session-write tool — without the `minsky:prompt:v1` watermark that `session_generate_prompt` stamps. Read-only subagent types are exempt; a malformed payload allows.",
+        "Denies an Agent dispatch that names a workspace path or write tool if the `session_generate_prompt` marker is missing or its hash does not match the prompt. Read-only subagent types are exempt. Malformed payloads fail open.",
       failureClasses: ["wrong-workspace"],
       provenance: [hook("check-prompt-watermark")],
       stratum: "standalone",

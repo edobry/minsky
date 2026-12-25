@@ -76,6 +76,99 @@ const ignoringChild = hangingRun(IGNORES_SIGTERM_CHILD, 1);
 const obeyingGrandchild = hangingRun(spawnsGrandchild(SPIN), 2);
 const obeyingChild = hangingRun(OBEYS_SIGTERM_CHILD, 1);
 
+describe("piped runner output", () => {
+  const bytes = 5_000_012;
+  const preload = (source: string) => `--preload=data:text/javascript;base64,${btoa(source)}`;
+  const childOutput = `
+    await Bun.write(Bun.stdout, "~".repeat(${bytes}));
+    await Bun.write(Bun.stderr, "^".repeat(${bytes}));
+  `;
+
+  async function checkPipes(
+    args: string[],
+    expectedExit: number,
+    options: { cwd?: string; env?: Record<string, string>; stderrCopies?: number } = {}
+  ) {
+    const runner = Bun.spawn(["bun", ...args], {
+      cwd: options.cwd,
+      env: { ...process.env, GITHUB_OUTPUT: "", ...options.env },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+      killSignal: "SIGKILL",
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      runner.exited,
+      new Response(runner.stdout).text(),
+      new Response(runner.stderr).text(),
+    ]);
+
+    expect(exitCode).toBe(expectedExit);
+    // Compare payload sizes without dumping megabytes on a failure.
+    expect(stdout.match(/~{2,}/g)?.map((chunk) => chunk.length)).toEqual([bytes]);
+    expect(stderr.match(/\^{2,}/g)?.map((chunk) => chunk.length)).toEqual(
+      Array(options.stderrCopies ?? 1).fill(bytes)
+    );
+  }
+
+  test("the clock runner preserves both streams on a failed probe and exits with code 2", async () => {
+    // Only replace the probe child. Leave a referenced interval in its parent to expose hangs.
+    const probe = preload(`
+      if (!process.argv.includes("--days=0")) {
+        if (!process.argv.includes("--probe")) process.exit(3);
+        ${childOutput}
+        process.exit(1);
+      }
+      process.argv[process.argv.indexOf("--days=0")] = "--days=1";
+      setInterval(() => {}, 1000);
+    `);
+    // An ignored preload leaves an invalid shift. Run outside the discovery root as a backstop.
+    await checkPipes(["run-tests-clock-shifted.ts", "--days=0"], 2, {
+      cwd: import.meta.dir,
+      env: { BUN_OPTIONS: probe },
+      stderrCopies: 2, // The diagnostic repeats the probe's stderr.
+    });
+  });
+
+  // A final write at exit leaves no extra event-loop turn to drain buffered output. Use the CLI
+  // preload flag so this listener runs only in the parent, never in the child it supervises.
+  const finalWrite = preload(`
+    process.on("exit", () => {
+      process.stdout.write("~".repeat(${bytes}));
+      process.stderr.write("^".repeat(${bytes}));
+    });
+  `);
+
+  test("the gate preserves final writes on failure to start its main suite", async () => {
+    // From scripts/ there is no scripts/run-tests-main.ts. Never run the actual suite recursively.
+    await checkPipes([finalWrite, "run-tests-gated.ts"], 1, {
+      cwd: import.meta.dir,
+      env: { MINSKY_PREPUSH_FULL_SUITE: "1" },
+    });
+  });
+
+  // The runners reject a caller-supplied reporter before the temporary-file ledger would also
+  // enable synchronous writes. No test files run, even if the preload is ignored.
+  test.each([
+    ["scripts/run-tests-hooks.ts", "--shards=1"],
+    ["scripts/run-tests-components.ts", "--shards=1"],
+    ["scripts/run-tests-main-sharded.ts", "--ci-shards"],
+  ])("%s preserves both pipes on early rejection", async (script, flag) => {
+    await checkPipes([finalWrite, script, flag, "--reporter=junit"], 1);
+  });
+
+  const hooks = ["scripts/run-tests-hooks.ts", "--shards=1", "absent-generated-folder.test.ts"];
+  test("the hooks runner forwards both pipes from a successful shard", async () => {
+    await checkPipes([...hooks, preload(childOutput)], 0);
+  });
+
+  test("the hooks runner forwards both pipes from a timed-out shard", async () => {
+    // The child would pass after the watchdog budget. Bound its lifetime even if the timer breaks.
+    const blocked = preload(`${childOutput} await Bun.sleep(8000);`);
+    await checkPipes([...hooks, blocked], 1, { env: { TEST_SHARD_TIMEOUT_MS: "3000" } });
+  });
+});
+
 describe("spawnWithWatchdog — normal completion", () => {
   const captured = quickRun();
   test("a fast child completes untouched, with its stdout captured", async () => {

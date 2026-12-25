@@ -14,13 +14,197 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
+import { RecentTranscriptFiles } from "./recent-transcript-files";
 
 import {
   NeedsWholeChatError,
   RetryIngestLaterError,
   TranscriptWatcher,
+  checkStartupAppends,
+  completeSeedOffset,
 } from "./transcript-watcher";
+
+test("the first append may straddle seeding even when its prefix spans several reads", async () => {
+  const history = '{"previous":"é"}\n';
+  const prefix = `{"text":"${"x".repeat(16_384)}`;
+  const suffix = '"}\n';
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const bytes = encode(history + prefix + suffix);
+  const offset = await completeSeedOffset(encode(history + prefix).length, async (start, length) =>
+    bytes.subarray(start, start + length)
+  );
+  expect(offset).toBe(encode(history).length);
+  expect(JSON.parse(new TextDecoder().decode(bytes.subarray(offset)))).toEqual({
+    text: "x".repeat(16_384),
+  });
+});
+
+describe("first appends without a file notification", () => {
+  test.each(["cancel", "expire", "consume"])(
+    "stops after %s and ignores unchanged files",
+    async (mode) => {
+      const files = new Map([
+        ["chat", 10],
+        ["unchanged", 20],
+      ]);
+      const sizes = new Map(files);
+      const offsets = new Map(files);
+      const seen: string[] = [];
+      let now = 0;
+      const due = new Set<() => Promise<void>>();
+      const tick = async () => {
+        for (const run of [...due]) {
+          due.delete(run);
+          await run();
+        }
+      };
+      const cancel = checkStartupAppends(files, {
+        now: () => now,
+        startTimer: (run) => {
+          due.add(run);
+          return () => due.delete(run);
+        },
+        size: async (path) => sizes.get(path),
+        offset: (path) => offsets.get(path) ?? 0,
+        process: async (path) => {
+          seen.push(path);
+          // The first growth was only part of a line.
+          offsets.set(path, seen.length === 1 ? 8 : 12);
+        },
+      });
+      await tick();
+      expect(seen).toEqual([]);
+      sizes.set("chat", 11);
+      await tick();
+      // An incomplete line left alone is not a fresh liveness event.
+      await tick();
+      expect(seen).toEqual(["chat"]);
+      sizes.set("chat", 12);
+      await tick();
+      expect(seen).toEqual(["chat", "chat"]);
+      sizes.set("chat", 13);
+      if (mode === "cancel") cancel();
+      if (mode === "expire") now = 61_000;
+      await tick();
+      expect(seen).toEqual(["chat", "chat"]);
+      if (mode !== "consume") expect(due.size).toBe(0);
+      cancel();
+    }
+  );
+});
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
+
+describe("recent file observation", () => {
+  test("keeps the newest seeded files and promotes activity without treating discovery as a write", () => {
+    const listeners = new Map<string, (size: number | undefined, previous: number) => void>();
+    const changes: string[] = [];
+    const recent = new RecentTranscriptFiles(
+      (path, listener) => {
+        listeners.set(path, listener);
+        return () => {
+          listeners.delete(path);
+        };
+      },
+      (path) => changes.push(path),
+      2
+    );
+    recent.seed(
+      new Map([
+        ["new", 3],
+        ["old", 1],
+        ["middle", 2],
+      ])
+    );
+    expect([...listeners.keys()].sort()).toEqual(["middle", "new"]);
+    const evicted = listeners.get("new");
+    if (!evicted) throw new Error("Expected the newest file");
+    listeners.get("middle")?.(10, 10);
+    expect(changes).toEqual([]);
+    listeners.get("middle")?.(11, 10);
+    recent.touch("active");
+    evicted(2, 1);
+    expect(changes).toEqual(["middle"]);
+    expect([...listeners.keys()].sort()).toEqual(["active", "middle"]);
+    const remaining = listeners.get("active");
+    if (!remaining) throw new Error("Expected an active file");
+    recent.stop();
+    remaining(5, 4);
+    recent.touch("late");
+    expect(listeners.size).toBe(0);
+    expect(changes).toEqual(["middle"]);
+  });
+
+  test("an unavailable stat observer does not prevent other files from being watched", () => {
+    const listeners: string[] = [];
+    const recent = new RecentTranscriptFiles(
+      (path) => {
+        if (path === "unavailable") return undefined;
+        listeners.push(path);
+        return () => {};
+      },
+      () => {},
+      2
+    );
+    recent.touch("first");
+    recent.touch("unavailable");
+    recent.touch("second");
+    recent.touch("unavailable");
+    recent.touch("first");
+    recent.stop();
+    expect(listeners).toEqual(["first", "second"]);
+  });
+
+  test("fills seeding vacancies from the next most recent files after a registration failure", () => {
+    const watched = new Set<string>();
+    const recent = new RecentTranscriptFiles(
+      (path) => {
+        if (path === "broken") return undefined;
+        watched.add(path);
+        return () => {
+          watched.delete(path);
+        };
+      },
+      () => {},
+      2
+    );
+    recent.seed(
+      new Map([
+        ["fallback", 1],
+        ["broken", 3],
+        ["second", 2],
+        ["older", 0],
+      ])
+    );
+    expect([...watched].sort()).toEqual(["fallback", "second"]);
+    recent.touch("fresh");
+    expect([...watched].sort()).toEqual(["fresh", "second"]);
+    recent.stop();
+  });
+
+  test("an event during seeding stays ahead of old files and deletion frees its place", () => {
+    const listeners = new Map<string, (size: number | undefined, previous: number) => void>();
+    const recent = new RecentTranscriptFiles(
+      (path, listener) => {
+        listeners.set(path, listener);
+        return () => {
+          listeners.delete(path);
+        };
+      },
+      () => {},
+      2
+    );
+    recent.touch("live");
+    recent.seed(
+      new Map([
+        ["older", 1],
+        ["newer", 2],
+      ])
+    );
+    expect([...listeners.keys()].sort()).toEqual(["live", "newer"]);
+    listeners.get("live")?.(undefined, 2);
+    expect([...listeners.keys()]).toEqual(["newer"]);
+  });
+});
 
 const ONE_LINE = '{"type":"user"}\n';
 /** The bound on one ingest. The one on the place of an ingest that was given up is longer. */

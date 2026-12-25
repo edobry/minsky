@@ -13,7 +13,7 @@
 // Run from repo root: `bun scripts/smoke-skill-staleness-hook.ts`.
 // Exit code 0 = pass. Non-zero exit + stderr message = fail.
 
-import { mkdtempSync, writeFileSync, mkdirSync, statSync, utimesSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync as nodeSpawnSync } from "child_process";
@@ -50,6 +50,7 @@ function runHook(input: {
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
     HOME: input.home,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
   };
   if (input.optOut !== undefined) env.MINSKY_SKIP_SKILL_STALENESS = input.optOut;
 
@@ -90,6 +91,7 @@ function fail(msg: string): never {
 // ---------------------------------------------------------------------------
 
 const tmp = mkdtempSync(join(tmpdir(), "skill-staleness-smoke-"));
+process.once("exit", () => rmSync(tmp, { recursive: true, force: true }));
 const project = join(tmp, "project");
 const home = join(tmp, "home");
 mkdirSync(home, { recursive: true });

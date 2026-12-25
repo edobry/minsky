@@ -157,7 +157,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[Agent]: check-prompt-watermark.ts",
         description:
-          "Denies an Agent dispatch that does session work (names a session directory or session write tools) without the minsky:prompt:v1 watermark from session_generate_prompt; read-only subagent types are exempt",
+          "For workspace paths and write tools, requires the session_generate_prompt marker and a matching prompt hash. Read-only subagent types are exempt.",
         enforces: "refuses a subagent dispatch whose prompt was not generated for it",
         configPath: ".claude/hooks/check-prompt-watermark.ts",
         portability: "harness-trapped",

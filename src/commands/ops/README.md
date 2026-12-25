@@ -101,18 +101,49 @@ too: when the adoption sweeper cannot list the tasks, its run now counts as fail
 ## The `table-writes` job
 
 Once a day it compares how many rows Postgres inserted and updated per table with the reading
-of the day before. The reading is `ops-table-writes.json` beside the daemon's `--state-file`, or
-in the state folder without one. It names the database it came from, and a reading of another
-database is not compared. It names a table with more
-than 50,000 updates a day and more than ten updates per new row. Tables that are updated on
+of the day before. Without `--state-file` the reading is `ops-table-writes.json` in the state
+folder. The supervised `/state/ops/loops.json` keeps `/state/ops/ops-table-writes.json`.
+Other daemons append `.table-writes.json` to their own state file path and start with a fresh
+reading. The daemon reserves the name `ops-table-writes.json` and the suffix `.table-writes.json`
+for readings. If a previous daemon kept its loop record under one of those names, move the
+record to a separate path while stopped before starting either daemon. The job refuses to
+replace an unrecognized file at a custom reading path.
+
+Each reading names its database. A reading of another database is not compared.
+The job names a table with more than 50,000 updates a day and more than ten updates per
+new row. Tables that are updated on
 purpose have their own limit and a reason in
 `packages/domain/src/storage/table-writes.ts`.
+
+Each completed run logs `table_writes.tick_finished` with `execute` and `outcome`.
+For `nothing-found`, `found`, `already-open` and `filed`, `hours` is the time between
+readings and `tables` counts all tables in the later reading. The `highest` list shows
+up to three tables in descending order of updates per day, even if none exceeded its limit.
+Each entry gives the table name (`table`), `updatesPerDay`, `insertsPerDay` and the
+table's limit (`maxUpdatesPerDay`).
+
+For table writes, `too-early` includes only `hours` alongside the mode and outcome.
+`first-reading` and `restarted` carry no table comparison figures.
+
+A caller that supplies index readings also gets an `indexes` field on any outcome.
+The scheduled job does not collect these readings. Index figures never trigger task filing.
+`total` and `invalid` describe the supplied snapshot. `compared` counts valid indexes with
+at least five days of comparable history. Of those, `noScans` counts indexes of at least
+40 MiB with zero observed scans. An inactive index may still enforce a constraint.
+
+`largestInvalid`, `largestIdle` and `largestActive` each list up to three indexes, largest
+first. The latter two use the same size and time thresholds. Entries give `table`, `name`,
+`bytes`, `unique`, `constraint`, elapsed `hours` and the change in `scans`. Invalid entries
+have null hours and scans. A conflicting database ID sets `unavailable`. An older snapshot
+sets `stale` and leaves the newer baseline intact. Neither yields a scan comparison.
+Database resets and counter decreases interrupt the window. An individual reset can go
+undetected if the counter catches up between readings.
 
 In dry-run a finding is the warning `table_writes.rewritten_tables` in the log. Live, it also
 becomes a task with the tag `table-writes`, unless one is open. When nothing is wrong it files
 nothing.
 
-It covers any repeated job that writes unchanged rows, whatever the code looks like. It does
+The scheduled check covers repeated writes of unchanged rows, whatever the code looks like. It does
 not cover slow or repeated reads, unused indexes, waste below the limits, or the time before a
 crash or restore of the database, which resets the counters.
 
@@ -127,11 +158,12 @@ It judges two things:
 - **Late.** The Cockpit measures every five seconds how long the oldest line of a chat file
   has waited for the database (`transcriptSaving` on its `/api/health`) and keeps the totals
   in `transcript-save-delay.json` in the state folder. The job compares them with those of
-  its last run (`ops-transcript-check.json`). More than five minutes with a line over 30
-  seconds late is a finding.
+  its last run. More than five minutes with a line over 30 seconds late is a finding.
 - **Missing.** It reads up to twelve chat files that changed in the last day (four that are
   written now, three large, five quiet) and compares them with the database: lines missing
   in `transcript_lines`, lines left out of the readable chat, and turns that differ.
+  A file that disappears after sampling is skipped. Other open errors fail the check
+  and identify the affected chat.
 
 In dry-run a finding is the warning `transcript_check.findings` in the log. Live, it also
 becomes a task with the tag `transcript-check`, unless one is open. When nothing is wrong it
@@ -148,11 +180,14 @@ event `transcript_check.tick_finished` names those chats with the number of line
 `ingestFailed`; they are no finding). A meter that ran only for a part of the day is not
 judged either: the same event gives the share as `measuredShare`.
 
-Every run writes its time to `ops-transcript-check.json`, in dry-run too. If the job stops
-(Ops down, the job switched off, no database), the Cockpit shows it: `transcriptSaving` on
-its `/api/health` gives `dailyCheckLastRanAt`, and its `status` is `daily-check-overdue`
-when the last run is more than two days old or there was none. Nothing pushes that to
-anybody; it is seen where the Cockpit's health is looked at.
+The supervised daemon records its run time and totals in `ops-transcript-check.json`,
+even in dry-run. A daemon started with `--state-file /state/loops.json` reads and writes
+`/state/loops.json.transcript-check.json` instead. Its runs leave the supervised daemon's
+totals and the Cockpit's last-run time unchanged.
+
+The Cockpit reports the supervised run time as `transcriptSaving.dailyCheckLastRanAt`
+on `/api/health`. Its status is `daily-check-overdue` if the last run was more than two
+days ago or there was none. This status appears only in the health response.
 
 # Ops schedule handoff
 

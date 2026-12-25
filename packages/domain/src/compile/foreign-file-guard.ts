@@ -43,6 +43,7 @@
 
 import type { MinskyCompileFsDeps } from "./types";
 import { BANNER_SCAN_LINES, hasGenerationBanner } from "./monolithic-ownership";
+import { join, relative, sep } from "path";
 import { GENERATION_BANNER_PATTERNS } from "../rules/compile/banner-constants";
 
 /**
@@ -142,6 +143,44 @@ export function foreignFileSkipReason(path: string, ownership: "foreign" | "unre
   );
 }
 
+export function destinationPermissionError(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code;
+  return code === "EACCES" || code === "EPERM";
+}
+
+export function destinationPermissionReason(path: string): string {
+  return `Access denied at ${path}. Check its permissions and re-run compile.`;
+}
+
+// A linked installation can lead to a generated file in a different checkout.
+// Inspect ancestors first, before even reading a banner or creating a directory.
+export async function unsafeCodexDestination(
+  fs: MinskyCompileFsDeps,
+  root: string,
+  path: string,
+  directory = false
+): Promise<string | undefined> {
+  const parts = relative(root, path).split(sep);
+  if (parts[0] !== ".agents") return "Codex output is outside .agents";
+  if (!fs.lstat) return undefined; // In-memory filesystems without links.
+  let current = root;
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part);
+    try {
+      const stat = await fs.lstat(current);
+      const isLeaf = !directory && index === parts.length - 1;
+      if (!(isLeaf ? stat.isFile() : stat.isDirectory())) {
+        return `Skipped Codex output through a link or unexpected file type at ${current}`;
+      }
+    } catch (error) {
+      if (destinationPermissionError(error)) return destinationPermissionReason(current);
+      if ((error as { code?: string }).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Wrap a compile filesystem so `writeFile` never silently replaces a file that
  * is not Minsky's own.
@@ -151,22 +190,55 @@ export function foreignFileSkipReason(path: string, ownership: "foreign" | "unre
  */
 export function guardForeignWrites(
   inner: MinskyCompileFsDeps,
-  options: { overwrite?: boolean } = {}
+  options: { overwrite?: boolean; codexRoot?: string } = {}
 ): GuardedCompileFs {
   const skipped: ForeignFileSkip[] = [];
   const overwritten: string[] = [];
   const overwrite = options.overwrite === true;
+  const deniedDirectories = new Map<string, ForeignFileSkip>();
+  const reportDestinationSkip = (path: string, reason: string) => {
+    if (!skipped.some((item) => item.path === path)) skipped.push({ path, reason });
+  };
 
   // `inner` may be the real `fs/promises` module, whose methods are not
   // enumerable own properties — a spread would copy nothing. Bind each method
   // the interface names explicitly so the wrapper is complete either way.
   const fs: MinskyCompileFsDeps = {
     readFile: (path, encoding) => inner.readFile(path, encoding),
-    mkdir: (path, opts) => inner.mkdir(path, opts),
+    reportDestinationSkip,
+    async mkdir(path, opts) {
+      if (options.codexRoot === undefined) return inner.mkdir(path, opts);
+      if (await unsafeCodexDestination(inner, options.codexRoot, path, true)) return undefined;
+      try {
+        return await inner.mkdir(path, opts);
+      } catch (error) {
+        if (!destinationPermissionError(error)) throw error;
+        const refusal = { path, reason: destinationPermissionReason(path) };
+        deniedDirectories.set(path, refusal);
+        skipped.push(refusal);
+        return undefined;
+      }
+    },
     readdir: (path) => inner.readdir(path),
     access: (path) => inner.access(path),
     chmod: (path, mode) => inner.chmod(path, mode),
     async writeFile(path, data, encoding) {
+      if (options.codexRoot !== undefined) {
+        // A failed recursive mkdir may leave its children looking absent. Report
+        // the actual refused file instead of claiming it was written.
+        for (const [directory, refusal] of deniedDirectories) {
+          if (!path.startsWith(`${directory}${sep}`)) continue;
+          const index = skipped.indexOf(refusal);
+          if (index >= 0) skipped.splice(index, 1);
+          reportDestinationSkip(path, refusal.reason);
+          return;
+        }
+        const reason = await unsafeCodexDestination(inner, options.codexRoot, path);
+        if (reason) {
+          skipped.push({ path, reason });
+          return;
+        }
+      }
       const ownership = await classifyOutputOwnership(path, data, inner);
       if (ownership === "unreadable") {
         skipped.push({ path, reason: foreignFileSkipReason(path, "unreadable") });
@@ -177,13 +249,21 @@ export function guardForeignWrites(
           skipped.push({ path, reason: foreignFileSkipReason(path, "foreign") });
           return;
         }
-        overwritten.push(path);
       }
-      await inner.writeFile(path, data, encoding);
+      try {
+        await inner.writeFile(path, data, encoding);
+      } catch (error) {
+        if (options.codexRoot === undefined || !destinationPermissionError(error)) throw error;
+        reportDestinationSkip(path, destinationPermissionReason(path));
+        return;
+      }
+      if (ownership === "foreign") overwritten.push(path);
     },
   };
   // Optional on the interface; only present when the inner fs provides it, so a
   // target's `fs.unlink?.(…)` probe keeps meaning what it did.
+  const lstat = inner.lstat;
+  if (lstat) fs.lstat = (path) => lstat.call(inner, path);
   const innerUnlink = inner.unlink;
   if (innerUnlink) {
     fs.unlink = (path) => innerUnlink.call(inner, path);
