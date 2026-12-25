@@ -536,8 +536,12 @@ function walkTurns(
       // flush, don't overwrite pending state, don't count it). Left
       // unexcluded, it can pair with a following assistant line and inflate
       // turnCount with a synthetic non-turn.
-      if (isSyntheticInterruptLine(blocks)) continue;
+      const codex = line["harness"] === "codex";
+      if (!codex && isSyntheticInterruptLine(blocks)) continue;
 
+      // Each projected Codex prompt is a separate message, including adjacent
+      // sends from different authors. Keep that boundary on later rebuilds.
+      if (codex && hasPendingUser) flushTurn();
       if (hasPendingAssistant) {
         // A pending turn ends here — either a complete (user, assistant) pair, or
         // an assistant-only run that mt#3883 stopped flushing eagerly. Both close
