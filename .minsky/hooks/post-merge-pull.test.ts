@@ -304,9 +304,28 @@ const gitEnv = (dateMs: number) => ({
 });
 
 const root = mkdtempSync(join(tmpdir(), "mt5777-"));
+const removeRoot = () => rmSync(root, { recursive: true, force: true });
+
+// Bun skips afterAll and exit on SIGTERM. Remove only this file's own fixture,
+// then restore the signal's normal effect so the runner still sees termination.
+function terminate() {
+  try {
+    removeRoot();
+  } finally {
+    process.kill(process.pid, "SIGTERM");
+  }
+}
+process.once("exit", removeRoot);
+process.once("SIGTERM", terminate);
+
 afterAll(async () => {
-  await lockedRun?.result; // a filtered run may get here while that one is still waiting
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await lockedRun?.result; // a filtered run may get here while that one is still waiting
+  } finally {
+    process.off("SIGTERM", terminate);
+    process.off("exit", removeRoot);
+    removeRoot();
+  }
 });
 
 function tryGit(cwd: string, args: string[], dateMs = NOW): ExecResult {
@@ -569,6 +588,11 @@ function recordUpdate() {
     after: (cmd, answer) =>
       void issued.push({ cmd, result: answer, hidEdit: !checkout.editInTree() }),
   });
+  // A failed command can leave a rollback in the recording. Fail the case that
+  // encountered it before recordedUpdate caches those steps for unrelated cases.
+  expect(result).toEqual(QUIET_SUCCESS);
+  expect(progress(checkout)).toEqual(updatedWithEdit(untouched.stashes));
+  expect(issued.map(({ cmd }) => cmd[1])).toEqual(COMMANDS);
   return { checkout, untouched, states, issued, result };
 }
 

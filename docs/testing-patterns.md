@@ -594,8 +594,8 @@ covered.
 
 `bun run test:hooks`, `bun run test:components`, `bun run test:sharded` and
 `bun scripts/run-tests-gated.ts` fail when their tests leave more than 100 KB or more than 10 folders
-in the temp folder. The message names each folder, its size and the test file that was running when
-the folder was made. The code is `scripts/lib/temp-leftovers.ts`.
+created with `mkdtemp`, wherever they were made. The message names up to ten folders, their size and the test file that was running when
+each folder was made. The code is `scripts/lib/temp-leftovers.ts`.
 
 **Why these numbers.** In an empty temp folder a clean hook suite left nothing, and a clean full main
 suite left 4 entries with 3 KB in them. The leak that led to this check left about 10 MB per folder,
@@ -621,7 +621,8 @@ folder of its own the environment from `src/utils/test-utils/private-home.ts`.
 - A folder that a child process made for itself, unless the child loads `tests/setup.ts` too.
 - A file or folder that a test made without `mkdtemp`, under a name of its own choice.
 - What a child writes after the run has ended.
-- A plain `bun test <path>` or `bun run test`, which have no runner that looks.
+- A plain `bun test <path>`, `bun run test`, or the clock-shifted `bun run test:clock-shifted`.
+  These runs do not start the leftover check.
 
 To see everything a run leaves, give it an empty temp folder: `TMPDIR=$(mktemp -d) <command>`.
 

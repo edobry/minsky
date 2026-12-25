@@ -124,7 +124,12 @@ async function trial(kind: "js" | "aot", port: number, baseline?: string[]) {
         cwd: home,
         stdout: "ignore",
         stderr: "ignore",
-        env: { HOME: home, PATH: "/usr/bin:/bin", MINSKY_MCP_AUTH_TOKEN: token },
+        env: {
+          HOME: home,
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+          PATH: "/usr/bin:/bin",
+          MINSKY_MCP_AUTH_TOKEN: token,
+        },
       }
     );
     for (;;) {

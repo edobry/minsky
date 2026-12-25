@@ -3,9 +3,9 @@
 # Exercise the installed bundle without registering a job or using real history.
 set -euo pipefail
 umask 077
-root=$(mktemp -d /tmp/calibrate-capacity.XXXXXXXX)
+root=$(mktemp -d "${TMPDIR:-/tmp}/calibrate-capacity.XXXXXXXX")
 . scripts/lib/throwaway-postgres.sh
-env -i HOME="$root" PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" bash scripts/prepare-capacity-calibration.sh
+env -i HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" bash scripts/prepare-capacity-calibration.sh
 cat packages/domain/src/storage/migrations/pg/012{2,3,4,5}_capacity*.sql >"$root/schema.sql"
 cd "$root"
 dir=.local/lib/minsky/conductor/calibration
@@ -25,7 +25,7 @@ select i::text,'openai',null,null,'codex-session-log','codex','none',
 from generate_series(0,2) i;
 SQL
 run() {
-  env -i PATH="$PATH" HOME="$root" MINSKY_PERSISTENCE_BACKEND=postgres \
+  env -i PATH="$PATH" HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 MINSKY_PERSISTENCE_BACKEND=postgres \
     MINSKY_POSTGRES_URL="postgres://calibration@${1:-127.0.0.1}:$port/postgres" \
     bun --no-env-file "$dir/calibrate.js" 1200000 >output 2>&1
 }
