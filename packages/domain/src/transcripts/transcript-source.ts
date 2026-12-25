@@ -14,6 +14,12 @@ export type TimestampISO = string;
 
 /** Explicitly supplied rollout projections use a separate writer and turn boundaries. */
 export const CODEX_HARNESS = "codex";
+export const ANTIGRAVITY_HARNESS = "antigravity";
+export const SUPPLIED_HARNESSES: readonly string[] = [CODEX_HARNESS, ANTIGRAVITY_HARNESS];
+
+export function isSuppliedHarness(value: unknown): boolean {
+  return typeof value === "string" && SUPPLIED_HARNESSES.includes(value);
+}
 
 export class ConversationHarnessConflict extends Error {
   constructor() {

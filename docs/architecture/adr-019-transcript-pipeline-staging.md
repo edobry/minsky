@@ -271,6 +271,20 @@ transcript, turns and tool-call projection together through `writeStoredTurns`. 
 failure rolls back the entire save. Each append supplies the whole history
 again so the writer can check the stored prefix. This entry starts no background collection.
 
+## Implementation note (2026-12-25) — explicitly supplied Antigravity steps
+
+For app and CLI histories, `ingestAntigravityConversation` takes the complete ordered step
+sequence on every call. It checks the stored transcript and capture prefix, then commits
+new captures, the transcript, turns and tool index in one transaction. A concurrent claim
+on a new ordinal or a failed projection rolls back the append. An identical replay writes
+nothing. That check describes the rows observed under the advisory lock. Writers outside
+the lock can still change them after the check.
+
+Only string user and planner prose enters turn text search. Planner tool names are indexed
+separately. Human attribution requires both a human origin annotation and separate caller
+attestation of the full step key. `USER_EXPLICIT` alone leaves the origin unknown. These
+are conventions for supplied data. This entry starts no collection.
+
 ## Cross-references
 
 - Related work: the cockpit-daemon transcript capture (owns and implements this split); the
