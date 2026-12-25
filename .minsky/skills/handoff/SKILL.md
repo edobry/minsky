@@ -1,10 +1,10 @@
 ---
 name: handoff
 description: >-
-  Write on "handoff", "summary", "what we did", "where do we resume", 3+ PRs,
-  2+ MCP disconnects or 2+ retrospectives. Use /smart-compact before compaction.
-  Resume on "handoff mt#N", "handoff mem#N", "pick up the handoff" or an opening
-  handoff memory.
+  Write on handoff, summary, what we did, where do we resume, 3+ PRs,
+  2+ MCP disconnects or 2+ retrospectives. Read on handoff <id>, handoff mem#N,
+  resume from handoff, pick up the handoff, continue from <handoff ref> (link/id),
+  opening handoff memory.
 user-invocable: true
 ---
 
@@ -435,7 +435,9 @@ A fresh conversation (or future-you) picking up a handoff should not trust the p
 prose as the source of truth — it is advisory only, per the Plan decision recorded in mt#2827.
 Instead:
 
-1. **Dereference the pointer.** Call `mcp__minsky__tasks_spec_get` with the `mt#N` id from
+1. **Dereference the pointer.** For `handoff mem#N` or `minsky://memory/<uuid>`, call
+   `mcp__minsky__memory_get` with the short id or UUID, then proceed to step 2.
+   For a work package, call `mcp__minsky__tasks_spec_get` with the `mt#N` id from
    the `minsky://task/...` link (or the bare id cited in pasted prose) to fetch the full
    briefing written in step 8 — not the chat summary. To take ownership of the queue before
    working it, claim the package (`tasks claim mt#N` / `tasks_claim`) — the claim records
@@ -445,10 +447,8 @@ Instead:
    briefing's `## Transfers` section first: one line per transfer (seq, origin, when, which
    conversation, its notes), the succession notes being each predecessor's outcome — then
    the members. **Read `## Tried and rejected` before you plan anything**: do not try one of
-   its entries again unless the condition it names now holds, and say so when you do. When you hand off, step 8's succeed branch appends your own entry to it. (A
-   handoff written before ADR-046 points at
-   `minsky://memory/<uuid>` instead — dereference those with `memory_get`; the rest of this
-   guidance applies unchanged.)
+   its entries again unless the condition it names now holds, and say so when you do.
+   When you hand off, step 8's succeed branch appends your own entry to it.
 2. **Re-derive statuses live — don't trust the pasted table or the memory snapshot's status
    field.** Both may be stale (superseded by work that happened after the handoff was written)
    or, for pasted prose, corrupted by paste/terminal-wrap. Call `mcp__minsky__refs_status` with
@@ -481,7 +481,8 @@ Instead:
 
    Include causal explanations ("that is why") even when the surrounding facts check out.
    In your working record, name each characterization, the artifact you opened and what it
-   confirmed or contradicted. Mark any unsettled claim `inferred` and say why. If you found
+   confirmed or contradicted. Mark an unsettled characterization `inferred` in that record
+   and say why. Its truth remains `unknown` when reporting to the principal. If you found
    no characterizations, record that explicitly.
 
 4. **Proceed from the live-verified queue**, not from the briefing's status snapshot or
