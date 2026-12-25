@@ -1,4 +1,4 @@
-import { ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
+import { checkGroups, ConductorAllowance, type GroupLoader } from "./ConductorAllowance";
 import { ConductorBrief, NumberField } from "./ConductorBrief";
 import { ConductorWindows } from "./ConductorWindows";
 import { ConductorPlan } from "./ConductorPlan";
@@ -543,14 +543,14 @@ export function ConductorPage({
   now = Date.now,
   loadClaude = (signal) => fetchClaudeReading(fetch, signal),
   loadCodex = (signal) => fetchCodexReading(fetch, signal),
-  loadAntigravity,
+  loadAntigravity = checkGroups,
   loadPlan = (signal) => fetchPaceRead(fetch, signal),
   refreshMs = REREAD_MS,
 }: {
   now?: () => number;
   loadClaude?: Loader;
   loadCodex?: Loader;
-  loadAntigravity?: GroupLoader;
+  loadAntigravity?: GroupLoader | null;
   loadPlan?: PlanLoader;
   refreshMs?: number;
 }) {
@@ -634,6 +634,7 @@ export function ConductorPage({
         snapshots={snapshots}
         nowMs={time}
         load={loadAntigravity}
+        refreshMs={refreshMs}
         claudeLoading={claude.loading}
         codexLoading={codex.loading}
       />
