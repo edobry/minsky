@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 
 import type { AuditMessage } from "../request-audit/messages";
+import { parseJsonlLine, readField } from "../transcripts/transcript-line-fields";
 import type { ChatMainGoal } from "../watch/chat-main-goal";
 
 import {
@@ -51,7 +52,75 @@ export interface Unchanged {
   unread?: string;
 }
 
+const SCHEDULED = "automation_heartbeat_scheduled";
+
+interface OpenTurn {
+  id: string;
+  trigger: unknown;
+  hasContext: boolean;
+  hasMessage: boolean;
+}
+
+/** Only a matched, completed check counts. Messages during a turn never change its trigger. */
+export function codexContactAfterCheck(transcript: string): boolean {
+  if (!transcript.includes(SCHEDULED)) return false;
+
+  let open: OpenTurn | undefined;
+  let checked = false;
+  const seen = new Set<string>();
+  for (const line of transcript.split("\n")) {
+    if (!line.trim()) continue;
+    const row = parseJsonlLine(line);
+    if (!row || typeof row.type !== "string") return false;
+    if (row.type === "session_meta" && seen.size > 0) return false;
+    const id = readField(row.payload, "turn_id");
+    const type = readField(row.payload, "type");
+    if (row.type === "turn_context" && open) {
+      if (id !== open.id) return false;
+      open.hasContext = true;
+    }
+    if (
+      open?.hasContext &&
+      row.type === "response_item" &&
+      type === "message" &&
+      readField(row.payload, "role") === "user"
+    ) {
+      if (id !== undefined && id !== open.id) return false;
+      open.hasMessage = true;
+    }
+    if (row.type !== "event_msg") continue;
+    if (typeof type !== "string") return false;
+    if (type === "task_started") {
+      if (open || typeof id !== "string" || !id.trim() || seen.has(id)) return false;
+      seen.add(id);
+      open = {
+        id,
+        trigger: readField(readField(row.payload, "turn_attribution"), "turn_trigger"),
+        hasContext: false,
+        hasMessage: false,
+      };
+    } else if (type === "task_complete" || type === "turn_aborted") {
+      if (!open || open.id !== id) return false;
+      if (type === "task_complete" && open.trigger === SCHEDULED) checked = true;
+      open = undefined;
+    }
+  }
+  if (!checked || !open) return false;
+  if (open.trigger === "app_tool_send_message") return true;
+  return open.hasMessage && (open.trigger === "composer" || open.trigger === "remote_android");
+}
+
+function turnContext(input: AfterCompactionInput): string[] {
+  return input.contactAfterCheck
+    ? [
+        "A message started this turn. The earlier scheduled check belongs to a prior turn. " +
+          "Recheck unfinished authorized work against the latest instructions and limits.",
+      ]
+    : [];
+}
+
 export interface AfterCompactionInput {
+  contactAfterCheck?: boolean;
   chatId: string;
   note: CompactNote;
   /** What the person typed in this chat, oldest first, or why that could not be read. */
@@ -279,6 +348,7 @@ function fromNote(input: AfterCompactionInput, path: string, note: string): Buil
 
   const opening = [
     `${OPENING} from this chat's note and its file. ${PERMITS}`,
+    ...turnContext(input),
     `Note: ${path}`,
     main
       ? cut(main.line, 240)
@@ -380,6 +450,7 @@ function fromTyped(
   out.open(
     [
       `${OPENING} from this chat's file. ${PERMITS}`,
+      ...turnContext(input),
       unreadable
         ? `This chat's note cannot be read: ${note.path} (${cut(note.reason, 200)}). Its goal and limits are therefore not shown here. Do not start a second note over it.`
         : "This chat keeps no note for compactions, so its goal and limits are on record only in the summary and in the messages below.",

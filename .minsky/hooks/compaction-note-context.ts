@@ -16,6 +16,7 @@ import { join } from "node:path";
 
 import {
   afterCompactionText,
+  codexContactAfterCheck,
   sectionMarks,
   unchangedSince,
   type CompactionLogLine,
@@ -74,16 +75,20 @@ const LOG_FILE = "compaction-note-log.jsonl";
 const reasonOf = (error: unknown): string => getLoggableErrorSummary(error);
 
 /** What the person typed, or why that could not be read. One unreadable file is no failure. */
-function typedIn(
+function transcriptContext(
   chatId: string,
   named: unknown,
   deps: CompactionDeps
-): AuditMessage[] | { unread: string } {
+): { typed: AuditMessage[] | { unread: string }; contactAfterCheck: boolean } {
   try {
     const path = typeof named === "string" && named !== "" ? named : undefined;
-    return typedMessages(chatId, deps.readTranscript(chatId, path));
+    const transcript = deps.readTranscript(chatId, path);
+    return {
+      typed: typedMessages(chatId, transcript),
+      contactAfterCheck: codexContactAfterCheck(transcript),
+    };
   } catch (error) {
-    return { unread: reasonOf(error) };
+    return { typed: { unread: reasonOf(error) }, contactAfterCheck: false };
   }
 }
 
@@ -127,13 +132,14 @@ export async function compactionNoteContext(
   const took = () => deps.now().getTime() - started.getTime();
   try {
     const note = deps.findNote(chatId);
-    const typed = typedIn(chatId, input.transcript_path, deps);
+    const { typed, contactAfterCheck } = transcriptContext(chatId, input.transcript_path, deps);
     const mainGoal = await deps.mainGoal(chatId);
     const unchanged = unchangedIn(note, chatId, deps);
     const shown = afterCompactionText({
       chatId,
       note,
       typed,
+      contactAfterCheck,
       mainGoal,
       unchanged,
       noteCommand: deps.noteCommand,

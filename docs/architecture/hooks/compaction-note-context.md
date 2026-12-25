@@ -56,6 +56,20 @@ shown.
 
 Words of other chats, of workers and of hooks are never shown as the person's.
 
+## Which turn started before compaction
+
+On Codex, a message that started the open turn can follow a scheduled check still visible in
+the history. With or without a note, the opening then identifies the message as the trigger
+and asks the chat to recheck unfinished authorized work against current instructions and limits.
+This says nothing about whether work remains or what the chat did next.
+
+The same transcript read supplies the evidence. A scheduled `task_started` must have a matching
+`task_complete` by turn ID. The open turn must have a different ID and a
+`turn_attribution.turn_trigger` of `app_tool_send_message`, or a `composer` or `remote_android`
+trigger with a matching turn context followed by a user message. A message delivered during a
+scheduled check leaves its trigger unchanged. Missing or conflicting evidence gives no advice.
+The advice copies no message or identifier and adds no log fields.
+
 ## Size
 
 Claude Code passes on at most 10,000 characters of one hook's text. Of a longer one it passes on the

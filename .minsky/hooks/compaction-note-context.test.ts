@@ -129,6 +129,86 @@ describe("a worker's compaction", () => {
   });
 });
 
+describe("Codex turn after a scheduled check", () => {
+  const event = (type: string, turn_id: string, turn_trigger?: string) =>
+    JSON.stringify({
+      type: "event_msg",
+      payload: { type, turn_id, turn_attribution: { turn_trigger }, message: "private payload" },
+    });
+  const scheduled = "automation_heartbeat_scheduled";
+  const started = "task_started";
+  const prior = "prior-private";
+  const current = "current-private";
+  const history = [event(started, prior, scheduled), event("task_complete", prior)];
+  const contactTrigger = "app_tool_send_message";
+  const contact = event(started, current, contactTrigger);
+  const advice = "A message started this turn";
+
+  test.each([true, false])(
+    "identifies the open turn without copying content (note %p)",
+    async (withNote) => {
+      const { compacted, log } = fake({
+        findNote: () => (withNote ? NOTE : { kind: "none", path: PATH }),
+        readTranscript: () => [...history, contact].join("\n"),
+      });
+
+      const text = await textOf(compacted());
+
+      expect(text).toContain(advice);
+      expect(text).toContain("earlier scheduled check");
+      expect(text).toContain("unfinished authorized work");
+      if (withNote) expect(text).toContain(NO_RED);
+      for (const value of [prior, current, "private payload"]) {
+        expect(text).not.toContain(value);
+        expect(JSON.stringify(log)).not.toContain(value);
+      }
+    }
+  );
+
+  test.each(["composer", "remote_android"])(
+    "requires a matching turn context and a message for %s",
+    async (trigger) => {
+      const start = event(started, current, trigger);
+      const context = JSON.stringify({ type: "turn_context", payload: { turn_id: current } });
+      const message = JSON.stringify({
+        type: "response_item",
+        payload: { type: "message", role: "user" },
+      });
+      const show = (...rows: string[]) =>
+        textOf(fake({ readTranscript: () => [...history, start, ...rows].join("\n") }).compacted());
+
+      expect(await show(context, message)).toContain(advice);
+      expect(await show(context)).not.toContain(advice);
+      expect(await show(message)).not.toContain(advice);
+      expect(await show(message, context)).not.toContain(advice);
+      const unrelated = JSON.stringify({
+        type: "response_item",
+        payload: { type: "message", role: "user", turn_id: prior },
+      });
+      expect(await show(context, unrelated)).not.toContain(advice);
+      expect(await show(context, event("user_message", prior))).not.toContain(advice);
+    }
+  );
+
+  test.each(
+    [
+      [event(started, current, scheduled), event("user_message", current, contactTrigger)],
+      [contact, event("task_complete", current)],
+      [contact, event("turn_aborted", current)],
+      [contact, event(started, "another", "queue")],
+      [contact, JSON.stringify({ type: "turn_context", payload: { turn_id: prior } })],
+      [contact, "{broken"],
+      [contact, contact],
+      [event(started, prior, contactTrigger)],
+    ].map((rows) => ({ rows }))
+  )("avoids a false attribution for %p", async ({ rows }) => {
+    const { compacted } = fake({ readTranscript: () => [...history, ...rows].join("\n") });
+    const text = await textOf(compacted());
+    expect(text).not.toContain(advice);
+    expect(text).toContain(NO_RED);
+  });
+});
+
 describe("after a compaction", () => {
   test("a chat with a note is handed its limits and the note's path, as start context", async () => {
     const output = await fake().compacted();
