@@ -201,8 +201,7 @@ export class ClaudeCodeTranscriptSource implements TranscriptSource {
   /**
    * Resolves an agent session ID to its JSONL path by scanning `discoverSessions()`.
    *
-   * O(all transcripts) per call, so it is reserved for callers that genuinely
-   * have only an id — today that is `scripts/backfill-agent-transcript-attachments.ts`.
+   * This scans all transcripts, so reserve it for callers with only an id.
    * Any caller holding a `DiscoveredSession` MUST pass `jsonlPath` to
    * `readSession` instead.
    *
