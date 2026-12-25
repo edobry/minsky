@@ -594,6 +594,14 @@ describe("buildRecommendation: pace", () => {
       expect(recentPaceFrom([...rows, point(30, 9)], now)).toBeCloseTo(6);
     });
 
+    test("uses a longer minimum span only when the caller asks for one", () => {
+      const rows = [point(0, 3), point(2, 4)];
+      const minimum = 30 * MINUTE;
+      expect(recentPaceFrom(rows, now)).toBeCloseTo(30);
+      expect(recentPaceFrom(rows, now, undefined, minimum)).toBeNull();
+      expect(recentPaceFrom([...rows, point(30, 6)], now, undefined, minimum)).toBe(6);
+    });
+
     test("keeps small corrections but never reports a negative pace", () => {
       const rows = [point(0, 5), point(10, 4.5)];
       expect(recentPaceFrom(rows, now)).toBeNull();
