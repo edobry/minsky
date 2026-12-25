@@ -492,6 +492,25 @@ The same numeric input, `0.25`, yields 25% from the event and 0.25% from the
 status line. Repeated receipts leave observation time unknown. The fixtures
 also exercise account changes, contradictory windows and malformed units.
 
+## Reading allowances in Cockpit
+
+Conductor opens with **Remaining allowance**. Each row shows how much of one
+window remains and when it renews. Codex may report only a week. Claude’s
+shared limits apply across models. The Fable line accounts for both the
+shared week and its own week. Observation times show when the figures were
+collected. A stale figure is the last known balance. After renewal, check
+again before relying on a balance.
+
+**Check Antigravity** asks the signed-in `agy` on this Mac for usage and can
+contact Google. Only an authorized local user or verified Serve owner can
+request it. Opening the page never runs this check. Gemini and the Claude
+and GPT group have separate limits. A missing window is unknown. A passed
+renewal needs a new check.
+
+Expand **Forecast and pace** for the current plan and **Capacity details and
+scenarios** for the underlying readings. Importing a balance leaves notices
+about the host’s Claude account visible.
+
 ## Keeping Claude and Codex limits current
 
 The Conductor page asks the cockpit for both readings, and for the plan read
@@ -567,8 +586,7 @@ schedule.
 
 ### The plan view
 
-The page opens with the plan view: what was decided, the pace, and when the
-allowance runs out. It comes from a third read, `POST /api/conductor/pace`,
+The plan view shows what was decided, the pace, and when the allowance runs out. It comes from a third read, `POST /api/conductor/pace`,
 asked as often as the two readings above. The calculators follow it under the
 heading "Work out another plan" ("Work out a plan" when no plan is set).
 

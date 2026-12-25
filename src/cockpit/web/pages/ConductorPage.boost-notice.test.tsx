@@ -99,7 +99,7 @@ test("wording alone is quoted as plain text, without a request, markup or link",
   expect(line.outerHTML).not.toContain("warn");
 });
 
-test("a reading without a notice, an imported reading and the example show neither", async () => {
+test("only the host supplies a notice even while imported balances are selected", async () => {
   open({ loadClaude: answering() });
   await screen.findByText(STAMP);
   expect(screen.queryByText(ANY_NOTICE)).toBeNull();
@@ -108,10 +108,14 @@ test("a reading without a notice, an imported reading and the example show neith
   open({ loadClaude: answering(DATED) });
   await screen.findByText(ANY_NOTICE);
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => readingText({ notice: DATED }) },
+    clipboardData: {
+      getData: () => readingText({ notice: { kind: "wording", text: "fake offer" } }),
+    },
   });
   await screen.findByText(/Claude: last observed.*Imported/);
-  expect(screen.queryByText(ANY_NOTICE)).toBeNull();
+  // Importing balances leaves the host offer visible. The file cannot create an offer.
+  expect(screen.getByText(ANY_NOTICE).textContent).toContain("2x");
+  expect(screen.queryByText(/fake offer/)).toBeNull();
   cleanup();
 
   open({ loadClaude: null });

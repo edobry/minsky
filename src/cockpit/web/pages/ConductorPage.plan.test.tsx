@@ -27,8 +27,14 @@ const reading = (name: keyof typeof fixtures) => async (): Promise<PlanReading> 
 const follows = (first: Element, second: Element) =>
   Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
 
-test("the page opens with the plan view, and the calculators follow under one heading", async () => {
+test("allowances precede the expandable plan and the calculators follow under one heading", async () => {
   show(reading("behind"));
+  // Quota comes first. Open the forecast to exercise its original document order.
+  const overview = screen.getByRole("region", { name: "Remaining allowance" });
+  const toggle = screen.getByText("Forecast and pace");
+  expect(follows(overview, toggle)).toBe(true);
+  fireEvent.click(toggle);
+  expect(toggle.closest("details")?.open).toBe(true);
   const verdict = await screen.findByRole("heading", { level: 1 });
   expect(verdict.textContent).toBe(BEHIND);
   expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);

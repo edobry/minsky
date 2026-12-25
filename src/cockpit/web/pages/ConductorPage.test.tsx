@@ -1000,10 +1000,11 @@ test("stopped checks leave dated balances visible without suggesting an automati
     /checked in the background|comparisons resume/
   );
   fireEvent.paste(screen.getByLabelText("Paste local reading"), {
-    clipboardData: { getData: () => claudeText(CLAUDE_NOW, { automaticChecks: "stopped" }) },
+    clipboardData: { getData: () => claudeText(CLAUDE_NOW, { automaticChecks: "running" }) },
   });
   await screen.findByText(/Claude: last observed.*Imported/);
-  expect(screen.queryByText(stoppedNotice)).toBeNull();
+  // Host collection status remains visible independently of the imported balances.
+  expect(screen.getByText(stoppedNotice)).toBeDefined();
 });
 
 test("a stopped checker preserves overdue and incomplete reading details", async () => {
@@ -1579,4 +1580,33 @@ describe("usable Fable under the shared week (mt#5798)", () => {
       expectRows("20% usable. The shared week is the lower limit.");
     }
   });
+});
+
+test("shows weekly Codex alone ahead of the collapsed forecast", async () => {
+  renderPage(
+    <ConductorPage
+      now={() => CLAUDE_NOW}
+      loadClaude={null}
+      loadCodex={async () => codexSample()}
+      loadPlan={async () => ({ state: "cant-tell", reason: "network", detail: null })}
+    />
+  );
+  const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
+  const codex = within(overview.getByRole("group", { name: "Codex" }));
+  await codex.findByText("83%");
+  expect(codex.queryByText("5 hours")).toBeNull();
+  expect(screen.getByText("Forecast and pace").closest("details")?.open).toBe(false);
+});
+
+test("marks the last Codex balance stale separately from missing Claude data", async () => {
+  renderPage(
+    <ConductorPage
+      now={() => CLAUDE_NOW}
+      loadClaude={null}
+      loadCodex={async () => codexSample(17, CLAUDE_NOW - 120000)}
+    />
+  );
+  const overview = within(screen.getByRole("region", { name: "Remaining allowance" }));
+  await overview.findByText(/Stale/);
+  expect(overview.getByText("No reading")).toBeDefined();
 });
