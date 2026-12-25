@@ -40,6 +40,8 @@ import {
   DEFAULT_PROJECT_ALL_BATCH_SIZE,
   ToolCallProjectionPipeline,
 } from "@minsky/domain/transcripts/tool-call-projection-pipeline";
+import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
+import { QUESTION_TOOL } from "@minsky/domain/transcripts/codex-rollout";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import {
   extractTurnsForAllTranscripts,
@@ -419,6 +421,45 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
               server: null,
               sourceOnly: [],
               projectionOnly: [{ turnIndex: 1, ordinal: 0 }],
+              missingTurns: [],
+            },
+          ],
+        },
+      ]);
+    });
+
+    test("recognizes a public question from supplied Codex parts when its projection is missing", async () => {
+      const id = newChat();
+      await ingestCodexConversation(db, [
+        {
+          records: [
+            { type: "session_meta", payload: { id, source: "vscode" } },
+            {
+              type: "response_item",
+              timestamp: at(1),
+              payload: {
+                type: "function_call",
+                name: "request_user_input_async",
+                arguments: JSON.stringify({ questions: [{ title: "Which sample?" }] }),
+              },
+            },
+          ],
+        },
+      ]);
+      // Model missing projection independently of whether this writer later
+      // refreshes its own calls. Only the synthetic fixture is affected.
+      await db
+        .delete(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, id));
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([
+        {
+          ...clean(id),
+          differences: [
+            {
+              toolName: QUESTION_TOOL,
+              server: null,
+              sourceOnly: [{ turnIndex: 0, ordinal: 0 }],
+              projectionOnly: [],
               missingTurns: [],
             },
           ],
