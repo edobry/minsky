@@ -292,6 +292,20 @@ const STOP_WORDS = new Set([
   "were",
 ]);
 
+const SCHEDULING_MENTION = /\bschedul\w+\b/i;
+const SCHEDULING_LABEL_WORDS = new Set([
+  "background",
+  "cpu",
+  "host",
+  "machine",
+  "macos",
+  "os",
+  "scheduled",
+  "scheduler",
+  "scheduling",
+  "system",
+]);
+
 function isConcreteClause(clause: string, ownTaskIds: ReadonlySet<string>): boolean {
   const trimmed = clause.trim();
   if (!trimmed || NON_CAUSE_EXCUSE.test(trimmed) || SYMPTOM_OR_RESTATEMENT.test(trimmed)) {
@@ -301,6 +315,10 @@ function isConcreteClause(clause: string, ownTaskIds: ReadonlySet<string>): bool
   const words = (withoutOwnTasks.toLowerCase().match(/\b[a-z]{2,}\b/g) ?? []).filter(
     (word) => !STOP_WORDS.has(word)
   );
+  if (SCHEDULING_MENTION.test(trimmed)) {
+    const mechanismWords = words.filter((word) => !SCHEDULING_LABEL_WORDS.has(word));
+    return mechanismWords.length >= 4;
+  }
   return words.length >= 2;
 }
 
