@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { notificationResult } from "./transcript-notifications";
+import { notificationResult, readyBeforeWrite } from "./transcript-notifications";
+
+test("requires the watch, file offset and completed seed to precede each append", () => {
+  expect(readyBeforeWrite(100, 90, 91, 92)).toBe(true);
+  expect(readyBeforeWrite(100, 101, 91, 92)).toBe(false);
+  expect(readyBeforeWrite(100, 90, 100, 101)).toBe(false);
+  expect(readyBeforeWrite(100, 90, 91, 100)).toBe(false);
+  expect(readyBeforeWrite(100, 90, undefined, 92)).toBe(false);
+});
 
 test("reports a missing raw event even when recovery captures the record", () => {
   expect(notificationResult(100, [], 1_000, 1)).toEqual({

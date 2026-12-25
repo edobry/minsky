@@ -154,6 +154,33 @@ describe("recent file observation", () => {
     expect(listeners).toEqual(["first", "second"]);
   });
 
+  test("fills seeding vacancies from the next most recent files after a registration failure", () => {
+    const watched = new Set<string>();
+    const recent = new RecentTranscriptFiles(
+      (path) => {
+        if (path === "broken") return undefined;
+        watched.add(path);
+        return () => {
+          watched.delete(path);
+        };
+      },
+      () => {},
+      2
+    );
+    recent.seed(
+      new Map([
+        ["fallback", 1],
+        ["broken", 3],
+        ["second", 2],
+        ["older", 0],
+      ])
+    );
+    expect([...watched].sort()).toEqual(["fallback", "second"]);
+    recent.touch("fresh");
+    expect([...watched].sort()).toEqual(["fresh", "second"]);
+    recent.stop();
+  });
+
   test("an event during seeding stays ahead of old files and deletion frees its place", () => {
     const listeners = new Map<string, (size: number | undefined, previous: number) => void>();
     const recent = new RecentTranscriptFiles(

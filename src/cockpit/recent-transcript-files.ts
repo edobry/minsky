@@ -20,9 +20,16 @@ export class RecentTranscriptFiles {
     const live = [...this.observers.keys()];
     const newest = [...times]
       .filter(([path]) => !this.observers.has(path))
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, this.limit - live.length);
-    for (const [path] of newest.reverse()) this.touch(path);
+      .sort((a, b) => b[1] - a[1]);
+    const seeded: string[] = [];
+    for (const [path] of newest) {
+      if (this.observers.size >= this.limit) break;
+      this.touch(path);
+      if (this.observers.has(path)) seeded.push(path);
+    }
+    // Registration is newest first so a failure can fall through. Restore
+    // eviction order without reopening the successful subscriptions.
+    for (const path of seeded.reverse()) this.touch(path);
     for (const path of live) this.touch(path);
   }
 

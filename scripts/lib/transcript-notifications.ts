@@ -11,6 +11,15 @@ const POLL_MS = 50;
 const OBSERVE_MS = 12_000;
 const TARGET_MS = 5_000;
 
+export function readyBeforeWrite(
+  at: number,
+  registered: number,
+  offset: number | undefined,
+  seeded: number
+) {
+  return registered < at && offset !== undefined && offset < at && seeded < at;
+}
+
 export function notificationResult(
   at: number,
   events: number[],
@@ -164,9 +173,20 @@ export async function measureNotifications(input: {
       .map((e) => e.at);
     const replayMs = input.replay ? relative(first("raw")) : null;
     const result = notificationResult(at, raw, saved.get(uuid), copies.get(uuid) ?? 0);
+    const ready = readyBeforeWrite(at, registered, when("seed", id), seeded);
+    const expired = !input.afterStartup || at - seeded > 60_000;
+    const replayed =
+      !input.replay ||
+      (processes.length >= 2 &&
+        ingests.length === 1 &&
+        replayMs !== null &&
+        replayMs >= TARGET_MS &&
+        processes.some((e) => e.at >= at + replayMs));
+    const passed = ready && expired && replayed && result.passed && control("vnode") !== undefined;
     console.log(
       JSON.stringify({
         i,
+        ready,
         vnode: relative(control("vnode")),
         stream: relative(control("stream")),
         seed: relative(when("seed", id)),
@@ -179,16 +199,10 @@ export async function measureNotifications(input: {
         ingest: relative(first("ingest")),
         commit: relative(first("committed")),
         ...result,
+        passed,
       })
     );
-    const replayed =
-      !input.replay ||
-      (processes.length >= 2 &&
-        ingests.length === 1 &&
-        replayMs !== null &&
-        replayMs >= TARGET_MS &&
-        processes.some((e) => e.at >= at + replayMs));
-    return replayed && result.passed && control("vnode") !== undefined;
+    return passed;
   });
   return results.every(Boolean) && peak < maxMb ? 0 : 1;
 }
