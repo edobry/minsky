@@ -181,6 +181,16 @@ describe("parseDirections", () => {
     ]);
   });
 
+  test.each(["Eugene typed in Codex", "Eugene, in **Claude**", "Eugene wrote to the reviewer"])(
+    "keeps a principal quote when the source ends with a location or recipient (%s)",
+    (source) => {
+      const lines = parseDirections(
+        [LIST_HEADING, "", `2026-03-02, ${source}: "keep both ledgers on the desk"`].join("\n")
+      );
+      expect(lines.map((line) => line.quotes)).toEqual([["keep both ledgers on the desk"]]);
+    }
+  );
+
   test.each(["Codex", "the agent", "**Reviewer**", "Claude"])(
     "ignores a dated quote attributed to %s but retains a location",
     (speaker) => {

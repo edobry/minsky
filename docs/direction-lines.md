@@ -41,11 +41,12 @@ has a field `directions`:
   further up is not shown in its place.
 - A task that serves no recorded direction has no such field.
 
-| Command                                                                     | When the lines are shown                                                |
-| --------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `tasks_get`, `tasks_spec_get`                                               | Once per conversation and home task, and again after an hour            |
-| `session_start`, `tasks_create`                                             | Always                                                                  |
-| `tasks_dispatch`, `session_generate_prompt`, `tasks_prepare-claude-handoff` | Always, in the answer and in the brief under `## Direction this serves` |
+| Command                                                                     | When the lines are shown                                                  |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `tasks_get`, `tasks_spec_get`                                               | Once per conversation and home task, and again after an hour              |
+| `session_start`, `tasks_create`                                             | Always                                                                    |
+| `tasks_dispatch`, `session_generate_prompt`, `tasks_prepare-claude-handoff` | Always, in the answer and in the brief under `## Direction this serves`   |
+| `tasks_dispatch-recover`, supervised child launch                           | In the continuation or child brief only, under `## Direction this serves` |
 
 A worker carries the conversation id of the chat that started it. So a hand-out takes the
 "already shown" mark off, and the worker's first opening of its task shows the lines again.
@@ -57,8 +58,10 @@ show; `minsky tasks spec get` without `--json` prints the task text alone.
 The same memory holds, for five minutes, that a task opened in a conversation serves no list,
 so the next openings of it read nothing. A tag or a list added in that time shows at an opening
 in the same conversation once the five minutes are over, and at once in any other conversation
-and whenever the task is started, created or handed out. A list that could not be read is said
-at an opening once per conversation and hour, as the lines are.
+and whenever the task is started, created or handed out. When the reader finds a list but
+cannot parse any lines, it reports that once per conversation and hour. When a lookup fails,
+including a read of the home named in a tag, the reader reports the failure and tries again
+at the next opening.
 
 ## Which list a task serves
 
