@@ -28,20 +28,21 @@ If this hook does not run, `outcome` is a constant and `ended_at` is never set �
 
 ## Subagents with no workspace
 
-`classifyWorkspaceOutcome` runs ONLY when the subagent had a workspace of its own. The
-discriminator is `subagentSessionId`, derived from the cwd path
-(`~/.local/state/minsky/sessions/<sessionId>`), so it is null exactly when there is no Minsky
-workspace to inspect — which is every raw harness `Agent` dispatch, since `prompt-generation.ts`
-forbids `cd` and the subagent therefore runs with the MAIN repo as its cwd. In that case the hook
-writes `outcome = 'no-workspace'` and leaves `pr_url` / `last_commit_hash` null and
-`handoff_written` false, via `resolveRecordedClassification`.
+The hook looks up the open launch by parent conversation and tool use. If the launch names a
+workspace, the hook checks that the workspace belongs to the recorded task, that the directory
+exists and that no other recorded worker overlapped there. It classifies that workspace even
+when the worker ran from the main checkout. The validated task supplies both the pull request
+branch and the task ID written at stop.
 
-Why a distinct value rather than one of the six workspace classes: each of those is a predicate
-over a workspace, so against a main-repo cwd they describe the OPERATOR's checkout — a row would
-read `partial-committed-handoff-written` with main's HEAD in `last_commit_hash`, for a subagent
-that committed nothing, and the label would vary with the operator's tree rather than with
-anything the subagent did. Reusing `pending` is rejected: it means "no outcome observed YET", and
-this absence is permanent. See the enum's doc comment in `subagent-invocations-schema.ts`.
+Only a regular `handoff.md` at the root or under `.minsky/sessions/<workspace id>/` counts.
+Its modification time must fall between the launch and stop, inclusive. When a launch event
+closes a previously noted stop, the stored stop time ends this window. A delayed report still
+gets its own processing budget.
+
+If the launch names no workspace, a workspace in `cwd` can supply Git and pull request state.
+It cannot establish that the worker wrote a handoff. The hook never classifies the main checkout.
+With no usable folder, a failed lookup or a target that fails validation, the hook records
+`no-workspace`, null `pr_url` and `last_commit_hash`, and false `handoff_written`.
 
 Downstream, `no-workspace` emits NEITHER `subagent.failed` NOR `subagent.completed` (joining
 `rate-limited`), counts toward no escalation threshold, and is not a `tasks.dispatch-recover`
@@ -77,7 +78,9 @@ A finished worker is written under one key: `(session_id, tool_use_id)` of the `
 launched it. See "How a launch and its worker are joined" below for where the hook learns it.
 
 - **Launch known** — the row with that pair is updated. If no row carries it, because the
-  dispatch-time write did not land, a row is inserted for this launch.
+  dispatch-time write did not land, a row is inserted for this launch. When both reporters
+  close the same launch, only the first update of an open row writes evidence and emits events.
+  The other reporter gets the row ID without changing the result.
 - **Launch not known** — nothing is written to the database. The stop is noted in
   `<state dir>/agent-unjoined-stops/<agent id>.json` (time, the chat it came from, the workspace
   of its folder; no prompt or message text), and a warning goes to stderr. `record-agent-launch`
@@ -107,9 +110,10 @@ launched it. See "How a launch and its worker are joined" below for where the ho
 A worker runs in the folder of the chat that launched it. So everything the stop event can read
 from `cwd` describes that chat, not the worker's launch:
 
-- **The workspace**, from the `/sessions/<id>/` segment of `cwd`. It still decides whether the
-  workspace is classified (see "Subagents with no workspace"), and it is named in the warning.
-- **The task id**, from the workspace's session record or a `task/mt-N` branch.
+- **The workspace** from the `/sessions/<id>/` segment supplies a fallback for Git state when
+  the launch names no target. It also locates the recovery marker.
+- **The task ID** from the workspace record or a `task/mt-N` branch is a fallback. A validated
+  launch target takes precedence.
 
 Until December 2026 a stop without a known launch was written by these: onto the newest open row
 of the workspace, which belongs to another dispatch and then lost its `ended_at IS NULL` state for
@@ -185,7 +189,8 @@ the top-level chat's `session_id` and the call's `tool_use_id` in both.
 exists when the launch is reported: that worker stopped before its launch was stored. The stop
 hook, for its part, asks the launch store once more after writing its note. `record-agent-launch`
 stores first and looks for a note second, so one of the two always sees the other; when both do,
-both write the same row.
+both attempt to close the same row. The tracker checks that the selected row is open in the
+update itself, after resolving the recovery marker.
 
 ### The stamp in older prompts
 
@@ -210,10 +215,10 @@ Not covered:
 - A second stop of a worker whose row has ended (a worker that was sent a further message) is
   written to the marker's row when that row is open and has no launch key, which is the same
   shape as a worker continued after a recovery.
-- The task id read from the worker's folder is the launching chat's, and it replaces the task
-  id the dispatch gave the row.
+- Without a validated target, a task ID inferred from the launching chat can still replace the
+  recorded task ID.
 - `record-agent-dispatch` still joins the open row of a workspace that the prompt names. Two
   workers running at the same time, launched with prompts naming the same workspace, can share
   one dispatch row.
-- The workspace is still classified from the launching chat's folder, so a worker launched from a
-  workspace chat is recorded with that workspace's commit and pull request.
+- When the launch names no target, the fallback can report the launching chat's commit and pull
+  request. The time window cannot distinguish an unrecorded writer in the target workspace.

@@ -361,6 +361,8 @@ export function decideRecordingAction(
  * `no-workspace` value for a subagent that had no workspace to classify (mt#3894).
  */
 export interface RecordedClassification {
+  /** Task confirmed by the dispatch row and the target workspace. */
+  launchTaskId?: string;
   outcome: ObservedSubagentInvocationOutcome;
   prUrl?: string;
   lastCommitHash?: string;
@@ -489,7 +491,12 @@ export async function resolveRecordedClassification(
         return NO_WORKSPACE_CLASSIFICATION;
       const path = context.workspaceDir(workspaceId);
       if (!context.exists(path)) return NO_WORKSPACE_CLASSIFICATION;
-      return classifyWorkspace({ path, taskId, launch: { workspaceId, startedAtMs, stoppedAtMs } });
+      const classification = await classifyWorkspace({
+        path,
+        taskId,
+        launch: { workspaceId, startedAtMs, stoppedAtMs },
+      });
+      return { ...classification, launchTaskId: taskId };
     }
   }
   if (subagentSessionId === null) return NO_WORKSPACE_CLASSIFICATION;
@@ -687,7 +694,7 @@ export function buildInvocationInput(params: {
     params;
   return {
     ...(params.markerInvocationId ? { id: params.markerInvocationId } : {}),
-    taskId: effectiveTaskId,
+    taskId: classification.launchTaskId ?? effectiveTaskId,
     parentAgentSessionId: launch.parentAgentSessionId,
     parentToolUseId: launch.parentToolUseId,
     agentSessionId: agentId, // harness-native conversation UUID

@@ -22,6 +22,7 @@ import {
   recordFailureBestEffort,
   recoverDispatchStamp,
   resolveDispatchJoin,
+  buildInvocationInput,
   resolveRecordedClassification,
   __setDeadlineExceededForTest,
 } from "./record-subagent-invocation";
@@ -634,6 +635,26 @@ describe("resolveRecordedClassification (mt#3894)", () => {
     exists: (path: string) => path === "/work/worker-123",
   };
 
+  test("a cross-task stop writes the task of the validated target", async () => {
+    const classification = await resolveRecordedClassification(
+      "parent-workspace",
+      async () => WORKSPACE_CLASSIFICATION,
+      context
+    );
+    const input = buildInvocationInput({
+      launch: LAUNCH,
+      agentId: "worker",
+      effectiveTaskId: "mt#999",
+      agentType: "implementer",
+      classification,
+      metrics: {},
+      actualModel: null,
+      now: new Date(context.stoppedAtMs),
+    });
+    expect(input.taskId).toBe(target.taskId);
+    expect(input.handoffWritten).toBe(true);
+  });
+
   test("a delayed join excludes notes written between the worker stop and replay", async () => {
     const originalStop = 125;
     const noteTime = 150;
@@ -658,7 +679,11 @@ describe("resolveRecordedClassification (mt#3894)", () => {
         },
       }
     );
-    expect(actual).toEqual({ ...WORKSPACE_CLASSIFICATION, handoffWritten: false });
+    expect(actual).toEqual({
+      ...WORKSPACE_CLASSIFICATION,
+      launchTaskId: target.taskId,
+      handoffWritten: false,
+    });
   });
 
   test("a stored stop from another parent cannot prove a handoff", async () => {
@@ -689,7 +714,7 @@ describe("resolveRecordedClassification (mt#3894)", () => {
       },
       context
     );
-    expect(classification).toEqual(WORKSPACE_CLASSIFICATION);
+    expect(classification).toEqual({ ...WORKSPACE_CLASSIFICATION, launchTaskId: target.taskId });
   });
 
   for (const [reason, row] of [

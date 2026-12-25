@@ -1289,6 +1289,45 @@ describe("SubagentDispatchTracker — owner and close (mt#5610)", () => {
     expect(store.get(oldId as string)?.parentToolUseId).toBeNull();
   });
 
+  test("a second reporter of the same stop keeps the first classification and evidence", async () => {
+    const launch = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_closed" };
+    const rowId = await record({ ...launch, outcome: "pending", startedAt: hoursAgo(3) });
+    await record({
+      ...launch,
+      endedAt: hoursAgo(2),
+      outcome: OUTCOME_COMPLETED_WITH_PR,
+      prUrl: "https://github.com/example/repo/pull/42",
+      lastCommitHash: "abc123",
+      handoffWritten: true,
+    });
+    const first = { ...onlyRow() };
+    const duplicate = await record({
+      ...launch,
+      subagentSessionId: null,
+      endedAt: hoursAgo(1),
+      outcome: OUTCOME_NO_WORKSPACE,
+      prUrl: null,
+      lastCommitHash: null,
+      handoffWritten: false,
+    });
+
+    expect(duplicate).toBe(rowId);
+    expect(onlyRow()).toEqual(first);
+  });
+
+  test("competing closes on one open launch emit one completion", async () => {
+    const emitter = new NoopEventEmitter();
+    tracker = new SubagentDispatchTracker(makeFakeDb(store), emitter);
+    const launch = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_concurrent" };
+    const id = await record({ ...launch, outcome: "pending", startedAt: hoursAgo(2) });
+    const stop = { ...launch, endedAt: hoursAgo(1), outcome: OUTCOME_COMMITTED_NO_PR };
+
+    const ids = await Promise.all([record(stop), record(stop)]);
+
+    expect(ids).toEqual([id, id]);
+    expect(emitter.emitted.map((event) => event.eventType)).toEqual(["subagent.completed"]);
+  });
+
   // A worker continued after a recovery keeps the launch of its first attempt.
   test("the marker's open row wins over an ended launch row, and keeps its own key (mt#6144)", async () => {
     const launch = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_first" };

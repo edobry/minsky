@@ -455,10 +455,19 @@ export class SubagentDispatchTracker {
         } = this._buildUpdateFields(write, targetRow);
         resolvedAgentType = ra;
         resolvedTaskId = rt;
-        await this.db
-          .update(subagentInvocationsTable)
-          .set(updateFields)
-          .where(eq(subagentInvocationsTable.id, targetRow.id));
+        const update = this.db.update(subagentInvocationsTable).set(updateFields);
+        const sameRow = eq(subagentInvocationsTable.id, targetRow.id);
+        if (byParentKey && input.endedAt != null) {
+          // Both stop reporters can select the same open launch. Only the first close
+          // writes evidence and emits an event. Apply the guard to the selected row so
+          // a continued worker can still close the open row named by its marker.
+          const [closed] = await update
+            .where(and(sameRow, isNull(subagentInvocationsTable.endedAt)))
+            .returning({ id: subagentInvocationsTable.id });
+          if (!closed) return targetRow.id;
+        } else {
+          await update.where(sameRow);
+        }
         persistedId = targetRow.id;
       } else {
         // INSERT new row. A workspace belongs to one task, so a writer that
