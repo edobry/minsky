@@ -304,9 +304,28 @@ const gitEnv = (dateMs: number) => ({
 });
 
 const root = mkdtempSync(join(tmpdir(), "mt5777-"));
+const removeRoot = () => rmSync(root, { recursive: true, force: true });
+
+// Bun skips afterAll and exit on SIGTERM. Remove only this file's own fixture,
+// then restore the signal's normal effect so the runner still sees termination.
+function terminate() {
+  try {
+    removeRoot();
+  } finally {
+    process.kill(process.pid, "SIGTERM");
+  }
+}
+process.once("exit", removeRoot);
+process.once("SIGTERM", terminate);
+
 afterAll(async () => {
-  await lockedRun?.result; // a filtered run may get here while that one is still waiting
-  rmSync(root, { recursive: true, force: true });
+  try {
+    await lockedRun?.result; // a filtered run may get here while that one is still waiting
+  } finally {
+    process.off("SIGTERM", terminate);
+    process.off("exit", removeRoot);
+    removeRoot();
+  }
 });
 
 function tryGit(cwd: string, args: string[], dateMs = NOW): ExecResult {

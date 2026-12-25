@@ -3,6 +3,7 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
+# smoke-capacity-ops.ts checks this exact parent and prefix before touching fixture state.
 root=$(mktemp -d /tmp/sample-capacity.XXXXXXXX)
 . scripts/lib/throwaway-postgres.sh
 bun build scripts/sample-capacity.ts --target bun --outfile "$root/sample.js"
@@ -11,7 +12,7 @@ cat packages/domain/src/storage/migrations/pg/012{2,3,4,5}_capacity*.sql >"$root
 # Exercise the actual installer, without registering any job.
 plist="$root/.local/lib/minsky/conductor/local.minsky.capacity.plist"
 prepare() {
-  env -i HOME="$root" PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" CLAUDE_BIN="$root/claude" \
+  env -i HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" CLAUDE_BIN="$root/claude" \
     bash scripts/prepare-capacity-sampler.sh >/dev/null
   plutil -lint "$plist" >/dev/null
   test "$(plutil -extract ProgramArguments raw "$plist")" = "${1:-3}"
@@ -38,7 +39,7 @@ start_throwaway_postgres smoke-capacity-sampler sampler
 query() { psql -X -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p "$port" -U sampler postgres "$@"; }
 query -f schema.sql >/dev/null
 run() {
-  env -i PATH="$PATH" HOME="$root" CAPACITY_INTERVAL_SECONDS="${CAPACITY_INTERVAL_SECONDS:-}" MINSKY_PERSISTENCE_BACKEND=postgres \
+  env -i PATH="$PATH" HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 CAPACITY_INTERVAL_SECONDS="${CAPACITY_INTERVAL_SECONDS:-}" MINSKY_PERSISTENCE_BACKEND=postgres \
     MINSKY_POSTGRES_URL="postgres://sampler@127.0.0.1:$port/postgres" bun "$@"
 }
 touch binary
@@ -181,11 +182,11 @@ persistence:
 YAML
 (
   cd "$repo"
-  env -i HOME="$root" PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" CLAUDE_BIN="$root/claude" \
+  env -i HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" CLAUDE_BIN="$root/claude" \
     bash scripts/prepare-capacity-sampler.sh --ops
 )
 test "$(stat -f %Lp "$state/ops.json")" = 600
-run_ops() { env -i PATH="$PATH" HOME="$root" bun --no-env-file "$repo/scripts/smoke-capacity-ops.ts" "$@"; }
+run_ops() { env -i PATH="$PATH" HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun --no-env-file "$repo/scripts/smoke-capacity-ops.ts" "$@"; }
 run_ops
 # Simulate a daemon exit with a parked cursor. The orphan must release
 # its writer lock promptly, before the idle watchdog.

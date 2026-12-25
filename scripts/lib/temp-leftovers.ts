@@ -1,5 +1,5 @@
 /**
- * Fails a test run that leaves more than a small amount in the temp folder.
+ * Checks folders created with mkdtemp, including those outside the system temp directory.
  *
  * The temp folder belongs to every program on the machine, so "what is new since the run started"
  * also holds what other programs and other runs made. So a run writes down the folders it makes
@@ -129,7 +129,7 @@ export function judgeLeftovers(left: readonly Leftover[], checkout = process.cwd
         `(made while ${folder.madeIn.replace(checkout + sep, "")} ran)`
     );
   if (left.length > SHOWN) lines.push(`  and ${left.length - SHOWN} more`);
-  const amount = `${left.length} folder(s) with ${kilobytes(bytes)} in the temp folder`;
+  const amount = `${left.length} folder(s) with ${kilobytes(bytes)} created with mkdtemp`;
   const limit = `${MAY_LEAVE.folders} folders and ${kilobytes(MAY_LEAVE.bytes)}`;
   const text = ok
     ? `This run left ${amount}, within the limit of ${limit}:\n${lines.join("\n")}`
@@ -141,6 +141,9 @@ export function judgeLeftovers(left: readonly Leftover[], checkout = process.cwd
 
 /** Starts the list of one run. Give `env` to its test processes and call `finish` once, at the end. */
 export function startLeftoverCheck(): { env: Record<string, string>; finish: () => boolean } {
+  // These runners call process.exit. Flush even the test output preceding a broken ledger
+  // synchronously, or diagnostics can overtake buffered text and the tail can be discarded.
+  enableSynchronousStdout();
   const folder = fs.mkdtempSync(join(resolve(tmpdir()), "test-temp-ledger-"));
   const ledger = join(folder, "made.jsonl");
   fs.writeFileSync(ledger, "");
@@ -148,14 +151,30 @@ export function startLeftoverCheck(): { env: Record<string, string>; finish: () 
     env: { [TEMP_LEDGER_VARIABLE]: ledger },
     /** Says what the run left. Returns false if that fails the run. */
     finish: () => {
-      const { ok, text } = judgeLeftovers(findLeftovers(readTextFileSync(ledger)));
-      fs.rmSync(folder, { recursive: true, force: true });
-      if (text) {
-        // The runners end with `process.exit`, which drops output that a pipe has not taken yet.
-        enableSynchronousStdout();
-        process.stderr.write(`\n${text}\n`);
+      try {
+        const { ok, text } = judgeLeftovers(findLeftovers(readTextFileSync(ledger)));
+        if (text) {
+          process.stderr.write(`\n${text}\n`);
+        }
+        return ok;
+      } finally {
+        fs.rmSync(folder, { recursive: true, force: true });
       }
-      return ok;
     },
   };
+}
+
+/** Return a final diagnostic for runners to print after the test verdict. */
+export function finishLeftoverCheck(
+  check: { finish(): boolean },
+  testsPassed: boolean
+): string | undefined {
+  try {
+    if (check.finish()) return undefined;
+    return testsPassed
+      ? "::error::Tests passed, but leftover folders exceeded the limit."
+      : "::error::Leftover folders also exceeded the limit.";
+  } catch (error) {
+    return `::error::Leftover check failed: ${String(error)}`;
+  }
 }

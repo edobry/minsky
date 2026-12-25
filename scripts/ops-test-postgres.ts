@@ -20,6 +20,7 @@ const SIGNALS = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
 function fixtureEnv(home: string, url: string, host: string, port: string) {
   return {
     HOME: home,
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     MINSKY_LOG_MODE: "STRUCTURED",
     MINSKY_LOG_LEVEL: "info",
     NODE_ENV: "test",

@@ -3,7 +3,7 @@
 # Run from the repository root. Isolated HOME and a fake client; needs only Bun.
 set -euo pipefail
 umask 077
-root=$(mktemp -d /tmp/capacity-ops-setting.XXXXXXXX)
+root=$(mktemp -d "${TMPDIR:-/tmp}/capacity-ops-setting.XXXXXXXX")
 trap 'rm -rf "$root"' EXIT
 state="$root/.local/state/minsky/conductor"
 mkdir -p "$state"
@@ -14,7 +14,7 @@ client() {
 }
 # Extra arguments are environment assignments for the preparation.
 prepare() {
-  env -i HOME="$root" PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" CLAUDE_BIN="$root/claude" "$@" \
+  env -i HOME="$root" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" CLAUDE_BIN="$root/claude" "$@" \
     bash scripts/prepare-capacity-sampler.sh --ops 2>"$root/err"
 }
 refused() {

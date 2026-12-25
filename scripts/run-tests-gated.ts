@@ -32,7 +32,7 @@ import {
   FULL_SUITE_PER_TEST_TIMEOUT_MS,
 } from "./spawn-with-watchdog";
 import { stripAnsi } from "./lib/strip-csi-ansi";
-import { startLeftoverCheck } from "./lib/temp-leftovers";
+import { finishLeftoverCheck, startLeftoverCheck } from "./lib/temp-leftovers";
 
 // ---------------------------------------------------------------------------
 // Judging a run by its own JUnit report (mt#5639)
@@ -520,15 +520,10 @@ if (import.meta.main) {
       ),
     say: (line) => console.log(line),
   });
-  const cleanedUp = leftovers.finish();
-  if (failure !== undefined) {
-    console.error(`\nrun-tests-gated.ts: ${failure}`);
-    process.exit(1);
-  }
-  if (!cleanedUp) {
-    console.error("\nrun-tests-gated.ts: the tests passed, but left too much behind, see above.");
-    process.exit(1);
-  }
+  if (failure !== undefined) process.stderr.write(`\nrun-tests-gated.ts: ${failure}\n`);
+  const cleanupFailure = finishLeftoverCheck(leftovers, failure === undefined);
+  if (cleanupFailure) process.stderr.write(`${cleanupFailure}\n`);
+  if (failure !== undefined || cleanupFailure) process.exit(1);
 
   console.log("\nrun-tests-gated.ts: passed.");
   process.exit(0);
