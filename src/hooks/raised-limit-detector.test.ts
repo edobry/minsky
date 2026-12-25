@@ -255,6 +255,14 @@ describe("evaluateRaisedLimits", () => {
       "the machine was busy, so we raised the limit because the step failed to finish",
     ],
     [
+      "a bare limit-change statement before a purpose clause ending in a busy-machine excuse",
+      "We raised the limit so the step could finish because the machine was busy",
+    ],
+    [
+      "a bare limit-change statement paired only with a purpose clause",
+      "We raised the limit so the step could finish",
+    ],
+    [
       "a budget-exceeded symptom caused by a busy machine",
       "the operation exceeded its budget because the machine was busy",
     ],

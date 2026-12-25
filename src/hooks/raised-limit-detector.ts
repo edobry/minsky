@@ -259,13 +259,12 @@ const REASON_LINE = /^Limit raised:[ \t]*(.*)$/im;
 /** Disallowed excuses that name no real cause; require a follow-up task unless a concrete cause follows `because`/`since`. */
 const NON_CAUSE_EXCUSE =
   /\b(?:busy|slow\w*|load(?:ed)?|overload\w*|contention|schedul\w+|flak\w+|unknown|unclear|unconfirmed|unexplained)\b/i;
-/** Symptom restatements that only say the old budget ran out without explaining why. */
-const SYMPTOM_ONLY =
-  /\b(?:tim(?:e[ds]?|ing)\s+out|took\s+(?:too\s+)?long(?:er)?|tak(?:e[sn]?|ing)\s+(?:too\s+)?long(?:er)?|(?:needs?|more|out\s+of)\s+time|not\s+enough|too\s+(?:short|low|tight)|(?:exceed(?:ed|s|ing)?|hit(?:ting|s)?|blew|overran)\s+(?:the\s+|its\s+|old\s+)?(?:budget|limit|timeout|deadline))\b/i;
+/** Symptom and limit-change restatements that do not explain why the work needs longer. */
+const SYMPTOM_OR_RESTATEMENT =
+  /\b(?:tim(?:e[ds]?|ing)\s+out|took\s+(?:too\s+)?long(?:er)?|tak(?:e[sn]?|ing)\s+(?:too\s+)?long(?:er)?|(?:needs?|more|out\s+of)\s+time|not\s+enough|too\s+(?:short|low|tight)|(?:exceed(?:ed|s|ing)?|hit(?:ting|s)?|blew|overran)\s+(?:the\s+|its\s+|old\s+)?(?:budget|limit|timeout|deadline)|(?:fail(?:ed|s|ing)?|unable|didn['’]t|did\s+not|could(?:n['’]t|\s+not)?|can(?:not|['’]t)?|to|could|can)\s+(?:to\s+)?(?:finish|complete)|(?:rais|increas|bump|extend|adjust|chang)(?:ed|ing|e|s)?\s+(?:the\s+|this\s+|its\s+)?(?:time\s+)?(?:limit|timeout|deadline|budget))\b/i;
 const TASK_ID = /\bmt#\d+/gi;
 const CAUSE_FOLLOWS = /\b(?:because|since)\b/i;
-const CONSEQUENCE_FOLLOWS = /(?:[,;]\s*|\s+)\b(?:so|therefore|thus)\b/i;
-const CLAUSE_SPLIT = /(?:[;,.]|\s+[-—–]\s+)/;
+const CLAUSE_SPLIT = /(?:[;,.]|\s+[-—–]\s+|\b(?:so|therefore|thus|because|since)\b)/i;
 const STOP_WORDS = new Set([
   "a",
   "an",
@@ -289,37 +288,33 @@ const STOP_WORDS = new Set([
   "this",
   "to",
   "was",
+  "we",
   "were",
 ]);
 
-/**
- * Isolate the stated cause while preserving causal direction and outer clause boundaries:
- * 1. Drop any consequence after `so`/`therefore`/`thus` first so a nested `because` inside the
- *    consequence cannot override the stated cause.
- * 2. Then, if `because`/`since` remains in the cause segment, evaluate what follows it.
- */
-function extractCauseText(reason: string): string {
-  let cause = reason;
-  const soMatch = CONSEQUENCE_FOLLOWS.exec(cause);
-  if (soMatch) cause = cause.slice(0, soMatch.index);
-  const becauseMatch = CAUSE_FOLLOWS.exec(cause);
-  if (becauseMatch) cause = cause.slice(becauseMatch.index + becauseMatch[0].length);
-  return cause.trim();
+function isConcreteClause(clause: string, ownTaskIds: ReadonlySet<string>): boolean {
+  const trimmed = clause.trim();
+  if (!trimmed || NON_CAUSE_EXCUSE.test(trimmed) || SYMPTOM_OR_RESTATEMENT.test(trimmed)) {
+    return false;
+  }
+  const withoutOwnTasks = trimmed.replace(TASK_ID, (id) => (ownTaskIds.has(id) ? "" : id));
+  const words = (withoutOwnTasks.toLowerCase().match(/\b[a-z]{2,}\b/g) ?? []).filter(
+    (word) => !STOP_WORDS.has(word)
+  );
+  return words.length >= 2;
 }
 
 function hasConcreteCauseClause(reason: string, ownTaskIds: ReadonlySet<string>): boolean {
-  const causeText = extractCauseText(reason);
-  if (!causeText || NON_CAUSE_EXCUSE.test(causeText)) return false;
-  for (const rawClause of causeText.split(CLAUSE_SPLIT)) {
-    const clause = rawClause.trim();
-    if (!clause || SYMPTOM_ONLY.test(clause)) continue;
-    const withoutOwnTasks = clause.replace(TASK_ID, (id) => (ownTaskIds.has(id) ? "" : id));
-    const words = (withoutOwnTasks.toLowerCase().match(/\b[a-z]{2,}\b/g) ?? []).filter(
-      (word) => !STOP_WORDS.has(word)
-    );
-    if (words.length >= 2) return true;
+  // Any busy/slow/unknown excuse rejects the whole reason unless an explicit `because`/`since`
+  // introduces a concrete non-excuse, non-symptom cause after it.
+  if (NON_CAUSE_EXCUSE.test(reason)) {
+    const becauseMatch = CAUSE_FOLLOWS.exec(reason);
+    if (!becauseMatch) return false;
+    const afterBecause = reason.slice(becauseMatch.index + becauseMatch[0].length).trim();
+    if (!afterBecause || NON_CAUSE_EXCUSE.test(afterBecause)) return false;
+    return afterBecause.split(CLAUSE_SPLIT).some((clause) => isConcreteClause(clause, ownTaskIds));
   }
-  return false;
+  return reason.split(CLAUSE_SPLIT).some((clause) => isConcreteClause(clause, ownTaskIds));
 }
 
 function explains(message: string): boolean {
