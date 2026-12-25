@@ -19,7 +19,11 @@ import {
   type ReviewerProvider,
 } from "./config";
 import { claudeSignIn, type FindProgram } from "./claude-sign-in";
-import { SubscriptionSignInError, SubscriptionUsageLimitError } from "./subscription-limit-error";
+import {
+  SubscriptionSignInError,
+  SubscriptionUsageLimitError,
+  findUnavailable,
+} from "./subscription-limit-error";
 
 type Env = Record<string, string | undefined>;
 
@@ -170,19 +174,6 @@ export function planRoute(
     });
   }
   return route;
-}
-
-/** The error that means this plan cannot review now but another one can, if that is the cause. */
-function findUnavailable(
-  err: unknown
-): SubscriptionUsageLimitError | SubscriptionSignInError | null {
-  let current: unknown = err;
-  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
-    if (current instanceof SubscriptionUsageLimitError) return current;
-    if (current instanceof SubscriptionSignInError) return current;
-    current = current.cause;
-  }
-  return null;
 }
 
 /**

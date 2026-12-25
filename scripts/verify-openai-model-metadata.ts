@@ -24,6 +24,7 @@
  * @see mt#3457, mt#3379
  */
 import "reflect-metadata";
+import { resolveProviderKey } from "@minsky/domain/ai/provider-connection";
 import { OpenAIModelFetcher } from "@minsky/domain/ai/model-cache/fetchers/openai-fetcher";
 import { fetchModelLimitsCatalog } from "@minsky/domain/ai/model-cache/model-limits-catalog";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -52,9 +53,7 @@ async function resolveApiKey(): Promise<string | null> {
     await setupConfiguration();
 
     const { getConfiguration } = await import("@minsky/domain/configuration/index");
-    const key = (getConfiguration() as { ai?: { providers?: { openai?: { apiKey?: string } } } })
-      ?.ai?.providers?.openai?.apiKey;
-    return typeof key === "string" && key.length > 0 ? key : null;
+    return resolveProviderKey(getConfiguration().ai?.providers?.openai) ?? null;
   } catch (error) {
     // Surface WHY rather than swallowing into an indistinguishable "no key" — a config-init
     // failure and a genuinely absent key produce the same SKIP otherwise.

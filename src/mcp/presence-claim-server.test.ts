@@ -95,8 +95,8 @@ async function connectedServer() {
       arguments: args,
       ...(actorId ? { _meta: { [AGENT_ID_META_KEY]: actorId } } : {}),
     });
-    // The claim write is fire-and-forget after the response; let it settle.
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // The server starts the claim write before it responds, and does not wait for it.
+    await server.claimWrites.settled();
   }
 
   return {

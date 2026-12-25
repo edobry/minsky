@@ -382,9 +382,20 @@ export function buildTrayReinstallReminder(trayFiles: string[]): string {
   ].join("\n");
 }
 
+function buildUnreadListReminder(prNumber: number, reason: string): string {
+  return (
+    `Post-merge reminder: could not read the file list of PR #${prNumber} (${reason}), so it ` +
+    `is not known whether this merge changes a deploy service or the tray app. Look at the ` +
+    `merged files; for a deploy service, verify the deployment of the merge commit.`
+  );
+}
+
 export interface PostMergeDeps {
   deriveRepo: (cwd: string) => string | null;
-  fetchPrFiles: (repo: string, prNumber: number) => { files: PrFile[]; warning?: string };
+  fetchPrFiles: (
+    repo: string,
+    prNumber: number
+  ) => { files: PrFile[]; warning?: string; failure?: string };
   /**
    * Services that have a `deploy.config.ts` under `<cwd>/services/` (mt#5002).
    * Injected rather than read inside `decideDeployReminder` so the decision stays
@@ -408,8 +419,9 @@ export interface PostMergeDeps {
 /**
  * Decide whether to inject the reminder. Returns the reminder string, or null
  * when the hook should be silent (non-matching tool, failed merge, unresolvable
- * PR ref, fetch failure, no deploy surface touched, or no service that takes the
- * merge on). Injectable deps make the decision unit-testable without `gh`.
+ * PR ref, no deploy surface touched, or no service that takes the merge on). A
+ * file list that could not be read is not silent: it gets its own reminder.
+ * Injectable deps make the decision unit-testable without `gh`.
  */
 export function decideDeployReminder(
   input: ToolHookInput,
@@ -423,7 +435,10 @@ export function decideDeployReminder(
   const ref = extractMergedPrRef(input.tool_result, input.cwd, deps.deriveRepo);
   if (!ref) return null;
 
-  const { files } = deps.fetchPrFiles(ref.repo, ref.prNumber);
+  const { files, failure } = deps.fetchPrFiles(ref.repo, ref.prNumber);
+  // An unread list shows no deploy file either, so the reminder says it could not look. It is
+  // said with the override set too, which covers the deploy service and not the tray.
+  const unread = failure ? [buildUnreadListReminder(ref.prNumber, failure)] : [];
   // MINSKY_SKIP_DEPLOY_VERIFY is a Railway deploy-verification bypass — it must NOT
   // silence the tray reinstall reminder (mt#2976 review): the tray surface is
   // deliberately outside the pre-merge gate, so the post-merge reminder is the ONLY
@@ -431,9 +446,9 @@ export function decideDeployReminder(
   // only; the tray section always fires.
   const railwayFiles = suppressRailway ? [] : findDeploySurfaceFiles(files);
   const trayFiles = findLocalAppDeploySurfaceFiles(files);
-  if (railwayFiles.length === 0 && trayFiles.length === 0) return null;
+  if (railwayFiles.length === 0 && trayFiles.length === 0) return unread[0] ?? null;
 
-  const sections: string[] = [];
+  const sections: string[] = [...unread];
   if (railwayFiles.length > 0) {
     // mt#5002: name the services rather than leaving the agent to pick one. The
     // available-services read is injected (see `PostMergeDeps`); a failure there
@@ -544,9 +559,15 @@ async function main(): Promise<void> {
 
   const localHints =
     input.tool_name === TARGET_TOOL_NAME ? await loadLocalRestartHints(input.cwd) : {};
+  // No second ask here: two asks of 15s each do not fit in this hook's 30s.
+  let listUnread = false;
   const deps: PostMergeDeps = {
     deriveRepo: deriveRepoFromGit,
-    fetchPrFiles: (repo, prNumber) => makeProdPrDeps(input.cwd).fetchPrFiles(repo, prNumber),
+    fetchPrFiles: (repo, prNumber) => {
+      const result = makeProdPrDeps(input.cwd).fetchPrFiles(repo, prNumber);
+      listUnread = result.failure !== undefined;
+      return result;
+    },
     listAvailableServices: (cwd) => listDeployableServices(cwd),
     localRestartHint: (service) => localHints[service],
     servicesThatRestart: (changedFiles) => servicesThatRestart(changedFiles, input.cwd),
@@ -577,7 +598,7 @@ async function main(): Promise<void> {
     guardName: GUARD_NAME,
     event: "PostToolUse",
     decision: reminder !== null ? "warn" : "allow",
-    guardOutcome: outcome,
+    guardOutcome: listUnread ? "crashed" : outcome,
     durationMs: Date.now() - startMs,
     toolName: input.tool_name,
     sessionId: input.session_id,

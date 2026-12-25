@@ -11,7 +11,8 @@
  * Run via: bun run test:components
  */
 import { jsonResponse } from "../test-utils/query-client";
-import { describe, test, expect, afterEach, mock } from "bun:test";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
+import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
 import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -38,6 +39,7 @@ const ROW_EXPAND_SELECTOR = 'button[aria-label^="Expand question"]';
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   global.fetch = originalFetch;
 });
 
@@ -318,7 +320,10 @@ function renderAsksPage(asks: AskItem[]) {
 describe("AsksPage offers no Defer (mt#6158)", () => {
   const QUESTIONS: [string, Partial<AskItem>][] = [
     ["with options", {}],
-    ["without options", { options: undefined }],
+    // Updating test expectation (mt#6344): a direction.decide question without
+    // options is now answered in words; only an approval or a review keeps two
+    // lettered answers. Before: the default kind was expected to show them.
+    ["without options", { kind: "authorization.approve", options: undefined }],
     ["of kind quality.review", { kind: "quality.review", options: undefined }],
   ];
 
@@ -882,10 +887,15 @@ describe("AsksPage rows on narrow lists (mt#5659)", () => {
 // Choosing an answer and sending it are two actions (mt#5804)
 // ---------------------------------------------------------------------------
 
-/** Long enough for a mutation started by a click to reach `fetch`. */
-const settleRequests = () => new Promise((r) => setTimeout(r, 50));
+/**
+ * Lets a mutation started by a click reach `fetch`, and its answer reach the page. On the clock that
+ * the test moves, so nothing can be late.
+ */
+const settleRequests = () => passTime(50);
 
 describe("AsksPage choose, then send (mt#5804)", () => {
+  beforeEach(startFakeClock);
+
   type Sent = { url: string; body: unknown };
 
   /** The inbox over a mutable list, recording every non-GET request. */
@@ -1029,7 +1039,13 @@ describe("AsksPage choose, then send (mt#5804)", () => {
   // Updating test expectation (mt#6158): the second half sent a one-tap Defer
   // (`/defer`), which is gone. It now sends the chosen answer (`/resolve`).
   test("Approve and Deny take the same two steps", async () => {
-    const ask = { ...askWithLongOptions(), options: undefined };
+    // Updating test expectation (mt#6344): Approve and Deny belong to an
+    // approval. Before: the fixture was a direction.decide question.
+    const ask: AskItem = {
+      ...askWithLongOptions(),
+      kind: "authorization.approve",
+      options: undefined,
+    };
     const { sent } = renderInbox([ask], ok);
     fireEvent.click(await waitFor(() => screen.getByRole("radio", { name: "Deny" })));
     await settleRequests();
@@ -1182,5 +1198,44 @@ describe("AsksPage says what failed, or that it is not known (mt#6051)", () => {
 
     await waitFor(() => expect(screen.getByText(/Failed to load asks/)).toBeDefined());
     expect(screen.getByRole("radio", firstAnswer)).toBeDefined();
+  });
+});
+
+describe("AsksPage offers the answers the question's page offers (mt#6344)", () => {
+  const ask = (overrides: Partial<AskItem>): AskItem => ({
+    ...askWithLongOptions(),
+    options: undefined,
+    ...overrides,
+  });
+
+  test("a question answered in words has no Approve or Deny, and a link to its page", async () => {
+    const question = ask({ kind: "direction.decide" });
+    renderAsksPage([question]);
+
+    const link = await screen.findByRole("link", { name: "Answer in words" });
+    expect(link.getAttribute("href")).toBe(`/ask/${question.id}`);
+    expect(screen.queryAllByRole("radio")).toEqual([]);
+  });
+
+  test("an authorization question without options keeps Approve and Deny", async () => {
+    renderAsksPage([ask({ kind: "authorization.approve" })]);
+
+    expect((await screen.findAllByRole("radio")).length).toBe(2);
+    expect(screen.getByRole("radio", { name: "Approve" })).toBeDefined();
+    expect(screen.getByRole("radio", { name: "Deny" })).toBeDefined();
+    expect(screen.queryByRole("link", { name: "Answer in words" })).toBeNull();
+  });
+
+  test("a credential request offers Decline and its page, never Approve", async () => {
+    renderAsksPage([
+      ask({
+        kind: "authorization.approve",
+        metadata: { credentialRequest: { provider: "example-provider" } },
+      }),
+    ]);
+
+    expect((await screen.findAllByRole("radio")).length).toBe(1);
+    expect(screen.getByRole("radio", { name: "Decline" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Answer on its page" })).toBeDefined();
   });
 });

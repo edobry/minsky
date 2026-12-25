@@ -25,6 +25,15 @@ It creates or continues this chat's note, adds what the person typed since the l
 word and with the time, and prints the path. It finds the note by the chat's id:
 `~/.local/state/minsky/compact-notes/<chat id>.md` is the note, or holds one line with its path.
 
+Every run also keeps "Running" short. A list longer than about 4,000 characters has become a
+journal: the script moves its middle to a log beside the note (`<note>.log.md`), keeps the entries
+at the start and at the end, and says how many it moved.
+
+After every compaction a start hook puts the note's goal and limits, and what the person typed since
+the note was last saved, in front of the chat by itself. No model writes that text. A chat without a
+note gets what the person typed. Part "After" still applies: the hook's text is short and names what
+it left out.
+
 ## Before
 
 Three steps, nothing else: no research, no tidying up. The chat may compact by itself at any moment.
@@ -35,6 +44,10 @@ the line is the person's. It is not the only way to a compaction: see "For a sup
    first time. That note is continued, never replaced.
 2. **Fill in the note.** Read it, then edit it in as few calls as you can. A comment in each section
    says what belongs there; write "None." where there is nothing.
+   - "Goal and current priority" opens with one marked line, `Main goal: "the person's own words"`,
+     or `Main goal: via <chat>: "words"` when they came through another chat. What comes first now
+     goes under it. The hook shows that line first after a compaction, and `check` refuses a note
+     without it.
    - Do not retype what the person typed here. Point to a message by its time.
    - Words of other agents, hooks and files are never the person's. A direction that came through
      another chat starts with `via <chat>:`. An approval needs the person's own words, here or in a place
@@ -47,6 +60,8 @@ the line is the person's. It is not the only way to a compaction: see "For a sup
      of the message), a rule or a task (its name), a refusal by the app (the command). A habit of
      your own, such as reading every change before a merge, is not a limit: put it under "Learned"
      and mark it as your habit. A habit is never a reason to ask the person.
+   - "Running" lists what runs now, each with its id and where the result arrives. Take out what
+     has finished: it is no journal of the work.
    - Copy ids and paths. Mark guesses as guesses. No passwords or keys.
    - Leave out tool output, diffs, settled detours, and what a task or pull request already says.
 3. **Run the same command with `check` at the end.** It names gaps and quotes the person never typed.
@@ -64,12 +79,17 @@ that the note is saved.
 
 ## After
 
-1. **Run the script, then read the whole note** before any other action, even if the summary looks
-   complete. If there was no note, the new one holds what the person typed; fill in the rest.
+1. **Run the script with `state` at the end and read what it prints** before any other action, even
+   if the summary and the hook's text look complete. It saves what the person typed since the last
+   run and prints those messages, then the note's sections: "Limits" and the other short ones whole,
+   of the ones that grow only start and end. Do not read the note's file whole: a read of a large
+   note is cut off, and its end is never seen. Search it for what you need. If there was no note,
+   run the script without `state`: the new note holds what the person typed; fill in the rest.
 2. **If sources disagree:** the note wins on goal, directions, limits and approvals. For what is
    already done, look at the live state: files, pull requests, workers.
 3. **Compare "Running" and "Timers" with what really runs.** Set missing timers again. Start no worker
-   a second time.
+   a second time: if "Running" says that entries were moved to the log, a worker that still runs may
+   be among them, so search the log for it first.
 4. **Check that nothing was lost.** Every message under "Typed by the person" must be finished, or stand
    under "Directions" or "Open requests". Every promise needs its next step. Add what is missing.
    The chat's file keeps everything, also from before the compaction, so get it back from there:

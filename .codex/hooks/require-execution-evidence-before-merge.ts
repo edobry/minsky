@@ -70,6 +70,9 @@ import {
   fetchPrContext,
   fetchPrFilePatches,
   formatContextFailureWarnings,
+  retryUnansweredLookup,
+  retryUnreadFiles,
+  secondAskLimitMs,
 } from "./pr-context";
 import type {
   PrFile as PrFileImpl,
@@ -1171,6 +1174,42 @@ export function runAtCoverageCalibration(
 }
 
 // ---------------------------------------------------------------------------
+// A file list GitHub did not give
+// ---------------------------------------------------------------------------
+
+/** The hook's registered timeout in `.claude/settings.json`. */
+const HOOK_LIMIT_MS = 60_000;
+/** The warn-only checks can take 15s and 20s, so they start no later than this. */
+const WARN_CHECKS_START_LIMIT_MS = 20_000;
+
+/** Whether some file list would make the check refuse a PR with this title and body. */
+function couldBlockUnreadList(prTitle: string, prBody: string): boolean {
+  const newTest: PrFile = { filename: "unread.test.ts", status: "added" };
+  return checkExecutionEvidence([newTest], prTitle, prBody).blocked;
+}
+
+function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string {
+  return (
+    `Merge blocked: the execution-evidence gate could not look at which files PR #${prNumber} ` +
+    `changes, so it does not know whether the PR adds tests or scripts.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers. A PR body with an \`Execution evidence:\` block, or the ` +
+    `\`[unverified-tests]\` title tag with its follow-up task, passes without the list.`
+  );
+}
+
+function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
+  return (
+    `Merge blocked: the execution-evidence gate could not look up the pull request of ${task}, ` +
+    `so it does not know whether the PR adds tests or scripts.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `The only way through is that GitHub answers: this gate has no override, and it cannot ` +
+    `read an \`Execution evidence:\` block or an \`[unverified-tests]\` title tag without the ` +
+    `pull request. Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask).`
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Top-level hook entry point
 // ---------------------------------------------------------------------------
 
@@ -1224,12 +1263,10 @@ if (import.meta.main) {
   // mt#2617: ONE consolidated fetch (PR-number resolution + title/body/files)
   // instead of the previous resolvePrNumber (1-2 calls) + fetchPrMeta (1
   // call) + fetchPrFiles (1 call) = up to 4 calls.
-  const context = fetchPrContext(repo, {
-    task,
-    headBranch,
-    cwd: repoDir,
-    include: { files: true },
-  });
+  const options = { task, headBranch, cwd: repoDir, include: { files: true } };
+  const first = fetchPrContext(repo, options);
+  const context = retryUnansweredLookup(repo, options, first);
+  const lookupAskedTwice = context !== first;
 
   // mt#2617 R1 BLOCKING #2 (class-not-instance fix — same pattern flagged in
   // require-deploy-verification-before-merge.ts): surface BOTH the primary
@@ -1238,6 +1275,17 @@ if (import.meta.main) {
   // behavior where `topLevelWarnings` (e.g. a fetchPrFiles warning) preceded
   // the terminal "could not fetch" message.
   if (!context.ok) {
+    // No answer is not "no pull request": the gate has seen neither its body nor its files.
+    if (context.lookupFailure !== undefined) {
+      writeOutput({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: buildCouldNotLookUpDenyMessage(task, context.lookupFailure),
+        },
+      });
+      recordAndExit("deny", undefined, "crashed");
+    }
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -1246,17 +1294,61 @@ if (import.meta.main) {
           .join("\n"),
       },
     });
-    // mt#3920: `crashed` — the PR-context fetch failed, so the check never ran. Fail-open
-    // on a broken probe, not a verdict.
+    // mt#3920: `crashed` — there was no pull request to check. GitHub said so, and the review
+    // gate on the same call refuses that merge.
     recordAndExit("warn", undefined, "crashed");
   }
 
-  const { title: prTitle, body: prBody, files: prFiles, warnings: topLevelWarnings } = context;
+  // An unread list holds no new test file either, so it is asked for again before the check.
+  const askedTwice = context.filesFailure !== undefined;
+  const listed = retryUnreadFiles(repo, context, {
+    cwd: repoDir,
+    timeout: secondAskLimitMs(startMs, HOOK_LIMIT_MS),
+  });
+  const { title: prTitle, body: prBody, files: prFiles, warnings: topLevelWarnings } = listed;
+  const unread = listed.filesFailure;
+  if (unread && couldBlockUnreadList(prTitle, prBody)) {
+    writeOutput({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: buildCouldNotLookDenyMessage(context.prNumber, unread),
+      },
+    });
+    recordAndExit("deny", undefined, "crashed");
+  }
+  // `crashed`: the check did not see the files it judges, so this is not a clean run.
+  const outcome = unread ? "crashed" : "decided";
 
   const result = checkExecutionEvidence(prFiles, prTitle, prBody);
 
   // Combine top-level warnings (e.g. fetchPrFiles warning) with check-level warnings
   const allWarnings = [...topLevelWarnings, ...result.warnings];
+  if (unread) {
+    allWarnings.push(
+      `[execution-evidence] The files of PR #${context.prNumber} could not be read (${unread}). ` +
+        `Allowed: the title or body already meets what this gate asks of any file list.`
+    );
+  }
+  // The warn-only checks below ask GitHub and Minsky again. After a second ask they run only
+  // while there is time for them: a hook stopped at its limit would lose the answer above.
+  if ((askedTwice || lookupAskedTwice) && Date.now() - startMs > WARN_CHECKS_START_LIMIT_MS) {
+    writeOutput({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        ...(result.blocked
+          ? { permissionDecision: "deny", permissionDecisionReason: result.reason }
+          : {}),
+        additionalContext: [
+          ...allWarnings,
+          "[execution-evidence] The warn-only checks were skipped: not enough time was left.",
+        ]
+          .map((w) => `⚠️ ${w}`)
+          .join("\n"),
+      },
+    });
+    recordAndExit(result.blocked ? "deny" : "warn", undefined, outcome);
+  }
 
   // mt#3033 / mt#3350: TWO additive, calibration-first cross-reference checks, driven from ONE
   // spec fetch. Both run regardless of the file-pattern trigger's outcome above — they are
@@ -1402,7 +1494,7 @@ if (import.meta.main) {
     // gate exercised its check and reached a verdict, so each is clean-run evidence.
     // `atCoverageOverrideFields` does NOT change that: those overrides neutralize the
     // log-only AT/SC cross-reference sub-checks and the gate keeps running.
-    recordAndExit("deny", atCoverageOverrideFields, "decided");
+    recordAndExit("deny", atCoverageOverrideFields, outcome);
   } else if (allWarnings.length > 0) {
     // Allowed but with warnings: single writeOutput with aggregated context.
     writeOutput({
@@ -1411,7 +1503,7 @@ if (import.meta.main) {
         additionalContext: allWarnings.map((w) => `⚠️ ${w}`).join("\n"),
       },
     });
-    recordAndExit("warn", atCoverageOverrideFields, "decided");
+    recordAndExit("warn", atCoverageOverrideFields, outcome);
   }
-  recordAndExit("allow", atCoverageOverrideFields, "decided");
+  recordAndExit("allow", atCoverageOverrideFields, outcome);
 }

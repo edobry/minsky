@@ -27,6 +27,7 @@ export const READY_MS = 30_000;
 export const LAUNCH_WAIT_MS = READY_MS + 5000;
 const CALL_CAP_MS = 10_000;
 const POLL_MS = 1000;
+const MISSED_CHECKS = 3;
 const CLOCK_SKEW_MS = 60_000;
 const SAFE_NAME = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
 const hasControl = (text: string) =>
@@ -325,28 +326,47 @@ export async function runHelper(
     } catch (error) {
       return stop(error instanceof Stop ? error.message : "a check could not complete");
     }
+    // Resolves when the pod ends, the forward dies or the window closes. A removed pod and a
+    // cluster that does not answer for a moment look the same, so one missed check is not the end:
+    // the person may be typing the code of a sign-in that is still good.
+    const watch = async () => {
+      let missed = 0;
+      while (missed < MISSED_CHECKS && forward?.alive() && expiry - adapters.now() > 0) {
+        const left = budget(expiry, adapters.now());
+        const pod = await adapters.inspectPod(target, left).catch(() => undefined);
+        if (pod && podProblem(target, pod, adapters.now())) break;
+        missed = pod ? 0 : missed + 1;
+        await adapters.sleep(Math.min(POLL_MS, Math.max(left, 1)));
+      }
+    };
+    let over: Promise<void>;
+    let entered = false;
     try {
       adapters.write(
         `One-time code: ${code}\nType it into the Reviewer confirmation page, then press Enter here to clear it.\n`
       );
-      await adapters.waitForDismiss(Math.max(expiry - adapters.now(), 1));
+      const dismissed = adapters.waitForDismiss(Math.max(expiry - adapters.now(), 1)).then(() => {
+        entered = true;
+      });
+      // Watched already now: `kubectl port-forward` holds the port after its pod is gone, so a
+      // try that failed would block a repeat for as long as nobody presses Enter here.
+      over = watch();
+      await Promise.race([dismissed, over]);
     } finally {
       code = undefined;
       adapters.write(CLEAR_DISPLAY);
     }
-    adapters.write(
-      "Code cleared. The private forward stays up until the confirmation ends. Ctrl-C cancels.\n"
-    );
-    // Dismissing the code does not end the confirmation: keep the forward until the
-    // pod ends or the window closes.
-    while (forward?.alive() && expiry - adapters.now() > 0) {
-      try {
-        const left = budget(expiry, adapters.now());
-        if (podProblem(target, await adapters.inspectPod(target, left), adapters.now())) break;
-        await adapters.sleep(Math.min(POLL_MS, Math.max(left, 1)));
-      } catch {
-        break;
-      }
+    if (entered) {
+      adapters.write(
+        "Code cleared. The private forward stays up until the confirmation ends. Ctrl-C cancels.\n"
+      );
+      // Dismissing the code does not end the confirmation: keep the forward until then.
+      await over;
+    } else {
+      // A sign-in that succeeded ends here too, so this does not call it a failure.
+      adapters.write(
+        "This try is over. The code is cleared and the private forward is closed. The window in which you ran the command says whether it worked.\n"
+      );
     }
     return "shown";
   } finally {

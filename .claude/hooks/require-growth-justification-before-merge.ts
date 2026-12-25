@@ -52,12 +52,15 @@ import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-tas
 import { classifyOverride } from "./fire-log";
 import { computeFenceInternalLines } from "./markdown-sections";
 import {
+  PR_FILES_TIMEOUT_MS,
   deriveRepoFromGit,
   fetchPrContext,
   fetchMergeBaseSha,
   formatContextFailureWarnings,
+  retryUnansweredLookup,
+  retryUnreadFiles,
 } from "./pr-context";
-import type { PrFile } from "./pr-context";
+import type { ExecFn, PrFile } from "./pr-context";
 import { ALWAYS_LOADED_FILE, measureGrowth } from "./always-loaded-size";
 import type { GrowthMeasurement, PerRuleViolation } from "./always-loaded-size";
 
@@ -441,6 +444,171 @@ export function judgeMeasuredGrowth(
 }
 
 // ---------------------------------------------------------------------------
+// From the pull request to the gate's answer
+// ---------------------------------------------------------------------------
+
+const MERGE_BASE_AFTER_SECOND_ASK_MS = 5000;
+/** After a second ask for the pull request, the second ask for the list gets this much. */
+const LIST_AFTER_SECOND_LOOKUP_MS = 10_000;
+
+/** Deny text for a pull request the gate could not look up. */
+function buildCouldNotLookUpDenyMessage(task: string, reason: string): string {
+  return (
+    `Merge blocked: the growth gate could not look up the pull request of ${task}, so it does ` +
+    `not know whether the PR touches .minsky/rules/**.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers (\`gh auth status\` shows whether gh can ask). Operator ` +
+    `override: set \`${OVERRIDE_ENV_VAR}=1\` in the environment the chat is started from ` +
+    `(audit-logged).`
+  );
+}
+
+/** Deny text for a pull request whose file list the gate could not read. */
+export function buildCouldNotLookDenyMessage(prNumber: number, reason: string): string {
+  return (
+    `Merge blocked: the growth gate could not look at which files PR #${prNumber} changes, so it ` +
+    `does not know whether the PR touches .minsky/rules/**.\n\n` +
+    `Reason (asked twice): ${reason}\n\n` +
+    `Merge again once GitHub answers. Operator override: set \`${OVERRIDE_ENV_VAR}=1\` ` +
+    `(audit-logged).`
+  );
+}
+
+export interface GrowthGateTarget {
+  repo: string;
+  task: string;
+  headBranch?: string;
+  repoDir: string;
+}
+
+export interface GrowthGateDeps {
+  /** Runs `gh`. */
+  exec?: ExecFn;
+  measure?: typeof measureGrowth;
+}
+
+export interface GrowthGateAnswer {
+  decision: "allow" | "warn" | "deny";
+  /** `decided` only when the answer rests on what the gate read. */
+  outcome: "decided" | "crashed";
+  output?: Parameters<typeof writeOutput>[0];
+}
+
+/** Allow, with a warning when there is one to show. */
+function passing(warnings: string[], outcome: "decided" | "crashed"): GrowthGateAnswer {
+  if (warnings.length === 0) return { decision: "allow", outcome };
+  return {
+    decision: "warn",
+    outcome,
+    output: {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: warnings.map((w) => `⚠️ ${w}`).join("\n"),
+      },
+    },
+  };
+}
+
+function refusing(reason: string, outcome: "decided" | "crashed"): GrowthGateAnswer {
+  return {
+    decision: "deny",
+    outcome,
+    output: {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: reason,
+      },
+    },
+  };
+}
+
+export function evaluateGrowthGate(
+  target: GrowthGateTarget,
+  deps: GrowthGateDeps = {}
+): GrowthGateAnswer {
+  const { repo, task, headBranch, repoDir } = target;
+  const { exec, measure = measureGrowth } = deps;
+
+  const options = { task, headBranch, cwd: repoDir, exec, include: { files: true } };
+  const first = fetchPrContext(repo, options);
+  const context = retryUnansweredLookup(repo, options, first);
+  const lookupAskedTwice = context !== first;
+
+  if (!context.ok) {
+    // No answer is not "no pull request": the gate has seen neither its body nor its files.
+    if (context.lookupFailure !== undefined) {
+      return refusing(buildCouldNotLookUpDenyMessage(task, context.lookupFailure), "crashed");
+    }
+    // mt#3920: `crashed` — there was no pull request to check. GitHub said so, and the review
+    // gate on the same call refuses that merge.
+    return passing(formatContextFailureWarnings(context), "crashed");
+  }
+
+  const { headSha, baseBranch, body: prBody } = context;
+
+  // An unread list holds no rule file either, so it is settled before the list is searched.
+  const askedTwice = context.filesFailure !== undefined;
+  const listed = retryUnreadFiles(repo, context, {
+    cwd: repoDir,
+    exec,
+    timeout: lookupAskedTwice ? LIST_AFTER_SECOND_LOOKUP_MS : PR_FILES_TIMEOUT_MS,
+  });
+  const { files: prFiles, warnings } = listed;
+  if (listed.filesFailure) {
+    // A justification covers both size checks, so no file list could refuse this merge.
+    if (hasSizeBudgetJustification(prBody)) {
+      const unread =
+        `[growth-justification] Could not list the files of PR #${context.prNumber} ` +
+        `(${listed.filesFailure}). Allowed: the body carries a Size-budget justification.`;
+      return passing([unread], "crashed");
+    }
+    return refusing(buildCouldNotLookDenyMessage(context.prNumber, listed.filesFailure), "crashed");
+  }
+
+  // Cheap short-circuit BEFORE the size-comparison `gh` calls: a PR that
+  // doesn't touch .minsky/rules/** never needs the merge-base/head size
+  // fetch — saves 2 `gh` round-trips on the common case (most PRs don't
+  // touch rules at all).
+  if (findRulesDirFiles(prFiles).length === 0) {
+    // mt#3920: `decided` — the file list was fetched and scanned; a PR that touches no
+    // rules is a verdict on real data, not a short-circuit taken before the check.
+    return passing(warnings, "decided");
+  }
+
+  // A justification covers both size checks, so no measurement could refuse this merge:
+  // the two compiles are skipped.
+  if (hasSizeBudgetJustification(prBody)) return passing(warnings, "decided");
+
+  // Both sizes come from compiling the rule sources of the two commits in a temporary
+  // folder (./always-loaded-size), with the compiler of the checkout this gate judges. `repoDir`
+  // may be a subfolder of it: the measurement looks up the top-level folder.
+  // Anything that keeps the gate from a number is a refusal that says so.
+  // A second ask took time out of the hook's limit; this lookup gives some of it back.
+  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, {
+    cwd: repoDir,
+    exec,
+    timeout: askedTwice || lookupAskedTwice ? MERGE_BASE_AFTER_SECOND_ASK_MS : undefined,
+  });
+  const measurement: GrowthMeasurement = mergeBaseSha
+    ? measure({ repoDir, headSha, baseSha: mergeBaseSha })
+    : {
+        ok: false,
+        reason: `GitHub did not give the merge-base of ${baseBranch} and ${headSha}`,
+        elapsedMs: 0,
+      };
+
+  const verdict = judgeMeasuredGrowth(prFiles, prBody, measurement);
+  if (verdict.blocked) {
+    const warningContext =
+      warnings.length > 0 ? `${warnings.map((w) => `⚠️ ${w}`).join("\n")}\n\n` : "";
+    // `crashed` when there was no number to judge: the refusal is not a verdict on the sizes.
+    return refusing(`${warningContext}${verdict.reason}`, measurement.ok ? "decided" : "crashed");
+  }
+  return passing(warnings, "decided");
+}
+
+// ---------------------------------------------------------------------------
 // Top-level hook entry point
 // ---------------------------------------------------------------------------
 
@@ -502,94 +670,7 @@ if (import.meta.main) {
     recordAndExit("warn", undefined, "crashed");
   }
 
-  const context = fetchPrContext(repo, {
-    task,
-    headBranch,
-    cwd: repoDir,
-    include: { files: true },
-  });
-
-  if (!context.ok) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: formatContextFailureWarnings(context)
-          .map((w) => `⚠️ ${w}`)
-          .join("\n"),
-      },
-    });
-    // mt#3920: `crashed` — the PR-context fetch failed, so the check never ran. Fail-open
-    // on a broken probe, not a verdict.
-    recordAndExit("warn", undefined, "crashed");
-  }
-
-  const { headSha, baseBranch, body: prBody, files: prFiles, warnings: topLevelWarnings } = context;
-
-  // Cheap short-circuit BEFORE the size-comparison `gh` calls: a PR that
-  // doesn't touch .minsky/rules/** never needs the merge-base/head size
-  // fetch — saves 2 `gh` round-trips on the common case (most PRs don't
-  // touch rules at all).
-  const rulesFiles = findRulesDirFiles(prFiles);
-  if (rulesFiles.length === 0) {
-    // mt#3920: `decided` — the file list was fetched and scanned; a PR that touches no
-    // rules is a verdict on real data, not a short-circuit taken before the check.
-    if (topLevelWarnings.length > 0) {
-      writeOutput({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          additionalContext: topLevelWarnings.map((w) => `⚠️ ${w}`).join("\n"),
-        },
-      });
-      recordAndExit("warn", undefined, "decided");
-    }
-    recordAndExit("allow", undefined, "decided");
-  }
-
-  const emitWarningsAndExit = (warnings: string[]): never => {
-    if (warnings.length > 0) {
-      writeOutput({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          additionalContext: warnings.map((w) => `⚠️ ${w}`).join("\n"),
-        },
-      });
-      return recordAndExit("warn", undefined, "decided");
-    }
-    return recordAndExit("allow", undefined, "decided");
-  };
-
-  // A justification covers both size checks, so no measurement could refuse this merge:
-  // the two compiles are skipped.
-  if (hasSizeBudgetJustification(prBody)) {
-    emitWarningsAndExit([...topLevelWarnings]);
-  }
-
-  // Both sizes come from compiling the rule sources of the two commits in a temporary
-  // folder (./always-loaded-size), with the compiler of the checkout this gate judges. `repoDir`
-  // may be a subfolder of it: the measurement looks up the top-level folder.
-  // Anything that keeps the gate from a number is a refusal that says so.
-  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, { cwd: repoDir });
-  const measurement: GrowthMeasurement = mergeBaseSha
-    ? measureGrowth({ repoDir, headSha, baseSha: mergeBaseSha })
-    : {
-        ok: false,
-        reason: `GitHub did not give the merge-base of ${baseBranch} and ${headSha}`,
-        elapsedMs: 0,
-      };
-
-  const verdict = judgeMeasuredGrowth(prFiles, prBody, measurement);
-  if (verdict.blocked) {
-    const warningContext =
-      topLevelWarnings.length > 0 ? `${topLevelWarnings.map((w) => `⚠️ ${w}`).join("\n")}\n\n` : "";
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: `${warningContext}${verdict.reason}`,
-      },
-    });
-    // `crashed` when there was no number to judge: the refusal is not a verdict on the sizes.
-    recordAndExit("deny", undefined, measurement.ok ? "decided" : "crashed");
-  }
-  emitWarningsAndExit([...topLevelWarnings]);
+  const answer = evaluateGrowthGate({ repo, task, headBranch, repoDir });
+  if (answer.output) writeOutput(answer.output);
+  recordAndExit(answer.decision, undefined, answer.outcome);
 }

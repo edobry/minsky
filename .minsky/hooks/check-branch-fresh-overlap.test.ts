@@ -11,6 +11,7 @@ import {
   computeDiffOverlap,
   shouldAttemptAutoMerge,
   MAX_SHARED_FILES_SHOWN,
+  addPushOverlap,
   type OverlapDeps,
   type BranchFreshnessResult,
 } from "./check-branch-fresh";
@@ -24,7 +25,9 @@ const OVERLAP_MAIN_REF = "origin/main";
 const OVERLAP_TIMEOUT_MS = 1500;
 
 const MAIN_DIFF_PROBE_FAILED = "main-diff probe failed";
-const SESSION_UPDATE_WONT_HELP = "session_update will NOT help here";
+// mt#6396: session_update now pushes a branch that is ahead of its remote, so the message no longer
+// says it will not help (old: "session_update will NOT help here"; new: it pushes too).
+const PUSH_REMEDY = "Run git_push.";
 const GENERIC_UPDATE_REMEDY = "RUN session_update to merge current main into this branch";
 
 const FIXTURE_COMMITS = [
@@ -202,7 +205,7 @@ describe("formatBlockMessage — overlap + two-state remedy (mt#3484)", () => {
     expect(msg).toContain("fail-closed path");
   });
 
-  test("localHasMain=true tells the agent to PUSH, and warns session_update will not help", () => {
+  test("localHasMain=true tells the agent to PUSH, and that session_update pushes too", () => {
     const msg = formatBlockMessage(
       "task/mt-3484",
       OVERLAP_MAIN_REF,
@@ -213,7 +216,7 @@ describe("formatBlockMessage — overlap + two-state remedy (mt#3484)", () => {
     );
 
     expect(msg).toContain("PUSH");
-    expect(msg).toContain(SESSION_UPDATE_WONT_HELP);
+    expect(msg).toContain(PUSH_REMEDY);
     expect(msg).toContain("git_push");
     expect(msg).not.toContain(GENERIC_UPDATE_REMEDY);
   });
@@ -229,7 +232,7 @@ describe("formatBlockMessage — overlap + two-state remedy (mt#3484)", () => {
     );
 
     expect(msg).toContain(GENERIC_UPDATE_REMEDY);
-    expect(msg).not.toContain(SESSION_UPDATE_WONT_HELP);
+    expect(msg).not.toContain(PUSH_REMEDY);
   });
 
   test("localHasMain=null (probe failed) does not assert either remedy's precondition", () => {
@@ -245,7 +248,7 @@ describe("formatBlockMessage — overlap + two-state remedy (mt#3484)", () => {
     // Falls back to the generic guidance rather than claiming the local branch
     // does or does not already contain main.
     expect(msg).toContain(GENERIC_UPDATE_REMEDY);
-    expect(msg).not.toContain(SESSION_UPDATE_WONT_HELP);
+    expect(msg).not.toContain(PUSH_REMEDY);
   });
 });
 
@@ -309,5 +312,63 @@ describe("formatBlockMessage — budget-exhausted block (mt#3484, PR #2536 R1)",
     expect(msg).toContain("does NOT mean an overlap was found");
     expect(msg).toContain("5 commit(s) ahead of origin/task/mt-3484");
     expect(msg).not.toContain("are also changed by this branch");
+  });
+});
+
+describe("addPushOverlap (mt#6382)", () => {
+  const allowed: BranchFreshnessResult = {
+    blocked: false,
+    aheadCount: 2,
+    aheadSubjects: FIXTURE_COMMITS,
+    reason: "no overlap",
+    mainRef: OVERLAP_MAIN_REF,
+    branchRef: OVERLAP_BRANCH_REF,
+    comparisonRan: true,
+    overlap: { overlaps: false, sharedFiles: [] },
+  };
+  const found: BranchFreshnessResult = {
+    ...allowed,
+    blocked: true,
+    overlap: { overlaps: true, sharedFiles: [SHARED_FILE] },
+  };
+  const failing = async () => {
+    throw new Error("merge-base said no");
+  };
+
+  test("blocks and adds the files the push sends to those already found", async () => {
+    const result = await addPushOverlap(found, OVERLAP_REPO, Date.now(), async () => [
+      BRANCH_ONLY_FILE,
+      SHARED_FILE,
+    ]);
+    expect(result.blocked).toBe(true);
+    expect(result.overlap?.sharedFiles).toEqual([BRANCH_ONLY_FILE, SHARED_FILE]);
+  });
+
+  test("a probe that fails blocks, and says that it could not compare", async () => {
+    const result = await addPushOverlap(allowed, OVERLAP_REPO, Date.now(), failing);
+    expect(result.blocked).toBe(true);
+    expect(result.overlap?.undetermined).toContain("merge-base said no");
+    expect(result.reason).toContain("could not run");
+  });
+
+  test("a probe that fails keeps the files already found", async () => {
+    expect(await addPushOverlap(found, OVERLAP_REPO, Date.now(), failing)).toEqual(found);
+  });
+
+  test("no file from the push leaves the verdict as it was", async () => {
+    expect(await addPushOverlap(allowed, OVERLAP_REPO, Date.now(), async () => [])).toEqual(
+      allowed
+    );
+  });
+
+  test("a result without a comparison is not probed", async () => {
+    const skipped: BranchFreshnessResult = {
+      blocked: false,
+      aheadCount: 0,
+      aheadSubjects: [],
+      reason: "",
+      silent: true,
+    };
+    expect(await addPushOverlap(skipped, OVERLAP_REPO, Date.now(), failing)).toEqual(skipped);
   });
 });

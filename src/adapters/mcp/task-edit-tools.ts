@@ -288,6 +288,8 @@ Make all edits to a task spec in a single call instead of multiple calls to the 
 
 FAIL-CLOSED (mt#2400): patching an EXISTING spec with content that has NO // ... existing code ... marker is REFUSED, because it would silently replace the entire spec. For an intentional full replacement, use tasks_edit with specContent.
 
+PROVIDER UNAVAILABLE: if the model provider refuses or lacks its key, only the append, prepend and anchored-addition shapes below work; use tasks_spec_search_replace to change existing lines. The principal can enter the key, hidden, in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal.
+
 COLLAPSE-GUARD (mt#3674): the marker check above validates the MARKER, not the rest of the payload, and the merge is performed by a fast-apply model. A merge result dramatically smaller than the original spec is REFUSED — that is the signature of the model mis-resolving a marker (e.g. because stray text was prefixed before the intended patch body). Re-issue with tighter marker regions, or pass allowShrink=true for an intentional large deletion. Task specs have no version history, so this refusal is the last line before unrecoverable content loss.
 
 APPENDING TO A LONG SPEC (mt#4181): there is no separate append tool or mode — this tool handles it, and on ANY spec size. Three marker shapes are resolved by direct string splice with no model involved, so they cannot collapse and the guard above cannot fire on them:
@@ -310,6 +312,11 @@ export function registerTaskEditTools(
     now?: () => Date;
     /** Stands in for the apply model in a test (mt#6139). */
     applyEdit?: (original: string, edit: string, instructions?: string) => Promise<string>;
+    /** Configuration and AI SDK of the real apply path, for a test (mt#6316). */
+    editDependencies?: {
+      config?: import("@minsky/domain/configuration/schemas/index").Configuration;
+      completion?: Partial<import("@minsky/domain/ai/completion-service").AICompletionServiceDeps>;
+    };
   }
 ): void {
   // Marker-based spec patching — lazy handler (mt#1792)
@@ -344,6 +351,12 @@ export function registerTaskEditTools(
         }
         return {};
       }
+
+      const applySpecEdit = (original: string, edit: string, instructions?: string) =>
+        applyEditPattern(original, edit, instructions, {
+          ...options?.editDependencies,
+          surface: "spec-patch",
+        });
 
       return async (args: Record<string, unknown>): Promise<Record<string, unknown>> => {
         const typedArgs = args as TaskEditArgs;
@@ -451,7 +464,7 @@ export function registerTaskEditTools(
                 reason: deterministic.reason,
               });
               // Apply the edit pattern using fast-apply providers, passing optional instruction
-              finalContent = await (options?.applyEdit ?? applyEditPattern)(
+              finalContent = await (options?.applyEdit ?? applySpecEdit)(
                 originalContent,
                 typedArgs.content,
                 typedArgs.instructions

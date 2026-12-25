@@ -51,7 +51,9 @@ import { registerCapacityCommands } from "./capacity";
 import { registerCapacityRecommendCommand } from "./capacity-recommend";
 import { registerCapacityPromotionCommands } from "./capacity-promotions";
 import { registerCapacityPlansCommand } from "./capacity-plans";
+import { registerCapacityResetOffersCommand } from "./capacity-reset-offers";
 import { registerCapacityWaitCommand } from "./capacity-wait";
+import { registerCapacityPaceCommands } from "./capacity-pace";
 import { registerPrincipalCorpusCommands } from "./principal-corpus";
 import { registerForgeCommands } from "./forge";
 import { registerEventsCommands } from "./events";
@@ -201,8 +203,12 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
   registerCapacityPromotionCommands();
   // capacity.plans — which AI plan each program on this Mac uses (mt#5961)
   registerCapacityPlansCommand();
+  // capacity.reset-offers — the account's unused limit resets, read from its usage page
+  registerCapacityResetOffersCommand();
   // capacity.wait — ends when Claude capacity is back; command line only
   registerCapacityWaitCommand();
+  // capacity.pace-plan / capacity.pace — the pace plan in force and the run-out forecast (mt#6285)
+  registerCapacityPaceCommands();
 
   // Register principal-corpus commands (principal-scoped semantic search — mt#1930).
   // No container arg — commands read persistence from ctx at execute time.

@@ -6,6 +6,7 @@ Committed inputs for the reviewer benchmark.
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ground-truth-v1.jsonl`  | 374 mined rows across 174 PRs. Each carries a reviewer finding, its ±80-line code-context window, and a deterministic outcome label.            |
 | `judge-verdicts-v1.json` | A **verbatim record of what a judge panel said** about the candidate rows, plus which rows were selected into the disagreement-weighted subset. |
+| `missed-faults-v1.jsonl` | 100 faults the first review of a merged pull request let through, each with a checked verdict. See [below](#missed-faults-v1jsonl).             |
 
 ## `judge-verdicts-v1.json` is a measurement record, not a reference document
 
@@ -76,3 +77,124 @@ contaminated it makes zero calls and writes nothing.
   contaminated rows OUT of the statistic.
 - `../../scripts/push-braintrust-gold-set.ts` — pushes the BLIND labeling set.
 - `../../scripts/paired-eval-runner.ts` — replays challenger models over `ground-truth-v1.jsonl`.
+- `../../scripts/replay-missed-faults.ts` — reviews the changes of `missed-faults-v1.jsonl` again
+  and scores the result; `../../scripts/compare-missed-faults.ts` compares two runs.
+
+## `missed-faults-v1.jsonl`
+
+`ground-truth-v1.jsonl` holds findings the reviewer did report. This file holds faults that
+the first review of a pull request did not stop: they were in the merged code.
+
+### What a row is
+
+One finding that a later, fresh review reported as blocking on an already merged change, and
+the check of that finding against the code at the merge commit.
+
+| Field                           | What it holds                                                                                |
+| ------------------------------- | -------------------------------------------------------------------------------------------- |
+| `id`                            | `pr-<number>-mf<number of the case in the drawn sample>`                                     |
+| `prNumber`, `mergeCommit`       | The merged change                                                                            |
+| `firstReviewModel`              | The model that gave the pull request its first review                                        |
+| `finding`                       | `file`, `line`, `lineEnd` (or null), `summary`, `details`, as the fresh review wrote them    |
+| `check.verdict`                 | `REAL-SERIOUS`, `REAL-MINOR`, `FALSE`, `UNDECIDED` or `PRE-EXISTING` (older than the change) |
+| `check.kind`, `check.checkedAt` | The kind of fault and when it was checked                                                    |
+| `check.claimOnlyVerdict`        | For 30 cases, the verdict of a second check that saw the claim alone; otherwise null         |
+| `codeContextWindow`             | The file at the merge commit, 80 lines each way around `line`                                |
+
+The type, the validation and the loader are in `../../src/missed-faults-corpus.ts`. The loader
+refuses the whole file for one bad row and names it.
+
+The `summary` and `details` texts are model output kept as written. A row with the verdict
+`FALSE` holds a claim that is wrong; that is its purpose.
+
+### How the cases were drawn and checked
+
+- The pull requests were ones whose first review was given by `gpt-6.2-sol` or
+  `gpt-6.1-terra`. Each got one fresh review of the merged change by Claude Opus 5.6, without
+  the task spec and without lock and snapshot files in the diff.
+- From the blocking findings of those reviews, 100 were drawn once with a fixed seed: 50 from
+  each of the two first-review models.
+- Claude Opus 5.6 then checked each finding in a separate call, reading the code at the merge
+  commit. It was not told which model had reviewed the change first.
+- The counts: 30 real and serious, 63 real but minor, 3 false, 2 undecided, 2 older than the
+  change. **The split between serious and minor is the checking model's judgment**, not a
+  measurement.
+- 30 cases were checked a second time with the one-sentence claim alone. 29 of the 30 second
+  checks gave the same verdict.
+
+### What it cannot show
+
+- No model of another company has reviewed these changes yet: the fresh review and both checks
+  are by the same model, so a fault that model cannot see is not here, and a mistake it makes
+  twice passes the second check.
+- The 100 cases come only from pull requests first reviewed by two models. They say nothing
+  about changes first reviewed by another model.
+- It is not a list of all faults in these changes. A change with no row may still have faults.
+
+### How to measure a reviewer with it
+
+`replay-missed-faults.ts` reviews the 83 merged changes again with one configuration, posts
+nothing, and counts how many of the known faults that review reports.
+
+```
+# Calls no model: the reviews it would run, their size, what it would leave out
+bun services/reviewer/scripts/replay-missed-faults.ts
+
+# Runs the reviews. This spends usage of the Claude subscription.
+bun services/reviewer/scripts/replay-missed-faults.ts --label <name> --model <id> --execute
+
+# Scores a run again, or compares two row by row
+bun services/reviewer/scripts/compare-missed-faults.ts <name>
+bun services/reviewer/scripts/compare-missed-faults.ts <name> <other name>
+```
+
+`--limit <n>` runs at most n reviews that are not finished, and `--only <pull request>` one
+change. Each review is written to `../results/missed-faults-replay/<name>/` as soon as it is
+done; git ignores that folder. The same command again goes on where the run stopped and tries
+failed reviews once more. A label belongs to one configuration. The script asks for a new
+label when the model, the effort, the corpus, the output schema or the file tools changed, and
+when a finished review would get other prompts today, for example because large changes are
+split another way. The comparison names what sets the two runs apart.
+
+The first run and its figures are in `missed-faults-baseline.md` beside this file.
+
+The script reviews only on the Claude subscription and refuses any other provider. An API key
+is never used.
+
+A known fault counts as found by where a finding points, not by what it says:
+
+- **Narrow**: the same file, and at most 5 lines between the nearest ends of the two line
+  ranges. Ranges that overlap are 0 apart. A finding with no line, or with a line of the file
+  before the change, is never narrow.
+- **Wide**: the same file, at any line.
+
+A finding of any severity counts; the summary also says how many were found as blocking. A
+change that was left out and a review that failed are listed and are in no figure. Blocking
+findings that match no row are counted but not judged.
+
+What the figure cannot show:
+
+- The corpus came from fresh reviews by Claude Opus 5.6. That model repeats its own procedure
+  here and is favoured.
+- It compares configurations on these rows only. It is not a share of all faults.
+- The narrow width misses a fault that is reported at another line. The wide width can
+  count another fault in the same file.
+- One review per change: the same configuration can find other faults the next time.
+- The corpus's fresh reviews were made in nearly the same way, not exactly: they left out only
+  `*.lock` and `*_snapshot.json` files, where the replay also leaves out other lock files and
+  test snapshots, and they were told an authorship tier, which is "unknown" in the replay. A
+  row in a left-out file would be listed as not reviewable and be in no figure; there is none.
+- A review here has no task spec, and it reads the pull request's title and body as they are
+  today, which may have been edited after the first review.
+
+### How to rebuild
+
+```
+bun services/reviewer/scripts/build-missed-faults-corpus.ts <analysis-folder>
+bun services/reviewer/scripts/build-missed-faults-corpus.ts <analysis-folder> --out <file>
+```
+
+The folder holds the analysis data (`findings-sample.json` and `checks/`). The script runs no
+model and draws no sample: the same input gives the same bytes. It needs a clone that has the
+merge commits, and it fails with the case named when a case has no check, has a verdict it does
+not know, or names a file or line that is not at the merge commit.

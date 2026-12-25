@@ -12,6 +12,14 @@ import { type GitServiceInterface } from "../git";
 import { ConflictDetectionService } from "../git/conflict-detection";
 import type { SessionProviderInterface, SessionRecord, Session } from "../session";
 import { resolveSessionContextWithFeedback } from "./session-context-resolver";
+import { assertDeletionAllowedForPush } from "./mass-deletion-gate";
+import {
+  describeUnpushed,
+  mayPublish,
+  readBranchState,
+  type SessionRemoteState,
+  type UnpushedQuery,
+} from "./session-update-unpushed";
 import { gitFetchWithTimeout } from "../utils/git-exec";
 import { assertSessionMutable } from "./session-mutability";
 import { taskIdToBranchName } from "../tasks/task-id";
@@ -22,10 +30,12 @@ import {
   type StashRestoreOutcome,
 } from "./session-stash-restore";
 import {
+  COMPILE_HELD_FOR_STASH_ENV,
   addCompileOutcomeToError,
   changedBetween,
   compileWithoutThrowing,
   describeCompileOutcome,
+  isMinskySourceCheckout,
   snapshotWithoutThrowing,
   withEarlierChanges,
   type CheckoutCompileOutcome,
@@ -39,6 +49,7 @@ import {
   detectPackageManager as defaultDetectPackageManager,
   getInstallCommand,
 } from "../utils/package-manager";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 export interface UpdateSessionDependencies {
   gitService: GitServiceInterface;
@@ -159,7 +170,9 @@ export async function refreshDependenciesIfLockfileChanged(
   workdir: string,
   gitService: GitServiceInterface,
   preUpdateSha: string | undefined,
-  installDeps: DependencyInstallDeps = defaultDependencyInstallDeps
+  installDeps: DependencyInstallDeps = defaultDependencyInstallDeps,
+  /** Variables added to the environment of the root install, whose scripts may compile. */
+  installEnv?: Record<string, string>
 ): Promise<DependencyRefreshResult> {
   if (!preUpdateSha) {
     return { checked: false, changed: false, installed: false };
@@ -184,7 +197,7 @@ export async function refreshDependenciesIfLockfileChanged(
   try {
     const diffOutput = await gitService.execInRepository(
       workdir,
-      `git diff --name-only ${preUpdateSha} ${postUpdateSha}`
+      `git diff --name-only ${safeShellQuote(preUpdateSha ?? "")} ${safeShellQuote(postUpdateSha)}`
     );
     changedFiles = diffOutput.trim().split("\n").filter(Boolean);
   } catch (error) {
@@ -217,6 +230,7 @@ export async function refreshDependenciesIfLockfileChanged(
   const { success, error } = await installDeps.installDependencies(workdir, {
     quiet: false,
     packageManager: detectedManager,
+    ...(installEnv ? { env: installEnv } : {}),
   });
   if (!success) {
     installDeps.cli(
@@ -445,6 +459,19 @@ export async function updateSessionImpl(
     let baseline: WorktreeSnapshot | null = null;
     let changedBeforeRestore: string[] | null = null;
     let compile: CheckoutCompileOutcome | undefined;
+    // Set while the compile of the merge's git hook and of the install is left out.
+    let heldEnv: Record<string, string> | undefined;
+
+    /** Whether HEAD is no longer where the update found it. True when git cannot say. */
+    const headMoved = async (): Promise<boolean> => {
+      try {
+        const head = await deps.gitService.execInRepository(workdir, "git rev-parse HEAD");
+        return head.trim() !== preUpdateSha;
+      } catch {
+        // intentional-swallow: a compile too many does no harm, a missing one leaves files stale.
+        return true;
+      }
+    };
 
     // The explicit compile runs only after the stash has been restored (or its restore has been
     // given up), never before: the user's uncommitted work wins. A compile before the restore can
@@ -502,7 +529,43 @@ export async function updateSessionImpl(
         }
       }
       if (merged) compile = await compileAfterRestore();
-      return { session: sessionRecord as Session, stashRestore, ...(compile ? { compile } : {}) };
+      return {
+        session: sessionRecord as Session,
+        stashRestore,
+        ...(compile ? { compile } : {}),
+        ...(remoteState ? { remoteState } : {}),
+      };
+    };
+
+    let remoteState: SessionRemoteState | undefined;
+
+    const pushSessionBranch = async (): Promise<void> => {
+      // This push sends every waiting commit, also one that `session_commit` refused to push.
+      await assertDeletionAllowedForPush(deps.gitService, workdir, {
+        operation: "session_update",
+        sessionId,
+        taskId: sessionRecord.taskId,
+      });
+      log.debug("Pushing changes to remote", { workdir, remote: remote || "origin" });
+      // mt#3205 (Gap 1): `deps.gitService.push()` is bounded and remote-ref-confirming at its
+      // source (`GitService.push()` delegates to `pushWithConfirmation`), so this call inherits
+      // the bound without bypassing the injected `gitService`. Reached from `session_update`
+      // and, via STEP 6 of `session_pr_create` (`noPush: false`), on every PR creation.
+      const pushOutcome = await deps.gitService.push(
+        { repoPath: workdir, remote: remote || "origin" },
+        {
+          ...(pushTimeoutMs !== undefined ? { pushTimeoutMs } : {}),
+          ...(deps.callSignal ? { callSignal: deps.callSignal } : {}),
+        }
+      );
+      if (!pushOutcome.pushed) {
+        const { pushState, pushDetail, pushError } = pushOutcome;
+        throw new MinskyError(
+          `Failed to push changes to remote during session update (pushState: ${pushState}). ` +
+            `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}`
+        );
+      }
+      log.debug("Changes pushed to remote", { pushConfirmedVia: pushOutcome.pushConfirmedVia });
     };
 
     try {
@@ -545,7 +608,7 @@ export async function updateSessionImpl(
             : `refs/remotes/origin/${remoteRef}`;
           await deps.gitService.execInRepository(
             workdir,
-            `git show-ref --verify --quiet ${refspecForShowRef}`
+            `git show-ref --verify --quiet ${safeShellQuote(refspecForShowRef)}`
           );
           remoteRefExists = true;
         } catch (_existenceError) {
@@ -561,7 +624,7 @@ export async function updateSessionImpl(
           // Any rev-list error here is genuinely unexpected, so we rethrow.
           const divergenceOutput = await deps.gitService.execInRepository(
             workdir,
-            `git rev-list --left-right --count ${currentBranch}...${remoteRef}`
+            `git rev-list --left-right --count ${safeShellQuote(`${currentBranch}...${remoteRef}`)}`
           );
           const parts = divergenceOutput.trim().split(/\s+/);
           const remoteAheadPart = parts.length >= 2 ? parts[1] : undefined;
@@ -572,7 +635,7 @@ export async function updateSessionImpl(
             const localSha = await deps.gitService.execInRepository(workdir, "git rev-parse HEAD");
             const remoteSha = await deps.gitService.execInRepository(
               workdir,
-              `git rev-parse ${remoteRef}`
+              `git rev-parse ${safeShellQuote(remoteRef)}`
             );
             throw new MinskyError(
               `Remote branch ${remoteRef} has advanced ${remoteAheadCount} commit(s) beyond ` +
@@ -588,6 +651,28 @@ export async function updateSessionImpl(
       // Determine target branch for merge - use actual default branch from repo instead of hardcoding "main"
       const branchToMerge = branch || (await deps.gitService.fetchDefaultBranch(workdir));
       const remoteBranchToMerge = `${remote || "origin"}/${branchToMerge}`;
+
+      const unpushedQuery: UnpushedQuery = {
+        workdir,
+        remote: remote || "origin",
+        branch: currentBranch,
+        baseBranch: branchToMerge,
+      };
+
+      const baseRef = `${unpushedQuery.remote}/${unpushedQuery.baseBranch}`;
+      const askedNotToPush = noPush ? "noPush is set" : null;
+
+      /**
+       * Pushes where nothing holds the push back and `mayPublish` allows it, and names the
+       * remote's state. `heldBecause` is why this path must not push.
+       */
+      const publishOrReport = async (heldBecause: string | null): Promise<void> => {
+        const state = await readBranchState(unpushedQuery, deps.gitService);
+        const publish = heldBecause === null && mayPublish(state);
+        if (publish) await pushSessionBranch();
+        remoteState = describeUnpushed(unpushedQuery, state, publish, heldBecause);
+        if (remoteState) log.cli(remoteState.message);
+      };
 
       // Enhanced conflict detection and smart merge handling
       if (dryRun) {
@@ -611,6 +696,7 @@ export async function updateSessionImpl(
           );
         } else {
           log.cli("✅ No conflicts detected. Safe to proceed with update.");
+          await publishOrReport("this is a dry run");
           // Dry run made no commits, but a stash may have been created above —
           // restore it (or report it) rather than abandoning it on this return.
           return await finalize();
@@ -623,6 +709,14 @@ export async function updateSessionImpl(
 
       baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
 
+      // While the stash is held, the compile that the merge's git hook and the install's `prepare`
+      // script would start is left out: see `COMPILE_HELD_FOR_STASH_ENV`. Only in a checkout where
+      // the explicit compile after the restore starts a process; elsewhere it is skipped. When the
+      // update throws after git has merged, the error path below makes up for the one left out.
+      if (didStash && isMinskySourceCheckout(workdir)) {
+        heldEnv = { [COMPILE_HELD_FOR_STASH_ENV]: "1" };
+      }
+
       // Use smart session update for enhanced conflict handling (only if not forced).
       // Route through deps.gitService so tests can inject a fake implementation.
       if (!force) {
@@ -633,6 +727,7 @@ export async function updateSessionImpl(
           {
             skipIfAlreadyMerged,
             autoResolveConflicts: autoResolveDeleteConflicts,
+            ...(heldEnv ? { env: heldEnv } : {}),
           }
         );
 
@@ -642,6 +737,18 @@ export async function updateSessionImpl(
           if (updateResult.reason?.includes("already in base")) {
             log.cli("\n💡 Your session changes are already merged. Proceeding with PR creation...");
           }
+
+          // Nothing to merge is not nothing to publish (mt#6396): the branch may hold a merge or
+          // a commit that the remote lacks. A branch that still lacks some of the base branch, or
+          // whose comparison failed, is not pushed from here.
+          const divergence = updateResult.divergenceAnalysis?.divergenceType;
+          let notAhead: string | null = null;
+          if (divergence === "behind" || divergence === "diverged") {
+            notAhead = `the branch lacks commits of ${baseRef}`;
+          } else if (divergence !== "ahead" && divergence !== "none") {
+            notAhead = `it could not be compared with ${baseRef}`;
+          }
+          await publishOrReport(askedNotToPush ?? notAhead);
 
           // No merge happened, but a stash may exist — restore/report it.
           return await finalize();
@@ -786,7 +893,7 @@ export async function updateSessionImpl(
       merged = true;
       try {
         const refresh = deps.refreshDependencies ?? refreshDependenciesIfLockfileChanged;
-        await refresh(workdir, deps.gitService, preUpdateSha);
+        await refresh(workdir, deps.gitService, preUpdateSha, undefined, heldEnv);
       } catch (refreshError) {
         log.debug("Dependency-refresh check failed unexpectedly", {
           error: getLoggableErrorSummary(refreshError),
@@ -800,38 +907,7 @@ export async function updateSessionImpl(
         baseline && beforeRestore ? changedBetween(baseline, beforeRestore) : null;
 
       // Push changes if needed
-      if (!noPush) {
-        log.debug("Pushing changes to remote", { workdir, remote: remote || "origin" });
-        // mt#3205 (Gap 1): `deps.gitService.push()` is now bounded +
-        // remote-ref-confirming at its SOURCE — `GitService.push()` (git.ts)
-        // delegates to `pushWithConfirmation` internally (mt#3177's fix for
-        // `session_commit`/`git.push`), so this call inherits the bound
-        // automatically without bypassing the injected `gitService` (a
-        // prior version of this fix called `pushFromParamsWithConfirmation`
-        // directly here, which broke every test injecting a fake
-        // `gitService` — reverted). This path is reached BOTH directly from
-        // `session_update` AND, via STEP 6 of `session_pr_create` (which
-        // hardcodes `noPush: false`), on EVERY PR creation — making it the
-        // most-exercised unbounded push path in the codebase before this
-        // fix.
-        const pushOutcome = await deps.gitService.push(
-          { repoPath: workdir, remote: remote || "origin" },
-          {
-            ...(pushTimeoutMs !== undefined ? { pushTimeoutMs } : {}),
-            ...(deps.callSignal ? { callSignal: deps.callSignal } : {}),
-          }
-        );
-        if (!pushOutcome.pushed) {
-          const { pushState, pushDetail, pushError } = pushOutcome;
-          throw new MinskyError(
-            `Failed to push changes to remote during session update (pushState: ${pushState}). ` +
-              `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}`
-          );
-        }
-        log.debug("Changes pushed to remote", {
-          pushConfirmedVia: pushOutcome.pushConfirmedVia,
-        });
-      }
+      await publishOrReport(askedNotToPush);
 
       log.cli(`Session '${sessionId}' updated successfully`);
 
@@ -857,7 +933,12 @@ export async function updateSessionImpl(
       }
       // mt#6301: an error after the merge (a failed push) replaces the result, but the working tree
       // has moved: compile all the same, after the restore above, and say in the error what
-      // needs saying.
+      // needs saying. The error can also come right after git merged, before `merged` was set: the
+      // hook's compile was then left out and changed nothing, so it is made up for here.
+      if (!merged && !mergeInProgress && heldEnv && (await headMoved())) {
+        merged = true;
+        changedBeforeRestore = [];
+      }
       if (merged && !mergeInProgress && !compile) {
         compile = await compileAfterRestore();
         addCompileOutcomeToError(error, compile);
@@ -894,7 +975,7 @@ export async function checkPrBranchExists(
     // Check if branch exists locally
     const localBranchOutput = await gitService.execInRepository(
       currentDir,
-      `git show-ref --verify --quiet refs/heads/${prBranch} || echo "not-exists"`
+      `git show-ref --verify --quiet ${safeShellQuote(`refs/heads/${prBranch}`)} || echo "not-exists"`
     );
     const localBranchExists = localBranchOutput.trim() !== "not-exists";
 
@@ -905,7 +986,7 @@ export async function checkPrBranchExists(
     // Check if branch exists remotely
     const remoteBranchOutput = await gitService.execInRepository(
       currentDir,
-      `git ls-remote --heads origin ${prBranch}`
+      `git ls-remote --heads origin ${safeShellQuote(prBranch)}`
     );
     const remoteBranchExists = remoteBranchOutput.trim().length > 0;
 
@@ -1104,7 +1185,7 @@ export async function extractPrDescription(
     // Try to get from remote first
     const remoteBranchOutput = await gitService.execInRepository(
       currentDir,
-      `git ls-remote --heads origin ${prBranch}`
+      `git ls-remote --heads origin ${safeShellQuote(prBranch)}`
     );
     const remoteBranchExists = remoteBranchOutput.trim().length > 0;
 
@@ -1117,13 +1198,13 @@ export async function extractPrDescription(
       // Get the commit message from the remote branch's last commit
       commitMessage = await gitService.execInRepository(
         currentDir,
-        `git log -1 --pretty=format:%B origin/${prBranch}`
+        `git log -1 --pretty=format:%B ${safeShellQuote(`origin/${prBranch}`)}`
       );
     } else {
       // Check if branch exists locally
       const localBranchOutput = await gitService.execInRepository(
         currentDir,
-        `git show-ref --verify --quiet refs/heads/${prBranch} || echo "not-exists"`
+        `git show-ref --verify --quiet ${safeShellQuote(`refs/heads/${prBranch}`)} || echo "not-exists"`
       );
       const localBranchExists = localBranchOutput.trim() !== "not-exists";
 
@@ -1131,7 +1212,7 @@ export async function extractPrDescription(
         // Get the commit message from the local branch's last commit
         commitMessage = await gitService.execInRepository(
           currentDir,
-          `git log -1 --pretty=format:%B ${prBranch}`
+          `git log -1 --pretty=format:%B ${safeShellQuote(prBranch)}`
         );
       } else {
         return null;

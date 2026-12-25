@@ -91,6 +91,16 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     )
   ),
   entry(
+    "no-real-time-verdict",
+    { rules: ["testing-standards", "eslint-custom-rules"] },
+    custom(
+      "no-real-time-verdict",
+      "error",
+      "In *.test.* and *.spec.* files, errors on a lower bound on a count or an expected call after a fixed real wait, on a connection cut after one, and on real elapsed time limited to under a second",
+      "a short limit handed to the code under test, a wait in another file, and an exact claim after a fixed wait"
+    )
+  ),
+  entry(
     "testing-boundaries",
     { rules: ["testing-boundaries"] },
     custom(
@@ -323,6 +333,16 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
     )
   ),
   entry(
+    "direct-front-matter-import",
+    CUSTOM_RULE_DOC,
+    custom(
+      "no-direct-front-matter-import",
+      "error",
+      "Errors on an import of gray-matter outside the front-matter wrapper, which reads YAML only",
+      "a specifier built at run time; .mjs and .cjs files; packages that bring gray-matter in themselves"
+    )
+  ),
+  entry(
     "hand-rolled-command-params",
     CUSTOM_RULE_DOC,
     custom(
@@ -406,5 +426,9 @@ export const SET_ASIDE_LINT_RULES: SetAsideLintRule[] = [
   {
     eslintRuleId: "custom/require-subprocess-network-timeout",
     reason: "registered off until the existing violations are cleaned up (mt#3313)",
+  },
+  {
+    eslintRuleId: "custom/no-unquoted-git-argument",
+    reason: "on only in packages/domain/src, which no file-kind sample sits in (mt#6348)",
   },
 ];

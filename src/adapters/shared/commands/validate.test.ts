@@ -14,10 +14,13 @@ import {
   discoverStandaloneTypecheckProjects,
   resolveValidateWorkspace,
   buildSessionDirResolver,
+  registerValidateCommands,
   lintParams,
   typecheckParams,
+  type ValidateCommandDeps,
   type WorkspaceFs,
 } from "./validate";
+import type { CommandDefinition, CommandParameterMap } from "../command-registry";
 import { listTypecheckProjects } from "../../../utils/typecheck-projects";
 
 const ROOT = "/repo";
@@ -69,6 +72,8 @@ function wsPkg(name: string, typecheck?: string): string {
 const TSC = "tsc --noEmit";
 const TSCONFIG = JSON.stringify({ compilerOptions: { noEmit: true } });
 const REVIEWER = "services/reviewer";
+/** How a refusal of a `workspace` outside the named session reads. */
+const OUTSIDE_THE_SESSION = "outside the session";
 
 describe("discoverTypecheckWorkspaces", () => {
   test("includes only workspaces with their own typecheck script AND a tsconfig", async () => {
@@ -425,25 +430,174 @@ describe("discoverStandaloneTypecheckProjects", () => {
 
 describe("resolveValidateWorkspace", () => {
   const SESSION_DIR = "/state/sessions/abc/workdir";
+  /** Stands for the main checkout: the folder the server itself runs in. */
+  const MAIN_DIR = "/work/minsky";
+  const DOMAIN = "packages/domain";
+  /** The real path in a tree without links: every path is its own. */
+  const noSymlinks = (path: string): string => path;
 
   /** A resolveSessionDir spy that records its calls and returns a fixed session dir. */
-  function sessionResolver() {
+  function sessionResolver(sessionDir: string = SESSION_DIR) {
     const calls: Array<{ task?: string; sessionId?: string }> = [];
     const fn = async (q: { task?: string; sessionId?: string }): Promise<string> => {
       calls.push(q);
-      return SESSION_DIR;
+      return sessionDir;
     };
     return { fn, calls };
   }
 
-  test("explicit workspace wins over task/sessionId (resolver not called)", async () => {
+  // Updating test expectation: this test used to pass `task` and `sessionId` beside the
+  // workspace and expect the workspace back unchanged ("explicit workspace wins"). That
+  // precedence is the fault: beside a session the path was resolved against the server's own
+  // folder, so a worker got a result for the main checkout. A workspace ALONE is still
+  // returned as given; beside a session it is now a folder inside that session (below).
+  test("a workspace without task/sessionId is returned as given (resolver not called)", async () => {
     const r = sessionResolver();
-    const result = await resolveValidateWorkspace(
-      { workspace: "/explicit/path", task: "mt#1", sessionId: "sess-1" },
-      r.fn
+    expect(
+      await resolveValidateWorkspace({ workspace: "/explicit/path" }, r.fn, MAIN_DIR, noSymlinks)
+    ).toBe("/explicit/path");
+    expect(await resolveValidateWorkspace({ workspace: DOMAIN }, r.fn, MAIN_DIR, noSymlinks)).toBe(
+      DOMAIN
     );
-    expect(result).toBe("/explicit/path");
     expect(r.calls).toEqual([]);
+  });
+
+  describe("a workspace beside a session is a folder inside that session", () => {
+    /** The message of the refusal, or the path that was accepted instead. */
+    async function refusalOf(
+      params: { workspace: string; task?: string; sessionId?: string },
+      realpath: (path: string) => string = noSymlinks
+    ): Promise<string> {
+      const r = sessionResolver();
+      try {
+        return `accepted: ${await resolveValidateWorkspace(params, r.fn, MAIN_DIR, realpath)}`;
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    }
+
+    test("a relative workspace beside a sessionId resolves inside the session", async () => {
+      const r = sessionResolver();
+      const result = await resolveValidateWorkspace(
+        { workspace: DOMAIN, sessionId: "sess-1" },
+        r.fn,
+        MAIN_DIR,
+        noSymlinks
+      );
+      expect(result).toBe(`${SESSION_DIR}/${DOMAIN}`);
+      expect(r.calls).toEqual([{ task: undefined, sessionId: "sess-1" }]);
+    });
+
+    test("a relative workspace beside a task resolves inside the session", async () => {
+      const r = sessionResolver();
+      const result = await resolveValidateWorkspace(
+        { workspace: REVIEWER, task: "mt#1" },
+        r.fn,
+        MAIN_DIR,
+        noSymlinks
+      );
+      expect(result).toBe(`${SESSION_DIR}/${REVIEWER}`);
+      expect(r.calls).toEqual([{ task: "mt#1", sessionId: undefined }]);
+    });
+
+    test("`.` and the session folder's own absolute path both name the session folder", async () => {
+      const r = sessionResolver();
+      for (const workspace of [".", SESSION_DIR, `${SESSION_DIR}/`]) {
+        expect(
+          await resolveValidateWorkspace({ workspace, task: "mt#1" }, r.fn, MAIN_DIR, noSymlinks)
+        ).toBe(SESSION_DIR);
+      }
+    });
+
+    test("an absolute workspace inside the session is accepted", async () => {
+      const r = sessionResolver();
+      expect(
+        await resolveValidateWorkspace(
+          { workspace: `${SESSION_DIR}/${DOMAIN}`, sessionId: "sess-1" },
+          r.fn,
+          MAIN_DIR,
+          noSymlinks
+        )
+      ).toBe(`${SESSION_DIR}/${DOMAIN}`);
+    });
+
+    test("a `..` that stays inside the session is accepted, normalized", async () => {
+      const r = sessionResolver();
+      expect(
+        await resolveValidateWorkspace(
+          { workspace: `${DOMAIN}/../shared`, sessionId: "sess-1" },
+          r.fn,
+          MAIN_DIR,
+          noSymlinks
+        )
+      ).toBe(`${SESSION_DIR}/packages/shared`);
+    });
+
+    test("an absolute workspace in the main checkout is refused, and the message says why", async () => {
+      const message = await refusalOf({ workspace: `${MAIN_DIR}/${DOMAIN}`, sessionId: "sess-1" });
+      expect(message).toContain(OUTSIDE_THE_SESSION);
+      expect(message).toContain("sessionId='sess-1'");
+      expect(message).toContain(`${MAIN_DIR}/${DOMAIN}`);
+      expect(message).toContain(SESSION_DIR);
+    });
+
+    test("a relative workspace that climbs out of the session with `..` is refused", async () => {
+      const message = await refusalOf({
+        workspace: `../../../../work/minsky/${DOMAIN}`,
+        task: "mt#1",
+      });
+      expect(message).toContain(OUTSIDE_THE_SESSION);
+      expect(message).toContain("task='mt#1'");
+    });
+
+    test("a `..` hidden behind a folder name is refused as well", async () => {
+      expect(await refusalOf({ workspace: "packages/../../other", task: "mt#1" })).toContain(
+        OUTSIDE_THE_SESSION
+      );
+    });
+
+    // The comparison is of path segments. Compared as text, `<session>-copy` starts with
+    // `<session>` and would pass.
+    test("a sibling folder whose name starts with the session folder's name is refused", async () => {
+      expect(
+        await refusalOf({ workspace: `${SESSION_DIR}-copy/${DOMAIN}`, sessionId: "sess-1" })
+      ).toContain(OUTSIDE_THE_SESSION);
+    });
+
+    test("a link inside the session that leads out of it is refused", async () => {
+      const leadsOut = (path: string): string =>
+        path.startsWith(`${SESSION_DIR}/vendor`)
+          ? path.replace(`${SESSION_DIR}/vendor`, MAIN_DIR)
+          : path;
+      expect(
+        await refusalOf({ workspace: `vendor/${DOMAIN}`, sessionId: "sess-1" }, leadsOut)
+      ).toContain(OUTSIDE_THE_SESSION);
+    });
+
+    // macOS: `/tmp` is a link to `/private/tmp`. The provider may name the session folder one
+    // way and the caller the other; both are the same folder.
+    test("the session folder and the workspace may be spelled through different links", async () => {
+      const viaTmp = "/tmp/sessions/abc";
+      const tmpIsALink = (path: string): string =>
+        path.startsWith("/tmp/") ? `/private${path}` : path;
+      const r = sessionResolver(viaTmp);
+      expect(
+        await resolveValidateWorkspace(
+          { workspace: `/private${viaTmp}/${DOMAIN}`, sessionId: "sess-1" },
+          r.fn,
+          MAIN_DIR,
+          tmpIsALink
+        )
+      ).toBe(`${viaTmp}/${DOMAIN}`);
+      expect(
+        await resolveValidateWorkspace(
+          { workspace: DOMAIN, sessionId: "sess-1" },
+          r.fn,
+          MAIN_DIR,
+          tmpIsALink
+        )
+      ).toBe(`${viaTmp}/${DOMAIN}`);
+    });
   });
 
   test("task resolves via the injected resolver when no workspace given", async () => {
@@ -486,6 +640,184 @@ describe("validate param sets — no workspace defaultValue (mt#2336 routing reg
 
   test("typecheck workspace param has no defaultValue", () => {
     expect("defaultValue" in typecheckParams.workspace).toBe(false);
+  });
+});
+
+describe("validate.lint and validate.typecheck — the folder each one checks", () => {
+  /** Stands for the main checkout: the folder the server itself runs in. */
+  const MAIN = "/work/minsky";
+  const SESSION = "/state/minsky/sessions/sess-1";
+  const DOMAIN = "packages/domain";
+
+  /**
+   * A container whose `sessionDeps` resolve `task: "mt#1"` and `sessionId: "sess-1"` to
+   * `SESSION`: the lookups `buildSessionDirResolver` makes, and nothing else.
+   */
+  function fakeContainer(): Parameters<typeof registerValidateCommands>[0] {
+    const record = { sessionId: "sess-1", taskId: "mt#1" };
+    const sessionProvider = {
+      async getSessionByTaskId(taskId: string) {
+        return taskId === "mt#1" ? record : null;
+      },
+      async listSessions() {
+        return [record];
+      },
+      async getSession(id: string) {
+        return id === "sess-1" ? record : null;
+      },
+      async getSessionWorkdir(id: string) {
+        if (id !== "sess-1") throw new Error(`no such session ${id}`);
+        return SESSION;
+      },
+    };
+    return {
+      has: (key: string) => key === "sessionDeps",
+      get: () => ({ sessionProvider }),
+    } as unknown as Parameters<typeof registerValidateCommands>[0];
+  }
+
+  interface ValidateResult {
+    validatedWorkspace: string;
+    status: "pass" | "fail";
+  }
+
+  /**
+   * Both commands, registered into a registry of the test's own, with every process they would
+   * start replaced by a fake that records the folder it was started in. The tree has no links.
+   */
+  function commandsOver(container?: Parameters<typeof registerValidateCommands>[0]) {
+    const ran = {
+      eslintIn: [] as string[],
+      typecheckIn: [] as Array<{ cwd: string; label: string }>,
+    };
+    const deps: ValidateCommandDeps = {
+      cwd: () => MAIN,
+      realpath: (path) => path,
+      runEslint: async (cwd) => {
+        ran.eslintIn.push(cwd);
+        return { stdout: "[]", stderr: "", exitCode: 0 };
+      },
+      resolveTsgoBinary: (root) => ({
+        kind: "resolved",
+        binaryPath: "/fake/bin/tsgo",
+        installRoot: root,
+      }),
+      readTsgoVersion: async () => "0.0.0-fake",
+      readPinnedTsgoVersion: () => null,
+      listTypecheckProjects: async () => ({ projects: [{ label: "." }], skipped: [] }),
+      runTypecheckTarget: async (cwd, label) => {
+        ran.typecheckIn.push({ cwd, label });
+        return [];
+      },
+      machinePlaces: () => undefined,
+    };
+    const registered = new Map<string, CommandDefinition<CommandParameterMap>>();
+    registerValidateCommands(container, deps, {
+      registerCommand: (cmd) => {
+        registered.set(cmd.id, cmd as unknown as CommandDefinition<CommandParameterMap>);
+      },
+    });
+    const run =
+      (id: string) =>
+      (params: Record<string, unknown>): Promise<ValidateResult> => {
+        const command = registered.get(id);
+        if (!command) throw new Error(`${id} was not registered`);
+        return command.execute(params, { interface: "test" } as never) as Promise<ValidateResult>;
+      };
+    return { lint: run("validate.lint"), typecheck: run("validate.typecheck"), ran };
+  }
+
+  describe.each([
+    ["sessionId", { sessionId: "sess-1" }],
+    ["task", { task: "mt#1" }],
+  ])("beside %s", (_name, session) => {
+    test("typecheck: a relative workspace is checked inside the session", async () => {
+      const { typecheck, ran } = commandsOver(fakeContainer());
+      const result = await typecheck({ ...session, workspace: DOMAIN });
+      expect(result.validatedWorkspace).toBe(`${SESSION}/${DOMAIN}`);
+      expect(ran.typecheckIn).toEqual([{ cwd: `${SESSION}/${DOMAIN}`, label: DOMAIN }]);
+    });
+
+    test("lint: a relative workspace is checked inside the session", async () => {
+      const { lint, ran } = commandsOver(fakeContainer());
+      const result = await lint({ ...session, workspace: DOMAIN });
+      expect(result.validatedWorkspace).toBe(`${SESSION}/${DOMAIN}`);
+      expect(ran.eslintIn).toEqual([`${SESSION}/${DOMAIN}`]);
+    });
+
+    test("typecheck: without workspace the whole session is checked", async () => {
+      const { typecheck, ran } = commandsOver(fakeContainer());
+      const result = await typecheck({ ...session });
+      expect(result.validatedWorkspace).toBe(SESSION);
+      expect(ran.typecheckIn).toEqual([{ cwd: SESSION, label: "." }]);
+    });
+
+    test("lint: without workspace the whole session is checked", async () => {
+      const { lint, ran } = commandsOver(fakeContainer());
+      const result = await lint({ ...session });
+      expect(result.validatedWorkspace).toBe(SESSION);
+      expect(ran.eslintIn).toEqual([SESSION]);
+    });
+
+    test("typecheck: an absolute path into the main checkout is refused, and no checker runs", async () => {
+      const { typecheck, ran } = commandsOver(fakeContainer());
+      await expect(typecheck({ ...session, workspace: `${MAIN}/${DOMAIN}` })).rejects.toThrow(
+        OUTSIDE_THE_SESSION
+      );
+      expect(ran.typecheckIn).toEqual([]);
+    });
+
+    test("lint: an absolute path into the main checkout is refused, and eslint does not run", async () => {
+      const { lint, ran } = commandsOver(fakeContainer());
+      await expect(lint({ ...session, workspace: `${MAIN}/${DOMAIN}` })).rejects.toThrow(
+        OUTSIDE_THE_SESSION
+      );
+      expect(ran.eslintIn).toEqual([]);
+    });
+
+    test("a path that climbs out of the session with `..` is refused by both", async () => {
+      const { lint, typecheck, ran } = commandsOver(fakeContainer());
+      const climbsOut = `../../../../work/minsky/${DOMAIN}`;
+      await expect(typecheck({ ...session, workspace: climbsOut })).rejects.toThrow(
+        OUTSIDE_THE_SESSION
+      );
+      await expect(lint({ ...session, workspace: climbsOut })).rejects.toThrow(OUTSIDE_THE_SESSION);
+      expect(ran).toEqual({ eslintIn: [], typecheckIn: [] });
+    });
+  });
+
+  describe("without task or sessionId, as before", () => {
+    test("typecheck: a relative workspace is taken from the server's own folder", async () => {
+      const { typecheck, ran } = commandsOver(fakeContainer());
+      const result = await typecheck({ workspace: DOMAIN });
+      expect(result.validatedWorkspace).toBe(`${MAIN}/${DOMAIN}`);
+      expect(ran.typecheckIn).toEqual([{ cwd: `${MAIN}/${DOMAIN}`, label: DOMAIN }]);
+    });
+
+    // eslint is started with the path as given, so a relative one is relative to the folder
+    // the server runs in.
+    test("lint: a workspace is handed to eslint as given", async () => {
+      const { lint, ran } = commandsOver(fakeContainer());
+      const result = await lint({ workspace: DOMAIN });
+      expect(result.validatedWorkspace).toBe(DOMAIN);
+      expect(ran.eslintIn).toEqual([DOMAIN]);
+    });
+
+    test("with no routing argument both check the server's own folder", async () => {
+      const { lint, typecheck, ran } = commandsOver();
+      expect((await typecheck({})).validatedWorkspace).toBe(MAIN);
+      expect((await lint({})).validatedWorkspace).toBe(MAIN);
+      expect(ran).toEqual({ eslintIn: [MAIN], typecheckIn: [{ cwd: MAIN, label: "." }] });
+    });
+  });
+
+  test.each([
+    ["validate.lint", lintParams.workspace.description],
+    ["validate.typecheck", typecheckParams.workspace.description],
+  ])("%s says what `workspace` means beside a session", (_id, description) => {
+    expect(description).toContain("it names a folder inside that session");
+    expect(description).toContain("a relative path is taken from the session folder");
+    expect(description).toContain("a path that leads outside the session is refused");
   });
 });
 

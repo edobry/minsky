@@ -17,6 +17,7 @@ import {
   type CommandParameterMap,
 } from "../command-registry";
 import { performSetup } from "@minsky/domain/setup";
+import { generateDeclaredOutputs } from "@minsky/domain/init/generated-outputs";
 import { ensureLocalDaemonForSetup } from "../../../mcp/setup/ensure-local-daemon-for-setup";
 import { applyHarnessSettings } from "@minsky/domain/setup/harness-settings";
 import {
@@ -297,16 +298,20 @@ const setupParams = composeParams(
 export interface SetupCommandDeps {
   performSetup?: typeof performSetup;
   runInteractiveSetupDb?: typeof runInteractiveSetupDb;
+  generateDeclaredOutputs?: typeof generateDeclaredOutputs;
 }
 
 export function registerSetupCommands(deps: SetupCommandDeps = {}) {
+  const generateDeclaredOutputsFn = deps.generateDeclaredOutputs ?? generateDeclaredOutputs;
   const performSetupFn = deps.performSetup ?? performSetup;
   const runInteractiveSetupDbFn = deps.runInteractiveSetupDb ?? runInteractiveSetupDb;
 
   // When called with explicit deps (i.e., from tests), allow overwrite so each test
   // re-registers cleanly. Production calls pass no deps and register exactly once.
   const allowOverwrite =
-    deps.performSetup !== undefined || deps.runInteractiveSetupDb !== undefined;
+    deps.performSetup !== undefined ||
+    deps.runInteractiveSetupDb !== undefined ||
+    deps.generateDeclaredOutputs !== undefined;
 
   sharedCommandRegistry.registerCommand(
     defineCommand({
@@ -438,13 +443,25 @@ export function registerSetupCommands(deps: SetupCommandDeps = {}) {
           const coverageMessage = await checkGitHubAppCoverageMessage(repoPath);
           const coverageSuffix = coverageMessage ? `\n${coverageMessage}` : "";
 
+          // Generate the files the project declares, and say which files are whose. Last, so
+          // that a failed compile does not keep the rest of the setup from being done; it
+          // still fails the command, with what failed, why, and the command to run.
+          const generated = await generateDeclaredOutputsFn(repoPath);
+          const generatedSuffix =
+            generated.lines.length > 0 ? `\n${generated.lines.join("\n")}` : "";
+
           return {
-            success: result.success,
-            message: result.message + agentSettingsSuffix + dbSuffix + coverageSuffix,
+            success: result.success && generated.compile.status !== "failed",
+            message:
+              result.message + agentSettingsSuffix + dbSuffix + coverageSuffix + generatedSuffix,
             localConfigPath: result.localConfigPath,
             harnessConfigPath: result.harnessConfigPath,
             client: result.client,
             dbConnection: result.dbConnection,
+            compile: generated.compile,
+            ownFiles: generated.fileOwnership?.ownFiles ?? [],
+            generatedFiles: generated.fileOwnership?.generatedFiles ?? [],
+            trackedGenerated: generated.fileOwnership?.trackedGenerated ?? null,
           };
         } catch (error: unknown) {
           throw error instanceof ValidationError

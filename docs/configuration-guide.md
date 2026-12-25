@@ -303,16 +303,29 @@ reported with the command to run by hand, `bun run src/cli.ts compile`: in CI (`
 step, elsewhere the install or the git operation still finishes. Git operations run with `HUSKY=0`
 skip these hooks. The code is `src/hooks/compile-after-move.ts`.
 
+In a checkout with no packages installed, meaning no `node_modules` folder there or above it,
+nothing is compiled. This covers a new worktree or clone before its first `bun install`. The git
+hooks and the session operations say to run `bun install` and carry on, in CI too, and the install
+compiles. Until then the generated files are the ones the checkout holds: a session operation says
+so more strongly where sources under `.minsky/` have uncommitted changes. `compile` and
+`rules compile` typed there stop with the same message and exit with an error. The reason: without an install, Bun fetches packages from
+the network while it runs, and the versions it takes need not be the ones `bun.lock` gives, so the
+compile could write different text.
+
 Minsky also runs the compile itself in a task workspace of the Minsky repository, without relying
 on those hooks:
 
 - `session_start` compiles after it installed the dependencies.
 - `session_update` compiles once after it merged, after a dependency install that the merge made
-  necessary and after it put back the uncommitted changes it had stashed, so that the compile
-  can never keep those changes from coming back. When the merge has conflicts it compiles before
-  it reports them, because git runs no hook after such a merge.
-- `session_commit` compiles after a commit that finishes a merge. An ordinary commit does not
-  compile.
+  necessary and after it put back the uncommitted changes it had stashed, so that this compile
+  does not keep those changes from coming back. While it holds them, the compile that the merge's
+  git hook and the install's `prepare` script would start is left out, for the same reason: the
+  update sets `COMPILE_AFTER_MOVE_HELD_FOR_STASH` for them. When the merge has conflicts it
+  compiles before it reports them, because git runs no hook after such a merge.
+- `session_commit` compiles after a commit that finishes a merge. It also compiles when the branch
+  still holds a merge commit that was not pushed, for example because a check refused it: the
+  retry then reports the outcome that the first call could only put in its error. Any other
+  commit does not compile.
 
 Each of these results has a `compile` field. `compiled` lists in `changedFiles` the files that
 generating changed during the operation, whether this compile changed them or one that the
@@ -330,13 +343,28 @@ still runs, and the warning or the changed files are added to that error's messa
 
 It is the same call as in the hooks (`packages/domain/src/compile/run-checkout-compile.ts`): the
 workspace's own command line, as a separate process, here without blocking the server while it
-runs. One compile is stopped after 60 seconds. Not handled yet: a merge that is finished by
-another command than `session_commit` gets no compile from Minsky.
+runs. One compile is stopped after 60 seconds.
+
+Not handled yet:
+
+- A merge that is finished by another command than `session_commit` gets no compile from Minsky.
+- `session_update` pushes before it puts stashed changes back and compiles. With uncommitted
+  changes, the tests that run before the push therefore see the generated files as the merge left
+  them, not generated again. Where the merged files do not match their sources, a test that
+  compares the two can refuse the push. The update then ends in an error, after it has put the
+  changes back and compiled. Commit the generated files with `session_commit`, which also pushes the merge.
+- Stashed changes can still stay parked over a generated file in two cases. A merge that brings
+  changes under `src/` or `packages/` starts a build in the background, and that build writes
+  `.claude/hooks` and `.claude/skills`. And after a merge with conflicts, or a merge commit that a
+  check refused, the compile runs before the stash is back. Nothing is lost: the changes stay in
+  the stash. To get them back, run `git checkout -- <file>` for each generated file that git names,
+  then `git stash pop`.
 
 `session_pr_create` runs an update inside itself, and the prepared Claude handoff
 (`tasks_prepare-claude-handoff`) starts a workspace inside itself. Their results carry the same
 `compile` field, with the same warning or the same `skipped`. The pull request is created and the
-handoff is prepared also when the compile failed. When creating the pull request itself fails
+handoff is prepared also when the compile failed. The field is there as well when the update ended
+in an "already in base" error and the pull request is created all the same. When creating the pull request itself fails
 after that, the warning is added to the error's message. The handoff repeats the warning of a failed
 compile, and of one that left a source out, in its `notes`. A handoff that reuses a workspace starts nothing and has no `compile` field.
 
@@ -372,6 +400,19 @@ hooks that are not installed) and a move whose hook compile failed.
 Not handled yet: a move made while no server was running (the next server takes the new commit
 as its start and compiles nothing); a move after which no tool call arrives; a checkout other
 than the one the server runs from; a source file edited without a new commit.
+
+Known limits of the server's compile:
+
+- When the checkout moves a second time while a restart already waits for the running tool calls,
+  the compile for that second move can be cut off by the restart. Nothing then reports how it
+  ended, and the next server does not compile that commit again. If the generated files look out of
+  date after a restart, run `bun run src/cli.ts compile`.
+- A pull made by hand has no time limit on the install its hook runs. When that install takes
+  longer than the 17 seconds before the second attempt, the server can warn of a failed compile
+  although the hook's own compile succeeds a moment later. Run the command in the warning once: if
+  it works, the warning was false.
+- The compile overwrites generated files, also one that was edited by hand in the checkout and not
+  committed. The git hooks do the same. Edit the source under `.minsky/` instead.
 
 ### What reads a generated folder that is not there
 
@@ -472,17 +513,22 @@ points write them, and which one you use depends on who is asking.
 minsky config credentials add <provider>     # masked interactive prompt
 ```
 
-Omit `--token` on the CLI to get the masked prompt. The cockpit's Settings → Credentials page is the
-same operation with a form.
+The command takes the key only at that prompt: there is no option or parameter for it, because a
+value passed that way lands in shell history or in an agent's transcript. It works only in a
+terminal, and exits non-zero when the prompt is refused or the key fails its check. The cockpit's
+Settings → Credentials page is the same operation with a form.
 
-**Do not call `config.credentials.add` over MCP to acquire a credential.** Its `token` parameter
-exists for the scripted path, so an agent passing a value there writes the secret into its own
-tool-call input — which is the transcript. The masking is a CLI-only property.
+`config credentials remove <provider>` also unsets the other settings that supply the same key, such
+as `apiKeyFile`, and names them. It does not delete a key file. It also does not delete the backups
+of the configuration file (`config.yaml.backup*`, beside it): they hold earlier versions and can
+still hold the removed value, so the command names them for you to delete if no copy should remain.
+The cockpit's removal says the same. Adding a key over an existing one, in the terminal or in the
+cockpit, likewise names the backup that still holds the previous key.
 
 ### An agent that needs a credential it cannot read
 
 ```bash
-minsky credentials request --provider <id> --reason "<why this is needed now>" \
+minsky config credentials request <provider> --reason "<why this is needed now>" \
   [--parent-task-id mt#NNNN]
 ```
 
@@ -497,7 +543,7 @@ satisfy is the failure mode this avoids.
 ### Checking a filed request
 
 ```bash
-minsky credentials request-status --request-id <id>
+minsky config credentials request-status <request-id>
 ```
 
 Returns one of:

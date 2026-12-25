@@ -8,10 +8,8 @@
  * substitutes for the other.
  *
  * **This command's input schema has no field that can carry a value, and that is
- * load-bearing rather than incidental.** `config.credentials.add` takes a
- * `token` parameter for its scripted path, so an agent calling THAT over MCP
- * writes the secret into its own tool-call input — which is the transcript. This
- * command is deliberately not a wrapper over it: the value travels
+ * load-bearing rather than incidental.** A value an agent passes to a tool is in
+ * its tool-call input, which is the transcript. The value here travels
  * browser → cockpit server → `~/.config/minsky/config.yaml` and never passes
  * through the MCP boundary at all.
  *
@@ -41,6 +39,7 @@ import type { ParentTaskGateDeps } from "@minsky/domain/credentials/parent-task-
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { createAskWithFormLint, requireAskRepository } from "../asks";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { checkForUnmaskedCredentials } from "@minsky/domain/security/credential-shape-check";
 
 /**
  * The narrowest slice of the task service the parent-task gate needs (mt#4486).
@@ -81,11 +80,14 @@ const REGISTRY_PATH = "packages/domain/src/credentials/providers/index.ts";
  * singleton so the ask repository resolves the same way every other ask-writing
  * command resolves it.
  */
-export function createCredentialRequestRegistration(container?: AppContainerInterface) {
+export function createCredentialRequestRegistration(
+  container?: AppContainerInterface,
+  askRepository: typeof requireAskRepository = requireAskRepository
+) {
   return defineCommand({
     id: "credentials.request",
     category: CommandCategory.CONFIG,
-    name: "credentials.request",
+    name: "request",
     description:
       "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; " +
       "resolves when the credential is present. Never accepts or returns the value. " +
@@ -130,7 +132,15 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
         );
       }
 
-      const repo = await requireAskRepository(container, "credentials.request");
+      // Before anything stores it. The message quotes nothing from the reason.
+      if (checkForUnmaskedCredentials(params.reason).hasUnmaskedCredential) {
+        throw new Error(
+          "credentials.request: the reason looks like it holds a credential, so no request was " +
+            "filed. Describe in words why the credential is needed, with no key or part of one."
+        );
+      }
+
+      const repo = await askRepository(container, "credentials.request");
 
       // Peek at the parent BEFORE building the draft, because the entry status
       // has to be embedded in the payload the ask is created with — by release
@@ -325,7 +335,7 @@ export function createCredentialRequestStatusRegistration(container?: AppContain
   return defineCommand({
     id: "credentials.request-status",
     category: CommandCategory.CONFIG,
-    name: "credentials.request-status",
+    name: "request-status",
     description:
       "Check a credential request filed with credentials.request. Returns pending / satisfied / " +
       "declined / unanswered plus a status line. Never returns the credential. " +

@@ -41,6 +41,8 @@ import {
   type AskActionInFlight,
   type AsksListResponse,
   composeResolvePayload,
+  composeWordsPayload,
+  WORDS_ANSWER,
 } from "../widgets/AskDetail";
 import { isTerminal } from "@minsky/domain/ask/state-machine";
 import { TerminalAskNotice } from "../components/TerminalAskNotice";
@@ -152,9 +154,12 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
       target,
       optionLetter,
       resolvedIn = "inbox",
+      words,
     }: {
       target: AskItem;
       optionLetter: string;
+      /** Set for an answer in words; `optionLetter` is then {@link WORDS_ANSWER}. */
+      words?: string;
       /** Which surface the operator acted from. Defaults to the detail page's
        * own option buttons; the mt#3368 thread confirm passes its own value, so
        * the payload the proposal card SHOWS is the payload actually sent. The
@@ -164,7 +169,12 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
     }) => {
       // Shared payload composition (mt#2882 R3) — one contract definition in
       // AskDetail serves both the inline inbox actions and this detail page.
-      await resolveAsk(target.id, composeResolvePayload(target, optionLetter, resolvedIn));
+      await resolveAsk(
+        target.id,
+        words === undefined
+          ? composeResolvePayload(target, optionLetter, resolvedIn)
+          : composeWordsPayload(words, resolvedIn)
+      );
     },
     onSuccess: settle,
     onError: onFailure,
@@ -173,6 +183,10 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
 
   function sendAnswer(target: AskItem, optionLetter: string, resolvedIn?: string): void {
     sendOnce(() => resolveMutation.mutate({ target, optionLetter, resolvedIn }));
+  }
+
+  function sendWords(target: AskItem, words: string): void {
+    sendOnce(() => resolveMutation.mutate({ target, optionLetter: WORDS_ANSWER, words }));
   }
 
   /**
@@ -255,6 +269,7 @@ function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) 
         <AskDetail
           ask={ask}
           onResolve={(target, optionLetter) => sendAnswer(target, optionLetter)}
+          onAnswerInWords={sendWords}
           acting={acting}
           actionError={actionError}
           onClose={() => navigate("/asks")}

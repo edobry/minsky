@@ -167,16 +167,21 @@ export interface ResetUsesInput {
   readonly readings: readonly WeekReading[];
   /** Shared points one Fable point uses, from a Fable reading. */
   readonly share: number | null;
+  /**
+   * Only falls whose earlier reading was taken before this time are reported; absent = all. For a
+   * grant that has run out since: a fall after its expiry cannot be its use.
+   */
+  readonly fallBefore?: number;
 }
 
 /** The probable uses since each grant's confirmation, oldest first. */
 export function resetUsesSeen(input: ResetUsesInput): ResetUse[] {
-  const { counting, recorded, share } = input;
+  const { counting, recorded, share, fallBefore = Infinity } = input;
   const uses: ResetUse[] = [];
   const steps = completeReadings(input.readings, input.now);
   steps.forEach((b, i) => {
     const a = steps[i - 1];
-    if (a === undefined || !fell(a, b)) return;
+    if (a === undefined || a.at >= fallBefore || !fell(a, b)) return;
     const look = lookOf(a, b, share);
     const confirmedSince = counting.filter((g) => g.confirmedShownAt > a.at);
     // Recording a use makes a new version. One confirmed after a fall that fits both kinds is
@@ -205,4 +210,70 @@ export function resetUsesSeen(input: ResetUsesInput): ResetUse[] {
     });
   });
   return uses;
+}
+
+/** A recorded reset by its own terms, whatever became of its record since. */
+export interface ResetRecord {
+  readonly id: string;
+  readonly kind: ResetKind;
+  /** The earliest instant any version of its record says the reset existed. */
+  readonly since: number;
+  readonly expiresAt: number;
+  /** When its record was withdrawn; null while it stands. */
+  readonly withdrawnAt: number | null;
+}
+
+/** A fall of the week before its renewal, as the readings show it, whatever is recorded. */
+export interface WeekFall extends Omit<ResetUse, "kind"> {
+  /** Where the shared week ended tells it, else the record does; null when neither does. */
+  readonly kind: ResetKind | null;
+}
+
+export interface WeekFallsInput {
+  readonly now: number;
+  /** Every recorded reset, whatever its status, the one to charge first in front. */
+  readonly recorded: readonly ResetRecord[];
+  /** Weekly readings, in any order. */
+  readonly readings: readonly WeekReading[];
+  /** Shared points one Fable point uses, from a Fable reading. */
+  readonly share: number | null;
+}
+
+/**
+ * Every fall before a renewal in these readings, oldest first: the history the pace read shows.
+ *
+ * `resetUsesSeen` answers what `capacity recommend` asks, which uses are still to be recorded, so
+ * it leaves out a fall once its reset was confirmed again, withdrawn or never counted. This one
+ * leaves out nothing (mt#6392). A fall is charged to a recorded reset of its kind that existed by
+ * then, had not run out and had not been withdrawn before it, whatever the record's status is
+ * now; `id` is null when there is none.
+ */
+export function weekFallsSeen(input: WeekFallsInput): WeekFall[] {
+  const { recorded, share } = input;
+  const steps = completeReadings(input.readings, input.now);
+  return steps.flatMap((b, i): WeekFall[] => {
+    const a = steps[i - 1];
+    if (a === undefined || !fell(a, b)) return [];
+    const look = lookOf(a, b, share);
+    const record = recorded.find(
+      (r) =>
+        (look === null || r.kind === look) &&
+        r.since < b.at &&
+        a.at < r.expiresAt &&
+        (r.withdrawnAt === null || a.at < r.withdrawnAt)
+    );
+    const kind = look ?? record?.kind ?? null;
+    const expected = kind === null ? null : backFrom(a, kind, share);
+    return [
+      {
+        id: record?.id ?? null,
+        kind,
+        seenAt: b.at,
+        fablePercent: { before: a.fable.used, after: b.fable.used },
+        sharedPercent: { before: a.shared.used, after: b.shared.used },
+        expectedPointsBack: expected === null ? null : show(expected),
+        observedPointsBack: show(a.shared.used - b.shared.used),
+      },
+    ];
+  });
 }

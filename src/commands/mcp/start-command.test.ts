@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import type { spawn } from "child_process";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/core";
 
@@ -1870,25 +1871,6 @@ class ScriptedPersistenceProvider extends PersistenceProvider {
   }
 }
 
-/**
- * Poll `SubagentDispatchTracker.isWired()` until it reports `true` (or
- * `timeoutMs` elapses) instead of a fixed-duration sleep. Used to wait for a
- * `getInstance()`-triggered background retry to settle deterministically
- * rather than hoping a fixed sleep was long enough — a fixed sleep risks
- * flakiness on a contended CI runner or slower environment (mt#3044 R1
- * NON-BLOCKING).
- */
-async function waitForWired(timeoutMs = 1000, intervalMs = 5): Promise<void> {
-  // performance.now() (monotonic) rather than Date.now() (wall-clock) --
-  // also avoids custom/no-real-fs-in-tests' timestamp-uniqueness heuristic,
-  // which flags `Date.now()` inside a BinaryExpression (a false positive
-  // here — this is a deadline computation, not path/id uniqueness).
-  const deadline = performance.now() + timeoutMs;
-  while (!SubagentDispatchTracker.isWired() && performance.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-}
-
 /** Minimal AppContainerInterface fake binding only "persistence". */
 function makeContainer(
   persistence: PersistenceProvider
@@ -1901,7 +1883,12 @@ function makeContainer(
 }
 
 describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
+  // Every attempt races a time limit. The test moves the clock, so an attempt that is expected
+  // to succeed cannot lose on a slow machine: its first import alone took over a second in CI.
+  beforeEach(() => clock.useFakeTimers());
+
   afterEach(() => {
+    clock.useRealTimers();
     // Isolate tests from each other: back to the pristine "never attempted"
     // boot state, and clear any registered retry callback.
     SubagentDispatchTracker.resetUnwiredForTest();
@@ -1947,14 +1934,17 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // debug.systemInfo and session.generate_prompt use. This getInstance()
     // call is the ONLY thing that triggers the second attempt below; nothing
     // else calls wireSubagentDispatchTrackerWithRetry a second time.
-    SubagentDispatchTracker.registerWireAttempt(() =>
-      wireSubagentDispatchTrackerWithRetry(container)
-    );
+    const retries: Array<Promise<boolean>> = [];
+    SubagentDispatchTracker.registerWireAttempt(() => {
+      const retry = wireSubagentDispatchTrackerWithRetry(container);
+      retries.push(retry);
+      return retry;
+    });
     SubagentDispatchTracker.getInstance();
 
-    // Wait for the background retry (fire-and-forget from getInstance()) to
-    // settle -- polls isWired() rather than sleeping a fixed duration.
-    await waitForWired();
+    // getInstance() does not wait for the retry it starts, so the test waits for that very
+    // attempt, however long it takes.
+    expect(await Promise.all(retries)).toEqual([true]);
 
     expect(persistence.calls).toBe(2);
     expect(SubagentDispatchTracker.isWired()).toBe(true);
@@ -1986,21 +1976,25 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
   test("wireSubagentDispatchTrackerWithRetry: a hung getDatabaseConnection() resolves to false within the bound and frees the memo for the NEXT attempt", async () => {
     SubagentDispatchTracker.resetUnwiredForTest();
 
+    const connectionAsked = Promise.withResolvers<void>();
     const persistence = new ScriptedPersistenceProvider([
-      () => new Promise(() => {}), // never resolves — simulates a hung connection attempt
+      () => {
+        connectionAsked.resolve();
+        return new Promise(() => {}); // never resolves — simulates a hung connection attempt
+      },
       async () => ({}) as unknown, // healthy on the next attempt
     ]);
     const container = makeContainer(persistence) as AppContainerInterface;
 
-    const hungResult = await wireSubagentDispatchTrackerWithRetry(container, 20);
-    expect(hungResult).toBe(false);
+    const hung = wireSubagentDispatchTrackerWithRetry(container, 20);
+    await connectionAsked.promise;
+    await pass(20);
+    expect(await hung).toBe(false);
     expect(SubagentDispatchTracker.isWired()).toBe(false);
 
     // The memo is freed even though the hung attempt is still silently
     // running in the background — the NEXT call starts a fresh attempt
-    // instead of rejoining the permanently-stuck promise. No short bound here:
-    // this attempt is expected to succeed, and against a 20 ms timer it can
-    // lose on a slow machine. The default bound is cleared as soon as it wins.
+    // instead of rejoining the permanently-stuck promise.
     const retryResult = await wireSubagentDispatchTrackerWithRetry(container);
     expect(retryResult).toBe(true);
     expect(SubagentDispatchTracker.isWired()).toBe(true);
@@ -2016,17 +2010,25 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // bound doesn't cancel the underlying buildSubagentDispatchTracker
     // call, so it keeps running in the background and could, without the
     // guard, call setInstance a second time once it finally resolves.
-    let resolveStale: ((value: unknown) => void) | undefined;
+    const connectionAsked = Promise.withResolvers<void>();
+    const staleConnection = Promise.withResolvers<unknown>();
     const stalePersistence = new ScriptedPersistenceProvider([
-      () =>
-        new Promise((resolve) => {
-          resolveStale = resolve;
-        }),
+      () => {
+        connectionAsked.resolve();
+        return staleConnection.promise;
+      },
     ]);
     const staleContainer = makeContainer(stalePersistence) as AppContainerInterface;
 
-    const timedOut = await wireSubagentDispatchTrackerWithRetry(staleContainer, 20);
-    expect(timedOut).toBe(false);
+    let staleAttempt: Promise<boolean> | undefined;
+    const stale = wireSubagentDispatchTrackerWithRetry(
+      staleContainer,
+      20,
+      (container) => (staleAttempt = buildSubagentDispatchTracker(container))
+    );
+    await connectionAsked.promise;
+    await pass(20);
+    expect(await stale).toBe(false);
     expect(SubagentDispatchTracker.isWired()).toBe(false);
 
     // A second, independent (newer) attempt succeeds and wires the
@@ -2044,8 +2046,9 @@ describe("SubagentDispatchTracker singleton wiring retry (mt#3044)", () => {
     // Without the R1 BLOCKING #1 guard in buildSubagentDispatchTracker, this
     // would call setInstance again and silently replace the newer,
     // already-wired instance with a redundant one.
-    resolveStale?.({} as unknown);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    staleConnection.resolve({} as unknown);
+    // `true` says that it got as far as the guard: every earlier way out is `false`.
+    expect(await staleAttempt).toBe(true);
 
     expect(SubagentDispatchTracker.isWired()).toBe(true);
     expect(SubagentDispatchTracker.getInstance()).toBe(wiredAfterFreshAttempt);

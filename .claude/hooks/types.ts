@@ -256,6 +256,8 @@ export interface ExecInjection {
 export interface ExecOptions extends ExecInjection {
   cwd?: string;
   timeout?: number;
+  /** Return stdout as printed. Set it for output that is read by column, such as `status`. */
+  rawStdout?: boolean;
 }
 
 const realSpawnSync: SpawnSyncImpl = (cmd, options) => Bun.spawnSync(cmd, options);
@@ -289,7 +291,7 @@ function execInjection(options?: ExecInjection): ExecInjection {
  */
 function safeSpawnSync(
   cmd: string[],
-  options: { cwd?: string; timeout?: number; env?: SpawnEnv } & ExecInjection
+  options: { cwd?: string; timeout?: number; rawStdout?: boolean; env?: SpawnEnv } & ExecInjection
 ): ExecResult {
   const spawnSyncImpl = options.spawnSyncImpl ?? realSpawnSync;
   const onDegraded = options.onDegraded ?? ((message: string) => console.error(message));
@@ -309,9 +311,10 @@ function safeSpawnSync(
     // false`) for any of those other signals. `exitCode === null` alone is
     // the reliable "did not exit normally" signal.
     const timedOut = result.exitCode === null;
+    const stdout = result.stdout.toString();
     return {
       exitCode: result.exitCode ?? 1,
-      stdout: result.stdout.toString().trim(),
+      stdout: options.rawStdout ? stdout : stdout.trim(),
       stderr: result.stderr.toString().trim(),
       timedOut,
     };
@@ -326,8 +329,8 @@ function safeSpawnSync(
     onDegraded(
       `[hook-exec] DEGRADED: failed to spawn \`${cmd.join(" ")}\` — ${message}. ` +
         `Returning a synthetic failed result instead of crashing; any gate check ` +
-        `depending on this call will fail-open with that result (see the gate's own ` +
-        `fail-open warning, if any, for which check was skipped).`
+        `depending on this call gets that result, and the gate decides what follows ` +
+        `(see its own warning or refusal for which check did not run).`
     );
     return {
       exitCode: 127, // conventional shell "command not found" exit code
@@ -484,6 +487,7 @@ export function execSync(cmd: string[], options?: ExecOptions): ExecResult {
   return safeSpawnSync(resolveGitCommand(cmd), {
     cwd: options?.cwd,
     timeout: options?.timeout,
+    rawStdout: options?.rawStdout,
     ...execInjection(options),
   });
 }
@@ -528,6 +532,7 @@ export function execWithPath(cmd: string[], options?: ExecOptions): ExecResult {
     // FALLBACK, not a forced cap, and has been this helper's default since before this
     // refactor. `execSync` deliberately has no default — it is the plain wrapper.
     timeout: options?.timeout ?? 10000,
+    rawStdout: options?.rawStdout,
     env: {
       MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT: HOOK_MINSKY_CLI_PG_CONNECT_TIMEOUT_SEC,
       ...process.env,
@@ -549,8 +554,8 @@ asks_cancel asks_create asks_edit asks_get asks_list asks_reconcile asks_repair 
 asks_wait-for-response
 attention_report
 authorship_get authorship_recompute
-capacity_assess capacity_plans capacity_promotion capacity_promotions capacity_recommend
-capacity_wait
+capacity_assess capacity_pace capacity_pace-plan capacity_plans capacity_promotion
+capacity_promotions capacity_recommend capacity_reset-offers capacity_wait
 changeset_get changeset_info changeset_list changeset_search
 compile
 config_credentials_add config_credentials_list config_credentials_recheck config_credentials_remove
@@ -1581,7 +1586,7 @@ export function resolveGitDir(repoDir: string, fs: MergeDetectFs = DEFAULT_FS): 
  * consumer runs against a pseudo-root). Invalid candidates are skipped and
  * the walk continues upward.
  */
-function isRepoRootCandidate(dir: string, fs: MergeDetectFs): boolean {
+export function isRepoRootCandidate(dir: string, fs: MergeDetectFs = DEFAULT_FS): boolean {
   const dotGit = join(dir, ".git");
   if (!fs.existsSync(dotGit)) {
     return false;
@@ -1727,8 +1732,54 @@ export function collectStrings(toolInput: Record<string, unknown>): string[] {
   return out;
 }
 
-/** Tools whose `command` input is a shell command string. */
+/**
+ * Tools whose `command` input is a shell command string, as the transcript readers count them:
+ * their results hold what the command printed. A guard that decides BEFORE a command runs wants
+ * {@link SHELL_COMMAND_TOOL_NAMES} instead.
+ */
 export const COMMAND_TOOL_NAMES = ["Bash", "mcp__minsky__session_exec"] as const;
+
+/** The Claude app's terminal tool: it types `command` into a terminal tab. */
+export const TERMINAL_COMMAND_TOOL = "mcp__terminal__run_in_terminal";
+
+/** Claude Code's watcher: it runs `command`, or opens a socket (`ws`) and has no command. */
+export const MONITOR_TOOL = "Monitor";
+
+/**
+ * Every tool that can run a shell command line, each giving it in `tool_input.command` (mt#6357).
+ * A guard that reads a command registers for all of them; `command-tool-coverage.test.ts` fails on
+ * one that leaves any out. A new such tool is added here.
+ */
+export const SHELL_COMMAND_TOOL_NAMES = [
+  ...COMMAND_TOOL_NAMES,
+  TERMINAL_COMMAND_TOOL,
+  MONITOR_TOOL,
+] as const;
+
+export function runsShellCommand(toolName: string): boolean {
+  return (SHELL_COMMAND_TOOL_NAMES as readonly string[]).includes(toolName);
+}
+
+/**
+ * Whether the harness's folder says nothing about where this tool's command runs: a terminal tab
+ * stands where it was left, and `Monitor` is judged the same way. A guard must not allow, excuse
+ * or pick a repository from the harness's folder for these two.
+ */
+export function ignoresHarnessFolder(toolName: string): boolean {
+  return toolName === TERMINAL_COMMAND_TOOL || toolName === MONITOR_TOOL;
+}
+
+/**
+ * The folder a shell command starts in, or undefined when the call does not say. `Bash` runs
+ * where the harness's shell stands. The terminal tool says it only when it opens a tab in an
+ * absolute `cwd`. `session_exec` runs in a workspace.
+ */
+export function commandStartDirectory(input: ToolHookInput): string | undefined {
+  if (input.tool_name === "Bash") return input.cwd;
+  if (input.tool_name !== TERMINAL_COMMAND_TOOL) return undefined;
+  const cwd = input.tool_input?.["cwd"];
+  return typeof cwd === "string" && cwd.startsWith("/") ? cwd : undefined;
+}
 
 /** The line of `content` containing `token` (case-insensitive), capped at 200 chars; "" when absent. */
 export function excerptAround(content: string, token: string): string {

@@ -14,6 +14,7 @@ import {
 import type { StalenessDetector } from "./staleness-detector";
 import { watchHead, type CompileOnHeadMove } from "./compile-on-head-move";
 import { callLimitMs } from "./call-limits";
+import { ClaimWrites } from "./claim-writes";
 import type { RunningCall } from "./restart-wait";
 // mt#4938 PR #3615 R2 (CI): a VALUE import here (`createProdStateTouchRefresherForProvider`)
 // made this a static edge, so loading `server.ts` — deliberately kept SDK-light for cold-start
@@ -45,6 +46,7 @@ import {
   listedSchema,
   SCOPED_RULE_TOOL_NAMES,
   type ConnectorListing,
+  ASK_TOOLS_NEEDING_CALLER,
 } from "./connector-caller";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
@@ -361,9 +363,7 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   DISPATCH_RECOVER_TOOL_NAME,
   CALIBRATION_REVIEW_TOOL_NAME,
   ASKS_CREATE_TOOL_NAME,
-  "asks.list",
-  "asks.respond",
-  "asks.wait-for-response",
+  ...ASK_TOOLS_NEEDING_CALLER,
   CLAIMS_RELEASE_TOOL_NAME,
   WORK_PACKAGE_CLAIM_TOOL_NAME,
   WORK_PACKAGE_RELEASE_TOOL_NAME,
@@ -1756,18 +1756,16 @@ export class MinskyMCPServer {
               this.taskCreationLedger.record(createdSubject, agentId, Date.now());
             }
           }
-          this.writeTaskClaim(
-            request.params.arguments || {},
-            agentId,
-            tool.readsPresence,
-            tool.name,
-            isPreviewCall(request.params.arguments || {}, tool.inputSchema)
-          ).catch((err) => {
-            log.debug("presence claim write failed (non-blocking)", {
-              error: getLoggableErrorSummary(err),
-              tool: request.params.name,
-            });
-          });
+          this.claimWrites.follow(
+            this.writeTaskClaim(
+              request.params.arguments || {},
+              agentId,
+              tool.readsPresence,
+              tool.name,
+              isPreviewCall(request.params.arguments || {}, tool.inputSchema)
+            ),
+            request.params.name
+          );
 
           // mt#2284: Write session-grain runtime-attachment claim (fire-and-forget).
           // Session-SCOPED (unlike writeTaskClaim) — requires a resolvable session,
@@ -2290,6 +2288,9 @@ export class MinskyMCPServer {
   setPresenceClaimRepository(repo: PresenceClaimRepository): void {
     this.presenceClaimRepo = repo;
   }
+
+  /** What no caller of a tool waits for; a test does. */
+  readonly claimWrites = new ClaimWrites();
 
   /**
    * mt#2562: Write a task-grain presence claim for the current actor.

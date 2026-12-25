@@ -24,6 +24,7 @@ import {
   MINSKY_PACKAGE_NAME,
   NOT_A_MINSKY_CHECKOUT,
   compileCheckout,
+  compileOutcomeOfError,
   snapshotWorktree,
   type CheckoutCompileOutcome,
   type CompileCheckout,
@@ -37,8 +38,14 @@ import type { SessionStartParameters } from "../schemas";
 import { FakeTaskService } from "../tasks/fake-task-service";
 import type { WorkspaceUtilsInterface } from "../workspace";
 import { FakeSessionProvider } from "./fake-session-provider";
-import { MassDeletionGuardError, isMergeInProgress, sessionCommit } from "./session-commands";
-import { updateSessionImpl, type UpdateSessionDependencies } from "./session-update-operations";
+import { isMergeInProgress, sessionCommit } from "./session-commands";
+import { MassDeletionGuardError } from "./mass-deletion-gate";
+import {
+  refreshDependenciesIfLockfileChanged,
+  updateSessionImpl,
+  type DependencyInstallDeps,
+  type UpdateSessionDependencies,
+} from "./session-update-operations";
 import { startSessionImpl, type StartSessionDependencies } from "./start-session-operations";
 import type { SessionRecord } from "./types";
 
@@ -50,6 +57,12 @@ const COMPILE_ERROR = "made-up compile error";
 const REPO_URL = "https://example.com/made-up/repo.git";
 const CONFLICTED = "shared.txt";
 const STATUS = "status --porcelain";
+/** The output once main's change of the source is merged and compiled. */
+const GENERATED_FROM_MAIN = "generated from two\n";
+const PUSH_TASK = "push --quiet -u origin task";
+const COUNT_MERGES = "rev-list --count --merges HEAD";
+const MERGE_MESSAGE = "merge(mt#1): main into task";
+const USER_WORK = "uncommitted work\n";
 const COMPILED: CheckoutCompileOutcome = { status: "compiled", changedFiles: [] };
 const FAILED: CheckoutCompileOutcome = {
   status: "failed",
@@ -66,6 +79,17 @@ const GENERATING_CLI =
   `import { readFileSync, writeFileSync } from "fs";\n` +
   `if (process.argv[2] !== "compile") process.exit(64);\n` +
   `writeFileSync(${JSON.stringify(OUTPUT)}, "generated from " + readFileSync(${JSON.stringify(SOURCE)}, "utf-8"));\n`;
+/** Goes before a command line: notes whether the workspace holds a stash when it compiles. */
+const NOTE_STASH =
+  `import { appendFileSync, existsSync } from "fs";\n` +
+  `appendFileSync(".git/compile.log", existsSync(".git/refs/stash") ? "stash held\\n" : "no stash\\n");\n`;
+const REPO = join(import.meta.dir, "../../../..");
+/** The script behind `.husky/post-merge` and the two modules it loads. */
+const HOOK_SCRIPT_FILES = [
+  "src/hooks/compile-after-move.ts",
+  "src/hooks/compile-check-inputs.ts",
+  "packages/domain/src/compile/run-checkout-compile.ts",
+];
 const BROKEN_CLI = `console.error("${COMPILE_ERROR}");\nprocess.exit(3);\n`;
 const SLOW_CLI = `await new Promise((done) => setTimeout(done, 60_000));\n`;
 
@@ -252,7 +276,9 @@ describe("session_start", () => {
  * does not match its source, as on a branch whose sources were committed without compiling.
  * `main` on the remote gets further commits through `advanceMain`, made in a second clone.
  */
-function workspaceWithRemote(options: { staleOutput?: boolean; manyFiles?: number } = {}): {
+function workspaceWithRemote(
+  options: { staleOutput?: boolean; manyFiles?: number; seedMore?: (dir: string) => void } = {}
+): {
   workspace: string;
   advanceMain: (change: string | ((dir: string) => void)) => void;
 } {
@@ -268,6 +294,7 @@ function workspaceWithRemote(options: { staleOutput?: boolean; manyFiles?: numbe
   for (let index = 0; index < (options.manyFiles ?? 0); index++) {
     write(seed, `many/${index}.txt`, "made-up\n");
   }
+  options.seedMore?.(seed);
   commitAll(seed, "base");
   const remote = folder("remote");
   execSync(`git clone --quiet --bare "${seed}" "${remote}"`, { stdio: "ignore" });
@@ -428,17 +455,20 @@ describe("session_update", () => {
     expect(result.compile).toBeUndefined();
   });
 
+  const COMPILING_HOOK = "bun run src/cli.ts compile && echo fired >> .git/hook.log\n";
+
+  function installPostMerge(workspace: string, script: string): void {
+    const hook = ".git/made-up-hooks/post-merge";
+    write(workspace, hook, `#!/bin/sh\n${script}`);
+    chmodSync(join(workspace, hook), 0o755);
+    git(workspace, `config core.hooksPath "${dirname(join(workspace, hook))}"`);
+  }
+
   test("when git's post-merge hook compiled first, the explicit compile still names the files", async () => {
     const { workspace, advanceMain } = workspaceWithRemote({ staleOutput: true });
     advanceMain("from-main.txt");
     // A real git hook that does what `.husky/post-merge` does, and notes that it ran.
-    write(
-      workspace,
-      ".git/made-up-hooks/post-merge",
-      `#!/bin/sh\nbun run src/cli.ts compile && echo fired >> .git/hook.log\n`
-    );
-    chmodSync(join(workspace, ".git/made-up-hooks/post-merge"), 0o755);
-    git(workspace, `config core.hooksPath "${join(workspace, ".git/made-up-hooks")}"`);
+    installPostMerge(workspace, COMPILING_HOOK);
 
     // The real compile step and the real snapshots: nothing is passed in.
     const result = await updateSessionImpl(params(), deps(workspace, createGitService()));
@@ -455,17 +485,196 @@ describe("session_update", () => {
     const { workspace, advanceMain } = workspaceWithRemote({ staleOutput: true });
     advanceMain("from-main.txt");
     write(workspace, OUTPUT, GENERATED);
-    write(workspace, CONFLICTED, "uncommitted work\n");
+    write(workspace, CONFLICTED, USER_WORK);
 
     const result = await updateSessionImpl(params(), deps(workspace, createGitService()));
 
     expect(result.stashRestore?.restored).toBe(true);
     expect(git(workspace, "stash list")).toBe("");
     expect(String(readFileSync(join(workspace, OUTPUT)))).toBe(GENERATED);
-    expect(String(readFileSync(join(workspace, CONFLICTED)))).toBe("uncommitted work\n");
+    expect(String(readFileSync(join(workspace, CONFLICTED)))).toBe(USER_WORK);
     expect(existsSync(join(workspace, "from-main.txt"))).toBe(true);
     // The output differs from the commit by the user's own change, which the compile confirmed.
     expect(result.compile).toEqual({ status: "compiled", changedFiles: [] });
+  });
+
+  /**
+   * A workspace that fires this repository's own `.husky/post-merge` with the real script, whose
+   * committed output is stale and whose user has uncommitted work, that output included. Main has
+   * changed the source since. The command line notes for each compile whether a stash was held.
+   */
+  function heldByStash(
+    mainChange: (dir: string) => void = () => {},
+    { diverged = false }: { diverged?: boolean } = {}
+  ) {
+    const { workspace, advanceMain } = workspaceWithRemote({
+      staleOutput: true,
+      seedMore: (dir) => {
+        for (const path of HOOK_SCRIPT_FILES) {
+          write(dir, path, String(readFileSync(join(REPO, path))));
+        }
+        write(dir, "src/cli.ts", `${NOTE_STASH}${GENERATING_CLI}`);
+      },
+    });
+    const text = String(readFileSync(join(REPO, ".husky/post-merge")));
+    installPostMerge(workspace, `echo fired >> .git/hook.log\n${text}`);
+    advanceMain((dir) => {
+      write(dir, SOURCE, "two\n");
+      mainChange(dir);
+    });
+    // With a commit of its own the branch cannot fast-forward: the update makes a merge commit.
+    if (diverged) {
+      write(workspace, "from-task.txt", "from the task\n");
+      commitAll(workspace, "task has a commit of its own");
+    }
+    write(workspace, OUTPUT, GENERATED);
+    write(workspace, CONFLICTED, USER_WORK);
+    return {
+      workspace,
+      hookLog: () => String(readFileSync(join(workspace, ".git/hook.log"))),
+      compiles: () => String(readFileSync(join(workspace, ".git/compile.log"))),
+    };
+  }
+
+  test.each([
+    { shape: "a fast-forward", diverged: false, merges: "0" },
+    { shape: "a merge commit", diverged: true, merges: "1" },
+  ])(
+    "the real post-merge hook leaves the compile to the update while a stash is held: $shape",
+    async (shape) => {
+      const { workspace, hookLog, compiles } = heldByStash(undefined, shape);
+
+      const result = await updateSessionImpl(params(), deps(workspace, createGitService()));
+
+      expect(git(workspace, COUNT_MERGES).trim()).toBe(shape.merges);
+      expect(hookLog()).toBe("fired\n");
+      expect(result.stashRestore).toMatchObject({ restored: true });
+      expect(git(workspace, "stash list")).toBe("");
+      expect(String(readFileSync(join(workspace, CONFLICTED)))).toBe(USER_WORK);
+      expect(compiles()).toBe("no stash\n");
+      expect(String(readFileSync(join(workspace, OUTPUT)))).toBe(GENERATED_FROM_MAIN);
+      expect(result.compile).toEqual({ status: "compiled", changedFiles: [OUTPUT] });
+    }
+  );
+
+  test("an update that throws right after git merged still compiles once the work is back", async () => {
+    const { workspace, compiles } = heldByStash();
+    const gitService = createGitService();
+    const update = gitService.smartSessionUpdate.bind(gitService);
+    gitService.smartSessionUpdate = async (...args) => {
+      await update(...args);
+      throw new Error("made-up failure after the merge");
+    };
+
+    let thrown: unknown;
+    try {
+      await updateSessionImpl(params(), deps(workspace, gitService));
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect((thrown as Error).message).toContain("made-up failure after the merge");
+    expect(git(workspace, "stash list")).toBe("");
+    expect(compiles()).toBe("no stash\n");
+    expect(compileOutcomeOfError(thrown)).toEqual({ status: "compiled", changedFiles: [OUTPUT] });
+  });
+
+  test("an update that throws before git merged does not compile", async () => {
+    const { workspace } = heldByStash();
+    const gitService = createGitService();
+    gitService.smartSessionUpdate = async () => {
+      throw new Error("made-up failure before the merge");
+    };
+
+    let thrown: unknown;
+    try {
+      await updateSessionImpl(params(), deps(workspace, gitService));
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect((thrown as Error).message).toContain("made-up failure before the merge");
+    expect(existsSync(join(workspace, ".git/compile.log"))).toBe(false);
+    expect(compileOutcomeOfError(thrown)).toBeUndefined();
+  });
+
+  // The order the guide describes: the push, and the tests before it, come before the compile.
+  test.each([
+    { tree: "uncommitted work", clean: false, seen: "stale\n" },
+    { tree: "a clean tree", clean: true, seen: GENERATED_FROM_MAIN },
+  ])("with $tree, the pre-push hook sees the output as: $seen", async ({ clean, seen }) => {
+    const { workspace } = heldByStash();
+    if (clean) git(workspace, "checkout -- .");
+    // An update pushes only work that main lacks (mt#6396), so the branch gets a commit of its own.
+    write(workspace, "own.txt", "made-up\n");
+    git(workspace, "add own.txt");
+    git(workspace, "commit --quiet -m own");
+    git(workspace, PUSH_TASK);
+    const hook = join(git(workspace, "config core.hooksPath").trim(), "pre-push");
+    writeFileSync(hook, `#!/bin/sh\ncat ${OUTPUT} > .git/pre-push.log\n`);
+    chmodSync(hook, 0o755);
+
+    await updateSessionImpl(params({ noPush: false }), deps(workspace, createGitService()));
+
+    expect(String(readFileSync(join(workspace, ".git/pre-push.log")))).toBe(seen);
+    expect(String(readFileSync(join(workspace, OUTPUT)))).toBe(GENERATED_FROM_MAIN);
+  });
+
+  test("work parked by another writer of generated files comes back as the guide says", async () => {
+    const { workspace } = heldByStash();
+    // As the background build of `.husky/post-merge`: it writes outputs whatever the update holds.
+    installPostMerge(workspace, COMPILING_HOOK);
+
+    const result = await updateSessionImpl(params(), deps(workspace, createGitService()));
+
+    expect(result.stashRestore).toMatchObject({
+      restored: false,
+      parkedFiles: [OUTPUT, CONFLICTED],
+    });
+    git(workspace, `checkout -- ${OUTPUT}`);
+    git(workspace, "stash pop");
+    expect(git(workspace, "stash list")).toBe("");
+    expect(String(readFileSync(join(workspace, OUTPUT)))).toBe(GENERATED);
+    expect(String(readFileSync(join(workspace, CONFLICTED)))).toBe(USER_WORK);
+  });
+
+  test("the install after the merge does not compile either while a stash is held", async () => {
+    const { workspace, compiles } = heldByStash((dir) => write(dir, "bun.lock", "made-up\n"));
+    // Main's lockfile would make the hook install too. Only the update's own install is looked at.
+    git(workspace, "config --unset core.hooksPath");
+    let installs = 0;
+    const installDeps: DependencyInstallDeps = {
+      detectPackageManager: () => "bun",
+      // What `bun install` does here: it runs the `prepare` script in the environment it was given.
+      installDependencies: async (dir, options) => {
+        installs++;
+        execSync(`bun run ${HOOK_SCRIPT_FILES[0]} prepare`, {
+          cwd: dir,
+          stdio: "ignore",
+          env: { ...process.env, ...options?.env },
+        });
+        return { success: true };
+      },
+      installNestedDependencies: async () => ({
+        attempted: 0,
+        succeeded: 0,
+        failed: 0,
+        results: [],
+      }),
+      cli: () => {},
+    };
+
+    const result = await updateSessionImpl(
+      params(),
+      deps(workspace, createGitService(), {
+        refreshDependencies: (dir, gitService, sha, _deps, env) =>
+          refreshDependenciesIfLockfileChanged(dir, gitService, sha, installDeps, env),
+      })
+    );
+
+    expect(installs).toBe(1);
+    expect(result.stashRestore).toMatchObject({ restored: true });
+    expect(compiles()).toBe("no stash\n");
   });
 
   test("a push that fails after the merge still compiles, and its error says what the compile did", async () => {
@@ -495,6 +704,8 @@ describe("session_update", () => {
     expect(order).toEqual(["compile"]);
     expect((thrown as Error).message).toContain("made-up push error");
     expect((thrown as Error).message).toContain(FAILED.warning ?? "");
+    // For a caller that goes on after the error, as `session_pr_create` can.
+    expect(compileOutcomeOfError(thrown)).toEqual(FAILED);
   });
 });
 
@@ -503,23 +714,25 @@ describe("session_commit", () => {
   const provider = (workdir: string) =>
     new FakeSessionProvider({ initialSessions: [record(SESSION)], sessionWorkdir: workdir });
 
-  /** A workspace whose merge of main stopped on a conflict that is now resolved, not committed. */
+  /**
+   * A workspace whose merge of main stopped on a conflict that is now resolved, not committed.
+   * `resolution` changes the workspace further. The large deletions of the gate tests are made
+   * there and not on main: the gate no longer counts what main itself removed (mt#6371).
+   */
   async function resolvedMerge(
     options: Parameters<typeof workspaceWithRemote>[0],
-    mainChange: (dir: string) => void
+    resolution: (dir: string) => void
   ): Promise<string> {
     const { workspace, advanceMain } = workspaceWithRemote(options);
     write(workspace, CONFLICTED, "from the task\n");
     commitAll(workspace, "task changes the shared file");
-    git(workspace, "push --quiet -u origin task");
-    advanceMain((dir) => {
-      write(dir, CONFLICTED, "from main\n");
-      mainChange(dir);
-    });
+    git(workspace, PUSH_TASK);
+    advanceMain((dir) => write(dir, CONFLICTED, "from main\n"));
     git(workspace, "fetch --quiet origin");
     expect(() => git(workspace, "merge origin/main")).toThrow();
     expect(await isMergeInProgress(workspace, createGitService())).toBe(true);
     write(workspace, CONFLICTED, "resolved\n");
+    resolution(workspace);
     return workspace;
   }
 
@@ -530,7 +743,7 @@ describe("session_commit", () => {
     const result = await sessionCommit(
       {
         session: SESSION,
-        message: "merge(mt#1): main into task",
+        message: MERGE_MESSAGE,
         all: true,
         compileCheckout: compile,
       },
@@ -542,7 +755,7 @@ describe("session_commit", () => {
     // Called once, after the commit: the merge is no longer in progress by then.
     expect(mergeInProgress).toEqual([false]);
     expect(result.compile).toEqual(FAILED);
-    expect(git(workspace, "rev-list --count --merges HEAD").trim()).toBe("1");
+    expect(git(workspace, COUNT_MERGES).trim()).toBe("1");
   });
 
   test("a gate that throws after the merge commit landed still compiles, and its error says so", async () => {
@@ -560,7 +773,7 @@ describe("session_commit", () => {
       await sessionCommit(
         {
           session: SESSION,
-          message: "merge(mt#1): main into task",
+          message: MERGE_MESSAGE,
           all: true,
           compileCheckout: compile,
         },
@@ -571,15 +784,109 @@ describe("session_commit", () => {
     }
 
     expect(thrown).toBeInstanceOf(MassDeletionGuardError);
-    expect(git(workspace, "rev-list --count --merges HEAD").trim()).toBe("1");
+    expect(git(workspace, COUNT_MERGES).trim()).toBe("1");
     expect(mergeInProgress).toEqual([false]);
     expect((thrown as Error).message).toContain("mass-deletion sanity threshold");
     expect((thrown as Error).message).toContain(`left uncommitted: ${OUTPUT}`);
   });
 
+  /** A workspace whose merge commit has landed and was then refused by the mass-deletion gate. */
+  async function refusedMerge(): Promise<string> {
+    const many = DEFAULT_MASS_DELETION_THRESHOLD + 1;
+    const workspace = await resolvedMerge({ manyFiles: many }, (dir) =>
+      rmSync(join(dir, "many"), { recursive: true })
+    );
+    const refused = sessionCommit(
+      {
+        session: SESSION,
+        message: MERGE_MESSAGE,
+        all: true,
+        compileCheckout: notingCompile(FAILED).compile,
+      },
+      provider(workspace)
+    );
+    await expect(refused).rejects.toBeInstanceOf(MassDeletionGuardError);
+    expect(git(workspace, COUNT_MERGES).trim()).toBe("1");
+    return workspace;
+  }
+
+  const retry = (workspace: string, compile: CompileCheckout) =>
+    sessionCommit(
+      {
+        session: SESSION,
+        message: "chore(mt#1): retry after the gate",
+        all: true,
+        overrideReason: "made-up reason: these files were removed on purpose",
+        compileCheckout: compile,
+      },
+      provider(workspace)
+    );
+
+  test("a retry on a clean tree, after a gate refused the merge commit, reports a compile", async () => {
+    const workspace = await refusedMerge();
+    expect(git(workspace, STATUS)).toBe("");
+    const { mergeInProgress, compile } = notingCompile(FAILED);
+
+    const result = await retry(workspace, compile);
+
+    // A failed compile is a warning on the retry too: the push still completes.
+    expect(result).toMatchObject({ success: true, resumedPush: true, pushed: true });
+    expect(mergeInProgress).toEqual([false]);
+    expect(result.compile).toEqual(FAILED);
+
+    // The merge is on the remote now, so there is nothing left to report.
+    const again = await retry(workspace, compile);
+    expect(again.compile).toBeUndefined();
+    expect(mergeInProgress).toHaveLength(1);
+  });
+
+  test("a retry that commits what was left changed reports a compile as well", async () => {
+    const workspace = await refusedMerge();
+    write(workspace, OUTPUT, GENERATED_FROM_MAIN);
+    const { mergeInProgress, compile } = notingCompile(COMPILED);
+
+    const result = await retry(workspace, compile);
+
+    expect(result).toMatchObject({ success: true, pushed: true });
+    expect(result.resumedPush).toBeUndefined();
+    expect(mergeInProgress).toEqual([false]);
+    expect(result.compile).toEqual(COMPILED);
+  });
+
+  test("a retry that cannot ask the remote pushes nothing, and still reports a compile", async () => {
+    const workspace = await refusedMerge();
+    git(workspace, `remote set-url origin "${join(workspace, "no-such-remote")}"`);
+    const { mergeInProgress, compile } = notingCompile(FAILED);
+
+    const result = await retry(workspace, compile);
+
+    expect(result).toMatchObject({ nothingToCommit: true, pushed: false, pushState: "unknown" });
+    expect(mergeInProgress).toEqual([false]);
+    expect(result.compile).toEqual(FAILED);
+  });
+
+  test("without remote-tracking refs, an old merge does not make an ordinary commit compile", async () => {
+    const { workspace } = workspaceWithRemote();
+    git(workspace, "checkout --quiet -b side");
+    write(workspace, "side.txt", "side\n");
+    commitAll(workspace, "side");
+    git(workspace, "checkout --quiet task");
+    git(workspace, "merge --quiet --no-ff --no-edit side");
+    git(workspace, "remote remove origin");
+    write(workspace, "ordinary.txt", "ordinary\n");
+    const { mergeInProgress, compile } = notingCompile(FAILED);
+
+    const result = await retry(workspace, compile);
+
+    expect(git(workspace, COUNT_MERGES).trim()).toBe("1");
+    expect(result.success).toBe(true);
+    expect(mergeInProgress).toEqual([]);
+    expect(result.compile).toBeUndefined();
+  });
+
   test("an ordinary commit does not compile", async () => {
     const { workspace } = workspaceWithRemote();
-    git(workspace, "push --quiet -u origin task");
+    git(workspace, PUSH_TASK);
     write(workspace, "ordinary.txt", "ordinary\n");
     expect(await isMergeInProgress(workspace, createGitService())).toBe(false);
     const { mergeInProgress, compile } = notingCompile(FAILED);

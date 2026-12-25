@@ -214,7 +214,7 @@ describe("a second review that could not run", () => {
 
   test("the reason on the result and the failed check names the commit and the cause", () => {
     expect(secondReviewFailureReason(HEAD, "it ran out of time")).toBe(
-      "The second review of commit 6157abc did not run: it ran out of time. The pull request is not approved, and the next sweep starts the review again."
+      "The second review of commit 6157abc did not run: it ran out of time. The pull request is not approved, and the next sweep starts the review again unless 6 tries for this commit have failed."
     );
   });
 });

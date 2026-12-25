@@ -12,10 +12,10 @@
 
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import matter from "gray-matter";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { MANUAL_COMPILE_COMMAND, isMinskySourceCheckout } from "../compile/run-checkout-compile";
 import { parseGlobsField } from "../rules/glob-matcher";
+import { parseFrontMatter } from "../text/front-matter";
 
 export const SCOPED_RULES_HEADER = "## Scoped Rules";
 
@@ -117,10 +117,8 @@ export function toWorkspacePath(sessionDir: string, entry: string): string | nul
   return path;
 }
 
-function rulePathPatterns(raw: string): string[] {
-  // The explicit options object turns off gray-matter's content cache, which
-  // otherwise returns an unparsed result on the second read of malformed YAML.
-  return parseGlobsField(matter(raw, {}).data["paths"]);
+function rulePathPatterns(raw: string, path: string): string[] {
+  return parseGlobsField(parseFrontMatter(raw, path).data["paths"]);
 }
 
 function nestedGuides(sessionDir: string, files: string[], loader: ScopedRuleLoader): string[] {
@@ -163,7 +161,8 @@ export function findScopedRules(
   const rules: string[] = [];
   for (const name of scope.length > 0 ? names : []) {
     try {
-      const globs = rulePathPatterns(loader.readRuleFile(sessionDir, name)).map(
+      const raw = loader.readRuleFile(sessionDir, name);
+      const globs = rulePathPatterns(raw, `${RULES_DIR}/${name}`).map(
         (pattern) => new Bun.Glob(pattern)
       );
       if (files.some((file) => globs.some((glob) => glob.match(file)))) {

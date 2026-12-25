@@ -179,8 +179,8 @@ function appendCalibrationRecord(cwd: string, record: Record<string, unknown>): 
  * are things a HUMAN operates; naming them here would read as agent-callable
  * options and reintroduce exactly the confusion mt#4030 removed. It also states
  * the prohibition on `config.credentials.add` explicitly, because that tool
- * looks like the obvious answer and takes a `token` parameter, so an agent
- * reaching for it writes the secret into its own tool-call input.
+ * looks like the obvious answer: it prompts in a terminal and takes no key, so
+ * it gets an agent nothing.
  */
 export function buildInjectionReminder(evaluation: SecretRequestEvaluation): string {
   const quoted = evaluation.matches
@@ -198,8 +198,8 @@ export function buildInjectionReminder(evaluation: SecretRequestEvaluation): str
     "",
     "Use `credentials.request` instead: it names a provider plus a reason and has NO field that can",
     "carry a value. The principal enters it in a masked form; poll `credentials.request-status`.",
-    "Do NOT reach for `config.credentials.add` over MCP — it takes a `token` parameter, so calling",
-    "it writes the secret into your own tool-call input. The masking there is CLI-only.",
+    "Do NOT reach for `config.credentials.add` over MCP — it takes no key and works only in a",
+    "terminal. Never put a secret into a tool call's input.",
     "",
     "If you were describing this antipattern rather than committing it, or already routed the",
     "principal to a masked surface, say which in one line and carry on.",

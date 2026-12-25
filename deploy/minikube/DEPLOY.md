@@ -49,7 +49,9 @@ bun deploy.ts --home ~/.local/share/minsky/cluster --profile local-minsky \
 
 The command ends with 0 only when the new version runs, and names its commit. If it was cut off,
 repeat it: it wrote down what it replaced, in `deploy-<service>.json` in the cluster's folder.
-Afterwards the cluster keeps this image and the one before it.
+Afterwards the cluster keeps this image and the one before it. The cluster can also
+[remove old images by itself](INSTALL.md#old-images-in-the-cluster), after a day without a pod. Then
+the image before this one is fetched again when it is needed.
 
 It is for a cluster from `migration.ts --mode prepare`.
 

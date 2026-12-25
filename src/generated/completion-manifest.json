@@ -5278,150 +5278,109 @@
           "subcommands": [
             {
               "name": "add",
-              "description": "add commands",
-              "subcommands": [
+              "description": "Add a provider's credential (an access token or API key) by pasting it at a masked prompt in a terminal. Takes no key parameter; agents use `credentials.request`.",
+              "options": [
                 {
-                  "name": "credentials.add",
-                  "description": "Add a credential (Supabase PAT / GitHub PAT / Anthropic key) via interactive masked-paste flow",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    },
-                    {
-                      "flags": ["--token"],
-                      "description": "Token value (MCP / scripted path). Omit on CLI to get a masked interactive prompt.",
-                      "takesValue": true
-                    }
-                  ],
-                  "arguments": [
-                    {
-                      "name": "provider",
-                      "required": true,
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram)"
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "provider",
+                  "required": true,
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
                 }
               ],
               "commandId": "config.credentials.add"
             },
             {
               "name": "list",
-              "description": "list commands",
-              "subcommands": [
+              "description": "List credential entries: managed providers plus schema-defined AI provider keys (presence only, values never displayed). Use `ai providers list` for AI provider status.",
+              "options": [
                 {
-                  "name": "credentials.list",
-                  "description": "List credential entries: managed providers plus schema-defined AI provider keys (presence only, values never displayed). Use `ai providers list` for AI provider status.",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
                 }
               ],
               "commandId": "config.credentials.list"
             },
             {
               "name": "remove",
-              "description": "remove commands",
-              "subcommands": [
+              "description": "Remove a configured credential",
+              "options": [
                 {
-                  "name": "credentials.remove",
-                  "description": "Remove a configured credential",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    }
-                  ],
-                  "arguments": [
-                    {
-                      "name": "provider",
-                      "required": true,
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram)"
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "provider",
+                  "required": true,
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
                 }
               ],
               "commandId": "config.credentials.remove"
             },
             {
               "name": "recheck",
-              "description": "recheck commands",
-              "subcommands": [
+              "description": "Re-test a stored credential and surface 401 invalidations",
+              "options": [
                 {
-                  "name": "credentials.recheck",
-                  "description": "Re-test a stored credential and surface 401 invalidations",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    },
-                    {
-                      "flags": ["--provider"],
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram). Omit to recheck all configured providers.",
-                      "takesValue": true
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                },
+                {
+                  "flags": ["--provider"],
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia). Omit to recheck all configured providers.",
+                  "takesValue": true
                 }
               ],
               "commandId": "config.credentials.recheck"
             },
             {
               "name": "request",
-              "description": "request commands",
-              "subcommands": [
+              "description": "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; resolves when the credential is present. Never accepts or returns the value. Then poll credentials.request-status for the answer.",
+              "options": [
                 {
-                  "name": "credentials.request",
-                  "description": "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; resolves when the credential is present. Never accepts or returns the value. Then poll credentials.request-status for the answer.",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    },
-                    {
-                      "flags": ["--reason"],
-                      "description": "Why this credential is needed now, in the principal's terms. Shown on the request.",
-                      "takesValue": true
-                    },
-                    {
-                      "flags": ["--parent-task-id"],
-                      "description": "Task blocked by this request. Set it — the task is what holds the pending state when the requesting conversation ends.",
-                      "takesValue": true
-                    }
-                  ],
-                  "arguments": [
-                    {
-                      "name": "provider",
-                      "required": true,
-                      "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram)"
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                },
+                {
+                  "flags": ["--reason"],
+                  "description": "Why this credential is needed now, in the principal's terms. Shown on the request.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--parent-task-id"],
+                  "description": "Task blocked by this request. Set it — the task is what holds the pending state when the requesting conversation ends.",
+                  "takesValue": true
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "provider",
+                  "required": true,
+                  "description": "Credential provider id (supabase | supabase-service-role | github | anthropic | claude-code-token | railway | google | telegram | morph | openai | cohere | mistral | nvidia)"
                 }
               ],
               "commandId": "credentials.request"
             },
             {
               "name": "request-status",
-              "description": "request-status commands",
-              "subcommands": [
+              "description": "Check a credential request filed with credentials.request. Returns pending / satisfied / declined / unanswered plus a status line. Never returns the credential. On `declined`, do not ask again.",
+              "options": [
                 {
-                  "name": "credentials.request-status",
-                  "description": "Check a credential request filed with credentials.request. Returns pending / satisfied / declined / unanswered plus a status line. Never returns the credential. On `declined`, do not ask again.",
-                  "options": [
-                    {
-                      "flags": ["--json"],
-                      "description": "Output in JSON format"
-                    }
-                  ],
-                  "arguments": [
-                    {
-                      "name": "requestId",
-                      "required": true,
-                      "description": "The requestId returned by credentials.request."
-                    }
-                  ]
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "requestId",
+                  "required": true,
+                  "description": "The requestId returned by credentials.request."
                 }
               ],
               "commandId": "credentials.request-status"
@@ -6007,16 +5966,16 @@
             },
             {
               "name": "create",
-              "description": "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
+              "description": "Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule \"Blocking operator Asks\".",
               "options": [
                 {
                   "flags": ["--waiter-id"],
-                  "description": "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
+                  "description": "When the answer gates all remaining work, or a Claude chat will act on it, generate a fresh UUID first, keep it and pass it here. It is used to look up the filing after a create timeout. Required when blocking.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--blocking"],
-                  "description": "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand."
+                  "description": "Set true in Codex, or a chat without a waitCommand, when this operator decision gates all remaining work or a Claude chat will act on it. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand."
                 },
                 {
                   "flags": ["--title"],
@@ -6147,8 +6106,13 @@
             },
             {
               "name": "edit",
-              "description": "Edit a non-terminal Ask's content (question/title/options/contextRefs/metadata) in place WITHOUT consuming it (mt#2668). State is never changed — a suspended Ask stays suspended and stays in the operator queue. Terminal asks (closed/cancelled/expired) are rejected. Every edit appends an editHistory provenance note (editor + timestamp + touched fields) to metadata, and preserves each content field's PRE-EDIT value once, under metadata.originalContent — so the text an ask was originally escalated with survives a correction (mt#4329). `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965).",
+              "description": "Edit a non-terminal Ask's content (question/title/options/contextRefs/metadata) in place WITHOUT consuming it (mt#2668). State is never changed — a suspended Ask stays suspended and stays in the operator queue. Terminal asks (closed/cancelled/expired) are rejected. Every edit appends an editHistory provenance note (editor + timestamp + touched fields) to metadata, and preserves each content field's PRE-EDIT value once, under metadata.originalContent — so the text an ask was originally escalated with survives a correction (mt#4329). `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). A receipt (waiterId) is bound to the title, question, options and context refs, so an edit that names one of them ends it. When the chat that filed an unanswered Ask makes that edit and passes its waiterId, the result carries a new waiterId, and for a Claude chat a new waitCommand: use those from then on. Naming a field again with its present value is enough to replace a receipt that an earlier edit ended. An edit by anyone else returns no receipt and says that the filing chat's one no longer works. Once an Ask has an answer, the chat that filed it takes the answer before it edits.",
               "options": [
+                {
+                  "flags": ["--waiter-id"],
+                  "description": "The receipt you hold for this Ask. Pass it whenever you edit an Ask that you filed: it proves that you filed it where the server cannot tell (the command line, Codex). When the Ask holds a receipt, an edit of its wording with any other waiterId is refused.",
+                  "takesValue": true
+                },
                 {
                   "flags": ["--title"],
                   "description": "Replacement title (list rendering / notifications)",
@@ -6423,7 +6387,7 @@
               "options": [
                 {
                   "flags": ["--workspace"],
-                  "description": "Workspace directory to run validation in. When omitted (and no task/sessionId), defaults to the current working directory.",
+                  "description": "Workspace directory to run validation in. When omitted, the session folder of `task`/`sessionId`, or without them the current working directory. Beside `task` or `sessionId` it names a folder inside that session: a relative path is taken from the session folder (`packages/domain` is `<session folder>/packages/domain`), and a path that leads outside the session is refused. Without them a relative path is taken from the server's own folder, the main checkout over MCP.",
                   "takesValue": true
                 },
                 {
@@ -6441,11 +6405,11 @@
             },
             {
               "name": "typecheck",
-              "description": "Run TypeScript type checker and return structured results. By default covers the root tsconfig, every self-typechecking sub-workspace (e.g. services/reviewer), src/cockpit/web (the cockpit frontend's own project, mt#2424), AND every standalone tsconfig project the root package.json typechecks via a `typecheck:*` script (tsconfig.hooks.json, tsconfig.scripts.json — mt#3183), so a clean result means the same set CI checks. Pass `workspace` to typecheck a single directory only (error `file` paths are then relative to THAT workspace, not the overall root — multi-workspace mode's `file` paths are root-relative). Pass `task` or `sessionId` to run against a session workspace.",
+              "description": "Run TypeScript type checker and return structured results. By default covers the root tsconfig, every self-typechecking sub-workspace (e.g. services/reviewer), src/cockpit/web (the cockpit frontend's own project, mt#2424), AND every standalone tsconfig project the root package.json typechecks via a `typecheck:*` script (tsconfig.hooks.json, tsconfig.scripts.json — mt#3183), so a clean result means the same set CI checks. Pass `workspace` to typecheck a single directory only (error `file` paths are then relative to THAT workspace, not the overall root — multi-workspace mode's `file` paths are root-relative). Pass `task` or `sessionId` to run against a session workspace; `workspace` beside them is a directory inside that session, and one outside it is refused.",
               "options": [
                 {
                   "flags": ["--workspace"],
-                  "description": "Specific workspace directory to typecheck (uses that directory's tsconfig.json). When omitted, typechecks the root tsconfig AND every workspace (packages/*, services/*) that declares its own `typecheck` script, reporting per-workspace errors.",
+                  "description": "Specific workspace directory to typecheck (uses that directory's tsconfig.json). When omitted, typechecks the root tsconfig AND every workspace (packages/*, services/*) that declares its own `typecheck` script, reporting per-workspace errors. Beside `task` or `sessionId` it names a folder inside that session: a relative path is taken from the session folder (`packages/domain` is `<session folder>/packages/domain`), and a path that leads outside the session is refused. Without them a relative path is taken from the server's own folder, the main checkout over MCP.",
                   "takesValue": true
                 },
                 {
@@ -6689,7 +6653,7 @@
                 },
                 {
                   "flags": ["--reset-evidence"],
-                  "description": "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope (\"model:fable\"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live; no supported automatic inventory source is verified.",
+                  "description": "Operator-supplied, time-limited Fable reset-offer evidence (JSON): recordedAt, scope (\"model:fable\"), weeklyResetAt, scopedResetAt, accountBinding (copy from a prior assessment), usedPercentAtRecording, offers (null = unknown, [] = known zero), terms and optional confirmedUsed. Reported as operator-supplied, never live. The reading of the usage page that capacity reset-offers stored is reported beside it as resetOffers, with its age.",
                   "takesValue": true
                 },
                 {
@@ -6867,6 +6831,33 @@
               "commandId": "capacity.plans"
             },
             {
+              "name": "reset-offers",
+              "description": "The unused limit resets of the signed-in Claude account: how many, for the whole week or one model, and until when. Pass the text of the usage page, read by a browser tool without pressing anything, to store a new reading; pass nothing to report the stored one with its age. Records a use when the count drops. Uses no reset. Local only.",
+              "options": [
+                {
+                  "flags": ["--page-text"],
+                  "description": "The visible text of https://claude.ai/new#settings/usage, exactly as a browser tool returned it from a signed-in browser: not typed, shortened or summarized. Read the page only; press nothing on it. Only the part under the heading that lists limit resets is used, and none of the text is kept.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--failure"],
+                  "description": "Instead of pageText, when the page could not be read: stores that the offers are unknown and why. The earlier reading stays reported with its age.",
+                  "takesValue": true,
+                  "values": ["unreachable", "signed-out"]
+                },
+                {
+                  "flags": ["--read-at"],
+                  "description": "When the text was read (epoch ms). Default: now. A later time is refused.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--dry-run"],
+                  "description": "Read the text and show what would be stored, without storing it."
+                }
+              ],
+              "commandId": "capacity.reset-offers"
+            },
+            {
               "name": "wait",
               "description": "Command line only. Waits without using Claude until Claude capacity is back (a used reset or the weekly renewal seen in a stored reading), then prints the new levels and ends. It also ends, with its own word and a nonzero exit code, when readings stopped, Conductor's jobs do not run or the time is over. Start it with Bash and run_in_background: true. Reads two local files; opens no database, asks no provider and writes nothing.",
               "options": [
@@ -6882,6 +6873,35 @@
                 }
               ],
               "commandId": "capacity.wait"
+            },
+            {
+              "name": "pace-plan",
+              "description": "Record the pace plan the principal chose for the Claude week: strategy, daily share, stop line, reserve, course, priority and who works or rests. Previews by default; --execute records. A new plan replaces the one before, which stays in the history. Advisory: starts, stops and spends nothing. Local only.",
+              "options": [
+                {
+                  "flags": ["--execute"],
+                  "description": "Record the plan. Without it the command only previews (dry run)."
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "plan",
+                  "required": true,
+                  "description": "The plan as the principal chose it (JSON): name, why, strategy, setBy and chosenAt are required; the rest is optional. Instants are epoch ms or ISO with an offset. See docs/conductor-pace.md."
+                }
+              ],
+              "commandId": "capacity.pace-plan"
+            },
+            {
+              "name": "pace",
+              "description": "One read of where the Claude week stands: the pace plan in force, the shared week, Fable and five-hour levels with their age, the measured pace, today's share, the recorded reset and a forecast of when each line is reached, as ranges. Unknown values carry their reason. Reads stored readings only; asks no provider. Changes nothing. Local only.",
+              "options": [
+                {
+                  "flags": ["--json"],
+                  "description": "Accepted so scripts can ask for JSON: the read is JSON with or without it."
+                }
+              ],
+              "commandId": "capacity.pace"
             }
           ]
         }

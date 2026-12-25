@@ -8,7 +8,7 @@
 - **Type checking**: Automated by hooks (`tsgo`). Use `mcp__minsky__validate_typecheck` for explicit checks. **Never run `bun run tsc` manually.**
 - **Lint**: Automated by hooks. Use `mcp__minsky__validate_lint` for explicit checks.
 - **Tests**: use `bun scripts/run-tests-gated.ts` for a broad run (`.husky/pre-push` does). A plain
-  run does NOT run everything: it picks tests from the branch's diff.
+  run does NOT run everything: it picks tests from the branch's diff, and adds those that look at whole folders.
   `MINSKY_PREPUSH_FULL_SUITE=1` (or an unreadable diff) runs the whole main list, as CI does;
   still not `test:components`, `test:hooks`, `test:integration`, `test:reviewer` or other suites.
   Do NOT hand-type `bun test <directories>` for a broad run: one
@@ -529,6 +529,8 @@ path.
 - **False `[no-deploy-impact]` claim** (`no-deploy-impact-claim-check`) — commit-msg: denies a
   message asserting the tag when any staged file is deploy surface, deletions included. A
   BACKTICKED or FENCED tag is discussion, not a claim. `MINSKY_SKIP_NO_DEPLOY_IMPACT_CHECK`.
+- **Raised time limit** (`raised-limit-check`) — commit-msg: a commit that raises an existing time
+  limit needs a line `Limit raised: <cause, or the task that looks for it>`.
 - **Guessed-session-path** (`guessed-session-path-guard`) — nonexistent session paths. `MINSKY_SKIP_SESSION_PATH_CHECK`.
 - **Secret-file-read** (`block-secret-file-read`) — denies a command that would print a secret:
   (1) printing, `Read`, content `Grep` or a Minsky file read or search of a secret file
@@ -547,6 +549,7 @@ path.
   naming an interactive process class. Look for a non-destructive move first: a capability ruled
   out on ONE probed channel is not one that does not exist. The operator-deferral detector covers the
   prose half. `MINSKY_ALLOW_BULK_PROCESS_KILL`.
+- **Live cluster** (`block-live-cluster-deletion`) — a command that deletes `local-minsky`, its backup or old database containers, or prunes docker. `MINSKY_HOOK_OVERRIDE=block-live-cluster-deletion`.
 - **Duplicate-check record** (`require-duplicate-check-record`) — `tasks_create` whose spec carries
   no `Duplicate check:` line (named candidates + reconciliation, or the literal
   `Duplicate check: no candidates found.`). `MINSKY_SKIP_DUPLICATE_RECORD`.
@@ -1053,7 +1056,7 @@ Task lifecycle transitions are owned by per-phase skills: `/plan-task` (planning
 
 ## Acquiring a credential you do not have (mt#4030)
 
-**Never ask for a credential in chat** (chat is persisted to disk AND ingested into the transcripts DB), **and never call `config.credentials.add` over MCP to get one**: its `token` parameter writes the secret into your own tool-call input.
+**Never ask for a credential in chat** (chat is persisted to disk AND ingested into the transcripts DB), **and never call `config.credentials.add` over MCP to get one**: it takes no key and works only in a terminal, and a secret in a tool call's input is stored like chat.
 
 **Use `credentials.request`.** It names a provider plus a reason. The principal enters the value in a masked cockpit form, or in a terminal with `config credentials add`. Poll `credentials.request-status` for `pending` / `satisfied` / `declined` / `unanswered` plus a status line; do not re-ask on a decline. If the tool refuses because no provider is registered (it names the registry file), register the provider first.
 

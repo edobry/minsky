@@ -20,11 +20,17 @@ import {
   LEFT_OUT_CONSEQUENCE,
   addCompileOutcomeToError,
   compileCheckout,
+  compileOutcomeOfError,
   compileOutputs,
   compileWithoutThrowing,
   describeCompileOutcome,
   describeCompileWarning,
   isMinskySourceCheckout,
+  PACKAGES_NOT_INSTALLED,
+  CODE_ROOT,
+  codeCheckoutNotInstalled,
+  UNCOMPILED_SOURCES_CHANGED,
+  packagesNotInstalled,
   parseCompileReport,
   skippedSourcesWarning,
   withEarlierChanges,
@@ -296,7 +302,13 @@ describe("the form that does not block", () => {
   const cli = (text: string) => writeFileSync(join(root, "src", "cli.ts"), text);
 
   test("returns control before a slow compile ends", async () => {
-    cli(`await new Promise((done) => setTimeout(done, 400));\nconsole.log("compiled");\n`);
+    const go = join(root, "go");
+    // The compile ends only when a timer of the caller has written the file.
+    cli(
+      `import { existsSync } from "fs";\n` +
+        `while (!existsSync(${JSON.stringify(go)})) await Bun.sleep(5);\n` +
+        `console.log("compiled");\n`
+    );
     const order: string[] = [];
 
     const compile = startCompileOutputs(root, 10_000).then((result) => {
@@ -306,6 +318,7 @@ describe("the form that does not block", () => {
     order.push("the call returned");
     await new Promise((done) => setTimeout(done, 20));
     order.push("a timer of the caller fired");
+    writeFileSync(go, "");
 
     expect(await compile).toEqual({ ok: true, detail: "" });
     expect(order).toEqual([
@@ -481,6 +494,22 @@ describe("the compile step of a session operation", () => {
     expect(error.message).toStartWith("the push failed\n\n");
     expect(error.message).toContain("left uncommitted: CLAUDE.md");
   });
+
+  test("the outcome can be read back from the error, also through an error made from it", () => {
+    const nothingToSay = { status: "compiled" as const, changedFiles: [] };
+    const error = new Error("the push failed");
+    addCompileOutcomeToError(error, nothingToSay);
+    expect(compileOutcomeOfError(error)).toEqual(nothingToSay);
+    expect(compileOutcomeOfError(new Error("wrapped", { cause: error }))).toEqual(nothingToSay);
+  });
+
+  test("an error that was given no outcome has none, also when its causes form a circle", () => {
+    const error = new Error("the push failed");
+    addCompileOutcomeToError(error, undefined);
+    error.cause = new Error("the reason", { cause: error });
+    expect(compileOutcomeOfError(error)).toBeUndefined();
+    expect(compileOutcomeOfError("not an error")).toBeUndefined();
+  });
 });
 
 describe("the limit of a compile in a session operation", () => {
@@ -507,5 +536,93 @@ describe("the limit of a compile in a session operation", () => {
     expect(Math.min(leftByCommit, leftByUpdate, leftByStart)).toBe(leftByCommit);
     expect(SESSION_COMPILE_LIMIT_MS).toBe(leftByCommit / 5);
     expect(SESSION_COMPILE_LIMIT_MS).toBeLessThan(leftByUpdate);
+  });
+});
+
+describe("a checkout whose packages are not installed", () => {
+  const DECLARES = JSON.stringify({
+    name: MINSKY_PACKAGE_NAME,
+    dependencies: { "made-up-package": "1.0.0" },
+  });
+  const uninstalled = { ...MINSKY_CHECKOUT, "package.json": DECLARES };
+
+  /** The same files, with a folder that exists at the absolute path `folder`. */
+  const withFolder = (folder: string): CheckoutFiles => {
+    const made = files(uninstalled);
+    return { ...made, exists: (path) => path === folder || made.exists(path) };
+  };
+
+  test("is one that declares packages and has no node_modules, in itself or above", () => {
+    expect(packagesNotInstalled(ROOT, files(uninstalled))).toBe(true);
+    expect(packagesNotInstalled(ROOT, withFolder(join(ROOT, "node_modules")))).toBe(false);
+    // A worktree inside an installed checkout resolves the packages of the folder above.
+    expect(packagesNotInstalled(ROOT, withFolder("/made-up/node_modules"))).toBe(false);
+  });
+
+  test.each<[string, Record<string, string>]>([
+    ["no package.json", {}],
+    ["a package.json that is not JSON", { "package.json": "{" }],
+    ["no declared package", MINSKY_CHECKOUT],
+  ])("is not one with %s", (_name, contents) => {
+    expect(packagesNotInstalled(ROOT, files(contents))).toBe(false);
+  });
+
+  test("starts no process in either form, and says to install", async () => {
+    const started: string[] = [];
+    const run: RunProcess = (command) => {
+      started.push(command);
+      return ENDED;
+    };
+    const expected = { ok: false, notInstalled: true, detail: PACKAGES_NOT_INSTALLED };
+
+    expect(compileOutputs(ROOT, 7_000, run, reportsWith(null), files(uninstalled))).toEqual(
+      expected
+    );
+    expect(
+      await startCompileOutputs(
+        ROOT,
+        7_000,
+        async (...call) => run(...call),
+        reportsWith(null),
+        files(uninstalled)
+      )
+    ).toEqual(expected);
+    expect(started).toEqual([]);
+    expect(PACKAGES_NOT_INSTALLED).toContain("bun install");
+  });
+
+  test("the running command line asks about the folder of Minsky's own package", async () => {
+    const manifest = (await Bun.file(join(CODE_ROOT, "package.json")).json()) as { name: string };
+    expect(manifest.name).toBe(MINSKY_PACKAGE_NAME);
+    expect(codeCheckoutNotInstalled(ROOT, files(uninstalled))).toBe(true);
+    // A bundled command line runs from a folder of some other package, or of none.
+    const other = JSON.stringify({ name: "made-up", dependencies: { "made-up-package": "1.0.0" } });
+    expect(codeCheckoutNotInstalled(ROOT, files({ "package.json": other }))).toBe(false);
+    expect(codeCheckoutNotInstalled(ROOT, files({}))).toBe(false);
+  });
+
+  test.each<[string, string, boolean]>([
+    ["a changed rule source", " M .minsky/rules/made-up.mdc\0", true],
+    ["a new skill source", "?? .minsky/skills/made-up/skill.ts\0", true],
+    ["only other changes", " M mine.ts\0 M .minsky/config.yaml\0", false],
+  ])("a session operation with %s says whether the outputs match", async (_n, status, said) => {
+    const { start } = scripted(ENDED, [status]);
+    const outcome = await compileCheckout(ROOT, { start, files: files(uninstalled) });
+    expect(outcome.warning?.includes(UNCOMPILED_SOURCES_CHANGED)).toBe(said);
+    expect(outcome.warning).toContain("may be out of date");
+    expect(outcome.status).toBe("skipped");
+  });
+
+  test("a session operation skips its compile and shows why", async () => {
+    const { calls, start } = scripted(ENDED);
+    const outcome = await compileCheckout(ROOT, { start, files: files(uninstalled) });
+
+    expect(outcome).toEqual({
+      status: "skipped",
+      reason: PACKAGES_NOT_INSTALLED,
+      warning: PACKAGES_NOT_INSTALLED,
+    });
+    expect(calls.filter((call) => call.startsWith("bun "))).toEqual([]);
+    expect(describeCompileOutcome(outcome)).toEqual([`Warning: ${PACKAGES_NOT_INSTALLED}`]);
   });
 });

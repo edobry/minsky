@@ -1,6 +1,6 @@
 /** Public inputs only. Never import private evaluator fixtures here. */
 import { join } from "path";
-import matter from "gray-matter";
+import { parseFrontMatter } from "@minsky/domain/text/front-matter";
 import { readTextFileSync } from "@minsky/shared/fs";
 import type { SkillLoader } from "../../packages/domain/src/session/prompt-generation";
 import type { PublicScenario } from "./behavior-replay";
@@ -15,7 +15,7 @@ const routes: Record<string, string[]> = {
 
 function readSkill(name: string): string {
   const path = join(import.meta.dir, "../../.claude/skills", name, "SKILL.md");
-  const { content, data } = matter(readTextFileSync(path));
+  const { content, data } = parseFrontMatter(readTextFileSync(path), path);
   if (data.name !== name || !content.trim()) throw new Error(`Invalid skill: ${name}`);
   return content.trim();
 }

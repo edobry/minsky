@@ -18,6 +18,7 @@
  *   bun test --preload ./tests/dom-setup.ts src/cockpit/web/pages/AskPage.test.tsx
  */
 
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
@@ -82,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   globalThis.fetch = originalFetch;
 });
 
@@ -695,6 +697,9 @@ describe("AskPage renders with an entity thread (mt#3452)", () => {
 describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", () => {
   const ID = "0147caa5-e208-4fac-9b1c-0479787a9a25";
 
+  // The slow answers below take their time on the clock that the test moves.
+  beforeEach(startFakeClock);
+
   function stub(letter: string, captured: unknown[]): void {
     const ask = makeAsk({
       id: ID,
@@ -779,7 +784,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     const confirm = await screen.findByRole("button", { name: /confirm and answer/i });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
-    await new Promise((r) => setTimeout(r, 200));
+    await passTime(200);
 
     expect(captured.length).toBe(1);
   });
@@ -819,7 +824,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
 
     first();
     second();
-    await new Promise((r) => setTimeout(r, 200));
+    await passTime(200);
 
     expect(captured.length).toBe(1);
     const sent = captured[0] as { attentionCost?: { resolvedIn?: string } };
@@ -843,7 +848,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
 
     tapConfirm();
     await sentCount(2);
-    await new Promise((r) => setTimeout(r, 150));
+    await passTime(150);
     await idle();
 
     tapSend();
@@ -891,7 +896,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
 
       CONTROLS[first].tap();
       CONTROLS[second].tap();
-      await new Promise((r) => setTimeout(r, 200));
+      await passTime(200);
 
       expect(sent).toEqual([CONTROLS[first].request]);
     }
@@ -908,7 +913,7 @@ describe("mt#3368 behavioral: the payload SENT equals the payload DISPLAYED", ()
     CONTROLS[name].tap();
 
     await waitFor(() => expect(sent).toEqual(Array(2).fill(CONTROLS[name].request)));
-    await new Promise((r) => setTimeout(r, 150));
+    await passTime(150);
   });
 
   /** Answers fail after a delay, each with its own numbered error. */
@@ -1162,6 +1167,8 @@ describe("mt#4503: a failed resolve keeps the ask on screen and says why", () =>
 });
 
 describe("AskPage choose, then send (mt#5804)", () => {
+  beforeEach(startFakeClock);
+
   const ID = "0147caa5-e208-4fac-9b1c-0479787a9a27";
 
   test("one tap on an option sends no request", async () => {
@@ -1187,13 +1194,13 @@ describe("AskPage choose, then send (mt#5804)", () => {
     renderAskPage(ID);
 
     fireEvent.click(await screen.findByText(/Hold off/, { selector: "label span" }));
-    await new Promise((r) => setTimeout(r, 50));
+    await passTime(50);
     expect(sent).toEqual([]);
 
     const send = screen.getByRole("button", { name: "Send: B) Hold off" });
     fireEvent.click(send);
     fireEvent.click(send);
-    await new Promise((r) => setTimeout(r, 50));
+    await passTime(50);
     expect(sent).toEqual([`POST /api/asks/${ID}/resolve`]);
   });
 });
@@ -1386,5 +1393,72 @@ describe("AskPage says what failed, or that it is not known (mt#6051)", () => {
 
     await screen.findByRole("heading", { name: "The next question" });
     expect(screen.queryByTestId("ask-action-error")).toBeNull();
+  });
+});
+
+describe("AskPage takes an answer in words (mt#6344)", () => {
+  const ID = "0147caa5-e208-4fac-9b1c-0479787a9a63";
+  const WORDS = "Keep the old colour until spring.";
+
+  function standIn(act: () => Response): { bodies: unknown[] } {
+    const bodies: unknown[] = [];
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/resolve") && init?.method === "POST") {
+        bodies.push(JSON.parse(String(init.body)));
+        return act();
+      }
+      if (url.includes("/api/entity-thread/")) return jsonResponse({ state: "degraded" }, 500);
+      if (url.includes(`/api/asks/${ID}`)) return jsonResponse({ ask: makeAsk({ id: ID }) });
+      return jsonResponse({ state: "degraded" });
+    }) as unknown as typeof globalThis.fetch;
+    return { bodies };
+  }
+
+  async function writeAnswer(words: string): Promise<void> {
+    const field = await screen.findByRole("textbox", { name: "Your answer" });
+    fireEvent.change(field, { target: { value: words } });
+  }
+
+  test("writing sends nothing, and a double tap on Send posts the words once", async () => {
+    const { bodies } = standIn(() => jsonResponse({ ok: true }));
+    renderAskPage(ID);
+
+    await writeAnswer(`  ${WORDS}\n`);
+    expect(bodies).toEqual([]);
+    const send = screen.getByRole("button", { name: "Send: your answer" });
+    fireEvent.click(send);
+    fireEvent.click(send);
+
+    await waitFor(() => expect(bodies.length).toBe(1));
+    expect(bodies[0]).toMatchObject({ payload: { message: WORDS } });
+  });
+
+  test("a lost reply says it is not known, and keeps the words", async () => {
+    standIn(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    renderAskPage(ID);
+
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: "Send: your answer" }));
+
+    expect((await screen.findByTestId("ask-action-error")).textContent).toContain(
+      "It is not known whether your response was saved"
+    );
+    const field = screen.getByRole("textbox", { name: "Your answer" }) as HTMLTextAreaElement;
+    expect(field.value).toBe(WORDS);
+  });
+
+  test("a refused answer reads as not saved", async () => {
+    standIn(() => jsonResponse({ error: "boom" }, 500));
+    renderAskPage(ID);
+
+    await writeAnswer(WORDS);
+    fireEvent.click(screen.getByRole("button", { name: "Send: your answer" }));
+
+    expect((await screen.findByTestId("ask-action-error")).textContent).toContain(
+      "Your response was not saved"
+    );
   });
 });

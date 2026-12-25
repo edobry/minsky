@@ -10,7 +10,8 @@
  * It is deliberately NOT run in pre-commit: a ~4.3-min per-commit gate is the
  * well-documented "slow hook → developers --no-verify it → worse than no hook"
  * anti-pattern, so it runs at push time, where it selects tests from the branch's
- * diff (see `planRun`). CI runs the whole list and is authoritative. Pre-commit
+ * diff (see `planRun`) and adds the tests that look at whole folders (see
+ * `folderTestsFor`). CI runs the whole list and is authoritative. Pre-commit
  * keeps only fast static checks and related tests.
  *
  * Exit code: 0 only if the run passes; non-zero (with a diagnostic on stderr)
@@ -21,14 +22,17 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
-import { discoverTestFiles } from "./run-tests-main";
+import { runsAlways } from "./merge-combination/selection";
+import { discoverTestFiles, toBunTestArgs } from "./run-tests-main";
 import {
   spawnWithWatchdog,
   resolveWatchdogBudgetMs,
   formatWatchdogTimeout,
   WATCHDOG_BUDGETS_MS,
+  FULL_SUITE_PER_TEST_TIMEOUT_MS,
 } from "./spawn-with-watchdog";
 import { stripAnsi } from "./lib/strip-csi-ansi";
+import { startLeftoverCheck } from "./lib/temp-leftovers";
 
 // ---------------------------------------------------------------------------
 // Judging a run by its own JUnit report (mt#5639)
@@ -220,35 +224,46 @@ export function evaluateReportedRun({
   return { ok: true, reason: "", counts };
 }
 
+/** One finished step of the gate, as {@link evaluateReportedRun} needs it. */
+export interface StepRun {
+  output: string;
+  exitCode: number;
+  report: BunRunReport | undefined;
+}
+
 /**
- * Run one runner script as a child `bun` process, capturing its combined output
+ * Run one step as a child `bun` process, capturing its combined output
  * (for gating) while re-emitting it so the invoking hook still shows the test
  * output. AGENT=1 keeps bun's reporter in clean non-interactive mode.
  */
 async function runStep(
-  script: string,
-  args: string[] = []
-): Promise<{ exitCode: number; combined: string }> {
+  name: string,
+  args: string[],
+  stepBudgetMs: number,
+  env: Record<string, string>
+): Promise<StepRun> {
   // mt#3156: async spawn under a wall-clock watchdog. `Bun.spawnSync` blocks the
   // JS thread, so no timer could fire to escalate SIGTERM -> SIGKILL — and its
   // own `timeout` option does not enforce (a SIGTERM-ignoring child runs to
   // completion and is reported `exitCode: 0, success: true`). See
   // scripts/spawn-with-watchdog.ts for the measurements.
-  const budgetMs = resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.GATED_STEP);
-  const result = await spawnWithWatchdog(["bun", script, ...args], {
-    budgetMs,
-    // This object is MERGED OVER `process.env`, not a replacement — spawnWithWatchdog
-    // spreads it (`{ ...process.env, ...options.env }`), as its own `env?` option
-    // docstring states. So a caller's env reaches the child: `test:debug`'s
-    // DEBUG_TESTS=1 arrives alongside AGENT=1. Noted here because the literal
-    // `{ AGENT: "1" }` reads like a replacement at this call site and has
-    // already been misread once (PR #2552 R1).
-    env: { AGENT: "1" },
-  });
+  const budgetMs = resolveWatchdogBudgetMs(stepBudgetMs);
+  const { result, report } = await runWithBunReport((reportArgs) =>
+    spawnWithWatchdog(["bun", ...args, ...reportArgs], {
+      budgetMs,
+      // This object is MERGED OVER `process.env`, not a replacement — spawnWithWatchdog
+      // spreads it (`{ ...process.env, ...options.env }`), as its own `env?` option
+      // docstring states. So a caller's env reaches the child: `test:debug`'s
+      // DEBUG_TESTS=1 arrives alongside AGENT=1. Noted here because the literal
+      // `{ AGENT: "1" }` reads like a replacement at this call site and has
+      // already been misread once (PR #2552 R1).
+      env: { AGENT: "1", ...env },
+    })
+  );
   if (result.timedOut) {
-    console.error(`\n::error::${formatWatchdogTimeout(script, budgetMs, result)}`);
+    console.error(`\n::error::${formatWatchdogTimeout(name, budgetMs, result)}`);
   }
-  return { exitCode: result.exitCode, combined: `${result.stdout}\n${result.stderr}` };
+  return { exitCode: result.exitCode, output: `${result.stdout}\n${result.stderr}`, report };
 }
 
 // ---------------------------------------------------------------------------
@@ -397,46 +412,122 @@ export function selectedNothing(output: string): boolean {
   return EMPTY_SELECTION_OUTPUT.test(stripAnsi(output));
 }
 
+/**
+ * The tests that a push must run although bun does not select them: they look at whole folders,
+ * so they have to hold for files that they never heard of, and bun follows imports only.
+ *
+ * All of them for any change, by the rule of the quick check for pushes (`runsAlways`), and not
+ * those whose folder holds a changed file: many list files through a helper or walk the whole
+ * repository, so their text does not say which folder that is.
+ *
+ * @param tests The main list. A folder test outside it stays with CI, like its neighbours.
+ */
+export function folderTestsFor(
+  changedFiles: readonly string[],
+  tests: readonly string[],
+  read: (file: string) => string
+): string[] {
+  if (changedFiles.length === 0) return [];
+  return tests.filter((file) => runsAlways(file, read(file)));
+}
+
+export interface GateRun {
+  plan: RunPlan;
+  /** The main list, which a full run must have run whole. */
+  allTests: readonly string[];
+  /** See {@link folderTestsFor}. A full run has them in its list already. */
+  folderTests: readonly string[];
+  runMain: () => Promise<StepRun>;
+  runFiles: (files: string[]) => Promise<StepRun>;
+  say: (line: string) => void;
+}
+
+/** Runs the steps of the gate. Returns why it fails, or undefined when it passes. */
+export async function runGate({
+  plan,
+  allTests,
+  folderTests,
+  runMain,
+  runFiles,
+  say,
+}: GateRun): Promise<string | undefined> {
+  const main = await runMain();
+  const scoped = plan.base !== null;
+  const ran = new Set(main.report?.files);
+  const files = scoped ? folderTests.filter((file) => !ran.has(file)) : [];
+  if (scoped && !main.report && main.exitCode === 0 && selectedNothing(main.output)) {
+    say(
+      "   No affected tests in the main suite for this diff — going on explicitly, not silently."
+    );
+  } else {
+    // A scoped run has no list to compare with, because bun picks its files.
+    const verdict = evaluateReportedRun({ ...main, files: scoped ? [] : allTests });
+    if (!verdict.ok) {
+      // Said, so that a second fault found only on the next push is no surprise.
+      if (files.length > 0) {
+        say(
+          "→ The tests that look at whole folders were not run, because the main step failed. " +
+            "They can still fail after you repair it."
+        );
+      }
+      return `main suite FAILED (fail-closed): ${verdict.reason}`;
+    }
+  }
+  if (files.length === 0) return undefined;
+  say(`→ ${files.length} more test file(s) that look at whole folders, for any change...`);
+  const verdict = evaluateReportedRun({ ...(await runFiles(files)), files });
+  return verdict.ok ? undefined : `folder tests FAILED (fail-closed): ${verdict.reason}`;
+}
+
 if (import.meta.main) {
   // mt#3562: scope the selection to the branch's diff. Set
   // MINSKY_PREPUSH_FULL_SUITE=1 to force the pre-change behavior.
   const forceFull = process.env.MINSKY_PREPUSH_FULL_SUITE === "1";
-  const resolvedBase = forceFull ? null : resolveChangedBase();
-  const plan = planRun({
-    forceFull,
-    base: resolvedBase,
-    changedFiles: resolvedBase === null ? null : changedFilesSince(resolvedBase),
-  });
+  const base = forceFull ? null : resolveChangedBase();
+  const changedFiles = base === null ? null : changedFilesSince(base);
+  const plan = planRun({ forceFull, base, changedFiles });
 
   console.log(`→ ${plan.reason}`);
-
-  const scopeArgs = plan.base === null ? [] : [`--changed=${plan.base}`];
   console.log("→ Main suite (scripts/run-tests-main.ts)...");
-  const reportDir = mkdtempSync(join(tmpdir(), "run-tests-gated-"));
-  const reportPath = join(reportDir, "main.xml");
-  const main = await runStep("scripts/run-tests-main.ts", [
-    ...scopeArgs,
-    ...bunReportArgs(reportPath),
-  ]);
-  const report = readBunRunReport(reportPath);
-  rmSync(reportDir, { recursive: true, force: true });
 
-  if (plan.base !== null && !report && main.exitCode === 0 && selectedNothing(main.combined)) {
-    console.log(
-      "   No affected tests in the main suite for this diff — passing explicitly, not silently."
-    );
-  } else {
-    const gate = evaluateReportedRun({
-      output: main.combined,
-      exitCode: main.exitCode,
-      report,
-      // A scoped run has no list to compare with, because bun picks its files.
-      files: plan.base === null ? discoverTestFiles() : [],
-    });
-    if (!gate.ok) {
-      console.error(`\nrun-tests-gated.ts: main suite FAILED (fail-closed): ${gate.reason}`);
-      process.exit(1);
-    }
+  const mainRunner = "scripts/run-tests-main.ts";
+  const scopeArgs = plan.base === null ? [] : [`--changed=${plan.base}`];
+  const allTests = discoverTestFiles();
+  const leftovers = startLeftoverCheck();
+  const failure = await runGate({
+    plan,
+    allTests,
+    folderTests: folderTestsFor(changedFiles ?? [], allTests, (file) => readTextFileSync(file)),
+    runMain: () =>
+      runStep(
+        mainRunner,
+        [mainRunner, ...scopeArgs],
+        WATCHDOG_BUDGETS_MS.GATED_STEP,
+        leftovers.env
+      ),
+    runFiles: (files) =>
+      runStep(
+        "the folder tests",
+        [
+          "test",
+          "--preload",
+          "./tests/setup.ts",
+          `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
+          ...toBunTestArgs(files),
+        ],
+        WATCHDOG_BUDGETS_MS.MAIN,
+        leftovers.env
+      ),
+    say: (line) => console.log(line),
+  });
+  const cleanedUp = leftovers.finish();
+  if (failure !== undefined) {
+    console.error(`\nrun-tests-gated.ts: ${failure}`);
+    process.exit(1);
+  }
+  if (!cleanedUp) {
+    console.error("\nrun-tests-gated.ts: the tests passed, but left too much behind, see above.");
+    process.exit(1);
   }
 
   console.log("\nrun-tests-gated.ts: passed.");

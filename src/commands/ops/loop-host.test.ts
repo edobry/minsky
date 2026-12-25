@@ -30,6 +30,7 @@ import {
   createIntervalSweeper,
   type IntervalSweeperOptions,
 } from "../../cockpit/sweepers";
+import { createVirtualTime } from "../../utils/test-utils/virtual-time";
 
 const FIFTEEN_MINUTES_MS = 900_000;
 const ONE_DAY_MS = 86_400_000;
@@ -563,6 +564,11 @@ describe("createOpsLoopHost", () => {
 
   test("real interval sweeper: a never-settling tick holds the loop to the ceiling, then it ticks again", async () => {
     const tickTimeoutMs = 30;
+    const ceilingMs = tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER;
+    // The sweeper and the host are real and read the same clock, which the test moves.
+    const time = createVirtualTime();
+    const now = () => START_MS + time.nowMs();
+    const sweeperTime = { timers: time.timers, guardNowMs: now, watchdogNowMs: now };
     const callTimesMs: number[] = [];
     const saved: { state: PersistedState } = { state: {} };
     const host = createOpsLoopHost({
@@ -582,7 +588,8 @@ describe("createOpsLoopHost", () => {
         },
       ],
       buildContainer: async () => container,
-      schedule: createIntervalSweeper,
+      schedule: (options) => createIntervalSweeper({ ...options, ...sweeperTime }),
+      now,
       env: {},
       stateStore: {
         load: () => structuredClone(saved.state),
@@ -594,19 +601,13 @@ describe("createOpsLoopHost", () => {
       tickTimeoutMs,
     });
     try {
-      // Up to five seconds of 10ms waits.
-      for (let waits = 0; callTimesMs.length < 2 && waits < 500; waits++) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      // Let the second tick's bookkeeping finish.
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(callTimesMs.length).toBeGreaterThanOrEqual(2);
-      // The loop was due again 40ms after the first start; it was held for the
-      // whole ceiling instead, because the first tick's work never settled.
-      const [firstMs = 0, secondMs = 0] = callTimesMs;
-      expect(secondMs - firstMs).toBeGreaterThanOrEqual(
-        tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER
-      );
+      // The loop is due again 40ms after the first start; it is held for the
+      // whole ceiling instead, because the first tick's work never settles.
+      await time.advanceBy(ceilingMs);
+      expect(callTimesMs).toEqual([START_MS]);
+      // The next 10ms check is the first one past the ceiling.
+      await time.advanceBy(10);
+      expect(callTimesMs).toEqual([START_MS, START_MS + ceilingMs + 10]);
       const health = host.health()[0];
       expect(health?.errorCount).toBe(1);
       expect(health?.lastRunAt).not.toBeNull();

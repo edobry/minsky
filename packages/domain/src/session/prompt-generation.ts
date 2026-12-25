@@ -16,7 +16,6 @@
  */
 
 import { join } from "path";
-import matter from "gray-matter";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
@@ -25,6 +24,7 @@ import { GENERATE_COMMAND_HINT } from "../rules/rule-bundles";
 import { defaultScopedRuleDelivery } from "./scoped-rule-delivery";
 import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
 import type { DirectionLines } from "../tasks/direction-lines";
+import { parseFrontMatter } from "../text/front-matter";
 
 export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | "audit";
 
@@ -278,10 +278,10 @@ const COMPLETE_HEADER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
  * no complete header block (a write stopped inside it), or its header does not parse. A file cut
  * off after its header, inside the text, is not told apart from a whole one.
  */
-function readGenerated(path: string): ReturnType<typeof matter> | null {
+function readGenerated(path: string): ReturnType<typeof parseFrontMatter> | null {
   try {
     const raw = readTextFileSync(path);
-    return COMPLETE_HEADER.test(raw) ? matter(raw) : null;
+    return COMPLETE_HEADER.test(raw) ? parseFrontMatter(raw, path) : null;
   } catch {
     // intentional-swallow: a missing or unparseable file is the "not read" answer the caller reports
     return null;
@@ -412,7 +412,7 @@ function renderCommonHeader(params: GeneratePromptParams): string {
   const displayId = normalizeTaskIdForDisplay(params.taskId);
   return `${SESSION_LINE_PREFIX} \`${params.sessionId}\`, checked out at ${params.sessionDir}.
 
-Use the session-scoped file tools for every file operation in this session — they take this session id plus a path RELATIVE to the session root, so a path can never silently address the main workspace: \`session_read_file\` to read, \`session_search_replace\` for a targeted edit, \`session_write_file\` to create or fully rewrite. \`session_edit_file\` is fast-apply-model-based and is NOT the default; reach for it only when a single edit spans many regions. Reserve the harness-native \`Read\`/\`Edit\`/\`Write\` for MAIN-workspace files, which you should not be touching from here.
+Use the session-scoped file tools for every file operation in this session — they take this session id plus a path RELATIVE to the session root, so a path can never silently address the main workspace: \`session_read_file\` to read, \`session_search_replace\` for a targeted edit, \`session_write_file\` to create or fully rewrite. \`session_edit_file\` is fast-apply-model-based and is NOT the default (it fails when the model provider refuses or lacks its key, which the principal enters hidden in the cockpit credentials form or with \`minsky config credentials add morph\` in a terminal); reach for it only when a single edit spans many regions. Reserve the harness-native \`Read\`/\`Edit\`/\`Write\` for MAIN-workspace files, which you should not be touching from here.
 
 Task ${displayId}: ${params.type.charAt(0).toUpperCase() + params.type.slice(1)} work
 

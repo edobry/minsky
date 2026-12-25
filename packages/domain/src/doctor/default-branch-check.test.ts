@@ -57,11 +57,12 @@ function input(profile?: RepositoryProfile, token: string | undefined = TOKEN): 
   };
 }
 
-function reading(read: DefaultBranchRead) {
+function reading(read: DefaultBranchRead, origin: string | null = `git@github.com:${REPO}.git`) {
   const asked: Array<{ repo: string; token: string }> = [];
   return {
     asked,
     deps: {
+      readOriginUrl: () => origin,
       readDefaultBranch: async (repo: string, token: string) => {
         asked.push({ repo, token });
         return read;
@@ -154,6 +155,7 @@ describe("defaultBranchCheck", () => {
 
   test("a reader that throws is a warning with the cause", async () => {
     const deps = {
+      readOriginUrl: () => null,
       readDefaultBranch: async (): Promise<DefaultBranchRead> => {
         throw new Error("boom");
       },
@@ -169,6 +171,23 @@ describe("defaultBranchCheck", () => {
     const noRepo = await defaultBranchCheck(input(), deps, null);
     expect([noToken.status, noRepo.status]).toEqual(["warning", "warning"]);
     expect(asked).toHaveLength(0);
+  });
+
+  test("a project hosted elsewhere is not looked up on GitHub under the same name", async () => {
+    const { deps, asked } = reading(readWith(PROTECTED), `git@gitlab.com:${REPO}.git`);
+    const diagnostic = await defaultBranchCheck(input(), deps, REPO);
+    expect(asked).toHaveLength(0);
+    expect(diagnostic.status).toBe("warning");
+    expect(diagnostic.message).toContain("not on github.com");
+  });
+
+  // Updating the behaviour (mt#6362): an alias was "not on github.com" and is now read, because
+  // the address does not say which host it is.
+  test("an SSH host alias is read: its host cannot be known", async () => {
+    const { deps, asked } = reading(readWith(PROTECTED), `git@github-work:${REPO}.git`);
+    const diagnostic = await defaultBranchCheck(input(), deps, REPO);
+    expect(asked).toEqual([{ repo: REPO, token: TOKEN }]);
+    expect(diagnostic.status).toBe("pass");
   });
 
   test("the token is in no diagnostic", async () => {

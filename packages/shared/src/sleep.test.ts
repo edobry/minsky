@@ -1,12 +1,6 @@
-import { describe, expect, jest, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { sleep } from "./sleep";
-
-/** Bun has these, and the installed version of its types does not know them yet. */
-const fakeTimers = jest as typeof jest & {
-  useFakeTimers(): void;
-  useRealTimers(): void;
-  advanceTimersByTime(ms: number): void;
-};
+import { clock } from "./test-support/fake-clock";
 
 describe("sleep", () => {
   test("resolves with undefined after at least the requested delay", async () => {
@@ -21,22 +15,22 @@ describe("sleep", () => {
 
   test("does not resolve before the delay elapses", async () => {
     // mt#5619: on a fake clock. A short real wait can outlast the delay on a busy machine.
-    fakeTimers.useFakeTimers();
+    clock.useFakeTimers();
     try {
       let resolved = false;
       void sleep(50).then(() => {
         resolved = true;
       });
 
-      fakeTimers.advanceTimersByTime(49);
+      clock.advanceTimersByTime(49);
       await Promise.resolve();
       expect(resolved).toBe(false);
 
-      fakeTimers.advanceTimersByTime(1);
+      clock.advanceTimersByTime(1);
       await Promise.resolve();
       expect(resolved).toBe(true);
     } finally {
-      fakeTimers.useRealTimers();
+      clock.useRealTimers();
     }
   });
 });

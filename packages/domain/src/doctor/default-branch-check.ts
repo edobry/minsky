@@ -14,6 +14,7 @@
  *   … with a recorded `notProtectedReason`     → warning, showing the reason
  *   refused by GitHub on the current plan      → error (warning with a reason)
  *   could not be read                          → warning; never a pass
+ *   `origin` names a host that is not GitHub's → warning; nothing is read
  *   a declaration with an unknown key          → warning; the branch is not judged
  *
  * Pure over its injected deps; nothing here writes.
@@ -27,6 +28,7 @@ import {
   type DefaultBranchRead,
   type RepositoryProfile,
 } from "./default-branch-standard";
+import { isHostedElsewhere } from "./origin-host";
 import {
   PROJECT_CHECKS,
   type Deps,
@@ -43,7 +45,7 @@ function remedy(ownerRepo: string): string {
 
 export async function defaultBranchCheck(
   input: ProjectDoctorInput,
-  deps: Pick<Deps, "readDefaultBranch">,
+  deps: Pick<Deps, "readDefaultBranch" | "readOriginUrl">,
   ownerRepo: string | null
 ): Promise<ProjectDoctorDiagnostic> {
   const check = PROJECT_CHECKS.defaultBranch;
@@ -56,6 +58,12 @@ export async function defaultBranchCheck(
   if (!ownerRepo) {
     return warning(
       "No repository identity to read the default branch's rules for (see Repository Identity)."
+    );
+  }
+  // `ownerRepo` can come from an origin on any host: the same name on GitHub is another repository.
+  if (isHostedElsewhere(deps.readOriginUrl, input.workspacePath)) {
+    return warning(
+      `The origin of this project is not on github.com; the default branch's rules of ${ownerRepo} were not read.`
     );
   }
   const token = input.config.github?.token?.trim();

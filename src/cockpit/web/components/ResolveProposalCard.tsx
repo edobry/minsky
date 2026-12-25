@@ -31,9 +31,9 @@ import { Card, CardContent } from "./ui/card";
 import { PendingButton } from "./PendingButton";
 import { ErrorState } from "./ErrorState";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
-import { composeResolvePayload, type AskItem } from "../widgets/AskDetail";
+import { composeResolvePayload, SAVING_ANSWER_WORDS, type AskItem } from "../widgets/AskDetail";
 import type { ResolveProposal } from "../lib/resolve-proposal";
-import { defaultOptionLabels } from "../lib/ask-groups";
+import { inlineActionsFor } from "../lib/ask-groups";
 
 /** Names this surface in the resolve payload's attention accounting. */
 export const RESOLVE_PROPOSAL_SURFACE = "thread";
@@ -50,26 +50,18 @@ const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
  * with no record of WHICH option was picked). Handing it an unvalidated
  * model-authored letter would reintroduce that at a new callsite.
  *
- * Mirrors `AskDetail`'s own option-count derivation: an explicit `options` array
- * when present, otherwise the implicit two-option (A/B) shape that
- * `authorization.approve` and `quality.review` asks carry.
+ * Which letters a question has is decided by `inlineActionsFor`, the rule the
+ * list and the page share.
  */
 export function resolveProposalOption(
-  ask: Pick<AskItem, "options" | "kind">,
+  ask: Pick<AskItem, "options" | "kind"> & { metadata?: AskItem["metadata"] },
   optionLetter: string
 ): { index: number; label: string } | null {
   const index = optionLetter.charCodeAt(0) - "A".charCodeAt(0);
   if (index < 0 || index >= LETTERS.length) return null;
 
-  if (ask.options && ask.options.length > 0) {
-    const option = ask.options[index];
-    if (!option) return null;
-    return { index, label: stripOptionLetterPrefix(option.label) };
-  }
-
-  const implicitTwoOption = ask.kind === "authorization.approve" || ask.kind === "quality.review";
-  if (!implicitTwoOption || index > 1) return null;
-  return { index, label: defaultOptionLabels(ask.kind)[index === 0 ? 0 : 1] };
+  const action = inlineActionsFor(ask).find((a) => a.optionLetter === optionLetter);
+  return action ? { index, label: stripOptionLetterPrefix(action.label) } : null;
 }
 
 export interface ResolveProposalCardProps {
@@ -178,7 +170,7 @@ export function ResolveProposalCard({
           {/* The reassurance is only true while nothing has been sent. Once the
               confirm is in flight the honest line is what is happening. */}
           <span className="text-xs text-muted-foreground" role={confirming ? "status" : undefined}>
-            {confirming ? "Saving your response…" : "Nothing is committed until you confirm."}
+            {confirming ? SAVING_ANSWER_WORDS : "Nothing is committed until you confirm."}
           </span>
         </div>
 

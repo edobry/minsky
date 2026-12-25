@@ -10,6 +10,7 @@
  * clears the module-level singleton between tests.
  */
 import { describe, test, expect, beforeEach, afterEach, setSystemTime } from "bun:test";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import type { PersistenceService } from "@minsky/domain/persistence/service";
 import {
   getSharedPersistenceService,
@@ -32,6 +33,7 @@ import {
   __setRecycleThresholdsForTests,
   RECYCLE_AFTER_DEGRADED_MS,
   RECYCLE_CLOSE_TIMEOUT_MS,
+  DB_REACHABILITY_MIN_INTERVAL_MS,
   RECYCLE_MIN_INTERVAL_MS,
   type PersistenceServiceFactory,
 } from "./shared-persistence";
@@ -776,10 +778,11 @@ describe("recycleSharedPersistence (mt#3638)", () => {
     const { factory } = makeCloseTrackingFactory(() => new Promise<void>(() => {}));
     await getSharedPersistenceService(1_000, factory);
 
-    const beforeMs = performance.now();
+    const epochBefore = getPersistenceEpoch();
     recycleSharedPersistence("wedged close");
-    // Synchronous state reset — no await on the hung close.
-    expect(performance.now() - beforeMs).toBeLessThan(100);
+    // Synchronous state reset: it is done when the call returns, while the close still hangs.
+    expect(getPersistenceEpoch()).toBe(epochBefore + 1);
+    expect(getDbStatus()).toBe("degraded");
 
     const fresh = await getSharedPersistenceService(1_000, factory);
     expect(fresh).toBeDefined();
@@ -818,6 +821,10 @@ describe("recycleSharedPersistence (mt#3638)", () => {
 });
 
 describe("refreshDbReachability recycle trigger (mt#3638)", () => {
+  // How long the pool has been degraded is measured on a clock only the test moves.
+  beforeEach(() => clock.useFakeTimers());
+  afterEach(() => clock.useRealTimers());
+
   test("sustained degraded observations recycle the pool in place — including the never-settle wedge shape", async () => {
     __setRecycleThresholdsForTests(20, 0);
     let closeCalls = 0;
@@ -837,21 +844,26 @@ describe("refreshDbReachability recycle trigger (mt#3638)", () => {
     const hungProbe = () => new Promise<unknown>(() => {});
 
     // First call issues the probe; the 5ms deadline expires -> degraded run starts.
-    await refreshDbReachability(hungProbe, 5);
+    const firstPoll = refreshDbReachability(hungProbe, 5);
+    await pass(5);
+    await firstPoll;
     expect(getDbStatus()).toBe("degraded");
     expect(getDbRecycle().recycleCount).toBe(0);
 
-    // Let the degraded run exceed the (shrunk) threshold, then poll again.
-    // This poll takes the outstanding-probe branch — the probe never settled —
-    // which is exactly the branch that had to count toward the trigger.
-    await new Promise((r) => setTimeout(r, 30));
+    // Let the degraded run reach the (shrunk) threshold, polling just before and
+    // at it. These polls take the outstanding-probe branch — the probe never
+    // settled — which is exactly the branch that had to count toward the trigger.
+    await pass(19);
+    await refreshDbReachability(hungProbe, 5);
+    expect(getDbRecycle().recycleCount).toBe(0);
+    await pass(1);
     await refreshDbReachability(hungProbe, 5);
 
     expect(getDbRecycle().recycleCount).toBe(1);
     // The next caller rebuilds a fresh service (the in-place recovery).
     await getSharedPersistenceService(1_000, factory);
     expect(factoryCalls).toBe(2);
-    await new Promise((r) => setTimeout(r, 10));
+    await pass(10);
     expect(closeCalls).toBe(1);
   });
 
@@ -868,13 +880,16 @@ describe("refreshDbReachability recycle trigger (mt#3638)", () => {
     await refreshDbReachability(() => Promise.reject(new Error("blip")), 5);
     expect(getDbStatus()).toBe("degraded");
     // ...then recovery before the threshold elapses.
+    await pass(19);
     await refreshDbReachability(() => Promise.resolve("ok"), 5);
     expect(getDbStatus()).toBe("ok");
 
     // Degradation resumes but its clock started FRESH — older-than-threshold
-    // history from the first blip must not count.
-    await new Promise((r) => setTimeout(r, 30));
+    // history from the first blip must not count. A healthy pool is probed again
+    // only after the floor: sooner, the second blip would not be looked at.
+    await pass(DB_REACHABILITY_MIN_INTERVAL_MS);
     await refreshDbReachability(() => Promise.reject(new Error("blip 2")), 5);
+    expect(getDbStatus()).toBe("degraded");
     expect(getDbRecycle().recycleCount).toBe(0);
   });
 });

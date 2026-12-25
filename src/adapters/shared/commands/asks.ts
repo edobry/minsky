@@ -55,13 +55,12 @@ import {
   isAutomatedClosureResponder,
   closeAskAsResolved,
 } from "@minsky/domain/ask/close-as-resolved";
-import {
-  editAskContent,
-  providedEditableFields,
-  FORBIDDEN_METADATA_KEYS,
-  type EditAskContentParams,
-} from "@minsky/domain/ask/edit";
+import { editAskContent, type EditAskContentParams } from "@minsky/domain/ask/edit";
 import type { Ask, AskKind, AskState, AskOption, ContextRef } from "@minsky/domain/ask/types";
+import * as editing from "./asks-edit";
+import type { EditReceiptFields } from "./asks-edit";
+
+export const { validateAsksEditParams } = editing;
 import { reconcile, type ReconcileResult } from "@minsky/domain/ask/reconciler";
 import { getOpenIncidentAsks } from "@minsky/domain/ask/queries";
 import {
@@ -676,13 +675,13 @@ export const asksCreateParams = {
   waiterId: {
     schema: z.string().uuid(),
     description:
-      "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
+      "When the answer gates all remaining work, or a Claude chat will act on it, generate a fresh UUID first, keep it and pass it here. It is used to look up the filing after a create timeout. Required when blocking.",
     required: false,
   },
   blocking: {
     schema: z.boolean(),
     description:
-      "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand.",
+      "Set true in Codex, or a chat without a waitCommand, when this operator decision gates all remaining work or a Claude chat will act on it. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand.",
     required: false,
     defaultValue: false,
   },
@@ -1666,11 +1665,13 @@ export function formatAskWaitMessage(result: AskWaitForResponseResult): string {
 // ---------------------------------------------------------------------------
 
 export const asksEditParams = {
+  callerActorId: askCallerActor,
   id: {
     schema: z.string().trim().min(1),
     description: "Ask ID (UUID) to edit",
     required: true,
   },
+  waiterId: editing.asksEditWaiterIdParam,
   title: {
     schema: z.string().min(1).optional(),
     description: "Replacement title (list rendering / notifications)",
@@ -1714,45 +1715,6 @@ export const asksEditParams = {
     required: false,
   },
 };
-
-/**
- * Cross-field validation for `asks.edit` MCP params:
- *
- * 1. At least one editable field must be provided — an edit that touches
- *    nothing is a caller error caught at the parameter boundary, not a
- *    silent no-op.
- * 2. `metadata` must not contain forbidden keys (`__proto__`, `prototype`,
- *    `constructor`) — prototype-pollution hardening at the MCP boundary,
- *    aligned with the domain layer's `sanitizeMetadata` on the same
- *    `FORBIDDEN_METADATA_KEYS` policy constant (PR #1831 review,
- *    defense-in-depth at both layers).
- *
- * Exported for direct testing without the full command factory setup. The
- * `asks.edit` command's `validate` hook delegates to this function.
- *
- * @throws {ValidationError} when no editable field is provided, or when
- *         metadata contains a forbidden key
- */
-export function validateAsksEditParams(
-  params: Pick<EditAskContentParams, "title" | "question" | "options" | "contextRefs" | "metadata">
-): void {
-  if (providedEditableFields(params).length === 0) {
-    throw new ValidationError(
-      "asks.edit: at least one editable field (title, question, options, contextRefs, metadata) must be provided."
-    );
-  }
-  if (params.metadata !== undefined) {
-    const forbidden = Object.keys(params.metadata).filter((key) =>
-      (FORBIDDEN_METADATA_KEYS as readonly string[]).includes(key)
-    );
-    if (forbidden.length > 0) {
-      throw new ValidationError(
-        `asks.edit: metadata contains forbidden key(s): ${forbidden.join(", ")}. ` +
-          `The keys __proto__, prototype, and constructor are rejected (prototype-pollution hardening).`
-      );
-    }
-  }
-}
 
 /**
  * Edit-time counterpart to `validateAuthorizationApproveOptions` (mt#3209).
@@ -2003,7 +1965,11 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
 };
 
 /** What `asks.edit` returns: the edited ask, and the advisory form warnings on it. */
-export type AsksEditResult = { ask: Ask; formWarnings: string[]; packagingReminder: string };
+export type AsksEditResult = {
+  ask: Ask;
+  formWarnings: string[];
+  packagingReminder: string;
+} & EditReceiptFields;
 
 export { PACKAGING_REMINDER };
 
@@ -2314,7 +2280,7 @@ export function registerAsksCommands(
       category: CommandCategory.TOOLS,
       name: "create",
       description:
-        "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
+        'Create and route an Ask. When an operator answer gates all remaining work, or a Claude chat will act on it, generate a UUID waiterId and pass it. A Claude chat that will act on the answer leaves blocking off and starts the returned waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes on with other work or ends its turn. When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat without a waitCommand, calls with blocking=true and renews pending waits without ending the turn. Claim on ready. Full steps: the rule "Blocking operator Asks".',
       requiresSetup: true,
       parameters: asksCreateParams,
       validate: async (params) => {
@@ -2541,7 +2507,7 @@ export function registerAsksCommands(
         "to metadata, and preserves each content field's PRE-EDIT value once, under " +
         "metadata.originalContent — so the text an ask was originally escalated with survives a " +
         "correction (mt#4329). `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965).",
+        `or an \`ask#N\` short id (mt#2965). ${editing.ASKS_EDIT_RECEIPT_NOTE}`,
       // requiresSetup: false — asks.edit depends only on the persistence
       // provider, not on global Minsky configuration (same posture as
       // asks.respond / asks.wait-for-response).
@@ -2635,9 +2601,12 @@ export function registerAsksCommands(
           contextRefs: params.contextRefs as ContextRef[] | undefined,
           metadata: params.metadata as Record<string, unknown> | undefined,
           editor: params.editor as string | undefined,
+          callerActorId: params.callerActorId as string | undefined,
+          waiterId: params.waiterId as string | undefined,
         });
         return {
-          ...edited,
+          ask: edited.ask,
+          ...editing.editedReceiptFields(edited, params.callerActorId as string | undefined),
           // mt#6145: the checks `asks.create` reports, on the ask as it now reads.
           formWarnings: computeFormWarnings({
             kind: edited.ask.kind,

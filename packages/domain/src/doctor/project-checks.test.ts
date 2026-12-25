@@ -368,6 +368,95 @@ describe("runProjectDoctorChecks — individual branches", () => {
   });
 });
 
+describe("runProjectDoctorChecks — a project hosted elsewhere (mt#6362)", () => {
+  async function run(origin: string, token = "made-up-token") {
+    const asked = { coverage: [] as string[], token: [] as string[] };
+    const diags = await runProjectDoctorChecks(
+      {
+        workspacePath: WS,
+        config: { ...HEALTHY_CONFIG, github: { ...HEALTHY_CONFIG.github, token } },
+      },
+      healthyDeps({
+        readOriginUrl: () => origin,
+        appCoverage: async (repo, roles) => {
+          asked.coverage.push(repo);
+          return roles.map((r) => ({ ...r, status: { state: "covered" as const, repo } }));
+        },
+        tokenRepoAccess: async (repo) => {
+          asked.token.push(repo);
+          return { state: "push" as const, repo };
+        },
+      })
+    );
+    return { asked, rows: byCheck(diags) };
+  }
+
+  const ELSEWHERE = "git@gitlab.com:edobry/flotato.git";
+
+  test("App coverage is not looked up on GitHub under the same name", async () => {
+    const { asked, rows } = await run(ELSEWHERE);
+    expect(asked.coverage).toEqual([]);
+    expect(rows[PROJECT_CHECKS.coverage]).toMatchObject({ status: "warning" });
+    expect(rows[PROJECT_CHECKS.coverage]?.message).toContain("hosted elsewhere");
+  });
+
+  test("token access is not looked up on GitHub under the same name", async () => {
+    for (const token of ["made-up-token", ""]) {
+      const { asked, rows } = await run(ELSEWHERE, token);
+      expect(asked.token).toEqual([]);
+      expect(rows[PROJECT_CHECKS.token]).toMatchObject({ status: "warning" });
+      expect(rows[PROJECT_CHECKS.token]?.message).toContain("hosted elsewhere");
+    }
+  });
+
+  const CHECKED = { coverage: ["edobry/flotato"], token: ["edobry/flotato"] };
+
+  test("an ssh:// origin on github.com is still checked", async () => {
+    const { asked } = await run("ssh://git@github.com/edobry/flotato.git");
+    expect(asked).toEqual(CHECKED);
+  });
+
+  test("ssh.github.com is GitHub", async () => {
+    const { asked } = await run("ssh://git@ssh.github.com:443/edobry/flotato.git");
+    expect(asked).toEqual(CHECKED);
+  });
+
+  test("an SSH host alias is not taken for another host", async () => {
+    for (const origin of [
+      "git@github-work:edobry/flotato.git",
+      "git@github.com-work:edobry/flotato.git",
+      "ssh://git@github-work/edobry/flotato.git",
+    ]) {
+      const { asked } = await run(origin);
+      expect(asked).toEqual(CHECKED);
+    }
+  });
+
+  test("a local-path origin is not taken for another host: the recorded slug is looked up", async () => {
+    for (const origin of ["/srv/git/flotato.git", "../flotato", "file:///srv/git/flotato.git"]) {
+      const { asked } = await run(origin);
+      expect(asked).toEqual(CHECKED);
+    }
+  });
+
+  test("with no origin, the recorded slug is looked up", async () => {
+    const { asked } = await run("");
+    expect(asked).toEqual(CHECKED);
+  });
+
+  test("another real host is elsewhere, whatever the address form", async () => {
+    for (const origin of [
+      "https://gitlab.com/edobry/flotato.git",
+      "ssh://git@192.168.1.5:2222/edobry/flotato.git",
+      "http://gitea/edobry/flotato.git",
+      "git@notgithub.com:edobry/flotato.git",
+    ]) {
+      const { asked } = await run(origin);
+      expect(asked).toEqual({ coverage: [], token: [] });
+    }
+  });
+});
+
 describe("runProjectDoctorChecks — checks behind the installed rules", () => {
   const RULE = "minsky-session-workflow";
   const LINT_ONLY = "constants-management";

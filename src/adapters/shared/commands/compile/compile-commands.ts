@@ -23,11 +23,17 @@ import {
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { resolveMemoryLoadingMode, buildSizeBudgetOverride } from "./cli-options";
 import { formatCompileRunNotices } from "./render-run-notices";
-import { buildSessionDirResolver, resolveValidateWorkspace } from "../validate";
+import {
+  buildSessionDirResolver,
+  resolveValidateWorkspace,
+  WORKSPACE_BESIDE_SESSION_SENTENCE,
+} from "../validate";
 
 // Session routing (mt#4394), on the same contract as `validate_typecheck` /
-// `validate_lint`: `workspace` wins, else `task` / `sessionId` resolve to that
-// session's workdir, else cwd — so an existing caller that passes none of them
+// `validate_lint`: `task` / `sessionId` resolve to that session's workdir, and a
+// `workspace` beside them to a folder inside it (one outside is refused, so a
+// caller who names a session never compiles main); `workspace` alone is taken
+// as given, else cwd — so an existing caller that passes none of them
 // sees no change. `workspace` deliberately has NO default value, for the reason
 // `validate.ts` states at its own `workspaceParam`: a cwd default would populate
 // the field on every call and the session leg would never run (mt#2336).
@@ -42,7 +48,8 @@ const compileRoutingParams = {
     schema: z.string(),
     description:
       "Workspace directory to compile. When omitted (and no task/sessionId), defaults to the " +
-      "current working directory — the MAIN workspace when invoked over MCP.",
+      "current working directory — the MAIN workspace when invoked over MCP. " +
+      `${WORKSPACE_BESIDE_SESSION_SENTENCE}`,
     required: false,
   },
   task: {
@@ -117,6 +124,11 @@ export interface CompileCommandDeps {
   runMinskyCompile: typeof realRunMinskyCompile;
   /** The fallback directory when no routing field is given. */
   cwd: () => string;
+  /**
+   * Follows links, to tell whether a `workspace` beside a session lies inside it. Left out,
+   * the real filesystem is asked.
+   */
+  realpath?: (path: string) => string;
 }
 
 /** The result the command returns: the domain result plus where it compiled. */
@@ -147,13 +159,14 @@ export function registerCompileCommands(
       log.debug("Executing compile command", { params });
       try {
         // Resolved BEFORE anything else so a routing failure (an unknown task,
-        // no container) surfaces as such rather than as a compile of main —
-        // `buildSessionDirResolver` throws instead of falling back for exactly
-        // that reason.
+        // no container, a `workspace` outside the named session) surfaces as such
+        // rather than as a compile of main — `buildSessionDirResolver` throws
+        // instead of falling back for exactly that reason.
         const compiledWorkspace = await resolveValidateWorkspace(
           { workspace: params.workspace, task: params.task, sessionId: params.sessionId },
           resolveSessionDir,
-          deps.cwd()
+          deps.cwd(),
+          deps.realpath
         );
         // mt#2992 review R1 (non-blocking 1): both compile entry points share
         // this config-read + override-construction logic via cli-options.ts

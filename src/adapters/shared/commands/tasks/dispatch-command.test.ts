@@ -15,6 +15,7 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { createTasksDispatchCommand, getTrackerForDispatch } from "./dispatch-command";
+import { clock, pass } from "@minsky/shared/test-support/fake-clock";
 import { ValidationError } from "@minsky/domain/errors";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
@@ -465,13 +466,21 @@ describe("getTrackerForDispatch", () => {
     const neverResolves = new Promise<never>(() => {
       // Intentionally never settles — simulates a hung DB-connection attempt.
     });
-    const start = performance.now();
-    const result = await getTrackerForDispatch(() => neverResolves as never, 20);
-    const elapsedMs = performance.now() - start;
+    clock.useFakeTimers();
+    try {
+      let result: unknown = "still waiting";
+      void getTrackerForDispatch(() => neverResolves as never, 20).then((value) => {
+        result = value;
+      });
 
-    expect(result).toBeNull();
-    // The call must return close to the injected bound, not hang indefinitely.
-    expect(elapsedMs).toBeLessThan(500);
+      // The call returns at the injected bound, not before it and not later.
+      await pass(19);
+      expect(result).toBe("still waiting");
+      await pass(1);
+      expect(result).toBeNull();
+    } finally {
+      clock.useRealTimers();
+    }
   });
 
   test("getTracker throws synchronously -> degrades to null instead of propagating", async () => {

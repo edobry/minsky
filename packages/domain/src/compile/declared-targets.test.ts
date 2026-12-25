@@ -21,6 +21,8 @@ import { dirname, join, relative } from "path";
 import { probeMinskyCompileTargets, runMinskyCompile } from "./compile";
 import { createMinskyCompileService } from "./compile-service";
 import { COMPILE_TARGET_ORDER } from "./declared-targets";
+import { readShortTextSetting } from "./short-text";
+import { loadShortTextScopes } from "./short-text-scopes";
 import { configurationSchema } from "../configuration/schemas";
 import { PROJECT_CHECKS, runProjectDoctorChecks } from "../doctor/project-checks";
 
@@ -255,6 +257,18 @@ describe("this repository, with its generated outputs removed", () => {
       })
       .sort();
 
+  /**
+   * The scoped files `compile.shortText` adds: nothing while it is off. Those on disk count beside
+   * the tracked ones, so that the check holds on the change that turns the setting on, before the
+   * files are staged. One that is not on disk is not listed, so a checkout without it still fails.
+   */
+  async function scopedOutputs(): Promise<string[]> {
+    if (!(await readShortTextSetting(REPO, fsDeps()))) return [];
+    return Object.keys(await loadShortTextScopes(REPO, fsDeps()))
+      .map((id) => `.claude/rules/${id}.md`)
+      .filter((file) => existsSync(join(REPO, file)));
+  }
+
   const written = () =>
     OUTPUT_ROOTS.flatMap((entry) => {
       if (entry.endsWith(".md")) return existsSync(join(root, entry)) ? [entry] : [];
@@ -281,7 +295,7 @@ describe("this repository, with its generated outputs removed", () => {
 
     await runMinskyCompile({ workspacePath: root });
 
-    const expected = tracked();
+    const expected = [...new Set([...tracked(), ...(await scopedOutputs())])].sort();
     expect(written()).toEqual(expected);
     const different = expected.filter(
       (file) => read(file) !== String(readFileSync(join(REPO, file)))

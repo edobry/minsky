@@ -52,10 +52,10 @@
 // - ONE timeout policy: `DEFAULT_GH_TIMEOUT_MS` (10s) is the default for
 //   every call in this module, matching the majority of the pre-existing
 //   per-call timeouts across the four gates (which ranged 10-15s
-//   inconsistently). No retries — none of the four gates retried before
-//   this module either; adding retries now would change gate DECISIONS
-//   under flaky-network conditions, which the "zero behavior change"
-//   requirement forbids.
+//   inconsistently). No fetch function here asks again by itself: what a
+//   missing answer means is each gate's decision. The growth, evidence and
+//   deploy gates ask once more, for the pull request itself
+//   (`retryUnansweredLookup`) and for its file list (`retryUnreadFiles`).
 // - `withCallCounter` wraps any `ExecFn` so callers (and tests) can count
 //   how many `gh` subprocesses a code path spawns — the round-trip
 //   instrumentation used for the mt#2617 before/after evidence.
@@ -227,19 +227,34 @@ export function deriveRepoFromGit(repoDir: string, exec: ExecFn = execWithPath):
 export interface FetchPrFilesResult {
   files: PrFile[];
   warning?: string;
+  /**
+   * Why `files` is not the whole list, when it is not. A gate that must not read "could not
+   * look" as "changes nothing" checks this; an empty `files` alone cannot tell the two apart.
+   */
+  failure?: string;
 }
+
+/** The first line of stderr is where `gh` puts the error; the rest is usage help. */
+function describeFailedCall(result: ExecResult): string {
+  const how = result.timedOut ? "timed out" : `exited ${result.exitCode}`;
+  const [firstLine] = result.stderr.trim().split("\n");
+  return `gh api ${how}: ${firstLine || "(no stderr)"}`;
+}
+
+/** How long one ask for a pull request's file list may take. */
+export const PR_FILES_TIMEOUT_MS = 15000;
 
 /**
  * Fetch PR files from GitHub's paginated files REST endpoint.
- * Returns `{ files: [], warning }` on error (fail-open: if we can't check,
- * allow merge) so that callers can surface the warning in the audit trail.
+ * When the list is not whole the result carries `warning` and `failure`, and `files` holds what
+ * could be read. What that means for the merge is the caller's decision.
  */
 export function fetchPrFiles(
   repo: string,
   prNumber: number,
   opts: FetchOpts = {}
 ): FetchPrFilesResult {
-  const { cwd, exec = execWithPath, timeout = 15000 } = opts;
+  const { cwd, exec = execWithPath, timeout = PR_FILES_TIMEOUT_MS } = opts;
   const result = exec(
     [
       "gh",
@@ -255,8 +270,10 @@ export function fetchPrFiles(
     return {
       files: [],
       warning: `fetchPrFiles: gh api failed (exit ${result.exitCode}) for PR #${prNumber} — test-file detection skipped.`,
+      failure: describeFailedCall(result),
     };
   }
+  const unreadable = "gh api answered with output that is not a whole file list";
   try {
     const raw = result.stdout.trim();
     if (raw.startsWith("[")) {
@@ -270,21 +287,31 @@ export function fetchPrFiles(
         // Fall through to line-by-line parse
       }
     }
-    const pages = raw
-      .split("\n")
-      .filter((l) => l.trim().startsWith("["))
-      .map((l) => {
-        try {
-          return JSON.parse(l) as PrFile[];
-        } catch {
-          return [] as PrFile[];
-        }
-      });
-    return { files: pages.flat() };
+    // Every line of the output is a page. A line that is not one leaves the list not whole.
+    let unreadLines = 0;
+    const pages: PrFile[][] = [];
+    for (const line of raw.split("\n").filter((l) => l.trim() !== "")) {
+      try {
+        const page: unknown = JSON.parse(line);
+        if (Array.isArray(page)) pages.push(page as PrFile[]);
+        else unreadLines++;
+      } catch {
+        // intentional-swallow: counted here and reported as `failure` below
+        unreadLines++;
+      }
+    }
+    // An empty list is printed as `[]`, so no page at all is no answer.
+    if (pages.length > 0 && unreadLines === 0) return { files: pages.flat() };
+    return {
+      files: pages.flat(),
+      warning: `fetchPrFiles: ${unreadable} for PR #${prNumber}.`,
+      failure: unreadable,
+    };
   } catch {
     return {
       files: [],
       warning: `fetchPrFiles: JSON parse failed for PR #${prNumber} — test-file detection skipped.`,
+      failure: unreadable,
     };
   }
 }
@@ -527,18 +554,22 @@ export function fetchPrMetaByNumber(
  * It never asks which pull request belongs to the folder in `cwd` (mt#5999).
  * That folder can be another task's workspace, and a caller that names a task
  * wants that task's pull request or none.
+ *
+ * `unanswered` is why GitHub gave no usable answer. It is absent when GitHub
+ * answered that the branch has no open pull request.
  */
 export function resolvePrMetaForTask(
   repo: string,
   task: string,
   opts: FetchOpts = {}
-): { meta: PrMeta | null; warning?: string } {
+): { meta: PrMeta | null; warning?: string; unanswered?: string } {
   const branch = opts.headBranch ?? `task/${task.replace("#", "-")}`;
-  const meta = fetchPrMetaByBranch(repo, branch, opts);
-  if (meta) return { meta };
+  const lookup = lookupPrByBranch(repo, branch, opts);
+  if (lookup.status === "found") return { meta: lookup.meta };
 
   return {
     meta: null,
+    ...(lookup.status === "failed" ? { unanswered: lookup.error } : {}),
     warning:
       `Could not resolve PR via \`gh pr list --head ${branch}\` — ` +
       `check skipped. Ensure the branch has an open PR and gh is authenticated.`,
@@ -939,6 +970,8 @@ export function resolvePrBodyFromTask(
 // ---------------------------------------------------------------------------
 
 export type FetchPrContextOptions = FetchOpts & {
+  /** The limit of the lookup of the pull request, where it differs from `timeout`. */
+  lookupTimeout?: number;
   /** Which optional pieces to also fetch, beyond the always-fetched meta. */
   include?: {
     files?: boolean;
@@ -964,6 +997,8 @@ export interface PrContextSuccess {
   title: string;
   body: string;
   files: PrFile[];
+  /** Set when `include.files` was asked for and `files` is not the whole list. */
+  filesFailure?: string;
   warnings: string[];
   /** Number of `gh` subprocess invocations made to build this result. */
   ghCallCount: number;
@@ -971,6 +1006,12 @@ export interface PrContextSuccess {
 export interface PrContextFailure {
   ok: false;
   warning: string;
+  /**
+   * Why there was no usable answer. Absent when GitHub answered that the branch has no open
+   * pull request; a gate that must not read "could not look" as "nothing there" checks this.
+   * A lookup by number cannot tell the two apart and always sets it.
+   */
+  lookupFailure?: string;
   /**
    * Any non-fatal warnings accumulated BEFORE resolution failed (mt#2617 R1
    * BLOCKING #2). Pre-mt#2617, execution-evidence and deploy-verification
@@ -987,6 +1028,58 @@ export interface PrContextFailure {
   ghCallCount: number;
 }
 export type PrContextResult = PrContextSuccess | PrContextFailure;
+
+/**
+ * How long the second ask for the pull request may take. Half the first: the growth gate's steps
+ * leave no room for a second ask of full length inside its hook's limit.
+ */
+export const SECOND_LOOKUP_LIMIT_MS = 5000;
+
+/**
+ * `context` asked for once more, when GitHub gave no answer about the pull request. An answered
+ * lookup, "there is none" included, is returned unchanged. `lookupFailure` stays set when the
+ * second ask did not answer either; the caller then decides what that means for it.
+ */
+export function retryUnansweredLookup(
+  repo: string,
+  options: FetchPrContextOptions,
+  context: PrContextResult
+): PrContextResult {
+  if (context.ok || context.lookupFailure === undefined) return context;
+  const retry = fetchPrContext(repo, { ...options, lookupTimeout: SECOND_LOOKUP_LIMIT_MS });
+  return { ...retry, ghCallCount: context.ghCallCount + retry.ghCallCount };
+}
+
+/**
+ * `context` with the file list asked for once more, when the first ask did not give it.
+ * `filesFailure` stays set when the second ask did not either; the caller then decides what an
+ * unread list means for it. The warnings of the list asks are dropped: the caller says its own.
+ */
+export function retryUnreadFiles(
+  repo: string,
+  context: PrContextSuccess,
+  opts: FetchOpts = {}
+): PrContextSuccess {
+  if (!context.filesFailure) return context;
+  const retry = fetchPrFiles(repo, context.prNumber, opts);
+  return {
+    ...context,
+    files: retry.files,
+    filesFailure: retry.failure,
+    warnings: context.warnings.filter((w) => !w.startsWith("fetchPrFiles:")),
+    ghCallCount: context.ghCallCount + 1,
+  };
+}
+
+/**
+ * The limit for a second ask, in a hook that started at `startMs` and is stopped after
+ * `hookLimitMs`. A stopped hook lets the call through, so the ask gets no more than what leaves
+ * time to answer.
+ */
+export function secondAskLimitMs(startMs: number, hookLimitMs: number): number {
+  const left = hookLimitMs - (Date.now() - startMs) - 5000;
+  return Math.max(1000, Math.min(PR_FILES_TIMEOUT_MS, left));
+}
 
 /**
  * Fetch everything a merge gate typically needs about a PR — title, body,
@@ -1011,21 +1104,26 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions): Pr
 
   let meta: PrMeta | null;
   let resolutionWarning: string | undefined;
+  let lookupFailure: string | undefined;
+  const lookupOpts = { ...fetchOpts, timeout: options.lookupTimeout ?? timeout };
   if (options.prNumber !== undefined) {
-    meta = fetchPrMetaByNumber(repo, options.prNumber, fetchOpts);
-    resolutionWarning = meta
-      ? undefined
-      : `Could not fetch PR #${options.prNumber} metadata via \`gh pr view\`.`;
+    meta = fetchPrMetaByNumber(repo, options.prNumber, lookupOpts);
+    if (!meta) {
+      resolutionWarning = `Could not fetch PR #${options.prNumber} metadata via \`gh pr view\`.`;
+      lookupFailure = "gh pr view gave no pull request";
+    }
   } else {
-    const resolved = resolvePrMetaForTask(repo, options.task, fetchOpts);
+    const resolved = resolvePrMetaForTask(repo, options.task, lookupOpts);
     meta = resolved.meta;
     resolutionWarning = resolved.warning;
+    lookupFailure = resolved.unanswered;
   }
 
   if (!meta) {
     return {
       ok: false,
       warning: resolutionWarning ?? "Could not resolve PR metadata.",
+      ...(lookupFailure !== undefined ? { lookupFailure } : {}),
       warnings: [],
       ghCallCount: counting.count(),
     };
@@ -1033,9 +1131,11 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions): Pr
 
   const warnings: string[] = [];
   let files: PrFile[] = [];
+  let filesFailure: string | undefined;
   if (include.files) {
     const filesResult = fetchPrFiles(repo, meta.number, fetchOpts);
     files = filesResult.files;
+    filesFailure = filesResult.failure;
     if (filesResult.warning) warnings.push(filesResult.warning);
   }
 
@@ -1047,6 +1147,7 @@ export function fetchPrContext(repo: string, options: FetchPrContextOptions): Pr
     title: meta.title,
     body: meta.body,
     files,
+    ...(filesFailure ? { filesFailure } : {}),
     warnings,
     ghCallCount: counting.count(),
   };

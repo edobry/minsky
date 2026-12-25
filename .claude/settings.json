@@ -127,11 +127,57 @@
             "statusMessage": "Checking for git/gh CLI..."
           },
           {
-            "_comment": "ADR-028 D1 guard-dispatcher pilot (mt#2650): the SOLE settings.json entry for every guard migrated onto .minsky/hooks/dispatch-pretooluse.ts's in-process registry on this matcher (check-guessed-session-path, chained-verification-commands, block-secret-file-read, block-concurrent-bulk-mutation, block-bulk-process-kill). Takes the migrated guard's ORIGINAL slot in this block to preserve first-deny-wins execution order relative to its siblings — do not add new individual hook commands here; register them in .minsky/hooks/registry.ts's GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) — see .minsky/hooks/dispatch-timeout-budget.ts and registry.test.ts's dispatcher-parity block; it moved 20 -> 25 when mt#4055 added the fourth guard to this matcher, and 25 -> 27 when mt#4081 added the fifth (a 2s pure-string decision, no subprocess), and 27 -> 32 when mt#4096 added truncated-outcome-read (a 5s pure-string decision), and 32 -> 37 when mt#4144 added cli-mcp-substitution (a 5s decision: one read of the generated completion manifest plus a transcript tool-name scan, no subprocess and no domain code), and 37 -> 42 when mt#4215 added nonexistent-search-path (a 5s decision: an argument-grammar parse plus a bounded number of stat calls and at most one readdir per missing path, no subprocess and no domain code).",
+            "_comment": "ADR-028 D1 guard-dispatcher pilot (mt#2650): the SOLE settings.json entry for every guard migrated onto .minsky/hooks/dispatch-pretooluse.ts's in-process registry on this matcher (check-guessed-session-path, chained-verification-commands, block-secret-file-read, block-concurrent-bulk-mutation, block-bulk-process-kill). Takes the migrated guard's ORIGINAL slot in this block to preserve first-deny-wins execution order relative to its siblings — do not add new individual hook commands here; register them in .minsky/hooks/registry.ts's GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) — see .minsky/hooks/dispatch-timeout-budget.ts and registry.test.ts's dispatcher-parity block; it moved 20 -> 25 when mt#4055 added the fourth guard to this matcher, and 25 -> 27 when mt#4081 added the fifth (a 2s pure-string decision, no subprocess), and 27 -> 32 when mt#4096 added truncated-outcome-read (a 5s pure-string decision), and 32 -> 37 when mt#4144 added cli-mcp-substitution (a 5s decision: one read of the generated completion manifest plus a transcript tool-name scan, no subprocess and no domain code), and 37 -> 42 when mt#4215 added nonexistent-search-path (a 5s decision: an argument-grammar parse plus a bounded number of stat calls and at most one readdir per missing path, no subprocess and no domain code), and 42 -> 44 when mt#6354 added block-live-cluster-deletion (a 2s pure-string decision).",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
             "onFailure": "block",
-            "timeout": 42,
+            "timeout": 44,
+            "statusMessage": "Running guard dispatcher (PreToolUse)..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-out-of-band-merge.ts",
+            "onFailure": "block",
+            "timeout": 15,
+            "statusMessage": "Checking for coupled out-of-band steps in PR body..."
+          }
+        ]
+      },
+      {
+        "_comment": "mt#6357: the two other tools that run a shell command, with the same command hooks as Bash and session_exec above. Those two are not named here: they would run every hook twice. The dispatcher timeout is derived, see registry.test.ts.",
+        "matcher": "^(?:mcp__terminal__run_in_terminal|Monitor)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts",
+            "onFailure": "block",
+            "timeout": 30,
+            "statusMessage": "Checking for subagent bypass-merge..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/gate-walk-provenance.ts",
+            "timeout": 15,
+            "statusMessage": "Recording whether this task was ever gated..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-checks-on-bypass-merge.ts",
+            "onFailure": "block",
+            "timeout": 30,
+            "statusMessage": "Checking required CI status before bypass-merge..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-git-gh-cli.ts",
+            "timeout": 30,
+            "statusMessage": "Checking for git/gh CLI..."
+          },
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
+            "onFailure": "block",
+            "timeout": 44,
             "statusMessage": "Running guard dispatcher (PreToolUse)..."
           },
           {

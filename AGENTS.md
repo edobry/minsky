@@ -30,7 +30,7 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
    - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`
    - Component test: `bun run test:components <part of path>`; run these separately for Cockpit web changes
    - For changes to shared utilities or core functionality, run all tests
-   - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, and runs everything when it cannot read the diff
+   - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, adds those that look at whole folders, and runs everything when it cannot read the diff
    - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main suite
    - Never hand-type `bun test <directories>` for a broad run: it can stop early and still exit 0
    - Use `bun run lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
@@ -233,6 +233,22 @@ with the clock shifted forward, which DETECTS violations rather than preventing 
 is ever wanted, the tractable slice is the decidable one: a defaulted clock parameter that a public
 entry point in the same file fails to thread (rule 2 above).
 
+### Real time never decides the result
+
+A test that waits 40 ms and then expects three calls fails on a slow machine, in a pull request that
+did not touch it. Wait for the event itself, or let the test move the clock:
+
+- `clock` and `pass()` from `@minsky/shared/test-support/fake-clock`: Bun's fake timers. Real sockets
+  and imports go on working beside them, and `untilTrue()` waits for those without moving the clock.
+- `createVirtualTime()` from `src/utils/test-utils/virtual-time.ts`: for code that takes its timers
+  as a parameter.
+- `src/cockpit/web/test-utils/fake-clock.ts`: for components.
+
+Wait for the event the next line needs, not for an earlier one: a page is there before its board has
+drawn the link. A real limit may bound a wait that ends by an event. Raising a limit is no repair.
+`custom/no-real-time-verdict` refuses three of the shapes and cannot see the rest
+(`eslint-custom-rules.mdc`).
+
 ## Test Data
 
 - Use predictable, representative test data. Avoid `new Date()`, `Math.random()`, or anything that makes tests flaky. For dates specifically this is not just a flakiness concern — an absolute fixture compared against a real-clock window fails on a future date rather than intermittently. See §Testable Design → *The clock is injected, never read at the point of use* for the seam shape and the fixture-anchoring rule.
@@ -285,6 +301,9 @@ Fakes reach the code under test as dependencies. Module mocks (`mock.module()`, 
 | `dependencies.ts` | `createTestDeps`, `createTaskTestDeps`, `createSessionTestDeps`, `createGitTestDeps` |
 | `mock-logger.ts` | `createMockLogger` |
 | `factories.ts` | `createTaskData`, `createSessionData`, `createRepositoryData` |
+| `virtual-time.ts` | `createVirtualTime` (a clock and timers to inject; time moves only when the test moves it) |
+
+For code that takes its timers from the runtime: `clock`, `pass` and `untilTrue` from `@minsky/shared/test-support/fake-clock`, and `src/cockpit/web/test-utils/fake-clock.ts` for components.
 
 `FakeX` classes sit next to the interface they fake, for example `FakeTaskService`, `FakeSessionProvider` and `FakeGitService` under `packages/domain/src/`. The `create*TestDeps` helpers assemble them.
 
@@ -686,7 +705,7 @@ still applies to the operation as a whole. Mechanics:
 
 ## Acquiring a credential you do not have (mt#4030)
 
-**Never ask for a credential in chat** (chat is persisted to disk AND ingested into the transcripts DB), **and never call `config.credentials.add` over MCP to get one**: its `token` parameter writes the secret into your own tool-call input.
+**Never ask for a credential in chat** (chat is persisted to disk AND ingested into the transcripts DB), **and never call `config.credentials.add` over MCP to get one**: it takes no key and works only in a terminal, and a secret in a tool call's input is stored like chat.
 
 **Use `credentials.request`.** It names a provider plus a reason. The principal enters the value in a masked cockpit form, or in a terminal with `config credentials add`. Poll `credentials.request-status` for `pending` / `satisfied` / `declined` / `unanswered` plus a status line; do not re-ask on a decline. If the tool refuses because no provider is registered (it names the registry file), register the provider first.
 
@@ -758,7 +777,7 @@ The file-read, process-listing and vendor-CLI channels are enforced by the `bloc
 - **Type checking**: Automated by hooks (`tsgo`). Use `mcp__minsky__validate_typecheck` for explicit checks. **Never run `bun run tsc` manually.**
 - **Lint**: Automated by hooks. Use `mcp__minsky__validate_lint` for explicit checks.
 - **Tests**: use `bun scripts/run-tests-gated.ts` for a broad run (`.husky/pre-push` does). A plain
-  run does NOT run everything: it picks tests from the branch's diff.
+  run does NOT run everything: it picks tests from the branch's diff, and adds those that look at whole folders.
   `MINSKY_PREPUSH_FULL_SUITE=1` (or an unreadable diff) runs the whole main list, as CI does;
   still not `test:components`, `test:hooks`, `test:integration`, `test:reviewer` or other suites.
   Do NOT hand-type `bun test <directories>` for a broad run: one
@@ -1277,6 +1296,8 @@ path.
 - **False `[no-deploy-impact]` claim** (`no-deploy-impact-claim-check`) — commit-msg: denies a
   message asserting the tag when any staged file is deploy surface, deletions included. A
   BACKTICKED or FENCED tag is discussion, not a claim. `MINSKY_SKIP_NO_DEPLOY_IMPACT_CHECK`.
+- **Raised time limit** (`raised-limit-check`) — commit-msg: a commit that raises an existing time
+  limit needs a line `Limit raised: <cause, or the task that looks for it>`.
 - **Guessed-session-path** (`guessed-session-path-guard`) — nonexistent session paths. `MINSKY_SKIP_SESSION_PATH_CHECK`.
 - **Secret-file-read** (`block-secret-file-read`) — denies a command that would print a secret:
   (1) printing, `Read`, content `Grep` or a Minsky file read or search of a secret file
@@ -1295,6 +1316,7 @@ path.
   naming an interactive process class. Look for a non-destructive move first: a capability ruled
   out on ONE probed channel is not one that does not exist. The operator-deferral detector covers the
   prose half. `MINSKY_ALLOW_BULK_PROCESS_KILL`.
+- **Live cluster** (`block-live-cluster-deletion`) — a command that deletes `local-minsky`, its backup or old database containers, or prunes docker. `MINSKY_HOOK_OVERRIDE=block-live-cluster-deletion`.
 - **Duplicate-check record** (`require-duplicate-check-record`) — `tasks_create` whose spec carries
   no `Duplicate check:` line (named candidates + reconciliation, or the literal
   `Duplicate check: no candidates found.`). `MINSKY_SKIP_DUPLICATE_RECORD`.

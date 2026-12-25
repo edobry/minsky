@@ -50,6 +50,7 @@ import {
   type ApplyResult,
   type ProtectionMutation,
 } from "@minsky/domain/doctor/default-branch-live";
+import { isGitHubOrigin } from "@minsky/domain/doctor/origin-host";
 import {
   PLAN_REFUSED_PHRASE,
   PROTECTION_EXIT_CODES,
@@ -315,8 +316,6 @@ export interface ProjectIo {
   readText: (path: string) => string;
 }
 
-const GITHUB_ORIGIN = /(?:^|@|\/\/)github\.com[:/]/i;
-
 /** The top of the checkout that holds `dir`: the nearest directory upwards with a `.git`. */
 function checkoutTop(dir: string, io: ProjectIo): string | null {
   let current = dir;
@@ -336,7 +335,7 @@ function checkoutTop(dir: string, io: ProjectIo): string | null {
  */
 export function readProjectFrom(cwd: string, io: ProjectIo): ProjectRead {
   const origin = io.origin(cwd);
-  const onGitHub = origin !== null && GITHUB_ORIGIN.test(origin);
+  const onGitHub = origin !== null && isGitHubOrigin(origin);
   const ownerRepo = origin && onGitHub ? extractOwnerRepo(origin) : null;
   const base = { ownerRepo, otherHost: origin !== null && !onGitHub };
   const top = checkoutTop(cwd, io);

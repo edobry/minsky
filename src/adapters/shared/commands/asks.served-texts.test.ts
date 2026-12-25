@@ -12,6 +12,16 @@ const NOT_WHILE_ANSWERING =
   "an operator-only incident. Do not leave it out merely because they spoke recently: " +
   "39 minutes ago is the walked-away case.";
 
+/** `work-completion.mdc`, "Blocking operator Asks": its two ways to wait. */
+const WAIT_IN_CLAUDE =
+  "A Claude chat that will act on the answer leaves blocking off and starts the returned " +
+  "waitCommand once with Bash and run_in_background:true, whatever else it is doing, then goes " +
+  "on with other work or ends its turn.";
+const WAIT_ELSEWHERE =
+  "When the answer gates all remaining work, or a Claude chat will act on it, Codex, or a chat " +
+  "without a waitCommand, calls with blocking=true and renews pending waits without ending the " +
+  "turn.";
+
 /** `docs/asks-mutation-command-reference.md`, "whose answer is recorded". */
 const REFUSAL_LIMIT =
   "This refusal works only when Minsky stored which chat filed the ask. An ask without that, as " +
@@ -30,6 +40,23 @@ describe("served texts of the ask tools", () => {
   test("when to leave out the incident marker, on the schema and in the description", () => {
     expect(asksCreateParams.severity.schema.description).toContain(NOT_WHILE_ANSWERING);
     expect(asksCreateParams.severity.description).toContain(NOT_WHILE_ANSWERING);
+  });
+
+  test("asks.create says when a Claude chat and any other client wait", () => {
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    const served = sharedCommandRegistry.getCommand("asks.create")?.description;
+    expect(served).toContain(WAIT_IN_CLAUDE);
+    expect(served).toContain(WAIT_ELSEWHERE);
+  });
+
+  test("the parameters of a wait name both conditions for it", () => {
+    expect(asksCreateParams.blocking.description).toContain(
+      "gates all remaining work or a Claude chat will act on it"
+    );
+    expect(asksCreateParams.waiterId.description).toContain(
+      "gates all remaining work, or a Claude chat will act on it"
+    );
   });
 
   test("asks.respond says which ask its refusal does not protect", () => {

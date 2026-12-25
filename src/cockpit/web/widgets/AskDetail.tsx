@@ -8,9 +8,10 @@
  * Ask types, the /api/asks fetch/mutate helpers, the kind styling, and the
  * detail panel component.
  */
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
+import { Textarea } from "../components/ui/textarea";
 import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
 import { ErrorState } from "../components/ErrorState";
 import { cn } from "../lib/utils";
@@ -26,7 +27,7 @@ import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import { resolveChosenOption } from "../lib/ask-response";
 import type { InChatAnswer } from "@minsky/domain/ask/types";
 import { AskInChatAnswer } from "./AskInChatAnswer";
-import { defaultOptionLabels } from "../lib/ask-groups";
+import { answerModeFor, inlineActionsFor } from "../lib/ask-groups";
 import { readCredentialRequest } from "@minsky/shared/credential-request";
 import { ASK_DOWNSIDE_LABEL, readAskDownside } from "@minsky/shared/ask-downside";
 import { CredentialRequestForm } from "./CredentialRequestForm";
@@ -296,6 +297,18 @@ export function composeResolvePayload(
   };
 }
 
+/** The resolve payload for an answer in words: the shape `asks respond --message` stores. */
+export function composeWordsPayload(words: string, resolvedIn: string): unknown {
+  return {
+    responder: "operator",
+    payload: { message: words },
+    attentionCost: { transport: "inbox", resolvedIn },
+  };
+}
+
+/** Stands where an option letter does while an answer in words is in flight. */
+export const WORDS_ANSWER = "words";
+
 /**
  * An answer to an ask that did not go through (mt#6051). It carries the HTTP
  * status the server answered with. No status means no reply came back, so the
@@ -526,6 +539,8 @@ export function isResolvingOption(
 interface AskDetailActionableProps extends AskDetailBaseProps {
   readOnly?: false;
   onResolve: (ask: AskItem, optionLetter: string) => void;
+  /** Send an answer in words, for a question that has no lettered answers. */
+  onAnswerInWords: (ask: AskItem, words: string) => void;
   /** The answer whose request is in flight, or null when idle. */
   acting: AskActionInFlight | null;
   /**
@@ -599,6 +614,73 @@ function AskActionStatus({ acting, error }: { acting: AskActionInFlight | null; 
   return null;
 }
 
+/**
+ * The answer in words. Writing is the first step; the same confirm step every
+ * other answer uses is the second.
+ */
+function AskWordsAnswer({
+  ask,
+  onSend,
+  acting,
+  actionError,
+}: {
+  ask: AskItem;
+  onSend: (words: string) => void;
+  acting: AskActionInFlight | null;
+  actionError?: unknown;
+}) {
+  const [words, setWords] = useState("");
+  // Cancel puts the send step away and keeps what was written.
+  const [setAside, setSetAside] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const busy = acting !== null;
+  const ready = words.trim().length > 0 && !setAside;
+
+  return (
+    <div className="space-y-2 pt-2" data-testid="ask-words-answer">
+      <label className="block text-sm font-medium text-foreground">
+        Your answer
+        <Textarea
+          ref={field}
+          value={words}
+          disabled={busy}
+          rows={3}
+          // 16px on a narrow screen, so a phone does not zoom in on focus.
+          className="mt-1 min-h-24 text-base font-normal sm:text-sm"
+          onClick={() => setSetAside(false)}
+          // The keyboard's way back after Cancel: Tab onward shows the send
+          // step before focus moves, so focus lands on it.
+          onKeyDown={(event) => {
+            if (event.key === "Tab" && !event.shiftKey) setSetAside(false);
+          }}
+          onChange={(event) => {
+            setWords(event.target.value);
+            setSetAside(false);
+          }}
+        />
+      </label>
+      <AnswerChoice
+        options={[{ letter: WORDS_ANSWER, name: "your answer", content: null }]}
+        question={ask.title}
+        chosen={ready ? WORDS_ANSWER : null}
+        onChoose={() => setSetAside(false)}
+        onCancel={() => {
+          setSetAside(true);
+          field.current?.focus();
+        }}
+        onSend={() => onSend(words.trim())}
+        busy={busy}
+        sending={acting?.optionLetter === WORDS_ANSWER}
+        // The text field is the choice, so no row of options is drawn.
+        layout={() => null}
+        sendClassName="[&_button]:min-h-11"
+      >
+        {(busy || actionError != null) && <AskActionStatus acting={acting} error={actionError} />}
+      </AnswerChoice>
+    </div>
+  );
+}
+
 export function AskDetail(props: AskDetailProps) {
   const { ask, onClose } = props;
   /** Non-null exactly when the action row should render; carries its handlers. */
@@ -634,27 +716,14 @@ export function AskDetail(props: AskDetailProps) {
    */
   const appGrantRequest = readAppGrantRequest(ask);
 
-  // An empty list of options is the same as none: an approval or a review then
-  // gets the two default answers, as it does in the Asks list.
+  const mode = answerModeFor(ask);
+  // An empty list of options is the same as none.
   const hasOwnOptions = ask.options !== undefined && ask.options.length > 0;
-  const hasOptions =
-    hasOwnOptions || ask.kind === "authorization.approve" || ask.kind === "quality.review";
-
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  const defaultLabels = defaultOptionLabels(ask.kind);
-  // A credential request has no letter options: the form owns Save, and Decline
-  // is rendered there rather than as a bare "B) Deny". Zeroing the count here
-  // rather than gating the button map keeps one source of truth for "how many
-  // lettered choices does this ask have".
-  const optionCount = credentialRequest
-    ? 0
-    : appGrantRequest
-      ? 0
-      : ask.options && hasOwnOptions
-        ? Math.min(ask.options.length, letters.length)
-        : hasOptions
-          ? 2
-          : 0;
+  // A panel request draws no lettered row: its own panel holds the controls,
+  // Decline among them.
+  const lettered =
+    mode === "options" || mode === "default" ? inlineActionsFor(ask).slice(0, letters.length) : [];
 
   return (
     <Card className="border-border">
@@ -784,7 +853,7 @@ export function AskDetail(props: AskDetailProps) {
         {ask.response?.inChat && <AskInChatAnswer answer={ask.response.inChat} />}
 
         {/* Options / response affordances */}
-        {hasOptions && (
+        {mode !== "words" && (
           <div className="space-y-2">
             {ask.options && ask.options.length > 0 && (
               <div className="space-y-1">
@@ -832,10 +901,10 @@ export function AskDetail(props: AskDetailProps) {
               </div>
             )}
 
-            {!hasOwnOptions && ask.kind === "authorization.approve" && !credentialRequest && (
+            {mode === "default" && (
               <div className="text-sm text-muted-foreground">
                 <p>
-                  A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
+                  A) {lettered[0]?.label} &nbsp; B) {lettered[1]?.label}
                 </p>
               </div>
             )}
@@ -870,22 +939,12 @@ export function AskDetail(props: AskDetailProps) {
                 onDecline={() => actions.onResolve(ask, "B")}
               />
             )}
-            {!hasOwnOptions && ask.kind === "quality.review" && (
-              <div className="text-sm text-muted-foreground">
-                <p>
-                  A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
-                </p>
-              </div>
-            )}
-
             {actions && (
               <AnswerChoice
-                options={Array.from({ length: optionCount }, (_, i) => {
-                  const letter = letters[i] ?? "?";
-                  const rawLabel = ask.options?.[i]?.label ?? defaultLabels[i] ?? "";
-                  const name = `${letter}) ${stripOptionLetterPrefix(rawLabel)}`;
+                options={lettered.map((action) => {
+                  const name = `${action.optionLetter}) ${stripOptionLetterPrefix(action.label)}`;
                   return {
-                    letter,
+                    letter: action.optionLetter,
                     name,
                     content: <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>,
                   };
@@ -901,7 +960,7 @@ export function AskDetail(props: AskDetailProps) {
                 // A credential or App-grant request has no lettered answers:
                 // its own panel above is the control, so no row is rendered.
                 layout={(group) =>
-                  optionCount > 0 ? (
+                  lettered.length > 0 ? (
                     <div
                       data-testid="ask-answer-row"
                       className="flex flex-wrap items-center gap-2 pt-2"
@@ -919,13 +978,19 @@ export function AskDetail(props: AskDetailProps) {
           </div>
         )}
 
-        {!hasOptions && actions && (
+        {mode === "words" && actions && (
           <>
-            <p data-testid="ask-no-options" className="pt-2 text-xs italic text-muted-foreground">
-              No response options — answer in words from a terminal:
+            <AskWordsAnswer
+              key={ask.id}
+              ask={ask}
+              onSend={(words) => actions.onAnswerInWords(ask, words)}
+              acting={actions.acting}
+              actionError={actions.actionError}
+            />
+            <p data-testid="ask-no-options" className="text-xs text-muted-foreground">
+              Or answer from a terminal:
               <RespondCommand ask={ask} />
             </p>
-            <AskActionStatus acting={actions.acting} error={actions.actionError} />
           </>
         )}
       </CardContent>

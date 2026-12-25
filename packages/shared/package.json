@@ -7,6 +7,9 @@
   "scripts": {
     "typecheck": "tsgo --noEmit"
   },
+  "dependencies": {
+    "winston": "3.17.0"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./safe-truncate": "./src/safe-truncate.ts",
@@ -57,6 +60,7 @@
     "./is-object": "./src/is-object.ts",
     "./truncate-with-marker": "./src/truncate-with-marker.ts",
     "./error-status": "./src/error-status.ts",
-    "./parse-positive-int-env": "./src/parse-positive-int-env.ts"
+    "./parse-positive-int-env": "./src/parse-positive-int-env.ts",
+    "./test-support/fake-clock": "./src/test-support/fake-clock.ts"
   }
 }
