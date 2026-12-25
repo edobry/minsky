@@ -214,7 +214,7 @@ describe("ConflictDetectionService", () => {
      * - the third execAsync call (git status --porcelain after merge fails) returns statusOutput
      */
     function makeServiceWithStatusOutput(
-      statusOutput: string,
+      statusOutput: string | Error,
       mergeError: Error = new Error("merge failed: conflicts")
     ): ConflictDetectionService {
       let callIndex = 0;
@@ -229,7 +229,8 @@ describe("ConflictDetectionService", () => {
           return Promise.reject(mergeError);
         }
         if (callIndex === 3) {
-          // git status --porcelain
+          // git status --porcelain -z
+          if (statusOutput instanceof Error) return Promise.reject(statusOutput);
           return Promise.resolve({ stdout: statusOutput, stderr: "" });
         }
         return Promise.resolve({ stdout: "", stderr: "" });
@@ -248,7 +249,7 @@ describe("ConflictDetectionService", () => {
 
     test("a failed merge with no unmerged path rethrows the merge error (mt#5745)", async () => {
       const mergeError = new Error("merge refused");
-      const service = makeServiceWithStatusOutput(" M src/dirty.ts\n", mergeError);
+      const service = makeServiceWithStatusOutput(" M src/dirty.ts\0", mergeError);
 
       await expect(
         service.mergeWithConflictPrevention(testRepoPath, "origin/main", sessionBranch, {
@@ -257,8 +258,36 @@ describe("ConflictDetectionService", () => {
       ).rejects.toBe(mergeError);
     });
 
+    test("keeps the merge error if reading the index also fails", async () => {
+      const refusal = new Error("merge refused");
+      const service = makeServiceWithStatusOutput(new Error("status failed"), refusal);
+
+      await expect(
+        service.mergeWithConflictPrevention(testRepoPath, "origin/main", sessionBranch, {
+          skipConflictCheck: true,
+        })
+      ).rejects.toBe(refusal);
+    });
+
+    test("reports DD and AA but skips staged entries and the origin of a copy", async () => {
+      const service = makeServiceWithStatusOutput(
+        "M  staged\0C  copy\0UU origin\0DD both gone\0AA a\nb\0"
+      );
+
+      const result = await service.mergeWithConflictPrevention(
+        testRepoPath,
+        "origin/main",
+        sessionBranch,
+        {
+          skipConflictCheck: true,
+        }
+      );
+
+      expect(result.conflictedFiles).toEqual(["both gone", "a\nb"]);
+    });
+
     test("AU status code surfaces as hasConflicts=true with correct file path", async () => {
-      const service = makeServiceWithStatusOutput("AU src/added-by-us.ts\n");
+      const service = makeServiceWithStatusOutput("AU src/added-by-us.ts\0");
       const result = await service.mergeWithConflictPrevention(
         testRepoPath,
         "origin/main",
@@ -271,7 +300,7 @@ describe("ConflictDetectionService", () => {
     });
 
     test("UA status code surfaces as hasConflicts=true with correct file path", async () => {
-      const service = makeServiceWithStatusOutput("UA src/added-by-them.ts\n");
+      const service = makeServiceWithStatusOutput("UA src/added-by-them.ts\0");
       const result = await service.mergeWithConflictPrevention(
         testRepoPath,
         "origin/main",
@@ -284,7 +313,7 @@ describe("ConflictDetectionService", () => {
     });
 
     test("DU status code surfaces as hasConflicts=true with correct file path", async () => {
-      const service = makeServiceWithStatusOutput("DU src/deleted-by-us.ts\n");
+      const service = makeServiceWithStatusOutput("DU src/deleted-by-us.ts\0");
       const result = await service.mergeWithConflictPrevention(
         testRepoPath,
         "origin/main",
@@ -297,7 +326,7 @@ describe("ConflictDetectionService", () => {
     });
 
     test("UD status code surfaces as hasConflicts=true with correct file path", async () => {
-      const service = makeServiceWithStatusOutput("UD src/deleted-by-them.ts\n");
+      const service = makeServiceWithStatusOutput("UD src/deleted-by-them.ts\0");
       const result = await service.mergeWithConflictPrevention(
         testRepoPath,
         "origin/main",
@@ -310,7 +339,7 @@ describe("ConflictDetectionService", () => {
     });
 
     test("UU status code continues to surface as hasConflicts=true", async () => {
-      const service = makeServiceWithStatusOutput("UU src/both-modified.ts\n");
+      const service = makeServiceWithStatusOutput("UU src/both-modified.ts\0");
       const result = await service.mergeWithConflictPrevention(
         testRepoPath,
         "origin/main",
@@ -324,7 +353,7 @@ describe("ConflictDetectionService", () => {
 
     test("mixed AU and UU status codes all appear in conflictedFiles", async () => {
       const service = makeServiceWithStatusOutput(
-        "UU src/content.ts\nAU src/added.ts\nUA src/theirs.ts\n"
+        "UU src/content.ts\0AU src/added.ts\0UA src/theirs.ts\0"
       );
       const result = await service.mergeWithConflictPrevention(
         testRepoPath,
@@ -340,8 +369,8 @@ describe("ConflictDetectionService", () => {
       expect(result.conflictedFiles).toHaveLength(3);
     });
 
-    test("path with spaces has surrounding quotes stripped", async () => {
-      const service = makeServiceWithStatusOutput('UU "src/path with spaces.ts"\n');
+    test("path with spaces remains literal", async () => {
+      const service = makeServiceWithStatusOutput("UU src/path with spaces.ts\0");
       const result = await service.mergeWithConflictPrevention(
         testRepoPath,
         "origin/main",
@@ -353,8 +382,10 @@ describe("ConflictDetectionService", () => {
       expect(result.conflictedFiles).toContain("src/path with spaces.ts");
     });
 
-    test("rename status uses destination path, not old -> new literal", async () => {
-      const service = makeServiceWithStatusOutput("UU src/old-name.ts -> src/new-name.ts\n");
+    test("a rename origin is skipped and the unmerged destination is reported", async () => {
+      const service = makeServiceWithStatusOutput(
+        "R  staged\0UU src/old-name.ts\0UU src/new-name.ts\0"
+      );
       const result = await service.mergeWithConflictPrevention(
         testRepoPath,
         "origin/main",

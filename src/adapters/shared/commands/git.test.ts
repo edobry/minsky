@@ -1,5 +1,6 @@
-import { describe, test, expect } from "bun:test";
+import { describe, test, expect, mock } from "bun:test";
 import {
+  registerGitCommands,
   DEFAULT_GIT_LIMIT,
   GIT_DIFF_REVISION_PARAMS,
   GIT_LOG_REVISION_PARAMS,
@@ -15,6 +16,80 @@ import {
   renderGitCount,
 } from "./git";
 import { ValidationError } from "@minsky/domain/errors/index";
+import { TsyringeContainer } from "@minsky/domain/composition/container";
+import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
+import { createSharedCommandRegistry } from "../command-registry";
+
+describe("Git writes through the registry", () => {
+  function fixture() {
+    const registry = createSharedCommandRegistry();
+    const commitChangesFromParams = mock(async () => ({ commitHash: "abc123", message: "fix" }));
+    const pushFromParamsWithConfirmation = mock(async () => ({
+      workdir: "/workspace",
+      pushed: true,
+      pushState: "landed" as const,
+    }));
+    const sessions = new FakeSessionProvider();
+    sessions.getSessionWorkdir = async (id) => `/workspaces/${id}`;
+    const container = new TsyringeContainer().set("sessionProvider", sessions);
+    registerGitCommands(container, registry, async () => ({
+      commitChangesFromParams,
+      pushFromParamsWithConfirmation,
+    }));
+    return { registry, commitChangesFromParams, pushFromParamsWithConfirmation };
+  }
+
+  test("git.commit resolves a workspace selector without an explicit repository", async () => {
+    const { registry, commitChangesFromParams } = fixture();
+    const params = { session: "feature", message: "commit in workspace" };
+
+    await registry.getCommand("git.commit")?.execute(params, {});
+
+    expect(commitChangesFromParams).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: "/workspaces/feature", message: params.message })
+    );
+  });
+
+  test("git.push resolves a workspace selector without an explicit repository", async () => {
+    const { registry, pushFromParamsWithConfirmation } = fixture();
+
+    await registry.getCommand("git.push")?.execute({ session: "pending" }, {});
+
+    expect(pushFromParamsWithConfirmation).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: "/workspaces/pending" }),
+      expect.any(Object)
+    );
+  });
+
+  test("git.commit forwards the message, staging options and repository", async () => {
+    const { registry, commitChangesFromParams } = fixture();
+    const params = {
+      repo: "/checkout",
+      message: "stage tracked files",
+      all: false,
+      files: ["one.ts", "two.ts"],
+      amend: true,
+      noStage: false,
+    };
+
+    await registry.getCommand("git.commit")?.execute({ ...params }, { interface: "mcp" });
+
+    expect(commitChangesFromParams).toHaveBeenCalledTimes(1);
+    expect(commitChangesFromParams).toHaveBeenCalledWith(params);
+  });
+
+  test("git.push forwards the remote, confirmation bounds and cancellation signal", async () => {
+    const { registry, pushFromParamsWithConfirmation } = fixture();
+    const options = { repo: "/checkout", remote: "mirror", force: true, debug: false };
+    const bounds = { pushTimeoutMs: 4123, verifyTimeoutMs: 987 };
+    const callSignal = new AbortController().signal;
+
+    await registry.getCommand("git.push")?.execute({ ...options, ...bounds }, { callSignal });
+
+    expect(pushFromParamsWithConfirmation).toHaveBeenCalledTimes(1);
+    expect(pushFromParamsWithConfirmation).toHaveBeenCalledWith(options, { ...bounds, callSignal });
+  });
+});
 
 describe("buildGitLogArgs", () => {
   test("builds the default oneline command with a bounded limit", () => {

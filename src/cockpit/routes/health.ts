@@ -17,6 +17,7 @@
  * both sides.
  */
 import type express from "express";
+import { readHostSleep } from "../host-sleep";
 import fs from "fs";
 import path from "path";
 import { execSync } from "child_process";
@@ -209,6 +210,11 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
   const { serverDirname, availableWidgets, indexHtml } = opts;
 
   const launchJobWatch = createLaunchJobWatch();
+
+  // Separate from the public health probe so tray polling never needs a subprocess.
+  app.get("/api/host-sleep", async (_req, res) => {
+    res.json(await readHostSleep());
+  });
 
   /** GET /api/health */
   app.get("/api/health", (_req, res) => {

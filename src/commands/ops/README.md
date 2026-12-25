@@ -101,10 +101,17 @@ too: when the adoption sweeper cannot list the tasks, its run now counts as fail
 ## The `table-writes` job
 
 Once a day it compares how many rows Postgres inserted and updated per table with the reading
-of the day before. The reading is `ops-table-writes.json` beside the daemon's `--state-file`, or
-in the state folder without one. It names the database it came from, and a reading of another
-database is not compared. It names a table with more
-than 50,000 updates a day and more than ten updates per new row. Tables that are updated on
+of the day before. Without `--state-file` the reading is `ops-table-writes.json` in the state
+folder. The supervised `/state/ops/loops.json` keeps `/state/ops/ops-table-writes.json`.
+Other daemons append `.table-writes.json` to their own state file path and start with a fresh
+reading. The daemon reserves the name `ops-table-writes.json` and the suffix `.table-writes.json`
+for readings. If a previous daemon kept its loop record under one of those names, move the
+record to a separate path while stopped before starting either daemon. The job refuses to
+replace an unrecognized file at a custom reading path.
+
+Each reading names its database. A reading of another database is not compared.
+The job names a table with more than 50,000 updates a day and more than ten updates per
+new row. Tables that are updated on
 purpose have their own limit and a reason in
 `packages/domain/src/storage/table-writes.ts`.
 
@@ -115,14 +122,28 @@ up to three tables in descending order of updates per day, even if none exceeded
 Each entry gives the table name (`table`), `updatesPerDay`, `insertsPerDay` and the
 table's limit (`maxUpdatesPerDay`).
 
-When the job skips the comparison, `too-early` includes only `hours` alongside the mode
-and outcome. `first-reading` and `restarted` carry no comparison figures.
+For table writes, `too-early` includes only `hours` alongside the mode and outcome.
+`first-reading` and `restarted` carry no table comparison figures.
+
+A caller that supplies index readings also gets an `indexes` field on any outcome.
+The scheduled job does not collect these readings. Index figures never trigger task filing.
+`total` and `invalid` describe the supplied snapshot. `compared` counts valid indexes with
+at least five days of comparable history. Of those, `noScans` counts indexes of at least
+40 MiB with zero observed scans. An inactive index may still enforce a constraint.
+
+`largestInvalid`, `largestIdle` and `largestActive` each list up to three indexes, largest
+first. The latter two use the same size and time thresholds. Entries give `table`, `name`,
+`bytes`, `unique`, `constraint`, elapsed `hours` and the change in `scans`. Invalid entries
+have null hours and scans. A conflicting database ID sets `unavailable`. An older snapshot
+sets `stale` and leaves the newer baseline intact. Neither yields a scan comparison.
+Database resets and counter decreases interrupt the window. An individual reset can go
+undetected if the counter catches up between readings.
 
 In dry-run a finding is the warning `table_writes.rewritten_tables` in the log. Live, it also
 becomes a task with the tag `table-writes`, unless one is open. When nothing is wrong it files
 nothing.
 
-It covers any repeated job that writes unchanged rows, whatever the code looks like. It does
+The scheduled check covers repeated writes of unchanged rows, whatever the code looks like. It does
 not cover slow or repeated reads, unused indexes, waste below the limits, or the time before a
 crash or restore of the database, which resets the counters.
 

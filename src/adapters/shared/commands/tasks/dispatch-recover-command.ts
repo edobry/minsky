@@ -1237,7 +1237,7 @@ export function createTasksDispatchRecoverCommand(
 
       // mt#2947: wrap the recovery narrative through the SAME generator
       // `session.generate_prompt` uses (`generateSubagentPrompt`), so the
-      // returned continuationPrompt carries the `<!-- minsky:prompt:v1 -->`
+      // returned continuationPrompt carries the body-bound
       // watermark the PreToolUse dispatch guard
       // (`.minsky/hooks/check-prompt-watermark.ts`) requires before it will
       // allow an Agent-tool dispatch that references a session directory or

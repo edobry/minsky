@@ -33,6 +33,7 @@
  * skipped it would miss this task's own originating instance.
  */
 
+import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { appendFileSync, statSync } from "node:fs";
 import { evaluateReportedRun, runWithBunReport } from "./run-tests-gated";
 import { discoverTestFiles, GRAPH_ONLY_ROOTS, ROOTS, toBunTestArgs } from "./run-tests-main";
@@ -273,6 +274,7 @@ async function runPhase(
 }
 
 if (import.meta.main) {
+  enableSynchronousStdout();
   if (process.argv.includes(PROBE_FLAG)) {
     runProbe();
   } else {

@@ -19,7 +19,7 @@
 
 import { principalAuthoredText } from "./principal-authored-text";
 import { queuedPrincipalText } from "./queued-message";
-import type { RawTurnLine } from "./transcript-source";
+import { CODEX_HARNESS, type RawTurnLine } from "./transcript-source";
 import {
   DISPATCH_BRIEF_ORIGIN,
   OPERATOR_ORIGIN,
@@ -309,7 +309,7 @@ function userBlocksOf(line: RawTurnLine): ContentBlock[] {
  * The queued message of his that a later `user` line may repeat, after one more line:
  * his last queued message, until another message of his follows it.
  */
-function awaitedAfter(line: RawTurnLine, awaited: string | null): string | null {
+export function awaitedAfter(line: RawTurnLine, awaited: string | null): string | null {
   if (line.type === ATTACHMENT_LINE) return queuedPrincipalText(line) ?? awaited;
   if (awaited === null || line.type !== "user") return awaited;
   const blocks = userBlocksOf(line);
@@ -536,8 +536,12 @@ function walkTurns(
       // flush, don't overwrite pending state, don't count it). Left
       // unexcluded, it can pair with a following assistant line and inflate
       // turnCount with a synthetic non-turn.
-      if (isSyntheticInterruptLine(blocks)) continue;
+      const codex = line["harness"] === CODEX_HARNESS;
+      if (!codex && isSyntheticInterruptLine(blocks)) continue;
 
+      // Each projected Codex prompt is a separate message, including adjacent
+      // sends from different authors. Keep that boundary on later rebuilds.
+      if (codex && hasPendingUser) flushTurn();
       if (hasPendingAssistant) {
         // A pending turn ends here — either a complete (user, assistant) pair, or
         // an assistant-only run that mt#3883 stopped flushing eagerly. Both close

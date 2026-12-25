@@ -29,8 +29,9 @@ import { PROJECT_CHECKS, runProjectDoctorChecks } from "../doctor/project-checks
 const REPO = join(import.meta.dir, "..", "..", "..", "..");
 const CONFIG = ".minsky/config.yaml";
 
-const NINE = [
+const REPO_TARGETS = [
   "claude-skills",
+  "codex-skills",
   "cursor-rules-ts",
   "claude.md",
   "agents.md",
@@ -242,6 +243,36 @@ describe("this repository, with its generated outputs removed", () => {
     ".claude/skills/marketing-site-design/references/minsky-myth-2026-05.md",
   ];
 
+  // copySources includes new skills before staging. Count a new output only while both
+  // halves are untracked. Staging a source alone must still fail, as must stale content.
+  function unstagedSkillPairs(): string[] {
+    const files = new Set(
+      execFileSync(
+        "git",
+        [
+          "ls-files",
+          "-z",
+          "--others",
+          "--exclude-standard",
+          "--",
+          ".minsky/skills",
+          ".claude/skills",
+        ],
+        { cwd: REPO, encoding: "utf-8" }
+      ).split("\0")
+    );
+    const pairs: string[] = [];
+    for (const file of files) {
+      const name = /^\.minsky\/skills\/([^/]+)\/(?:SKILL\.md|skill\.ts|content\.md)$/.exec(
+        file
+      )?.[1];
+      if (!name) continue;
+      const output = `.claude/skills/${name}/SKILL.md`;
+      if (files.has(output)) pairs.push(output);
+    }
+    return pairs;
+  }
+
   const tracked = () =>
     execFileSync("git", ["ls-files", "-z", "--", ...OUTPUT_ROOTS], {
       cwd: REPO,
@@ -269,14 +300,15 @@ describe("this repository, with its generated outputs removed", () => {
       .filter((file) => existsSync(join(REPO, file)));
   }
 
-  const written = () =>
-    OUTPUT_ROOTS.flatMap((entry) => {
-      if (entry.endsWith(".md")) return existsSync(join(root, entry)) ? [entry] : [];
-      if (!existsSync(join(root, entry))) return [];
-      return readdirSync(join(root, entry), { recursive: true, withFileTypes: true })
-        .filter((item) => item.isFile())
-        .map((item) => relative(root, join(item.parentPath, item.name)));
-    })
+  const written = (roots = OUTPUT_ROOTS) =>
+    roots
+      .flatMap((entry) => {
+        if (entry.endsWith(".md")) return existsSync(join(root, entry)) ? [entry] : [];
+        if (!existsSync(join(root, entry))) return [];
+        return readdirSync(join(root, entry), { recursive: true, withFileTypes: true })
+          .filter((item) => item.isFile())
+          .map((item) => relative(root, join(item.parentPath, item.name)));
+      })
       .filter((file) => !NOT_COMPILED.includes(file))
       .sort();
 
@@ -295,16 +327,34 @@ describe("this repository, with its generated outputs removed", () => {
 
     await runMinskyCompile({ workspacePath: root });
 
-    const expected = [...new Set([...tracked(), ...(await scopedOutputs())])].sort();
+    const expected = [
+      ...new Set([...tracked(), ...unstagedSkillPairs(), ...(await scopedOutputs())]),
+    ].sort();
     expect(written()).toEqual(expected);
     const different = expected.filter(
       (file) => read(file) !== String(readFileSync(join(REPO, file)))
     );
     expect(different).toEqual([]);
+
+    // Codex outputs are ignored. Compare the clean build with the verified Claude skills,
+    // including references, without depending on the developer's installed skills.
+    const claude = ".claude/skills/";
+    const codex = ".agents/skills/";
+    const skills = expected.filter((file) => file.startsWith(claude));
+    const codexPath = (file: string) => file.replace(claude, codex);
+    expect(skills.length).toBeGreaterThan(0);
+    expect(written([codex])).toEqual(skills.map(codexPath));
+    expect(skills.filter((file) => read(file) !== read(codexPath(file)))).toEqual([]);
+    const check = await runMinskyCompile({
+      workspacePath: root,
+      target: "codex-skills",
+      check: true,
+    });
+    expect(check.stale).toBe(false);
   }, 60_000);
 
-  test("declares the nine targets", async () => {
-    expect(await probeMinskyCompileTargets(REPO, fsDeps())).toEqual(NINE);
+  test("declares both skills targets alongside the other repository outputs", async () => {
+    expect(await probeMinskyCompileTargets(REPO, fsDeps())).toEqual(REPO_TARGETS);
   });
 
   test("without the key, the same copy selects what presence selects", async () => {

@@ -10,9 +10,9 @@
  *
  * With the end of a chat in memory (`ChatTails`), an ingest writes only the lines, the
  * last turns, and their spawns and tool calls; `stored-transcript.ts` appends the lines
- * to the stored transcript later. Without it, the ingest appends them at once and goes
- * through all turns of the chat. That happens for the first new lines of a chat in each
- * process, and whenever the database does not hold what the end in memory says.
+ * to the stored transcript later. After a restart, the file scan checks the captured end
+ * against the database so the same writer can resume. If the ending is uncertain, ingest
+ * appends at once and goes through all turns of the chat.
  *
  * ## Credential scrubbing (mt#2763)
  *
@@ -53,7 +53,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
@@ -77,7 +77,7 @@ import {
   type ConnectionFailureKind,
 } from "../persistence/connection-failure";
 import type { DiscoveredSession, RawTurnLine, TranscriptSource } from "./transcript-source";
-import { isSidecarLineType } from "./transcript-source";
+import { CODEX_HARNESS, ConversationHarnessConflict, isSidecarLineType } from "./transcript-source";
 import { type AttachmentRow, buildAttachmentRow } from "./attachment-row-builder";
 import { classifyWriteOutcome, writeStoredTurns, writeTailTurns } from "./turn-writer";
 import {
@@ -85,9 +85,10 @@ import {
   appendWaitingLines,
   appendWaitingLinesLocked,
   lockChat,
+  referencesForAppend,
   timesWithoutAppend,
 } from "./stored-transcript";
-import type { ChatTails, FileReading, KeptChat } from "./chat-tails";
+import { CapturedSuffix, type ChatTails, type FileReading, type KeptChat } from "./chat-tails";
 import { FilePositionLostError, type FilePosition } from "./jsonl-lines";
 import { extractTailTurns } from "./turn-tail";
 import { belongsInTranscript } from "./queued-message";
@@ -178,6 +179,22 @@ const INGEST_ERROR_TEXT_LIMIT = 2000;
  * `harness` on insert.
  */
 const UNKNOWN_HARNESS = "unknown";
+
+/** A supplied rollout may have arrived since the high-water read. Check after
+ * acquiring the lock so the query sees the preceding writer's commit. */
+async function lockFileChat(tx: PostgresJsDatabase, id: ConversationId) {
+  await lockChat(tx, id);
+  await checkFileOwner(tx, id);
+}
+
+async function checkFileOwner(db: PostgresJsDatabase, id: ConversationId) {
+  const [owner] = await db
+    .select({ harness: agentTranscriptsTable.harness })
+    .from(agentTranscriptsTable)
+    .where(eq(agentTranscriptsTable.agentSessionId, id))
+    .limit(1);
+  if (owner?.harness === CODEX_HARNESS) throw new ConversationHarnessConflict();
+}
 
 /**
  * The mt#3342 fill-if-null SET entries for the ingest upsert's
@@ -443,6 +460,7 @@ export class AgentTranscriptIngestService {
     // ── 1. Read the current high-water-mark (and quarantine state) ───────────
     let highWaterMark: Date | null = null;
     let capturedOrdinalHighWater: number;
+    let hadOwner: boolean;
     // The lines are stored, but their turns may not be. See `UNFINISHED`.
     let isUnfinished = false;
     // An error stands on the row. `isUnfinished` is false all the same once this process has
@@ -451,6 +469,7 @@ export class AgentTranscriptIngestService {
     try {
       const rows = await this.db
         .select({
+          harness: agentTranscriptsTable.harness,
           lastIngestedJsonlTimestamp: agentTranscriptsTable.lastIngestedJsonlTimestamp,
           ingestQuarantinedAt: agentTranscriptsTable.ingestQuarantinedAt,
           ingestLastError: agentTranscriptsTable.ingestLastError,
@@ -458,6 +477,11 @@ export class AgentTranscriptIngestService {
         .from(agentTranscriptsTable)
         .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId))
         .limit(1);
+
+      hadOwner = rows.length > 0;
+      if (rows[0]?.harness === CODEX_HARNESS || harness === CODEX_HARNESS) {
+        return { ingested: 0, error: new ConversationHarnessConflict() };
+      }
 
       // mt#3278: a quarantined session has failed to ingest
       // INGEST_QUARANTINE_THRESHOLD times running. Retrying it costs a
@@ -522,6 +546,10 @@ export class AgentTranscriptIngestService {
     // are read — the only place the signal exists.
     const kept = this.tails?.take(agentSessionId, capturedOrdinalHighWater) ?? null;
     if (opts?.onlyNewLines && (!kept || hasError)) return NEEDS_WHOLE_CHAT;
+    const suffix =
+      this.tails && !kept && !hasError && capturedOrdinalHighWater >= 0
+        ? new CapturedSuffix(capturedOrdinalHighWater)
+        : null;
     const reading = kept?.reading;
     const divergenceScanner = reading ? reading.scanner : new WriterDivergenceScanner();
     const newAttachmentRows: AttachmentRow[] = [];
@@ -582,6 +610,7 @@ export class AgentTranscriptIngestService {
         // ordinal high-water makes this incremental over an append-only file;
         // the PK is the backstop against a concurrent writer.
         const isBehindCaptured = rawOrdinal > capturedOrdinalHighWater;
+        suffix?.observe(rawOrdinal, line, divergenceScanner.hasSeen(line.uuid));
         if (isBehindCaptured) {
           newCaptureRows.push({
             agentSessionId,
@@ -662,6 +691,9 @@ export class AgentTranscriptIngestService {
           latestTs = tsDate;
         }
       }
+      // An empty file reaches neither locked writer. Only an initially unowned
+      // id can have been claimed by Codex while the source was being read.
+      if (!hadOwner && newCaptureRows.length === 0) await checkFileOwner(this.db, agentSessionId);
     } catch (err) {
       // Nothing is kept of the chat now, so this reads the whole file.
       if (err instanceof FilePositionLostError) {
@@ -935,13 +967,17 @@ export class AgentTranscriptIngestService {
     // Whether the row says `UNFINISHED` now, so that it has to be taken back at the end.
     let hasNote = true;
     try {
-      if (tail) {
-        const stored = await this.storeAtTail(tail, batch);
+      const recovered =
+        !fileWasCut && suffix ? await suffix.restore(this.db, agentSessionId) : null;
+      const ending = tail ?? recovered;
+      if (ending) {
+        const stored = await this.storeAtTail(ending, batch);
         if (stored) ({ changedFromTurn, hasNote } = stored);
       }
       if (changedFromTurn === null && opts?.onlyNewLines) return NEEDS_WHOLE_CHAT;
       if (changedFromTurn === null) await this.storeInWholeChat(batch);
     } catch (err) {
+      if (err instanceof ConversationHarnessConflict) return { ingested: 0, error: err };
       const upsertError = err instanceof Error ? err : new Error(String(err));
       // mt#3342: log the DRIVER's reason (SQLSTATE / detail / constraint), not
       // only Drizzle's "Failed query: <sql> params: <whole transcript>" blob.
@@ -1063,9 +1099,10 @@ export class AgentTranscriptIngestService {
     // try/catch is a last-resort backstop only, matching the
     // `writeCwdMatchLink` posture immediately above.
     try {
+      // On restart look again for children stored after their parent's last pass.
       const spawned = await this.spawnsExtractor.runForSession(
         agentSessionId,
-        changedFromTurn ?? 0
+        kept ? (changedFromTurn ?? 0) : 0
       );
       // Only the whole chat covers a turn that failed here.
       if (spawned.spawnsErrored > 0 || spawned.spawnLinksErrored > 0) {
@@ -1158,7 +1195,7 @@ export class AgentTranscriptIngestService {
     );
 
     const stored = await this.db.transaction(async (tx) => {
-      await lockChat(tx, agentSessionId);
+      await lockFileChat(tx, agentSessionId);
       if (!(await writeTailTurns(tx, agentSessionId, tail.firstTurnIndex, turns))) return false;
       await tx
         .insert(agentTranscriptsTable)
@@ -1202,13 +1239,15 @@ export class AgentTranscriptIngestService {
     attachments,
     latest,
   }: NewLines): Promise<void> {
+    const references = referencesForAppend(turnLines);
     await this.db.transaction(async (tx) => {
-      await lockChat(tx, row.agentSessionId);
+      await lockFileChat(tx, row.agentSessionId);
       await appendWaitingLinesLocked(tx, row.agentSessionId);
       await tx
         .insert(agentTranscriptsTable)
         .values({
           ...row,
+          ...references.insert,
           transcript: turnLines,
           lastIngestedJsonlTimestamp: latest ?? undefined,
           ingestedAt: new Date(),
@@ -1218,6 +1257,7 @@ export class AgentTranscriptIngestService {
           target: agentTranscriptsTable.agentSessionId,
           set: {
             ...rowUpdate,
+            ...references.update,
             // Without new lines the column stays as it is: writing it stores all of it again.
             ...(turnLines.length > 0 ? { transcript: appendNewByUuid } : {}),
             // NULL-safety: Postgres GREATEST *ignores* NULL arguments (result
@@ -1343,6 +1383,7 @@ export class AgentTranscriptIngestService {
         .where(
           and(
             eq(agentTranscriptsTable.agentSessionId, agentSessionId as ConversationId),
+            ne(agentTranscriptsTable.harness, CODEX_HARNESS),
             // mt#3836: compare a canonical STRING, not the array itself.
             //
             // Interpolating a JS array into a `sql` template does NOT bind a
@@ -1462,6 +1503,8 @@ export class AgentTranscriptIngestService {
         })
         .onConflictDoUpdate({
           target: agentTranscriptsTable.agentSessionId,
+          // A competing writer's conversation cannot inherit this file's failure.
+          setWhere: ne(agentTranscriptsTable.harness, CODEX_HARNESS),
           set: {
             ingestFailureCount: sql`${agentTranscriptsTable.ingestFailureCount} + 1`,
             ingestLastError: message,
@@ -1503,8 +1546,6 @@ export class AgentTranscriptIngestService {
 
     let capturedEnds = new Map<string, CapturedEnd>();
     try {
-      // Lines that a stopped process left waiting (mt#5974).
-      await appendAllWaitingLines(this.db);
       if (this.source.readLastLines) capturedEnds = await loadCapturedEnds(this.db);
     } catch (err) {
       log.warn("Could not read what is stored of all chats; every file is read whole", {
@@ -1512,15 +1553,30 @@ export class AgentTranscriptIngestService {
       });
     }
 
+    // Rewriting one large JSONB transcript can take longer than capturing all of the
+    // other changes. Drain cold appends last, under the same error and abort handling.
+    const pending: DiscoveredSession[] = [];
+    async function* work(source: TranscriptSource) {
+      for await (const session of source.discoverSessions()) yield { session, appendOnly: false };
+      for (const session of pending) yield { session, appendOnly: true };
+    }
     // eslint-disable-next-line custom/no-db-call-in-loop -- a full sweep takes one chat at a time to bound memory
-    for await (const session of this.source.discoverSessions()) {
-      sessionsProcessed++;
+    for await (const { session, appendOnly } of work(this.source)) {
       try {
+        if (appendOnly) {
+          await appendWaitingLines(this.db, session.agentSessionId);
+          consecutiveInfraFailures = 0;
+          continue;
+        }
+        sessionsProcessed++;
         if (await this.isStoredCompletely(session, capturedEnds)) continue;
+        const cold = this.tails && !this.tails.has(session.agentSessionId);
         const result = await this.ingestSession(session);
         totalIngested += result.ingested;
-        // Nobody else appends the lines that this pass may have left waiting.
-        if (result.ingested > 0) await appendWaitingLines(this.db, session.agentSessionId);
+        if (result.ingested > 0) {
+          if (cold) pending.push(session);
+          else await appendWaitingLines(this.db, session.agentSessionId);
+        }
 
         // mt#4480: track connection-level failures separately from
         // session-level ones. Any outcome that is not an infrastructure
@@ -1584,6 +1640,18 @@ export class AgentTranscriptIngestService {
           aborted
         );
         break;
+      }
+    }
+
+    // A stopped process can leave many large chats waiting, even ones absent
+    // from discovery. Recover them after new captures, once the DB is healthy.
+    if (!aborted) {
+      try {
+        await appendAllWaitingLines(this.db);
+      } catch (err) {
+        log.warn("Could not recover waiting transcript lines", {
+          error: getLoggableErrorSummary(err),
+        });
       }
     }
 

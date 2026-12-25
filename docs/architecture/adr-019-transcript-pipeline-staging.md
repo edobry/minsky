@@ -137,6 +137,11 @@ The seam split is implemented as follows:
   the kept lines give. When they differ, when nothing is kept yet, or when the launch of a worker
   becomes known, it goes over the whole chat (`writeStoredTurns`). Every process without a watcher
   always does.
+  - **Implementation note (2026-12-25).** After a restart the watcher and its sweep still scan
+    the file for forks. They can now rebuild the ending from the last 20 captured lines when
+    those match the file and contain a clear turn boundary. An uncertain ending still requires
+    the full pass. The sweep captures changes before draining transcript appends for chats
+    without cached endings. The next sweep first drains any appends left by an interrupted one.
 - **The stored transcript follows later (added 2026-12-22).** Postgres writes the whole JSONB value
   again for each append. A new line is therefore stored in `transcript_lines` and in its turn at once,
   and appended to `agent_transcripts.transcript` after a minute without another line, or after five
@@ -250,6 +255,13 @@ to prevent. `ExtractAllTurnsResult` aggregates `orphansDeleted` across the sweep
 — the sweep, `transcripts index-embeddings --session`, and the ingest service — derive their
 verdict from the shared `classifyWriteOutcome` rather than restating its conditions, which is how
 a restated copy can fall out of step with a newly-added error condition.
+
+## Implementation note (2026-12-25) — explicitly supplied Codex parts
+
+The delayed append described above still applies to Claude Code. When a caller explicitly
+supplies ordered Codex parts, `ingestCodexConversation` commits the projected lines, readable
+transcript and turns together in one transaction. Each append supplies the whole history
+again so the writer can check the stored prefix. This entry starts no background collection.
 
 ## Cross-references
 

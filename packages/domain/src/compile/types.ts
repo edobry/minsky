@@ -10,6 +10,9 @@ import type { SizeBudget } from "./size-budget";
 import type { SkippedSource } from "./run-checkout-compile";
 
 export interface MinskyTargetOptions {
+  /** Per-check map from successfully rendered source paths to the output paths used.
+   * The service supplies a fresh map to the dry run and its staleness comparison. */
+  renderedBySource?: Map<string, string>;
   /** Override output directory (default: target-specific) */
   outputPath?: string;
   /**
@@ -141,6 +144,10 @@ export interface MinskyCompileFsDeps {
    * grow an unused method just to keep satisfying this interface.
    */
   unlink?(path: string): Promise<void>;
+  /** Report a refused recovery or retirement alongside regular output refusals. */
+  reportDestinationSkip?(path: string, reason: string): void;
+  /** Codex only retires files under real directories, never through symbolic links. */
+  lstat?(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean }>;
 }
 
 /**

@@ -19,6 +19,62 @@ interface RulesListResult {
   }>;
 }
 
+describe("Rule operations through the registry", () => {
+  const workspacePath = "/fixture/work";
+  const rule = {
+    id: "naming",
+    name: "Naming",
+    content: "Use descriptive names.",
+    description: "Project naming conventions",
+    format: "cursor" as const,
+    globs: ["*.ts"],
+    tags: ["style"],
+  };
+
+  function fixture() {
+    const registry = createSharedCommandRegistry();
+    const respond = async () => ({ success: true, rule: { ...rule, path: "naming.mdc" } });
+    const calls = {
+      getRule: mock(respond),
+      createRule: mock(respond),
+      updateRule: mock(respond),
+      searchRulesEnhanced: mock(async () => ({
+        results: [],
+        searchedBy: "text",
+        rulesSearched: 1,
+        degraded: false,
+      })),
+    };
+    registerRulesCommands(registry, {
+      ...calls,
+      resolveWorkspacePath: async () => workspacePath,
+    });
+    return { registry, calls };
+  }
+
+  const cases = [
+    { id: "rules.get", fn: "getRule", params: { id: rule.id, format: rule.format, debug: true } },
+    { id: "rules.create", fn: "createRule", params: { ...rule, overwrite: true } },
+    { id: "rules.update", fn: "updateRule", params: { ...rule, debug: true } },
+    {
+      id: "rules.search",
+      fn: "searchRulesEnhanced",
+      params: { query: "conventions", limit: 3, threshold: 0.7 },
+    },
+  ] as const;
+
+  for (const { id, fn, params } of cases) {
+    test(`${id} forwards the resolved workspace and requested options`, async () => {
+      const { registry, calls } = fixture();
+
+      await registry.getCommand(id)?.execute({ ...params }, { format: "json" });
+
+      expect(calls[fn]).toHaveBeenCalledTimes(1);
+      expect(calls[fn]).toHaveBeenCalledWith({ workspacePath, ...params });
+    });
+  }
+});
+
 describe("Rules Commands", () => {
   // Inject mock deps instead of mock.module
   const mockDeps: RulesCommandsDeps = {

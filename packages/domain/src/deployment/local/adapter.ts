@@ -146,8 +146,8 @@ const defaultFetchHealth: HealthFetcher = async (url, timeoutMs) => {
  * operator for a restart is named as the wrong move: that request is what this
  * wording exists to stop. A service's own trigger can be narrower than the
  * files a merge is verified against (the MCP daemon restarts on source, not on
- * a manifest-only change), so the message also says what a restart that never
- * comes means and names the command that forces one. Any other service is
+ * a manifest-only change). An idle deadline alone cannot distinguish a missed
+ * trigger from work that is still running. Any other service is
  * replaced only when someone restarts it, unless it declares a `rollout`: then
  * neither a checkout update nor a restart brings the change, and the message
  * names the command that does and who runs it.
@@ -168,37 +168,22 @@ export function localRestartRemedy(
       `update the checkout that holds \`${workingDirectory}\`, then restart it with \`${startCommand}\`.`
     );
   }
-  if (selfCheck?.checkoutHoldsChange === true) {
-    // The checkout is known to hold the change, so "update it if it is behind"
-    // would send the caller to check something already established.
-    return (
-      `Its checkout already holds the change, so it restarts itself: ${selfRestart.how}. This ` +
-      "check was answered by that instance itself, so it cannot wait for its own restart, which " +
-      `can only follow this call. Run this check again in about ${selfRestart.expectWithinSeconds} ` +
-      "seconds. Do not ask the operator to restart it. If it has still not restarted " +
-      `${selfRestartOverdueMinutes(selfRestart)} minutes from now, the change did not touch what ` +
-      `triggers its restart or the restart failed; \`${startCommand}\` forces one.`
-    );
-  }
-  if (selfCheck !== undefined) {
-    return (
-      `This service restarts itself once the checkout that holds \`${workingDirectory}\` contains ` +
-      `the change: ${selfRestart.how}. This check was answered by that instance itself, so it ` +
-      "cannot wait for its own restart, which can only follow this call. If that checkout is " +
-      `behind, update it; then run this check again in about ${selfRestart.expectWithinSeconds} ` +
-      "seconds. Do not ask the operator to restart it. If it has still not restarted " +
-      `${selfRestartOverdueMinutes(selfRestart)} minutes after its checkout was updated, the ` +
-      "change did not touch what triggers its restart or the restart failed; " +
-      `\`${startCommand}\` forces one.`
-    );
-  }
+  const current = selfCheck?.checkoutHoldsChange === true;
+  const trigger = current
+    ? `Its checkout already holds the change, so it restarts itself: ${selfRestart.how}. `
+    : `This service restarts itself once the checkout that holds \`${workingDirectory}\` contains ` +
+      `the change: ${selfRestart.how}. `;
+  const checkingItself = selfCheck
+    ? "This check was answered by that instance itself, so it cannot wait for its own restart, " +
+      "which can only follow this call. "
+    : "";
+  const recheck = current ? "Run" : "If that checkout is behind, update it; then run";
+  const since = current ? "from now" : "after its checkout was updated";
   return (
-    `This service restarts itself once the checkout that holds \`${workingDirectory}\` contains ` +
-    `the change: ${selfRestart.how}. If that checkout is behind, update it; then run this check ` +
-    `again in about ${selfRestart.expectWithinSeconds} seconds. Do not ask the operator to ` +
-    `restart it. If it has still not restarted ${selfRestartOverdueMinutes(selfRestart)} minutes ` +
-    "after its checkout was updated, the change did not touch what triggers its restart or the " +
-    `restart failed; \`${startCommand}\` forces one.`
+    `${trigger}${checkingItself}${recheck} this check again in about ${selfRestart.expectWithinSeconds} ` +
+    "seconds. Do not ask the operator to restart it. If it has still not restarted " +
+    `${selfRestartOverdueMinutes(selfRestart)} minutes ${since}, check for running calls and ` +
+    "let them finish. If idle, check whether the change triggers a restart and inspect the logs."
   );
 }
 

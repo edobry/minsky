@@ -264,3 +264,55 @@ describe.each(QUEUED_ON_MAIN)("the runs of %s", (file) => {
     expect(groupOf(pullRequest(7, "aaa"))).not.toBe(groupOf(push("aaa")));
   });
 });
+
+// For the tray workflow's literal paths and directory globs, apply the last
+// matching rule per file. Any included file selects the whole change.
+function selectsTray(paths: string[], files: string[]) {
+  return files.some((file) =>
+    paths.reduce((selected, pattern) => {
+      const exclude = pattern.startsWith("!");
+      const glob = exclude ? pattern.slice(1) : pattern;
+      return new Bun.Glob(glob).match(file) ? !exclude : selected;
+    }, false)
+  );
+}
+
+describe("Cockpit Tray CI", () => {
+  const workflow = "cockpit-tray-ci.yml";
+  const readme = "cockpit-tray/README.md";
+  const widget = "src/cockpit/web/widgets/ReviewerBotStatus.test.tsx";
+  const tray = parse(readWorkflow(workflow)) as {
+    on: Record<"push" | "pull_request", { branches: string[]; paths: string[] }>;
+    jobs: Record<string, { "runs-on": string }>;
+  };
+
+  for (const event of ["push", "pull_request"] as const) {
+    const { branches, paths } = tray.on[event];
+
+    test(`${event} on main ignores the tray README even alongside unrelated changes`, () => {
+      expect(branches).toEqual(["main"]);
+      expect(selectsTray(paths, [readme])).toBe(false);
+      expect(selectsTray(paths, [readme, widget])).toBe(false);
+    });
+
+    test.each([
+      "cockpit-tray/src-tauri/src/supervisor.rs",
+      "cockpit-tray/src-tauri/Cargo.lock",
+      "cockpit-tray/src-tauri/tauri.conf.json",
+      "cockpit-tray/package.json",
+      "cockpit-tray/src/README.md",
+      "cockpit-tray/scripts/smoke-status.sh",
+      "contract/cockpit-health-shape.json",
+      "src/cockpit/routes/health.ts",
+      `.github/workflows/${workflow}`,
+    ])(`${event} still builds %s alone or with the README`, (file) => {
+      expect(selectsTray(paths, [file])).toBe(true);
+      expect(selectsTray(paths, [file, readme])).toBe(true);
+    });
+  }
+
+  test("the Mac build can still be started manually", () => {
+    expect(tray.on).toHaveProperty("workflow_dispatch");
+    expect(tray.jobs["cockpit-tray-ci"]?.["runs-on"]).toMatch(/^macos-/);
+  });
+});

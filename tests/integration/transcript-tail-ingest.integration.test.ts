@@ -34,6 +34,14 @@ import type {
   RawTurnLine,
   TranscriptSource,
 } from "@minsky/domain/transcripts/transcript-source";
+import { detectToolCallProjectionDrift } from "@minsky/domain/transcripts/tool-call-projection-drift";
+import { computeArgFingerprint } from "@minsky/domain/transcripts/tool-call-projection-fields";
+import {
+  DEFAULT_PROJECT_ALL_BATCH_SIZE,
+  ToolCallProjectionPipeline,
+} from "@minsky/domain/transcripts/tool-call-projection-pipeline";
+import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
+import { QUESTION_TOOL } from "@minsky/domain/transcripts/codex-rollout";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import {
   extractTurnsForAllTranscripts,
@@ -90,7 +98,7 @@ class ChatFiles implements TranscriptSource {
     return structuredClone((this.lines.get(id) ?? []).slice(-20));
   }
   isRetainedLine(line: RawTurnLine): boolean {
-    return ["user", "assistant", "attachment", "system"].includes(line.type);
+    return ["user", "assistant", "attachment", "system", "last-prompt"].includes(line.type);
   }
   getJsonlTimestamp(line: RawTurnLine): string | undefined {
     return line.timestamp;
@@ -262,7 +270,12 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       .where(eq(transcriptLinesTable.agentSessionId, id))
       .orderBy(asc(transcriptLinesTable.lineOrdinal));
     const [row] = await db
-      .select({ lastActivity: agentTranscriptsTable.lastIngestedJsonlTimestamp })
+      .select({
+        lastActivity: agentTranscriptsTable.lastIngestedJsonlTimestamp,
+        tasks: agentTranscriptsTable.relatedTaskIds,
+        prs: agentTranscriptsTable.relatedPrNumbers,
+        leaves: agentTranscriptsTable.divergentTipLeaves,
+      })
       .from(agentTranscriptsTable)
       .where(eq(agentTranscriptsTable.agentSessionId, id));
     return {
@@ -274,6 +287,9 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       attachments: attachments.map((a) => [a.lineIndex, a.content]),
       lines: lines.map(({ line }) => line),
       lastActivity: row?.lastActivity,
+      tasks: row?.tasks,
+      prs: row?.prs,
+      leaves: row?.leaves,
     };
   }
 
@@ -308,8 +324,189 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
     await client.end({ timeout: 5 });
   });
 
+  describe("tool call projection drift", () => {
+    const send = "SendMessage";
+    const read = "Read";
+    const one = { path: "a" };
+    const two = { path: "b" };
+    const clean = (conversationId: ConversationId) => ({
+      conversationId,
+      skippedNonArray: 0,
+      differences: [],
+    });
+    test("shows both directions after early insertion and checks the sequence after normal re-ingest", async () => {
+      const id = newChat();
+      const other = newChat();
+      const original = [
+        user("one", 2),
+        answer("work", 3, call(send, one), call(send, one)),
+        user("two", 4),
+        answer("end", 5, call(read, two)),
+      ];
+      await ingest(id, original);
+      await ingest(other, original);
+      expect(await detectToolCallProjectionDrift(db, [])).toEqual([]);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+
+      // A turn-only reparse picks up an earlier exchange. Both old target turns
+      // still exist, with exactly the old total number of calls across the chat.
+      await db
+        .update(agentTranscriptsTable)
+        .set({ transcript: [user("early", 0), answer("early reply", 1), ...original] })
+        .where(eq(agentTranscriptsTable.agentSessionId, id));
+      await writeStoredTurns(db, id);
+      const before = (await storedOf(id)).calls;
+      const reports = await detectToolCallProjectionDrift(db, [other, id, other]);
+      expect(reports).toEqual([
+        clean(other),
+        {
+          ...clean(id),
+          differences: [
+            {
+              toolName: send,
+              server: null,
+              sourceOnly: [
+                { turnIndex: 1, ordinal: 0 },
+                { turnIndex: 1, ordinal: 1 },
+              ],
+              projectionOnly: [
+                { turnIndex: 0, ordinal: 0 },
+                { turnIndex: 0, ordinal: 1 },
+              ],
+              missingTurns: [],
+            },
+            {
+              toolName: read,
+              server: null,
+              sourceOnly: [{ turnIndex: 2, ordinal: 0 }],
+              projectionOnly: [{ turnIndex: 1, ordinal: 0 }],
+              missingTurns: [],
+            },
+          ],
+        },
+      ]);
+      expect((await storedOf(id)).calls).toEqual(before);
+      await ingest(id, [user("next", 6)]);
+      expect((await storedOf(id)).calls.map((row) => row.slice(0, 4))).toEqual([
+        [1, 0, send, computeArgFingerprint(one)],
+        [1, 1, send, computeArgFingerprint(one)],
+        [2, 0, read, computeArgFingerprint(two)],
+      ]);
+      expect(await detectToolCallProjectionDrift(db, [id, other])).toEqual([
+        clean(id),
+        clean(other),
+      ]);
+    });
+    test("rejects batches larger than one projection page", async () => {
+      const ids = Array.from({ length: DEFAULT_PROJECT_ALL_BATCH_SIZE + 1 }, newChat);
+      await expect(detectToolCallProjectionDrift(db, ids)).rejects.toThrow(RangeError);
+    });
+
+    test("counts an unreadable JSON null separately from a SQL null with a stale call", async () => {
+      const id = newChat();
+      await ingest(id, [
+        user("one", 0),
+        answer("work", 1, call(read)),
+        user("two", 2),
+        answer("more", 3, call(read)),
+      ]);
+      await client`UPDATE agent_transcript_turns SET tool_calls = CASE WHEN turn_index = 0 THEN 'null'::jsonb ELSE NULL END WHERE agent_session_id = ${id}`;
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([
+        {
+          conversationId: id,
+          skippedNonArray: 1,
+          differences: [
+            {
+              toolName: read,
+              server: null,
+              sourceOnly: [],
+              projectionOnly: [{ turnIndex: 1, ordinal: 0 }],
+              missingTurns: [],
+            },
+          ],
+        },
+      ]);
+    });
+
+    test("recognizes a public question from supplied Codex parts when its projection is missing", async () => {
+      const id = newChat();
+      await ingestCodexConversation(db, [
+        {
+          records: [
+            { type: "session_meta", payload: { id, source: "vscode" } },
+            {
+              type: "response_item",
+              timestamp: at(1),
+              payload: {
+                type: "function_call",
+                name: "request_user_input_async",
+                arguments: JSON.stringify({ questions: [{ title: "Which sample?" }] }),
+              },
+            },
+          ],
+        },
+      ]);
+      // Model missing projection independently of whether this writer later
+      // refreshes its own calls. Only the synthetic fixture is affected.
+      await db
+        .delete(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, id));
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([
+        {
+          ...clean(id),
+          differences: [
+            {
+              toolName: QUESTION_TOOL,
+              server: null,
+              sourceOnly: [{ turnIndex: 0, ordinal: 0 }],
+              projectionOnly: [],
+              missingTurns: [],
+            },
+          ],
+        },
+      ]);
+    });
+
+    test("separates missing turns and respects the writer's zero-turn safeguard", async () => {
+      const id = newChat();
+      await ingest(id, [user("one", 0), answer("work", 1, call(read))]);
+      await db
+        .delete(agentTranscriptTurnsTable)
+        .where(eq(agentTranscriptTurnsTable.agentSessionId, id));
+      const pipeline = new ToolCallProjectionPipeline(db);
+      expect((await pipeline.runForSession(id)).orphansDeleted).toBe(0);
+      const position = { turnIndex: 0, ordinal: 0 };
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([
+        {
+          ...clean(id),
+          differences: [
+            {
+              toolName: read,
+              server: null,
+              sourceOnly: [],
+              projectionOnly: [position],
+              missingTurns: [position],
+            },
+          ],
+        },
+      ]);
+      await db
+        .update(agentTranscriptsTable)
+        .set({ transcript: [user("no calls", 0)] })
+        .where(eq(agentTranscriptsTable.agentSessionId, id));
+      await writeStoredTurns(db, id);
+      expect((await pipeline.runForSession(id)).orphansDeleted).toBe(1);
+      expect(await detectToolCallProjectionDrift(db, [id])).toEqual([clean(id)]);
+    });
+  });
+
   describe("ingest at the end of a chat (mt#5974)", () => {
     test("one more line costs the same in a chat of 20 and of 2,000 exchanges", async () => {
+      await client`CREATE EXTENSION IF NOT EXISTS pg_walinspect`;
+      const allowance = 100_000;
+      const position = async (): Promise<string> =>
+        (await client`SELECT pg_current_wal_insert_lsn()::text AS lsn`)[0]?.["lsn"];
+      let withRewrite = 0;
       const costs: Array<{ statements: number; received: number; written: number }> = [];
       for (const exchanges of [20, 2_000]) {
         const id = newChat();
@@ -317,23 +514,64 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         await ingest(id, talk(exchanges), tails);
         await client`CHECKPOINT`;
 
-        const position = async (): Promise<string> =>
-          (await client`SELECT pg_current_wal_insert_lsn()::text AS lsn`)[0]?.["lsn"];
         const before = await position();
         Object.assign(traffic, { statements: 0, received: 0 });
         files.linesRead = 0;
         expect(await ingest(id, [answer("one more", 10_000, call("Read"))], tails)).toBe(1);
         expect(files.linesRead).toBe(1);
         const { statements, received } = traffic;
-        const [wal] = await client`SELECT pg_current_wal_insert_lsn() - ${before}::pg_lsn AS bytes`;
-        costs.push({ statements, received, written: Number(wal?.["bytes"]) });
+        if (exchanges === 2_000) {
+          // Maintenance can write the same GIN index as an append. Include a message
+          // in its transaction so the control exceeds the limit even on a clean index.
+          const noiseStart = await position();
+          const [noise] = await client`
+            SELECT pg_logical_emit_message(true, 'noise', repeat('x', ${2 * allowance}::int))
+              - ${noiseStart}::pg_lsn AS bytes,
+              gin_clean_pending_list('idx_agent_transcript_turns_fts')`;
+          expect(Number(noise?.["bytes"])).toBeGreaterThan(allowance);
+        }
+        const written = await writtenSince(before);
+        expect(written).toBeGreaterThan(0);
+        costs.push({ statements, received, written });
+
+        if (exchanges === 2_000) {
+          // Re-serialize the entire stored array, forcing a new TOAST value.
+          await client`UPDATE agent_transcripts SET transcript = transcript || '[]'::jsonb
+            WHERE agent_session_id = ${id}`;
+          withRewrite = await writtenSince(before);
+        }
+      }
+
+      async function writtenSince(before: string): Promise<number> {
+        // The insert position is cluster-wide. Find transactions writing this fixture's
+        // heap tables. Index maintenance alone can have an XID of its own. Count all
+        // records of the selected transactions, including indexes, TOAST and commits,
+        // once even when a record references several blocks.
+        const after = await position();
+        const [wal] = await client`
+          WITH writes AS (
+            SELECT DISTINCT xid
+            FROM pg_get_wal_block_info(${before}, ${after}, false)
+            WHERE xid <> '0'::xid
+              AND reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND relfilenode IN (
+                SELECT pg_relation_filenode(oid) FROM pg_class
+                WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+              )
+          )
+          SELECT sum(end_lsn - start_lsn) AS bytes
+          FROM pg_get_wal_records_info(${before}, ${after})
+          JOIN writes USING (xid)`;
+        return Number(wal?.["bytes"]);
       }
 
       const [short, long] = costs;
       expect(long?.statements).toBe(short?.statements ?? 0);
       expect(long?.received).toBeLessThan((short?.received ?? 0) + 100);
       // Postgres logs a whole page of 8 KB at its first change after a checkpoint.
-      expect(long?.written).toBeLessThan((short?.written ?? 0) + 100_000);
+      const limit = (short?.written ?? 0) + allowance;
+      expect(long?.written).toBeLessThan(limit);
+      expect(withRewrite).toBeGreaterThanOrEqual(limit);
     }, 60_000);
 
     test.each([
@@ -350,6 +588,157 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       expect(await transcriptOf(id)).toEqual(lines);
       expect((await turnsOf(id)).map((turn) => turn.assistantText)).toEqual(["yes", "earlier"]);
     });
+
+    test("a restart saves at the end but still finds a fork in the earlier file", async () => {
+      const id = newChat();
+      const root = { ...user("root", 0), parentUuid: null };
+      const left = { ...answer("left", 1), uuid: nextId("left"), parentUuid: root.uuid };
+      const right = { ...answer("right", 90), uuid: nextId("right"), parentUuid: root.uuid };
+      const previous = [root, left, { type: "last-prompt", leafUuid: left.uuid }, ...talk(40)];
+      const next = [right, { type: "last-prompt", leafUuid: right.uuid }];
+      await ingest(id, previous);
+      files.linesRead = 0;
+
+      await ingest(id, next, new ChatTails());
+
+      expect(files.linesRead).toBe(previous.length + next.length);
+      expect(await appendWaitingLines(db, id)).toBe(1);
+      const saved = await storedOf(id);
+      expect(saved.leaves?.sort()).toEqual([left.uuid, right.uuid].sort());
+      expect(saved).toEqual(await storedInOnePass([...previous, ...next]));
+    });
+
+    test("a delivered queue earlier in the chat does not require a full rewrite", async () => {
+      const id = newChat();
+      const prompt = "check mt#60 and #7";
+      const queued = {
+        ...attachment(1),
+        attachment: { type: "queued_command", origin: { kind: "human" }, prompt },
+      };
+      const previous = [user("start", 0), queued, user(prompt, 2), ...talk(20)];
+      const next = answer("done", 55);
+      await ingest(id, previous);
+
+      await ingest(id, [next], new ChatTails());
+
+      expect(await appendWaitingLines(db, id)).toBe(1);
+      expect(await storedOf(id)).toEqual(await storedInOnePass([...previous, next]));
+    });
+
+    test("a changed captured ending forces a full pass despite matching turn text", async () => {
+      const id = newChat();
+      const lines = [...talk(20), attachment(50)];
+      await ingest(id, lines);
+      files.lines.set(id, [...lines.slice(0, -1), attachment(50)]);
+      const more = user("more", 51);
+      await ingest(id, [more], new ChatTails());
+      expect((await transcriptOf(id)).at(-1)).toEqual(more);
+    });
+
+    test("restarting after every line agrees with one pass including queued references", async () => {
+      const random = randomNumbers(6075);
+      const id = newChat();
+      const previous = talk(20);
+      const next = [
+        ...randomChat(20, random),
+        {
+          ...attachment(70),
+          attachment: { type: "queued_command", origin: { kind: "human" }, prompt: "mt#60 PR #41" },
+        },
+        answer("mt#80 PR #15", 75, call("Read")),
+      ];
+      await ingest(id, previous);
+      for (const line of next) await ingest(id, [line], new ChatTails());
+      await appendWaitingLines(db, id);
+      expect(await storedOf(id)).toEqual(await storedInOnePass([...previous, ...next]));
+    });
+
+    test("the startup sweep captures other chats before appending large transcripts", async () => {
+      const [first, second] = [newChat(), newChat()];
+      const history = talk(20);
+      await ingest(first, history);
+      await ingest(second, history);
+      const added = user("more", 100);
+      let beforeSecond: RawTurnLine[] = [];
+      class Restart extends ChatFiles {
+        override async *discoverSessions() {
+          yield this.discovered(first);
+          beforeSecond = await transcriptOf(first);
+          yield this.discovered(second);
+        }
+      }
+      const source = new Restart();
+      const expected = [...history, added];
+      source.lines.set(first, expected);
+      source.lines.set(second, expected);
+      const service = new AgentTranscriptIngestService(
+        db,
+        source,
+        undefined,
+        undefined,
+        undefined,
+        new ChatTails()
+      );
+
+      const outcome = await service.ingestAll();
+
+      expect(outcome).toMatchObject({ totalIngested: 2, sessionsProcessed: 2, sessionsErrored: 0 });
+      expect(beforeSecond).toHaveLength(history.length);
+      expect(await transcriptOf(first)).toEqual(expected);
+      expect(await transcriptOf(second)).toEqual(expected);
+    });
+
+    test.each(["interrupted", "overlapping"])(
+      "a pending startup append survives an %s sweep",
+      async (mode) => {
+        const id = newChat();
+        const previous = talk(20);
+        const next = user("read mt#42 and PR #31", 100);
+        await ingest(id, previous);
+        class Restart extends ChatFiles {
+          override async *discoverSessions() {
+            yield this.discovered(id);
+            if (mode === "interrupted") throw new Error("discovery stopped");
+            await appendWaitingLines(db, id);
+          }
+        }
+        const source = new Restart();
+        const expected = [...previous, next];
+        source.lines.set(id, expected);
+        const start = (input: ChatFiles) =>
+          new AgentTranscriptIngestService(
+            db,
+            input,
+            undefined,
+            undefined,
+            undefined,
+            new ChatTails()
+          ).ingestAll();
+
+        if (mode === "interrupted") {
+          await expect(start(source)).rejects.toThrow("discovery stopped");
+          expect(await transcriptOf(id)).toEqual(previous);
+          const other = newChat();
+          await ingest(other, previous);
+          let beforeDrain: RawTurnLine[] = [];
+          class Recovery extends ChatFiles {
+            override async *discoverSessions() {
+              yield this.discovered(other);
+              beforeDrain = await transcriptOf(id);
+            }
+          }
+          const recovery = new Recovery();
+          recovery.lines.set(other, expected);
+          expect((await start(recovery)).totalIngested).toBe(1);
+          expect(beforeDrain).toEqual(previous);
+          expect(await storedOf(other)).toEqual(await storedInOnePass(expected));
+        } else {
+          expect((await start(source)).sessionsErrored).toBe(0);
+        }
+
+        expect(await storedOf(id)).toEqual(await storedInOnePass(expected));
+      }
+    );
 
     test("random chats in random batches are stored as in one pass", async () => {
       const random = randomNumbers(5_974);

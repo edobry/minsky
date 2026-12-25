@@ -25,6 +25,7 @@ import type { SessionProviderInterface } from "@minsky/domain/session/types";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { directionsField } from "./direction-field";
+import { emitSessionStartedEvent, workspaceActor } from "../session/workspace-events.ts";
 import { sessionStartCallerDir } from "../session/session-start-caller-dir";
 
 export { CLAUDE_HANDOFF_COMMAND_ID };
@@ -94,7 +95,11 @@ const prepareParams = {
 export type HandoffReadinessChecks = Partial<
   Pick<
     ClaudeHandoffDeps,
-    "resolveSessionDir" | "workspaceReady" | "dependenciesReady" | "lastSessionActivityMs"
+    | "resolveSessionDir"
+    | "workspaceReady"
+    | "dependenciesReady"
+    | "lastSessionActivityMs"
+    | "startSession"
   >
 >;
 
@@ -122,6 +127,36 @@ export function createPrepareClaudeHandoffCommand(
       const sessionProvider = await getSessionProvider();
       const taskService = getTaskService();
 
+      const { startSession, ...checks } = readinessChecks;
+      const createWorkspace: ClaudeHandoffDeps["startSession"] =
+        startSession ??
+        (async (id) => {
+          const { SessionService } = await import("@minsky/domain/session/session-service");
+          const { createGitService } = await import("@minsky/domain/git");
+          const { createWorkspaceUtils } = await import("@minsky/domain/workspace");
+          const { getRepositoryBackendFromConfig } = await import(
+            "@minsky/domain/session/repository-backend-detection"
+          );
+          const { getCurrentSession } = await import("@minsky/domain/workspace");
+          const { execAsync } = await import("@minsky/shared/exec");
+          const service = new SessionService({
+            sessionProvider,
+            gitService: createGitService(),
+            taskService,
+            workspaceUtils: createWorkspaceUtils(sessionProvider),
+            getCurrentSession: async (repoPath: string) =>
+              (await getCurrentSession(repoPath, execAsync, sessionProvider)) ?? null,
+            getRepositoryBackend: getRepositoryBackendFromConfig,
+          });
+          // noStatusUpdate: preparing a handoff must not mark the task IN-PROGRESS.
+          return service.start({
+            task: id,
+            quiet: true,
+            skipInstall: false,
+            noStatusUpdate: true,
+            callerDir: sessionStartCallerDir(context),
+          });
+        });
       const deps: ClaudeHandoffDeps = {
         env: process.env,
         now: () => Date.now(),
@@ -156,38 +191,13 @@ export function createPrepareClaudeHandoffCommand(
             : null;
         },
         startSession: async (id) => {
-          const { SessionService } = await import("@minsky/domain/session/session-service");
-          const { createGitService } = await import("@minsky/domain/git");
-          const { createWorkspaceUtils } = await import("@minsky/domain/workspace");
-          const { getRepositoryBackendFromConfig } = await import(
-            "@minsky/domain/session/repository-backend-detection"
+          const started = await createWorkspace(id);
+          await emitSessionStartedEvent(
+            getPersistenceProvider,
+            { sessionId: started.sessionId, taskId: id },
+            workspaceActor(params.callerActorId, context?.interface)
           );
-          const { getCurrentSession } = await import("@minsky/domain/workspace");
-          const { execAsync } = await import("@minsky/shared/exec");
-          const service = new SessionService({
-            sessionProvider,
-            gitService: createGitService(),
-            taskService,
-            workspaceUtils: createWorkspaceUtils(sessionProvider),
-            getCurrentSession: async (repoPath: string) =>
-              (await getCurrentSession(repoPath, execAsync, sessionProvider)) ?? null,
-            getRepositoryBackend: getRepositoryBackendFromConfig,
-          });
-          // noStatusUpdate: preparing a handoff must not mark the task IN-PROGRESS.
-          const started = await service.start({
-            task: id,
-            quiet: true,
-            skipInstall: false,
-            noStatusUpdate: true,
-            callerDir: sessionStartCallerDir(context),
-          });
-          // Carry the structured install outcome; never discard a failed install. The same for
-          // the compile of the new workspace: its warning, or its "skipped", is on the result.
-          return {
-            sessionId: started.sessionId,
-            dependencies: started.dependencies,
-            compile: started.compile,
-          };
+          return started;
         },
         workspaceReady: async (dir) => {
           const { existsSync } = await import("fs");
@@ -217,7 +227,7 @@ export function createPrepareClaudeHandoffCommand(
         },
         // Progress and recovery detail go to the log, never into the structured result.
         diagnostics: (line) => log.debug(`[tasks.prepare-claude-handoff] ${line}`),
-        ...readinessChecks,
+        ...checks,
       };
 
       return prepareClaudeHandoff(

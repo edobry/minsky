@@ -84,6 +84,16 @@ function plan(
   return planSpeak(look, new Map(told.map((record) => [record.key, record])), nowMs, messages);
 }
 
+test("equally recent steps sort by id, before steps with no filing time", () => {
+  const steps = [
+    step({ id: "mt#21", createdMs: undefined }),
+    step({ id: "mt#23" }),
+    step({ id: "mt#22" }),
+  ];
+  const { lines } = plan([goal({ steps, busyStretches: 0 })], at(14));
+  expect(lines[0]?.steps?.map(({ id }) => id)).toEqual(["mt#22", "mt#23", "mt#21"]);
+});
+
 /** A store and a clock in memory, for looks that follow each other. */
 function day(read: (nowMs: number) => Reading<GoalReading[]>, messages: MessagesSwitch = ON) {
   const told = new Map<string, ToldRecord>();
@@ -396,6 +406,21 @@ describe("the principal's list", () => {
     expect(messages).toEqual([]);
     expect(lines.map((line) => line.kind)).toEqual(["cannot-reach"]);
     expect(lines[0]?.text).toContain("cannot reach this chat");
+  });
+
+  test("a shared chat name keeps the same five-hour wait before listing the goal", () => {
+    const shared = goal({
+      ambiguousChat: true,
+      chatRunning: false,
+      busyStretches: null,
+      conversationId: null,
+    });
+
+    expect(plan([shared], at(12)).lines).toEqual([]);
+    const { lines, messages } = plan([shared], at(13));
+    expect(messages).toEqual([]);
+    expect(lines.map((line) => line.kind)).toEqual(["cannot-reach"]);
+    expect(lines[0]?.text).toContain("cannot tell which one to reach");
   });
 
   test("a goal whose chat is idle is listed as that, and the chat is not told", () => {

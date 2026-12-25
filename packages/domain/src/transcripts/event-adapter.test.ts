@@ -10,10 +10,18 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  ambiguityReason,
+  classifyTool,
+  MCP_COMMAND_EFFECTS,
+  type ToolEffect,
+} from "@minsky/shared/tool-effect";
+import {
   adaptTranscriptToEvents,
   computeAdapterCoverage,
+  listExplicitFilmToolVerbs,
   type AdapterContext,
 } from "./event-adapter";
+import type { EventVerb } from "./event-schema";
 import { turnLineToBlock } from "./session-context-snapshot";
 import type { TranscriptMessage } from "../provenance/transcript-service";
 
@@ -24,6 +32,7 @@ const PRINCIPAL_CONTEXT: AdapterContext = {
 
 /** Registered tool name reused across fixtures (avoids magic-string duplication). */
 const READ_FILE_TOOL = "session_read_file";
+const MINSKY_REALM = "minsky-substrate";
 
 function assistantMsg(content: unknown[], timestamp: string, uuid?: string): TranscriptMessage {
   return { type: "assistant", role: "assistant", content, timestamp, uuid };
@@ -32,6 +41,191 @@ function assistantMsg(content: unknown[], timestamp: string, uuid?: string): Tra
 function userMsg(content: unknown, timestamp: string, uuid?: string): TranscriptMessage {
   return { type: "user", role: "user", content, timestamp, uuid };
 }
+
+function adaptToolCall(name: string, input: Record<string, string> = {}) {
+  const call = { type: "tool_use", id: "synthetic-call", name, input };
+  const transcript = [assistantMsg([call], "2026-12-25T10:00:00.000Z")];
+  const [event] = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT);
+  return event;
+}
+
+describe("film verbs and state effects", () => {
+  const effectForVerb: Partial<Record<EventVerb, Exclude<ToolEffect, "unclassified">>> = {
+    read: "reads",
+    search: "reads",
+    wait: "reads",
+    write: "mutates",
+    delete: "mutates",
+    create: "mutates",
+    clone: "mutates",
+    ask: "mutates",
+    respond: "mutates",
+  };
+
+  // Each entry explains why the film verb can coexist with an unknown effect.
+  // The final flag says whether ToolEffect itself records an ambiguity reason.
+  const expectedUnclassified = [
+    ["Bash", "execute", true, "Arbitrary shell commands can read or write."],
+    ["session_exec", "execute", true, "Arbitrary workspace commands can read or write."],
+    ["Agent", "spawn", true, "A delegated agent can read or write."],
+    ["Skill", "execute", false, "The selected skill determines what work follows."],
+    ["SendMessage", "write", false, "Sending a message is recorded only in the film inventory."],
+    ["TaskStop", "delete", false, "Stopping work is recorded only in the film inventory."],
+    ["Monitor", "read", false, "Monitoring is recorded only in the film inventory."],
+    ["EnterWorktree", "write", false, "Worktree entry is recorded only in the film inventory."],
+    ["ExitWorktree", "write", false, "Worktree exit is recorded only in the film inventory."],
+    ["ExitPlanMode", "write", false, "Leaving plan mode is recorded only in the film inventory."],
+  ] as const satisfies readonly (readonly [string, EventVerb, boolean, string])[];
+
+  test("every explicit film entry agrees with ToolEffect or has a documented exception", () => {
+    const disagreements = listExplicitFilmToolVerbs()
+      .flatMap(({ name, verb }) => {
+        const effect = classifyTool(name);
+        if (effectForVerb[verb] === effect) return [];
+        return [{ name, verb, effect, hasReason: ambiguityReason(name) !== undefined }];
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const exceptions = expectedUnclassified
+      .map(([name, verb, hasReason, reason]) => {
+        expect(reason.trim()).not.toBe("");
+        return { name, verb, effect: "unclassified" as const, hasReason };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    expect(disagreements).toEqual(exceptions);
+  });
+
+  test("the adapter emits the declared film verb for every explicit entry", () => {
+    const declared = listExplicitFilmToolVerbs().map((mapping) => ({
+      ...mapping,
+      unmapped: false,
+    }));
+
+    const emitted = declared.map(({ name }) => {
+      const event = adaptToolCall(name);
+      return { name, verb: event?.verb, unmapped: event?.unmapped };
+    });
+
+    expect(emitted).toEqual(declared);
+  });
+
+  test("Bash executes in the film and has an argument-dependent state effect", () => {
+    expect(adaptToolCall("Bash", { command: "pwd" })).toMatchObject({
+      verb: "execute",
+      unmapped: false,
+    });
+    expect(classifyTool("Bash")).toBe("unclassified");
+    expect(ambiguityReason("Bash")).toContain("arbitrary shell command");
+  });
+
+  test.each([
+    ["synthetic_opaque", "execute", true],
+    ["synthetic_delete_record", "delete", false],
+    ["mcp__minsky__synthetic_delete_record", "delete", false],
+    ["synthetic.delete_record", "delete", false],
+  ] as const)(
+    "a film fallback for unknown %s leaves the state effect unknown",
+    (name, verb, unmapped) => {
+      expect(listExplicitFilmToolVerbs().map((entry) => entry.name)).not.toContain(name);
+      expect(adaptToolCall(name)).toMatchObject({ verb, unmapped });
+      expect(classifyTool(name)).toBe("unclassified");
+      expect(ambiguityReason(name)).toBeUndefined();
+    }
+  );
+
+  test("the prefixed workspace shell alias keeps the same deliberate split", () => {
+    const alias = "mcp__minsky__session_exec";
+    expect(adaptToolCall(alias)).toMatchObject({ verb: "execute", unmapped: false });
+    expect(classifyTool(alias)).toBe("unclassified");
+    expect(ambiguityReason(alias)).toContain("arbitrary shell command");
+  });
+});
+
+describe("Minsky edit tool mapping", () => {
+  const path = "src/x.ts";
+  const taskId = "mt#1";
+  const fileTarget = { realm: "repo", id: `file:workspace:${path}` };
+  const taskTarget = { realm: MINSKY_REALM, id: `minsky:task:${taskId}` };
+
+  test("session_search_replace writes to the edited workspace file", () => {
+    const event = adaptToolCall("mcp__minsky__session_search_replace", { path });
+
+    expect(event).toMatchObject({ verb: "write", target: fileTarget });
+  });
+
+  test("tasks_spec_search_replace writes to the edited task", () => {
+    const event = adaptToolCall("mcp__minsky__tasks_spec_search_replace", { taskId });
+
+    expect(event).toMatchObject({ verb: "write", target: taskTarget });
+  });
+
+  const nonContentSessionMutations = new Set([
+    // Workspace lifecycle, metadata, and branch operations.
+    "session.apply_post_merge_state_sync",
+    "session.cleanup",
+    "session.commit",
+    "session.delete",
+    "session.migrate",
+    "session.migrate-backend",
+    "session.repair",
+    "session.start",
+    "session.update",
+    // Filesystem structure operations.
+    "session.create_directory",
+    "session.delete_file",
+    "session.move_file",
+    "session.rename_file",
+  ]);
+
+  function missingEditMappings(inventory: typeof MCP_COMMAND_EFFECTS): string[] {
+    return Object.entries(inventory).flatMap(([id, effect]) => {
+      if (effect !== "mutates") return [];
+      const editsSpec = id.startsWith("tasks.spec.");
+      // session.pr.* writes changesets. Other session mutations need a file
+      // write target or a documented reason to be excluded.
+      const needsFileTarget =
+        id.startsWith("session.") &&
+        !id.startsWith("session.pr.") &&
+        !nonContentSessionMutations.has(id);
+      if (!editsSpec && !needsFileTarget) return [];
+
+      const name = `mcp__minsky__${id.replaceAll(".", "_")}`;
+      const event = adaptToolCall(name, editsSpec ? { taskId } : { path });
+      const target = editsSpec ? taskTarget : fileTarget;
+      return event?.verb === "write" &&
+        event.target.realm === target.realm &&
+        event.target.id === target.id
+        ? []
+        : [id];
+    });
+  }
+
+  test("registered file and spec editors have explicit write targets", () => {
+    // tool-effect-coverage.test.ts checks this independent inventory against MCP
+    // registrations. A fallback mapping cannot extract a file or task target.
+    expect(missingEditMappings(MCP_COMMAND_EFFECTS)).toEqual([]);
+  });
+
+  test("reports a new workspace editor without a file suffix", () => {
+    const id = "session.synthetic_patch_edit";
+    const inventory = { ...MCP_COMMAND_EFFECTS, [id]: "mutates" } as const;
+
+    expect(missingEditMappings(inventory)).toEqual([id]);
+  });
+
+  test("native Edit still targets the edited file", () => {
+    const event = adaptToolCall("Edit", { file_path: path });
+
+    expect(event).toMatchObject({ verb: "write", target: fileTarget });
+  });
+
+  test("session_grep_search remains a repository search", () => {
+    const event = adaptToolCall("mcp__minsky__session_grep_search", { query: "sample" });
+
+    expect(event).toMatchObject({ verb: "search", target: { realm: "repo" } });
+  });
+});
 
 test("an empty file_path falls through to the path supplied by the tool", () => {
   const call = {
@@ -190,7 +384,7 @@ describe("adaptTranscriptToEvents — AT2: principal + policy actors", () => {
     ];
 
     const events = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT);
-    const merge = events.find((e) => e.verb === "write" && e.target.realm === "minsky-substrate");
+    const merge = events.find((e) => e.verb === "write" && e.target.realm === MINSKY_REALM);
     expect(merge).toBeDefined();
     expect(merge?.actor.kind).toBe("policy");
     expect(merge?.actor.guardName).toBe("require-review-before-merge");
@@ -439,6 +633,67 @@ describe("adaptTranscriptToEvents — AT3: unknown-tool fallback + coverage metr
   });
 });
 
+describe("spawn targets", () => {
+  const kind = "Explore";
+  const firstChild = "agent-a1234567890000001";
+  const secondChild = "agent-a1234567890000002";
+  const callIds = ["spawn-first", "spawn-second", "spawn-unresolved"] as const;
+  const legacyTarget = { realm: "agents", id: `agents:${kind}` };
+  const transcript = [
+    assistantMsg(
+      callIds.map((id) => ({
+        type: "tool_use",
+        id,
+        name: "Agent",
+        input: { subagent_type: kind, prompt: "Count invented orchard bins." },
+      })),
+      "2026-12-25T10:00:00.000Z"
+    ),
+    userMsg(
+      [
+        {
+          type: "tool_result",
+          tool_use_id: callIds[2],
+          content: `Unverified result names ${firstChild}`,
+        },
+      ],
+      "2026-12-25T10:00:01.000Z"
+    ),
+  ];
+
+  test("matches parallel Agent calls to distinct children by tool-use id", () => {
+    const spawnChildren = new Map([
+      [callIds[1], secondChild],
+      [callIds[0], firstChild],
+      ["stale-call", "agent-a1234567890000003"],
+    ]);
+
+    const spawns = adaptTranscriptToEvents(transcript, {
+      ...PRINCIPAL_CONTEXT,
+      spawnChildren,
+    }).filter((event) => event.verb === "spawn");
+
+    expect(spawns.map((event) => event.target.id)).toEqual([
+      `agents:spawn:${firstChild}:${kind}`,
+      `agents:spawn:${secondChild}:${kind}`,
+      legacyTarget.id,
+    ]);
+    expect(new Set(spawns.map((event) => event.batchId)).size).toBe(1);
+    expect(spawns.map((event) => event.target.raw)).toEqual(
+      callIds.map(() => ({ subagent_type: kind }))
+    );
+  });
+
+  test("keeps legacy kind targets when the caller has no link projection", () => {
+    const spawns = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT).filter(
+      (event) => event.verb === "spawn"
+    );
+
+    expect(spawns).toHaveLength(callIds.length);
+    for (const spawn of spawns) expect(spawn.target).toMatchObject(legacyTarget);
+  });
+});
+
 describe("adaptTranscriptToEvents — mt#3258 SC 3: coverage-hole sweep (Skill, tasks_children, + others)", () => {
   test("a Skill invocation maps to a real realm/target, not unknown:Skill", () => {
     const transcript: TranscriptMessage[] = [
@@ -480,9 +735,7 @@ describe("adaptTranscriptToEvents — mt#3258 SC 3: coverage-hole sweep (Skill, 
       ),
     ];
     const events = adaptTranscriptToEvents(transcript, PRINCIPAL_CONTEXT);
-    const childrenEvent = events.find(
-      (e) => e.verb === "read" && e.target.realm === "minsky-substrate"
-    );
+    const childrenEvent = events.find((e) => e.verb === "read" && e.target.realm === MINSKY_REALM);
     expect(childrenEvent).toBeDefined();
     expect(childrenEvent?.unmapped).toBe(false);
     expect(childrenEvent?.target.id).toBe("minsky:task:mt#3258");

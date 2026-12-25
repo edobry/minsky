@@ -78,6 +78,52 @@ describe("writeSessionAttachment (mt#2284)", () => {
     expect(upsertValues.subjectKind).toBe("session");
     expect(upsertValues.subjectId).toBe("session-abc");
     expect(upsertValues.actorId).toBe("test-actor");
+    expect(upsertValues.pid).toBe(process.ppid);
+  });
+
+  test("HTTP clears a prior parent stamp and adds a second actor without a PID", async () => {
+    const prior = "previous-http-actor";
+    const other = "new-http-actor";
+    const direct = "direct-stdio-actor";
+    const claims = new Map<string, number | null>([
+      [prior, process.ppid],
+      [direct, 4242],
+    ]);
+    const db = {
+      insert: () => ({
+        values: (row: { actorId: string; pid: number | null }) => ({
+          onConflictDoUpdate: ({ set }: { set: { pid: number | null } }) => ({
+            returning: async () => {
+              const pid = claims.has(row.actorId) ? set.pid : row.pid;
+              claims.set(row.actorId, pid);
+              return [{ ...row, pid }];
+            },
+          }),
+        }),
+      }),
+      select: mock(() => undefined),
+    };
+    const server = createTestServer({
+      transportType: "http",
+      projectContext: { repositoryPath: "/mock/test-repo" },
+      container: {
+        has: (key: string) => key === "persistence",
+        get: () => ({ getDatabaseConnection: async () => db }),
+      } as any,
+    });
+    const write = getWriteSessionAttachment(server);
+    const workspace = { session: "shared-workspace" };
+
+    try {
+      await write(workspace, prior);
+      await write(workspace, other);
+    } finally {
+      await server.close();
+    }
+
+    expect(claims.get(prior)).toBeNull();
+    expect(claims.get(other)).toBeNull();
+    expect(claims.get(direct)).toBe(4242);
   });
 
   /**

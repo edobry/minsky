@@ -1,22 +1,23 @@
 /**
  * Session-film target labeling (mt#3226 SC 2 / AT 3 — glyphic ribbon rows).
  *
- * A ribbon row's target label reuses the mt#3174 EntityRef layer when the
+ * A ribbon row's destination reuses the mt#3174 EntityRef layer when the
  * touched target is a MINSKY-SUBSTRATE entity with a routable id-space
  * counterpart (task/ask/memory/changeset/session) — the synthetic composite
  * id shape `minsky:<entityKind>:<ref>` (event-schema.ts's `EventTarget` doc
  * comment) is produced by `event-adapter.ts`'s `minskySubstrateTargetExtractor`
  * for exactly these five entity kinds (`task`, `ask`, `memory`, `changeset`,
  * `workspace` — the last maps to EntityRef's `session` RoutableEntityType per
- * ADR-022: a workspace clone IS the session-record id-space). Every other
- * realm (repo/web/notion/shell/agents) has no routable id-space counterpart
- * in v0 and falls back to a plain display label.
+ * ADR-022: a workspace clone IS the session-record id-space). Resolved
+ * spawn targets also have a conversation destination in the stage inspector.
+ * The stage and ribbon share a compact label for both kinds of spawn target.
  *
  * @see packages/domain/src/transcripts/event-schema.ts — EventTarget id shapes
  * @see packages/domain/src/transcripts/event-adapter.ts — minskySubstrateTargetExtractor
  * @see src/cockpit/web/lib/entity-codec.ts — RoutableEntityType / the mt#3174 id-space
  */
 import type { EventRealm } from "@minsky/domain/transcripts/event-schema";
+import { looksLikeConversationId } from "@minsky/shared/constants";
 import type { RoutableEntityType } from "./entity-codec";
 
 /** The subset of `EventTarget` this module reads. */
@@ -60,6 +61,60 @@ export function parseRoutableTarget(target: TargetLike): RoutableTargetRef | nul
   return { type: routable, id: ref };
 }
 
+const SPAWN_TARGET_PREFIX = "agents:spawn:";
+const SPAWN_LABEL_SUFFIX_LENGTH = 6;
+
+interface SpawnTargetRef {
+  childId: string;
+  kind: string;
+}
+
+function parseSpawnTarget(target: TargetLike): SpawnTargetRef | null {
+  if (target.realm !== "agents" || !target.id.startsWith(SPAWN_TARGET_PREFIX)) return null;
+  const [childId, ...kindParts] = target.id.slice(SPAWN_TARGET_PREFIX.length).split(":");
+  const kind = kindParts.join(":");
+  return childId && kind && looksLikeConversationId(childId) ? { childId, kind } : null;
+}
+
+function formatSpawnLabel(kind: string, suffix: string): string {
+  return `${kind} · ${suffix}`;
+}
+
+/** Extend a label only when its short suffix matches another child's in this film. */
+export function buildFilmSpawnLabels(
+  events: readonly { target: TargetLike }[]
+): ReadonlyMap<string, string> {
+  const groups = new Map<string, Map<string, SpawnTargetRef>>();
+  for (const { target } of events) {
+    const spawn = parseSpawnTarget(target);
+    if (!spawn) continue;
+    const shortLabel = formatSpawnLabel(
+      spawn.kind,
+      spawn.childId.slice(-SPAWN_LABEL_SUFFIX_LENGTH)
+    );
+    const group = groups.get(shortLabel) ?? new Map<string, SpawnTargetRef>();
+    group.set(target.id, spawn);
+    groups.set(shortLabel, group);
+  }
+
+  const labels = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.size < 2) continue;
+    const children = [...group.values()];
+    for (const [id, spawn] of group) {
+      let suffix = spawn.childId.slice(-SPAWN_LABEL_SUFFIX_LENGTH);
+      while (
+        suffix.length < spawn.childId.length &&
+        children.some(({ childId }) => childId !== spawn.childId && childId.endsWith(suffix))
+      ) {
+        suffix = spawn.childId.slice(-(suffix.length + 1));
+      }
+      labels.set(id, formatSpawnLabel(spawn.kind, suffix));
+    }
+  }
+  return labels;
+}
+
 /**
  * Fallback plain-text label for a target with no routable EntityRef
  * counterpart — strips the realm-prefix scaffolding from the synthetic
@@ -81,7 +136,17 @@ export function parseRoutableTarget(target: TargetLike): RoutableTargetRef | nul
  * {@link isUnknownRealmTarget} for the muted-styling signal consumers should
  * pair with this.
  */
-export function targetDisplayLabel(target: TargetLike): string {
+export function targetDisplayLabel(
+  target: TargetLike,
+  spawnLabels?: ReadonlyMap<string, string>
+): string {
+  const spawn = parseSpawnTarget(target);
+  if (spawn) {
+    return (
+      spawnLabels?.get(target.id) ??
+      formatSpawnLabel(spawn.kind, spawn.childId.slice(-SPAWN_LABEL_SUFFIX_LENGTH))
+    );
+  }
   const { realm, id } = target;
   if (realm === "repo" && id.startsWith("file:")) {
     const rest = id.slice("file:".length);
@@ -135,7 +200,8 @@ export function deriveFilmSubjectAgentId(
     if (
       event.actor.kind !== "agent" ||
       !event.actor.agentSessionId ||
-      event.target.realm !== "agents"
+      event.target.realm !== "agents" ||
+      event.target.id.startsWith(SPAWN_TARGET_PREFIX)
     ) {
       continue;
     }
@@ -199,21 +265,6 @@ export type TargetDestination =
 /**
  * Plain-language name for what a non-routable target is, keyed by the realm
  * and the composite-id shape `event-adapter.ts` produces for it.
- *
- * ## Why `agents:` is NOT a conversation link (mt#3793)
- *
- * This looked like the one non-substrate realm with an obvious destination —
- * a spawned subagent has a conversation, and `RoutableEntityType` already
- * includes `conversation`. It does not hold, and the reason is in the adapter:
- * `agentSpawnTargetExtractor` (`event-adapter.ts`) builds its target from the
- * tool INPUT's `subagent_type`, so a spawn target is `agents:Explore` — an
- * agent KIND, not any child's session id. `skillTargetExtractor` likewise
- * emits `agents:skill:<name>`. The only `agents:<agentSessionId>` target is
- * the film's own subject (`emitSimpleEvent`), which is elided as a
- * self-reference. So the child's conversation id is never in the event stream
- * to link to — it lives in the Agent tool's RESULT, which no extractor reads.
- * Carrying it is an adapter change, tracked separately; until then these are
- * honestly no-page targets and say so.
  */
 function nonRoutableClassName(target: TargetLike): string {
   const { realm, id } = target;
@@ -241,6 +292,8 @@ export function resolveTargetDestination(
   subjectAgentId: string | null
 ): TargetDestination {
   if (isSelfReferenceTarget(target, subjectAgentId)) return { kind: "self" };
+  const spawn = parseSpawnTarget(target);
+  if (spawn) return { kind: "entity", type: "conversation", id: spawn.childId };
   const routable = parseRoutableTarget(target);
   if (routable) return { kind: "entity", type: routable.type, id: routable.id };
   return { kind: "none", className: nonRoutableClassName(target) };

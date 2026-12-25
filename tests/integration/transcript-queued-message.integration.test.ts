@@ -20,6 +20,8 @@ import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-
 import { agentTranscriptTurnsTable } from "@minsky/domain/storage/schemas/agent-transcript-turns-schema";
 import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-transcripts-schema";
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
+import { ingestCodexConversation } from "@minsky/domain/transcripts/codex-ingest";
+import { TranscriptFtsService } from "@minsky/domain/transcripts/transcript-fts-service";
 import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { FilePositionLostError, type FilePosition } from "@minsky/domain/transcripts/jsonl-lines";
 import { belongsInTranscript } from "@minsky/domain/transcripts/queued-message";
@@ -166,6 +168,17 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       .where(eq(agentTranscriptsTable.agentSessionId, id));
     return (row?.transcript ?? []) as RawTurnLine[];
   };
+  async function referencesOf(id: ConversationId) {
+    const [row] = await db
+      .select({
+        tasks: agentTranscriptsTable.relatedTaskIds,
+        prs: agentTranscriptsTable.relatedPrNumbers,
+      })
+      .from(agentTranscriptsTable)
+      .where(eq(agentTranscriptsTable.agentSessionId, id));
+    return row;
+  }
+
   const turnsOf = (id: ConversationId) =>
     db
       .select({
@@ -211,7 +224,302 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
     await client.end({ timeout: 5 });
   });
 
+  describe("supplied Codex rollout parts", () => {
+    const header = (id: string) => ({ type: "session_meta", payload: { id, source: "vscode" } });
+    const item = (payload: unknown, time = 1) => ({
+      type: "response_item",
+      timestamp: at(time),
+      payload,
+    });
+    const prompt = (text: string) =>
+      item({
+        type: "message",
+        role: "user",
+        content: text,
+        internal_chat_message_metadata_passthrough: {
+          content_item_metadata: [{ provenance: { type: "user" } }],
+        },
+      });
+    const reply = item(
+      { type: "message", role: "assistant", phase: "final_answer", content: "finished" },
+      3
+    );
+    const repeated = "choose cobalt";
+    const peer = "other chat";
+    const first = (id: ConversationId) => ({
+      records: [
+        header(id),
+        prompt(repeated),
+        prompt(repeated),
+        item({ type: "function_call_output", name: "send_message_to_thread", output: peer }),
+      ],
+    });
+    const continuation = (id: ConversationId) => ({
+      overlap: 1,
+      records: [
+        header(id),
+        first(id).records.at(-1),
+        prompt("queued mt#60"),
+        item(
+          {
+            type: "function_call",
+            name: "request_user_input_async",
+            arguments: JSON.stringify({ questions: [{ title: "Which color?" }] }),
+          },
+          2
+        ),
+        prompt("blue"),
+        reply,
+      ],
+    });
+    const versions = (id: ConversationId) => client`
+      SELECT xmin::text AS version, 'chat' AS kind, 0 AS n FROM agent_transcripts WHERE agent_session_id=${id}
+      UNION ALL SELECT xmin::text, 'line', line_ordinal FROM transcript_lines WHERE agent_session_id=${id}
+      UNION ALL SELECT xmin::text, 'turn', turn_index FROM agent_transcript_turns WHERE agent_session_id=${id}
+      ORDER BY kind,n`;
+
+    test("keeps repeated prompts and peer boundaries searchable across overlap, replay and turn rebuild", async () => {
+      const id = newChat();
+      const all = [first(id), continuation(id)];
+      await ingestCodexConversation(db, [first(id)]);
+      const prefix = await versions(id);
+      await ingestCodexConversation(db, all);
+      const stored = await versions(id);
+      expect(stored.filter((row) => row.kind === "line").slice(0, 3)).toEqual(
+        prefix.filter((row) => row.kind === "line")
+      );
+      expect(stored.filter((row) => row.kind === "turn").slice(0, 3)).toEqual(
+        prefix.filter((row) => row.kind === "turn")
+      );
+      await ingestCodexConversation(db, all);
+      expect(await versions(id)).toEqual(stored);
+      const [chat] =
+        await client`SELECT harness, started_at, last_ingested_jsonl_timestamp FROM agent_transcripts WHERE agent_session_id=${id}`;
+      expect(chat?.harness).toBe("codex");
+      expect(new Date(chat?.started_at).toISOString()).toBe(at(1));
+      expect(new Date(chat?.last_ingested_jsonl_timestamp).toISOString()).toBe(at(3));
+      expect((await referencesOf(id))?.tasks).toEqual(["mt#60"]);
+      const lines = await transcriptOf(id);
+      expect(lines).toHaveLength(7);
+      const readable = await new AgentTranscriptService(db).getTranscript(id);
+      expect(readable?.map((message) => message.uuid)).toEqual(uuids(lines));
+      expect(readable?.[2]).toMatchObject({
+        type: "user",
+        origin: { kind: "peer" },
+        message: { content: peer },
+      });
+      expect(readable?.[3]).toMatchObject({
+        type: "user",
+        timestamp: at(1),
+        message: { content: [{ type: "text", text: "queued mt#60" }] },
+      });
+      const captured =
+        await client`SELECT line FROM transcript_lines WHERE agent_session_id=${id} ORDER BY line_ordinal`;
+      expect(captured.map((row) => row.line)).toEqual(lines);
+      const full = newChat();
+      await ingestCodexConversation(db, [first(full), continuation(full)]);
+      const withoutId = (rows: RawTurnLine[]) => rows.map(({ uuid: _uuid, ...line }) => line);
+      expect(withoutId(lines)).toEqual(withoutId(await transcriptOf(full)));
+      const turns = await turnsOf(id);
+      expect(turns).toEqual(await turnsOf(full));
+      expect(turns.map((t) => [t.userText, t.userOrigin])).toEqual([
+        [repeated, "human"],
+        [repeated, "human"],
+        [peer, "peer"],
+        ["queued mt#60", "human"],
+        ["blue", "human"],
+      ]);
+      expect(turns[3]?.toolCalls).toMatchObject([
+        { name: "AskUserQuestion", input: { questions: [{ title: "Which color?" }] } },
+      ]);
+      expect(turns[4]?.assistantText).toBe("finished");
+      await writeStoredTurns(db, id);
+      expect(await turnsOf(id)).toEqual(turns);
+      const search = new TranscriptFtsService(db);
+      const exact = (query: string, originKind: string) =>
+        search.searchText(query, { sessionId: id, mode: "exact", role: "user", originKind });
+      expect(await exact(repeated, "human")).toHaveLength(2);
+      expect(await exact(peer, "human")).toHaveLength(0);
+      expect(await exact(peer, "peer")).toHaveLength(1);
+    });
+
+    test("omits hidden records and scrubs before writing any representation", async () => {
+      const id = newChat();
+      const token = `ghp_${"a".repeat(36)}`;
+      const hidden = "private example";
+      await ingestCodexConversation(db, [
+        {
+          records: [
+            header(id),
+            prompt(`visible ${token}`),
+            item({ type: "reasoning", text: hidden }),
+            { type: "unsupported", payload: hidden, timestamp: at(1) },
+            { ...prompt(hidden), timestamp: undefined },
+            { ...prompt(hidden), timestamp: "unparseable" },
+            item({ type: "function_call", name: "shell", arguments: hidden }),
+            item({ type: "message", role: "developer", content: hidden }),
+            reply,
+          ],
+        },
+      ]);
+      const [row] =
+        await client`SELECT (SELECT jsonb_agg(t) FROM agent_transcripts t WHERE agent_session_id=${id}) AS chat,
+       (SELECT jsonb_agg(l) FROM transcript_lines l WHERE agent_session_id=${id}) AS lines,
+       (SELECT jsonb_agg(u) FROM agent_transcript_turns u WHERE agent_session_id=${id}) AS turns`;
+      for (const copy of [row?.chat, row?.lines, row?.turns]) {
+        const serialized = JSON.stringify(copy);
+        expect(serialized.includes(token)).toBe(false);
+        expect(serialized.includes(hidden)).toBe(false);
+        expect(serialized.includes("visible")).toBe(true);
+      }
+    });
+
+    test("rejects metadata carrying payloads and reserved worker identities", async () => {
+      const id = newChat();
+      const badTime = { ...reply, timestamp: "2026-01-01 (control)" };
+      await expect(
+        ingestCodexConversation(db, [{ records: [header(id), badTime] }])
+      ).rejects.toThrow("timestamp");
+      expect(await versions(id)).toHaveLength(0);
+      const worker = `agent-${id}` as ConversationId;
+      await expect(ingestCodexConversation(db, [first(worker)])).rejects.toThrow("identity");
+      expect(await versions(worker)).toHaveLength(0);
+    });
+
+    test("rejects Claude writes to an existing Codex conversation even with new ordinals", async () => {
+      const id = newChat();
+      await ingestCodexConversation(db, [first(id)]);
+      const prior = await versions(id);
+      await expect(ingest(id, chat())).rejects.toThrow("harness");
+      expect(await versions(id)).toEqual(prior);
+    });
+
+    test.each([false, true])(
+      "rechecks ownership when a Codex writer lands during the Claude read (empty=%s)",
+      async (empty) => {
+        const id = newChat();
+        let prior: Awaited<ReturnType<typeof versions>> | undefined;
+        class RacingFiles extends ChatFiles {
+          override async *readSessionRaw() {
+            await ingestCodexConversation(db, [first(id)]);
+            prior = await versions(id);
+            if (!empty) this.lines.set(id, [typed("racing writer", 5)]);
+            return yield* super.readSessionRaw(id);
+          }
+        }
+        const source = new RacingFiles();
+        const writer = new AgentTranscriptIngestService(db, source);
+        const result = await writer.ingestSession(source.discovered(id));
+        expect(result.error?.message).toContain("harness");
+        if (!prior) throw new Error("Concurrent insert did not run");
+        expect(await versions(id)).toEqual(prior);
+      }
+    );
+
+    test("keeps unattributed prompts searchable without assigning them to a person", async () => {
+      const id = newChat();
+      const text = "indigo unknown";
+      await ingestCodexConversation(db, [
+        { records: [header(id), item({ type: "message", role: "user", content: text }), reply] },
+      ]);
+      const search = new TranscriptFtsService(db);
+      const options = { sessionId: id, mode: "exact", role: "user" } as const;
+      expect(await search.searchText(text, { ...options, originKind: "unknown" })).toHaveLength(1);
+      expect(await search.searchText(text, { ...options, originKind: "human" })).toHaveLength(0);
+    });
+
+    test("checks captured lines independently before appending", async () => {
+      const id = newChat();
+      await ingestCodexConversation(db, [first(id)]);
+      await client`UPDATE transcript_lines SET line = '{}'::jsonb WHERE agent_session_id = ${id} AND line_ordinal=1`;
+      const prior = await versions(id);
+      await expect(ingestCodexConversation(db, [first(id), continuation(id)])).rejects.toThrow(
+        "capture prefix"
+      );
+      expect(await versions(id)).toEqual(prior);
+    });
+
+    test("rejects mismatched parts, changed or shorter prefixes and Claude collisions without writes", async () => {
+      const id = newChat();
+      const claude = newChat();
+      await ingest(claude, [typed("original", 0)]);
+      const existing = await versions(claude);
+      await expect(ingestCodexConversation(db, [first(claude)])).rejects.toThrow("harness");
+      expect(await versions(claude)).toEqual(existing);
+      await ingestCodexConversation(db, [first(id)]);
+      const prior = await versions(id);
+      await expect(ingestCodexConversation(db, [first(id), first(claude)])).rejects.toThrow(
+        "identity"
+      );
+      await expect(
+        ingestCodexConversation(db, [{ records: [header(id), prompt(repeated)] }])
+      ).rejects.toThrow("prefix");
+      await expect(
+        ingestCodexConversation(db, [
+          { records: [header(id), prompt("rewrite"), reply, reply, reply] },
+        ])
+      ).rejects.toThrow("prefix");
+      expect(await versions(id)).toEqual(prior);
+    });
+  });
+
   describe("messages typed while a chat worked (mt#5947)", () => {
+    test.each([false, true])(
+      "keeps unique references across saves and replay (tail %p)",
+      async (tail) => {
+        const id = newChat();
+        const tails = tail ? new ChatTails() : undefined;
+        await ingest(id, [typed("work on mt#60", 1), answer("see PR #20", 2)], tails);
+        expect(await referencesOf(id)).toEqual({ tasks: ["mt#60"], prs: ["20"] });
+
+        const batch = [
+          queued("also mt#50 and PR #3, besides mt#60 and #20", 3),
+          queued("mt#80 and PR #81", 4, "peer"),
+          { ...typed("mt#90 and PR #91", 5), origin: { kind: "peer" } },
+          {
+            ...typed("mt#92 and PR #93", 5),
+            origin: { kind: "peer" },
+            isCompactSummary: true,
+          },
+        ];
+        await ingest(id, batch, tails);
+        await appendWaitingLines(db, id);
+        const expected = { tasks: ["mt#50", "mt#60"], prs: ["3", "20"] };
+        expect(await referencesOf(id)).toEqual(expected);
+
+        await ingest(id, batch, tails);
+        await appendWaitingLines(db, id);
+        expect(await referencesOf(id)).toEqual(expected);
+        await ingest(id, [answer("done", 6)], tails);
+        await appendWaitingLines(db, id);
+        expect(await referencesOf(id)).toEqual(expected);
+      }
+    );
+
+    test("appending many waiting lines uses the same statement count as one", async () => {
+      async function measure(count: number) {
+        const id = newChat();
+        const tails = new ChatTails();
+        await ingest(id, [typed("start", 1), answer("ok", 2)], tails);
+        await ingest(
+          id,
+          Array.from({ length: count }, (_, i) => answer(`mt#${i} PR #${i + 1}`, i + 3)),
+          tails
+        );
+        let statements = 0;
+        const measured = drizzle(client, { logger: { logQuery: () => statements++ } });
+        expect(await appendWaitingLines(measured, id)).toBe(count);
+        const refs = await referencesOf(id);
+        expect(refs?.tasks).toHaveLength(count);
+        expect(refs?.prs).toHaveLength(count);
+        return statements;
+      }
+      const one = await measure(1);
+      // Two checks for waiting lines, the lock, three reads of captured/stored lines and one update.
+      expect(one).toBe(7);
+      expect(await measure(32)).toBe(one);
+    });
+
     test("his queued message is stored with the turn that was open, read whole or line by line", async () => {
       const lines = chat();
       const whole = newChat();

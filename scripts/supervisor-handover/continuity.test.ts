@@ -1,0 +1,403 @@
+import { describe, expect, test } from "bun:test";
+import { rolloutIndex, rolloutReader } from "./boundaries";
+import { checkContinuity, runContinuity } from "./continuity";
+
+const INVALID_SNAPSHOT = "Invalid snapshot";
+
+const AREA = "sample";
+const APP = "codex";
+const HOLDER = "first";
+const SINCE = "2030-01-01T00:00:00.000Z";
+const OTHER = "second";
+const TURN = "ordinary-1";
+const WAKE = "wake-1";
+const STATUS = { id: WAKE, effect: "status" };
+const UNCERTAIN = "uncertain";
+const QUIET = "quiet";
+const CHECK = "check-in";
+const INVESTIGATE = "investigate";
+const owner = { holder: HOLDER, app: APP, since: SINCE, phase: "active", log: [] };
+const register = { [AREA]: owner };
+const current = {
+  area: AREA,
+  holder: HOLDER,
+  app: APP,
+  since: SINCE,
+  receiver: "idle",
+  ordinary: TURN,
+  automations: [],
+  eligibility: "eligible",
+  step: "task-1",
+  executor: "none",
+  contacts: [],
+  progress: false,
+  fresh: true,
+};
+const absorbed = { contacts: [WAKE], automations: [STATUS] };
+
+function check(changes = {}, previous: unknown[] = []) {
+  return checkContinuity(register, { observations: [{ ...current, ...changes }], previous });
+}
+
+describe("idle work", () => {
+  test("finds a new idle boundary without a subsequent call", () => {
+    const first = check();
+    expect(first).toMatchObject([{ decision: CHECK, ordinary: TURN, newBoundary: true }]);
+    expect(check({ automations: [STATUS] }, first)).toMatchObject([
+      { ordinary: TURN, decision: CHECK, newBoundary: false },
+    ]);
+    expect(check({ ordinary: OTHER }, first)).toMatchObject([{ newBoundary: true }]);
+  });
+
+  test("flags the first verified idle read after a running turn", () => {
+    const running = check({ receiver: "running" });
+    expect(check({}, running)[0]?.newBoundary).toBe(true);
+  });
+
+  test("requires a concrete independent step and known executor state", () => {
+    expect(check({ eligibility: "unknown" })[0]?.decision).toBe("review");
+    expect(check({ executor: "unknown" })[0]?.decision).toBe(UNCERTAIN);
+    expect(check({ step: undefined })[0]?.decision).toBe(UNCERTAIN);
+    // A wait elsewhere does not change eligibility for the selected step.
+    expect(check({ step: "independent" })[0]?.decision).toBe(CHECK);
+  });
+
+  test.each([
+    { receiver: "running" },
+    { executor: "active" },
+    { eligibility: "stop" },
+    { eligibility: "exhausted" },
+    { eligibility: "waiting" },
+    { progress: true },
+    { automations: [{ id: WAKE, effect: "progress" }] },
+  ])("stays quiet for %j", (patch) => {
+    expect(check({ ...absorbed, ...patch })[0]?.decision).toBe(QUIET);
+  });
+
+  test("allows one follow-up only for a confirmed completed status wake", () => {
+    const sent = check({ contacts: [WAKE] });
+    expect(sent[0]?.decision).toBe("review");
+    const follow = check(absorbed, sent);
+    expect(follow[0]?.decision).toBe("follow-up");
+    const replay = check(absorbed, follow);
+    expect(replay[0]?.decision).toBe("review");
+    expect(check(absorbed, replay)[0]?.decision).toBe("review");
+    expect(check({ ...absorbed, contacts: [WAKE, WAKE] }, follow)[0]?.decision).toBe(INVESTIGATE);
+  });
+
+  test.each([
+    { receiver: "unknown", executor: "active" },
+    { automations: [{ id: WAKE, effect: "unknown" }], progress: true },
+  ])("rejects unverified turns before updating prior evidence for %j", (patch) => {
+    const prior = check(absorbed);
+    const invalid = check({ ...patch, ordinary: OTHER, step: "different" }, prior);
+    expect(invalid).toMatchObject([
+      { decision: UNCERTAIN, progressed: false, ordinary: TURN, followed: true },
+    ]);
+    expect(check(absorbed, invalid)[0]?.decision).toBe("review");
+  });
+
+  test("resets step evidence even when the ordinary boundary stays the same", () => {
+    const next = { step: "independent" };
+    const follow = check(absorbed);
+    const failed = check({ ...absorbed, contacts: [WAKE, WAKE] }, follow);
+    expect(check(next, failed)).toMatchObject([
+      { decision: CHECK, contacts: [], followed: false, failed: false },
+    ]);
+    const newContact = { ...next, contacts: [OTHER], automations: [{ ...STATUS, id: OTHER }] };
+    expect(check(newContact, failed)[0]?.decision).toBe("follow-up");
+    expect(check(next, check({ progress: true }, follow))[0]?.decision).toBe(CHECK);
+  });
+
+  test("a temporarily missing step preserves the previous contact", () => {
+    const missing = check({ step: undefined }, check(absorbed));
+    expect(missing[0]?.decision).toBe(UNCERTAIN);
+    expect(check(absorbed, missing)[0]?.decision).toBe("review");
+  });
+
+  test("ambiguous history remains uncertain across replays", () => {
+    const follow = check(absorbed);
+    const ambiguous = check(absorbed, [...check(), ...follow]);
+    expect(ambiguous[0]?.decision).toBe(UNCERTAIN);
+    expect(check(absorbed, ambiguous)[0]?.decision).toBe(UNCERTAIN);
+    expect(() => check(absorbed, [{ area: AREA }])).toThrow(INVALID_SNAPSHOT);
+  });
+
+  test("an ordinary reply without progress cannot restart contact attempts", () => {
+    const reply = check({ contacts: [TURN] });
+    expect(reply[0]?.decision).toBe(INVESTIGATE);
+    expect(check({ ordinary: OTHER }, reply)[0]?.decision).toBe(INVESTIGATE);
+    const done = check({ progress: true }, reply);
+    expect(done[0]?.decision).toBe(QUIET);
+    expect(check({ ordinary: OTHER }, done)[0]?.decision).toBe(CHECK);
+  });
+});
+
+describe("ownership and freshness", () => {
+  test.each([
+    { fresh: false },
+    { receiver: "unknown" },
+    { ordinary: undefined },
+    { holder: OTHER },
+    { holder: ` ${HOLDER}` },
+    { app: "claude" },
+    { since: "old" },
+    { automations: [STATUS, STATUS] },
+    { automations: [{ id: TURN, effect: "status" }] },
+    { automations: [{ id: WAKE, effect: "unknown" }] },
+  ])("never recommends contact for %j", (patch) => {
+    expect(check(patch)[0]?.decision).toBe(UNCERTAIN);
+  });
+
+  test("emits a result for each area, including missing or ambiguous observations", () => {
+    const rows = checkContinuity(
+      {
+        ...register,
+        missing: { ...owner, holder: OTHER },
+        unsupported: { ...owner, app: "claude" },
+      },
+      { observations: [current, current] }
+    );
+    expect(rows.map((row) => row.decision)).toEqual([UNCERTAIN, UNCERTAIN, UNCERTAIN]);
+  });
+
+  test("ignores contacts from the prior holder and checks an explicit coordinator", () => {
+    const rows = checkContinuity(
+      { [AREA]: { ...owner, holder: OTHER } },
+      {
+        coordinator: HOLDER,
+        observations: [
+          { ...current, holder: OTHER },
+          { ...current, area: "@coordinator", since: undefined },
+        ],
+        previous: check(absorbed),
+      }
+    );
+    expect(rows.map((row) => row.decision)).toEqual([CHECK, CHECK]);
+  });
+
+  test("validates the register and rejects malformed input without quoting it", async () => {
+    const input = JSON.stringify({ observations: [current] });
+    expect(await runContinuity(JSON.stringify(register), input)).toEqual(check());
+    await expect(runContinuity("{}", input)).rejects.toThrow("Invalid ownership register");
+    await expect(runContinuity(JSON.stringify(register), "private")).rejects.toThrow(
+      INVALID_SNAPSHOT
+    );
+    await expect(runContinuity(JSON.stringify(register), "{}")).rejects.toThrow(INVALID_SNAPSHOT);
+  });
+});
+
+// Synthetic metadata only. Evidence arrives newest first, while rollouts are chronological.
+const DESIGN = "00000000-1111-4222-8333-000000000001";
+const RULES = "00000000-1111-4222-8333-000000000002";
+const FIRST = "00000000-1111-4222-8333-000000000003";
+const SECOND = "00000000-1111-4222-8333-000000000004";
+const THIRD = "00000000-1111-4222-8333-000000000005";
+const MESSAGE = "app_tool_send_message";
+const SCHEDULE = "automation_heartbeat_scheduled";
+const PRIVATE = "private-marker";
+const META = { type: "session_meta", payload: { id: DESIGN } };
+const RUN = {
+  type: "response_item",
+  payload: { type: "function_call_output", name: "automation_run" },
+};
+const queued = {
+  type: "response_item",
+  payload: {
+    type: "message",
+    role: "user",
+    internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] },
+  },
+};
+const event = (type: string, turn_id: string, turn_trigger?: string) => ({
+  type: "event_msg",
+  payload: { type, turn_id, turn_attribution: { turn_trigger } },
+});
+const start = (turn: string, trigger = MESSAGE) => event("task_started", turn, trigger);
+const end = (turn: string) => event("task_complete", turn);
+const records = (...rows: unknown[]) => rows.map((row) => JSON.stringify(row));
+const history = [start(FIRST), end(FIRST), start(SECOND, SCHEDULE), RUN, queued, end(SECOND)];
+const design = { area: "design", holder: DESIGN };
+const entry = { holder: DESIGN, completed: [SECOND, FIRST] };
+const active = { ...owner, holder: DESIGN };
+const owners = { design: active };
+
+function boundaries(rows: unknown[], threads: unknown[] = [entry], suffix = "") {
+  return runContinuity(JSON.stringify(owners), JSON.stringify({ threads }), () => [
+    ...records(META, ...rows),
+    ...(suffix ? [suffix] : []),
+  ]);
+}
+
+describe("completed turn boundaries", () => {
+  test("does not attribute queued work to a later user contact", async () => {
+    for (const initial of [
+      { type: "response_item", payload: { type: "message", role: "user" } },
+      { type: "response_item", payload: { type: "message", role: "developer" } },
+      { type: "response_item", payload: { type: "function_call" } },
+    ]) {
+      const rows = [start(FIRST, "queue"), initial, queued, end(FIRST)];
+      expect(await boundaries(rows, [{ holder: DESIGN, completed: [FIRST] }])).toEqual([
+        { ...design, uncertain: "unverified turn source" },
+      ]);
+    }
+  });
+
+  test("rejects an unsupported event after completion while allowing known telemetry", async () => {
+    const rows = [
+      start(FIRST),
+      event("thread_settings_applied", FIRST),
+      event("item_completed", FIRST),
+      end(FIRST),
+      event("token_count", FIRST),
+    ];
+    const threads = [{ holder: DESIGN, completed: [FIRST] }];
+    expect(await boundaries(rows, threads)).toEqual([
+      { ...design, ordinary: FIRST, automations: [] },
+    ]);
+    expect(await boundaries([...rows, event("future_lifecycle", SECOND)], threads)).toEqual([
+      { ...design, uncertain: expect.any(String) },
+    ]);
+  });
+
+  test("a nonregular continuation invalidates its original without following it or excluding other owners", () => {
+    const opened: string[] = [];
+    const prefix = "rollout-2030-01-01T00-00-00-";
+    const file = (name: string, regular = true) => ({
+      name: `${prefix + name}.jsonl`,
+      isFile: () => regular,
+      isDirectory: () => false,
+    });
+    const reader = rolloutReader("/fake", {
+      isDirectory: () => true,
+      entries: () => [file(DESIGN), file(`${DESIGN}_${FIRST}`, false), file(RULES)],
+      read: (path: string) => {
+        opened.push(path);
+        return records(META);
+      },
+    });
+    expect(() => reader(DESIGN)).toThrow("missing, unreadable or malformed rollout");
+    expect([...reader(RULES)]).toEqual(records(META));
+    expect(opened).toEqual([`/fake/sessions/${prefix}${RULES}.jsonl`]);
+  });
+
+  test("rejects resumed or ambiguous rollouts even if the original is absent", () => {
+    const prefix = `rollout-2030-01-01T00-00-00-${DESIGN}`;
+    const original = `${prefix}.jsonl`;
+    const continuation = `${prefix}_${RULES}.jsonl`;
+    expect(rolloutIndex([original]).get(DESIGN)).toBe(original);
+    for (const files of [[continuation], [original, continuation], [original, original]]) {
+      expect(rolloutIndex(files).get(DESIGN)).toBeNull();
+    }
+  });
+
+  test("keeps coordinator uncertainty visible on invalid input without reading any rollouts", async () => {
+    const result = await runContinuity(
+      JSON.stringify(owners),
+      JSON.stringify({ coordinator: RULES, threads: PRIVATE }),
+      () => {
+        throw new Error(PRIVATE);
+      }
+    );
+    expect(result).toEqual([
+      { ...design, uncertain: "invalid request" },
+      { area: "@coordinator", holder: RULES, uncertain: "invalid request" },
+    ]);
+  });
+
+  test("retains message starts after compaction and counts scheduled checks with contacts chronologically", async () => {
+    const rows = [
+      start(FIRST),
+      { type: "turn_context", payload: { turn_id: FIRST } },
+      { type: "inter_agent_communication_metadata", payload: {} },
+      { type: "world_state", payload: {} },
+      { type: "token_usage_record", payload: {} },
+      { type: "compacted", payload: {} },
+      end(FIRST),
+      ...history.slice(2),
+      start(THIRD, SCHEDULE),
+      RUN,
+      end(THIRD),
+    ];
+    const result = await boundaries(rows, [{ holder: DESIGN, completed: [THIRD, SECOND, FIRST] }]);
+    expect(result).toEqual([{ ...design, ordinary: FIRST, automations: [SECOND, THIRD] }]);
+  });
+
+  test("ignores one open turn and aborted work after the latest ordinary turn", async () => {
+    const rows = [
+      ...history,
+      start(THIRD, "queue"),
+      queued,
+      end(THIRD),
+      start(RULES),
+      event("turn_aborted", RULES),
+      start(DESIGN),
+    ];
+    expect(await boundaries(rows, [{ holder: DESIGN, completed: [THIRD] }])).toEqual([
+      { ...design, ordinary: THIRD, automations: [] },
+    ]);
+  });
+
+  test("reads only active Codex owners and explicit coordinator", async () => {
+    const read: string[] = [];
+    const result = await runContinuity(
+      JSON.stringify({ ...owners, other: { ...owner, app: "claude" } }),
+      JSON.stringify({
+        coordinator: RULES,
+        threads: [entry, { holder: RULES, completed: [THIRD] }],
+      }),
+      (id: string) => {
+        read.push(id);
+        return id === DESIGN
+          ? records(META, ...history)
+          : records({ ...META, payload: { id } }, start(THIRD), end(THIRD));
+      }
+    );
+    expect(read).toEqual([DESIGN, RULES]);
+    expect(result).toEqual([
+      { ...design, ordinary: FIRST, automations: [SECOND] },
+      expect.objectContaining({ area: "other", uncertain: expect.any(String) }),
+      { area: "@coordinator", holder: RULES, ordinary: THIRD, automations: [] },
+    ]);
+  });
+
+  test("rejects stale, reordered, duplicate, mismatched or partial observations", async () => {
+    for (const completed of [
+      [FIRST],
+      [FIRST, SECOND],
+      [SECOND, SECOND],
+      [THIRD, FIRST],
+      [SECOND],
+      [],
+    ]) {
+      expect(await boundaries(history, [{ holder: DESIGN, completed }])).toEqual([
+        { ...design, uncertain: expect.any(String) },
+      ]);
+    }
+    expect(await boundaries(history, [entry, entry])).toEqual([
+      { ...design, uncertain: expect.any(String) },
+    ]);
+  });
+
+  test("rejects uncorroborated, conflicting, malformed and unsupported evidence without emitting private data", async () => {
+    for (const rows of [
+      [start(FIRST, "queue"), end(FIRST)],
+      [start(FIRST, "unsupported"), end(FIRST)],
+      [start(FIRST, SCHEDULE), end(FIRST)],
+      [start(FIRST), RUN, end(FIRST)],
+      [start(FIRST), { type: "turn_context", payload: { turn_id: SECOND } }, end(FIRST)],
+      [start(FIRST), end(SECOND)],
+      [start(FIRST), end(FIRST), end(FIRST)],
+      [start(FIRST), end(FIRST), { ...META, payload: { id: RULES } }],
+      [end(FIRST)],
+      [start(FIRST), end(FIRST), { type: PRIVATE }],
+    ]) {
+      expect(await boundaries(rows, [{ holder: DESIGN, completed: [FIRST] }])).toEqual([
+        { ...design, uncertain: expect.any(String) },
+      ]);
+    }
+    const result = await boundaries(history, [entry], PRIVATE);
+    expect(result).toEqual([{ ...design, uncertain: expect.any(String) }]);
+    expect(JSON.stringify(result)).not.toContain(PRIVATE);
+  });
+});

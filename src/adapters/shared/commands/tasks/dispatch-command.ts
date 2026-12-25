@@ -67,6 +67,7 @@ import {
   buildBareProhibitionMessage,
   ENFORCEMENT_ENABLED as BARE_PROHIBITION_ENFORCEMENT_ENABLED,
 } from "@minsky/domain/validation/negative-constraint";
+import { emitSessionStartedEvent, workspaceActor } from "../session/workspace-events.ts";
 import { sessionStartCallerDir } from "../session/session-start-caller-dir";
 import { closingMintedTask, walkTaskToReady } from "./dispatch-minted-task";
 import type { MintedTask } from "./dispatch-minted-task";
@@ -616,6 +617,11 @@ export function createTasksDispatchCommand(
 
         sessionId = sessionResult.sessionId;
         minted.sessionId = sessionId;
+        await emitSessionStartedEvent(
+          getPersistenceProvider,
+          { sessionId, taskId },
+          workspaceActor(p.callerActorId, context?.interface)
+        );
         log.debug("[tasks.dispatch] Session started", { sessionId });
       }
 

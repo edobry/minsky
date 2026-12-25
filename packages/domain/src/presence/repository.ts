@@ -13,7 +13,7 @@
  * Models: packages/domain/src/ask/repository.ts
  */
 
-import { and, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { presenceClaimsTable } from "../storage/schemas/presence-claims-schema";
@@ -153,7 +153,13 @@ export class DrizzlePresenceClaimRepository implements PresenceClaimRepository {
           host: input.host ?? null,
           sessionId: input.sessionId ?? null,
           projectId: input.projectId ?? null,
-          pid: input.pid ?? null,
+          // One workspace actor can use both HTTP and stdio. A later stdio PID
+          // cannot establish that the HTTP caller has gone away. Check the locked
+          // row here so concurrent refreshes preserve uncertainty in either order.
+          pid:
+            input.subjectKind === "session" && input.pid != null
+              ? sql`case when ${presenceClaimsTable.pid} is null then null else excluded.pid end`
+              : (input.pid ?? null),
           entrypoint: input.entrypoint ?? null,
           terminalContext: input.terminalContext ?? null,
           lastRefreshedAt: now,
