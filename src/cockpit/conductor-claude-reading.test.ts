@@ -5,6 +5,7 @@ import { scanClaudePromotionNotice } from "@minsky/domain/capacity/local-sources
 import { accountBindingFor, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import {
   assessProviderCapacity,
+  ClaudeVersionProbeError,
   type ProviderAssessment,
 } from "@minsky/domain/capacity/provider-assessment";
 import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
@@ -18,11 +19,14 @@ import {
   type ConductorAccessRequest,
   type PromotionNoticeDeps,
 } from "./conductor-claude-reading";
+import { createCachedVersionReader } from "./conductor-claude-version";
 import {
   markTailscaleIdentityListenerRequest,
   type TailscaleIdentityApprovalPolicy,
 } from "./tailscale-identity-approval";
 
+const COLLECTOR_FAILED = "collector-failed";
+const VERSION_INTERRUPTED = "version-interrupted";
 const JSON_TYPE = "application/json";
 const LOGIN_HEADER = "tailscale-user-login";
 const MAIN_PORT = 3737;
@@ -298,10 +302,10 @@ describe("projectClaudeReading", () => {
     ["identity-conflict", "not-signed-in"],
     ["unknown-account", "not-signed-in"],
     ["no-reading", "no-reading"],
-    ["collector-failed", "unavailable"],
+    [COLLECTOR_FAILED, "unavailable"],
     ["timeout", "unavailable"],
     ["version-timeout", "unavailable"],
-    ["version-interrupted", "unavailable"],
+    [VERSION_INTERRUPTED, "unavailable"],
   ] as const)("maps unknown reason %s to %s without echoing text", (reason, expected) => {
     const result = projectClaudeReading({
       kind: "unknown",
@@ -441,17 +445,20 @@ describe("handler", () => {
     expect(out.body).toEqual({ status: "unavailable", reason: "not-signed-in" });
   });
 
-  test("a thrown error never leaks its message", async () => {
+  test("a thrown error never leaks its message or name", async () => {
+    const events: unknown[] = [];
     const handler = createConductorClaudeReadingHandler({
+      onFailure: (event) => events.push(event),
       mainPort: MAIN_PORT,
       identityPolicy: policy,
       assess: async () => {
-        throw new Error("token sk-secret at /Users/x");
+        throw Object.assign(new Error("token sk-secret at /Users/x"), { name: "private" });
       },
     });
     const { res, out } = fakeRes();
     await handler(localReq() as never, res);
     expect(out.status).toBe(500);
+    expect(events).toEqual([{ stage: "unexpected" }]);
     expect(JSON.stringify(out.body)).not.toContain("sk-secret");
     expect(out.body).toEqual({ status: "unavailable", reason: "unavailable" });
   });
@@ -549,6 +556,108 @@ async function checksFor(
   const result = projectClaudeReading(await assessWith(state, signedIn)());
   return result.status === "ok" ? result.automaticChecks : `unavailable:${result.reason}`;
 }
+
+describe("private Claude availability", () => {
+  const version = "2.1.353";
+  const timeout = "version-timeout";
+  const unavailable = { status: "unavailable", reason: "unavailable" };
+
+  function fixture(readVersion: () => Promise<string | null>) {
+    const claudeVersion = createCachedVersionReader({
+      locate: () => "/bin/claude",
+      identify: () => "one-stamp",
+      readVersion,
+    });
+    const failures: unknown[] = [];
+    let collections = 0;
+    const handler = createConductorClaudeReadingHandler({
+      ...ctx,
+      onFailure: (event) => failures.push(event),
+      assess: () =>
+        assessProviderCapacity(
+          { provider: "anthropic", model: "fable" },
+          {
+            caller: { kind: "local", env: {} },
+            claudeVersion,
+            collect: (request) => {
+              collections++;
+              return collect(OWNER)(request);
+            },
+            refreshPolicy: async () => ledger({ halted: "incomplete" }),
+            now: () => NOW,
+          }
+        ),
+    });
+    const request = async (req: ConductorAccessRequest) => {
+      const { res, out } = fakeRes();
+      await handler(req, res);
+      return out;
+    };
+    return { request, failures, collections: () => collections };
+  }
+
+  test("simultaneous owners share a cold probe and each verifies the account", async () => {
+    let probes = 0;
+    const { request, failures, collections } = fixture(async () => {
+      if (++probes > 1) throw new ClaudeVersionProbeError(timeout);
+      return version;
+    });
+
+    const reads = await Promise.all([request(localReq()), request(remoteReq())]);
+
+    expect(reads.map((r) => r.status)).toEqual([200, 200]);
+    expect(probes).toBe(1);
+    expect(collections()).toBe(2);
+    expect(failures).toEqual([]);
+  });
+
+  test("a shared timeout reports the stage privately and the next owner read recovers", async () => {
+    let probes = 0;
+    const { request, failures, collections } = fixture(async () => {
+      if (++probes === 1) throw new ClaudeVersionProbeError(timeout);
+      return version;
+    });
+
+    const reads = await Promise.all([request(remoteReq()), request(localReq())]);
+
+    for (const read of reads) {
+      expect(read.status).toBe(503);
+      expect(read.body).toEqual(unavailable);
+    }
+    expect(collections()).toBe(0);
+    expect(await request(remoteReq())).toMatchObject({
+      status: 200,
+      body: { status: "ok", automaticChecks: "stopped" },
+    });
+    expect(collections()).toBe(1);
+    expect(probes).toBe(2);
+    expect(failures).toEqual([{ stage: timeout }, { stage: timeout }]);
+  });
+
+  test.each([
+    [VERSION_INTERRUPTED, VERSION_INTERRUPTED],
+    ["unsupported-version", "unsupported-version"],
+    ["store-unavailable", "store-unavailable"],
+    ["timeout", "collection-timeout"],
+    ["malformed", "local-source"],
+    [COLLECTOR_FAILED, COLLECTOR_FAILED],
+    ["private unknown reason", "assessment"],
+  ])("records only a closed failure stage for %s", async (reason, stage) => {
+    const events: unknown[] = [];
+    const handler = createConductorClaudeReadingHandler({
+      ...ctx,
+      assess: async () => assessment({ kind: "unknown", reason, explanation: "private text" }),
+      onFailure: (event) => events.push(event),
+    });
+    const { res, out } = fakeRes();
+
+    await handler(localReq(), res);
+
+    expect(out.status).toBe(503);
+    expect(out.body).toEqual(unavailable);
+    expect(events).toEqual([{ stage }]);
+  });
+});
 
 describe("automaticChecks on the Cockpit Claude reading", () => {
   test("halted with an earlier refreshed outcome reads stopped", async () => {
