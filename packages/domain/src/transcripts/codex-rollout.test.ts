@@ -191,6 +191,116 @@ describe("readCodexConversation", () => {
     expect(lines.map(classifyUserLineOrigin)).toEqual(["subagent", "subagent"]);
   });
 
+  describe("routed peer messages", () => {
+    const route = "01912345-abcd-7890-8123-456789abcdef";
+    const source = `<source_thread_id>${route}</source_thread_id>`;
+    const visible = "  First line.\r\n\t<colour>blue</colour> &amp; café\n  ";
+    const input = `<input>${visible}</input>`;
+    const wrap = (body: string) => `<codex_delegation>\n  ${body}\n</codex_delegation>`;
+    const routed = wrap(`${source}\n  ${input}`);
+    const peer = (output: string, name = SEND_TO_THREAD) =>
+      item({ type: TOOL_OUTPUT, name, id: "peer-record", output });
+
+    test("projects only the original input with its exact time and peer provenance", () => {
+      const record = peer(routed);
+      const { lines } = readCodexConversation([part(record)]);
+      expect(lines).toEqual([
+        {
+          uuid: `codex:${CHAT}:0`,
+          timestamp: record.timestamp,
+          type: "user",
+          origin: { kind: "peer" },
+          message: { content: visible },
+        },
+      ]);
+      expect(lines.map(classifyUserLineOrigin)).toEqual(["peer"]);
+      expect(JSON.stringify(lines)).not.toContain(route);
+    });
+
+    test("keeps replay and append identities across a copied peer boundary", () => {
+      const first = part(typed(PAINT, "earlier"), peer(routed));
+      const before = readCodexConversation([first]);
+      expect(before.lines.map((line) => line.uuid)).toEqual([`codex:${CHAT}:0`, `codex:${CHAT}:1`]);
+      expect(readCodexConversation([first])).toEqual(before);
+      const after = readCodexConversation([first, part(peer(routed), typed("Next", "later"))]);
+      expect(after.lines.slice(0, 2)).toEqual(before.lines);
+      expect(after.lines.map(classifyUserLineOrigin)).toEqual([
+        OPERATOR_ORIGIN,
+        "peer",
+        OPERATOR_ORIGIN,
+      ]);
+      expect(after.lines[2]?.uuid).toBe(`codex:${CHAT}:2`);
+    });
+
+    test("does not discard plain prose naming the envelope fields", () => {
+      const content = "Explain <codex_delegation> and <source_thread_id>.";
+      const { lines } = readCodexConversation([part(peer(content))]);
+      expect(lines.map((line) => line.message)).toEqual([{ content }]);
+    });
+
+    test.each([
+      "Explain <codex_delegation> and </codex_delegation>.",
+      "Compare <source_thread_id> and </source_thread_id>.",
+      "What does </codex_delegation> mean?",
+    ])("preserves plain prose mentioning closing tags %#", (content) => {
+      const { lines } = readCodexConversation([part(peer(content))]);
+      expect(lines.map((line) => line.message)).toEqual([{ content }]);
+    });
+
+    test.each([
+      `extra<codex_delegation>${input}`,
+      `extra<codex_delegation>\n  <source_thread_id>${route}`,
+      `prefix <source_thread_id>${route}`,
+      `prefix <source_thread_id>  ${route}`,
+    ])("excludes prefixed truncated envelopes %#", (output) => {
+      expect(readCodexConversation([part(peer(output))]).lines).toEqual([]);
+    });
+
+    test("leaves audit content untouched and excludes unrelated tools from storage", () => {
+      const record = peer(routed);
+      const [audit] = codexRolloutLines([start(), record]);
+      expect(readField(audit, "message")).toEqual({ content: routed });
+      expect(classifyUserLineOrigin(audit)).toBe("peer");
+      expect(readCodexConversation([part(peer(routed, "unrelated"))]).lines).toEqual([]);
+    });
+
+    test("preserves plain, bare and routed input on the existing peer tools", () => {
+      const { lines } = readCodexConversation([
+        part(peer(visible), peer(wrap(input)), peer(routed, "create_thread")),
+      ]);
+      expect(lines.map((line) => line.message)).toEqual(Array(3).fill({ content: visible }));
+      expect(lines.map(classifyUserLineOrigin)).toEqual(["peer", "peer", "peer"]);
+    });
+
+    const control = JSON.stringify({ control: "omit" });
+    test.each([
+      `${source}${input}`,
+      `extra${routed}`,
+      routed.replace("<codex_delegation>", "<CODEX_DELEGATION>"),
+      routed.replace(route, "not-a-uuid"),
+      routed.replace(route, route.replaceAll("-", "")),
+      routed.replace(route, ` ${route} `),
+      wrap(source),
+      wrap(`${source}${source}${input}`),
+      wrap(`${input}${source}`),
+      wrap(`${source}${input}${input}`),
+      wrap(`${input}${input}`),
+      wrap(`${source}<input>${source}</input>`),
+      wrap(`${source}<input>${input}</input>`),
+      wrap(`${source}<input>${routed}</input>`),
+      wrap(`${source}<unknown/>${input}`),
+      wrap(`${source}<input>${control}</input>`),
+      wrap(`<input>${control}</input>`),
+      wrap(`${source}<input><control>omit</control></input>`),
+      wrap(`${source}<input>\n </input>`),
+      routed.replace("</input>", ""),
+      `${routed}extra`,
+      `${routed}${routed}`,
+    ])("rejects malformed, repeated or control content %#", (output) => {
+      expect(readCodexConversation([part(peer(output))]).lines).toEqual([]);
+    });
+  });
+
   test("drops peer routing data and image metadata while retaining visible input", () => {
     const peer = (output: string) => item({ type: TOOL_OUTPUT, name: SEND_TO_THREAD, output });
     const { lines } = readCodexConversation([
