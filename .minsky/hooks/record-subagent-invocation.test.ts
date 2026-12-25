@@ -635,6 +635,60 @@ describe("resolveRecordedClassification (mt#3894)", () => {
     exists: (path: string) => path === "/work/worker-123",
   };
 
+  for (const delayed of [false, true]) {
+    test(`a ${delayed ? "delayed" : "direct"} close does not overlap the next worker`, async () => {
+      const stop = Date.parse("2026-12-25T10:00:00Z");
+      const nextLaunch = Date.parse("2026-12-25T10:01:00Z");
+      const report = Date.parse("2026-12-25T10:02:00Z");
+      const nextStop = Date.parse("2026-12-25T10:03:00Z");
+      const first = await resolveRecordedClassification(
+        null,
+        async () => WORKSPACE_CLASSIFICATION,
+        {
+          ...context,
+          stoppedAtMs: delayed ? report : stop,
+          replay: delayed
+            ? {
+                agentId: "first",
+                readStop: () => ({
+                  parentAgentSessionId: LAUNCH.parentAgentSessionId,
+                  stoppedAt: new Date(stop).toISOString(),
+                  workspace: null,
+                }),
+              }
+            : undefined,
+        }
+      );
+      const row = buildInvocationInput({
+        launch: LAUNCH,
+        agentId: "first",
+        effectiveTaskId: target.taskId,
+        agentType: "implementer",
+        classification: first,
+        metrics: {},
+        actualModel: null,
+        now: new Date(report),
+      });
+      const second = await resolveRecordedClassification(
+        null,
+        async () => WORKSPACE_CLASSIFICATION,
+        {
+          ...context,
+          launch: { ...LAUNCH, parentToolUseId: "toolu_next" },
+          stoppedAtMs: nextStop,
+          lookup: async () => ({
+            ...target,
+            startedAtMs: nextLaunch,
+            competing: row.endedAt == null || row.endedAt.getTime() >= nextLaunch,
+          }),
+        }
+      );
+
+      expect(second.handoffWritten).toBe(true);
+      expect(row.endedAt).toEqual(new Date(stop));
+    });
+  }
+
   test("a cross-task stop writes the task of the validated target", async () => {
     const classification = await resolveRecordedClassification(
       "parent-workspace",
@@ -682,6 +736,7 @@ describe("resolveRecordedClassification (mt#3894)", () => {
     expect(actual).toEqual({
       ...WORKSPACE_CLASSIFICATION,
       launchTaskId: target.taskId,
+      stoppedAtMs: originalStop,
       handoffWritten: false,
     });
   });
@@ -714,7 +769,11 @@ describe("resolveRecordedClassification (mt#3894)", () => {
       },
       context
     );
-    expect(classification).toEqual({ ...WORKSPACE_CLASSIFICATION, launchTaskId: target.taskId });
+    expect(classification).toEqual({
+      ...WORKSPACE_CLASSIFICATION,
+      launchTaskId: target.taskId,
+      stoppedAtMs: context.stoppedAtMs,
+    });
   });
 
   for (const [reason, row] of [
@@ -734,7 +793,11 @@ describe("resolveRecordedClassification (mt#3894)", () => {
         },
         { ...context, lookup: async () => row }
       );
-      expect(result).toEqual({ outcome: "no-workspace", handoffWritten: false });
+      expect(result).toEqual({
+        outcome: "no-workspace",
+        handoffWritten: false,
+        stoppedAtMs: context.stoppedAtMs,
+      });
     });
   }
 
@@ -759,7 +822,11 @@ describe("resolveRecordedClassification (mt#3894)", () => {
         throw new Error("database unavailable");
       },
     });
-    expect(result).toEqual({ outcome: "no-workspace", handoffWritten: false });
+    expect(result).toEqual({
+      outcome: "no-workspace",
+      handoffWritten: false,
+      stoppedAtMs: context.stoppedAtMs,
+    });
   });
 
   test("deadline during lookup stops classification", async () => {
@@ -775,7 +842,11 @@ describe("resolveRecordedClassification (mt#3894)", () => {
           },
         }
       );
-      expect(result).toEqual({ outcome: "no-workspace", handoffWritten: false });
+      expect(result).toEqual({
+        outcome: "no-workspace",
+        handoffWritten: false,
+        stoppedAtMs: context.stoppedAtMs,
+      });
     } finally {
       __setDeadlineExceededForTest(false);
     }

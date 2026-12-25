@@ -361,6 +361,8 @@ export function decideRecordingAction(
  * `no-workspace` value for a subagent that had no workspace to classify (mt#3894).
  */
 export interface RecordedClassification {
+  /** End of the observed work, independent of the time spent reporting it. */
+  stoppedAtMs?: number;
   /** Task confirmed by the dispatch row and the target workspace. */
   launchTaskId?: string;
   outcome: ObservedSubagentInvocationOutcome;
@@ -444,6 +446,22 @@ export async function lookupLaunchWorkspace(
   return row ? { ...row, startedAtMs: row.startedAt.getTime() } : null;
 }
 
+/** A launch event may report a stop that was already observed by another hook. */
+function observedStopMs({
+  launch,
+  stoppedAtMs,
+  replay,
+}: Pick<LaunchContext, "launch" | "stoppedAtMs" | "replay">): number | null {
+  const stop = replay?.readStop(replay.agentId);
+  if (!stop) return stoppedAtMs;
+  const originalMs = Date.parse(stop.stoppedAt);
+  return stop.parentAgentSessionId === launch.parentAgentSessionId &&
+    Number.isFinite(originalMs) &&
+    originalMs <= stoppedAtMs
+    ? originalMs
+    : null;
+}
+
 /** A launch target takes precedence over the parent folder. Without launch evidence
  * a workspace cwd can still supply git state, but can never prove a handoff. */
 export async function resolveRecordedClassification(
@@ -453,31 +471,18 @@ export async function resolveRecordedClassification(
 ): Promise<RecordedClassification> {
   if (deadlineState.exceeded) return NO_WORKSPACE_CLASSIFICATION;
   if (context) {
-    // A late launch may close an earlier unjoined stop. Only narrow the observation
-    // window here. The hook's own deadline still starts when processing began.
-    let stoppedAtMs = context.stoppedAtMs;
-    const { replay } = context;
-    if (replay) {
-      const stop = replay.readStop(replay.agentId);
-      if (stop) {
-        const originalMs = Date.parse(stop.stoppedAt);
-        if (
-          stop.parentAgentSessionId !== context.launch.parentAgentSessionId ||
-          !Number.isFinite(originalMs) ||
-          originalMs > stoppedAtMs
-        )
-          return NO_WORKSPACE_CLASSIFICATION;
-        stoppedAtMs = originalMs;
-      }
-    }
+    const stoppedAtMs = observedStopMs(context);
+    if (stoppedAtMs === null) return NO_WORKSPACE_CLASSIFICATION;
+    const noWorkspace = { ...NO_WORKSPACE_CLASSIFICATION, stoppedAtMs };
     let row: LaunchWorkspace | null;
     try {
       row = await context.lookup(context.launch, stoppedAtMs);
     } catch (error) {
       process.stderr.write(`[record-subagent-invocation] launch lookup failed: ${String(error)}\n`);
-      return NO_WORKSPACE_CLASSIFICATION;
+      return noWorkspace;
     }
-    if (deadlineState.exceeded) return NO_WORKSPACE_CLASSIFICATION;
+    if (deadlineState.exceeded) return noWorkspace;
+    if (row && row.startedAtMs > stoppedAtMs) return NO_WORKSPACE_CLASSIFICATION;
     if (row?.workspaceId) {
       const { workspaceId, startedAtMs, taskId } = row;
       if (
@@ -485,19 +490,20 @@ export async function resolveRecordedClassification(
         !taskId ||
         row.workspaceTaskId !== taskId ||
         row.competing ||
-        !Number.isFinite(startedAtMs) ||
-        startedAtMs > stoppedAtMs
+        !Number.isFinite(startedAtMs)
       )
-        return NO_WORKSPACE_CLASSIFICATION;
+        return noWorkspace;
       const path = context.workspaceDir(workspaceId);
-      if (!context.exists(path)) return NO_WORKSPACE_CLASSIFICATION;
+      if (!context.exists(path)) return noWorkspace;
       const classification = await classifyWorkspace({
         path,
         taskId,
         launch: { workspaceId, startedAtMs, stoppedAtMs },
       });
-      return { ...classification, launchTaskId: taskId };
+      return { ...classification, launchTaskId: taskId, stoppedAtMs };
     }
+    if (subagentSessionId === null) return noWorkspace;
+    return { ...(await classifyWorkspace()), stoppedAtMs };
   }
   if (subagentSessionId === null) return NO_WORKSPACE_CLASSIFICATION;
   return classifyWorkspace();
@@ -638,8 +644,11 @@ async function recordJoined(
   // by this hook in production, and the failure left no trace anywhere.
   // `recordFailureBestEffort` is the loud, durable replacement — it never
   // throws itself.
+  const savedStop = join.source === "launch-event" ? readUnjoinedStop(agentId) : null;
+  const replay = savedStop ? { agentId, readStop: () => savedStop } : undefined;
   try {
     return await classifyAndRecord({
+      replay,
       stoppedAtMs,
       remainingMs: () => RECORD_INVOCATION_TIMEOUT_MS - (clockMs() - stoppedAtMs),
       cwd,
@@ -652,7 +661,13 @@ async function recordJoined(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(`[record-subagent-invocation] warn: recording step failed: ${message}\n`);
-    await recordFailureBestEffort(decision.effectiveTaskId, message, join.launch);
+    const observed = observedStopMs({ launch: join.launch, stoppedAtMs, replay });
+    await recordFailureBestEffort(
+      decision.effectiveTaskId,
+      message,
+      join.launch,
+      observed ?? stoppedAtMs
+    );
     return { outcome: "not-recorded", join, reason: message };
   } finally {
     await closeRegisteredProvider();
@@ -692,6 +707,7 @@ export function buildInvocationInput(params: {
 }): SubagentInvocationInput {
   const { launch, agentId, effectiveTaskId, agentType, classification, metrics, actualModel, now } =
     params;
+  const stoppedAt = new Date(classification.stoppedAtMs ?? now.getTime());
   return {
     ...(params.markerInvocationId ? { id: params.markerInvocationId } : {}),
     taskId: classification.launchTaskId ?? effectiveTaskId,
@@ -706,8 +722,8 @@ export function buildInvocationInput(params: {
     totalTokens: metrics.totalTokens ?? null,
     durationMs: metrics.durationMs ?? null,
     actualModel,
-    endedAt: now,
-    startedAt: now, // tracker preserves startedAt on upsert (per mt#1736 R1 fix)
+    endedAt: stoppedAt,
+    startedAt: stoppedAt, // tracker preserves startedAt on upsert (per mt#1736 R1 fix)
     // This hook has no way to recover the real dispatch-time agent type. The tracker's UPDATE
     // path (mt#2653) treats the sentinel as "no real value known" and leaves the dispatch-set
     // value untouched; on an INSERT it satisfies the NOT NULL constraint.
@@ -722,6 +738,7 @@ export function buildInvocationInput(params: {
  * the function boundary is new.
  */
 async function classifyAndRecord(params: {
+  replay?: LaunchContext["replay"];
   stoppedAtMs: number;
   remainingMs: () => number;
   cwd: string;
@@ -837,7 +854,7 @@ async function classifyAndRecord(params: {
     {
       launch: join.launch,
       stoppedAtMs: params.stoppedAtMs,
-      replay: join.source === "launch-event" ? { agentId, readStop: readUnjoinedStop } : undefined,
+      replay: params.replay,
       lookup: (key, endMs) => lookupLaunchWorkspace(connection, key, endMs),
       workspaceDir: getSessionDir,
       exists: (path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true,
@@ -879,7 +896,7 @@ async function classifyAndRecord(params: {
       classification,
       metrics,
       actualModel: actualModel ?? null,
-      now: new Date(),
+      now: new Date(params.stoppedAtMs),
     })
   );
 
@@ -913,7 +930,8 @@ async function classifyAndRecord(params: {
 export async function recordFailureBestEffort(
   effectiveTaskId: string,
   errorMessage: string,
-  dispatchStamp: DispatchStamp | null
+  dispatchStamp: DispatchStamp | null,
+  stoppedAtMs: number = Date.now()
 ): Promise<void> {
   if (!dispatchStamp || deadlineState.exceeded) return;
   try {
@@ -954,8 +972,8 @@ export async function recordFailureBestEffort(
       agentType: UNKNOWN_AGENT_TYPE,
       outcome: "crashed-no-output",
       errorSummary: safeTruncate(errorMessage, 2000, "head"),
-      startedAt: new Date(),
-      endedAt: new Date(),
+      startedAt: new Date(stoppedAtMs),
+      endedAt: new Date(stoppedAtMs),
     });
     await provider.close().catch(() => {});
   } catch {

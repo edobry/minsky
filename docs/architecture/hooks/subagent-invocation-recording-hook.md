@@ -40,8 +40,9 @@ branch and the task ID written at stop.
 
 Only a regular `handoff.md` at the root or under `.minsky/sessions/<workspace id>/` counts.
 Its modification time must fall between the launch and stop, inclusive. When a launch event
-closes a previously noted stop, the stored stop time ends this window. A delayed report still
-gets its own processing budget.
+closes a previously noted stop, the stored stop time ends this window. The hook writes that same
+time to `ended_at` so a delayed report cannot make the next worker appear to overlap. The
+report still gets its own processing budget.
 
 If the launch names no workspace, a workspace in `cwd` can supply Git and pull request state.
 It cannot establish that the worker wrote a handoff. The hook never classifies the main checkout.
