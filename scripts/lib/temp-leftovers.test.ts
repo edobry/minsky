@@ -105,16 +105,27 @@ test(
     const gate = RUNNERS.find(([script]) => script === "run-tests-gated.ts");
     if (!gate) throw new Error("missing gated runner");
     const source = `${IMPORTS}
+import { enableSynchronousStdout } from ${JSON.stringify(join(REPO_ROOT, "packages/shared/src/stdout-sync.ts"))};
 test("fails with unreadable ledger", () => {
+  // The fixture itself must deliver the complete payload to the gate.
+  enableSynchronousStdout();
   const ledger = process.env.MINSKY_TEST_TEMP_LEDGER;
   if (!ledger?.startsWith(join(tmpdir(), "test-temp-ledger-"))) throw new Error("not our ledger");
   writeFileSync(ledger, "invalid");
+  // Larger than the pipe buffer. The gate forwards this immediately before its own verdict.
+  process.stderr.write("x".repeat(2 * 1024 * 1024) + "END_OF_TEST_OUTPUT\\n");
   expect(1).toBe(2);
 });
 `;
     const { exitCode, stderr, tmp } = await run(gate, source);
     expect(exitCode).toBe(1);
-    expect(stderr).toMatch(/main suite FAILED[\s\S]+Leftover check failed/);
+    const lastOutput = stderr.lastIndexOf("END_OF_TEST_OUTPUT");
+    const payload = `${"x".repeat(2 * 1024 * 1024)}END_OF_TEST_OUTPUT`;
+    expect(stderr.includes(payload)).toBe(true);
+    const failure = stderr.lastIndexOf("main suite FAILED");
+    expect(lastOutput).toBeGreaterThanOrEqual(0);
+    expect(failure).toBeGreaterThan(lastOutput);
+    expect(stderr.lastIndexOf("Leftover check failed")).toBeGreaterThan(failure);
     expect(readdirSync(tmp)).toEqual([]);
   },
   E2E_TIMEOUT_MS

@@ -520,9 +520,9 @@ if (import.meta.main) {
       ),
     say: (line) => console.log(line),
   });
-  if (failure !== undefined) console.error(`\nrun-tests-gated.ts: ${failure}`);
+  if (failure !== undefined) process.stderr.write(`\nrun-tests-gated.ts: ${failure}\n`);
   const cleanupFailure = finishLeftoverCheck(leftovers, failure === undefined);
-  if (cleanupFailure) console.error(cleanupFailure);
+  if (cleanupFailure) process.stderr.write(`${cleanupFailure}\n`);
   if (failure !== undefined || cleanupFailure) process.exit(1);
 
   console.log("\nrun-tests-gated.ts: passed.");

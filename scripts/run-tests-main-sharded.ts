@@ -1221,7 +1221,7 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   // requirement #6) for the exact grep patterns this must keep matching.
   console.log(result.summaryLine);
   console.log(result.failLine);
-  if (cleanupFailure) console.error(cleanupFailure);
+  if (cleanupFailure) process.stderr.write(`${cleanupFailure}\n`);
 
   return passed ? 0 : 1;
 }
