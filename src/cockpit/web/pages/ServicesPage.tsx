@@ -80,6 +80,7 @@ function HostSleepLine() {
 
 export function ServicesPage() {
   const { hash } = useLocation();
+  const headerRef = useRef<HTMLElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
 
   // Router navigation does not scroll to a fragment on its own; the calm
@@ -99,6 +100,8 @@ export function ServicesPage() {
 
     const observer = new ResizeObserver(scrollToTarget);
     observer.observe(grid);
+    // The sleep reading can wrap above the grid, moving it without resizing it.
+    if (headerRef.current) observer.observe(headerRef.current);
     const stop = () => observer.disconnect();
     const interactions = ["wheel", "touchstart", "keydown", "mousedown"] as const;
     for (const type of interactions) window.addEventListener(type, stop, { once: true });
@@ -113,7 +116,7 @@ export function ServicesPage() {
 
   return (
     <div className="p-4 flex flex-col gap-4 max-w-5xl mx-auto w-full">
-      <header className="flex flex-col gap-1">
+      <header ref={headerRef} className="flex flex-col gap-1">
         <h1 className="text-lg font-semibold">Services</h1>
         <p className="text-sm text-muted-foreground">
           Status of the MCP server, the reviewer, the ops daemon and its loops, the cockpit daemon,

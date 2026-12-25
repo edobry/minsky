@@ -248,18 +248,26 @@ describe("ServicesPage", () => {
 describe("ServicesPage fragment scroll", () => {
   const OriginalResizeObserver = globalThis.ResizeObserver;
   const originalScrollIntoView = Element.prototype.scrollIntoView;
-  let resizeCallbacks: Array<() => void> = [];
+  let resizeCallbacks: Array<(changed: Element) => void> = [];
   let scrolledIds: string[] = [];
 
   beforeEach(() => {
     resizeCallbacks = [];
     scrolledIds = [];
     globalThis.ResizeObserver = class {
+      private observed = new Set<Element>();
+
       constructor(cb: () => void) {
-        resizeCallbacks.push(cb);
+        resizeCallbacks.push((changed) => {
+          if (this.observed.has(changed)) cb();
+        });
       }
-      observe() {}
-      unobserve() {}
+      observe(element: Element) {
+        this.observed.add(element);
+      }
+      unobserve(element: Element) {
+        this.observed.delete(element);
+      }
       disconnect() {
         resizeCallbacks = [];
       }
@@ -274,18 +282,34 @@ describe("ServicesPage fragment scroll", () => {
     Element.prototype.scrollIntoView = originalScrollIntoView;
   });
 
+  test("a wrapped host reading moves the card even when the grid size stays fixed", async () => {
+    stubHealthy();
+    renderServices("/services#reviewer-bot-status");
+    const header = screen.getByRole("banner");
+    await waitFor(() => expect(scrolledIds).toEqual(["reviewer-bot-status"]));
+
+    resizeCallbacks.forEach((notify) => notify(header));
+    expect(scrolledIds).toEqual(["reviewer-bot-status", "reviewer-bot-status"]);
+
+    window.dispatchEvent(new Event("wheel"));
+    resizeCallbacks.forEach((notify) => notify(header));
+    expect(scrolledIds.length).toBe(2);
+  });
+
   test("a cold fragment visit re-aligns when the layout grows, until the reader scrolls", async () => {
     stubHealthy();
-    renderServices("/services#embeddings-health");
+    const { container } = renderServices("/services#embeddings-health");
     await waitFor(() => expect(scrolledIds).toEqual(["embeddings-health"]));
+    const grid = container.querySelector("#embeddings-health")?.parentElement;
+    if (!grid) throw new Error("Missing services grid");
 
     // Cards finish loading and the grid grows: the target is re-aligned.
-    resizeCallbacks.forEach((cb) => cb());
+    resizeCallbacks.forEach((cb) => cb(grid));
     expect(scrolledIds).toEqual(["embeddings-health", "embeddings-health"]);
 
     // The reader scrolls: later resizes (polling refreshes) must not snap back.
     window.dispatchEvent(new Event("wheel"));
-    resizeCallbacks.forEach((cb) => cb());
+    resizeCallbacks.forEach((cb) => cb(grid));
     expect(scrolledIds.length).toBe(2);
   });
 });
