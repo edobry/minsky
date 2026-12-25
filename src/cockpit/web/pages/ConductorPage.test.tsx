@@ -1516,6 +1516,28 @@ test("the last automatic check advances without redating an unchanged reading", 
   expect(activity.getAttribute("aria-busy")).toBe("false");
 });
 
+test("losing the connection leaves an outstanding check busy until it settles", async () => {
+  startFakeClock();
+  const online = onlineManager.isOnline();
+  const held = Promise.withResolvers<ClaudeFetch>();
+  try {
+    onlineManager.setOnline(true);
+    renderPage(<ConductorPage loadClaude={() => held.promise} />);
+    const activity = await screen.findByRole("group", { name: activityName });
+    await screen.findByText(checking);
+    onlineManager.setOnline(false);
+    await passTime(0);
+    expect(activity.textContent).toContain(checking);
+    expect(activity.getAttribute("aria-busy")).toBe("true");
+    held.resolve(ok(CLAUDE_NOW));
+    await screen.findByText("Waiting for connection");
+    expect(activity.getAttribute("aria-busy")).toBe("false");
+  } finally {
+    held.resolve(ok(CLAUDE_NOW));
+    onlineManager.setOnline(online);
+  }
+});
+
 test("an offline page waits, reconnects without a reload and cancels on unmount", async () => {
   startFakeClock();
   const online = onlineManager.isOnline();

@@ -546,8 +546,7 @@ const connected = () => onlineManager.isOnline();
 
 function ReadingActivity({ checkedAt }: { checkedAt: number }) {
   const online = useSyncExternalStore(onConnection, connected, connected);
-  const checking = useIsFetching({ queryKey: ["conductor"] }) > 0;
-  const active = checking && online;
+  const active = useIsFetching({ queryKey: ["conductor"] }) > 0;
   const last = checkedAt > 0 ? new Date(checkedAt) : null;
   return (
     <div
@@ -564,10 +563,10 @@ function ReadingActivity({ checkedAt }: { checkedAt: number }) {
             : "size-2 rounded-full bg-current opacity-60"
         }
       />
-      {!online ? (
-        "Waiting for connection"
-      ) : active ? (
+      {active ? (
         "Checking for updates"
+      ) : !online ? (
+        "Waiting for connection"
       ) : last ? (
         <span title="When Cockpit last checked for saved readings. Provider times are shown with the limits.">
           Last check <time dateTime={last.toISOString()}>{last.toLocaleTimeString()}</time>
