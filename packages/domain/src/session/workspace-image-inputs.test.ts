@@ -1,0 +1,193 @@
+import { describe, expect, test } from "bun:test";
+import {
+  compareWorkspaceImageInputs,
+  MINSKY_INSTALL,
+  type WorkspaceRevision,
+  type ReadGit,
+} from "@minsky/domain/session/workspace-image-inputs";
+
+const BASE = "a".repeat(40);
+const HEAD = "b".repeat(40);
+const MEMBER = "c".repeat(40);
+const MANIFEST = "package.json";
+const NESTED = "packages/shared/package.json";
+const LOCK = "bun.lock";
+const SETTINGS = "bunfig.toml";
+const rootPackage = { name: "@edobry/minsky", workspaces: ["packages/*", "services/*"] };
+const ROOT = JSON.stringify(rootPackage);
+const source: WorkspaceRevision = {
+  ref: "HEAD~1",
+  repository: "/project",
+  install: MINSKY_INSTALL,
+  bunVersion: "1.5.0",
+  platform: "darwin",
+  arch: "arm64",
+};
+const target = { ...source, ref: "HEAD" };
+
+function entry(path: string, oid = BASE, mode = "100644") {
+  return `${mode} blob ${oid}\t${path}\0`;
+}
+const files = [entry(MANIFEST), entry(LOCK, HEAD), entry(SETTINGS)];
+const tree = files.join("");
+
+function history(before = tree, after = tree, manifest = ROOT): ReadGit {
+  return (args, input) => {
+    switch (args[0]) {
+      case "rev-parse":
+        return args.at(-1) === "HEAD~1^{commit}" ? BASE : HEAD;
+      case "ls-tree":
+        return args.includes(BASE) ? before : after;
+      case "cat-file":
+        if (input) return input.replace(/[a-f0-9]{40}/g, "blob");
+        return args.at(-1) === MEMBER ? JSON.stringify({ name: "@minsky/shared" }) : manifest;
+      default:
+        throw new Error("Unexpected Git operation");
+    }
+  };
+}
+
+describe("workspace dependency inputs", () => {
+  test("accepts reordered inputs across commits with source-only edits", async () => {
+    const before = [tree, entry("src/main.ts"), entry(NESTED, MEMBER)].join("");
+    const changes = [entry(NESTED, MEMBER), entry("src/main.ts", HEAD)];
+    const after = [...changes, ...files.toReversed()].join("");
+
+    expect(await compareWorkspaceImageInputs(source, target, history(before, after))).toEqual({
+      sourceCommit: BASE,
+      targetCommit: HEAD,
+      candidate: true,
+      reason: "matching-inputs",
+    });
+  });
+
+  test.each([
+    MANIFEST,
+    NESTED,
+    LOCK,
+    SETTINGS,
+    "tools/demo/bun.lockb",
+    "infra/package-lock.json",
+    ".npmrc",
+    ".bun-version",
+    ".tool-versions",
+    "packages/demo/bunfig.toml",
+    "patches/pkg v1\nfix",
+    "sub/other.patch",
+    "nested/yarn.lock",
+  ])("rejects changes to %s", async (path) => {
+    const rest = files.filter((row) => !row.endsWith(`\t${path}\0`)).join("");
+    const read = history(`${rest}${entry(path)}`, `${rest}${entry(path, HEAD)}`);
+
+    expect(await compareWorkspaceImageInputs(source, target, read)).toMatchObject({
+      candidate: false,
+      reason: "inputs-changed",
+    });
+  });
+
+  test("additions and removals of nested manifests both invalidate reuse", async () => {
+    const more = `${tree}${entry(NESTED, MEMBER)}`;
+    for (const read of [history(tree, more), history(more, tree)]) {
+      expect((await compareWorkspaceImageInputs(source, target, read)).candidate).toBe(false);
+    }
+  });
+
+  test("changing only a manifest mode invalidates reuse", async () => {
+    const before = `${tree}${entry(NESTED, MEMBER)}`;
+    const after = `${tree}${entry(NESTED, MEMBER, "100755")}`;
+    const result = await compareWorkspaceImageInputs(source, target, history(before, after));
+    expect(result.candidate).toBe(false);
+  });
+
+  test.each([MANIFEST, LOCK, SETTINGS])("requires %s in both trees", async (path) => {
+    const partial = files.filter((row) => !row.endsWith(`\t${path}\0`)).join("");
+    const result = await compareWorkspaceImageInputs(source, target, history(partial, partial));
+    expect(result.candidate).toBe(false);
+  });
+
+  test.each([
+    "",
+    tree.replace(/\0$/, ""),
+    `${tree}${entry(MANIFEST)}`,
+    `${tree}${entry(NESTED, BASE, "120000")}`,
+    `${tree}160000 commit ${HEAD}\tmodules/foo\0`,
+    `${tree}${entry(NESTED, "bad")}`,
+  ])("rejects incomplete or unsupported trees", async (invalid) => {
+    const result = await compareWorkspaceImageInputs(source, target, history(invalid, invalid));
+    expect(result.candidate).toBe(false);
+  });
+
+  test.each([
+    { repository: "/other" },
+    { install: "production" },
+    { bunVersion: "1.4.0" },
+    { platform: "linux" },
+    { arch: "x64" },
+    { repository: "" },
+    { bunVersion: "" },
+  ])("rejects changes to the repository or profile", async (difference) => {
+    const other = { ...target, ...difference };
+    const result = await compareWorkspaceImageInputs(source, other, history());
+    expect(result.candidate).toBe(false);
+  });
+
+  test("matching unknown profiles are ineligible", async () => {
+    const unknown = { ...source, install: "unknown" };
+    expect((await compareWorkspaceImageInputs(unknown, unknown, history())).candidate).toBe(false);
+  });
+
+  test.each([
+    "{}",
+    "malformed",
+    ROOT.replace("minsky", "other"),
+    JSON.stringify({ ...rootPackage, dependencies: { x: "file:../x" } }),
+    JSON.stringify({ ...rootPackage, patchedDependencies: { x: "patches/missing" } }),
+  ])("rejects trees outside the controlled root install", async (manifest) => {
+    const result = await compareWorkspaceImageInputs(source, target, history(tree, tree, manifest));
+    expect(result.candidate).toBe(false);
+  });
+
+  test("rejects a local dependency in a root workspace member", async () => {
+    const both = `${tree}${entry(NESTED, MEMBER)}`;
+    const read = history(both, both);
+    const result = await compareWorkspaceImageInputs(source, target, (args, input) =>
+      args.at(-1) === MEMBER
+        ? JSON.stringify({ name: "shared", dependencies: { x: "link:../x" } })
+        : read(args, input)
+    );
+    expect(result).toMatchObject({ candidate: false, reason: "unsupported-install" });
+  });
+
+  test.each(["", "--help", "-n", "HEAD:package.json", "A..B", "HEAD\nother"])(
+    "rejects unsafe revision syntax before running Git",
+    async (ref) => {
+      let calls = 0;
+      const result = await compareWorkspaceImageInputs(source, { ...target, ref }, () => {
+        calls++;
+        return "";
+      });
+      expect(result).toEqual({ candidate: false, reason: "invalid-revision" });
+      expect(calls).toBe(0);
+    }
+  );
+
+  test.each(["rev-parse", "ls-tree", "cat-file"])("sanitizes %s errors", async (command) => {
+    const read = history();
+    const result = await compareWorkspaceImageInputs(source, target, (args, input) => {
+      if (args[0] === command) throw new Error("private diagnostic");
+      return read(args, input);
+    });
+    expect(result).toMatchObject({ candidate: false, reason: "git-read-failed" });
+    expect(JSON.stringify(result)).not.toContain("private diagnostic");
+  });
+
+  test("incomplete Git responses cannot establish equality", async () => {
+    const read = history();
+    for (const command of ["rev-parse", "cat-file"]) {
+      const result = await compareWorkspaceImageInputs(source, target, (args, input) =>
+        args[0] === command ? "" : read(args, input)
+      );
+      expect(result.candidate).toBe(false);
+    }
+  });
+});
